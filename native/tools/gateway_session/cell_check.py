@@ -49,7 +49,10 @@ worker's peaks, the host memory before the dispatch; and the native route agains
 log: the cancel layer by layer (the runner, the worker, the core's poll and its unwind, the transformer's free) and a completion's tail; and the shared GPU
 memory against the plugin's own count at the same instants (how much of a rise is allocations the card could not hold, how much is memory the plugin never asked
 for). From the ledgers: who held the card at each boundary (the core, the gateway, its worker, the desktop's shell, everything else), what everything but the core
-held when each job was dispatched, and what the worker was left holding after each - the footprint the next job starts against.
+held when each job was dispatched, and what the worker was left holding after each - the footprint the next job starts against. From the core's poll gauge (the folder
+poll_gauge next to legs.json, one file per job): how many times the job asked whether to stop, the longest stretch without an ask and the two places it lay between, and
+for a cancel the place of the first yes and how long the run took to end after it, set beside the core's own exit line. From the gateway's health endpoint, taken at every
+ledger boundary: the worker's runtime view of the device beside the operating system's counter.
 
     python cell_check.py --legs legs.json [--receipts-dir DIR]
     python cell_check.py --routes-only --repo-table T --prov-table P --family F [--state e2e_verified]
@@ -62,6 +65,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -93,6 +97,11 @@ VAE_CANCEL_AT = "vae_decode:1"
 VAE_CANCEL_PHASE = "vae_decode"
 RECORD_VERSION = 2                 # the legs.json cell_session.ps1 writes. 2 added record_errors, ps_host and the ledgers of who holds the card (the Z-267 window's follow-up)
 LEDGER_SUM_SLACK_MB = 0.6          # a ledger's roles are each rounded to 0.1 MB: five of them and the total they are added to can differ by this
+GAUGE_DIR = "poll_gauge"           # next to legs.json: the folder cell_session.ps1 names in ZETHUS_POLL_GAUGE, one poll_gauge_NNNN.json per core job in the order the jobs began (Z-267, F1)
+GAUGE_WRITER = "poll_gauge.hpp"       # the core's header that writes the gauge: native/core/include/zethus/core/ (the self-test holds the judge's field names to it)
+GAUGE_LISTED_MS = 10.0             # poll_gauge.hpp lists only the stretches between two asks of this many ms or more (kRecordedMs)
+GAUGE_AGREE_MS = 5.0               # the gauge's teardown and the core's exit line's seen_to_returned_ms time the same stretch (the first yes to the end of run()): read as agreeing within this
+HEALTH_KEYS = ("vram_dedicated_used_mb", "vram_dedicated_runtime_mb", "vram_dedicated_os_mb", "vram_dedicated_os_source", "vram_dedicated_os_age_s")   # /api/v1/system/health
 CELLS = {
     "ltx25_uncensored": {
         "ticket": "Z-251",
@@ -111,6 +120,10 @@ def load_json(path: Path):
 
 def is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def finite(value) -> bool:
+    return is_number(value) and math.isfinite(value)
 
 
 def result_of(receipt: dict) -> dict:
@@ -853,6 +866,155 @@ def ledger_lines(lr: dict) -> list[str]:
     return out
 
 
+def read_gauge(path: Path) -> tuple[dict | None, str]:
+    """One job's poll gauge as poll_gauge.hpp writes it, or None and why it is not one. Never raises: a file that is missing, unreadable, not JSON or not a gauge is a reading
+    that says so."""
+    try:
+        text = path.read_bytes().decode("utf-8-sig", errors="replace")
+    except OSError as exc:
+        return None, f"cannot be read ({type(exc).__name__})"
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None, "is not JSON"
+    if not (isinstance(doc, dict) and finite(doc.get("polls")) and finite(doc.get("job_ms")) and finite(doc.get("max_gap_ms")) and isinstance(doc.get("by_phase"), dict)):
+        return None, "is not a poll gauge"
+    return doc, ""
+
+
+def gauge_entry(leg: dict, directory: Path, core: dict) -> dict:
+    """What one leg's gauge file says, with the core's own reading of the same job (its entry in core_readings) beside it. A leg's file is the last one its record names."""
+    listed = leg.get("poll_gauge")
+    names = [n for n in listed if isinstance(n, str) and n and Path(n).name == n] if isinstance(listed, list) else []
+    entry: dict = {"kind": leg.get("kind"), "named": names, "file": None, "read": False, "why": "the record names no gauge file for it"}
+    if not names:
+        return entry
+    entry["file"] = names[-1]
+    doc, why = read_gauge(directory / names[-1])
+    if doc is None:
+        entry["why"] = f"{names[-1]} {why}"
+        return entry
+    entry.update(read=True, why="", polls=int(doc["polls"]), job_ms=doc["job_ms"], max_gap_ms=doc["max_gap_ms"])
+    longest = next((g for g in doc.get("longest") or [] if isinstance(g, dict) and finite(g.get("gap_ms"))), None)
+    entry["longest"] = {k: longest.get(k) for k in ("gap_ms", "from", "to", "phase", "steps_done", "at_ms")} if longest else None
+    entry["by_phase"] = {str(name): {"polls": ph.get("polls"), "max_gap_ms": ph.get("max_gap_ms")} for name, ph in doc["by_phase"].items() if isinstance(ph, dict)}
+    cancel = doc.get("cancel")
+    entry["cancel"] = ({"seen_at_ms": cancel["seen_at_ms"], "site": str(cancel.get("site", "")), "teardown_ms": cancel["teardown_ms"]}
+                       if isinstance(cancel, dict) and finite(cancel.get("seen_at_ms")) and finite(cancel.get("teardown_ms")) else None)
+    if entry["kind"] == "cancel":
+        layers = core.get("layers") or {}
+        landed = (core.get("landed_in") or {}).get("phase")
+        in_phase = entry["by_phase"].get(landed) if landed else None
+        entry.update(core_seen_to_returned_ms=layers.get("core_seen_to_returned_ms"), core_flag_to_seen_ms=layers.get("core_flag_to_seen_ms"), landed_phase=landed,
+                     landed_phase_longest_ms=in_phase.get("max_gap_ms") if in_phase else None)
+        if entry["cancel"] and finite(layers.get("core_seen_to_returned_ms")):
+            entry["teardown_vs_core_ms"] = round(entry["cancel"]["teardown_ms"] - layers["core_seen_to_returned_ms"], 2)
+    return entry
+
+
+def gauge_readings(legs, directory: Path, core_rd: dict, on=None) -> dict:
+    """The core's poll gauge, read per leg (Z-267, F1). `legs` are the records' own entries (id, kind, poll_gauge: the file names), `directory` the folder next to legs.json and
+    `core_rd` the core readings of the same legs. Never judged: a file that is not there or is not a gauge is a reading that says so, and the verdict does not move."""
+    entries = {}
+    for leg in legs if isinstance(legs, list) else []:
+        if isinstance(leg, dict) and isinstance(leg.get("id"), str):
+            entries[leg["id"]] = gauge_entry(leg, directory, (core_rd or {}).get(leg["id"]) or {})
+    named = {n for entry in entries.values() for n in entry["named"]}
+    try:
+        present = sorted(p.name for p in directory.glob("poll_gauge_*.json")) if directory.is_dir() else []
+    except OSError:
+        present = []
+    return {"on": on if isinstance(on, bool) else None, "directory": str(directory), "legs": entries, "files_present": len(present),
+            "unnamed_files": [n for n in present if n not in named]}
+
+
+def gauge_lines(gr: dict) -> list[str]:
+    """The poll gauge as readings: per leg the asks, the longest stretch without one and the two places it lay between, the phases' own, and for a cancel the place of the first
+    yes, when it came and how long the run took to end after it, beside the core's own exit line; then the wait for the yes against the longest stretch of the phase it landed in."""
+    f1 = lambda v: "-" if not is_number(v) else f"{v:,.1f}"  # noqa: E731
+    n0 = lambda v: "-" if not is_number(v) else f"{int(v):,}"  # noqa: E731
+    legs = gr.get("legs") or {}
+    if gr.get("on") is False:
+        return ["  [READ] the core's poll gauge: the session ran with -NoPollGauge, so there is no gauge reading"]
+    if not any(entry.get("named") for entry in legs.values()):
+        return ["  [READ] the core's poll gauge: the record names no gauge file for any leg (a session that ran without it, or from before it): no gauge reading"]
+    out: list[str] = []
+    for leg_id, entry in legs.items():
+        if not entry.get("read"):
+            out.append(f"  [READ] {leg_id} the core's poll gauge: {entry.get('why')}, so there is no gauge reading for this leg")
+            continue
+        phases = ", ".join(f"{name} {f1(ph.get('max_gap_ms'))} ms over {n0(ph.get('polls'))} asks" for name, ph in (entry.get("by_phase") or {}).items()) or "none"
+        long = entry.get("longest")
+        if long:
+            where = (f"{f1(long.get('gap_ms'))} ms, from " + '"' + str(long.get("from")) + '"' + " to " + '"' + str(long.get("to")) + '"'
+                     + f" in the {long.get('phase')} phase (step {long.get('steps_done')}, {f1(long.get('at_ms'))} ms into the job)")
+        else:
+            where = f"{f1(entry.get('max_gap_ms'))} ms (no stretch of {GAUGE_LISTED_MS:g} ms or more, so none is listed)"
+        out.append(f"  [READ] {leg_id} the core's poll gauge ({entry['file']}): {n0(entry.get('polls'))} asks in {f1(entry.get('job_ms'))} ms; the longest stretch without one {where}; by phase: {phases}")
+        if entry.get("kind") != "cancel":
+            continue
+        cancel = entry.get("cancel")
+        if not cancel:
+            out.append(f"  [READ] {leg_id} the cancel: the gauge saw no yes (no ask of the job's cancel said so before the run ended)")
+            continue
+        against = ""
+        core_ms, apart = entry.get("core_seen_to_returned_ms"), entry.get("teardown_vs_core_ms")
+        if is_number(core_ms) and is_number(apart):
+            agree = "agree" if abs(apart) <= GAUGE_AGREE_MS else "DISAGREE"
+            against = (f"; the core's own exit line has {f1(core_ms)} ms from its poll's yes to run() returning - the two {agree} ({f1(abs(apart))} ms apart; they time the same "
+                       f"stretch, and are read as agreeing within {GAUGE_AGREE_MS:g} ms)")
+        out.append(f"  [READ] {leg_id} the cancel as the gauge saw it: the first yes was at " + '"' + str(cancel["site"]) + '"'
+                   + f", {f1(cancel['seen_at_ms'])} ms into the job, and {f1(cancel['teardown_ms'])} ms from it to the end of the run{against}")
+        wait, longest_in = entry.get("core_flag_to_seen_ms"), entry.get("landed_phase_longest_ms")
+        if entry.get("landed_phase") and is_number(wait) and is_number(longest_in):
+            longer = " - the wait was longer than any stretch the gauge saw there, so the gauge and the core's log do not describe the same asks" if wait > longest_in + GAUGE_AGREE_MS else ""
+            out.append(f"  [READ] {leg_id} the wait for that yes: the core's log has the flag raised {f1(wait)} ms before its poll said yes, in a phase ({entry['landed_phase']}) whose longest "
+                       f"stretch between two asks was {f1(longest_in)} ms{longer}")
+    if gr.get("unnamed_files"):
+        out.append(f"  [READ] the gauge folder holds {len(gr['unnamed_files'])} file(s) no leg names: {', '.join(gr['unnamed_files'])} (core jobs that were not legs of this session, or a record that lost a name)")
+    return out
+
+
+def runtime_views(views) -> list[dict]:
+    """The health views taken at the ledger boundaries (the gateway's /api/v1/system/health: the worker's runtime view of the device, the operating system's counter, how fresh it is),
+    as rows. A view that could not be read is a row that says so; a field that is not a number is None. Never raises."""
+    rows = []
+    for view in views if isinstance(views, list) else []:
+        if not isinstance(view, dict) or not isinstance(view.get("label"), str):
+            continue
+        ok = view.get("read_ok") is True
+        row = {"label": view["label"], "read_ok": ok}
+        for key in HEALTH_KEYS:
+            value = view.get(key) if ok else None
+            if key == "vram_dedicated_os_source":
+                row[key] = value if isinstance(value, str) else None
+            else:
+                row[key] = value if finite(value) else None
+        runtime, counter = row["vram_dedicated_runtime_mb"], row["vram_dedicated_os_mb"]
+        row["os_minus_runtime_mb"] = round(counter - runtime, 1) if finite(runtime) and finite(counter) else None
+        rows.append(row)
+    return rows
+
+
+def runtime_view_lines(rows: list[dict]) -> list[str]:
+    """The health views as a table: at each boundary the worker's runtime view, the operating system's counter, the larger of the two the gateway's guard judges, and the difference."""
+    if not rows:
+        return ["  [READ] the worker's runtime view beside the operating system's counter: the record carries no health view (a session from before it)"]
+    f1 = lambda v: "-" if not is_number(v) else f"{v:,.1f}"  # noqa: E731
+    out = ["  [READ] the worker's runtime view of the device beside the operating system's counter at each boundary (the gateway's own /api/v1/system/health, MB: runtime is what "
+           "the worker's runtime says it holds, os the counter the guard and the lease judge, used the larger of the two; msg-099 section 2):",
+           f"           {'boundary':<11s} {'runtime':>9s} {'os':>9s} {'used':>9s} {'os-runtime':>11s}  os counter"]
+    for row in rows:
+        if not row["read_ok"]:
+            out.append(f"           {row['label']:<11s} the health endpoint did not answer")
+            continue
+        source, age = row.get("vram_dedicated_os_source"), row.get("vram_dedicated_os_age_s")
+        counter = (source or "-") + (f" ({age:.1f} s old)" if is_number(age) else "")
+        out.append(f"           {row['label']:<11s} {f1(row['vram_dedicated_runtime_mb']):>9s} {f1(row['vram_dedicated_os_mb']):>9s} {f1(row['vram_dedicated_used_mb']):>9s} "
+                   f"{f1(row['os_minus_runtime_mb']):>11s}  {counter}")
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- the self-test
 def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, prov_sha: str) -> tuple[dict, list[dict]]:
     """Three jobs shaped like the runner's, real latent files for the completions under root/outputs/jobs/, and the session record."""
@@ -917,6 +1079,8 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
                "geometry": {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": "{}x{}".format(*core_size(frozen)), "multiple": CORE_SIZE_MULTIPLE},
                "record_version": RECORD_VERSION, "record_errors": [], "ledgers": _synthetic_ledgers(4242),
                "ps_host": {"edition": "Desktop", "version": "5.1.26100.9711", "utility_module": "7.0.0.0 c:\\program files\\powershell\\7\\modules\\microsoft.powershell.utility\\x.psd1"}}
+    session["health_views"] = _synthetic_health(session["ledgers"])
+    session["poll_gauge_on"] = True
     return session, legs
 
 
@@ -970,6 +1134,46 @@ def _synthetic_core_text(legs: list[dict], os_reading: bool = True) -> str:
         body["timeline"] = rows
         lines.append(f"[core] job {jid} device_memory " + json.dumps(body, separators=(",", ":")))
     return "\n".join(lines) + "\n"
+
+
+def _synthetic_gauges(legs: list[dict]) -> dict[str, dict]:
+    """The poll gauge's file for each synthetic job, shaped as poll_gauge.hpp writes it (poll_gauge_0001.json ... in the order the jobs ran) and consistent with the synthetic core log:
+    a cancel's run ends 48 ms after its first yes, the core's own seen_to_returned_ms."""
+    denoise_top = {"gap_ms": 31.2, "from": "the top of a block", "to": "the top of a block", "phase": "denoise", "steps_done": 4, "in_step_ms": 880.0, "at_ms": 8800.0}
+    out = {}
+    for number, leg in enumerate(legs, 1):
+        if leg["kind"] != "cancel":
+            first = leg["id"] == "c1"
+            body = {"polls": 6120 if first else 6080, "job_ms": 41200.0 if first else 33200.0, "max_gap_ms": 31.2,
+                    "by_phase": {"audio_vocoder": {"polls": 250, "max_gap_ms": 12.1}, "denoise": {"polls": 5200, "max_gap_ms": 31.2}, "setup": {"polls": 30, "max_gap_ms": 8.4},
+                                 "vae_decode": {"polls": 640, "max_gap_ms": 18.4}},
+                    "longest": [denoise_top, {"gap_ms": 18.4, "from": "a block's weights streaming in", "to": "the top of a block", "phase": "vae_decode", "steps_done": 11,
+                                              "in_step_ms": 0.0, "at_ms": 30100.0}]}
+        elif leg["id"] != "c4":
+            body = {"polls": 480, "job_ms": 5230.0, "max_gap_ms": 29.9, "cancel": {"seen_at_ms": 5182.0, "site": "the top of a block", "teardown_ms": 48.0},
+                    "by_phase": {"denoise": {"polls": 450, "max_gap_ms": 29.9}, "setup": {"polls": 30, "max_gap_ms": 8.4}},
+                    "longest": [{"gap_ms": 29.9, "from": "the top of a block", "to": "the top of a block", "phase": "denoise", "steps_done": 2, "in_step_ms": 640.0, "at_ms": 3100.0}]}
+        else:
+            body = {"polls": 5900, "job_ms": 21400.0, "max_gap_ms": 31.2, "cancel": {"seen_at_ms": 21352.0, "site": "between the video VAE's tiles", "teardown_ms": 48.0},
+                    "by_phase": {"denoise": {"polls": 5200, "max_gap_ms": 31.2}, "setup": {"polls": 30, "max_gap_ms": 8.4}, "vae_decode": {"polls": 120, "max_gap_ms": 16.8}},
+                    "longest": [denoise_top, {"gap_ms": 16.8, "from": "between the video VAE's tiles", "to": "between the video VAE's tiles", "phase": "vae_decode", "steps_done": 11,
+                                              "in_step_ms": 0.0, "at_ms": 20900.0}]}
+        body["between_places"] = [{"from": denoise_top["from"], "to": denoise_top["to"], "count": body["polls"], "max_ms": body["max_gap_ms"], "mean_ms": 7.1}]
+        out[f"poll_gauge_{number:04d}.json"] = body
+    return out
+
+
+def _synthetic_health(ledgers: list[dict]) -> list[dict]:
+    """The health views the session takes beside each ledger (Get-HealthView): the worker's runtime view grows with its own footprint, the operating system's counter reads 2.4 GB
+    above it and a little more at each boundary; the last reading is carried forward from an earlier sample."""
+    out = []
+    for n, entry in enumerate(ledgers):
+        runtime = 196.0 + 600.0 * (n // 2)
+        counter = round(runtime + 2400.0 + 30.0 * n, 1)
+        last = n == len(ledgers) - 1
+        out.append({"label": entry["label"], "read_ok": True, "vram_dedicated_used_mb": counter, "vram_dedicated_runtime_mb": runtime, "vram_dedicated_os_mb": counter,
+                    "vram_dedicated_os_source": "last_sample" if last else "live", "vram_dedicated_os_age_s": 12.5 if last else 0.4})
+    return out
 
 
 def _sh() -> str | None:
@@ -1610,6 +1814,236 @@ def self_test(part: str = "all") -> int:
         verdict("a record with no readable ledger is read as missing, not as an empty card",
                 "the record carries no readable ledger" in "\n".join(ledger_lines(ledger_readings([], {}, ["c1"]))) and ledger_readings(None, {}, ["c1"])["rows"] == [])
 
+        # the core's poll gauge, one file per job in the folder next to the record (Z-267, F1), and the health views taken at the ledger boundaries: readings, never verdicts
+        gauge_docs = _synthetic_gauges(clean_legs)
+        gauge_dir = root / "gauge_dir"
+        gauge_dir.mkdir()
+        for name, body in gauge_docs.items():
+            (gauge_dir / name).write_text(json.dumps(body), encoding="utf-8")
+        gauge_recs = [{"id": leg["id"], "kind": leg["kind"], "poll_gauge": [f"poll_gauge_{n:04d}.json"]} for n, leg in enumerate(clean_legs, 1)]
+        gauge_core = core_readings(copy.deepcopy(clean_legs), clean_parsed)
+        # the writer's own field names (native/core/include/zethus/core/poll_gauge.hpp spells each as w.key("...")): what the judge reads from a gauge file must be among them, and the
+        # synthetic files above must name no others - a field renamed in the writer would otherwise make every real gauge read as "not a poll gauge" on the card, where nothing here says so
+        gauge_hpp = ROOT / "native" / "core" / "include" / "zethus" / "core" / GAUGE_WRITER
+        try:
+            writer_keys = set(re.findall(r'\.key\("([a-z_]+)"\)', gauge_hpp.read_text(encoding="utf-8", errors="replace"))) if gauge_hpp.is_file() else set()
+        except OSError:
+            writer_keys = set()
+        gauge_read_keys = {"polls", "job_ms", "max_gap_ms", "by_phase", "cancel", "seen_at_ms", "site", "teardown_ms", "longest", "gap_ms", "from", "to", "phase", "steps_done", "at_ms"}
+        invented = set()
+        try:
+            for doc in gauge_docs.values():
+                invented |= set(doc) | set(doc.get("cancel") or {})
+                for phase_doc in (doc.get("by_phase") or {}).values():
+                    invented |= set(phase_doc)
+                for listed in ("longest", "between_places"):
+                    for item in doc.get(listed) or []:
+                        invented |= set(item)
+        except (AttributeError, TypeError):
+            invented = {"(the synthetic gauge files are not the shape the writer's are)"}
+        verdict("every field the judge reads from a poll gauge file is one poll_gauge.hpp writes",
+                bool(writer_keys) and gauge_read_keys <= writer_keys, f"the writer names {len(writer_keys)} fields; not among them: {sorted(gauge_read_keys - writer_keys)}")
+        verdict("the synthetic gauge files this self-test builds name no field poll_gauge.hpp does not write",
+                bool(writer_keys) and invented <= writer_keys, f"not among the writer's fields: {sorted(invented - writer_keys)}")
+        try:
+            gauge = gauge_readings(gauge_recs, gauge_dir, gauge_core, True)
+            gl = gauge["legs"]
+            verdict("the gauge readings carry, per leg, the asks, the longest stretch with the two places it lay between, each phase's longest, and for a cancel the place of the first yes, "
+                    "when it came and where the run ended after it, with the core's exit line's figures beside them (the synthetic gauge and log agree to the ms)",
+                    set(gl) == {"c1", "c2", "c3", "c4"} and all(entry["read"] for entry in gl.values()) and gauge["on"] is True and gauge["files_present"] == 4 and gauge["unnamed_files"] == []
+                    and gl["c1"]["polls"] == 6120 and gl["c1"]["job_ms"] == 41200.0 and gl["c1"]["max_gap_ms"] == 31.2
+                    and gl["c1"]["longest"] == {"gap_ms": 31.2, "from": "the top of a block", "to": "the top of a block", "phase": "denoise", "steps_done": 4, "at_ms": 8800.0}
+                    and gl["c1"]["by_phase"]["vae_decode"] == {"polls": 640, "max_gap_ms": 18.4} and gl["c1"]["cancel"] is None
+                    and not any(key in gl[leg] for leg in ("c1", "c3") for key in ("teardown_vs_core_ms", "core_seen_to_returned_ms", "core_flag_to_seen_ms", "landed_phase", "landed_phase_longest_ms"))
+                    and gl["c2"]["cancel"] == {"seen_at_ms": 5182.0, "site": "the top of a block", "teardown_ms": 48.0}
+                    and gl["c4"]["cancel"] == {"seen_at_ms": 21352.0, "site": "between the video VAE's tiles", "teardown_ms": 48.0}
+                    and gl["c2"]["teardown_vs_core_ms"] == 0.0 and gl["c4"]["teardown_vs_core_ms"] == 0.0 and gl["c4"]["core_seen_to_returned_ms"] == 48.0 and gl["c4"]["core_flag_to_seen_ms"] == 12.0
+                    and gl["c2"]["landed_phase"] == "denoise" and gl["c2"]["landed_phase_longest_ms"] == 29.9
+                    and gl["c4"]["landed_phase"] == VAE_CANCEL_PHASE and gl["c4"]["landed_phase_longest_ms"] == 16.8, json.dumps(gl)[:400])
+            gauge_text = "\n".join(gauge_lines(gauge))
+            verdict("the gauge lines give each leg's asks and longest stretch with its two places, phase and step, each phase's figures, and for a cancel the place of the first yes, when, "
+                    "the run's end after it against the core's exit line, and the wait for the yes against the longest stretch of the phase it landed in",
+                    "[READ] c1 the core's poll gauge (poll_gauge_0001.json): 6,120 asks in 41,200.0 ms; the longest stretch without one 31.2 ms, from \"the top of a block\" to \"the top of a block\" "
+                    "in the denoise phase (step 4, 8,800.0 ms into the job)" in gauge_text
+                    and "by phase: audio_vocoder 12.1 ms over 250 asks, denoise 31.2 ms over 5,200 asks, setup 8.4 ms over 30 asks, vae_decode 18.4 ms over 640 asks" in gauge_text
+                    and "[READ] c4 the cancel as the gauge saw it: the first yes was at \"between the video VAE's tiles\", 21,352.0 ms into the job, and 48.0 ms from it to the end of the run; "
+                    "the core's own exit line has 48.0 ms from its poll's yes to run() returning - the two agree (0.0 ms apart" in gauge_text
+                    and "[READ] c2 the cancel as the gauge saw it: the first yes was at \"the top of a block\", 5,182.0 ms into the job, and 48.0 ms from it to the end of the run" in gauge_text
+                    and "[READ] c4 the wait for that yes: the core's log has the flag raised 12.0 ms before its poll said yes, in a phase (vae_decode) whose longest stretch between two asks "
+                    "was 16.8 ms" in gauge_text and "[READ] c2 the wait for that yes: the core's log has the flag raised 12.0 ms before its poll said yes, in a phase (denoise)" in gauge_text
+                    and gauge_text.count("the cancel as the gauge saw it") == 2 and "c1 the cancel" not in gauge_text and "c3 the cancel" not in gauge_text
+                    and "DISAGREE" not in gauge_text and "do not describe the same asks" not in gauge_text and "the gauge folder holds" not in gauge_text, gauge_text[:900])
+            far_dir = root / "gauge_far"
+            far_dir.mkdir()
+            for name, body in gauge_docs.items():
+                (far_dir / name).write_text(json.dumps(body), encoding="utf-8")
+            slow_body = copy.deepcopy(gauge_docs["poll_gauge_0004.json"])
+            slow_body["cancel"]["teardown_ms"] = 60.0
+            (far_dir / "poll_gauge_0004.json").write_text(json.dumps(slow_body), encoding="utf-8")
+            far_core = core_readings(copy.deepcopy(clean_legs), parse_core_log(clean_core_text.replace("flag_to_seen_ms=12.0", "flag_to_seen_ms=50.0")))
+            far = gauge_readings(gauge_recs, far_dir, far_core, True)
+            far_text = "\n".join(gauge_lines(far))
+            verdict("a gauge whose run ended 12 ms after the core's own figure says the two disagree, and a wait for the yes longer than any stretch the gauge saw in that phase is said not to be "
+                    "the same asks (a reading: the verdict does not move)",
+                    far["legs"]["c4"]["teardown_vs_core_ms"] == 12.0 and far["legs"]["c2"]["teardown_vs_core_ms"] == 0.0 and "the two DISAGREE (12.0 ms apart" in far_text
+                    and far_text.count("DISAGREE") == 1 and far_text.count("the wait was longer than any stretch the gauge saw there, so the gauge and the core's log do not describe the same asks") == 2
+                    and far_text.count("the two agree") == 1, far_text[:700])
+            broken_dir = root / "gauge_broken"
+            broken_dir.mkdir()
+            shutil.copyfile(gauge_dir / "poll_gauge_0001.json", broken_dir / "poll_gauge_0001.json")
+            good_text = json.dumps(gauge_docs["poll_gauge_0001.json"])
+            broken_files = {                                # file number: (what is in it, what the reading says of it; None for one that reads)
+                2: ("this is not json", "is not JSON"),
+                3: ("[1, 2, 3]", "is not a poll gauge"),
+                4: ('{"polls": NaN, "job_ms": 1, "max_gap_ms": 1, "by_phase": {}}', "is not a poll gauge"),
+                5: ('{"polls": 1, "job_ms": NaN, "max_gap_ms": 1, "by_phase": {}}', "is not a poll gauge"),
+                6: ('{"polls": 1, "job_ms": 1, "max_gap_ms": Infinity, "by_phase": {}}', "is not a poll gauge"),
+                7: ('{"polls": 1, "job_ms": 1, "max_gap_ms": 1}', "is not a poll gauge"),
+                8: ('{"polls": 1, "job_ms": 1, "max_gap_ms": 1, "by_phase": [1]}', "is not a poll gauge"),
+                9: ('{"polls": "6120", "job_ms": 1, "max_gap_ms": 1, "by_phase": {}}', "is not a poll gauge"),
+                10: ("\ufeff" + good_text, None),            # a copy with a byte order mark (a file written by Windows PowerShell has one) reads
+            }
+            for number, (content, _why) in broken_files.items():
+                (broken_dir / f"poll_gauge_{number:04d}.json").write_text(content, encoding="utf-8")
+            broken_recs = [{"id": f"x{number}", "kind": "completion", "poll_gauge": [f"poll_gauge_{number:04d}.json"]} for number in range(1, 12)]     # 11 is not there
+            broken_gauge = gauge_readings(broken_recs, broken_dir, {}, True)
+            broken_text = "\n".join(gauge_lines(broken_gauge))
+            broken_want = {f"x{n}": (None if why is None else f"poll_gauge_{n:04d}.json {why}") for n, (_c, why) in broken_files.items()}
+            broken_want["x1"] = None
+            broken_want["x11"] = "poll_gauge_0011.json cannot be read (FileNotFoundError)"
+            verdict("a gauge file that is not there, is not JSON, is not an object, lacks one of its four required fields or breaks one (a number that is not finite or not a number, the phases not "
+                    "a table) is a reading that says so for that leg and costs the others nothing, and a file with a byte order mark reads",
+                    all((broken_gauge["legs"][i]["read"] if w is None else (not broken_gauge["legs"][i]["read"] and broken_gauge["legs"][i]["why"] == w)) for i, w in broken_want.items())
+                    and broken_text.count("so there is no gauge reading for this leg") == 9 and "[READ] x1 the core's poll gauge (poll_gauge_0001.json): 6,120 asks" in broken_text
+                    and "[READ] x10 the core's poll gauge (poll_gauge_0010.json): 6,120 asks" in broken_text, broken_text[:700])
+            unnamed = "\n".join(gauge_lines(gauge_readings([{"id": "c1", "kind": "completion"}], gauge_dir, {}, None)))
+            off = gauge_lines(gauge_readings(gauge_recs, gauge_dir, gauge_core, False))
+            path_names = gauge_readings([{"id": "c1", "kind": "completion", "poll_gauge": ["sub/poll_gauge_0001.json", str(gauge_dir / "poll_gauge_0001.json"), "", 7]}], gauge_dir, {}, None)
+            string_named = gauge_readings([{"id": "c1", "kind": "completion", "poll_gauge": "poll_gauge_0001.json"}], gauge_dir, {}, None)
+            verdict("a record that names no gauge file reads nothing and says so in one line, one run with the gauge off says that, a name that is a path is not followed, a name that is not a "
+                    "list of names is none, and a record that is not a list of legs does not raise",
+                    unnamed == "  [READ] the core's poll gauge: the record names no gauge file for any leg (a session that ran without it, or from before it): no gauge reading"
+                    and len(off) == 1 and "ran with -NoPollGauge" in off[0] and path_names["legs"]["c1"]["named"] == [] and not path_names["legs"]["c1"]["read"]
+                    and string_named["legs"]["c1"]["named"] == [] and not string_named["legs"]["c1"]["read"]
+                    and gauge_readings(None, gauge_dir, None, None)["legs"] == {} and gauge_readings("x", gauge_dir, {}, "yes")["on"] is None and gauge_readings(["x", {"id": 3}], gauge_dir, {}, None)["legs"] == {},
+                    f"{unnamed!r} {off!r} {path_names['legs']['c1']!r}")
+            multi_dir = root / "gauge_multi"
+            multi_dir.mkdir()
+            for name, body in gauge_docs.items():
+                (multi_dir / name).write_text(json.dumps(body), encoding="utf-8")
+            (multi_dir / "poll_gauge_0005.json").write_text(json.dumps(gauge_docs["poll_gauge_0001.json"]), encoding="utf-8")
+            (multi_dir / "readme.json").write_text("{}", encoding="utf-8")                    # a file in the folder that is not a gauge's name is not listed
+            multi = gauge_readings([{"id": "c1", "kind": "completion", "poll_gauge": ["poll_gauge_0003.json", "poll_gauge_0001.json"]}] + gauge_recs[1:], multi_dir, gauge_core, True)
+            verdict("when a leg names two files the last is the one read, and a file in the folder that no leg names is listed",
+                    multi["legs"]["c1"]["file"] == "poll_gauge_0001.json" and multi["legs"]["c1"]["named"] == ["poll_gauge_0003.json", "poll_gauge_0001.json"] and multi["legs"]["c1"]["job_ms"] == 41200.0
+                    and multi["unnamed_files"] == ["poll_gauge_0005.json"] and multi["files_present"] == 5
+                    and "the gauge folder holds 1 file(s) no leg names: poll_gauge_0005.json" in "\n".join(gauge_lines(multi)), json.dumps(multi["unnamed_files"]))
+            quiet_dir = root / "gauge_quiet"
+            quiet_dir.mkdir()
+            quiet_body = copy.deepcopy(gauge_docs["poll_gauge_0001.json"])
+            quiet_body["longest"] = []
+            quiet_body["max_gap_ms"] = 6.5
+            quiet_body["by_phase"] = {}
+            (quiet_dir / "poll_gauge_0001.json").write_text(json.dumps(quiet_body), encoding="utf-8")
+            quiet = gauge_readings(gauge_recs[:1], quiet_dir, {}, True)
+            verdict("a gauge with no stretch long enough to be listed says its longest and that none is listed, not a place it does not have",
+                    quiet["legs"]["c1"]["longest"] is None and quiet["legs"]["c1"]["max_gap_ms"] == 6.5
+                    and "the longest stretch without one 6.5 ms (no stretch of 10 ms or more, so none is listed); by phase: none" in "\n".join(gauge_lines(quiet)), "\n".join(gauge_lines(quiet))[:300])
+            no_yes = copy.deepcopy(gauge_docs["poll_gauge_0002.json"])
+            del no_yes["cancel"]
+            no_yes_dir = root / "gauge_no_yes"
+            no_yes_dir.mkdir()
+            (no_yes_dir / "poll_gauge_0002.json").write_text(json.dumps(no_yes), encoding="utf-8")
+            no_yes_read = gauge_readings(gauge_recs[1:2], no_yes_dir, gauge_core, True)
+            verdict("a cancel leg whose gauge saw no yes says so (the cancel was never seen by an ask), and its other figures are still read",
+                    no_yes_read["legs"]["c2"]["cancel"] is None and "teardown_vs_core_ms" not in no_yes_read["legs"]["c2"]
+                    and "[READ] c2 the cancel: the gauge saw no yes" in "\n".join(gauge_lines(no_yes_read)) and no_yes_read["legs"]["c2"]["polls"] == 480, "\n".join(gauge_lines(no_yes_read))[:300])
+            junk_dir = root / "gauge_junk"
+            junk_dir.mkdir()
+            junk_base = copy.deepcopy(gauge_docs["poll_gauge_0002.json"])
+
+            def junk_leg(number: int, edit) -> dict:
+                body = copy.deepcopy(junk_base)
+                edit(body)
+                (junk_dir / f"poll_gauge_{number:04d}.json").write_text(json.dumps(body), encoding="utf-8")
+                return gauge_readings([{"id": "c2", "kind": "cancel", "poll_gauge": [f"poll_gauge_{number:04d}.json"]}], junk_dir, gauge_core, True)["legs"]["c2"]
+
+            junk_longest = junk_leg(101, lambda b: b.update(longest=["junk", None, {"gap_ms": "x", "from": "no"}, {"gap_ms": float("nan"), "from": "no"}] + b["longest"]))
+            junk_phase = junk_leg(102, lambda b: b["by_phase"].update(junk=5, other="x"))
+            cancel_text = junk_leg(103, lambda b: b.update(cancel="yes"))
+            cancel_nan_at = junk_leg(104, lambda b: b["cancel"].update(seen_at_ms=float("nan")))
+            cancel_nan_td = junk_leg(105, lambda b: b["cancel"].update(teardown_ms=float("nan")))
+            cancel_no_site = junk_leg(106, lambda b: b["cancel"].pop("site"))
+            verdict("what a gauge file holds that is not what the writer writes costs only that figure: stretches that are not objects or have no finite gap are passed over for the first that has "
+                    "one, a phase that is not an object is left out, a cancel that is not an object or has no finite time or teardown is no cancel (no yes seen), and a cancel with no site has an "
+                    "empty one",
+                    junk_longest["read"] and junk_longest["longest"] == {"gap_ms": 29.9, "from": "the top of a block", "to": "the top of a block", "phase": "denoise", "steps_done": 2, "at_ms": 3100.0}
+                    and junk_phase["read"] and sorted(junk_phase["by_phase"]) == ["denoise", "setup"]
+                    and all(leg["read"] and leg["cancel"] is None and "teardown_vs_core_ms" not in leg for leg in (cancel_text, cancel_nan_at, cancel_nan_td))
+                    and cancel_no_site["cancel"] == {"seen_at_ms": 5182.0, "site": "", "teardown_ms": 48.0}, json.dumps([junk_longest, junk_phase, cancel_no_site])[:500])
+            no_core = gauge_readings(gauge_recs[:2], gauge_dir, None, True)
+            no_core_for_leg = gauge_readings(gauge_recs[1:2], gauge_dir, {}, True)
+            mixed = gauge_readings([gauge_recs[0], {"id": "c2", "kind": "cancel"}], gauge_dir, gauge_core, True)
+            mixed_lines = gauge_lines(mixed)
+            verdict("a gauge is read when the core's log was not (no readings at all, or none for that leg): its own figures stand and nothing is compared; a record that names a file for one leg "
+                    "and none for the next gives the one and says so for the other",
+                    no_core["legs"]["c1"]["read"] and no_core["legs"]["c2"]["read"] and "teardown_vs_core_ms" not in no_core["legs"]["c2"]
+                    and no_core_for_leg["legs"]["c2"]["read"] and no_core_for_leg["legs"]["c2"]["cancel"] is not None and "teardown_vs_core_ms" not in no_core_for_leg["legs"]["c2"]
+                    and no_core_for_leg["legs"]["c2"]["landed_phase"] is None
+                    and len(mixed_lines) == 3 and mixed_lines[0].startswith("  [READ] c1 the core's poll gauge (poll_gauge_0001.json)")
+                    and mixed_lines[1] == "  [READ] c2 the core's poll gauge: the record names no gauge file for it, so there is no gauge reading for this leg"
+                    and "no leg names: poll_gauge_0002.json, poll_gauge_0003.json, poll_gauge_0004.json" in mixed_lines[2], "\n".join(mixed_lines)[-500:])
+            edge_dir = root / "gauge_edge"
+            edge_dir.mkdir()
+            edge_rows = {}
+            for number, teardown in ((1, 53.0), (2, 53.1), (3, 43.0), (4, 42.9)):       # the core's own figure for c4 is 48.0 ms: 5.0 apart agrees, 5.1 does not, on either side
+                body = copy.deepcopy(gauge_docs["poll_gauge_0004.json"])
+                body["cancel"]["teardown_ms"] = teardown
+                (edge_dir / f"poll_gauge_{number:04d}.json").write_text(json.dumps(body), encoding="utf-8")
+                edge_rows[number] = "\n".join(gauge_lines(gauge_readings([{"id": "c4", "kind": "cancel", "poll_gauge": [f"poll_gauge_{number:04d}.json"]}], edge_dir, gauge_core, True)))
+            verdict("the gauge and the core's exit line are read as agreeing up to 5 ms apart, on either side, and disagreeing beyond it",
+                    [("the two agree" in edge_rows[n], "the two DISAGREE" in edge_rows[n]) for n in (1, 2, 3, 4)] == [(True, False), (False, True), (True, False), (False, True)],
+                    json.dumps(edge_rows)[:500])
+            wait_rows = []
+            for wait_ms in ("21.7", "21.9"):                                            # c4 landed in a phase whose longest stretch was 16.8 ms: 5 ms of slack on top of it
+                wait_core = core_readings(copy.deepcopy(clean_legs), parse_core_log(clean_core_text.replace("flag_to_seen_ms=12.0", f"flag_to_seen_ms={wait_ms}")))
+                wait_rows.append("do not describe the same asks" in "\n".join(gauge_lines(gauge_readings(gauge_recs, gauge_dir, wait_core, True))))
+            verdict("a wait for the yes is said not to be the gauge's asks only when it is longer than the phase's longest stretch by more than 5 ms", wait_rows == [False, True], str(wait_rows))
+            health_rows = runtime_views(clean_session["health_views"])
+            health_text = "\n".join(runtime_view_lines(health_rows))
+            verdict("the health views are read in order, one row per boundary, with the operating system's counter less the runtime view and how fresh the counter was, and print as a table",
+                    [r["label"] for r in health_rows] == [entry["label"] for entry in clean_session["ledgers"]] and all(r["read_ok"] for r in health_rows)
+                    and health_rows[0]["vram_dedicated_runtime_mb"] == 196.0 and health_rows[0]["vram_dedicated_os_mb"] == 2596.0 and health_rows[0]["vram_dedicated_used_mb"] == 2596.0
+                    and health_rows[0]["os_minus_runtime_mb"] == 2400.0 and health_rows[-1]["os_minus_runtime_mb"] == 2610.0
+                    and health_rows[-1]["vram_dedicated_os_source"] == "last_sample" and health_rows[-1]["vram_dedicated_os_age_s"] == 12.5
+                    and "the worker's runtime view of the device beside the operating system's counter at each boundary" in health_text and health_text.count("before_c") == 4
+                    and health_text.count("after_c") == 4 and "last_sample (12.5 s old)" in health_text and "live (0.4 s old)" in health_text
+                    and re.search(r"before_c1\s+196\.0\s+2,596\.0\s+2,596\.0\s+2,400\.0\s+live \(0\.4 s old\)", health_text) is not None, health_text[:600])
+            unread_rows = runtime_views([{"label": "before_c1", "read_ok": False, "vram_dedicated_os_mb": 99.0},
+                                         {"label": "after_c1", "read_ok": True, "vram_dedicated_runtime_mb": "300", "vram_dedicated_os_mb": float("nan"), "vram_dedicated_os_source": 7}, 5, "x",
+                                         {"label": 3}, {"read_ok": True}])
+            unread_text = "\n".join(runtime_view_lines(unread_rows))
+            verdict("a health view that could not be read is a row that says so and keeps none of its figures, a field that is not a finite number (a string, NaN) or a source that is not text is "
+                    "a dash, and what is not a view at all is skipped",
+                    [r["label"] for r in unread_rows] == ["before_c1", "after_c1"] and unread_rows[0]["read_ok"] is False and unread_rows[0]["vram_dedicated_os_mb"] is None
+                    and unread_rows[1]["vram_dedicated_runtime_mb"] is None and unread_rows[1]["vram_dedicated_os_mb"] is None and unread_rows[1]["vram_dedicated_os_source"] is None
+                    and unread_rows[1]["os_minus_runtime_mb"] is None and "before_c1   the health endpoint did not answer" in unread_text and runtime_views(None) == []
+                    and runtime_views("garbage") == [] and "the record carries no health view" in "\n".join(runtime_view_lines([])), unread_text)
+
+            table_rows = runtime_views([{"label": "t1", "read_ok": True, "vram_dedicated_used_mb": 600.0, "vram_dedicated_runtime_mb": 100.0, "vram_dedicated_os_mb": 500.0,
+                                         "vram_dedicated_os_source": "live", "vram_dedicated_os_age_s": 0.4},
+                                        {"label": "t2", "read_ok": True, "vram_dedicated_os_mb": 500.0}, {"label": "t3", "read_ok": True, "vram_dedicated_runtime_mb": 100.0},
+                                        {"label": "t4", "read_ok": True, "vram_dedicated_runtime_mb": 100.0, "vram_dedicated_os_mb": 500.3, "vram_dedicated_os_source": "unavailable"}])
+            table_text = "\n".join(runtime_view_lines(table_rows))
+            verdict("the table puts the runtime view, the operating system's counter, the larger of the two and their difference each in its own column; a difference needs both figures and is kept "
+                    "to a tenth of a MB; a view that could not be read is one line and no figures",
+                    re.search(r"t1\s+100\.0\s+500\.0\s+600\.0\s+400\.0\s+live \(0\.4 s old\)", table_text) is not None
+                    and [r["os_minus_runtime_mb"] for r in table_rows] == [400.0, None, None, 400.3]
+                    and re.search(r"t2\s+-\s+500\.0\s+-\s+-\s+-", table_text) is not None and re.search(r"t4\s+100\.0\s+500\.3\s+-\s+400\.3\s+unavailable\s*$", table_text, re.M) is not None
+                    and unread_text.count("before_c1") == 1, table_text)
+        except Exception as exc:                         # a reading that raises is a failed verdict, and the rest of the self-test still runs
+            verdict("the gauge and the health readings raise nothing on any shape a record or a file can have", False, f"{type(exc).__name__}: {exc}")
+
         # the report: it carries every leg and the readings
         _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha, core_log=parse_core_log(clean_core_text))
         verdict("the report carries each leg's exit line and device-memory timeline and the readings of the core's own log",
@@ -1658,7 +2092,7 @@ def self_test(part: str = "all") -> int:
             if leg_mod:
                 leg_mod({leg["id"]: leg for leg in legs})
             records = []
-            for leg in legs:
+            for index, leg in enumerate(legs, 1):
                 receipt = leg["receipt"]
                 receipt.pop("_path", None)
                 rel = Path("outputs") / "receipts" / f"{tag}_receipt_{leg['id']}.json"
@@ -1666,7 +2100,7 @@ def self_test(part: str = "all") -> int:
                     (root / rel).parent.mkdir(parents=True, exist_ok=True)
                     (root / rel).write_text(json.dumps(receipt), encoding="utf-8")
                 records.append({"id": leg["id"], "kind": leg["kind"], "tag": f"{tag}_{leg['id']}", "receipt": str(rel).replace("\\", "/"), "runlog": "x.log", "exit": leg["exit"],
-                                "host_memory_before": leg["host_memory_before"],
+                                "host_memory_before": leg["host_memory_before"], "poll_gauge": [f"poll_gauge_{index:04d}.json"],
                                 "job_record": ({"job_id": receipt.get("job_id"), "status": "cancelled", "cancel_latency_ms": 66.5} if leg["kind"] == "cancel" else None)})
             session["routes"]["provisional_file"] = "native_routes.provisional.json"
             return session, records
@@ -1683,6 +2117,9 @@ def self_test(part: str = "all") -> int:
             return judge_command(tag, legs_json)
 
         (sess_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
+        (sess_dir / GAUGE_DIR).mkdir()
+        for name, body in gauge_docs.items():
+            (sess_dir / GAUGE_DIR / name).write_text(json.dumps(body), encoding="utf-8")
         proc, files = command("cmd_clean")
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command reads a session record and its receipts, judges them, prints PASS, exits 0 and writes the check's own receipt (..._z251_cell_check_pass.json)",
@@ -1701,6 +2138,43 @@ def self_test(part: str = "all") -> int:
                 "[READ] who holds the card at each boundary" in proc.stdout and "[READ] everything but the core held at each dispatch: c1 2,582.0 MB" in proc.stdout
                 and (written.get("ledger_readings") or {}).get("worker_after_mb") == {"c1": 196.0, "c2": 796.0, "c3": 1396.0, "c4": 1996.0}
                 and [e.get("label") for e in (written.get("session") or {}).get("ledgers") or []] == [e["label"] for e in clean_session["ledgers"]], f"{proc.stdout[-500:]!r}")
+        verdict("the command prints the core's poll gauge per leg and the health views at the boundaries, and keeps both in its receipt",
+                "[READ] c1 the core's poll gauge (poll_gauge_0001.json): 6,120 asks" in proc.stdout and "[READ] c4 the cancel as the gauge saw it: the first yes was at \"between the video VAE's tiles\"" in proc.stdout
+                and "[READ] c2 the wait for that yes" in proc.stdout and "[READ] the worker's runtime view of the device beside the operating system's counter at each boundary" in proc.stdout
+                and ((((written.get("gauge_readings") or {}).get("legs") or {}).get("c4") or {}).get("cancel") or {}).get("site") == "between the video VAE's tiles"
+                and (written.get("gauge_readings") or {}).get("on") is True and len(written.get("runtime_views") or []) == 8
+                and (written.get("runtime_views") or [{}])[0].get("os_minus_runtime_mb") == 2400.0, f"{proc.stdout[-700:]!r}")
+        garbage_dir = root / "session_gauge_garbage"
+        garbage_dir.mkdir()
+        shutil.copyfile(prov_path, garbage_dir / "native_routes.provisional.json")
+        (garbage_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
+        (garbage_dir / GAUGE_DIR).mkdir()
+        for n in range(1, 5):
+            (garbage_dir / GAUGE_DIR / f"poll_gauge_{n:04d}.json").write_text("{ torn", encoding="utf-8")
+        garbage_session, garbage_records = prepare("cmd_gauge_garbage")
+        garbage_session["health_views"] = [None, 3, {"label": "before_c1", "read_ok": "yes"}]
+        (garbage_dir / "legs.json").write_text(json.dumps({**garbage_session, "ticket": "Z-251", "run_root": str(root), "legs": garbage_records}), encoding="utf-8")
+        proc_garbage, files_garbage = judge_command("cmd_gauge_garbage", garbage_dir / "legs.json")
+        verdict("a gauge that cannot be read and health views that are not views move nothing the judge decides: the verdict is still PASS with exit 0, and the readings say, per leg, that the "
+                "file is not JSON",
+                proc_garbage.returncode == 0 and "[VERDICT: PASS]" in proc_garbage.stdout and len(files_garbage) == 1
+                and proc_garbage.stdout.count("is not JSON, so there is no gauge reading for this leg") == 4
+                and "before_c1   the health endpoint did not answer" in proc_garbage.stdout,
+                f"exit {proc_garbage.returncode}: {proc_garbage.stdout[-500:]!r} {proc_garbage.stderr[-300:]!r}")
+        off_dir = root / "session_gauge_off"
+        off_dir.mkdir()
+        shutil.copyfile(prov_path, off_dir / "native_routes.provisional.json")
+        (off_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
+        off_session, off_records = prepare("cmd_gauge_off")
+        off_session["poll_gauge_on"] = False
+        for rec in off_records:
+            rec["poll_gauge"] = []
+        (off_dir / "legs.json").write_text(json.dumps({**off_session, "ticket": "Z-251", "run_root": str(root), "legs": off_records}), encoding="utf-8")
+        proc_off, files_off = judge_command("cmd_gauge_off", off_dir / "legs.json")
+        written_off = load_json(files_off[0]) if len(files_off) == 1 else {}
+        verdict("a session that ran with -NoPollGauge says so in the judge's readings and keeps that in the receipt, and its verdict is the one it would have had with the gauge",
+                proc_off.returncode == 0 and "[VERDICT: PASS]" in proc_off.stdout and "ran with -NoPollGauge, so there is no gauge reading" in proc_off.stdout
+                and "[READ] c1 the core's poll gauge (" not in proc_off.stdout and (written_off.get("gauge_readings") or {}).get("on") is False, proc_off.stdout[-500:])
         proc, files = command("cmd_slow_cancel", leg_mod=lambda by: by["c2"]["receipt"].update(cancel_latency_ms=300.0))
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command exits 1, prints FAIL and writes a fail receipt for a session with a red check",
@@ -1787,6 +2261,12 @@ def self_test(part: str = "all") -> int:
             verdict("-VaeCancelAt moves c4's trigger and -CancelAt moves c2's, each its own leg's and no other",
                     moved.returncode == 0 and moved_ids == ["c1", "c2", "c3", "c4"] and "--cancel-at denoise:5 " in moved_lines[1] + " " and "--cancel-at vae_decode:2 " in moved_lines[3] + " "
                     and "--cancel-at" not in moved_lines[0] and "--cancel-at" not in moved_lines[2], f"exit {moved.returncode}: {moved_ids} {[ln[-120:] for ln in moved_lines]}")
+            gauge_on, _gauge_on_lines, gauge_on_ids = dry_legs()
+            gauge_off, _gauge_off_lines, gauge_off_ids = dry_legs("-NoPollGauge")
+            verdict("-DryRun says the poll gauge is on by default and that -NoPollGauge turns it off, and neither changes a leg",
+                    gauge_on.returncode == 0 and "poll gauge: on, the core writes one file per job into the session's own poll_gauge folder (ZETHUS_POLL_GAUGE)" in gauge_on.stdout
+                    and gauge_off.returncode == 0 and "poll gauge: off (-NoPollGauge)" in gauge_off.stdout and "poll gauge: on" not in gauge_off.stdout
+                    and gauge_on_ids == gauge_off_ids == ["c1", "c2", "c3", "c4"], f"{gauge_on.stdout[-200:]!r} | {gauge_off.stdout[-120:]!r}")
             wrote = (ROOT / "Temp" / "gateway_session" / "selftest_dryrun_cell").exists()
             verdict("-DryRun writes no file (no session folder appears)", not wrote)
             errors = ps_parse_errors(script)
@@ -1830,6 +2310,25 @@ def self_test(part: str = "all") -> int:
         verdict("the session takes the card's per-process ledger before each job's runner and straight after it (before the gateway's record of the job is read), and keeps every one in the record",
                 "function Get-GpuLedger" in code and "gpu_ledger.py" in code and 0 <= before_at < code.find("$legExit = Invoke-Runner") < after_at < code.find("$jobRecord = Get-JobRecord $receipt")
                 and "ledgers = @($ledgers)" in code, f"before at {before_at}, after at {after_at}")
+        start_at = code.find('$core = Start-Process -FilePath "$bin\\zethus-core.exe"')
+        verdict("the core, and only the core, is started with ZETHUS_POLL_GAUGE: it names the poll_gauge folder under the session's own log, is set after the lease and before the core starts, "
+                "and is taken out of this process right after (the gateway and the worker start later and never hold it), and -NoPollGauge is the only way it is left unset",
+                f"$gaugeDir = Join-Path $log '{GAUGE_DIR}'" in code and "if (-not $NoPollGauge) {" in code
+                and 0 <= lease_at < code.find("$env:ZETHUS_POLL_GAUGE = $gaugeDir") < start_at < code.find("Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue") < code.find("if (-not (Start-Gateway))")
+                and "if ($gaugeDir) { $env:ZETHUS_POLL_GAUGE = $gaugeDir }" in code and "Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue" in code[code.rfind("finally {"):],
+                f"lease at {lease_at}, start at {start_at}")
+        verdict("each leg's gauge file is whatever the folder holds that it did not hold before the leg, looked for after the runner (and, for a slow disk, a few times), named in the leg's "
+                "record as poll_gauge, and the record says whether the gauge was on",
+                0 <= code.find("$legExit = Invoke-Runner") < code.find("$gaugeFiles = @()") < code.find("[void]$legs.Add(")
+                and "$gaugeFiles = @($gaugeNow | Where-Object { $gaugeSeen -notcontains $_ })" in code and "$gaugeSeen = @($gaugeSeen) + $gaugeFiles" in code
+                and "poll_gauge = @($gaugeFiles) })" in code and "poll_gauge_on = [bool]$gaugeDir" in code and "-Filter 'poll_gauge_*.json'" in code
+                and "Remove-Item -LiteralPath $stale.FullName" in code, "")
+        health_before, health_after = code.find('Get-HealthView "before_$($job.id)"'), code.find('Get-HealthView "after_$($job.id)"')
+        verdict("the gateway's health view is taken beside every ledger, under the same label, and kept in the record as health_views",
+                "function Get-HealthView([string]$label, [int]$port = 31100)" in code and "/api/v1/system/health" in code
+                and 0 <= before_at < health_before < code.find("$legExit = Invoke-Runner") < after_at < health_after < code.find("$jobRecord = Get-JobRecord $receipt")
+                and "health_views = @($healthViews)" in code and "$healthViews = New-Object System.Collections.ArrayList" in code,
+                f"ledger before at {before_at}, view at {health_before}; ledger after at {after_at}, view at {health_after}")
         verdict("the session digests files through .NET (Get-Sha256Hex) and never through Get-FileHash, which a Windows PowerShell started from PowerShell 7 does not have "
                 "(the Z-267 window's statement died inside the try block and took legs.json and the verdict with it)",
                 "function Get-Sha256Hex" in code and "Get-FileHash" not in code and code.count("Get-Sha256Hex ") >= 3,
@@ -1936,7 +2435,10 @@ def self_test(part: str = "all") -> int:
                 log_dir.mkdir()
                 shutil.copyfile(prov_path, log_dir / "native_routes.provisional.json")
                 adds = "".join(f"[void]$legs.Add([ordered]@{{ id = '{r['id']}'; kind = '{r['kind']}'; tag = '{r['tag']}'; receipt = '{r['receipt']}'; runlog = 'x.log'; exit = {r['exit']}; "
-                               "host_memory_before = [ordered]@{ available_gb = 37.1; free_gb = 3.3; standby_gb = 33.8; modified_gb = 0.1 } })\n" for r in records)
+                               f"host_memory_before = [ordered]@{{ available_gb = 37.1; free_gb = 3.3; standby_gb = 33.8; modified_gb = 0.1 }}; poll_gauge = @('{r['poll_gauge'][0]}') }})\n" for r in records)
+                health_adds = "".join(f"[void]$healthViews.Add([ordered]@{{ label = '{h['label']}'; read_ok = $true; vram_dedicated_used_mb = {h['vram_dedicated_used_mb']}; "
+                                      f"vram_dedicated_runtime_mb = {h['vram_dedicated_runtime_mb']}; vram_dedicated_os_mb = {h['vram_dedicated_os_mb']}; "
+                                      f"vram_dedicated_os_source = '{h['vram_dedicated_os_source']}'; vram_dedicated_os_age_s = {h['vram_dedicated_os_age_s']} }})\n" for h in clean_session["health_views"])
                 ledger_adds = ""                    # the ledgers as Get-GpuLedger gives them back: the file gpu_ledger.py wrote, read with Get-Content | ConvertFrom-Json
                 for entry in clean_session["ledgers"]:
                     ledger_file = log_dir / f"ledger_{entry['label']}.json"
@@ -1948,7 +2450,8 @@ def self_test(part: str = "all") -> int:
                       f"$geometry = [ordered]@{{ baseline = '{session['geometry']['baseline']}'; requested = '{session['geometry']['requested']}'; multiple = {CORE_SIZE_MULTIPLE} }}\n"
                       f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
                       "$psHost = [ordered]@{ edition = 'Desktop'; version = '5.1'; utility_module = '7.0.0.0 x' }\n$recordErrors = New-Object System.Collections.ArrayList\n"
-                      "$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n" + adds + ledger_adds + writer.group(0) + statement.group(0) + "\n")
+                      "$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n$healthViews = New-Object System.Collections.ArrayList\n"
+                      "$gaugeDir = 'S:\\gauge'\n" + adds + ledger_adds + health_adds + writer.group(0) + statement.group(0) + "\n")
                 made_json = run_ps(ps, "probe_legs.ps1")
                 legs_path = log_dir / "legs.json"
                 written = json.loads(legs_path.read_text(encoding="utf-8")) if legs_path.is_file() else {}
@@ -1962,6 +2465,11 @@ def self_test(part: str = "all") -> int:
                         and written["ledgers"][4]["roles"]["worker"]["dedicated_mb"] == clean_session["ledgers"][4]["roles"]["worker"]["dedicated_mb"]
                         and isinstance(written["ledgers"][0]["holders"], list) and written["ledgers"][0]["core_pid"] == session["core_pid"],
                         f"exit {made_json.returncode} {made_json.stderr[-300:]!r} {json.dumps(written)[:300]}")
+                verdict("the same statement carries the health views, whether the gauge was on, and each leg's gauge files, as lists and a boolean the judge reads",
+                        len(written.get("health_views") or []) == 8 and [h.get("label") for h in written.get("health_views") or []] == [entry["label"] for entry in clean_session["ledgers"]]
+                        and (written.get("health_views") or [{}])[0].get("vram_dedicated_runtime_mb") == 196.0 and (written.get("health_views") or [{}])[0].get("read_ok") is True
+                        and (written.get("health_views") or [{}])[-1].get("vram_dedicated_os_source") == "last_sample" and written.get("poll_gauge_on") is True
+                        and [leg.get("poll_gauge") for leg in written.get("legs", [])] == [[f"poll_gauge_{n:04d}.json"] for n in (1, 2, 3, 4)], json.dumps(written)[:300])
                 (log_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
                 proc, files = judge_command("cmd_ps", legs_path)
                 verdict("the judge passes the record the script's own statement wrote (PowerShell's JSON, read by the command)",
@@ -1976,7 +2484,8 @@ def self_test(part: str = "all") -> int:
                                "$failed = $false; $dirtyBackend = @(); $core = [pscustomobject]@{ Id = 7; HasExited = $false }; $coreStarted = ''; $freshExit = 0; $AllowStaleCore = $false\n"
                                "$CancelAt = 'denoise:3'; $VaeCancelAt = 'vae_decode:1'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'; $geometry = [ordered]@{ baseline = 'a'; requested = 'b'; multiple = 64 }\n"
                                "$zethusCleared = @(); $routeMode = 'provisional'; $provSha = 'p'; $repoShaBefore = 'r'; $repoRoutes = 'no_such_routes.json'\n"
-                               "$psHost = [ordered]@{ edition = 'Desktop' }\n$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n")
+                               "$psHost = [ordered]@{ edition = 'Desktop' }\n$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n"
+                               "$healthViews = New-Object System.Collections.ArrayList\n$gaugeDir = ''\n")
                     fail_dir = sess_dir / "ps_fail_log"
                     fail_dir.mkdir()
                     shutil.copyfile(prov_path, fail_dir / "native_routes.provisional.json")
@@ -1989,7 +2498,8 @@ def self_test(part: str = "all") -> int:
                             broken.returncode == 0 and "done failed=True" in broken.stdout and len(broken_record.get("record_errors") or []) == 3
                             and "no gateway log" in said and "route table could not be read" in said and "git diff exited" in said
                             and broken_record.get("shim_lines") == -1 and broken_record["routes"].get("repo_sha256_after") is None and broken_record.get("core_alive_at_end") is True
-                            and len(broken_record.get("legs") or []) == 4, f"exit {broken.returncode}: {broken.stdout[-200:]!r} {broken.stderr[-300:]!r} {said!r}")
+                            and len(broken_record.get("legs") or []) == 4 and broken_record.get("poll_gauge_on") is False and broken_record.get("health_views") == [],
+                            f"exit {broken.returncode}: {broken.stdout[-200:]!r} {broken.stderr[-300:]!r} {said!r}")
                     judged, judged_files = judge_command("cmd_ps_fail", fail_dir / "legs.json")
                     verdict("the judge runs on that record, fails it, and names the failed reads",
                             judged.returncode == 1 and "[VERDICT: FAIL]" in judged.stdout and "[FAIL] the session's record was written without a failed read" in judged.stdout
@@ -2050,6 +2560,94 @@ def self_test(part: str = "all") -> int:
                             len(got) == 6 and json.loads(got[0]) == want and json.loads(got[1]) == want and got[2:] == ["null"] * 4, f"{got!r} {probe.stderr[-200:]!r}")
                 finally:
                     gateway.shutdown()
+            health_fn = re.search(r"(?s)function Get-HealthView.*?\r?\n\}\r?\n", text)
+            if health_fn is None:
+                verdict("Get-HealthView is defined in the script", False)
+            else:
+                import http.server
+                import threading
+
+                class HealthHandler(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):                                   # a gateway that publishes the device's health, or one that errors
+                        ok = self.path == "/api/v1/system/health" and not getattr(self.server, "broken", False)
+                        body = json.dumps({"status": "ok", "vram_dedicated_used_mb": 4606.0, "vram_dedicated_runtime_mb": 1996.0, "vram_dedicated_os_mb": 4606.0,
+                                           "vram_dedicated_os_source": "live", "vram_dedicated_os_age_s": 0.4, "other": {"x": 1}} if ok else {"detail": "broken"}).encode()
+                        self.send_response(200 if ok else 500)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *_args):
+                        pass
+
+                healthy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+                erring = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+                erring.broken = True
+                for server in (healthy, erring):
+                    threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    probe = run_ps(health_fn.group(0) + f"$a = Get-HealthView 'before_c1' {healthy.server_address[1]}\n$b = Get-HealthView 'after_c1' {erring.server_address[1]}\n"
+                                   "$c = Get-HealthView 'before_c2' 1\nforeach ($r in @($a, $b, $c)) { ConvertTo-Json -Compress -InputObject $r }\n", "probe_health.ps1")
+                    got = []
+                    for line in probe.stdout.strip().splitlines()[-3:]:
+                        try:
+                            got.append(json.loads(line))
+                        except ValueError:
+                            got.append(None)
+                    verdict("Get-HealthView, run as written against a gateway, returns the five figures the endpoint publishes under the boundary's label, and for a gateway that answers with an error "
+                            "or is not there a row that says read_ok false and keeps none",
+                            got == [{"label": "before_c1", "read_ok": True, "vram_dedicated_used_mb": 4606.0, "vram_dedicated_runtime_mb": 1996.0, "vram_dedicated_os_mb": 4606.0,
+                                     "vram_dedicated_os_source": "live", "vram_dedicated_os_age_s": 0.4},
+                                    {"label": "after_c1", "read_ok": False}, {"label": "before_c2", "read_ok": False}], f"{got!r} {probe.stderr[-200:]!r}")
+                finally:
+                    healthy.shutdown()
+                    erring.shutdown()
+            start_block = re.search(r"(?s)    \$gaugeDir = ''\r?\n    if \(-not \$NoPollGauge\) \{.*?\r?\n    \}\r?\n    \$gaugeSeen = @\(\)\r?\n", text)
+            collect_block = re.search(r"(?s)        \$gaugeFiles = @\(\)\r?\n        if \(\$gaugeDir\) \{\r?\n.*?\r?\n        \}\r?\n", text)
+            if start_block is None or collect_block is None:
+                verdict("the poll gauge's start-up block and its per-leg collection are in the script", False, f"start {'found' if start_block else 'missing'}, collection {'found' if collect_block else 'missing'}")
+            else:
+                session_log = root / "gauge_session_log"
+                (session_log / GAUGE_DIR).mkdir(parents=True)
+                (session_log / GAUGE_DIR / "poll_gauge_0001.json").write_text("{}", encoding="utf-8")       # an earlier run's file under this tag
+                (session_log / GAUGE_DIR / "notes.txt").write_text("keep", encoding="utf-8")
+                tail = "ConvertTo-Json -Compress ([ordered]@{ dir = [string]$gaugeDir; seen = @($gaugeSeen) })\n"
+                listing = "@(Get-ChildItem -LiteralPath $gaugeDir -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) | ForEach-Object { 'FILE=' + $_ }\n"
+                started = run_ps(f"$log = '{session_log}'\n$NoPollGauge = $false\n" + start_block.group(0) + tail + listing, "probe_gauge_start.ps1")
+                started_lines = started.stdout.strip().splitlines()
+                started_doc = last_json(started, 1 + len([ln for ln in started_lines if ln.startswith("FILE=")]))
+                fresh_log = root / "gauge_session_fresh"
+                fresh_log.mkdir()
+                fresh = run_ps(f"$log = '{fresh_log}'\n$NoPollGauge = $false\n" + start_block.group(0) + tail, "probe_gauge_fresh.ps1")
+                bare_log = root / "gauge_session_bare"
+                bare_log.mkdir()
+                skipped = run_ps(f"$log = '{bare_log}'\n$NoPollGauge = $true\n" + start_block.group(0) + tail, "probe_gauge_skip.ps1")
+                verdict("the start-up block, run as written, makes the poll_gauge folder under the session's log, takes an earlier run's gauge files out of it (and nothing else), and leaves the "
+                        "folder alone and the directory empty under -NoPollGauge",
+                        started.returncode == 0 and started_doc.get("dir") == str(session_log / GAUGE_DIR) and started_doc.get("seen") == []
+                        and [ln for ln in started_lines if ln.startswith("FILE=")] == ["FILE=notes.txt"]
+                        and skipped.returncode == 0 and last_json(skipped).get("dir") == "" and not (bare_log / GAUGE_DIR).exists()
+                        and fresh.returncode == 0 and (fresh_log / GAUGE_DIR).is_dir(),
+                        f"{started.stdout[-300:]!r} {started.stderr[-200:]!r} | {skipped.stdout[-200:]!r}")
+                collect_dir = root / "gauge_collect"
+                collect_dir.mkdir()
+                put = lambda n: f"Set-Content -LiteralPath '{collect_dir / f'poll_gauge_{n:04d}.json'}' -Value '{{}}'\n"  # noqa: E731
+                late = (f"Start-Process -FilePath cmd.exe -ArgumentList '/c', 'ping -n 2 127.0.0.1 >nul & echo {{}}> \"{collect_dir / 'poll_gauge_0002.json'}\"' -WindowStyle Hidden\n")
+                block = collect_block.group(0)
+                probe = run_ps(f"$gaugeDir = '{collect_dir}'\n$gaugeSeen = @()\n" + put(1) + block + "$one = @($gaugeFiles)\n"       # leg 1: the core's first file
+                               + block + "$two = @($gaugeFiles)\n"                                                                      # leg 2: the core wrote none, and the wait ends
+                               + late + block + "$three = @($gaugeFiles)\n"                                                             # leg 3: its file lands a second after the run ended
+                               + put(3) + put(4) + block + "$four = @($gaugeFiles)\n"                                                   # a leg after which the folder holds two new ones
+                               + "$gaugeDir = ''\n" + block + "$off = @($gaugeFiles)\n"                                                 # the gauge off: nothing looked for
+                               + "ConvertTo-Json -Compress ([ordered]@{ one = @($one); two = @($two); three = @($three); four = @($four); off = @($off); seen = @($gaugeSeen) })\n",
+                               "probe_gauge_collect.ps1")
+                got = last_json(probe)
+                verdict("the per-leg collection, run as written, names the file each leg's job wrote (whatever the folder did not hold before the leg), waits for one that lands late, names none for a leg "
+                        "that wrote none, names two in order when two appeared, and looks for nothing when the gauge is off",
+                        probe.returncode == 0 and got == {"one": ["poll_gauge_0001.json"], "two": [], "three": ["poll_gauge_0002.json"], "four": ["poll_gauge_0003.json", "poll_gauge_0004.json"],
+                                                          "off": [], "seen": ["poll_gauge_0001.json", "poll_gauge_0002.json", "poll_gauge_0003.json", "poll_gauge_0004.json"]},
+                        f"{got!r} {probe.stdout[-300:]!r} {probe.stderr[-300:]!r}")
             memory = re.search(r"(?s)function Get-HostMemory \{.*?\r?\n\}\r?\n", text)
             if memory is None:
                 verdict("Get-HostMemory is defined in the script", False)
@@ -2173,6 +2771,8 @@ def main() -> int:
     roots = list(args.root) + [run_root, ROOT] + [Path(leg["receipt"]["_path"]).resolve().parents[2] for leg in legs]
     checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha, core_log=core_log)
     report["core_log"] = {"file": str(core_log_file), "present": core_log_file.is_file(), "jobs": sorted(core_log)}
+    report["gauge_readings"] = gauge_readings(doc["legs"], session_dir / GAUGE_DIR, report["core_readings"], doc.get("poll_gauge_on"))
+    report["runtime_views"] = runtime_views(doc.get("health_views"))
     print()
     for name, ok, detail in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
@@ -2184,7 +2784,11 @@ def main() -> int:
         print(line)
     for line in core_reading_lines(report["core_readings"]):
         print(line)
+    for line in gauge_lines(report["gauge_readings"]):
+        print(line)
     for line in ledger_lines(report["ledger_readings"]):
+        print(line)
+    for line in runtime_view_lines(report["runtime_views"]):
         print(line)
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.cell-check/1", "created": datetime.now().isoformat(timespec="seconds"), "session": {**session, "tag": doc.get("tag")},

@@ -25,6 +25,12 @@
 # the facts an ACQUIRE INTENT quotes, read by the script that will rely on them. -DryRun prints the plan and exits 0 without a lease, a process, a file
 # or a look at the machine's state; cell_check.py's self-test runs it, so the command lines cannot drift from the baseline.
 #
+# The poll gauge (Z-267, F1). The core is started with ZETHUS_POLL_GAUGE naming <log>\poll_gauge, and writes one file there as each job ends (poll_gauge_0001.json, ... in the
+# order its jobs began): how many times the job asked whether to stop, the longest stretch between two asks and the two places it lay between, and for a cancel where the first
+# yes was seen and how long the run took to end after it. Each leg's record names its file (poll_gauge) and cell_check.py reads it beside the core's own log: a reading, never a
+# verdict, and the gauge changes nothing a job does. -NoPollGauge leaves it off. At every ledger boundary the gateway's own health endpoint is read too (health_views): the
+# worker's runtime view of the device beside the operating system's counter.
+#
 # Where it runs. -RunRoot names the tree whose gateway, caches, outputs and logs the session uses: the MAIN checkout by default, because the gateway's
 # worker imports transformers, which imports flash_attn, which makes triton compile with MSVC at the first import, and only the main checkout's
 # Temp\triton-cache holds a build that works (found by the Z-188 session). The lease comes from the shared checkout's gpu_lease.py either way. The
@@ -49,6 +55,7 @@ param(
     [switch]$NoCancel,                # leave c2 out (a debugging run: cell_check.py then fails the session, a partial run is not the proof)
     [switch]$NoRepeat,                # leave c3 out (the same)
     [switch]$NoVaeCancel,             # leave c4 out (the same)
+    [switch]$NoPollGauge,             # leave the core's poll gauge off (on by default: one file per core job in <log>\poll_gauge, read by the judge, never judged)
     [switch]$InTreeRoutes,            # use the repository's own route table (the promotion has been made)
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
     [switch]$PreflightOnly,           # run every check before the lease, then exit: no lease, no process
@@ -127,6 +134,7 @@ if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "cell $Cell ($($def.ticket)), tag $Tag, route table: $(if ($InTreeRoutes) { 'the repository''s own (in-tree)' } else { 'a provisional copy with the family promoted' })"
     foreach ($job in $plan) { "leg $($job.id) [$($job.kind)]: python $((Get-RunnerArgs $job.kind "${Tag}_$($job.id)" $job.cancel_at) -join ' ')" }
+    "poll gauge: $(if ($NoPollGauge) { 'off (-NoPollGauge)' } else { 'on, the core writes one file per job into the session''s own poll_gauge folder (ZETHUS_POLL_GAUGE)' })"
     exit 0
 }
 
@@ -350,6 +358,21 @@ function Get-JobRecord([string]$receiptFile, [int]$port = 31100) {
     } catch { return $null }
 }
 
+function Get-HealthView([string]$label, [int]$port = 31100) {
+    # The worker's view of the device beside the operating system's counter, as the gateway publishes both (GET /api/v1/system/health): vram_dedicated_runtime_mb is what the
+    # worker's own runtime says it holds, vram_dedicated_os_mb the counter the guard and the lease judge, vram_dedicated_os_source how fresh that counter is (live, last_sample,
+    # unavailable), vram_dedicated_os_age_s its age, vram_dedicated_used_mb the larger of the two. Kept at every ledger boundary under the same label (Z-267, msg-099 section 2):
+    # the runtime view against the counter is what separates what the worker's runtime holds from what the system has booked to it. A reading that could not be made is still a row
+    # (read_ok false), and nothing is judged on it.
+    $row = [ordered]@{ label = $label; read_ok = $false }
+    try {
+        $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/system/health" -TimeoutSec 10 -ErrorAction Stop
+        $row['read_ok'] = $true
+        foreach ($key in 'vram_dedicated_used_mb', 'vram_dedicated_runtime_mb', 'vram_dedicated_os_mb', 'vram_dedicated_os_source', 'vram_dedicated_os_age_s') { $row[$key] = $health.$key }
+    } catch { $row['read_ok'] = $false }
+    return $row
+}
+
 function Get-GpuLedger([string]$label) {
     # Who holds the card at this moment, by process (gpu_ledger.py: the per-process counters the lease reads, each process named by its part in the session: core, gateway, worker,
     # shell, other). Kept at every leg boundary: what the other tenants held is what separates one session's shared-memory reading from another's (Z-268), and the worker's
@@ -367,10 +390,19 @@ function Get-GpuLedger([string]$label) {
 $core = $null; $failed = $false
 $legs = New-Object System.Collections.ArrayList
 $ledgers = New-Object System.Collections.ArrayList
+$healthViews = New-Object System.Collections.ArrayList
 try {
     Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_CKPTS_DIR = $CkptsDir
+    # The core's poll gauge: a folder of the session's own, emptied of an earlier run's files (the core numbers its files from 0001 each time it starts), named for the core alone.
+    $gaugeDir = ''
+    if (-not $NoPollGauge) {
+        $gaugeDir = Join-Path $log 'poll_gauge'
+        New-Item -ItemType Directory -Force -Path $gaugeDir | Out-Null
+        foreach ($stale in @(Get-ChildItem -LiteralPath $gaugeDir -Filter 'poll_gauge_*.json' -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $stale.FullName -Force -ErrorAction SilentlyContinue }
+    }
+    $gaugeSeen = @()
     # c1 must be a text-cache miss (the worker's encoder runs). An entry an earlier run left (the first live attempt at this cell wrote one before the core refused its
     # size) would make it a hit, and cell_check.py would fail the session after the lease was spent. The cell's cache directory is set aside, never deleted: the engine
     # makes a fresh one, c1 writes its entry, c3 reads it.
@@ -382,9 +414,11 @@ try {
     }
     $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+    if ($gaugeDir) { $env:ZETHUS_POLL_GAUGE = $gaugeDir }
     $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
         -RedirectStandardOutput "$log\core_stdout.log" -RedirectStandardError "$log\core_stderr.log" -PassThru -WindowStyle Hidden
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     "core pid $($core.Id)"
     $coreStarted = ''
     try { $coreStarted = $core.StartTime.ToString('o') } catch { $coreStarted = '' }
@@ -416,15 +450,28 @@ try {
         $memBefore = Get-HostMemory
         if ($memBefore) { "host memory before $($job.id): available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB, modified $($memBefore.modified_gb) GB" }
         [void]$ledgers.Add((Get-GpuLedger "before_$($job.id)"))
+        [void]$healthViews.Add((Get-HealthView "before_$($job.id)"))
         $legExit = Invoke-Runner $job.kind $jobTag $runLog $job.cancel_at
         "runner exit: $legExit"
         [void]$ledgers.Add((Get-GpuLedger "after_$($job.id)"))
+        [void]$healthViews.Add((Get-HealthView "after_$($job.id)"))
         $receipt = ''
         $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
         if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
         $jobRecord = $null
         if ($receipt) { $jobRecord = Get-JobRecord $receipt }
-        [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore; job_record = $jobRecord })
+        # The leg's gauge file: whatever the folder holds now that it did not before the leg. The core writes it as the job ends, before it reports the end; the wait below is for a slow disk.
+        $gaugeFiles = @()
+        if ($gaugeDir) {
+            for ($attempt = 0; $attempt -lt 6 -and $gaugeFiles.Count -eq 0; $attempt++) {
+                if ($attempt -gt 0) { Start-Sleep -Milliseconds 500 }
+                $gaugeNow = @(Get-ChildItem -LiteralPath $gaugeDir -Filter 'poll_gauge_*.json' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.Name })
+                $gaugeFiles = @($gaugeNow | Where-Object { $gaugeSeen -notcontains $_ })
+            }
+            $gaugeSeen = @($gaugeSeen) + $gaugeFiles
+        }
+        [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore; job_record = $jobRecord
+                                    poll_gauge = @($gaugeFiles) })
         if ($legExit -ne 0 -or -not $receipt) {
             $failed = $true
             # A cancel leg that wrote its receipt and left the core alive (the live attempt at this cell: unwound in 541 ms against a 250 ms bound) has not hurt the core or the
@@ -463,6 +510,8 @@ try {
                 routes = [ordered]@{ mode = $routeMode; state = 'e2e_verified'; provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha
                                      repo_sha256_before = $repoShaBefore; repo_sha256_after = $repoShaAfter }
                 ledgers = @($ledgers)
+                health_views = @($healthViews)
+                poll_gauge_on = [bool]$gaugeDir
                 legs = @($legs) }) | ConvertTo-Json -Depth 6)
     } catch {
         # the whole record would not serialize: a short one the judge can still read, with the reason in it, so that a verdict comes out and it is red
@@ -491,7 +540,7 @@ finally {
     foreach ($leg in $legs) { "receipt $($leg.id): $($leg.receipt)" }
     python $lease release --agent cursor
     python $lease status 2>&1 | Out-File "$log\lease_status_after.txt"
-    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_ROUTES -ErrorAction SilentlyContinue
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_ROUTES, Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     "session done; failed=$failed; logs: $log"
 }
 if ($failed) { exit 1 }
