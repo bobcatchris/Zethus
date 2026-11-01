@@ -12,6 +12,10 @@ Verifies:
    workflow. The studio sources and the dev scripts do not know it exists, the gateway serves the studio
    only when asked, the wrapper never restarts a running engine (Rule 1) and its build stays on S:.
    Static scan, no cargo needed. Passes trivially when src-tauri/ is absent.
+6. Frontend behaviour probes (Z-300): the node probes that pin the Studio's failure behaviour
+   (probe_catalogue_degraded, probe_block_bytes_option, probe_h3_rack, probe_attention_telemetry_ui)
+   run as a gate, so a probe cannot rot ungated the way probe_attention_telemetry_ui once did.
+   Each probe is judged on its exit code under a timeout; node is required (stage 1 needs it too).
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -25,6 +29,7 @@ import json
 import os
 import py_compile
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -60,7 +65,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/5] Frontend Build & Typecheck ---")
+    print("\n--- [1/6] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -85,7 +90,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/5] Backend Syntax & Compilation ---")
+    print("\n--- [2/6] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -101,7 +106,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/5] Brand Purity Scan ---")
+    print("\n--- [3/6] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -148,7 +153,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/5] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/6] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -239,7 +244,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/5] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/6] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -295,17 +300,67 @@ def check_desktop_isolation():
     return True
 
 
+# Z-300: the node probes that pin the Studio's failure behaviour. They gate because an ungated
+# probe rots: probe_attention_telemetry_ui drifted unrun until it was found broken, and
+# probe_block_bytes_option's merge check crashed unexecuted at 14:08 on 2026-11-01. Each probe is
+# judged on its exit code; the timeout turns the no-deadline mutant's hang into a named failure
+# instead of a hung gate.
+NODE_PROBES = (
+    "probe_catalogue_degraded.mjs",
+    "probe_block_bytes_option.mjs",
+    "probe_h3_rack.mjs",
+    "probe_attention_telemetry_ui.mjs",
+)
+NODE_PROBE_TIMEOUT_S = 240
+
+
+def check_node_probes():
+    print("\n--- [6/6] Frontend Behaviour Probes (node, Z-300) ---")
+    node = shutil.which("node")
+    if not node:
+        log("node is not on PATH: the frontend probes cannot run (stage 1 needs node too; a gate "
+            "that cannot run its probes is red, not silent)", ok=False)
+        return False
+    failed = False
+    for name in NODE_PROBES:
+        probe = ROOT / "tools" / "ops" / name
+        if not probe.is_file():
+            log(f"{name}: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
+            failed = True
+            continue
+        try:
+            res = subprocess.run([node, str(probe)], cwd=str(ROOT), capture_output=True,
+                                 text=True, timeout=NODE_PROBE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            log(f"{name}: exceeded {NODE_PROBE_TIMEOUT_S} s and was killed (a probe that hangs is the "
+                f"defect this stage exists to catch)", ok=False)
+            failed = True
+            continue
+        tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+        if res.returncode != 0:
+            log(f"{name}: exit {res.returncode}", ok=False)
+            for line in tail[-8:]:
+                print(f"       {line}")
+            failed = True
+        else:
+            log(f"{name}: {tail[-1] if tail else 'exit 0'}")
+    if failed:
+        return False
+    log(f"All {len(NODE_PROBES)} node probes passed.")
+    return True
+
+
 def main():
     args = sys.argv[1:]
     skip_frontend = "--skip-frontend" in args
     if [a for a in args if a != "--skip-frontend"]:
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
-              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all five stages)")
+              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all six stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/5] Frontend Build & Typecheck ---")
-        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other four stages run)")
+        print("\n--- [1/6] Frontend Build & Typecheck ---")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other five stages run)")
         f_ok = True
     else:
         f_ok = check_frontend()
@@ -313,9 +368,15 @@ def main():
     p_ok = check_brand_purity()
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
+    if skip_frontend:
+        print("\n--- [6/6] Frontend Behaviour Probes (node, Z-300) ---")
+        log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
+        n_ok = True
+    else:
+        n_ok = check_node_probes()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok:
-        print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok:
+        print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
         print("[VERDICT: RED] CI checks failed. Resolve issues before landing.")
