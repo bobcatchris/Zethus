@@ -831,6 +831,13 @@ def group_l(lab: Lab, land_py: Path) -> None:
     holds("L5b", "the same nine paths land when every directory is named",
           lambda: code == 0 and rec["verdict"] == "landed")
 
+    repo = lab.repo("letter_case")
+    lab.slice(repo, "swarm/lane-x/z900", {"MAILBOX.md": "mail2\n", "src/b.txt": "b1\n"},
+              subject="mailbox: src/b.txt carried with a letter", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L7", "the letter files are named in any case the fleet writes them (mailbox:/board: subjects name MAILBOX.md/BOARD.md)",
+          lambda: code == 0 and rec["verdict"] == "landed" and rec["naming"]["unnamed"] == [])
+
     repo = lab.repo("replay_not_judged")
     lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"}, subject="src/b.txt: offered", name_paths=False)
     letter(repo, 7)          # a main-side letter commit whose subject names no MAILBOX.md token beyond the stem

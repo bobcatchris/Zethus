@@ -181,7 +181,8 @@ def path_named(path: str, message: str) -> bool:
     if path in message:
         return True
     if path in LETTER_FILE_TOKENS:
-        return any(tok in message for tok in LETTER_FILE_TOKENS[path])
+        upper = message.upper()
+        return any(tok in upper for tok in LETTER_FILE_TOKENS[path])
     if path.rsplit("/", 1)[-1] in message:
         return True
     parts = path.split("/")[:-1]
