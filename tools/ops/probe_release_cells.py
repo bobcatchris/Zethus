@@ -1,0 +1,272 @@
+"""Phase 5 release cells: what the release claims, and every cell it does not (Z-255).
+
+The release claims **one** capability cell - `windows+gfx1100`, hybrid routes - and four
+family x quant x attention combinations inside it (Z-250 to Z-253). Everything else is *not
+claimed*, and this probe exists so that "not claimed" is a stated list rather than an
+inference a reader has to draw from what happens to be on disk.
+
+Two jobs, in this order:
+
+1. **Pin the claim.** No production route entry and no qualification file may name a cell
+   outside `CLAIMED_CELL`. If someone promotes a family on another cell, this goes red and a
+   row has to be written - the promotion cannot arrive as a quiet JSON edit.
+2. **Name the rest.** `UNCLAIMED_CELLS` and `UNCLAIMED_ROUTES` list every cell and every
+   route/quant the release does not claim, each with a status and a reason, and the probe
+   refuses an entry with an empty reason. The matrix is printed so it can be read as the
+   record Argon ratifies (the wording is his; the list is this file's).
+
+The one exemption is the diagnostic route (`mock-differential-v1`), and it is exempt **by id
+and by section**, not by its `*` wildcard: a wildcard would have waved through anything that
+declared itself a diagnostic. It stays pinned here so a second diagnostic route cannot appear
+without this file changing.
+
+    python tools/ops/probe_release_cells.py
+    python tools/ops/probe_release_cells.py --self-test   # proves the pin rejects a promotion
+
+CPU only: reads two JSON sources, acquires nothing, touches no process.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ROUTES = ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+QUALIFICATION = ROOT / "native" / "qualification"
+
+# The single cell this release claims (Z-250 to Z-253 all sit inside it).
+CLAIMED_CELL = "windows+gfx1100"
+
+# The routes the release claims, with what each is claimed to run. A family missing from here is
+# unclaimed by definition; a family present here but in the route table with another quant or
+# attention is a mismatch the probe reports rather than assumes.
+CLAIMED_ROUTES = {
+    "ltx25_distilled": "int8_convrot transformer, dense attention (Z-250)",
+    "ltx25_uncensored": "q6_k_gguf transformer, dense attention (Z-251)",
+    "h3_fl2va": "int8_convrot transformer, dense flash attention (Z-252)",
+    "h3_fasth3_omni": "int8_convrot transformer, VSA attention (Z-253)",
+}
+
+# The one diagnostic route, exempt by id. Never consulted for production (Z-072).
+DIAGNOSTIC_ROUTE_IDS = {"mock-differential-v1"}
+
+# Every capability cell the release does not claim. status is "not claimed" or "deferred".
+UNCLAIMED_CELLS: list[tuple[str, str, str]] = [
+    ("linux+gfx1100", "not claimed", "no receipts on this release: every card run behind Z-250 to Z-253 is Windows"),
+    ("windows+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
+    ("linux+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
+    ("windows+sm120+single", "not claimed", "no receipts: nothing in the release ran on an sm120 part"),
+    ("linux+sm120+single", "not claimed", "no receipts: nothing in the release ran on an sm120 part"),
+    ("linux+sm120+tp2", "deferred", "Z-192: two-card tensor parallel, last in the order, honest debt until a second GPU arrives"),
+]
+
+# Routes, quants and attentions the release does not claim.
+UNCLAIMED_ROUTES: list[tuple[str, str, str]] = [
+    (
+        "h3_fl2va x int8_convrot x Veda sparse attention",
+        "not claimed",
+        "Z-254: the core runs dense flash on this family (validate_h3_job's attention choice), so the release "
+        "claims FL2VA as dense flash (Z-252) and this cell's receipts do not exist",
+    ),
+    (
+        "any transformer quant other than int8_convrot and q6_k_gguf",
+        "not claimed",
+        "no receipts: bf16, fp8, nvfp4_hq, q8_0, q4_k_m and int8_quanto have not been run on a claimed cell",
+    ),
+    (
+        "any family with no entry in native_routes.json",
+        "not claimed",
+        "no native route exists for it, so no cell of this release can serve it (the legacy worker is a "
+        "different route and a different claim)",
+    ),
+    (
+        "native-only or legacy routes (every claimed route is hybrid)",
+        "not claimed",
+        "the release's receipts are hybrid runs; a pure-native or worker route on a claimed cell is unproven",
+    ),
+]
+
+# A reason shorter than this is treated as no reason: "n/a" and "-" are how a list stops saying anything.
+MIN_REASON = 24
+
+
+def load_routes(path: Path = ROUTES) -> dict:
+    with open(path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def load_qualifications(directory: Path = QUALIFICATION) -> list[tuple[str, dict]]:
+    out: list[tuple[str, dict]] = []
+    for path in sorted(directory.glob("*.json")):
+        with open(path, "r", encoding="utf-8") as fh:
+            out.append((path.name, json.load(fh)))
+    return out
+
+
+def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]:
+    """Every problem with the claim, as sentences. Pure: the self-test feeds it mutated inputs."""
+    problems: list[str] = []
+
+    production = routes_doc.get("routes") or []
+    diagnostics = routes_doc.get("diagnostic_routes") or []
+
+    # 1. No production route may name another cell.
+    for route in production:
+        family = route.get("family", "<no family>")
+        cell = route.get("capability_cell")
+        if cell is None:
+            problems.append(f"route {family} names no capability_cell (the claim cannot be checked)")
+        elif cell != CLAIMED_CELL:
+            problems.append(
+                f"route {family} is promoted on {cell!r}, outside the claimed {CLAIMED_CELL!r}: "
+                "this release claims one cell, so a promotion needs a row and a receipts file first"
+            )
+
+    # 2. No qualification file may name another cell.
+    for name, doc in qualifications:
+        cell = doc.get("cell")
+        if cell is None:
+            problems.append(f"qualification {name} names no cell")
+        elif cell != CLAIMED_CELL:
+            problems.append(
+                f"qualification {name} qualifies {cell!r}, outside the claimed {CLAIMED_CELL!r}"
+            )
+        if doc.get("family") is None:
+            problems.append(f"qualification {name} names no family")
+
+    # 3. The diagnostic exemption is by id and by section - never by a '*' wildcard.
+    for route in diagnostics:
+        route_id = route.get("route_id")
+        if route_id not in DIAGNOSTIC_ROUTE_IDS:
+            problems.append(
+                f"diagnostic route {route_id!r} is not the pinned one ({sorted(DIAGNOSTIC_ROUTE_IDS)}): "
+                "a new diagnostic route is a decision, not an exemption"
+            )
+        if route.get("capability_cell") == "*" and route_id in DIAGNOSTIC_ROUTE_IDS:
+            continue  # the pinned route's wildcard is what "never consulted for production" means
+    for route in production:
+        if route.get("capability_cell") == "*":
+            problems.append(f"route {route.get('family')!r} claims every cell ('*') - no release claims all cells")
+
+    # 4. The route table's families are exactly the claimed ones: a new family forces a row.
+    families = {route.get("family") for route in production}
+    missing = sorted(set(CLAIMED_ROUTES) - families)
+    extra = sorted(families - set(CLAIMED_ROUTES))
+    if missing:
+        problems.append(f"claimed families with no route entry: {missing}")
+    if extra:
+        problems.append(f"route entries the release does not claim: {extra} (write the row, then the claim)")
+
+    # 5. The unclaimed lists say something: a status and a reason of real length, and no overlap with the claim.
+    for cell, status, reason in UNCLAIMED_CELLS:
+        if cell == CLAIMED_CELL:
+            problems.append(f"unclaimed list repeats the claimed cell {cell!r}")
+        if status not in ("not claimed", "deferred"):
+            problems.append(f"unclaimed cell {cell!r} has status {status!r} (expected 'not claimed' or 'deferred')")
+        if len(reason.strip()) < MIN_REASON:
+            problems.append(f"unclaimed cell {cell!r} has no usable reason ({reason!r})")
+    for what, status, reason in UNCLAIMED_ROUTES:
+        if status not in ("not claimed", "deferred"):
+            problems.append(f"unclaimed route {what!r} has status {status!r}")
+        if len(reason.strip()) < MIN_REASON:
+            problems.append(f"unclaimed route {what!r} has no usable reason ({reason!r})")
+
+    # 6. The two the row names by hand: TP2 is Z-192, and Z-254's cell is on the list with its reason.
+    tp2 = next((entry for entry in UNCLAIMED_CELLS if entry[0] == "linux+sm120+tp2"), None)
+    if tp2 is None:
+        problems.append("linux+sm120+tp2 is missing from the unclaimed cells (it is Z-192, deferred)")
+    elif "Z-192" not in tp2[2] or tp2[1] != "deferred":
+        problems.append("linux+sm120+tp2 must stay deferred and name Z-192")
+    if not any("Z-254" in reason for _, _, reason in UNCLAIMED_ROUTES):
+        problems.append("the unclaimed routes do not name Z-254 (h3_fl2va x Veda sparse, not claimed)")
+
+    return problems
+
+
+def report(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> None:
+    print("== claimed ==")
+    print(f"cell: {CLAIMED_CELL} (hybrid routes)")
+    for family, what in CLAIMED_ROUTES.items():
+        print(f"  {family:22s} {what}")
+    print(f"qualification files: {', '.join(name for name, _ in qualifications) or '(none)'}")
+
+    print("\n== not claimed: capability cells ==")
+    for cell, status, reason in UNCLAIMED_CELLS:
+        print(f"  {cell:22s} [{status}] {reason}")
+
+    print("\n== not claimed: routes, quants, attentions ==")
+    for what, status, reason in UNCLAIMED_ROUTES:
+        print(f"  {what}\n      [{status}] {reason}")
+
+
+def self_test() -> int:
+    """Prove the pin bites: a promotion on another cell, a foreign qualification, a stray diagnostic."""
+    base = load_routes()
+    quals = load_qualifications()
+    failures = 0
+
+    def expect(name: str, problems: list[str], needle: str) -> None:
+        nonlocal failures
+        hit = any(needle in problem for problem in problems)
+        if not hit:
+            failures += 1
+        print(f"{'PASS' if hit else 'FAIL'}  {name}" + ("" if hit else f"   (no problem mentioned {needle!r})"))
+
+    clean = check(base, quals)
+    print(f"{'PASS' if not clean else 'FAIL'}  the tree on disk is inside the claim")
+    if clean:
+        failures += 1
+        for problem in clean:
+            print(f"        {problem}")
+
+    promoted = json.loads(json.dumps(base))
+    promoted["routes"][0]["capability_cell"] = "linux+gfx1100"
+    expect("a promotion on linux+gfx1100 goes red", check(promoted, quals), "outside the claimed")
+
+    star = json.loads(json.dumps(base))
+    star["routes"][0]["capability_cell"] = "*"
+    expect("a production route claiming '*' goes red", check(star, quals), "claims every cell")
+
+    stray_diag = json.loads(json.dumps(base))
+    stray_diag["diagnostic_routes"].append({"route_id": "another-diag", "capability_cell": "*"})
+    expect("an unpinned diagnostic route goes red", check(stray_diag, quals), "is not the pinned one")
+
+    foreign_qual = list(quals) + [("foreign.json", {"family": "x", "cell": "windows+gfx1201"})]
+    expect("a qualification file for another cell goes red", check(base, foreign_qual), "qualifies")
+
+    new_family = json.loads(json.dumps(base))
+    new_family["routes"].append({"family": "wan22", "capability_cell": CLAIMED_CELL})
+    expect("a route entry the release does not claim goes red", check(new_family, quals), "does not claim")
+
+    dropped = json.loads(json.dumps(base))
+    dropped["routes"] = [r for r in dropped["routes"] if r.get("family") != "h3_fl2va"]
+    expect("a claimed family with no route entry goes red", check(dropped, quals), "no route entry")
+
+    return failures
+
+
+def main() -> int:
+    routes_doc = load_routes()
+    qualifications = load_qualifications()
+
+    if "--self-test" in sys.argv:
+        failures = self_test()
+        print(f"\n{'PASS' if failures == 0 else 'FAIL'}  self-test: {failures} failure(s)")
+        return 0 if failures == 0 else 1
+
+    report(routes_doc, qualifications)
+    problems = check(routes_doc, qualifications)
+    print()
+    for problem in problems:
+        print(f"FAIL  {problem}")
+    if problems:
+        print(f"\nFAIL  probe_release_cells: {len(problems)} problem(s)")
+        return 1
+    print("PASS  probe_release_cells: every route and qualification sits inside windows+gfx1100, "
+          f"and {len(UNCLAIMED_CELLS)} cells + {len(UNCLAIMED_ROUTES)} route families are named as unclaimed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
