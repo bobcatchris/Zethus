@@ -215,7 +215,8 @@ def make_receipt(wid: str, n: int, **kw) -> dict:
         latents = {"video": {"sha256": hashlib.sha256(sig.encode()).hexdigest(), "shape": [1, 2, 3], "dtype": "F32", "finite": kw.get("finite", True)}}
     return {"receipt": "zethus.generation-proof/v1", "verdict": kw.get("verdict", "PASS"), "outcome": kw.get("outcome", "job_completed"), "job_id": kw.get("job_id", f"job-{n}"), "execution_mode": "hybrid",
             "core_vram": kw.get("core_vram", {"pid": 4242, "samples": 7, "peak_shared_mb": 60.0, "peak_dedicated_mb": 15000.0}),
-            "vram": {"peak_dedicated_mb": kw.get("peak", 4000.0), "peak_shared_spill_mb": kw.get("spill", 0.0)},
+            "vram": {"peak_dedicated_mb": kw.get("peak", 4000.0), "peak_shared_spill_mb": kw.get("spill", 0.0),
+                     "adapter_before": {"dedicated_mb": kw.get("desktop", 4000.0)}},
             "timing": {"end_to_end_s": kw.get("e2e", 30.0), "denoise_span_s": 20.0},
             "result": {"timing": {"denoise_ms": kw.get("denoise", 10000.0)}, "staging_released": {"removed": kw.get("staging_removed", True)}},
             "latents": latents}
@@ -1318,6 +1319,7 @@ def group_g() -> None:
     check("G2 the state file names the pids a discarder must stop (R1)",
           state.get("stack") == {"core": 4242, "gateway": 1234}, str(state.get("stack")))
     check("G3 the final receipt names the same pids", r.final.get("stack") == {"core": 4242, "gateway": 1234}, str(r.final.get("stack")))
+    check("G4 the final names the desktop its verdict rides on (Z-249 judgment)", (r.final.get("desktop_dedicated_mb") or {}).get("max") == 4000.0, str(r.final.get("desktop_dedicated_mb")))
 
 
 def main() -> int:
@@ -1347,6 +1349,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 
 

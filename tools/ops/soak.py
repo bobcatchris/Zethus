@@ -372,11 +372,16 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
         "idle_dedicated_mb": None, "free_ram_mb": None, "gateway_job": None, "gateway_job_source": None,
         "core_shared_peak_mb": None, "core_dedicated_peak_mb": None, "core_judged_excess_mb": None, "core_samples": None,
+        "desktop_dedicated_mb": None,
     }
     if receipt:
         rec["execution_mode"] = receipt.get("execution_mode") or nested(receipt, "result", "execution_mode")
         rec["peak_dedicated_mb"] = nested(receipt, "vram", "peak_dedicated_mb")
         rec["spill_mb"] = nested(receipt, "vram", "peak_shared_spill_mb")
+        # Z-249's memory judgment says a verdict names the desktop it rides on. The receipt already carries it at
+        # dispatch (vram.adapter_before); this lifts it into the job record so the checkpoint and the final can name
+        # the desktop rather than leaving it in each receipt for a reader to find.
+        rec["desktop_dedicated_mb"] = nested(receipt, "vram", "adapter_before", "dedicated_mb")
         rec["end_to_end_s"] = nested(receipt, "timing", "end_to_end_s")
         rec["denoise_ms"], rec["denoise_source"] = denoise_measurement(receipt)
         # the timeline window beside the winning figure (ZCode-2's note on the same fix): the phase total
@@ -1114,6 +1119,7 @@ class Soak:
         spills = [j["spill_mb"] for j in window_jobs if isinstance(j["spill_mb"], (int, float))]
         peaks = [j["peak_dedicated_mb"] for j in window_jobs if isinstance(j["peak_dedicated_mb"], (int, float))]
         rams = [j["free_ram_mb"] for j in window_jobs if isinstance(j["free_ram_mb"], (int, float))]
+        desks = [j["desktop_dedicated_mb"] for j in window_jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))]
         core = self.env.stack.core_info()
         body = {
             "schema": SCHEMA_CHECKPOINT, "run_id": self.run_id, "shakedown": self.shakedown, "partial": partial, "counts_as_soak": self.counts_as_soak(),
@@ -1126,7 +1132,9 @@ class Soak:
             "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in window_jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in window_jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
-            "free_ram_mb_min": min(rams) if rams else None, "staging_dirs": staging_left, "per_workload": per, "findings": new_findings,
+            "desktop_dedicated_mb": {"min": min([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None), "max": max([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None)},
+            "free_ram_mb_min": min(rams) if rams else None, "staging_dirs": staging_left,
+            "desktop_dedicated_mb": {"min": min(desks) if desks else None, "max": max(desks) if desks else None}, "per_workload": per, "findings": new_findings,
             "findings_total": len(self.findings), "core": {"alive": self.env.stack.core_alive(), "built_from": core.get("built_from"), "fresh": core.get("fresh")},
             "lease": self.env.lease.holder(), "created": self.env.clock.iso(), "prev_sha256": self.last_checkpoint_sha,
         }
@@ -1176,6 +1184,7 @@ class Soak:
             "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in self.jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in self.jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
+            "desktop_dedicated_mb": {"min": min([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None), "max": max([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None)},
             "findings": self.findings, "checkpoints": self.checkpoint_files, "chain_head_sha256": self.last_checkpoint_sha,
             "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None),
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
@@ -1386,4 +1395,5 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
