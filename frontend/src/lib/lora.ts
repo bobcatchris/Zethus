@@ -140,6 +140,36 @@ export function coreVerdict(
   return { fit: entry.fit, reason: typeof entry.reason === "string" ? entry.reason : "" };
 }
 
+/**
+ * How much of the store the core has actually answered for this family (Z-269).
+ *
+ * The gateway inspects at most `_CORE_VERDICT_BUDGET` (adapter, family) pairs per catalogue read and caches them
+ * in memory, so a *fresh* gateway answers the first few adapters and calls the rest "unasked" until something
+ * reads the catalogue again. The Studio reads it once on mount, so without a second read the door gate covers six
+ * of eighty-eight adapters and the other eighty-two are silently unknown. This is the number that makes that
+ * visible, and the drawer's "ask the core" action is what moves it.
+ *
+ * A family the gateway has not named (no checkpoint selected yet) has no question to ask: `total` is still the
+ * store's size, but every adapter is "unanswered" for a reason that is not the budget's.
+ */
+export interface DoorCoverage {
+  /** Adapters the core has a verdict for, for this family. */
+  answered: number;
+  /** Adapters in the store. */
+  total: number;
+  /** Adapters still without a verdict - what "ask the core" would go and get. */
+  missing: number;
+}
+
+export function doorCoverage(
+  models: readonly ModelInfo[],
+  family: string | null | undefined
+): DoorCoverage {
+  const all = loraCatalogue(models);
+  const answered = all.filter((model) => coreVerdict(model, family) !== null).length;
+  return { answered, total: all.length, missing: all.length - answered };
+}
+
 /** The same answer as a three-way word, which is what the drawer's rows and notes branch on. */
 export function doorFit(
   model: ModelInfo | null | undefined,

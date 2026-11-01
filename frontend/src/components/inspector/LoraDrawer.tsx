@@ -22,6 +22,7 @@ import {
   MAX_LORAS,
   coreVerdict,
   describeLoraStack,
+  doorCoverage,
   doorFit,
   doorNote,
   doorRefusedLoras,
@@ -38,6 +39,13 @@ import {
 import { useLoraStore } from "@/store/useLoraStore";
 import { useModelStore } from "@/store/useModelStore";
 
+/**
+ * How many catalogue reads one press of "Ask the core" may spend (Z-269). Fifteen fills the measured store (88
+ * adapters, six per read, `20261031-184414_z247_catalogue_check_pass.json`); a read that teaches nothing twice
+ * ends the loop well before this, so the cap is a ceiling, not a budget the action is expected to use.
+ */
+const ASK_READS_MAX = 24;
+
 export function LoraDrawer({ className }: { className?: string }) {
   const stack = useLoraStore((s) => s.stack);
   const add = useLoraStore((s) => s.add);
@@ -46,8 +54,11 @@ export function LoraDrawer({ className }: { className?: string }) {
   const clear = useLoraStore((s) => s.clear);
   const models = useModelStore((s) => s.models);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const fetchModels = useModelStore((s) => s.fetchModels);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"family" | "all">("all");
+  const [asking, setAsking] = useState(false);
+  const [askNote, setAskNote] = useState<string | null>(null);
 
   const selected = models.find((model) => model.model_id === selectedModelId) ?? null;
   const family = selected?.engine_family ?? null;
@@ -87,6 +98,51 @@ export function LoraDrawer({ className }: { className?: string }) {
   const refused = routeRefusesLoras(selected?.route ?? null, family) && stack.length > 0;
   // The other side of the same gate: a core route that binds the stack as low-rank branches beside the layers.
   const applied = routeIsCore(selected?.route ?? null) && !routeRefusesLoras(selected?.route ?? null, family);
+  // How much of the store the core has answered for this family (Z-269). The gateway inspects a bounded number of
+  // adapters per catalogue read, so a fresh gateway answers the first batch and calls the rest unasked; the Studio
+  // reads the catalogue once, so without asking again the door gate covers a handful and says nothing about the
+  // rest. This is the count, and `askCore` is the bounded action that moves it.
+  const coverage = useMemo(() => doorCoverage(models, family), [models, family]);
+  const askCore = async () => {
+    setAsking(true);
+    setAskNote(null);
+    let answered = coverage.answered;
+    let stalled = 0;
+    try {
+      for (let read = 1; read <= ASK_READS_MAX; read += 1) {
+        await fetchModels();
+        // A read that never reached the gateway is not the core declining to answer: the store keeps its last list
+        // and sets `error`, and calling that "the core stopped answering" would blame the wrong end of the pipe.
+        if (useModelStore.getState().status === "error") {
+          setAskNote("The gateway refused the read, so the core was not asked.");
+          return;
+        }
+        const next = doorCoverage(useModelStore.getState().models, family);
+        if (next.answered >= next.total) {
+          setAskNote(`The core has answered all ${next.total} adapters.`);
+          return;
+        }
+        if (next.answered <= answered) {
+          stalled += 1;
+          // Two reads in a row that taught us nothing mean the core stopped answering (no core connected, a stale
+          // binary, or every remaining adapter already inspected): stop rather than spin on the same budget.
+          if (stalled >= 2) {
+            setAskNote(
+              `The core stopped answering at ${next.answered} of ${next.total} - it answers a bounded number of adapters per read, and it gave none this time.`
+            );
+            return;
+          }
+        } else {
+          stalled = 0;
+        }
+        answered = next.answered;
+      }
+      setAskNote(`Asked ${ASK_READS_MAX} times: the core has answered ${answered} of ${coverage.total}.`);
+    } finally {
+      setAsking(false);
+    }
+  };
+
   const stacked = new Set(stack.map((entry) => entry.id));
   const free = shown.filter(
     (model) => !stacked.has(model.model_id) && doorFit(model, family) !== "refused"
@@ -147,6 +203,21 @@ export function LoraDrawer({ className }: { className?: string }) {
               </button>
             </div>
           </div>
+          {family !== null && coverage.missing > 0 && (
+            <p className="lora-scope-note" data-lora-coverage>
+              The core has answered {coverage.answered} of {coverage.total} adapters.{" "}
+              <button
+                type="button"
+                className="lora-clear"
+                onClick={() => void askCore()}
+                disabled={asking}
+                title="Read the catalogue again, which asks the core about the next batch of adapters (bounded per read)"
+              >
+                {asking ? "Asking…" : "Ask the core"}
+              </button>
+              {askNote !== null && <span> {askNote}</span>}
+            </p>
+          )}
           <p className="lora-scope-note">
             {shown.length} of {all.length} adapters
             {hiddenByScope > 0 ? ` · ${hiddenByScope} made for another family` : ""}

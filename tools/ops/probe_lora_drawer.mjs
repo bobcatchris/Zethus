@@ -325,6 +325,44 @@ check("a legacy route takes adapters", routeRefusesLoras({ mode: "legacy" }) ===
 check("a route the gateway did not publish makes no claim", routeRefusesLoras(null) === false && routeRefusesLoras(undefined) === false);
 
 const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
+
+// -- Z-269: how much of the store the core has answered, and the drawer's own ask -------------------------------
+console.log("\n# the core's coverage (Z-269)");
+const { doorCoverage } = first;
+const withVerdict = (id, family, fit, reason = "") => ({
+  ...loraIn(id, "krea2"), core_verdicts: { [family]: { fit, reason } },
+});
+const covered = [
+  withVerdict("a-one", "krea_noct", true),
+  withVerdict("b-two", "krea_noct", false, "rank 256 is above this family's 64"),
+  loraIn("c-three", "krea2"),
+  { ...loraIn("d-four", "krea2"), core_verdicts: { krea_noct: { fit: "yes" } } },   // malformed: not a boolean
+];
+const cov = doorCoverage(covered, "krea_noct");
+check("coverage counts the answers the core gave, not the rows", cov.answered === 2 && cov.total === 4 && cov.missing === 2, show(cov));
+check("a malformed verdict is no answer, the rule coreVerdict applies", doorCoverage([covered[3]], "krea_noct").answered === 0);
+check("no selected family answers nothing", doorCoverage(covered, null).answered === 0 && doorCoverage(covered, null).total === 4);
+check("a fully answered store has nothing missing", doorCoverage(covered.slice(0, 2), "krea_noct").missing === 0);
+check("an empty catalogue is 0 of 0", show(doorCoverage([], "krea_noct")) === show({ answered: 0, total: 0, missing: 0 }));
+
+// The drawer's ask is bounded and its cap has to cover a fresh gateway: the backend inspects
+// `_CORE_VERDICT_BUDGET` (adapter, family) pairs per catalogue read, so a read answers budget/families adapters.
+const mainPy = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+const budget = Number((/_CORE_VERDICT_BUDGET\s*=\s*(\d+)/.exec(mainPy) ?? [])[1]);
+check("the backend still publishes its per-read budget", Number.isFinite(budget) && budget > 0, String(budget));
+const drawerCap = Number((/const ASK_READS_MAX = (\d+);/.exec(drawerSrc) ?? [])[1]);
+check("the drawer's ask is bounded", Number.isFinite(drawerCap) && drawerCap > 0, String(drawerCap));
+check(
+  "the cap can cover a fresh gateway with two live families",
+  Number.isFinite(drawerCap) && drawerCap * Math.max(1, Math.floor(budget / 2)) >= 88,
+  `cap ${drawerCap} x ${Math.floor(budget / 2)} = ${drawerCap * Math.floor(budget / 2)}`
+);
+check("the ask reads the catalogue through the store's own fetchModels", /await fetchModels\(\)/.test(drawerSrc));
+check("it stops when the core stops answering rather than spinning", /stalled >= 2/.test(drawerSrc));
+check("it re-reads the count from the store, not from a stale closure", /doorCoverage\(useModelStore\.getState\(\)\.models/.test(drawerSrc));
+check("the drawer prints how many of how many the core answered", /The core has answered \{coverage\.answered\} of \{coverage\.total\} adapters/.test(drawerSrc));
+check("the action is offered only while a family is selected and something is missing",
+  /\{family !== null && coverage\.missing > 0 && \(/.test(drawerSrc));
 check("the drawer has a search field", /aria-label="Search LoRAs"/.test(drawerSrc));
 check("the drawer has a scope toggle", /aria-label="LoRA scope"/.test(drawerSrc) && /aria-label="All LoRAs"/.test(drawerSrc));
 check("each stacked adapter shows the folder it came from", /data-lora-folder=\{folder\}/.test(drawerSrc));
