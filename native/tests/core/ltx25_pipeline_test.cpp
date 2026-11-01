@@ -4,6 +4,7 @@
 // again, the noise source's determinism, and one whole tiny run: staged text through the text head,
 // the ancestral stage, the statistics-wrapped upsample, the Euler stage, both VAE decoders, the
 // vocoder and the ffmpeg mux, with the event stream and the phase timings judged. No checkpoint.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -17,11 +18,13 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "../models/ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zt_test.hpp"
@@ -1153,29 +1156,6 @@ ZT_TEST(ltx25_pipeline, a_cancelled_run_reports_its_exit_too) {
 
 namespace {
 
-// An environment variable for a scope (an empty value removes it).
-class ScopedEnv {
- public:
-  ScopedEnv(const char* name, const std::string& value) : name_(name) { set(value); }
-  ~ScopedEnv() { set(""); }
-  ScopedEnv(const ScopedEnv&) = delete;
-  ScopedEnv& operator=(const ScopedEnv&) = delete;
-
- private:
-  void set(const std::string& value) const {
-#if defined(_WIN32)
-    (void)_putenv_s(name_, value.c_str());
-#else
-    if (value.empty()) {
-      unsetenv(name_);
-    } else {
-      setenv(name_, value.c_str(), 1);
-    }
-#endif
-  }
-  const char* name_;
-};
-
 json::Value read_gauge(const std::filesystem::path& file) {
   std::ifstream in(file, std::ios::binary);
   ZT_REQUIRE(in.good());
@@ -1294,4 +1274,208 @@ ZT_TEST(ltx25_pipeline, the_poll_gauge_names_the_asks_of_a_job_and_says_where_a_
   ZT_REQUIRE(stepped_seen != nullptr && stepped_seen->is_object());
   ZT_CHECK_EQ(stepped_seen->find("site")->as_string(), std::string("between the sampler's steps"));
   ZT_CHECK_EQ(stepped_doc.find("polls")->as_number().u64, static_cast<std::uint64_t>(stepped.asked));
+}
+
+// ------------------------------------------------------------------------------------- the asks inside the components (Z-267, B3)
+
+// The decodes, the vocoder and the upscaler ask whether the job was cancelled before every operation they queue (host::PacedOps), each under the name of its own
+// place (poll_site.hpp), and before each tensor their create reads, permutes and copies (and between the blocks of one) under the name of the place that loads
+// them. A cancel that lands inside any of them is seen there, ends the job as the job's own cancel (whatever the component called it), is not asked about
+// again, and the gauge says where it was seen. Every leg below is cancelled on the third ask made from the place it names, so the cancel is the component's
+// own and not one of the pipeline's asks between its phases.
+ZT_TEST(ltx25_pipeline, a_cancel_inside_a_component_ends_the_job_at_the_ask_that_said_yes_and_the_gauge_names_the_place) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path dir = zt::scratch_dir() / "pipeline_component_cancel";
+  std::filesystem::create_directories(dir);
+  ZT_REQUIRE(std::getenv("ZETHUS_POLL_GAUGE") == nullptr);
+
+  struct Leg {
+    const char* tag;
+    const char* site;          // the place the cancel is asked at
+    const char* reached;       // the last phase the job announced ...
+    const char* not_reached;   // ... and the one after it, which it never began
+    bool denoise_finished;     // whether the second stage's latent was written
+  };
+  const Leg legs[] = {
+      {"upscaler", "inside the latent upscaler", "denoise", "vae_decode", false},
+      {"video_vae", "inside the video VAE decode", "vae_decode", "audio_vocoder", true},
+      {"audio_vae", "inside the audio VAE decode", "audio_vocoder", "export", true},
+      {"vocoder", "inside the vocoder", "audio_vocoder", "export", true},
+      // the same four, while each is being made: the weights are read in the phase the component belongs to, before its first operation
+      {"upscaler_create", "while the latent upscaler's weights load", "denoise", "vae_decode", false},
+      {"video_vae_create", "while the video VAE's weights load", "vae_decode", "audio_vocoder", true},
+      {"audio_vae_create", "while the audio VAE's weights load", "audio_vocoder", "export", true},
+      {"vocoder_create", "while the vocoder's weights load", "audio_vocoder", "export", true},
+  };
+  for (const Leg& leg : legs) {
+    std::vector<std::string> phases;
+    std::uint32_t asked_here = 0, asked_after_yes = 0;
+    bool said_yes = false;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    callbacks.cancelled = [&] {
+      if (said_yes) {
+        ++asked_after_yes;
+        return true;
+      }
+      const char* here = host::current_poll_site;
+      if (here == nullptr || std::string_view(here) != leg.site) return false;
+      if (++asked_here < 3U) return false;
+      said_yes = true;
+      return true;
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, std::string("component_") + leg.tag);
+    std::filesystem::remove_all(job.work_dir);
+    const std::filesystem::path gauge_file = dir / (std::string(leg.tag) + ".json");
+    std::filesystem::remove(gauge_file);
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    {
+      const ScopedEnv env("ZETHUS_POLL_GAUGE", gauge_file.string());
+      done = runner.run(job, callbacks);
+    }
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    // the job's own words, whatever the component called it: a component's end with the place it was asked at, which the gauge says below and the job does not repeat
+    ZT_CHECK_EQ(done.error().message, std::string("the job was cancelled"));
+    ZT_CHECK(said_yes);
+    ZT_CHECK_EQ(asked_here, 3U);
+    ZT_CHECK_EQ(asked_after_yes, 0U);  // the component stopped at the yes, and so did the job
+
+    // the job stopped in the phase the component belongs to, and made nothing after it
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string(leg.reached)) != phases.end());
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string(leg.not_reached)) == phases.end());
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+    ZT_CHECK_EQ(std::filesystem::exists(job.work_dir / "latent_stage2.safetensors"), leg.denoise_finished);
+    ZT_CHECK(!std::filesystem::exists(job.output_file));
+
+    // and the gauge says where the cancel was seen, and that the component's asks were polls
+    const json::Value doc = read_gauge(gauge_file);
+    const json::Value* seen = doc.find("cancel");
+    ZT_REQUIRE(seen != nullptr && seen->is_object());
+    ZT_CHECK_EQ(seen->find("site")->as_string(), std::string(leg.site));
+    const json::Value* by_phase = doc.find("by_phase");
+    ZT_REQUIRE(by_phase != nullptr && by_phase->is_object());
+    const json::Value* in_phase = by_phase->find(leg.reached);
+    ZT_REQUIRE(in_phase != nullptr && in_phase->is_object());
+    ZT_CHECK(in_phase->find("polls")->as_number().u64 >= 3U);
+    ZT_CHECK(by_phase->find(leg.not_reached) == nullptr);
+  }
+}
+
+// A component that fails for any reason but a cancel ends the job with its own error, whatever the job's cancel says: the mapping that turns a component's cancel
+// into the job's own touches nothing that is not one. The mock is told not to have convolutions, which the upscaler is the first component of a job to ask for.
+ZT_TEST(ltx25_pipeline, a_component_that_fails_for_another_reason_ends_the_job_with_its_own_error) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  for (const bool asked : {true, false}) {  // with a cancel to ask (that says no) and without one
+    std::vector<std::string> phases;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    if (asked) callbacks.cancelled = [] { return false; };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, asked ? "component_fails_asked" : "component_fails_unasked");
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    {
+      const ScopedEnv refuse("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_CONV)));
+      done = runner.run(job, callbacks);
+    }
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Unsupported);
+    ZT_CHECK(done.error().message.find("ZETHUS_MOCK_REFUSE_OPS") != std::string::npos);
+    // it failed in the upscaler, between the stages: the first stage was made, and nothing after the upscaler was
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "latent_stage2.safetensors"));
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string("vae_decode")) == phases.end());
+  }
+}
+
+// A job that is asked at every operation of every component, and bounded to run next to nothing ahead of the device (so it drains after every operation it
+// can and cuts every convolution it may into slabs), makes the same latents, pictures and sound as a job nobody asks anything of: the asks and the bound
+// change when the work is waited for and how it is cut, never what it computes. The same job with its asks and no bound is the third leg.
+ZT_TEST(ltx25_pipeline, a_job_asked_at_every_operation_and_paced_to_next_to_nothing_makes_the_same_latents_pictures_and_sound) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  ZT_REQUIRE(std::getenv("ZETHUS_LTX_RUN_AHEAD_MS") == nullptr);
+
+  struct Made {
+    std::vector<std::uint8_t> stage_1, stage_2, frames, audio;
+    std::map<std::string, std::uint32_t> asks;  // by the place that made them
+    std::uint64_t waits{0};                      // the times the job waited for the device (Context::synchronize), the drains of every pacer among them
+  };
+  const auto make = [&](const std::string& tag, bool asked, const std::string& run_ahead_ms) {
+    Made made;
+    PipelineCallbacks callbacks;
+    if (asked) {
+      callbacks.cancelled = [&made] {
+        const char* here = host::current_poll_site;
+        ++made.asks[here != nullptr ? here : ""];
+        return false;
+      };
+    }
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    std::filesystem::remove_all(job.work_dir);
+    const ScopedEnv env("ZETHUS_LTX_RUN_AHEAD_MS", run_ahead_ms);
+    const std::uint64_t waited = ctx.synchronize_count();
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE_OK(done);
+    made.waits = ctx.synchronize_count() - waited;
+    made.stage_1 = zt::read_file(job.work_dir / "latent_stage1.safetensors");
+    made.stage_2 = zt::read_file(job.work_dir / "latent_stage2.safetensors");
+    made.frames = zt::read_file(job.work_dir / "frames.rgb24");
+    made.audio = zt::read_file(job.work_dir / "audio.s16le");
+    return made;
+  };
+
+  const Made plain = make("pace_plain", false, "");
+  const Made asked = make("pace_asked", true, "0");           // asked at every operation, nothing bounded
+  const Made paced = make("pace_paced", true, "0.000001");    // asked, and a bound no operation fits in
+  ZT_REQUIRE(!plain.frames.empty() && !plain.audio.empty() && !plain.stage_1.empty() && !plain.stage_2.empty());
+  ZT_CHECK(plain.asks.empty());  // nobody to ask: nothing was asked
+  // Nobody to ask means nothing to bound: the job with no cancel, its bound left at the default, waits for the device exactly as often as the one that asks
+  // with its bound off (a component handed a predicate that always says no would drain the device at every window only to read it), and a bound makes a
+  // job that asks wait more.
+  ZT_CHECK_EQ(plain.waits, asked.waits);
+  ZT_CHECK(paced.waits > asked.waits);
+  for (const Made* leg : {&asked, &paced}) {
+    ZT_CHECK(leg->stage_1 == plain.stage_1);
+    ZT_CHECK(leg->stage_2 == plain.stage_2);
+    ZT_CHECK(leg->frames == plain.frames);
+    ZT_CHECK(leg->audio == plain.audio);
+    // every component asked many times, from the place that is its own (the tiny plans have thirty operations and more apiece)
+    for (const char* site : {"inside the latent upscaler", "inside the video VAE decode", "inside the audio VAE decode", "inside the vocoder"}) {
+      const auto it = leg->asks.find(site);
+      ZT_CHECK(it != leg->asks.end() && it->second >= 20U);
+    }
+    // and the forward asked at the top of each block of each of the three steps, as it does with no component asking
+    const auto top = leg->asks.find("the top of a block");
+    ZT_CHECK(top != leg->asks.end() && top->second >= 3U * fixture.dims.joint.video.layers);
+  }
+  // Cutting a convolution into slabs is more operations and so more asks: the paced job never asks less than the one that was not bounded, and the audio
+  // decoder (convolutions over frames, which the cut takes) asks more. The upscaler and the vocoder are paced and asked but not cut.
+  for (const char* site : {"inside the latent upscaler", "inside the video VAE decode", "inside the audio VAE decode", "inside the vocoder"}) {
+    ZT_CHECK(paced.asks.at(site) >= asked.asks.at(site));
+  }
+  ZT_CHECK(paced.asks.at("inside the audio VAE decode") > asked.asks.at("inside the audio VAE decode"));
+  ZT_CHECK_EQ(paced.asks.at("inside the latent upscaler"), asked.asks.at("inside the latent upscaler"));
+  ZT_CHECK_EQ(paced.asks.at("inside the vocoder"), asked.asks.at("inside the vocoder"));
 }

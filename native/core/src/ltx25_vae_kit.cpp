@@ -1,9 +1,11 @@
 #include "ltx25_vae_kit.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -30,14 +32,16 @@ inline float load_element(const std::byte* base, std::size_t index) {
   }
 }
 
-// [out, in, k] to [out, k, in] (the position of the kernel tap before the input channel), converting to float32 on the way.
+// The output channels [first, last) of a weight [out, in, k] as [out, k, in] (the position of the kernel tap before the input channel), converting to
+// float32 on the way. `dst` is the whole destination, written from the row `first`. The loops run along the destination: the other way round, the 27 stores
+// of a step at 1024 input channels are 4 KiB apart and land on one set of the cache, and the permute costs ten times as much.
 template <DType T>
-void permute_weight(const std::byte* src, std::size_t out, std::size_t in, std::size_t taps, float* dst) {
-  for (std::size_t co = 0; co < out; ++co) {
+void permute_weight_rows(const std::byte* src, std::size_t first, std::size_t last, std::size_t in, std::size_t taps, float* dst) {
+  for (std::size_t co = first; co < last; ++co) {
     const std::size_t from = co * in * taps;
     float* to = dst + co * taps * in;
-    for (std::size_t ci = 0; ci < in; ++ci) {
-      for (std::size_t k = 0; k < taps; ++k) to[k * in + ci] = load_element<T>(src, from + ci * taps + k);
+    for (std::size_t k = 0; k < taps; ++k) {
+      for (std::size_t ci = 0; ci < in; ++ci) to[k * in + ci] = load_element<T>(src, from + ci * taps + k);
     }
   }
 }
@@ -64,7 +68,8 @@ std::string quote_key(const std::string& key) { return "'" + key + "'"; }
 // ------------------------------------------------------------------------------------------------------------------------ reading
 
 Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::string& weight_key, const std::string& bias_key,
-                                      std::uint32_t kernel_axes, const char* reader) {
+                                      std::uint32_t kernel_axes, const char* reader, const std::function<bool()>* cancel, const char* site,
+                                      std::uint64_t block_elements) {
   if (kernel_axes < 1 || kernel_axes > 3) {
     return make_error(Errc::InvalidArgument, strf("the %s reads convolutions of one to three kernel axes, not %u", reader, kernel_axes));
   }
@@ -110,11 +115,23 @@ Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::st
   out.kernel = {1, 1, 1};
   for (std::uint32_t a = 0; a < kernel_axes; ++a) out.kernel[a] = static_cast<std::uint32_t>(w->dims[2 + a]);
   const std::size_t taps = std::size_t{out.kernel[0]} * out.kernel[1] * out.kernel[2];
-  out.weight.resize(static_cast<std::size_t>(w->element_count));
-  switch (w->dtype) {
-    case DType::F32: permute_weight<DType::F32>(weight_bytes.value().data(), out.out_channels, out.in_channels, taps, out.weight.data()); break;
-    case DType::BF16: permute_weight<DType::BF16>(weight_bytes.value().data(), out.out_channels, out.in_channels, taps, out.weight.data()); break;
-    default: permute_weight<DType::F16>(weight_bytes.value().data(), out.out_channels, out.in_channels, taps, out.weight.data()); break;
+  // The weight is made a block of output channels at a time: reserved whole (an allocation of address space, nothing touched), grown by a block (the
+  // block's zeros are the only memory written before the permute writes it), so that no stretch between two asks is a whole tensor's, not even the fill.
+  const std::size_t row_elements = static_cast<std::size_t>(out.in_channels) * taps;
+  const std::size_t step = static_cast<std::size_t>(rows_per_block(row_elements, block_elements));
+  out.weight.reserve(static_cast<std::size_t>(w->element_count));
+  for (std::size_t first = 0; first < out.out_channels; first += step) {
+    if (first != 0) {
+      if (Status s = ask_weights(cancel, site); !s.ok()) return std::move(s).take_error();
+    }
+    const std::size_t last = std::min<std::size_t>(out.out_channels, first + step);
+    out.weight.resize(last * row_elements);
+    const std::byte* src = weight_bytes.value().data();
+    switch (w->dtype) {
+      case DType::F32: permute_weight_rows<DType::F32>(src, first, last, out.in_channels, taps, out.weight.data()); break;
+      case DType::BF16: permute_weight_rows<DType::BF16>(src, first, last, out.in_channels, taps, out.weight.data()); break;
+      default: permute_weight_rows<DType::F16>(src, first, last, out.in_channels, taps, out.weight.data()); break;
+    }
   }
   out.bias.resize(static_cast<std::size_t>(b->element_count));
   switch (b->dtype) {
@@ -129,12 +146,11 @@ Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::st
 
 VaeKit::VaeKit(host::Context& context, DType activation, std::string label) : ctx_(&context), act_(activation), label_(std::move(label)) {}
 
-Result<host::Buffer> VaeKit::upload_weights(std::span<const float> values) {
-  const std::vector<std::byte> bytes = encode(act_, values);
-  Result<host::Buffer> buffer = ctx_->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+Result<host::Buffer> VaeKit::upload_weights(std::span<const float> values, const std::function<bool()>* cancel, const char* site,
+                                            std::uint64_t block_elements) {
+  Result<host::Buffer> buffer = upload_in_blocks(*ctx_, act_, values, 16, cancel, site, block_elements);
   if (!buffer) return std::move(buffer).take_error();
-  if (Status s = ctx_->upload(buffer.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
-  weight_bytes_ += bytes.size();
+  weight_bytes_ += values.size() * act_bytes();
   return buffer;
 }
 
@@ -177,7 +193,66 @@ zethus_op_desc VaeKit::base_desc(zethus_op_kind kind) const {
   return d;
 }
 
-Status VaeKit::conv(const ConvCall& call, const ConvDevice& w, const host::Buffer& x, const host::Buffer& y) const {
+std::vector<ConvSlab> cut_conv(const ConvCall& call, std::uint32_t wanted) {
+  if (wanted < 2) return {};
+  std::array<std::int64_t, 3> out{};
+  for (std::size_t a = 0; a < 3; ++a) {
+    if (call.kernel[a] == 0) return {};
+    out[a] = std::int64_t{call.extent[a]} + call.pad_before[a] + call.pad_after[a] - call.kernel[a] + 1;
+    if (out[a] < 1) return {};  // a call the operation refuses; it says so itself
+  }
+  // The axis cut is the first whose output is longer than one. Along it the input and the output are contiguous only when every axis before it has
+  // extent one in the input (and so one in the output: the axis is the first that is longer); anything else is left whole.
+  std::uint32_t axis = 3;
+  for (std::uint32_t a = 0; a < 3; ++a) {
+    if (out[a] > 1) {
+      axis = a;
+      break;
+    }
+  }
+  if (axis == 3) return {};
+  for (std::uint32_t b = 0; b < axis; ++b) {
+    if (call.extent[b] != 1) return {};
+  }
+  const std::uint32_t count = static_cast<std::uint32_t>(std::min<std::int64_t>(wanted, out[axis]));
+  if (count < 2) return {};
+
+  // the elements of one row of the axis, in the input and in the output: the later axes and the channels
+  std::uint64_t in_row = call.in_channels;
+  std::uint64_t out_row = call.out_channels;
+  for (std::uint32_t b = axis + 1; b < 3; ++b) {
+    in_row *= call.extent[b];
+    out_row *= static_cast<std::uint64_t>(out[b]);
+  }
+  const std::int64_t kernel = call.kernel[axis];
+  const std::int64_t pad_before = call.pad_before[axis];
+  const std::int64_t extent = call.extent[axis];
+  std::vector<ConvSlab> slabs;
+  slabs.reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const std::int64_t begin = out[axis] * i / count;
+    const std::int64_t end = out[axis] * (i + 1) / count;
+    const std::int64_t first = begin - pad_before;       // the first input row the taps of the piece reach (before the input: padding)
+    const std::int64_t past = end - pad_before + kernel - 1;  // one past the last
+    const std::int64_t low = std::max<std::int64_t>(first, 0);
+    const std::int64_t high = std::min<std::int64_t>(past, extent);
+    if (high <= low) return {};  // a piece that reads no real row: the call is not cut
+    ConvSlab s;
+    s.axis = axis;
+    s.input_begin = static_cast<std::uint32_t>(low);
+    s.input_end = static_cast<std::uint32_t>(high);
+    s.output_begin = static_cast<std::uint32_t>(begin);
+    s.output_end = static_cast<std::uint32_t>(end);
+    s.pad_before = static_cast<std::uint32_t>(low - first);
+    s.pad_after = static_cast<std::uint32_t>(past - high);
+    s.input_elements_before = static_cast<std::uint64_t>(low) * in_row;
+    s.output_elements_before = static_cast<std::uint64_t>(begin) * out_row;
+    slabs.push_back(s);
+  }
+  return slabs;
+}
+
+zethus_op_desc VaeKit::conv_desc(const ConvCall& call) const {
   zethus_op_desc d = base_desc(ZETHUS_OP_CONV);
   d.aux_dtype = code(act_);
   d.flags = call.flags;
@@ -192,10 +267,34 @@ Status VaeKit::conv(const ConvCall& call, const ConvDevice& w, const host::Buffe
     d.pad_before[a] = call.pad_before[a];
     d.pad_after[a] = call.pad_after[a];
   }
+  return d;
+}
+
+Status VaeKit::conv(const ConvCall& call, const ConvDevice& w, const host::Buffer& x, const host::Buffer& y) const {
+  const zethus_op_desc d = conv_desc(call);
   const bool bias = (call.flags & ZETHUS_CONV_BIAS) != 0;
   if (bias && !w.bias) return make_error(Errc::Internal, strf("%s: a convolution with a bias has none uploaded", label_.c_str()));
-  const host::BufferRef refs[4] = {{&x, 0}, {&y, 0}, {&*w.weight, 0}, {bias ? &*w.bias : nullptr, 0}};
-  return ctx_->op(d, std::span<const host::BufferRef>(refs, bias ? 4 : 3));
+  const host::BufferRef weight{&*w.weight, 0};
+  const host::BufferRef bias_ref{bias ? &*w.bias : nullptr, 0};
+  // Whole, unless a gate on the context says the convolution is long enough to hold a cancel up and it can be cut. With no gate there is nobody to hold up
+  // and nothing to ask: the convolution is one operation, as it was before the gate existed.
+  const host::OpGate* gate = ctx_->op_gate();
+  std::vector<ConvSlab> slabs;
+  if (gate != nullptr) slabs = cut_conv(call, gate->slices_wanted(d));
+  if (slabs.empty()) {
+    const host::BufferRef refs[4] = {{&x, 0}, {&y, 0}, weight, bias_ref};
+    return ctx_->op(d, std::span<const host::BufferRef>(refs, bias ? 4 : 3));
+  }
+  const std::uint64_t element_bytes = act_bytes();
+  for (const ConvSlab& s : slabs) {
+    zethus_op_desc piece = d;
+    piece.extent[s.axis] = s.input_end - s.input_begin;
+    piece.pad_before[s.axis] = s.pad_before;
+    piece.pad_after[s.axis] = s.pad_after;
+    const host::BufferRef refs[4] = {{&x, s.input_elements_before * element_bytes}, {&y, s.output_elements_before * element_bytes}, weight, bias_ref};
+    if (Status st = ctx_->op(piece, std::span<const host::BufferRef>(refs, bias ? 4 : 3)); !st.ok()) return st;
+  }
+  return {};
 }
 
 Status VaeKit::norm_act(std::uint64_t rows, std::uint32_t channels, float eps, const host::Buffer& x, const host::Buffer& y) const {

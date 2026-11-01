@@ -35,6 +35,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -143,6 +144,8 @@ class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
                                     std::string statistics_prefix = "per_channel_statistics.");
 
   Result<ConvWeights> conv(const std::string& stem) override;
+  // The same read, in blocks of output channels with an ask of `cancel` between them (a convolution of the 22B decoder is up to 113 million weights).
+  Result<ConvWeights> conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) override;
   Result<std::vector<float>> statistic(VaeStatistic which) override;
 
  private:
@@ -156,6 +159,13 @@ class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
 struct VideoDecodeOptions {
   bool capture_stages{false};  // return every step's output (the un-normalised latent first) in VideoDecodeResult::stages
   bool time_steps{false};      // synchronise after every step and report its wall time (a profile, at some cost)
+  // The job's cancel predicate (null: nothing to ask), asked before every operation of the decode (host::PacedOps, paced_ops.hpp). A yes ends the decode
+  // with Errc::Cancelled, nothing queued after it, and the decoder stays usable. Long convolutions are cut into pieces along their frames (bit for bit the
+  // same result) so that none of them holds a cancel up; the device is held to about run_ahead_ms of queued work, so the one that is queued is short.
+  const std::function<bool()>* cancel{nullptr};
+  // Milliseconds of the device's work the decode may queue ahead of the host, as BlockOptions::run_ahead_ms: negative reads ZETHUS_LTX_RUN_AHEAD_MS and
+  // else 30, 0 turns the bound off, and a decode with no cancel to ask is not paced (nothing is read, so nothing is bounded).
+  double run_ahead_ms{-1.0};
 };
 
 // A tiling of a decode, in latent units: the size of one tile and the overlap with the next along each axis. A zero tile size
@@ -179,6 +189,12 @@ struct VideoDecodeResult {
   std::vector<BlockStage> stages;
   std::vector<double> step_seconds;  // with time_steps: the wall time of each step of the plan
   double seconds{0.0};               // wall time of the decode: the statistics, the upload, every step and the download
+  // What the run-ahead bound did (VideoDecodeOptions::run_ahead_ms): the times the device was drained, the host's time inside those drains, and the longest
+  // stretch the device was left to run between two instants the host knew it idle (which is the longest a cancel could have waited for the device).
+  // All 0 for a decode that was not paced; a tiled decode adds its tiles'.
+  std::uint32_t run_ahead_drains{0};
+  double run_ahead_wait_seconds{0.0};
+  double run_ahead_longest_window_ms{0.0};
 };
 
 struct VideoStepResult {
@@ -191,7 +207,11 @@ class VideoDecoder {
  public:
   // Checks the plan, reads every convolution from `weights` (each checked against the plan's channel counts), uploads them in the
   // activation type (F32 or BF16) and reads the statistics. Returns an error naming the layer when one does not fit.
-  static Result<VideoDecoder> create(host::Context& context, const VideoDecoderPlan& plan, DType activation, VideoVaeWeightSource& weights);
+  //
+  // `cancel` (null: nothing to ask) is asked before every convolution and between the blocks of a big one's read and copy to the device (ltx25_weight_load.hpp:
+  // blocks of a few million weights, so a few milliseconds of host work between two asks): a yes ends the create with Errc::Cancelled and nothing is kept.
+  static Result<VideoDecoder> create(host::Context& context, const VideoDecoderPlan& plan, DType activation, VideoVaeWeightSource& weights,
+                                     const std::function<bool()>* cancel = nullptr);
 
   VideoDecoder(VideoDecoder&&) noexcept;
   VideoDecoder& operator=(VideoDecoder&&) noexcept;

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -72,6 +74,59 @@ Status run_pass(Sim& sim, RunAheadPacer& pacer, std::uint32_t units, double targ
   pacer.end_pass();
   return {};
 }
+
+// The same for units of different weight: unit i weighs weights[i] and costs the device `ms_per_weight` milliseconds of each unit of it. `exact_next`: the
+// pacer is told the weight of the unit that follows (a loop that can see its plan); otherwise it is told the weight of the unit just queued (a hook that
+// cannot).
+Status run_weighted_pass(Sim& sim, RunAheadPacer& pacer, const std::vector<double>& weights, double ms_per_weight, double target_ms,
+                         std::uint64_t shape, bool exact_next = true) {
+  sim.unit_s.clear();
+  for (double w : weights) sim.unit_s.push_back(w * ms_per_weight / 1000.0);
+  pacer.begin_pass(target_ms, shape);
+  for (std::size_t i = 0; i < weights.size(); ++i) {
+    sim.poll();
+    sim.queue(static_cast<std::uint32_t>(i));
+    const bool last = i + 1 == weights.size();
+    const double next = last ? -1.0 : (exact_next ? weights[i + 1] : weights[i]);
+    if (Status s = pacer.unit_queued(weights[i], next); !s.ok()) return s;
+  }
+  sim.wait_idle();
+  sim.poll();
+  pacer.end_pass();
+  return {};
+}
+
+// 40 repetitions of a light unit and a heavy one: weights 1 and 5.
+std::vector<double> light_and_heavy(std::size_t pairs) {
+  std::vector<double> weights;
+  for (std::size_t i = 0; i < pairs; ++i) {
+    weights.push_back(1.0);
+    weights.push_back(5.0);
+  }
+  return weights;
+}
+
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~ScopedEnv() { set(""); }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  void set(const std::string& value) const {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
 
 }  // namespace
 
@@ -337,4 +392,149 @@ ZT_TEST(run_ahead, a_pacer_given_no_clock_reads_the_steady_clock) {
   ZT_CHECK(pacer.stats().wait_seconds >= 0.012);
   ZT_CHECK(pacer.stats().wait_seconds < 5.0);
   ZT_CHECK(pacer.stats().longest_window_ms >= 4.0);
+}
+
+// ------------------------------------------------------------------------------------------------------------------ units of different weight
+
+// The decoders queue operations that cost very different amounts. A window is filled by weight: the pacer learns the cost of a unit of weight and the
+// windows hold what fits the target, whatever the units in them are.
+ZT_TEST(run_ahead, units_of_different_weight_fill_a_window_by_their_weight) {
+  Sim sim;
+  RunAheadPacer pacer = make_pacer(sim);
+  // 80 units of weight 1 and 5 alternately, 2 ms to the unit of weight: 240 ms of work in windows that must hold 30
+  ZT_REQUIRE_OK(run_weighted_pass(sim, pacer, light_and_heavy(40), 2.0, 30.0, 1));
+  ZT_CHECK_NEAR(pacer.learned_unit_ms(1), 2.0, 0.2);
+  ZT_CHECK(sim.worst_gap_ms() <= 31.0);
+  ZT_CHECK(sim.worst_gap_ms() > 20.0);  // the windows are the target's (a light unit and a heavy one do not fill it alone)
+  ZT_CHECK(sim.drains >= 16U && sim.drains <= 22U);  // four units, twelve weights, to a window
+  ZT_CHECK_EQ(pacer.stats().units, 80U);
+  ZT_CHECK_EQ(pacer.stats().drains, sim.drains);
+  ZT_CHECK(pacer.stats().longest_window_ms <= 31.0);
+}
+
+// Told only what the unit just queued weighs (a hook on the context cannot see the next operation), the pacer takes the next to weigh the same: a window
+// can then pass the target by the next unit when it is heavier than the last, once, and by no more.
+ZT_TEST(run_ahead, a_next_unit_not_known_is_taken_to_weigh_like_the_last_and_a_window_passes_the_target_by_at_most_a_unit) {
+  Sim sim;
+  RunAheadPacer pacer = make_pacer(sim);
+  ZT_REQUIRE_OK(run_weighted_pass(sim, pacer, light_and_heavy(40), 2.0, 30.0, 1, false));
+  ZT_CHECK(sim.worst_gap_ms() <= 41.0);  // a heavy unit is 10 ms
+  ZT_CHECK(sim.worst_gap_ms() > 15.0);
+  ZT_CHECK_NEAR(pacer.learned_unit_ms(1), 2.0, 0.2);
+}
+
+// A unit that runs longer than the target by itself cannot be bounded by the pacer (the caller cuts it into slices): every such unit is a window of its own.
+ZT_TEST(run_ahead, a_unit_heavier_than_the_target_is_a_window_of_its_own) {
+  Sim sim;
+  RunAheadPacer pacer = make_pacer(sim);
+  ZT_REQUIRE_OK(run_weighted_pass(sim, pacer, std::vector<double>(20, 100.0), 1.0, 30.0, 1));  // 100 ms each
+  ZT_CHECK_EQ(sim.drains, 19U);  // every unit but the last
+  ZT_CHECK_NEAR(pacer.learned_unit_ms(1), 1.0, 0.05);
+  ZT_CHECK(pacer.stats().longest_window_ms >= 100.0);  // and it says so
+}
+
+// A caller that can cut a unit into slices asks what a unit of some weight is expected to cost.
+ZT_TEST(run_ahead, the_prediction_is_the_weight_times_the_cost_learned_for_the_shape) {
+  Sim sim;
+  RunAheadPacer pacer = make_pacer(sim);
+  pacer.begin_pass(30.0, 5);
+  ZT_CHECK_EQ(pacer.predicted_ms(10.0), 0.0);  // nothing is learned yet
+  pacer.end_pass();
+  ZT_REQUIRE_OK(run_weighted_pass(sim, pacer, light_and_heavy(10), 2.0, 30.0, 5));
+  pacer.begin_pass(30.0, 5);
+  ZT_CHECK_NEAR(pacer.predicted_ms(10.0), 20.0, 2.0);
+  ZT_CHECK_NEAR(pacer.predicted_ms(1.0), 2.0, 0.2);
+  ZT_CHECK_EQ(pacer.predicted_ms(0.0), 0.0);
+  ZT_CHECK_EQ(pacer.predicted_ms(-3.0), 0.0);  // a weight below nothing is nothing
+  ZT_CHECK_EQ(pacer.target_ms(), 30.0);
+  ZT_CHECK(pacer.active());
+  pacer.begin_pass(30.0, 6);  // another shape has learned nothing
+  ZT_CHECK_EQ(pacer.predicted_ms(10.0), 0.0);
+  pacer.begin_pass(0.0, 5);   // a pass that is not paced still answers
+  ZT_CHECK_NEAR(pacer.predicted_ms(10.0), 20.0, 2.0);
+  ZT_CHECK(!pacer.active());
+}
+
+// Units that weigh nothing are drained only when the window is full by count, and teach nothing: a cost is not learned from work that was not counted.
+ZT_TEST(run_ahead, units_that_weigh_nothing_teach_nothing_and_are_drained_only_at_the_cap) {
+  Sim sim;
+  RunAheadPacer pacer = make_pacer(sim);
+  ZT_REQUIRE_OK(run_weighted_pass(sim, pacer, std::vector<double>(200, 0.0), 1.0, 30.0, 1));
+  ZT_CHECK_EQ(pacer.learned_unit_ms(1), 0.0);
+  ZT_CHECK_EQ(sim.drains, 3U);  // after units 64, 128 and 192
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------ the target
+
+ZT_TEST(run_ahead, the_target_is_the_option_then_the_variable_then_thirty_and_nothing_without_a_cancel) {
+  using zethus::host::resolve_run_ahead_ms;
+  const ScopedEnv clear("ZETHUS_LTX_RUN_AHEAD_MS", "");
+  ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, true), 30.0);
+  ZT_CHECK_EQ(resolve_run_ahead_ms(12.5, true), 12.5);
+  ZT_CHECK_EQ(resolve_run_ahead_ms(0.0, true), 0.0);  // an option of 0 turns the bound off
+  ZT_CHECK_EQ(resolve_run_ahead_ms(12.5, false), 0.0);  // nothing to read: nothing bounded
+  ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, false), 0.0);
+  {
+    const ScopedEnv named("ZETHUS_LTX_RUN_AHEAD_MS", "45");
+    ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, true), 45.0);
+    ZT_CHECK_EQ(resolve_run_ahead_ms(12.5, true), 12.5);  // an option beats the variable
+    ZT_CHECK_EQ(resolve_run_ahead_ms(0.0, true), 0.0);
+    ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, false), 0.0);
+  }
+  {
+    const ScopedEnv off("ZETHUS_LTX_RUN_AHEAD_MS", "0");
+    ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, true), 0.0);
+  }
+  for (const char* unreadable : {"abc", "-5", "12x", " "}) {  // what is not a number of milliseconds leaves the default
+    const ScopedEnv bad("ZETHUS_LTX_RUN_AHEAD_MS", unreadable);
+    ZT_CHECK_EQ(resolve_run_ahead_ms(-1.0, true), 30.0);
+  }
+}
+
+// The closed form: a window holds as many units as fit the target when a unit's cost is known, with a tenth of a unit of slack for the launch bubble that the
+// measurement of the cost includes. The weighted rule has to be that closed form for units of one weight, at every cost: at 10.526 ms (30 / 2.85) two units
+// fit and a third passes the target by more than the slack; at 10.274 ms (30 / 2.92) three units pass it by less. A host that costs nothing and a drain that
+// costs nothing make the measurement exact, so the window is the number of units times the cost to the last digit.
+ZT_TEST(run_ahead, the_account_of_several_passes_adds_the_counts_and_the_wait_and_keeps_the_longest_window) {
+  RunAheadPacer::Stats total;
+  total.add(RunAheadPacer::Stats{3U, 2U, 0.5, 12.0});
+  ZT_CHECK_EQ(total.units, 3U);
+  ZT_CHECK_EQ(total.drains, 2U);
+  ZT_CHECK_EQ(total.wait_seconds, 0.5);
+  ZT_CHECK_EQ(total.longest_window_ms, 12.0);
+  total.add(RunAheadPacer::Stats{4U, 5U, 0.25, 7.0});  // a shorter window than the one held does not replace it
+  ZT_CHECK_EQ(total.units, 7U);
+  ZT_CHECK_EQ(total.drains, 7U);
+  ZT_CHECK_EQ(total.wait_seconds, 0.75);
+  ZT_CHECK_EQ(total.longest_window_ms, 12.0);
+  total.add(RunAheadPacer::Stats{1U, 1U, 0.0, 30.0});  // a longer one does
+  ZT_CHECK_EQ(total.units, 8U);
+  ZT_CHECK_EQ(total.drains, 8U);
+  ZT_CHECK_EQ(total.wait_seconds, 0.75);
+  ZT_CHECK_EQ(total.longest_window_ms, 30.0);
+  total.add(RunAheadPacer::Stats{});  // a pass that did nothing adds nothing
+  ZT_CHECK_EQ(total.units, 8U);
+  ZT_CHECK_EQ(total.drains, 8U);
+  ZT_CHECK_EQ(total.wait_seconds, 0.75);
+  ZT_CHECK_EQ(total.longest_window_ms, 30.0);
+}
+
+ZT_TEST(run_ahead, a_window_holds_the_units_that_fit_the_target_by_the_closed_form_at_every_cost) {
+  struct Case {
+    double cost_ms;
+    std::uint32_t units;  // the units a window holds at that cost, worked out by hand against a target of 30 ms
+  };
+  for (const Case c : {Case{3.1, 9}, Case{7.3, 4}, Case{10.0, 3}, Case{10.274, 3}, Case{10.3, 3}, Case{10.4, 2}, Case{10.526, 2}, Case{12.0, 2},
+                       Case{14.9, 2}, Case{15.0, 2}, Case{29.0, 1}, Case{29.9, 1}, Case{31.0, 1}}) {
+    Sim sim;
+    sim.host_s = 0.0;
+    sim.unit_s = {c.cost_ms / 1000.0};
+    RunAheadPacer pacer = make_pacer(sim);
+    ZT_REQUIRE_OK(run_pass(sim, pacer, 40, 30.0, 1));
+    ZT_CHECK_NEAR(pacer.stats().longest_window_ms, static_cast<double>(c.units) * c.cost_ms, 1e-6);
+    ZT_CHECK_NEAR(pacer.learned_unit_ms(1), c.cost_ms, 1e-9);
+    pacer.begin_pass(30.0, 1);
+    ZT_CHECK_EQ(pacer.stride_for(c.cost_ms), c.units);  // the closed form says the same
+    pacer.end_pass();
+  }
 }

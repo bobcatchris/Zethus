@@ -8,6 +8,8 @@
 #include <utility>
 
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
+#include "zethus/core/paced_ops.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -18,6 +20,8 @@ using detail::code;
 using detail::decode;
 using detail::encode;
 
+constexpr const char* kPollSite = "inside the vocoder";  // where the run asks whether the job was cancelled (poll_site.hpp)
+constexpr const char* kLoadSite = "while the vocoder's weights load";  // and where the create does
 constexpr std::uint64_t kMaxElements = (std::uint64_t{1} << 31) - 1;
 constexpr float kSnakeEps = 1e-9F;  // the engine's SnakeBeta epsilon, inside the reciprocal
 
@@ -44,12 +48,11 @@ class Kit {
 
   DType act() const noexcept { return act_; }
   const std::string& label() const noexcept { return label_; }
+  host::Context& context() const noexcept { return *ctx_; }
 
-  Result<host::Buffer> upload_weights(std::span<const float> values) {
-    Result<host::Buffer> b = ctx_->allocate(std::max<std::uint64_t>(values.size() * dtype_size(act_), 1));
-    if (!b) return std::move(b).take_error();
-    if (Status s = ctx_->upload(*b, 0, encode(act_, values)); !s.ok()) return std::move(s).take_error();
-    return std::move(b).value();
+  // In blocks, asking `cancel` (null: nothing to ask) between them (ltx25_weight_load.hpp).
+  Result<host::Buffer> upload_weights(std::span<const float> values, const std::function<bool()>* cancel = nullptr, const char* site = "") {
+    return detail::upload_in_blocks(*ctx_, act_, values, 1, cancel, site);
   }
 
   Result<host::Buffer> upload_aux(std::span<const float> values) {
@@ -239,64 +242,48 @@ struct GeneratorDev {
   ConvDev post;
 };
 
-// [out, in, k] -> [out, k, in]
-std::vector<float> permute_conv(std::span<const float> src, std::uint32_t out, std::uint32_t in, std::uint32_t k) {
-  std::vector<float> dst(src.size());
-  for (std::uint32_t o = 0; o < out; ++o) {
-    for (std::uint32_t i = 0; i < in; ++i) {
-      for (std::uint32_t t = 0; t < k; ++t) dst[(static_cast<std::size_t>(o) * k + t) * in + i] = src[(static_cast<std::size_t>(o) * in + i) * k + t];
-    }
-  }
-  return dst;
-}
-
-// [in, out, k] -> [in, k, out] (a transposed convolution's weight)
-std::vector<float> permute_transpose(std::span<const float> src, std::uint32_t in, std::uint32_t out, std::uint32_t k) {
-  std::vector<float> dst(src.size());
-  for (std::uint32_t i = 0; i < in; ++i) {
-    for (std::uint32_t o = 0; o < out; ++o) {
-      for (std::uint32_t t = 0; t < k; ++t) dst[(static_cast<std::size_t>(i) * k + t) * out + o] = src[(static_cast<std::size_t>(i) * out + o) * k + t];
-    }
-  }
-  return dst;
-}
-
 class Loader {
  public:
-  Loader(Kit& kit, VocoderWeightSource& source) : kit_(kit), source_(source) {}
+  Loader(Kit& kit, VocoderWeightSource& source, const std::function<bool()>* cancel) : kit_(kit), source_(source), cancel_(cancel) {}
 
   // Computed weights (the stage mean's scale) that are no checkpoint tensor.
-  Result<host::Buffer> upload(std::span<const float> values) { return kit_.upload_weights(values); }
+  Result<host::Buffer> upload(std::span<const float> values) { return kit_.upload_weights(values, cancel_, kLoadSite); }
 
-  // A convolution stored [out, in, k] with a bias, uploaded in the operation's layout.
+  // A convolution stored [out, in, k] with a bias, uploaded in the operation's layout: asked before it is read, and between the blocks of its permute and
+  // of its copy to the device.
   Result<ConvDev> conv(const std::string& stem, std::uint32_t in, std::uint32_t out, std::uint32_t k) {
+    if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     Result<std::vector<float>> w = source_.tensor(stem + ".weight", std::array<std::uint64_t, 3>{out, in, k});
     if (!w) return std::move(w).take_error();
     Result<std::vector<float>> b = source_.tensor(stem + ".bias", std::array<std::uint64_t, 1>{out});
     if (!b) return std::move(b).take_error();
-    std::vector<float> weight = permute_conv(w.value(), out, in, k);
+    std::vector<float> weight(w.value().size());
+    if (Status s = detail::swap_last_two_axes(w.value(), out, in, k, weight, cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     std::vector<float> bias = std::move(b).value();
     ConvDev dev;
-    Result<host::Buffer> wb = kit_.upload_weights(weight);
+    Result<host::Buffer> wb = kit_.upload_weights(weight, cancel_, kLoadSite);
     if (!wb) return std::move(wb).take_error();
     dev.weight.emplace(std::move(wb).value());
-    Result<host::Buffer> bb = kit_.upload_weights(bias);
+    Result<host::Buffer> bb = kit_.upload_weights(bias, cancel_, kLoadSite);
     if (!bb) return std::move(bb).take_error();
     dev.bias.emplace(std::move(bb).value());
     return dev;
   }
 
-  // A transposed convolution stored [in, out, k] with a bias.
+  // A transposed convolution stored [in, out, k] with a bias, uploaded as [in, k, out].
   Result<ConvDev> transpose(const std::string& stem, std::uint32_t in, std::uint32_t out, std::uint32_t k) {
+    if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     Result<std::vector<float>> w = source_.tensor(stem + ".weight", std::array<std::uint64_t, 3>{in, out, k});
     if (!w) return std::move(w).take_error();
     Result<std::vector<float>> b = source_.tensor(stem + ".bias", std::array<std::uint64_t, 1>{out});
     if (!b) return std::move(b).take_error();
+    std::vector<float> weight(w.value().size());
+    if (Status s = detail::swap_last_two_axes(w.value(), in, out, k, weight, cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     ConvDev dev;
-    Result<host::Buffer> wb = kit_.upload_weights(permute_transpose(w.value(), in, out, k));
+    Result<host::Buffer> wb = kit_.upload_weights(weight, cancel_, kLoadSite);
     if (!wb) return std::move(wb).take_error();
     dev.weight.emplace(std::move(wb).value());
-    Result<host::Buffer> bb = kit_.upload_weights(std::move(b).value());
+    Result<host::Buffer> bb = kit_.upload_weights(std::move(b).value(), cancel_, kLoadSite);
     if (!bb) return std::move(bb).take_error();
     dev.bias.emplace(std::move(bb).value());
     return dev;
@@ -304,10 +291,13 @@ class Loader {
 
   // A convolution without a bias (the final layer of a checkpoint with use_bias_at_final off).
   Result<ConvDev> conv_no_bias(const std::string& stem, std::uint32_t in, std::uint32_t out, std::uint32_t k) {
+    if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     Result<std::vector<float>> w = source_.tensor(stem + ".weight", std::array<std::uint64_t, 3>{out, in, k});
     if (!w) return std::move(w).take_error();
+    std::vector<float> weight(w.value().size());
+    if (Status s = detail::swap_last_two_axes(w.value(), out, in, k, weight, cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     ConvDev dev;
-    Result<host::Buffer> wb = kit_.upload_weights(permute_conv(w.value(), out, in, k));
+    Result<host::Buffer> wb = kit_.upload_weights(weight, cancel_, kLoadSite);
     if (!wb) return std::move(wb).take_error();
     dev.weight.emplace(std::move(wb).value());
     return dev;
@@ -316,6 +306,7 @@ class Loader {
   // The anti-aliased activation at `stem` ("...acts1.0", "...act_post"): filters [1, 1, K] and the snake's
   // log-scale alpha and beta of `channels` channels.
   Result<ActDev> activation(const std::string& stem, std::uint32_t channels, std::uint32_t kernel) {
+    if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     Result<std::vector<float>> up = source_.tensor(stem + ".upsample.filter", std::array<std::uint64_t, 3>{1, 1, kernel});
     if (!up) return std::move(up).take_error();
     Result<std::vector<float>> down = source_.tensor(stem + ".downsample.lowpass.filter", std::array<std::uint64_t, 3>{1, 1, kernel});
@@ -359,6 +350,7 @@ class Loader {
  private:
   Kit& kit_;
   VocoderWeightSource& source_;
+  const std::function<bool()>* cancel_;
 };
 
 Status check_dims(const BigVganDims& d, const char* who) {
@@ -697,7 +689,8 @@ Ltx25Vocoder::~Ltx25Vocoder() = default;
 const VocoderDims& Ltx25Vocoder::dims() const noexcept { return impl_->dims; }
 DType Ltx25Vocoder::activation() const noexcept { return impl_->activation; }
 
-Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderDims& dims, DType activation, VocoderWeightSource& weights) {
+Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderDims& dims, DType activation, VocoderWeightSource& weights,
+                                          const std::function<bool()>* cancel) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("the LTX 2.5 vocoder runs in F32 or BF16, not %s", dtype_name(activation)));
   }
@@ -713,7 +706,7 @@ Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderD
   constexpr std::uint32_t kAntialiasKernel = 12;
   auto impl = std::make_unique<Impl>(context, activation, "LTX 2.5 vocoder");
   impl->dims = dims;
-  Loader loader(impl->kit, weights);
+  Loader loader(impl->kit, weights, cancel);
   Result<GeneratorDev> base = load_generator(loader, "vocoder", dims.base, kAntialiasKernel);
   if (!base) return std::move(base).take_error();
   impl->base = std::move(base).value();
@@ -723,10 +716,11 @@ Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderD
 
   // The causal STFT's basis [2 * freqs, 1, filter] is one convolution's weight as stored.
   const std::uint32_t freqs = dims.stft_filter / 2 + 1;
+  if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
   Result<std::vector<float>> basis = weights.tensor("mel_stft.stft_fn.forward_basis",
                                                     std::array<std::uint64_t, 3>{2ull * freqs, 1, dims.stft_filter});
   if (!basis) return std::move(basis).take_error();
-  Result<host::Buffer> basis_buffer = impl->kit.upload_weights(basis.value());
+  Result<host::Buffer> basis_buffer = impl->kit.upload_weights(basis.value(), cancel, kLoadSite);
   if (!basis_buffer) return std::move(basis_buffer).take_error();
   impl->stft_weight.emplace(std::move(basis_buffer).value());
   Result<std::vector<float>> mel_basis = weights.tensor("mel_stft.mel_basis", std::array<std::uint64_t, 2>{dims.mel_bins, freqs});
@@ -742,14 +736,15 @@ Result<Ltx25Vocoder> Ltx25Vocoder::create(host::Context& context, const VocoderD
   impl->resample_pad_after = impl->resample_kernel - ratio - impl->resample_pad_before;
   std::vector<float> resample_w(2 * filter.size());
   for (std::size_t c = 0; c < 2; ++c) std::copy(filter.begin(), filter.end(), resample_w.begin() + static_cast<std::ptrdiff_t>(c * filter.size()));
-  Result<host::Buffer> resample_buffer = impl->kit.upload_weights(resample_w);
+  Result<host::Buffer> resample_buffer = impl->kit.upload_weights(resample_w, cancel, kLoadSite);
   if (!resample_buffer) return std::move(resample_buffer).take_error();
   impl->resample_weight.emplace(std::move(resample_buffer).value());
 
   return Ltx25Vocoder(std::move(impl));
 }
 
-Result<VocoderResult> Ltx25Vocoder::run(std::span<const float> mel, std::uint32_t frames, bool capture_base) {
+Result<VocoderResult> Ltx25Vocoder::run(std::span<const float> mel, std::uint32_t frames, bool capture_base, const std::function<bool()>* cancel,
+                                        double run_ahead_ms) {
   const auto begun = std::chrono::steady_clock::now();
   Impl& m = *impl_;
   const VocoderDims& dims = m.dims;
@@ -789,6 +784,8 @@ Result<VocoderResult> Ltx25Vocoder::run(std::span<const float> mel, std::uint32_
   }
   if (Status s = m.kit.upload(m.kit.slot(0), input); !s.ok()) return std::move(s).take_error();
 
+  // The cancel is asked before every operation and the device is held to a window of queued work (the run is two generators of hundreds of operations).
+  host::PacedOps paced(m.kit.context(), cancel, run_ahead_ms, kPollSite);
   Result<std::size_t> base_slot = run_generator(m.kit, m.base, dims.base, 0, frames);
   if (!base_slot) return std::move(base_slot).take_error();
   const std::uint32_t base_len = static_cast<std::uint32_t>(static_cast<std::uint64_t>(frames) * dims.base.upsample_factor());
@@ -883,6 +880,10 @@ Result<VocoderResult> Ltx25Vocoder::run(std::span<const float> mel, std::uint32_
   Result<std::vector<float>> wave = m.kit.fetch(m.kit.slot(*residual_slot), static_cast<std::uint64_t>(out_len) * 2);
   if (!wave) return std::move(wave).take_error();
 
+  const host::RunAheadPacer::Stats& pass = paced.finish();  // with the last window in it
+  result.run_ahead_drains = pass.drains;
+  result.run_ahead_wait_seconds = pass.wait_seconds;
+  result.run_ahead_longest_window_ms = pass.longest_window_ms;
   result.samples = base_len * (dims.output_sample_rate / dims.input_sample_rate);
   result.waveform.assign(wave.value().begin(), wave.value().begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(result.samples) * 2));
   result.seconds = seconds_since(begun);

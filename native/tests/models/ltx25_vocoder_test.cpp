@@ -16,12 +16,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_vocoder.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
@@ -79,6 +82,25 @@ class SynthSource final : public VocoderWeightSource {
 };
 
 void put(SynthSource& s, Lcg& rng, const std::string& name, std::size_t n, double scale) { s.store[name] = random_floats(rng, n, scale); }
+
+// A source that remembers what it was asked for, and answers from another.
+class RecordingSource final : public VocoderWeightSource {
+ public:
+  struct Request {
+    std::string name;
+    std::vector<std::uint64_t> shape;
+  };
+  explicit RecordingSource(VocoderWeightSource& inner) : inner_(inner) {}
+  std::vector<Request> requests;
+
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override {
+    requests.push_back({name, std::vector<std::uint64_t>(shape.begin(), shape.end())});
+    return inner_.tensor(name, shape);
+  }
+
+ private:
+  VocoderWeightSource& inner_;
+};
 
 void put_activation(SynthSource& s, Lcg& rng, const std::string& stem, std::uint32_t channels) {
   put(s, rng, stem + ".upsample.filter", 12, 0.3);
@@ -591,5 +613,168 @@ ZT_TEST(ltx25_vocoder, refusals) {
     ZT_REQUIRE_OK(vt);
     Result<VocoderResult> run = vt.value().run(mel, 4);
     ZT_CHECK(!run.ok());
+  }
+}
+
+// ================================================================================================= the op gate (Z-267, B3)
+// The vocoder is two generators of hundreds of operations each. Given a cancel it asks before every one of them (host::PacedOps), a yes ends the run with
+// Errc::Cancelled with nothing queued after it, and the vocoder runs as before afterwards; with no cancel it is not paced and leaves alone any gate the
+// context already holds. The video decoder's tests hold the same of its decode (ltx25_video_vae_test), with the cutting of its convolutions on top.
+
+namespace {
+
+struct GateRig {
+  VocoderDims dims = tiny_dims();
+  SynthSource source;
+  host::Context ctx = mock_context();
+  std::optional<Ltx25Vocoder> vocoder;
+
+  explicit GateRig(DType act) : source(make_source(dims)) {
+    Result<Ltx25Vocoder> created = Ltx25Vocoder::create(ctx, dims, act, source);
+    ZT_REQUIRE_OK(created);
+    vocoder.emplace(std::move(created).value());
+  }
+};
+
+constexpr std::uint32_t kGateFrames = 5;
+
+}  // namespace
+
+ZT_TEST(ltx25_vocoder, a_cancel_asked_before_every_operation_ends_the_run_and_the_vocoder_goes_on_working) {
+  GateRig rig(DType::F32);
+  const std::vector<float> mel = make_mel(kGateFrames, rig.dims.mel_bins, 300);
+
+  // how many operations a run makes
+  SliceGate census(1);
+  rig.ctx.set_op_gate(&census);
+  Result<VocoderResult> clean = rig.vocoder->run(mel, kGateFrames);
+  rig.ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(clean);
+  const std::uint32_t total = census.told;
+  ZT_REQUIRE(total > 100U);  // two generators of blocks of convolutions and activations
+
+  // never cancelled: one ask per operation from the place the run names, the waveform what it was, and the gate that was on the context put back
+  SliceGate outer(1);
+  rig.ctx.set_op_gate(&outer);
+  std::uint32_t asks = 0;
+  std::string site;
+  const std::function<bool()> never = [&] {
+    ++asks;
+    site = host::current_poll_site;
+    return false;
+  };
+  Result<VocoderResult> run = rig.vocoder->run(mel, kGateFrames, false, &never, 0.0);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK_EQ(asks, total);
+  ZT_CHECK_EQ(site, "inside the vocoder");
+  ZT_CHECK(identical(run.value().waveform, clean.value().waveform));
+  ZT_CHECK(rig.ctx.op_gate() == &outer);
+  ZT_CHECK_EQ(outer.told, 0U);
+  ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+
+  // a yes at the k-th ask, in the first generator, at the join of the two, in the second and at the last operation of all
+  for (const std::uint32_t k : {1U, 2U, total / 4, total / 2, 3 * total / 4, total - 1, total}) {
+    std::uint32_t asked = 0;
+    const std::function<bool()> yes_at_k = [&asked, k] { return ++asked == k; };
+    Result<VocoderResult> cancelled = rig.vocoder->run(mel, kGateFrames, false, &yes_at_k, 0.0);
+    ZT_CHECK_ERR_MSG(cancelled, Errc::Cancelled, "the job was cancelled inside the vocoder");
+    ZT_CHECK_EQ(asked, k);  // nothing was asked after the yes, so nothing was queued after it
+    ZT_CHECK(rig.ctx.op_gate() == &outer);
+    ZT_CHECK_EQ(std::string(host::current_poll_site), "inside the vocoder");
+    rig.ctx.set_op_gate(nullptr);
+    Result<VocoderResult> after = rig.vocoder->run(mel, kGateFrames);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(identical(after.value().waveform, clean.value().waveform));
+    rig.ctx.set_op_gate(&outer);
+  }
+  rig.ctx.set_op_gate(nullptr);
+}
+
+ZT_TEST(ltx25_vocoder, a_run_ahead_bound_of_next_to_nothing_drains_the_device_through_the_run_and_changes_no_sample) {
+  GateRig rig(DType::F32);
+  const std::vector<float> mel = make_mel(kGateFrames, rig.dims.mel_bins, 310);
+  Result<VocoderResult> clean = rig.vocoder->run(mel, kGateFrames);
+  ZT_REQUIRE_OK(clean);
+  std::uint32_t asks = 0;
+  const std::function<bool()> never = [&asks] {
+    ++asks;
+    return false;
+  };
+  Result<VocoderResult> run = rig.vocoder->run(mel, kGateFrames, false, &never, 1e-6);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK(identical(run.value().waveform, clean.value().waveform));
+  ZT_CHECK(run.value().run_ahead_drains >= 1U);
+  ZT_CHECK(run.value().run_ahead_drains <= asks);
+  ZT_CHECK(run.value().run_ahead_wait_seconds > 0.0);  // hundreds of drains, each a few clock ticks at least: a run that reports none is not reporting
+  ZT_CHECK(run.value().run_ahead_longest_window_ms > 0.0);
+  ZT_CHECK(rig.ctx.op_gate() == nullptr);
+}
+
+ZT_TEST(ltx25_vocoder, a_run_with_no_cancel_is_not_paced_and_leaves_the_gate_on_the_context_alone) {
+  GateRig rig(DType::F32);
+  const std::vector<float> mel = make_mel(kGateFrames, rig.dims.mel_bins, 320);
+  const std::function<bool()> empty;  // a predicate with nothing in it is no cancel either
+  for (const std::function<bool()>* cancel : {static_cast<const std::function<bool()>*>(nullptr), &empty}) {
+    SliceGate mine(1);
+    rig.ctx.set_op_gate(&mine);
+    Result<VocoderResult> run = rig.vocoder->run(mel, kGateFrames, false, cancel, 5.0);  // with nothing to ask there is no bound, whatever this says
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(mine.told > 100U);  // the gate that was there saw every operation, so the run installed none of its own
+    ZT_CHECK_EQ(mine.asked, mine.told);
+    ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+    ZT_CHECK_EQ(run.value().run_ahead_wait_seconds, 0.0);
+    ZT_CHECK_EQ(run.value().run_ahead_longest_window_ms, 0.0);
+  }
+}
+
+// ================================================================================================= the create path (Z-267, B3)
+// The vocoder's create reads, permutes and copies a few hundred tensors (0.7 s on the real checkpoint, 2 s when the file is cold), asking its cancel
+// before each convolution, transposed convolution and activation, before the mel basis, and between the blocks of rows inside a tensor
+// (ltx25_weight_load.hpp), from "while the vocoder's weights load". What every create owes its cancel is checked in check_create_cancel
+// (ltx25_vae_test_util.hpp).
+
+ZT_TEST(ltx25_vocoder, a_create_given_a_cancel_asks_before_what_it_loads_and_a_yes_ends_it_with_nothing_kept) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    const VocoderDims dims = tiny_dims();
+    SynthSource source = make_source(dims);
+    host::Context ctx = mock_context();
+    const std::vector<float> mel = make_mel(5, dims.mel_bins, 310);
+    // What the tiny vocoder's create asks at each block, counted once from what it loads and kept as the numbers they are (the loads are a few hundred
+    // convolutions, transposed convolutions and activations whose sizes the tiny dims fix; the video decoder's and the upscaler's tests count theirs from
+    // the definition, and this is the same arithmetic over a longer list). At a block that holds every tensor an ask is one before each convolution,
+    // transposed convolution and activation and one before the STFT basis, which is counted below from what the vocoder was asked for; the others add the asks
+    // between the blocks of what was cut.
+    const std::function<std::uint32_t(std::uint64_t)> expected = [](std::uint64_t block) -> std::uint32_t {
+      switch (block) {
+        case 4194304: return 107;
+        case 4099: return 107;
+        case 97: return 119;
+        case 7: return 620;
+        case 2: return 1686;
+        default: return 0;  // a block the test does not make: nothing is expected, and the check says so
+      }
+    };
+    {
+      RecordingSource recorder(source);
+      Result<Ltx25Vocoder> once = Ltx25Vocoder::create(ctx, dims, act, recorder);
+      ZT_REQUIRE_OK(once);
+      std::uint32_t asking = 1;  // the STFT basis
+      for (const RecordingSource::Request& r : recorder.requests) {
+        const bool conv_like = r.name.ends_with(".weight") && r.shape.size() == 3;
+        const bool activation = r.name.ends_with(".upsample.filter");
+        if (conv_like || activation) ++asking;
+      }
+      ZT_CHECK_EQ(expected(4194304), asking);
+    }
+    check_create_cancel(
+        ctx, "while the vocoder's weights load", expected,
+        [&](const std::function<bool()>* cancel) { return Ltx25Vocoder::create(ctx, dims, act, source, cancel); },
+        [&](Ltx25Vocoder& vocoder) {
+          Result<VocoderResult> run = vocoder.run(mel, 5);
+          ZT_CHECK_OK(run);
+          return run.ok() ? run.value().waveform : std::vector<float>{};
+        },
+        {"", "4099", "97", "7", "2"});  // the biases of the transposed convolutions and the computed weights are a few elements: only a block of two cuts them
   }
 }

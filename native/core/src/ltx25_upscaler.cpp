@@ -7,6 +7,8 @@
 #include <utility>
 
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
+#include "zethus/core/paced_ops.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -17,6 +19,8 @@ using detail::code;
 using detail::decode;
 using detail::encode;
 
+constexpr const char* kPollSite = "inside the latent upscaler";  // where the run asks whether the job was cancelled (poll_site.hpp)
+constexpr const char* kLoadSite = "while the latent upscaler's weights load";  // and where the create does
 constexpr std::uint64_t kMaxElements = (std::uint64_t{1} << 31) - 1;
 constexpr double kGroupNormEps = 1e-5;  // torch.nn.GroupNorm's default, the engine's modules
 
@@ -43,12 +47,11 @@ class Kit {
 
   DType act() const noexcept { return act_; }
   const std::string& label() const noexcept { return label_; }
+  host::Context& context() const noexcept { return *ctx_; }
 
-  Result<host::Buffer> upload_weights(std::span<const float> values) {
-    Result<host::Buffer> b = ctx_->allocate(std::max<std::uint64_t>(values.size() * dtype_size(act_), 1));
-    if (!b) return std::move(b).take_error();
-    if (Status s = ctx_->upload(*b, 0, encode(act_, values)); !s.ok()) return std::move(s).take_error();
-    return std::move(b).value();
+  // In blocks, asking `cancel` (null: nothing to ask) between them (ltx25_weight_load.hpp).
+  Result<host::Buffer> upload_weights(std::span<const float> values, const std::function<bool()>* cancel = nullptr, const char* site = "") {
+    return detail::upload_in_blocks(*ctx_, act_, values, 1, cancel, site);
   }
 
   Result<host::Buffer> upload_aux(std::span<const float> values) {
@@ -272,36 +275,27 @@ struct BlockDev {
   NormDev norm2;
 };
 
-// [out, in, taps...] -> [out, taps..., in]
-std::vector<float> permute_conv(std::span<const float> src, std::uint32_t out, std::uint32_t in, std::uint64_t taps) {
-  std::vector<float> dst(src.size());
-  for (std::uint32_t o = 0; o < out; ++o) {
-    for (std::uint32_t i = 0; i < in; ++i) {
-      for (std::uint64_t t = 0; t < taps; ++t) {
-        dst[(static_cast<std::size_t>(o) * taps + static_cast<std::size_t>(t)) * in + i] =
-            src[(static_cast<std::size_t>(o) * in + i) * taps + static_cast<std::size_t>(t)];
-      }
-    }
-  }
-  return dst;
-}
-
 class Loader {
  public:
-  Loader(Kit& kit, UpscalerWeightSource& source) : kit_(kit), source_(source) {}
+  Loader(Kit& kit, UpscalerWeightSource& source, const std::function<bool()>* cancel) : kit_(kit), source_(source), cancel_(cancel) {}
 
+  // A convolution stored [out, in, taps...] with a bias, uploaded as [out, taps..., in]: asked before it is read, and between the blocks of its permute
+  // and of its copy to the device (the read of one tensor is the longest stretch left, 0.1 s at the biggest of the 22B model's).
   Result<ConvDev> conv(const std::string& stem, std::uint32_t in, std::uint32_t out, std::span<const std::uint64_t> shape) {
+    if (Status s = detail::ask_weights(cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     Result<std::vector<float>> w = source_.tensor(stem + ".weight", shape);
     if (!w) return std::move(w).take_error();
     Result<std::vector<float>> b = source_.tensor(stem + ".bias", std::array<std::uint64_t, 1>{out});
     if (!b) return std::move(b).take_error();
     std::uint64_t taps = 1;
     for (std::size_t a = 2; a < shape.size(); ++a) taps *= shape[a];
+    std::vector<float> permuted(w.value().size());
+    if (Status s = detail::swap_last_two_axes(w.value(), out, in, taps, permuted, cancel_, kLoadSite); !s.ok()) return std::move(s).take_error();
     ConvDev dev;
-    Result<host::Buffer> wb = kit_.upload_weights(permute_conv(w.value(), out, in, taps));
+    Result<host::Buffer> wb = kit_.upload_weights(permuted, cancel_, kLoadSite);
     if (!wb) return std::move(wb).take_error();
     dev.weight.emplace(std::move(wb).value());
-    Result<host::Buffer> bb = kit_.upload_weights(std::move(b).value());
+    Result<host::Buffer> bb = kit_.upload_weights(std::move(b).value(), cancel_, kLoadSite);
     if (!bb) return std::move(bb).take_error();
     dev.bias.emplace(std::move(bb).value());
     return dev;
@@ -318,6 +312,7 @@ class Loader {
  private:
   Kit& kit_;
   UpscalerWeightSource& source_;
+  const std::function<bool()>* cancel_;
 };
 
 Status check_dims(const LatentUpscalerDims& d) {
@@ -393,8 +388,8 @@ LatentUpscaler::~LatentUpscaler() = default;
 const LatentUpscalerDims& LatentUpscaler::dims() const noexcept { return impl_->dims; }
 DType LatentUpscaler::activation() const noexcept { return impl_->activation; }
 
-Result<LatentUpscaler> LatentUpscaler::create(host::Context& context, const LatentUpscalerDims& dims, DType activation,
-                                              UpscalerWeightSource& weights) {
+Result<LatentUpscaler> LatentUpscaler::create(host::Context& context, const LatentUpscalerDims& dims, DType activation, UpscalerWeightSource& weights,
+                                              const std::function<bool()>* cancel) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("the LTX 2.5 upscalers run in F32 or BF16, not %s", dtype_name(activation)));
   }
@@ -402,7 +397,7 @@ Result<LatentUpscaler> LatentUpscaler::create(host::Context& context, const Late
 
   auto impl = std::make_unique<Impl>(context, activation, "LTX 2.5 latent upscaler");
   impl->dims = dims;
-  Loader loader(impl->kit, weights);
+  Loader loader(impl->kit, weights, cancel);
   const std::uint32_t mid = dims.mid_channels;
   const std::uint32_t in = dims.in_channels;
   Result<ConvDev> initial = loader.conv("initial_conv", in, mid, std::array<std::uint64_t, 5>{mid, in, 3, 3, 3});
@@ -457,7 +452,8 @@ Result<LatentUpscaler> LatentUpscaler::create(host::Context& context, const Late
   return LatentUpscaler(std::move(impl));
 }
 
-Result<std::vector<float>> LatentUpscaler::run(std::span<const float> latent, UpscalerGrid grid) {
+Result<std::vector<float>> LatentUpscaler::run(std::span<const float> latent, UpscalerGrid grid, const std::function<bool()>* cancel,
+                                               double run_ahead_ms) {
   Impl& m = *impl_;
   const LatentUpscalerDims& dims = m.dims;
   if (grid.frames == 0 || grid.height == 0 || grid.width == 0) {
@@ -529,6 +525,8 @@ Result<std::vector<float>> LatentUpscaler::run(std::span<const float> latent, Up
   };
 
   if (Status s = kit.upload(kit.slot(0), latent); !s.ok()) return std::move(s).take_error();
+  // The cancel is asked before every operation and the device is held to a window of queued work.
+  host::PacedOps paced(kit.context(), cancel, run_ahead_ms, kPollSite);
   if (Status s = conv3(m.initial, grid, dims.in_channels, dims.mid_channels, {3, 3, 3}, {1, 1, 1}, 0, 1); !s.ok()) {
     return std::move(s).take_error();
   }

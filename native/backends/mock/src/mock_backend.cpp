@@ -48,19 +48,6 @@ using namespace zethus::backend;
 // The pretend device size. Allocations beyond it fail like a full device would.
 constexpr std::uint64_t kDefaultMockMemoryBytes = 4ull << 30;
 
-// 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_MB before it creates a context: the whole-model tests of the families whose blocks
-// hold a gigabyte or more each (MiniMax H3 in float32 keeps the streaming block, the token refiner's block and the resident layers at
-// once, about 4.2 GB) need a larger pretend device, and the host that runs them has the memory to back it. A value that does not
-// parse as a positive number of MiB leaves the default.
-std::uint64_t mock_memory_bytes() {
-  if (const char* text = std::getenv("ZETHUS_MOCK_MEMORY_MB"); text != nullptr && *text != '\0') {
-    char* end = nullptr;
-    const unsigned long long mib = std::strtoull(text, &end, 10);
-    if (end != text && *end == '\0' && mib > 0 && mib <= (1ull << 24)) return static_cast<std::uint64_t>(mib) << 20;
-  }
-  return kDefaultMockMemoryBytes;
-}
-
 // A variable of the process's environment as it is now. The plugin has its own C runtime (every Zethus binary links the static one), whose copy
 // of the environment is the one the process had when the plugin was loaded; a variable a test sets afterwards is in the process's block, which
 // is what Windows is asked.
@@ -74,6 +61,21 @@ std::string process_env(const char* name) {
   const char* text = std::getenv(name);
   return text == nullptr ? std::string() : std::string(text);
 #endif
+}
+
+// 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_MB, which is read as each context is made (so that a test can give the contexts it makes a size of
+// their own for the length of a scope): the whole-model tests of the families whose blocks hold a gigabyte or more each (MiniMax H3 in float32 keeps the
+// streaming block, the token refiner's block and the resident layers at once, about 4.2 GB) need a larger pretend device, and the host that runs them has
+// the memory to back it; the tests of what a create does when the device is full need a small one. A value that does not parse as a positive number of MiB
+// leaves the default.
+std::uint64_t mock_memory_bytes() {
+  const std::string text = process_env("ZETHUS_MOCK_MEMORY_MB");
+  if (!text.empty()) {
+    char* end = nullptr;
+    const unsigned long long mib = std::strtoull(text.c_str(), &end, 10);
+    if (end != text.c_str() && *end == '\0' && mib > 0 && mib <= (1ull << 24)) return static_cast<std::uint64_t>(mib) << 20;
+  }
+  return kDefaultMockMemoryBytes;
 }
 
 // The operation kinds the process asks the mock not to have (ZETHUS_MOCK_REFUSE_OPS: kind numbers separated by commas or spaces, read at every

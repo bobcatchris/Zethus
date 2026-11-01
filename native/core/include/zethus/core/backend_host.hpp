@@ -145,6 +145,26 @@ struct BufferRef {
   std::uint64_t offset_bytes{0};
 };
 
+// A caller's hold on the operations a context is asked to queue (Context::op; GEMMs and transfers are not operations in this sense). The convolutional
+// components (the VAEs, the vocoder, the upscaler) run on nothing else, and they cannot ask whether the job was cancelled between two of them without
+// every one of them carrying the question; the gate is where one place asks for all of them (paced_ops.hpp is the gate that does).
+//
+// Not thread safe: installed, and called, on the thread that drives the context.
+class OpGate {
+ public:
+  virtual ~OpGate() = default;
+  // Before the operation is queued. A status that is not ok is what Context::op returns, and the operation is not queued.
+  virtual Status before_op(const zethus_op_desc& desc) = 0;
+  // After the operation was queued without error. A status that is not ok is what Context::op returns (the operation stays queued).
+  virtual Status after_op(const zethus_op_desc& desc) = 0;
+  // Into how many pieces a caller that can cut `desc` into independent ones (a convolution along its leading axis) should cut it, so that no
+  // piece is long enough to hold up a cancel; 1 leaves it whole. A hint: a caller that cannot cut the operation does not.
+  virtual std::uint32_t slices_wanted(const zethus_op_desc& desc) const {
+    (void)desc;
+    return 1;
+  }
+};
+
 class Context {
  public:
   Context(Context&&) noexcept = default;
@@ -159,6 +179,9 @@ class Context {
 
   Result<DeviceInfo> info() const;
   Status synchronize();
+  // How many times synchronize() has waited for the device on this context (0 for one that was moved from; a call that was refused is not counted). A
+  // diagnostic: the drains of a pacer (run_ahead.hpp) are waits like any other, and a backend whose wait does nothing (the mock) still counts them.
+  std::uint64_t synchronize_count() const noexcept;
   Result<Buffer> allocate(std::uint64_t size_bytes);
   Status upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data);
   Status download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out);
@@ -176,8 +199,14 @@ class Context {
   Status fence_uploads();
 
   Result<GemmRunReport> gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c);
-  // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them.
+  // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them. With a gate installed (below) it is
+  // asked before the operation is queued and told after.
   Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);
+
+  // Installs `gate` on this context (null removes it) and returns the one it replaces. The context does not own the gate: whoever installs one
+  // removes it, or puts the one it replaced back, before the gate is destroyed (PacedOps does, in its destructor). A moved-from context has none.
+  OpGate* set_op_gate(OpGate* gate) noexcept;
+  OpGate* op_gate() const noexcept;
 
   // What this context's buffers have cost (Z-242): live bytes and buffers, their peaks, and how many allocations and frees
   // the wrapper has made. Read-only, no device call, callable at any time.

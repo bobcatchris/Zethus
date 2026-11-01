@@ -2588,6 +2588,15 @@ ZT_TEST(ltx25_joint, a_forward_with_a_cancel_to_ask_is_drained_by_the_run_ahead_
   ZT_CHECK(same_bits(silent.second.video_velocity, want.video_velocity));
   ZT_CHECK(same_bits(silent.second.audio_velocity, want.audio_velocity));
 
+  // and a predicate with nothing in it is no cancel either
+  const JointCancelFn empty;
+  const Ran blank = run_with(kNanosecond, "", &empty);
+  ZT_CHECK_EQ(blank.first.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(blank.second.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(blank.totals.passes, std::uint64_t{0});
+  ZT_CHECK(same_bits(blank.second.video_velocity, want.video_velocity));
+  ZT_CHECK(same_bits(blank.second.audio_velocity, want.audio_velocity));
+
   // the option decides, then the diagnostic variable, and the variable moves only an Auto option
   ZT_CHECK_EQ(run_with(-1.0, "0", &never).second.run_ahead_drains, std::uint32_t{0});          // the variable turns the bound off
   ZT_CHECK_EQ(run_with(-1.0, "0.000001", &never).second.run_ahead_drains, blocks - 1);         // or sets its target

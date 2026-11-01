@@ -11,6 +11,7 @@
 
 #include "ltx25_vae_kit.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/core/paced_ops.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -22,6 +23,7 @@ using detail::sat_mul;
 using detail::seconds_since;
 
 constexpr std::size_t kSlots = detail::VaeKit::kSlots;
+constexpr const char* kPollSite = "inside the video VAE decode";  // where the decode asks whether the job was cancelled (poll_site.hpp)
 constexpr std::uint32_t kKernel = 3;  // every convolution of the decoder is 3x3x3
 // Extents above this are not a latent any pipeline makes; the bound keeps every product below in 64 bits.
 constexpr std::uint32_t kMaxExtent = 1u << 16;
@@ -296,6 +298,10 @@ Result<ConvWeights> CheckpointVideoVaeSource::conv(const std::string& stem) {
   return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 3, "video decoder");
 }
 
+Result<ConvWeights> CheckpointVideoVaeSource::conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) {
+  return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 3, "video decoder", cancel, site);
+}
+
 Result<std::vector<float>> CheckpointVideoVaeSource::statistic(VaeStatistic which) {
   const char* name = which == VaeStatistic::StdOfMeans ? "std-of-means" : "mean-of-means";
   return read_vector(file_, statistics_prefix_ + name);
@@ -429,6 +435,8 @@ struct VideoDecoder::Impl {
 
     std::size_t cur = 0;
     VideoExtent extent = latent_extent;
+    // The cancel is asked before every operation and the device is held to a window of queued work; a convolution longer than a window is cut by the kit.
+    host::PacedOps paced(kit.context(), options.cancel, options.run_ahead_ms, kPollSite);
     for (std::size_t i = 0; i < plan.steps.size(); ++i) {
       const auto step_started = std::chrono::steady_clock::now();
       if (Status s = execute_step(i, extent, cur); !s.ok()) return step_error(plan, i, std::move(s).take_error());
@@ -449,6 +457,10 @@ struct VideoDecoder::Impl {
         }
       }
     }
+    const host::RunAheadPacer::Stats& pass = paced.finish();  // with the last window in it
+    result.run_ahead_drains = pass.drains;
+    result.run_ahead_wait_seconds = pass.wait_seconds;
+    result.run_ahead_longest_window_ms = pass.longest_window_ms;
     result.extent = extent;
     result.seconds = seconds_since(started);
     return result;
@@ -539,6 +551,7 @@ struct VideoDecoder::Impl {
     std::vector<float> blended(static_cast<std::size_t>(full.positions()) * channels, 0.0F);
     std::vector<float> weights(static_cast<std::size_t>(full.positions()), 0.0F);
     std::vector<float> tile_latent;
+    host::RunAheadPacer::Stats pacing;  // what the tiles' passes did, read as one
     for (std::size_t fi = 0; fi < frames.size(); ++fi) {
       for (std::size_t ri = 0; ri < rows.size(); ++ri) {
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
@@ -552,7 +565,13 @@ struct VideoDecoder::Impl {
               std::copy(from, from + std::size_t{tile.width} * plan.latent_channels, to);
             }
           }
-          Result<VideoDecodeResult> part = decode(tile_latent, tile, {});
+          if (host::ask_cancel(options.cancel, "between the video VAE's tiles")) {
+            return make_error(Errc::Cancelled, "the job was cancelled between the video VAE's tiles");
+          }
+          VideoDecodeOptions tile_options;
+          tile_options.cancel = options.cancel;
+          tile_options.run_ahead_ms = options.run_ahead_ms;
+          Result<VideoDecodeResult> part = decode(tile_latent, tile, tile_options);
           if (!part) {
             Error e = std::move(part).take_error();
             e.message = strf("LTX 2.5 video decoder, tile at latent frame %u, row %u, column %u: ", frames.starts[fi], rows.starts[ri],
@@ -560,6 +579,7 @@ struct VideoDecoder::Impl {
             return e;
           }
           const VideoDecodeResult& decoded = part.value();
+          pacing.add({0U, decoded.run_ahead_drains, decoded.run_ahead_wait_seconds, decoded.run_ahead_longest_window_ms});
           const Placed& pf = placed_frames[fi];
           const Placed& pr = placed_rows[ri];
           const Placed& pc = placed_cols[ci];
@@ -594,6 +614,9 @@ struct VideoDecoder::Impl {
     VideoDecodeResult result;
     result.extent = full;
     result.pixels = std::move(blended);
+    result.run_ahead_drains = pacing.drains;
+    result.run_ahead_wait_seconds = pacing.wait_seconds;
+    result.run_ahead_longest_window_ms = pacing.longest_window_ms;
     result.seconds = seconds_since(started);
     return result;
   }
@@ -641,7 +664,8 @@ const VideoDecoderPlan& VideoDecoder::plan() const noexcept { return impl_->plan
 DType VideoDecoder::activation() const noexcept { return impl_->kit.act(); }
 std::uint64_t VideoDecoder::weight_bytes() const noexcept { return impl_->kit.weight_bytes(); }
 
-Result<VideoDecoder> VideoDecoder::create(host::Context& context, const VideoDecoderPlan& plan, DType activation, VideoVaeWeightSource& weights) {
+Result<VideoDecoder> VideoDecoder::create(host::Context& context, const VideoDecoderPlan& plan, DType activation, VideoVaeWeightSource& weights,
+                                          const std::function<bool()>* cancel) {
   if (Status s = check_activation(activation); !s.ok()) return std::move(s).take_error();
   if (plan.steps.empty() || plan.convs.empty()) {
     return make_error(Errc::InvalidArgument, "LTX 2.5 video decoder: the plan has no steps");
@@ -657,15 +681,13 @@ Result<VideoDecoder> VideoDecoder::create(host::Context& context, const VideoDec
   impl->kit = detail::VaeKit(context, activation, "LTX 2.5 video decoder");
   impl->plan = plan;
 
+  constexpr const char* kLoadSite = "while the video VAE's weights load";
   impl->convs.resize(plan.convs.size());
   for (std::size_t i = 0; i < plan.convs.size(); ++i) {
     const VaeConvSpec& spec = plan.convs[i];
-    Result<ConvWeights> w = weights.conv(spec.stem);
-    if (!w) {
-      Error e = std::move(w).take_error();
-      e.message = strf("LTX 2.5 video decoder, convolution '%s': ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
+    Result<ConvWeights> w = weights.conv_polled(spec.stem, cancel, kLoadSite);
+    if (!w) return detail::with_context(std::move(w).take_error(), strf("LTX 2.5 video decoder, convolution '%s': ", spec.stem.c_str()));
     const ConvWeights& c = w.value();
     if (c.out_channels != spec.out_channels || c.in_channels != spec.in_channels || c.kernel != spec.kernel) {
       return make_error(Errc::InvalidArgument,
@@ -681,19 +703,11 @@ Result<VideoDecoder> VideoDecoder::create(host::Context& context, const VideoDec
                                                     spec.out_channels));
     }
     detail::ConvDevice& d = impl->convs[i];
-    Result<host::Buffer> weight = impl->kit.upload_weights(c.weight);
-    if (!weight) {
-      Error e = std::move(weight).take_error();
-      e.message = strf("LTX 2.5 video decoder, convolution '%s': upload: ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    Result<host::Buffer> weight = impl->kit.upload_weights(c.weight, cancel, kLoadSite);
+    if (!weight) return detail::with_context(std::move(weight).take_error(), strf("LTX 2.5 video decoder, convolution '%s': upload: ", spec.stem.c_str()));
     d.weight.emplace(std::move(weight).value());
-    Result<host::Buffer> bias = impl->kit.upload_weights(c.bias);
-    if (!bias) {
-      Error e = std::move(bias).take_error();
-      e.message = strf("LTX 2.5 video decoder, convolution '%s': upload: ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    Result<host::Buffer> bias = impl->kit.upload_weights(c.bias, cancel, kLoadSite);
+    if (!bias) return detail::with_context(std::move(bias).take_error(), strf("LTX 2.5 video decoder, convolution '%s': upload: ", spec.stem.c_str()));
     d.bias.emplace(std::move(bias).value());
   }
 

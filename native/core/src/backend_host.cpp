@@ -1,6 +1,7 @@
 #include "zethus/core/backend_host.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +38,8 @@ struct ContextState {
   std::uint64_t peak_live_buffers{0};
   std::uint64_t allocations{0};
   std::uint64_t frees{0};
+  OpGate* gate{nullptr};  // the caller's hold on the operations queued through Context::op (not owned)
+  std::atomic<std::uint64_t> synchronizes{0};  // the waits for the device Context::synchronize made (a diagnostic: a pacer's drains show in it)
 };
 
 }  // namespace detail
@@ -496,6 +499,7 @@ Result<DeviceInfo> Context::info() const {
 
 Status Context::synchronize() {
   if (raw() == nullptr) return moved_from("the context");
+  state_->synchronizes.fetch_add(1, std::memory_order_relaxed);
   return call_abi("context_synchronize", [&](zethus_error* err) { return api().context_synchronize(raw(), err); });
 }
 
@@ -626,6 +630,10 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
     if (buffers[i].buffer == nullptr) return make_error(Errc::InvalidArgument, strf("op: buffer %zu has no buffer", i));
     refs[i] = zethus_buffer_ref{buffers[i].buffer->raw(), buffers[i].offset_bytes};
   }
+  OpGate* const gate = state_->gate;
+  if (gate != nullptr) {
+    if (Status asked = gate->before_op(desc); !asked.ok()) return asked;
+  }
   OpProfile& profile = op_profile();
   const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   Status status = call_abi("op_run", [&](zethus_error* err) {
@@ -635,7 +643,21 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
     status = synchronize();
     profile.add(op_label(desc), profile_seconds_since(begun), 0);
   }
+  if (gate != nullptr && status.ok()) status = gate->after_op(desc);
   return status;
+}
+
+OpGate* Context::set_op_gate(OpGate* gate) noexcept {
+  if (state_ == nullptr) return nullptr;
+  OpGate* const before = state_->gate;
+  state_->gate = gate;
+  return before;
+}
+
+OpGate* Context::op_gate() const noexcept { return state_ != nullptr ? state_->gate : nullptr; }
+
+std::uint64_t Context::synchronize_count() const noexcept {
+  return state_ != nullptr ? state_->synchronizes.load(std::memory_order_relaxed) : 0;
 }
 
 AllocationStats Context::allocation_stats() const {

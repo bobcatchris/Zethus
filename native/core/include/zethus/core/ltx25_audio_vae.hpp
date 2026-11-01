@@ -32,6 +32,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -139,6 +140,8 @@ class CheckpointAudioVaeSource final : public AudioVaeWeightSource {
                                     std::string statistics_prefix = "audio_vae.per_channel_statistics.");
 
   Result<ConvWeights> conv(const std::string& stem) override;
+  // The same read, in blocks of output channels with an ask of `cancel` between them.
+  Result<ConvWeights> conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) override;
   Result<std::vector<float>> statistic(VaeStatistic which) override;
 
  private:
@@ -152,6 +155,11 @@ class CheckpointAudioVaeSource final : public AudioVaeWeightSource {
 struct AudioDecodeOptions {
   bool capture_stages{false};  // return every step's output (the un-normalised latent first, the cropped result last) in AudioDecodeResult::stages
   bool time_steps{false};      // synchronise after every step and report its wall time (a profile, at some cost)
+  // The job's cancel predicate (null: nothing to ask), asked before every operation of the decode (host::PacedOps, paced_ops.hpp). A yes ends the decode
+  // with Errc::Cancelled, nothing queued after it, and the decoder stays usable.
+  const std::function<bool()>* cancel{nullptr};
+  // Milliseconds of the device's work the decode may queue ahead of the host, as VideoDecodeOptions::run_ahead_ms.
+  double run_ahead_ms{-1.0};
 };
 
 struct AudioDecodeResult {
@@ -163,6 +171,10 @@ struct AudioDecodeResult {
   std::vector<BlockStage> stages;
   std::vector<double> step_seconds;  // with time_steps: the wall time of each step of the plan
   double seconds{0.0};               // wall time of the decode: the statistics, the upload, every step and the download
+  // What the run-ahead bound did (AudioDecodeOptions::run_ahead_ms), as in VideoDecodeResult; all 0 for a decode that was not paced.
+  std::uint32_t run_ahead_drains{0};
+  double run_ahead_wait_seconds{0.0};
+  double run_ahead_longest_window_ms{0.0};
 };
 
 struct AudioStepResult {
@@ -176,7 +188,11 @@ class AudioDecoder {
   // Checks the plan, reads every convolution from `weights` (each checked against the plan's channel counts and kernel), uploads them in
   // the activation type (F32 or BF16), makes the copy convolutions of the upsamples and reads the statistics. Returns an error naming the
   // layer when one does not fit.
-  static Result<AudioDecoder> create(host::Context& context, const AudioDecoderPlan& plan, DType activation, AudioVaeWeightSource& weights);
+  //
+  // `cancel` (null: nothing to ask) is asked before every convolution and between the blocks of a big one's read and copy to the device, as the video
+  // decoder's create does (VideoDecoder::create): a yes ends the create with Errc::Cancelled and nothing is kept.
+  static Result<AudioDecoder> create(host::Context& context, const AudioDecoderPlan& plan, DType activation, AudioVaeWeightSource& weights,
+                                     const std::function<bool()>* cancel = nullptr);
 
   AudioDecoder(AudioDecoder&&) noexcept;
   AudioDecoder& operator=(AudioDecoder&&) noexcept;

@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -87,8 +88,11 @@ class CheckpointUpscalerSource final : public UpscalerWeightSource {
 class LatentUpscaler {
  public:
   // Reads and uploads every weight. `activation` is F32 or BF16.
-  static Result<LatentUpscaler> create(host::Context& context, const LatentUpscalerDims& dims, DType activation,
-                                       UpscalerWeightSource& weights);
+  //
+  // `cancel` (null: nothing to ask) is asked before every tensor and between the blocks of a big one's permute and copy to the device (ltx25_weight_load.hpp:
+  // blocks of a few million weights, so a few milliseconds of host work between two asks): a yes ends the create with Errc::Cancelled and nothing is kept.
+  static Result<LatentUpscaler> create(host::Context& context, const LatentUpscalerDims& dims, DType activation, UpscalerWeightSource& weights,
+                                       const std::function<bool()>* cancel = nullptr);
 
   LatentUpscaler(LatentUpscaler&&) noexcept;
   LatentUpscaler& operator=(LatentUpscaler&&) noexcept;
@@ -101,7 +105,12 @@ class LatentUpscaler {
 
   // Upscales `latent` ([frames, height, width, in_channels], channels last) on `grid`. The result is the
   // upscaled latent on dims().output_grid(grid), same layout.
-  Result<std::vector<float>> run(std::span<const float> latent, UpscalerGrid grid);
+  //
+  // `cancel` (null: nothing to ask) is asked before every operation of the run (host::PacedOps, paced_ops.hpp): a yes ends the run with Errc::Cancelled,
+  // nothing queued after it, and the upscaler stays usable. `run_ahead_ms` is the milliseconds of the device's work the run may queue ahead of the host
+  // (negative: ZETHUS_LTX_RUN_AHEAD_MS, else 30; 0: no bound; a run with no cancel to ask is not paced: nothing is read, so nothing is bounded).
+  Result<std::vector<float>> run(std::span<const float> latent, UpscalerGrid grid, const std::function<bool()>* cancel = nullptr,
+                                 double run_ahead_ms = -1.0);
 
  private:
   struct Impl;

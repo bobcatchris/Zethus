@@ -7,12 +7,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_vae_weights.hpp"
 #include "zethus/formats/dtype.hpp"
@@ -37,9 +39,12 @@ std::string quote_key(const std::string& key);
 
 // The convolution `weight_key` / `bias_key` of `file` in the layout the operations take. The checkpoint's weight has rank 2 + `kernel_axes`
 // ([out, in, k0, k1, k2] for 3, [out, in, k0, k1] for 2: the missing axes of the operation's kernel are 1), is F32, BF16 or F16 and is
-// converted to float32; the bias is [out]. Anything else is refused by name; `reader` ("video decoder") says who is asking.
+// converted to float32; the bias is [out]. Anything else is refused by name; `reader` ("video decoder") says who is asking. The weight is permuted in
+// blocks of `block_elements` of output channels, and `cancel` (null: nothing to ask) is asked as `site` before each block after the first (ltx25_weight_load.hpp):
+// a yes is Errc::Cancelled and the read is abandoned. The result is the same whatever the block.
 Result<ConvWeights> read_conv_tensors(const SafetensorsFile& file, const std::string& weight_key, const std::string& bias_key,
-                                      std::uint32_t kernel_axes, const char* reader);
+                                      std::uint32_t kernel_axes, const char* reader, const std::function<bool()>* cancel = nullptr,
+                                      const char* site = "", std::uint64_t block_elements = weight_block_elements());
 
 // ---------------------------------------------------------------------------------------------------------------------- operations
 
@@ -60,6 +65,24 @@ struct ConvCall {
   std::uint32_t flags{0};  // ZETHUS_CONV_*; the bias is read when ZETHUS_CONV_BIAS is set
 };
 
+// One piece of a convolution cut along the first axis its output is longer than 1 along (the frames of a video, else its rows): the output rows
+// [output_begin, output_end) of that axis, made from the input rows [input_begin, input_end) that their taps reach, with the padding the piece still needs
+// at the ends of the whole (its interior edges read real rows, not padding). Every output element is the same sum of the same products in the same order
+// whatever piece it falls in, so the pieces together are the whole's output bit for bit.
+struct ConvSlab {
+  std::uint32_t axis{0};
+  std::uint32_t input_begin{0}, input_end{0};
+  std::uint32_t output_begin{0}, output_end{0};
+  std::uint32_t pad_before{0}, pad_after{0};
+  std::uint64_t input_elements_before{0};   // elements of the input before the piece (its offset, in elements of the activation type)
+  std::uint64_t output_elements_before{0};  // elements of the output before the piece
+};
+
+// The pieces of `call` when it is cut into `wanted` (fewer when its output has fewer rows along the axis; none, a call left whole, when the cut is not
+// one this can make: a call with nothing to cut, a pad that is more than the kernel reaches, an axis the input is not contiguous along). Stride and
+// dilation of every convolution of a decoder are 1, so the piece boundaries are exact.
+std::vector<ConvSlab> cut_conv(const ConvCall& call, std::uint32_t wanted);
+
 // The device side of a decoder: the context, the activation type, the weights uploaded so far and `kSlots` activation buffers of one size
 // that the steps rotate through. Not thread safe.
 class VaeKit {
@@ -76,8 +99,10 @@ class VaeKit {
   const std::string& label() const noexcept { return label_; }
   host::Context& context() const noexcept { return *ctx_; }
 
-  // Weights: values stored in the activation type on the device (counted in weight_bytes()).
-  Result<host::Buffer> upload_weights(std::span<const float> values);
+  // Weights: values stored in the activation type on the device (counted in weight_bytes()). Copied in blocks of `block_elements`, and `cancel` (null:
+  // nothing to ask) is asked as `site` before each block after the first (ltx25_weight_load.hpp); a yes is Errc::Cancelled and nothing is kept.
+  Result<host::Buffer> upload_weights(std::span<const float> values, const std::function<bool()>* cancel = nullptr, const char* site = "",
+                                      std::uint64_t block_elements = weight_block_elements());
 
   // The activation buffers: at least `elements` of the activation type each, reallocated only when a larger tensor needs it.
   Status ensure_slots(std::uint64_t elements);
@@ -86,7 +111,8 @@ class VaeKit {
   Status upload(const host::Buffer& dst, std::span<const float> values) const;
   Result<std::vector<float>> fetch(const host::Buffer& src, std::uint64_t elements) const;
 
-  // y = conv(x) with the weights `w`; y is distinct from x.
+  // y = conv(x) with the weights `w`; y is distinct from x. With a gate on the context (host::OpGate) that asks for it, the convolution is run in pieces
+  // along its leading axis (cut_conv), one operation each, so that none of them holds up a cancel; the result is the same bit for bit.
   Status conv(const ConvCall& call, const ConvDevice& w, const host::Buffer& x, const host::Buffer& y) const;
   // y = silu(x / sqrt(mean over the channels of x^2 + eps)) over `rows` rows of `channels`; y may be x.
   Status norm_act(std::uint64_t rows, std::uint32_t channels, float eps, const host::Buffer& x, const host::Buffer& y) const;
@@ -98,6 +124,7 @@ class VaeKit {
 
  private:
   zethus_op_desc base_desc(zethus_op_kind kind) const;
+  zethus_op_desc conv_desc(const ConvCall& call) const;
 
   host::Context* ctx_{nullptr};
   DType act_{DType::BF16};

@@ -19,6 +19,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -26,6 +28,7 @@
 #include "ltx25_vae_test_util.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_audio_vae.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -930,4 +933,238 @@ ZT_TEST(ltx25_audio_vae, a_clip_too_long_for_the_operations_index_is_refused_bef
   // the 22B decoder's limit is the 32768 frames the plan test checks, about 22 minutes of audio
   ZT_CHECK(ltx25_audio_decoder_plan().peak_elements(32768) <= ((1ULL << 31) - 1));
   ZT_CHECK(ltx25_audio_decoder_plan().peak_elements(32769) > ((1ULL << 31) - 1));
+}
+
+// ================================================================================================= the op gate (Z-267, B3)
+// The audio decode asks whether the job was cancelled before every operation it queues when it is given a cancel, and its convolutions are cut along their
+// time rows (their mel rows for a clip of one frame) when a gate on the context asks for it, to the same bits as the whole (the video decoder's tests hold
+// the same two things: ltx25_video_vae_test).
+
+namespace {
+
+struct GateRig {
+  AudioDecoderPlan plan = small_plan();
+  Synthetic model;
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointAudioVaeSource> keep_source;
+  std::optional<AudioDecoder> decoder;
+
+  GateRig(DType act, std::uint64_t seed, const std::string& file_name) : model(make_synthetic(plan, act, seed)) {
+    decoder.emplace(make_decoder(ctx, model, act, file_name, keep_file, keep_source));
+  }
+};
+
+}  // namespace
+
+ZT_TEST(ltx25_audio_vae, a_decode_with_its_convolutions_cut_into_pieces_is_the_decode_whole_bit_for_bit) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    GateRig rig(act, 200, std::string("audio_slices_") + dtype_name(act) + ".safetensors");
+    // time rows first, mel rows when there is one frame (and so one row of output in time)
+    for (const std::uint32_t frames : {1U, 2U, 3U, 5U}) {
+      const std::vector<float> tokens = random_tokens(rig.plan, frames, 201 + frames);
+      SliceGate whole(1);
+      rig.ctx.set_op_gate(&whole);
+      Result<AudioDecodeResult> want = rig.decoder->decode(tokens, frames);
+      rig.ctx.set_op_gate(nullptr);
+      ZT_REQUIRE_OK(want);
+      ZT_REQUIRE(!whole.convs.empty());
+      for (const std::uint32_t slices : {2U, 3U, 5U, 64U}) {
+        SliceGate cut(slices);
+        rig.ctx.set_op_gate(&cut);
+        Result<AudioDecodeResult> got = rig.decoder->decode(tokens, frames);
+        rig.ctx.set_op_gate(nullptr);
+        ZT_REQUIRE_OK(got);
+        ZT_CHECK(got.value().extent == want.value().extent);
+        ZT_CHECK(identical(got.value().spectrogram, want.value().spectrogram));  // bit for bit
+        check_pieces(whole.convs, cut.convs, slices);
+        ZT_CHECK_EQ(cut.asked, cut.told);
+        ZT_CHECK_EQ(cut.told - cut.convs.size(), whole.told - whole.convs.size());  // the operations that are not convolutions ran once, as before
+        ZT_CHECK_EQ(cut.conv_weight, whole.conv_weight);                             // the output positions of the pieces are the whole's
+        ZT_CHECK(cut.convs.size() > whole.convs.size());
+      }
+    }
+  }
+}
+
+ZT_TEST(ltx25_audio_vae, a_cancel_asked_before_every_operation_ends_the_decode_and_the_decoder_goes_on_working) {
+  GateRig rig(DType::F32, 210, "audio_cancel.safetensors");
+  const std::uint32_t frames = kSmallFrames;
+  const std::vector<float> tokens = random_tokens(rig.plan, frames, 211);
+
+  // how many operations a decode makes
+  SliceGate census(1);
+  rig.ctx.set_op_gate(&census);
+  Result<AudioDecodeResult> clean = rig.decoder->decode(tokens, frames);
+  rig.ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(clean);
+  const std::uint32_t total = census.told;
+  ZT_REQUIRE(total > 8U);
+
+  // never cancelled: one ask per operation from the place the decode names, the spectrogram what it was, and the gate that was on the context put back
+  SliceGate outer(1);
+  rig.ctx.set_op_gate(&outer);
+  std::uint32_t asks = 0;
+  std::string site;
+  const std::function<bool()> never = [&] {
+    ++asks;
+    site = host::current_poll_site;
+    return false;
+  };
+  AudioDecodeOptions options;
+  options.cancel = &never;
+  options.run_ahead_ms = 0.0;
+  Result<AudioDecodeResult> run = rig.decoder->decode(tokens, frames, options);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK_EQ(asks, total);
+  ZT_CHECK_EQ(site, "inside the audio VAE decode");
+  ZT_CHECK(identical(run.value().spectrogram, clean.value().spectrogram));
+  ZT_CHECK(rig.ctx.op_gate() == &outer);
+  ZT_CHECK_EQ(outer.told, 0U);
+  ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+
+  // a yes at the k-th ask: Cancelled from the step it landed in, no ask after it, and the decoder decodes as before
+  std::size_t last_step = 0;
+  for (const std::uint32_t k : {1U, 2U, 3U, total / 2, total - 1, total}) {
+    std::uint32_t asked = 0;
+    const std::function<bool()> yes_at_k = [&asked, k] { return ++asked == k; };
+    options.cancel = &yes_at_k;
+    Result<AudioDecodeResult> cancelled = rig.decoder->decode(tokens, frames, options);
+    ZT_CHECK_ERR_MSG(cancelled, Errc::Cancelled, "the job was cancelled inside the audio VAE decode");
+    ZT_CHECK_EQ(asked, k);
+    ZT_CHECK(rig.ctx.op_gate() == &outer);
+    ZT_CHECK_EQ(std::string(host::current_poll_site), "inside the audio VAE decode");
+    if (!cancelled.ok()) {
+      const std::size_t step = step_of(cancelled.error().message);
+      ZT_CHECK(step < rig.plan.steps.size());
+      ZT_CHECK(step >= last_step);
+      if (k == 1U) ZT_CHECK_EQ(step, 0U);
+      if (k == total) ZT_CHECK_EQ(step, rig.plan.steps.size() - 1);
+      last_step = step;
+    }
+    rig.ctx.set_op_gate(nullptr);
+    Result<AudioDecodeResult> after = rig.decoder->decode(tokens, frames);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(identical(after.value().spectrogram, clean.value().spectrogram));
+    rig.ctx.set_op_gate(&outer);
+  }
+  rig.ctx.set_op_gate(nullptr);
+}
+
+ZT_TEST(ltx25_audio_vae, a_run_ahead_bound_of_next_to_nothing_drains_the_device_through_the_decode_and_changes_no_sample) {
+  GateRig rig(DType::F32, 220, "audio_run_ahead.safetensors");
+  const std::uint32_t frames = kSmallFrames;
+  const std::vector<float> tokens = random_tokens(rig.plan, frames, 221);
+  Result<AudioDecodeResult> clean = rig.decoder->decode(tokens, frames);
+  ZT_REQUIRE_OK(clean);
+  std::uint32_t asks = 0;
+  const std::function<bool()> never = [&asks] {
+    ++asks;
+    return false;
+  };
+  AudioDecodeOptions options;
+  options.cancel = &never;
+  options.run_ahead_ms = 1e-6;  // a window of one operation, however fast the mock runs it
+  Result<AudioDecodeResult> run = rig.decoder->decode(tokens, frames, options);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK(identical(run.value().spectrogram, clean.value().spectrogram));
+  ZT_CHECK(run.value().run_ahead_drains >= 1U);
+  ZT_CHECK(run.value().run_ahead_drains <= asks);
+  ZT_CHECK(run.value().run_ahead_wait_seconds > 0.0);  // hundreds of drains, each a few clock ticks at least: a decode that reports none is not reporting
+  ZT_CHECK(run.value().run_ahead_longest_window_ms > 0.0);
+  ZT_CHECK(rig.ctx.op_gate() == nullptr);
+}
+
+ZT_TEST(ltx25_audio_vae, a_decode_with_no_cancel_is_not_paced_and_leaves_the_gate_on_the_context_alone) {
+  GateRig rig(DType::F32, 230, "audio_unpaced.safetensors");
+  const std::uint32_t frames = kSmallFrames;
+  const std::vector<float> tokens = random_tokens(rig.plan, frames, 231);
+  const std::function<bool()> empty;  // a predicate with nothing in it is no cancel either
+  for (const std::function<bool()>* cancel : {static_cast<const std::function<bool()>*>(nullptr), &empty}) {
+    AudioDecodeOptions options;
+    options.cancel = cancel;
+    options.run_ahead_ms = 5.0;  // with nothing to ask there is no bound, whatever this says
+    SliceGate mine(1);
+    rig.ctx.set_op_gate(&mine);
+    Result<AudioDecodeResult> run = rig.decoder->decode(tokens, frames, options);
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(mine.told > 8U);  // the gate that was there saw every operation, so the decode installed none of its own
+    ZT_CHECK_EQ(mine.asked, mine.told);
+    ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+    ZT_CHECK_EQ(run.value().run_ahead_wait_seconds, 0.0);
+    ZT_CHECK_EQ(run.value().run_ahead_longest_window_ms, 0.0);
+  }
+}
+
+// ================================================================================================= the create path (Z-267, B3)
+// The audio decoder's create asks its cancel as the video decoder's does: before each convolution and between the blocks of rows it reads and copies
+// (ltx25_weight_load.hpp), from "while the audio VAE's weights load". What every create owes its cancel is checked in check_create_cancel
+// (ltx25_vae_test_util.hpp); the video decoder's tests hold the one ask a convolution.
+
+ZT_TEST(ltx25_audio_vae, a_create_given_a_cancel_asks_before_every_convolution_and_a_yes_ends_it_with_nothing_kept) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    const AudioDecoderPlan plan = small_plan();
+    const Synthetic model = make_synthetic(plan, act, 230);
+    Result<SafetensorsFile> file =
+        SafetensorsFile::open(write_safetensors(std::string("audio_create_") + dtype_name(act) + ".safetensors", model.tensors));
+    ZT_REQUIRE_OK(file);
+    CheckpointAudioVaeSource source(file.value());
+    host::Context ctx = mock_context();
+    const std::uint32_t frames = kSmallFrames;
+    const std::vector<float> tokens = random_tokens(plan, frames, 231);
+    // as the video decoder's, and the one-hot copy convolution of each distinct upsample ([4c, c] for c channels: the 2 x 2 shuffle) copied in blocks too
+    const std::function<std::uint32_t(std::uint64_t)> expected = [&plan](std::uint64_t block) {
+      std::uint32_t asks = 0;
+      for (const VaeConvSpec& c : plan.convs) {
+        asks += conv_load_asks(c.out_channels, c.in_channels, std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2], block);
+      }
+      std::set<std::uint32_t> copies;
+      for (const AudioStep& s : plan.steps) {
+        if (s.kind == AudioStepKind::Upsample) copies.insert(s.in_channels);
+      }
+      for (const std::uint32_t c : copies) asks += copy_load_asks(std::uint64_t{c} * 4 * c, block);
+      return asks;
+    };
+    check_create_cancel(
+        ctx, "while the audio VAE's weights load", expected,
+        [&](const std::function<bool()>* cancel) { return AudioDecoder::create(ctx, plan, act, source, cancel); },
+        [&](AudioDecoder& decoder) {
+          Result<AudioDecodeResult> run = decoder.decode(tokens, frames);
+          ZT_CHECK_OK(run);
+          return run.ok() ? run.value().spectrogram : std::vector<float>{};
+        });
+  }
+}
+
+// A device that runs out of memory while the weights go up fails the create at the weight, the bias or the copy convolution that did not fit, and the message says
+// which convolution or upsample it was, in the decoder's words in front of the device's. The walk fails each of the decoder's allocations once, in order.
+ZT_TEST(ltx25_audio_vae, a_create_that_runs_out_of_device_memory_names_what_it_was_uploading) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    const AudioDecoderPlan plan = small_plan();
+    const Synthetic model = make_synthetic(plan, act, 234);
+    Result<SafetensorsFile> file =
+        SafetensorsFile::open(write_safetensors(std::string("audio_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
+    ZT_REQUIRE_OK(file);
+    CheckpointAudioVaeSource source(file.value());
+    const std::vector<std::string> failures =
+        vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return AudioDecoder::create(ctx, plan, act, source, nullptr); });
+    // a weight and then a bias for each convolution, in the plan's order, then the copy convolution of each distinct upsample (by its channels, in the plan's order)
+    std::vector<std::string> expected;
+    for (const VaeConvSpec& c : plan.convs) {
+      for (int twice = 0; twice < 2; ++twice) expected.push_back(strf("LTX 2.5 audio decoder, convolution '%s': upload: ", c.stem.c_str()));
+    }
+    std::set<std::uint32_t> copies;
+    for (const AudioStep& s : plan.steps) {
+      if (s.kind == AudioStepKind::Upsample && copies.insert(s.in_channels).second) {
+        expected.push_back(strf("LTX 2.5 audio decoder, upsample '%s': copy convolution upload: ", s.name.c_str()));
+      }
+    }
+    ZT_REQUIRE(!copies.empty());
+    ZT_REQUIRE_EQ(failures.size(), expected.size());
+    for (std::size_t i = 0; i < failures.size(); ++i) {
+      ZT_CHECK(failures[i].starts_with(expected[i]));                           // the decoder's words come first ...
+      ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
+    }
+  }
 }

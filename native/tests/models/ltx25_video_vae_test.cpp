@@ -17,12 +17,16 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "ltx25_vae_test_util.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_video_vae.hpp"
+#include "zethus/core/paced_ops.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -1178,4 +1182,388 @@ ZT_TEST(ltx25_video_vae, a_decode_that_cannot_run_is_refused_and_the_decoder_sta
   ZT_REQUIRE_OK(run);
   const std::vector<Stage> want = reference_decode(model, good, kSmallLatent);
   ZT_CHECK(rel_l2(run.value().pixels, want.back().values) <= kF32Bound);
+}
+
+// ================================================================================================= the op gate (Z-267, B3)
+// The video decode runs seconds of operations with no place that asks whether the job was cancelled, and its convolutions are each long enough to hold
+// a cancel up. Every operation goes through Context::op, so a gate on the context (host::OpGate; host::PacedOps is the one the decoder installs for a
+// decode that has a cancel) asks before each of them and can ask that a convolution be cut along its frames. The cut is the same convolution: every
+// output element is the same sum of the same products in the same order whatever piece it lands in. These tests hold that, and hold the asking.
+
+namespace {
+
+// The gate, the cut check and the step reader are shared with the other convolutional components' tests (ltx25_vae_test_util.hpp).
+using vae_test::Asker;
+using vae_test::check_create_cancel;
+using vae_test::check_pieces;
+using vae_test::conv_load_asks;
+using vae_test::SliceGate;
+using vae_test::step_of;
+
+// A small decoder with synthetic weights on the mock plugin, kept together with everything it needs to stay alive.
+struct GateRig {
+  VideoDecoderPlan plan = small_plan();
+  Synthetic model;
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  std::optional<VideoDecoder> decoder;
+
+  GateRig(DType act, std::uint64_t seed, const std::string& file_name) : model(make_synthetic(plan, act, seed)) {
+    decoder.emplace(build_decoder(ctx, model, act, file_name, keep_file, keep_source));
+  }
+  std::vector<float> latent(VideoExtent extent, std::uint64_t seed) const {
+    Lcg rng(seed);
+    return random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+  }
+};
+
+}  // namespace
+
+ZT_TEST(ltx25_video_vae, a_decode_with_its_convolutions_cut_into_pieces_is_the_decode_whole_bit_for_bit) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    GateRig rig(act, 170, std::string("vae_slices_") + dtype_name(act) + ".safetensors");
+    // frames first (a video), rows when there is one frame, columns when there is one frame and one row, and the smallest there is
+    for (const VideoExtent extent : {VideoExtent{2, 2, 3}, VideoExtent{3, 2, 2}, VideoExtent{1, 3, 4}, VideoExtent{1, 1, 5}, VideoExtent{1, 1, 1}}) {
+      const std::vector<float> latent = rig.latent(extent, 171 + 7 * extent.frames + 3 * extent.height + extent.width);
+      SliceGate whole(1);
+      rig.ctx.set_op_gate(&whole);
+      Result<VideoDecodeResult> want = rig.decoder->decode(latent, extent);
+      rig.ctx.set_op_gate(nullptr);
+      ZT_REQUIRE_OK(want);
+      ZT_REQUIRE(!whole.convs.empty());
+      for (const std::uint32_t slices : {2U, 3U, 5U, 64U}) {
+        SliceGate cut(slices);
+        rig.ctx.set_op_gate(&cut);
+        Result<VideoDecodeResult> got = rig.decoder->decode(latent, extent);
+        rig.ctx.set_op_gate(nullptr);
+        ZT_REQUIRE_OK(got);
+        ZT_CHECK(got.value().extent == want.value().extent);
+        ZT_CHECK(identical(got.value().pixels, want.value().pixels));  // bit for bit
+        check_pieces(whole.convs, cut.convs, slices);
+        ZT_CHECK_EQ(cut.asked, cut.told);
+        ZT_CHECK_EQ(cut.told - cut.convs.size(), whole.told - whole.convs.size());  // the operations that are not convolutions ran once, as before
+        ZT_CHECK_EQ(cut.conv_weight, whole.conv_weight);                             // the output positions of the pieces are the whole's
+        if (extent.frames * extent.height * extent.width > 1) ZT_CHECK(cut.convs.size() > whole.convs.size());
+      }
+    }
+  }
+}
+
+ZT_TEST(ltx25_video_vae, a_refusal_between_the_pieces_of_a_cut_convolution_ends_the_decode_and_nothing_is_queued_after_it) {
+  GateRig rig(DType::F32, 177, "vae_refuse_cut.safetensors");
+  const VideoExtent extent{2, 2, 3};  // frames first: every convolution of the plan is cut along them
+  const std::vector<float> latent = rig.latent(extent, 178);
+  Result<VideoDecodeResult> clean = rig.decoder->decode(latent, extent);
+  ZT_REQUIRE_OK(clean);
+  SliceGate census(3);
+  rig.ctx.set_op_gate(&census);
+  Result<VideoDecodeResult> counted = rig.decoder->decode(latent, extent);
+  rig.ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(counted);
+  const std::uint32_t total = census.asked;
+  ZT_REQUIRE(census.convs.size() > 8U);
+  ZT_REQUIRE(total > census.convs.size());
+  // the gate refuses the n-th operation, whichever it is (a piece of a convolution or any other): the decode says so, the operations before it ran and the one
+  // refused and every one after it were never queued
+  for (std::uint32_t n = 1; n <= total; ++n) {
+    SliceGate refusing(3);
+    refusing.refuse_from = n;
+    rig.ctx.set_op_gate(&refusing);
+    Result<VideoDecodeResult> got = rig.decoder->decode(latent, extent);
+    rig.ctx.set_op_gate(nullptr);
+    ZT_CHECK_ERR_MSG(got, Errc::Cancelled, "refused by the test gate");
+    ZT_CHECK_EQ(refusing.asked, n);
+    ZT_CHECK_EQ(refusing.told, n - 1);
+  }
+  Result<VideoDecodeResult> after = rig.decoder->decode(latent, extent);
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(identical(after.value().pixels, clean.value().pixels));
+}
+
+ZT_TEST(ltx25_video_vae, a_tiled_decode_with_its_convolutions_cut_is_the_tiled_decode_bit_for_bit) {
+  GateRig rig(DType::F32, 175, "vae_slices_tiled.safetensors");
+  const VideoExtent extent{3, 4, 5};
+  const VideoTiling tiling{2, 1, 3, 1, 4, 1};
+  const std::vector<float> latent = rig.latent(extent, 176);
+  Result<VideoDecodeResult> want = rig.decoder->decode_tiled(latent, extent, tiling);
+  ZT_REQUIRE_OK(want);
+  for (const std::uint32_t slices : {2U, 3U, 64U}) {
+    SliceGate cut(slices);
+    rig.ctx.set_op_gate(&cut);
+    Result<VideoDecodeResult> got = rig.decoder->decode_tiled(latent, extent, tiling);
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(got);
+    ZT_CHECK(identical(got.value().pixels, want.value().pixels));
+    ZT_CHECK(!cut.convs.empty());
+  }
+}
+
+ZT_TEST(ltx25_video_vae, a_cancel_asked_before_every_operation_ends_the_decode_and_the_decoder_goes_on_working) {
+  GateRig rig(DType::F32, 180, "vae_cancel.safetensors");
+  const VideoExtent extent = kSmallLatent;
+  const std::vector<float> latent = rig.latent(extent, 181);
+
+  // how many operations a decode makes, and what it makes
+  SliceGate census(1);
+  rig.ctx.set_op_gate(&census);
+  Result<VideoDecodeResult> clean = rig.decoder->decode(latent, extent);
+  rig.ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(clean);
+  const std::uint32_t total = census.told;
+  ZT_REQUIRE(total > 8U);
+
+  // never cancelled: one ask per operation from the place the decode names, the pixels what they were, and the gate that was on the context put back
+  SliceGate outer(1);
+  rig.ctx.set_op_gate(&outer);
+  std::uint32_t asks = 0;
+  std::string site;
+  const std::function<bool()> never = [&] {
+    ++asks;
+    site = host::current_poll_site;
+    return false;
+  };
+  VideoDecodeOptions options;
+  options.cancel = &never;
+  options.run_ahead_ms = 0.0;  // the bound has its own test; here every operation is one
+  Result<VideoDecodeResult> run = rig.decoder->decode(latent, extent, options);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK_EQ(asks, total);
+  ZT_CHECK_EQ(site, "inside the video VAE decode");
+  ZT_CHECK(identical(run.value().pixels, clean.value().pixels));
+  ZT_CHECK(rig.ctx.op_gate() == &outer);  // the decode's own gate replaced it while it ran
+  ZT_CHECK_EQ(outer.told, 0U);
+  ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+
+  // a yes at the k-th ask: Cancelled from the step it landed in, no ask after it, and the decoder decodes as before
+  std::size_t last_step = 0;
+  for (const std::uint32_t k : {1U, 2U, 3U, total / 2, total - 1, total}) {
+    std::uint32_t asked = 0;
+    const std::function<bool()> yes_at_k = [&asked, k] { return ++asked == k; };
+    options.cancel = &yes_at_k;
+    Result<VideoDecodeResult> cancelled = rig.decoder->decode(latent, extent, options);
+    ZT_CHECK_ERR_MSG(cancelled, Errc::Cancelled, "the job was cancelled inside the video VAE decode");
+    ZT_CHECK_EQ(asked, k);  // nothing was asked after the yes, so nothing was queued after it
+    ZT_CHECK(rig.ctx.op_gate() == &outer);
+    ZT_CHECK_EQ(std::string(host::current_poll_site), "inside the video VAE decode");
+    if (!cancelled.ok()) {
+      const std::size_t step = step_of(cancelled.error().message);
+      ZT_CHECK(step < rig.plan.steps.size());
+      ZT_CHECK(step >= last_step);  // a later ask lands in a later step
+      if (k == 1U) ZT_CHECK_EQ(step, 0U);
+      if (k == total) ZT_CHECK_EQ(step, rig.plan.steps.size() - 1);
+      last_step = step;
+    }
+    rig.ctx.set_op_gate(nullptr);
+    Result<VideoDecodeResult> after = rig.decoder->decode(latent, extent);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(identical(after.value().pixels, clean.value().pixels));
+    rig.ctx.set_op_gate(&outer);
+  }
+  rig.ctx.set_op_gate(nullptr);
+}
+
+ZT_TEST(ltx25_video_vae, a_tiled_decode_asks_between_its_tiles_and_a_cancel_there_ends_it) {
+  GateRig rig(DType::F32, 185, "vae_cancel_tiled.safetensors");
+  const VideoExtent extent{3, 4, 5};
+  const VideoTiling tiling{2, 1, 3, 1, 4, 1};
+  const std::vector<float> latent = rig.latent(extent, 186);
+  Result<VideoDecodeResult> plain = rig.decoder->decode_tiled(latent, extent, tiling);
+  ZT_REQUIRE_OK(plain);
+
+  // every ask, with the place it was made from
+  std::vector<std::string> sites;
+  const std::function<bool()> record = [&sites] {
+    sites.emplace_back(host::current_poll_site);
+    return false;
+  };
+  VideoDecodeOptions options;
+  options.cancel = &record;
+  options.run_ahead_ms = 0.0;
+  Result<VideoDecodeResult> run = rig.decoder->decode_tiled(latent, extent, tiling, options);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK(identical(run.value().pixels, plain.value().pixels));
+  const std::string between = "between the video VAE's tiles";
+  const std::string inside = "inside the video VAE decode";
+  std::size_t tiles = 0;
+  for (const std::string& s : sites) tiles += s == between ? 1U : 0U;
+  ZT_CHECK_EQ(tiles, 8U);  // 2 frame tiles x 2 row tiles x 2 column tiles
+  ZT_REQUIRE(sites.size() > 2 * tiles);
+  ZT_CHECK_EQ(sites.front(), between);  // before the first tile's first operation
+  ZT_CHECK_EQ(sites.back(), inside);
+
+  // a yes at each ask in turn: between two tiles it says so, inside a tile it says that, and the asks stop at the yes
+  const std::size_t every = std::max<std::size_t>(1, sites.size() / 40);
+  for (std::size_t i = 0; i < sites.size(); i += every) {
+    std::size_t asked = 0;
+    const std::function<bool()> yes_at_i = [&asked, i] { return asked++ == i; };
+    options.cancel = &yes_at_i;
+    Result<VideoDecodeResult> cancelled = rig.decoder->decode_tiled(latent, extent, tiling, options);
+    ZT_CHECK_ERR_MSG(cancelled, Errc::Cancelled, std::string("the job was cancelled ") + sites[i]);
+    ZT_CHECK_EQ(asked, i + 1);
+  }
+  options.cancel = nullptr;
+  Result<VideoDecodeResult> after = rig.decoder->decode_tiled(latent, extent, tiling, options);
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(identical(after.value().pixels, plain.value().pixels));
+}
+
+ZT_TEST(ltx25_video_vae, a_run_ahead_bound_of_next_to_nothing_drains_the_device_through_the_decode_and_changes_no_pixel) {
+  GateRig rig(DType::F32, 190, "vae_run_ahead.safetensors");
+  const VideoExtent extent = kSmallLatent;
+  const std::vector<float> latent = rig.latent(extent, 191);
+  Result<VideoDecodeResult> clean = rig.decoder->decode(latent, extent);
+  ZT_REQUIRE_OK(clean);
+  std::uint32_t asks = 0;
+  const std::function<bool()> never = [&asks] {
+    ++asks;
+    return false;
+  };
+  VideoDecodeOptions options;
+  options.cancel = &never;
+  options.run_ahead_ms = 1e-6;  // a window of one operation, however fast the mock runs it
+  Result<VideoDecodeResult> run = rig.decoder->decode(latent, extent, options);
+  ZT_REQUIRE_OK(run);
+  ZT_CHECK(identical(run.value().pixels, clean.value().pixels));
+  ZT_CHECK(run.value().run_ahead_drains >= 1U);
+  ZT_CHECK(run.value().run_ahead_drains <= asks);
+  ZT_CHECK(run.value().run_ahead_wait_seconds > 0.0);  // hundreds of drains, each a few clock ticks at least: a decode that reports none is not reporting
+  ZT_CHECK(run.value().run_ahead_longest_window_ms > 0.0);
+  ZT_CHECK(rig.ctx.op_gate() == nullptr);
+}
+
+// A tiled decode reports the run-ahead of all its tiles, and holds each tile to the bound it was given. The tiles of this tiling are all of one extent, so one of
+// them decoded alone measures each: a bound of next to nothing drains after every operation (the convolutions it cuts add some, by what the pass has learned
+// they cost, which is the clock's and so is not exact), and the least of three runs is one that no stall has inflated. With the bound off nothing is drained
+// in any tile.
+ZT_TEST(ltx25_video_vae, a_tiled_decode_reports_the_run_ahead_of_every_tile_and_holds_each_tile_to_the_bound_it_was_given) {
+  GateRig rig(DType::F32, 197, "vae_run_ahead_tiled.safetensors");
+  const VideoExtent extent{3, 4, 5};
+  const VideoTiling tiling{2, 1, 3, 1, 4, 1};  // 2 x 2 x 2 tiles, each of 2 frames, 3 rows and 4 columns
+  const VideoExtent tile{2, 3, 4};
+  const std::vector<float> latent = rig.latent(extent, 198);
+  const std::vector<float> tile_latent = rig.latent(tile, 199);
+  const std::function<bool()> never = [] { return false; };
+  VideoDecodeOptions options;
+  options.cancel = &never;
+  options.run_ahead_ms = 1e-6;  // a window of one operation, however fast the mock runs it
+  std::uint32_t one_tile = 0xFFFFFFFFU;
+  for (int run = 0; run < 3; ++run) {
+    Result<VideoDecodeResult> alone = rig.decoder->decode(tile_latent, tile, options);
+    ZT_REQUIRE_OK(alone);
+    one_tile = std::min(one_tile, alone.value().run_ahead_drains);
+  }
+  ZT_REQUIRE(one_tile >= 8U);
+  Result<VideoDecodeResult> tiled = rig.decoder->decode_tiled(latent, extent, tiling, options);
+  ZT_REQUIRE_OK(tiled);
+  ZT_CHECK(tiled.value().run_ahead_drains >= 4U * one_tile);  // eight tiles, each drained about as often as one alone is
+  ZT_CHECK(tiled.value().run_ahead_wait_seconds > 0.0);
+  ZT_CHECK(tiled.value().run_ahead_longest_window_ms > 0.0);
+
+  options.run_ahead_ms = 0.0;  // the bound off: the tiles are asked about and not drained
+  Result<VideoDecodeResult> unbounded = rig.decoder->decode_tiled(latent, extent, tiling, options);
+  ZT_REQUIRE_OK(unbounded);
+  ZT_CHECK_EQ(unbounded.value().run_ahead_drains, 0U);
+  ZT_CHECK_EQ(unbounded.value().run_ahead_wait_seconds, 0.0);
+  ZT_CHECK_EQ(unbounded.value().run_ahead_longest_window_ms, 0.0);
+  ZT_CHECK(identical(unbounded.value().pixels, tiled.value().pixels));
+}
+
+ZT_TEST(ltx25_video_vae, a_decode_with_no_cancel_is_not_paced_and_leaves_the_gate_on_the_context_alone) {
+  GateRig rig(DType::F32, 195, "vae_unpaced.safetensors");
+  const VideoExtent extent = kSmallLatent;
+  const std::vector<float> latent = rig.latent(extent, 196);
+  const std::function<bool()> empty;  // a predicate with nothing in it is no cancel either
+  for (const std::function<bool()>* cancel : {static_cast<const std::function<bool()>*>(nullptr), &empty}) {
+    VideoDecodeOptions options;
+    options.cancel = cancel;
+    options.run_ahead_ms = 5.0;  // with nothing to ask there is no bound, whatever this says
+    SliceGate mine(1);
+    rig.ctx.set_op_gate(&mine);
+    Result<VideoDecodeResult> run = rig.decoder->decode(latent, extent, options);
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(mine.told > 8U);  // the gate that was there saw every operation, so the decode installed none of its own
+    ZT_CHECK_EQ(mine.asked, mine.told);
+    ZT_CHECK_EQ(run.value().run_ahead_drains, 0U);
+    ZT_CHECK_EQ(run.value().run_ahead_wait_seconds, 0.0);
+    ZT_CHECK_EQ(run.value().run_ahead_longest_window_ms, 0.0);
+  }
+}
+
+// ================================================================================================= the create path (Z-267, B3)
+// Making the decoder reads, permutes and copies every convolution's weights: 2.8 to 3.1 s of host work on the real checkpoint, in pieces as long as a tensor,
+// in which a cancel could only wait. Given a cancel, `create` asks before each convolution and between the blocks of rows it reads and copies
+// (ltx25_weight_load.hpp, with its own tests). What the create of every component owes its cancel is checked in one place (check_create_cancel in
+// ltx25_vae_test_util.hpp); what is the video decoder's own is the site, the one ask a convolution, and what the pipeline does with the cancel.
+
+ZT_TEST(ltx25_video_vae, a_create_given_a_cancel_asks_before_every_convolution_and_a_yes_ends_it_with_nothing_kept) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    const VideoDecoderPlan plan = small_plan();
+    const Synthetic model = make_synthetic(plan, act, 220);
+    Result<SafetensorsFile> file =
+        SafetensorsFile::open(write_safetensors(std::string("vae_create_") + dtype_name(act) + ".safetensors", model.tensors));
+    ZT_REQUIRE_OK(file);
+    CheckpointVideoVaeSource source(file.value());
+    host::Context ctx = mock_context();
+    const VideoExtent extent = kSmallLatent;
+    Lcg rng(221);
+    const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+    // one ask before each convolution, and between the blocks of its read and permute, of the copy of its weight and of the copy of its bias
+    const std::function<std::uint32_t(std::uint64_t)> expected = [&plan](std::uint64_t block) {
+      std::uint32_t asks = 0;
+      for (const VaeConvSpec& c : plan.convs) {
+        asks += conv_load_asks(c.out_channels, c.in_channels, std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2], block);
+      }
+      return asks;
+    };
+    check_create_cancel(
+        ctx, "while the video VAE's weights load", expected,
+        [&](const std::function<bool()>* cancel) { return VideoDecoder::create(ctx, plan, act, source, cancel); },
+        [&](VideoDecoder& decoder) {
+          Result<VideoDecodeResult> run = decoder.decode(latent, extent);
+          ZT_CHECK_OK(run);
+          return run.ok() ? run.value().pixels : std::vector<float>{};
+        });
+  }
+}
+
+ZT_TEST(ltx25_video_vae, a_create_asks_once_a_convolution_when_the_block_holds_the_tensor) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_synthetic(plan, DType::F32, 225);
+  Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("vae_create_once.safetensors", model.tensors));
+  ZT_REQUIRE_OK(file);
+  CheckpointVideoVaeSource source(file.value());
+  host::Context ctx = mock_context();
+  Asker never;
+  const std::function<bool()> says_no = never.predicate();
+  Result<VideoDecoder> decoder = VideoDecoder::create(ctx, plan, DType::F32, source, &says_no);
+  ZT_REQUIRE_OK(decoder);
+  ZT_CHECK_EQ(static_cast<std::size_t>(never.asked), plan.convs.size());  // before each, and nowhere else: a tensor is a block
+  // no cancel at all asks nothing, and an empty predicate is no cancel
+  const std::function<bool()> empty;
+  Result<VideoDecoder> quiet = VideoDecoder::create(ctx, plan, DType::F32, source, &empty);
+  ZT_REQUIRE_OK(quiet);
+}
+
+// A device that runs out of memory while the weights go up fails the create at the weight or the bias that did not fit, and the message says which convolution it
+// was, in the decoder's words in front of the device's. The walk fails each of the decoder's allocations once, in order (ltx25_vae_test_util.hpp).
+ZT_TEST(ltx25_video_vae, a_create_that_runs_out_of_device_memory_names_the_convolution_it_was_uploading) {
+  for (const DType act : {DType::F32, DType::BF16}) {
+    const VideoDecoderPlan plan = small_plan();
+    const Synthetic model = make_synthetic(plan, act, 232);
+    Result<SafetensorsFile> file =
+        SafetensorsFile::open(write_safetensors(std::string("vae_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
+    ZT_REQUIRE_OK(file);
+    CheckpointVideoVaeSource source(file.value());
+    const std::vector<std::string> failures =
+        vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return VideoDecoder::create(ctx, plan, act, source, nullptr); });
+    // a weight and then a bias for each convolution, in the plan's order, and nothing else is allocated
+    ZT_REQUIRE_EQ(failures.size(), 2 * plan.convs.size());
+    for (std::size_t i = 0; i < failures.size(); ++i) {
+      const std::string said = strf("LTX 2.5 video decoder, convolution '%s': upload: ", plan.convs[i / 2].stem.c_str());
+      ZT_CHECK(failures[i].starts_with(said));  // the decoder's words come first ...
+      ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
+    }
+  }
 }

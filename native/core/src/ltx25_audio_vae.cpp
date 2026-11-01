@@ -12,6 +12,7 @@
 
 #include "ltx25_vae_kit.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/core/paced_ops.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -23,6 +24,7 @@ using detail::sat_mul;
 using detail::seconds_since;
 
 constexpr std::size_t kSlots = detail::VaeKit::kSlots;
+constexpr const char* kPollSite = "inside the audio VAE decode";  // where the decode asks whether the job was cancelled (poll_site.hpp)
 // Extents above this are not a clip any pipeline makes; the bound keeps every product below in 64 bits.
 constexpr std::uint32_t kMaxExtent = 1u << 24;
 // The copy convolution of an upsample turns one channel into four (a 2 x 2 block of the shuffle).
@@ -227,6 +229,10 @@ Result<ConvWeights> CheckpointAudioVaeSource::conv(const std::string& stem) {
   return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 2, "audio decoder");
 }
 
+Result<ConvWeights> CheckpointAudioVaeSource::conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) {
+  return detail::read_conv_tensors(file_, decoder_prefix_ + stem + ".conv.weight", decoder_prefix_ + stem + ".conv.bias", 2, "audio decoder", cancel, site);
+}
+
 Result<std::vector<float>> CheckpointAudioVaeSource::statistic(VaeStatistic which) {
   const char* name = which == VaeStatistic::StdOfMeans ? "std-of-means" : "mean-of-means";
   return read_vector(file_, statistics_prefix_ + name);
@@ -408,6 +414,8 @@ struct AudioDecoder::Impl {
     std::size_t cur = 0;
     AudioExtent extent{frames, plan.latent_bins};
     std::vector<float> decoded;
+    // The cancel is asked before every operation and the device is held to a window of queued work; a convolution longer than a window is cut by the kit.
+    host::PacedOps paced(kit.context(), options.cancel, options.run_ahead_ms, kPollSite);
     for (std::size_t i = 0; i < plan.steps.size(); ++i) {
       const auto step_started = std::chrono::steady_clock::now();
       if (Status s = execute_step(i, extent, cur); !s.ok()) return step_error(plan, i, std::move(s).take_error());
@@ -424,6 +432,10 @@ struct AudioDecoder::Impl {
         if (options.capture_stages) result.stages.push_back({plan.steps[i].name, std::move(values).value()});
       }
     }
+    const host::RunAheadPacer::Stats& pass = paced.finish();  // with the last window in it
+    result.run_ahead_drains = pass.drains;
+    result.run_ahead_wait_seconds = pass.wait_seconds;
+    result.run_ahead_longest_window_ms = pass.longest_window_ms;
     const AudioExtent target = plan.output_extent(frames);
     result.extent = target;
     result.channels = plan.out_channels;
@@ -476,7 +488,8 @@ const AudioDecoderPlan& AudioDecoder::plan() const noexcept { return impl_->plan
 DType AudioDecoder::activation() const noexcept { return impl_->kit.act(); }
 std::uint64_t AudioDecoder::weight_bytes() const noexcept { return impl_->kit.weight_bytes(); }
 
-Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDecoderPlan& plan, DType activation, AudioVaeWeightSource& weights) {
+Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDecoderPlan& plan, DType activation, AudioVaeWeightSource& weights,
+                                          const std::function<bool()>* cancel) {
   if (Status s = check_activation(activation); !s.ok()) return std::move(s).take_error();
   if (plan.steps.empty() || plan.convs.empty()) return make_error(Errc::InvalidArgument, "LTX 2.5 audio decoder: the plan has no steps");
   if (plan.latent_channels == 0 || plan.latent_bins == 0 || plan.out_channels == 0 || plan.mel_bins == 0 || plan.time_factor == 0) {
@@ -555,15 +568,13 @@ Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDec
   impl->kit = detail::VaeKit(context, activation, "LTX 2.5 audio decoder");
   impl->plan = plan;
 
+  constexpr const char* kLoadSite = "while the audio VAE's weights load";
   impl->convs.resize(plan.convs.size());
   for (std::size_t i = 0; i < plan.convs.size(); ++i) {
     const VaeConvSpec& spec = plan.convs[i];
-    Result<ConvWeights> w = weights.conv(spec.stem);
-    if (!w) {
-      Error e = std::move(w).take_error();
-      e.message = strf("LTX 2.5 audio decoder, convolution '%s': ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();
+    Result<ConvWeights> w = weights.conv_polled(spec.stem, cancel, kLoadSite);
+    if (!w) return detail::with_context(std::move(w).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': ", spec.stem.c_str()));
     const ConvWeights& c = w.value();
     if (c.out_channels != spec.out_channels || c.in_channels != spec.in_channels || c.kernel != spec.kernel) {
       return make_error(Errc::InvalidArgument,
@@ -578,19 +589,11 @@ Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDec
                                                     spec.out_channels));
     }
     detail::ConvDevice& d = impl->convs[i];
-    Result<host::Buffer> weight = impl->kit.upload_weights(c.weight);
-    if (!weight) {
-      Error e = std::move(weight).take_error();
-      e.message = strf("LTX 2.5 audio decoder, convolution '%s': upload: ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    Result<host::Buffer> weight = impl->kit.upload_weights(c.weight, cancel, kLoadSite);
+    if (!weight) return detail::with_context(std::move(weight).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': upload: ", spec.stem.c_str()));
     d.weight.emplace(std::move(weight).value());
-    Result<host::Buffer> bias = impl->kit.upload_weights(c.bias);
-    if (!bias) {
-      Error e = std::move(bias).take_error();
-      e.message = strf("LTX 2.5 audio decoder, convolution '%s': upload: ", spec.stem.c_str()) + e.message;
-      return e;
-    }
+    Result<host::Buffer> bias = impl->kit.upload_weights(c.bias, cancel, kLoadSite);
+    if (!bias) return detail::with_context(std::move(bias).take_error(), strf("LTX 2.5 audio decoder, convolution '%s': upload: ", spec.stem.c_str()));
     d.bias.emplace(std::move(bias).value());
   }
 
@@ -600,11 +603,9 @@ Result<AudioDecoder> AudioDecoder::create(host::Context& context, const AudioDec
     const std::uint32_t c = s.in_channels;
     std::vector<float> one_hot(std::size_t{c} * kBlock * c, 0.0F);
     for (std::uint32_t co = 0; co < c * kBlock; ++co) one_hot[std::size_t{co} * c + co / kBlock] = 1.0F;
-    Result<host::Buffer> weight = impl->kit.upload_weights(one_hot);
+    Result<host::Buffer> weight = impl->kit.upload_weights(one_hot, cancel, kLoadSite);
     if (!weight) {
-      Error e = std::move(weight).take_error();
-      e.message = strf("LTX 2.5 audio decoder, upsample '%s': copy convolution upload: ", s.name.c_str()) + e.message;
-      return e;
+      return detail::with_context(std::move(weight).take_error(), strf("LTX 2.5 audio decoder, upsample '%s': copy convolution upload: ", s.name.c_str()));
     }
     impl->copies[c].weight.emplace(std::move(weight).value());
   }

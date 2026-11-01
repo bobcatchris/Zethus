@@ -805,6 +805,20 @@ zethus_add_test(ltx25_upscaler_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The weight loaders' blocks (Z-267, B3) on the mock plugin with synthetic tensors: the permute of a row block, the copy to the device in blocks, the read of a
+# convolution in blocks and the asks between them, against the same done whole and against a loop written the long way, for every block from one element up.
+zethus_add_test(ltx25_weight_load_test
+    SOURCES models/ltx25_weight_load_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The cut of a convolution into pieces (Z-267, B3: cut_conv in the decoders' kit) on the arithmetic alone and against a convolution written out the long way on
+# the host: the pieces tile the output, each reads the rows its taps reach and the padding it still needs, and a piece computed by itself from its slice of the
+# input is the whole's rows bit for bit; the calls that are left whole. No plugin.
+zethus_add_test(ltx25_vae_kit_test
+    SOURCES models/ltx25_vae_kit_test.cpp
+    LIBS zethus_ltx25)
+
 # The conditioning formulas (timestep sinusoid, RoPE tables) and the whole model runner on the mock plugin with synthetic
 # weights: float64 definitions for every part outside the blocks, the blocks composed by hand for the chain. No checkpoint.
 zethus_add_test(ltx25_model_test
@@ -826,6 +840,15 @@ zethus_add_test(ltx25_joint_test
 zethus_add_test(run_ahead_test
     SOURCES core/run_ahead_test.cpp
     LIBS zethus_backend_host)
+
+# The hold a caller can take on a context's operations (Z-267 B3: OpGate, Context::op) and the gate the convolutional components install on it
+# (core/paced_ops.hpp) on the mock plugin and a clock the test owns: the cost model operation by operation, what Context::op does with a gate (the order of
+# its calls, a refusal queueing nothing, an error after the operation, a failed operation, putting back what was found), what PacedOps asks and where, the
+# Cancelled it makes, how many pieces it wants an operation cut into, and a whole pass against a clock that advances a millisecond an operation.
+zethus_add_test(paced_ops_test
+    SOURCES core/paced_ops_test.cpp
+    LIBS zethus_backend_host
+    DEPENDS zethus_backend_mock)
 
 # ---- the MiniMax H3 transformer (Z-126) -----------------------------------------------------------
 # The packed sequence of an FL2VA job (positions, tags, row timesteps, segments, RoPE angles, patches and the audio packing) against

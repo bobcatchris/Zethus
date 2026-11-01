@@ -176,21 +176,13 @@ struct Ltx25JointModel::Impl {
 
   // The run-ahead bound (BlockOptions::run_ahead_ms, run_ahead.hpp): the pacer that drains the device every few blocks of a streamed pass, so the cancel
   // poll reads the flag with one window of the device's work ahead of it, and what it did over the model's life.
-  static constexpr double kRunAheadDefaultMs = 30.0;
   host::RunAheadPacer run_ahead{[this]() -> Status { return ctx->synchronize(); }};
   RunAheadTotals run_ahead_total;
 
   // The milliseconds of the device's work a forward may leave queued before it drains the device and asks again: the option, else the diagnostic
   // variable, else 30 (read at every forward, like the residency). 0 for a forward that has no cancel to ask: nothing is read, so nothing is bounded.
   double run_ahead_target_ms(const JointCancelFn* cancel) const {
-    if (cancel == nullptr || !*cancel) return 0.0;
-    if (options.run_ahead_ms >= 0.0) return options.run_ahead_ms;
-    if (const char* text = std::getenv("ZETHUS_LTX_RUN_AHEAD_MS"); text != nullptr && *text != '\0') {
-      char* end = nullptr;
-      const double named = std::strtod(text, &end);
-      if (end != text && *end == '\0' && named >= 0.0) return named;
-    }
-    return kRunAheadDefaultMs;
+    return host::resolve_run_ahead_ms(options.run_ahead_ms, cancel != nullptr && static_cast<bool>(*cancel));
   }
 
   // Whether a forward streams its blocks ahead (BlockOptions::StreamAhead): the option, else the diagnostic environment variable, else Auto (read

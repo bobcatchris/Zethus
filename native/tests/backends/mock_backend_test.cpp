@@ -36,6 +36,29 @@ host::Plugin mock_plugin() {
   return loaded.value();
 }
 
+// An environment variable of the process for the length of a scope (an empty value removes it), in the process's own block, which is where the plugin reads.
+class ScopedProcessVariable {
+ public:
+  ScopedProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ScopedProcessVariable() { set(""); }
+  ScopedProcessVariable(const ScopedProcessVariable&) = delete;
+  ScopedProcessVariable& operator=(const ScopedProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
 // Whether a module with this file name is mapped into the process.
 bool module_mapped(const std::string& file_name) {
 #if defined(_WIN32)
@@ -143,6 +166,39 @@ ZT_TEST(mock_backend, device_accounting_follows_allocations) {
   const auto last = ctx.info();
   ZT_REQUIRE_OK(last);
   ZT_CHECK_EQ(last.value().free_memory_bytes, before.value().free_memory_bytes);
+}
+
+// The pretend device has the size ZETHUS_MOCK_MEMORY_MB names when a context is made, whatever the variable said when the plugin was loaded: the tests of what a
+// create does when the device is full make small ones, one after another, in a process that has made big ones. A value that is no number of mebibytes, or no
+// positive one, or more than the mock will pretend to have, is no size, and the device is the default.
+ZT_TEST(mock_backend, the_pretend_device_has_the_size_the_process_names_when_the_context_is_made) {
+  if (std::getenv("ZETHUS_MOCK_MEMORY_MB") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_MB is set in this environment");
+  const std::uint64_t mib = std::uint64_t{1} << 20;
+  const std::uint64_t standard = std::uint64_t{4} << 30;
+  const auto size_with = [&](const char* value) -> std::uint64_t {
+    const ScopedProcessVariable named("ZETHUS_MOCK_MEMORY_MB", value);
+    auto ctx = mock_plugin().create_context(0);
+    ZT_REQUIRE_OK(ctx);
+    const auto info = ctx.value().info();
+    ZT_REQUIRE_OK(info);
+    return info.value().total_memory_bytes;
+  };
+  ZT_CHECK_EQ(size_with(""), standard);  // unset (an empty value removes the variable)
+  ZT_CHECK_EQ(size_with("1"), mib);
+  ZT_CHECK_EQ(size_with("3"), 3 * mib);
+  ZT_CHECK_EQ(size_with("16777216"), (std::uint64_t{1} << 24) * mib);  // the most it will pretend to have
+  ZT_CHECK_EQ(size_with("16777217"), standard);
+  for (const char* no_size : {"0", "-4", "banana", "12MB", "99999999999"}) ZT_CHECK_EQ(size_with(no_size), standard);
+  ZT_CHECK_EQ(size_with(""), standard);  // and the scope of the variable ended with each of them
+
+  // a full device says so in the words the tests that walk a create over one read
+  const ScopedProcessVariable one("ZETHUS_MOCK_MEMORY_MB", "1");
+  auto ctx = mock_plugin().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  auto all = ctx.value().allocate(mib);
+  ZT_REQUIRE_OK(all);
+  auto refused = ctx.value().allocate(1);
+  ZT_CHECK_ERR_MSG(refused, Errc::OutOfMemory, "the mock device has 0 bytes free; 1 were requested");
 }
 
 ZT_TEST(mock_backend, fresh_buffers_are_not_zeroed) {
@@ -355,6 +411,29 @@ ZT_TEST(host_wrapper, moved_from_and_destroyed_objects_report_errors) {
   ZT_CHECK_ERR(moved.synchronize(), Errc::InvalidHandle);
   ZT_CHECK_ERR(moved.allocate(16), Errc::InvalidHandle);
   ZT_CHECK_OK(outlives.free());  // the context already released it; freeing is a quiet no-op
+}
+
+ZT_TEST(host_wrapper, a_context_counts_the_waits_for_the_device_it_made) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  ZT_CHECK_EQ(f.context->synchronize_count(), std::uint64_t{0});
+  ZT_CHECK_OK(f.context->synchronize());
+  ZT_CHECK_OK(f.context->synchronize());
+  ZT_CHECK_EQ(f.context->synchronize_count(), std::uint64_t{2});
+  Fixture other = Fixture::make(mock_plugin(), true);  // each context counts its own
+  ZT_CHECK_EQ(other.context->synchronize_count(), std::uint64_t{0});
+  ZT_CHECK_OK(other.context->synchronize());
+  ZT_CHECK_EQ(other.context->synchronize_count(), std::uint64_t{1});
+  ZT_CHECK_EQ(f.context->synchronize_count(), std::uint64_t{2});
+
+  host::Context moved = std::move(*f.context);  // the count goes with the context; the one moved from has none, and a wait it refuses is not counted
+  ZT_CHECK_EQ(moved.synchronize_count(), std::uint64_t{2});
+  ZT_CHECK_EQ(f.context->synchronize_count(), std::uint64_t{0});  // NOLINT: moved from
+  ZT_CHECK_ERR(f.context->synchronize(), Errc::InvalidHandle);
+  ZT_CHECK_EQ(f.context->synchronize_count(), std::uint64_t{0});
+
+  ZT_CHECK_OK(moved.destroy());  // a destroyed context refuses the wait, and keeps what it counted
+  ZT_CHECK_ERR(moved.synchronize(), Errc::InvalidHandle);
+  ZT_CHECK_EQ(moved.synchronize_count(), std::uint64_t{2});
 }
 
 ZT_TEST(host_wrapper, abi_errors_carry_text_and_vendor_fields_and_never_read_past_the_record) {

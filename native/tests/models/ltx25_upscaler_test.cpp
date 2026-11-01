@@ -15,12 +15,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_upscaler.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
@@ -63,6 +66,25 @@ class SynthSource final : public UpscalerWeightSource {
 };
 
 void put(SynthSource& s, Lcg& rng, const std::string& name, std::size_t n, double scale) { s.store[name] = random_floats(rng, n, scale); }
+
+// A source that remembers what it was asked for, and answers from another.
+class RecordingSource final : public UpscalerWeightSource {
+ public:
+  struct Request {
+    std::string name;
+    std::vector<std::uint64_t> shape;
+  };
+  explicit RecordingSource(UpscalerWeightSource& inner) : inner_(inner) {}
+  std::vector<Request> requests;
+
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override {
+    requests.push_back({name, std::vector<std::uint64_t>(shape.begin(), shape.end())});
+    return inner_.tensor(name, shape);
+  }
+
+ private:
+  UpscalerWeightSource& inner_;
+};
 
 void put_block(SynthSource& s, Lcg& rng, const std::string& stem, std::uint32_t mid) {
   put(s, rng, stem + ".conv1.weight", std::size_t{mid} * mid * 27, 0.15);
@@ -416,5 +438,176 @@ ZT_TEST(ltx25_upscaler, refusals) {
     const std::vector<float> latent = make_latent({1, 3, 3}, temporal.in_channels, 5);
     Result<std::vector<float>> one_frame = u.value().run(latent, {1, 3, 3});
     ZT_CHECK(!one_frame.ok());
+  }
+}
+
+// ================================================================================================= the op gate (Z-267, B3)
+// The upscaler asks before every operation it queues when it is given a cancel (host::PacedOps), a yes ends the run with Errc::Cancelled with nothing queued
+// after it, and the upscaler runs as before afterwards; with no cancel it is not paced and leaves alone any gate the context already holds. The video
+// decoder's tests hold the same of its decode (ltx25_video_vae_test), with the cutting of its convolutions on top.
+
+namespace {
+
+struct GateRig {
+  LatentUpscalerDims dims;
+  SynthSource source;
+  host::Context ctx = mock_context();
+  std::optional<LatentUpscaler> upscaler;
+
+  GateRig(bool spatial, DType act) : dims(tiny_dims(spatial)), source(make_source(dims)) {
+    Result<LatentUpscaler> created = LatentUpscaler::create(ctx, dims, act, source);
+    ZT_REQUIRE_OK(created);
+    upscaler.emplace(std::move(created).value());
+  }
+};
+
+constexpr UpscalerGrid kGateGrid{3, 4, 5};
+
+}  // namespace
+
+ZT_TEST(ltx25_upscaler, a_cancel_asked_before_every_operation_ends_the_run_and_the_upscaler_goes_on_working) {
+  for (const bool spatial : {true, false}) {
+    GateRig rig(spatial, DType::F32);
+    const std::vector<float> latent = make_latent(kGateGrid, rig.dims.in_channels, 400);
+
+    // how many operations a run makes
+    SliceGate census(1);
+    rig.ctx.set_op_gate(&census);
+    Result<std::vector<float>> clean = rig.upscaler->run(latent, kGateGrid);
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(clean);
+    const std::uint32_t total = census.told;
+    ZT_REQUIRE(total > 20U);
+
+    // never cancelled: one ask per operation from the place the run names, the latent what it was, and the gate that was on the context put back
+    SliceGate outer(1);
+    rig.ctx.set_op_gate(&outer);
+    std::uint32_t asks = 0;
+    std::string site;
+    const std::function<bool()> never = [&] {
+      ++asks;
+      site = host::current_poll_site;
+      return false;
+    };
+    Result<std::vector<float>> run = rig.upscaler->run(latent, kGateGrid, &never, 0.0);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK_EQ(asks, total);
+    ZT_CHECK_EQ(site, "inside the latent upscaler");
+    ZT_CHECK(identical(run.value(), clean.value()));
+    ZT_CHECK(rig.ctx.op_gate() == &outer);
+    ZT_CHECK_EQ(outer.told, 0U);
+
+    // a yes at the k-th ask: Cancelled, no ask after it, and the upscaler runs as before
+    for (const std::uint32_t k : {1U, 2U, total / 2, total - 1, total}) {
+      std::uint32_t asked = 0;
+      const std::function<bool()> yes_at_k = [&asked, k] { return ++asked == k; };
+      Result<std::vector<float>> cancelled = rig.upscaler->run(latent, kGateGrid, &yes_at_k, 0.0);
+      ZT_CHECK_ERR_MSG(cancelled, Errc::Cancelled, "the job was cancelled inside the latent upscaler");
+      ZT_CHECK_EQ(asked, k);
+      ZT_CHECK(rig.ctx.op_gate() == &outer);
+      ZT_CHECK_EQ(std::string(host::current_poll_site), "inside the latent upscaler");
+      rig.ctx.set_op_gate(nullptr);
+      Result<std::vector<float>> after = rig.upscaler->run(latent, kGateGrid);
+      ZT_REQUIRE_OK(after);
+      ZT_CHECK(identical(after.value(), clean.value()));
+      rig.ctx.set_op_gate(&outer);
+    }
+    rig.ctx.set_op_gate(nullptr);
+  }
+}
+
+ZT_TEST(ltx25_upscaler, a_run_ahead_bound_no_operation_fits_in_drains_the_device_after_every_operation_and_changes_no_value) {
+  GateRig rig(true, DType::F32);
+  const std::vector<float> latent = make_latent(kGateGrid, rig.dims.in_channels, 410);
+  SliceGate census(1);  // how many operations a run makes
+  rig.ctx.set_op_gate(&census);
+  Result<std::vector<float>> clean = rig.upscaler->run(latent, kGateGrid);
+  rig.ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(clean);
+  const std::uint32_t operations = census.told;
+  ZT_REQUIRE(operations > 20U);
+
+  // The upscaler's convolutions are whole operations (its kit does not cut them), so the bound shows in one place only: the waits for the device. A run
+  // makes of its own (the read-back waits inside the download) are the same in every run below; under a bound no operation fits in the pacer adds one
+  // after every operation, so that a cancel is read within one of them. A bound of 0 turns the pacing off, and a run with no cancel to ask is not paced
+  // whatever the bound says.
+  const std::function<bool()> never = [] { return false; };
+  const auto waits = [&](const std::function<bool()>* cancel, double bound_ms) -> std::uint64_t {
+    const std::uint64_t before = rig.ctx.synchronize_count();
+    Result<std::vector<float>> run = rig.upscaler->run(latent, kGateGrid, cancel, bound_ms);
+    ZT_CHECK(run.ok());
+    if (run.ok()) ZT_CHECK(identical(run.value(), clean.value()));  // pacing changes no value
+    ZT_CHECK(rig.ctx.op_gate() == nullptr);                          // and leaves no gate behind
+    return rig.ctx.synchronize_count() - before;
+  };
+  const std::uint64_t own = waits(nullptr, 0.0);
+  const std::uint64_t unbounded = waits(&never, 0.0);
+  const std::uint64_t unasked = waits(nullptr, 1e-6);
+  const std::uint64_t bounded = waits(&never, 1e-6);
+  ZT_CHECK_EQ(unbounded, own);
+  ZT_CHECK_EQ(unasked, own);
+  ZT_CHECK_EQ(bounded, own + operations);
+}
+
+ZT_TEST(ltx25_upscaler, a_run_with_no_cancel_is_not_paced_and_leaves_the_gate_on_the_context_alone) {
+  GateRig rig(true, DType::F32);
+  const std::vector<float> latent = make_latent(kGateGrid, rig.dims.in_channels, 420);
+  const std::function<bool()> empty;  // a predicate with nothing in it is no cancel either
+  for (const std::function<bool()>* cancel : {static_cast<const std::function<bool()>*>(nullptr), &empty}) {
+    SliceGate mine(1);
+    rig.ctx.set_op_gate(&mine);
+    Result<std::vector<float>> run = rig.upscaler->run(latent, kGateGrid, cancel, 5.0);  // with nothing to ask there is no bound, whatever this says
+    rig.ctx.set_op_gate(nullptr);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(mine.told > 20U);  // the gate that was there saw every operation, so the run installed none of its own
+    ZT_CHECK_EQ(mine.asked, mine.told);
+  }
+}
+
+// ================================================================================================= the create path (Z-267, B3)
+// The upscaler's create reads, permutes and copies 950 MB of weights on the real checkpoint (4.4 to 5.1 s before the blocks, 1.4 to 1.5 s after), asking its
+// cancel before each convolution and normalisation and between the blocks of rows inside a tensor (ltx25_weight_load.hpp), from "while the latent
+// upscaler's weights load". What every create owes its cancel is checked in check_create_cancel (ltx25_vae_test_util.hpp).
+
+ZT_TEST(ltx25_upscaler, a_create_given_a_cancel_asks_before_what_it_loads_and_a_yes_ends_it_with_nothing_kept) {
+  for (const bool spatial : {true, false}) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const LatentUpscalerDims dims = tiny_dims(spatial);
+      SynthSource source = make_source(dims);
+      host::Context ctx = mock_context();
+      const std::vector<float> latent = make_latent(kGateGrid, dims.in_channels, 410);
+      // Every convolution the upscaler loads is one of [out, in, taps...] with a bias, loaded as a whole by one call (the normalisations are two vectors the
+      // create keeps on the host): one ask before each, and between the blocks of its permute, of the copy of its weight and of the copy of its bias. The
+      // convolutions are what the upscaler asked its source for with a weight of three axes or more, in the order it loads them.
+      struct Conv {
+        std::uint64_t out, in, taps;
+      };
+      std::vector<Conv> convs;
+      {
+        RecordingSource recorder(source);
+        Result<LatentUpscaler> once = LatentUpscaler::create(ctx, dims, act, recorder);
+        ZT_REQUIRE_OK(once);
+        for (const RecordingSource::Request& r : recorder.requests) {
+          if (!r.name.ends_with(".weight") || r.shape.size() < 3) continue;
+          std::uint64_t taps = 1;
+          for (std::size_t a = 2; a < r.shape.size(); ++a) taps *= r.shape[a];
+          convs.push_back({r.shape[0], r.shape[1], taps});
+        }
+      }
+      ZT_REQUIRE(convs.size() >= 4U);
+      const std::function<std::uint32_t(std::uint64_t)> expected = [&convs](std::uint64_t block) {
+        std::uint32_t asks = 0;
+        for (const Conv& c : convs) asks += conv_load_asks(c.out, c.in, c.taps, block);
+        return asks;
+      };
+      check_create_cancel(
+          ctx, "while the latent upscaler's weights load", expected,
+          [&](const std::function<bool()>* cancel) { return LatentUpscaler::create(ctx, dims, act, source, cancel); },
+          [&](LatentUpscaler& upscaler) {
+            Result<std::vector<float>> run = upscaler.run(latent, kGateGrid);
+            ZT_CHECK_OK(run);
+            return run.ok() ? run.value() : std::vector<float>{};
+          });
+    }
   }
 }

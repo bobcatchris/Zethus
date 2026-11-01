@@ -27,6 +27,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -105,12 +106,21 @@ struct VocoderResult {
   std::uint32_t sample_rate{48000};
   std::vector<float> base_waveform;  // the 16 kHz base generator's output, interleaved; only when asked
   double seconds{0.0};
+  // What the run-ahead bound did (the run's `run_ahead_ms`): the times the device was drained, the host's time inside those drains, and the longest stretch
+  // the device was left to run between two instants the host knew it idle. All 0 for a run that was not paced.
+  std::uint32_t run_ahead_drains{0};
+  double run_ahead_wait_seconds{0.0};
+  double run_ahead_longest_window_ms{0.0};
 };
 
 class Ltx25Vocoder {
  public:
   // Reads and uploads every weight. `activation` is F32 or BF16.
-  static Result<Ltx25Vocoder> create(host::Context& context, const VocoderDims& dims, DType activation, VocoderWeightSource& weights);
+  //
+  // `cancel` (null: nothing to ask) is asked before every tensor and between the blocks of a big one's permute and copy to the device (ltx25_weight_load.hpp:
+  // blocks of a few million weights, so a few milliseconds of host work between two asks): a yes ends the create with Errc::Cancelled and nothing is kept.
+  static Result<Ltx25Vocoder> create(host::Context& context, const VocoderDims& dims, DType activation, VocoderWeightSource& weights,
+                                     const std::function<bool()>* cancel = nullptr);
 
   Ltx25Vocoder(Ltx25Vocoder&&) noexcept;
   Ltx25Vocoder& operator=(Ltx25Vocoder&&) noexcept;
@@ -122,7 +132,12 @@ class Ltx25Vocoder {
   DType activation() const noexcept;
 
   // One clip: `mel` is [frames, mel_bins, 2] (time, bins, stereo channels), the audio decoder's output layout.
-  Result<VocoderResult> run(std::span<const float> mel, std::uint32_t frames, bool capture_base = false);
+  //
+  // `cancel` (null: nothing to ask) is asked before every operation of the run (host::PacedOps, paced_ops.hpp): a yes ends the run with Errc::Cancelled,
+  // nothing queued after it, and the vocoder stays usable. `run_ahead_ms` is the milliseconds of the device's work the run may queue ahead of the host
+  // (negative: ZETHUS_LTX_RUN_AHEAD_MS, else 30; 0: no bound; a run with no cancel to ask is not paced: nothing is read, so nothing is bounded).
+  Result<VocoderResult> run(std::span<const float> mel, std::uint32_t frames, bool capture_base = false,
+                            const std::function<bool()>* cancel = nullptr, double run_ahead_ms = -1.0);
 
  private:
   struct Impl;

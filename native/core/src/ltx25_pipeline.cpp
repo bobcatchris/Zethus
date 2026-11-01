@@ -634,6 +634,14 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     return callbacks.cancelled && callbacks.cancelled();
   };
   const auto cancel_error = [] { return make_error(Errc::Cancelled, "the job was cancelled"); };
+  // The predicate the components poll through: the forward (every block of a pass), the upscaler, the decoders and the vocoder (before every operation they
+  // queue, host::PacedOps, and while their weights load, between the blocks of a tensor's read and copy to the device: ltx25_weight_load.hpp) all name their
+  // own asks, since they call it through host::ask_cancel, which sets the place. A job with no cancel to ask hands them none: there is nothing to poll, and
+  // their run-ahead bound (BlockOptions::run_ahead_ms and its kin) would drain the device only to read a flag.
+  const JointCancelFn forward_cancel = [&is_cancelled] { return is_cancelled(host::current_poll_site); };
+  const JointCancelFn* const component_cancel = callbacks.cancelled ? &forward_cancel : nullptr;
+  // What a component that was cancelled says: the job's own cancel, whatever the component called it.
+  const auto component_error = [&cancel_error](Error e) -> Error { return e.code == Errc::Cancelled ? cancel_error() : std::move(e); };
   double vram_peak_mb = 0.0;
   // `report` false: the reading goes into the peak the result carries and no event is published (the events stay at the phase boundaries).
   const auto sample_vram = [&](bool report = true) {
@@ -792,12 +800,8 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     step_context.audio_context = audio_context;
     JointSamplerCallbacks sampler_callbacks;
     // The job's cancel predicate is polled inside the forward as well as between steps, so a
-    // cancel lands within a stage of the block that is running when it arrives. A job with no
-    // cancel to ask hands the forward none: there is nothing to poll, and the forward's run-ahead
-    // bound (BlockOptions::run_ahead_ms) drains the device only to read a flag.
-    // (the forward names its own asks: it calls the predicate through host::ask_cancel, which sets the place)
-    const JointCancelFn forward_cancel = [&is_cancelled] { return is_cancelled(host::current_poll_site); };
-    sampler_callbacks.velocity = joint_model_velocity(*model, step_context, {}, callbacks.cancelled ? &forward_cancel : nullptr);
+    // cancel lands within a stage of the block that is running when it arrives.
+    sampler_callbacks.velocity = joint_model_velocity(*model, step_context, {}, component_cancel);
     sampler_callbacks.noise = [&ancestral_rng](const StepInfo&, std::span<float> video, std::span<float> audio) {
       ancestral_rng.fill_gaussian(video);
       ancestral_rng.fill_gaussian(audio);
@@ -859,10 +863,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   std::optional<std::vector<float>> upscaled_out;
   {
     Result<LatentUpscaler> upscaler =
-        LatentUpscaler::create(context_, dims_.upscaler, job.activation, *weights_.upscaler);
-    if (!upscaler) return std::move(upscaler).take_error();
-    Result<std::vector<float>> ran = upscaler->run(upscaled, UpscalerGrid{latent_frames, h1, w1});
-    if (!ran) return std::move(ran).take_error();
+        LatentUpscaler::create(context_, dims_.upscaler, job.activation, *weights_.upscaler, component_cancel);
+    if (!upscaler) return component_error(std::move(upscaler).take_error());
+    Result<std::vector<float>> ran = upscaler->run(upscaled, UpscalerGrid{latent_frames, h1, w1}, component_cancel);
+    if (!ran) return component_error(std::move(ran).take_error());
     upscaled_out = std::move(ran).value();
   }
   normalise(*upscaled_out, weights_.encoder_std, weights_.encoder_mean);
@@ -900,10 +904,12 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point video_begun = Clock::now();
   std::optional<VideoDecodeResult> decoded;
   {
-    Result<VideoDecoder> decoder = VideoDecoder::create(context_, dims_.video_decoder, job.activation, *weights_.video_vae);
-    if (!decoder) return std::move(decoder).take_error();
-    Result<VideoDecodeResult> ran = decoder->decode(stage_2->video_latent, VideoExtent{latent_frames, h2, w2});
-    if (!ran) return std::move(ran).take_error();
+    Result<VideoDecoder> decoder = VideoDecoder::create(context_, dims_.video_decoder, job.activation, *weights_.video_vae, component_cancel);
+    if (!decoder) return component_error(std::move(decoder).take_error());
+    VideoDecodeOptions decode_options;
+    decode_options.cancel = component_cancel;
+    Result<VideoDecodeResult> ran = decoder->decode(stage_2->video_latent, VideoExtent{latent_frames, h2, w2}, decode_options);
+    if (!ran) return component_error(std::move(ran).take_error());
     decoded = std::move(ran).value();
   }
   result.timings.vae_decode_ms = ms_between(video_begun, Clock::now());
@@ -917,14 +923,16 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point audio_begun = Clock::now();
   std::optional<VocoderResult> waveform;
   {
-    Result<AudioDecoder> decoder = AudioDecoder::create(context_, dims_.audio_decoder, job.activation, *weights_.audio_vae);
-    if (!decoder) return std::move(decoder).take_error();
-    Result<AudioDecodeResult> mel = decoder->decode(stage_2->audio_latent, audio_frames);
-    if (!mel) return std::move(mel).take_error();
-    Result<Ltx25Vocoder> vocoder = Ltx25Vocoder::create(context_, dims_.vocoder, job.activation, *weights_.vocoder);
-    if (!vocoder) return std::move(vocoder).take_error();
-    Result<VocoderResult> ran = vocoder->run(mel->spectrogram, mel->extent.frames);
-    if (!ran) return std::move(ran).take_error();
+    Result<AudioDecoder> decoder = AudioDecoder::create(context_, dims_.audio_decoder, job.activation, *weights_.audio_vae, component_cancel);
+    if (!decoder) return component_error(std::move(decoder).take_error());
+    AudioDecodeOptions audio_options;
+    audio_options.cancel = component_cancel;
+    Result<AudioDecodeResult> mel = decoder->decode(stage_2->audio_latent, audio_frames, audio_options);
+    if (!mel) return component_error(std::move(mel).take_error());
+    Result<Ltx25Vocoder> vocoder = Ltx25Vocoder::create(context_, dims_.vocoder, job.activation, *weights_.vocoder, component_cancel);
+    if (!vocoder) return component_error(std::move(vocoder).take_error());
+    Result<VocoderResult> ran = vocoder->run(mel->spectrogram, mel->extent.frames, false, component_cancel);
+    if (!ran) return component_error(std::move(ran).take_error());
     waveform = std::move(ran).value();
   }
   result.timings.audio_vocoder_ms = ms_between(audio_begun, Clock::now());
