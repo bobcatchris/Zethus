@@ -280,6 +280,16 @@ zethus_add_test(veda_chain_memory_test
     TIMEOUT 300)
 
 if(ZETHUS_ENABLE_HIP)
+  # Z-279 (plan A.3 H-3): what a bank block's decode costs on this card with nothing else running - the traffic-only
+  # component of H-1's `d`, so a larger measured figure names contention rather than the kernel. A benchmark: skipped
+  # unless ZETHUS_DECODE_BENCH=1, like the flash and VSA benches.
+  zethus_add_test(hip_decode_bench_test
+      SOURCES backends/hip_decode_bench_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_backend_kit
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 600)
+
   # Z-242's device half (ABI 1.16): the HIP plugin's own counter, held to the conformance cases the mock runs and then to a
   # chain of tile-order runs whose device live total returns to where it started with the peak settling. Skipped when the
   # plugin predates the counter, so it stays honest on a build without the HIP half.
