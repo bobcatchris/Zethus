@@ -98,9 +98,11 @@ export interface StudioItem {
   /**
    * Why the shot failed, when it was not an ordinary refusal: "core_disconnect" is a job the native core dropped
    * mid-render (Z-125, Z-100's `job_failed`), which the stage answers with a Retry Shot banner rather than the
-   * plain failure face. Unset for every other failure.
+   * plain failure face. "reattach_unknown" is a page load that could not get an answer about the job it left
+   * behind (Z-300), which the stage answers by asking again rather than by claiming an outcome. Unset for every
+   * other failure.
    */
-  failureKind?: "core_disconnect";
+  failureKind?: "core_disconnect" | "reattach_unknown";
   /**
    * Gateway job id this shot was dispatched under, kept while it renders and while it reads as interrupted, so
    * a page load can ask the gateway what became of the job (Z-043, `lib/reattach.ts`). Dropped once the shot is

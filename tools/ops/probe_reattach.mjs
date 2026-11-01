@@ -83,7 +83,14 @@ const shot = (over = {}) => ({
   jobId: "zethus_job_1",
   ...over,
 });
-const gateway = (activeJobId = null, job = null) => ({ activeJobId, job });
+// Z-300's fourth state: the plan now takes what each read ANSWERED, not a nullable pair, because "the gateway
+// answered that there is nothing" and "the gateway did not answer" are different facts. Every case in this probe
+// is an answered one, so a null argument is the gateway answering "none" - the unanswered case lives in
+// probe_catalogue_degraded.mjs, where a real stalling socket can produce it.
+const gateway = (activeJobId = null, job = null) => ({
+  active: activeJobId === null ? { kind: "none" } : { kind: "job", jobId: activeJobId },
+  record: job === null ? { kind: "none" } : { kind: "record", record: job },
+});
 
 // ---- job records: status, then event, then unknown ---------------------------------------------------------
 check("a job record reads its status (running/queued/started)", jobStateOf({ status: "running" }) === "running"
@@ -164,7 +171,7 @@ check("a rejection reason from the gateway is preferred", plan.action === "fail"
 
 plan = planReattach(shot(), gateway(null, null));
 check("an unreachable gateway and an unknown job leave the shot exactly as found",
-  plan.action === "leave" && Object.keys(plan.patch).length === 0 && plan.note.includes("knows nothing"), show(plan));
+  plan.action === "leave" && Object.keys(plan.patch).length === 0 && plan.note.includes("no record"), show(plan));
 
 plan = planReattach(shot({ status: "completed" }), gateway("zethus_job_1", { status: "running" }));
 check("a shot that is not interrupted is left alone, whatever the gateway says", plan.action === "leave"

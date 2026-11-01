@@ -12,9 +12,9 @@
 // outcomes to exactly the session item that was dispatched — stale packet
 // tails from an earlier job can never bleed into a newer one.
 import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
-import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS } from "@/lib/boundedFetch";
+import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, unansweredSentence } from "@/lib/boundedFetch";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
-import type { JobRecord } from "@/lib/reattach";
+import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
 import { stepCacheStateFor, teacacheForRequest } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
@@ -151,44 +151,61 @@ export function clearActiveJobLink(): void {
 }
 
 /**
- * The job holding the gateway's single-job lock, from `GET /api/v1/system/health`; null when no job runs or the
- * gateway did not answer. A page load asks this first when a shot came back interrupted (Z-043).
+ * The job holding the gateway's single-job lock, from `GET /api/v1/system/health`. A page load asks this first
+ * when a shot came back interrupted (Z-043).
  *
  * Bounded (Z-300): this runs at page load, before anything is drawn, so an unbounded read on a gateway that
- * accepts and never answers is a Studio that never finishes opening. `null` already means "nothing to re-attach
- * to", which is also the right answer when the gateway cannot say.
+ * accepts and never answers is a Studio that never finishes opening.
+ *
+ * Three outcomes, not two (Z-300, Argon msg-128 section 3). The first version of this bound returned `null` for
+ * both "no job is running" and "the gateway did not answer", which turned a read that never happened into the
+ * claim that there was nothing to re-attach to - the same objection criterion (6) raised against `readHealth`.
+ * `unknown` carries the sentence saying which failure it was, so the caller can say so instead of guessing.
  */
-export async function readActiveJobId(): Promise<string | null> {
+export async function readActiveJob(): Promise<ActiveJobRead> {
   const read = await boundedFetch("/api/v1/system/health", {}, HEALTH_TIMEOUT_MS);
-  if (read.kind !== "ok" || !read.res.ok) return null;
+  if (read.kind !== "ok") return { kind: "unknown", why: unansweredSentence("The gateway", read) };
+  // an answer in a status that is not 2xx is still not an answer about the lock
+  if (!read.res.ok) {
+    return { kind: "unknown", why: `The gateway answered ${read.res.status} for its own health.` };
+  }
   try {
     const body = (await read.res.json()) as { active_job_id?: unknown };
-    return typeof body.active_job_id === "string" && body.active_job_id.length > 0 ? body.active_job_id : null;
+    const jobId =
+      typeof body.active_job_id === "string" && body.active_job_id.length > 0 ? body.active_job_id : "";
+    return jobId === "" ? { kind: "none" } : { kind: "job", jobId };
   } catch {
-    return null;
+    return { kind: "unknown", why: "The gateway's health did not read as JSON." };
   }
 }
 
 /**
  * One job's record (`GET /api/v1/jobs/<id>`): its lifecycle status, and for a finished job its artifact. The
  * gateway keeps these after the lock is released, which is what lets a page load complete a shot that finished
- * while the tab was closed. Null when the gateway does not know the job (404) or could not be reached.
+ * while the tab was closed.
  *
  * Bounded (Z-300) for the same reason as the read above: it is on the re-attach path, and the page load waits.
+ * Three outcomes again, and `none` is only ever a 404 - the gateway answering that it has no such job. Every other
+ * failure is `unknown`, because "I could not read the record" is not "the record does not exist".
  */
-export async function fetchJobRecord(jobId: string): Promise<JobRecord | null> {
-  if (!jobId) return null;
+export async function readJobRecord(jobId: string): Promise<JobRecordRead> {
+  if (!jobId) return { kind: "none" }; // nothing to ask about: this is not an unanswered read
   const read = await boundedFetch(
     `/api/v1/jobs/${encodeURIComponent(jobId)}`,
     {},
     SMALL_READ_TIMEOUT_MS
   );
-  if (read.kind !== "ok" || !read.res.ok) return null;
+  if (read.kind !== "ok") return { kind: "unknown", why: unansweredSentence("The gateway", read) };
+  if (read.res.status === 404) return { kind: "none" };
+  if (!read.res.ok) return { kind: "unknown", why: `The gateway answered ${read.res.status} for this job.` };
   try {
     const body = (await read.res.json()) as JobRecord;
-    return typeof body === "object" && body !== null ? body : null;
+    if (typeof body !== "object" || body === null) {
+      return { kind: "unknown", why: "The job record did not read as an object." };
+    }
+    return { kind: "record", record: body };
   } catch {
-    return null;
+    return { kind: "unknown", why: "The job record did not read as JSON." };
   }
 }
 

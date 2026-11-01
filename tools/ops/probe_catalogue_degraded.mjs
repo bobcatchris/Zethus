@@ -21,6 +21,16 @@
 // gateway, the state it lands in is the one whose RETRY is reachable, the pill drops a stale claim, the poll
 // does not stack, and a healthy gateway still reads exactly as before (the bound must cost nothing).
 //
+// Z-300's fourth state (Argon msg-128 section 3) is measured here too, because it needs the same stalling
+// socket. Bounding the re-attach reads was not enough: `readActiveJob` returned `null` for both "no job is
+// running" and "the gateway never answered", so a hung read told the user their render was gone. The reads now
+// answer job / none / unknown, `planReattach` has a fourth state that writes the criterion-6 sentence and marks
+// the shot so the next load asks again, and an answered absence still leaves the shot alone.
+//
+// Required red: map a timeout to `{ kind: "none" }` in `readActiveJob` (gateway.ts) and the unknown checks and
+// the unanswered plan checks must go red. A version of this probe that stayed green under that mutant would be
+// pinning the defect rather than the fix.
+//
 // ZETHUS_PROBE_FRONTEND=<dir> points the probe at a copy of frontend/.
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -51,7 +61,9 @@ await esbuild.build({
       'export { useModelStore } from "@/store/useModelStore";',
       'export { useEngineStore } from "@/store/useEngineStore";',
       'export { engineIdentity, resolveEngineKind } from "@/lib/engineKind";',
-      'export { readActiveJobId, fetchJobRecord } from "@/lib/gateway";',
+      'export { readActiveJob, readJobRecord } from "@/lib/gateway";',
+      'export { planReattach, isInterrupted } from "@/lib/reattach";',
+      'export { INTERRUPTED_NOTE } from "@/lib/sessions";',
       'export { CATALOGUE_TIMEOUT_MS, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, boundedFetch } from "@/lib/boundedFetch";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -75,8 +87,11 @@ const {
   CATALOGUE_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
   SMALL_READ_TIMEOUT_MS,
-  readActiveJobId,
-  fetchJobRecord,
+  readActiveJob,
+  readJobRecord,
+  planReattach,
+  isInterrupted,
+  INTERRUPTED_NOTE,
 } = await import(`file://${out.replace(/\\/g, "/")}`);
 
 let failures = 0;
@@ -98,6 +113,10 @@ const HEALTH_BODY = {
   native_core: { connected: true, families: ["ltx25"] },
 };
 let mode = "stall";
+// what health serves, and what the job endpoint answers with: the "answered absence" case needs a health body
+// with no `active_job_id` and a 404, which is the gateway answering that it has nothing (Z-300)
+let servedHealth = HEALTH_BODY;
+let jobStatus = 200;
 // a slow answer, for the superseded-read check: what a catalogue under load does while the user hits rescan
 let delayMs = 0;
 let catalogueModelId = "probe-image-checkpoint";
@@ -134,10 +153,15 @@ const server = http.createServer((req, res) => {
   }
   if (req.url === "/api/v1/system/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(HEALTH_BODY));
+    res.end(JSON.stringify(servedHealth));
     return;
   }
   if (req.url === `/api/v1/jobs/${JOB_ID}`) {
+    if (jobStatus !== 200) {
+      res.writeHead(jobStatus);
+      res.end();
+      return;
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(JOB_RECORD));
     return;
@@ -223,23 +247,72 @@ check(
   `before=${seeded.kind} after=${after.kind}`
 );
 
-// --- 5. the re-attach path gives up instead of holding the page load --------------------------------------
-// `readActiveJobId` and `fetchJobRecord` run at page load, before anything is drawn (Z-043): unbounded, a
-// gateway that accepts and never answers is a Studio that never finishes opening. Both already answer `null`
-// for "nothing to re-attach to", which is also the right answer when the gateway cannot say.
-const reattach = await elapsed(async () => ({
-  active: await readActiveJobId(),
-  record: await fetchJobRecord(JOB_ID),
-}));
+// --- 5. an unanswered read is not an answer (Z-300's fourth state) ---------------------------------------
+// `readActiveJob` and `readJobRecord` run at page load, before anything is drawn (Z-043): unbounded, a gateway
+// that accepts and never answers is a Studio that never finishes opening. Bounding them was not enough - the
+// first version returned `null` for both "no job is running" and "the gateway never answered", so a hung read
+// wrote nothing and the shot kept the sentence the closed page had left on it, which reads as a verdict.
+// On a stalling socket the reads must say `unknown`, and the plan made from them must not be `leave`.
+const stalledActive = await elapsed(() => readActiveJob());
+const stalledRecord = await elapsed(() => readJobRecord(JOB_ID));
 check(
-  "the re-attach reads give up inside their bounds",
-  reattach.ms <= HEALTH_TIMEOUT_MS + SMALL_READ_TIMEOUT_MS + SLACK_MS,
-  `both settled after ${reattach.ms} ms against bounds of ${HEALTH_TIMEOUT_MS} + ${SMALL_READ_TIMEOUT_MS} ms`
+  "the health read gives up inside its bound",
+  stalledActive.ms >= HEALTH_TIMEOUT_MS - 250 && stalledActive.ms <= HEALTH_TIMEOUT_MS + SLACK_MS,
+  `settled after ${stalledActive.ms} ms against a ${HEALTH_TIMEOUT_MS} ms bound`
 );
 check(
-  "a hung gateway re-attaches to nothing rather than to a guess",
-  reattach.value.active === null && reattach.value.record === null,
-  `active=${JSON.stringify(reattach.value.active)} record=${JSON.stringify(reattach.value.record)}`
+  "the record read gives up inside its bound",
+  stalledRecord.ms <= SMALL_READ_TIMEOUT_MS + SLACK_MS,
+  `settled after ${stalledRecord.ms} ms against a ${SMALL_READ_TIMEOUT_MS} ms bound`
+);
+check(
+  "a hung health read says unknown, not none",
+  stalledActive.value.kind === "unknown",
+  `kind=${JSON.stringify(stalledActive.value.kind)}`
+);
+check(
+  "a hung record read says unknown, not none",
+  stalledRecord.value.kind === "unknown",
+  `kind=${JSON.stringify(stalledRecord.value.kind)}`
+);
+check(
+  "the unknown carries the criterion-6 sentence",
+  /did not answer within \d+ s/i.test(stalledActive.value.why ?? ""),
+  `why=${JSON.stringify(stalledActive.value.why)}`
+);
+
+// The shot a closed page leaves behind: failed, the page's own note, and the job id it was waiting for.
+const interruptedItem = {
+  id: "probe-item",
+  status: "error",
+  failure: INTERRUPTED_NOTE,
+  jobId: JOB_ID,
+};
+const stalledPlan = planReattach(interruptedItem, {
+  active: stalledActive.value,
+  record: stalledRecord.value,
+});
+check(
+  "an unanswered re-attach is its own state, not a leave",
+  stalledPlan.action === "unanswered",
+  `action=${JSON.stringify(stalledPlan.action)} note=${JSON.stringify(stalledPlan.note)}`
+);
+check(
+  "it writes the criterion-6 sentence on the shot",
+  /did not answer within \d+ s/i.test(stalledPlan.patch.failure ?? ""),
+  `failure=${JSON.stringify(stalledPlan.patch.failure)}`
+);
+check(
+  "and marks the shot so the next page load asks again",
+  stalledPlan.patch.failureKind === "reattach_unknown" &&
+    isInterrupted({ ...interruptedItem, ...stalledPlan.patch }),
+  `failureKind=${JSON.stringify(stalledPlan.patch.failureKind)}`
+);
+check(
+  "it never claims the job is gone and never resumes it",
+  !/no record|knows nothing/i.test(stalledPlan.patch.failure ?? "") &&
+    stalledPlan.patch.status !== "generating",
+  `patch=${JSON.stringify(stalledPlan.patch)}`
 );
 
 // --- 6. the poll does not stack pending reads -----------------------------------------------------------
@@ -278,15 +351,58 @@ check(
 );
 
 // the re-attach reads, on a gateway that answers: the bound must cost nothing here either
-const reattached = await readActiveJobId();
-const record = await fetchJobRecord(JOB_ID);
+const answeredActive = await readActiveJob();
+const answeredRecord = await readJobRecord(JOB_ID);
 check(
-  "a gateway that answers still re-attaches to its job",
-  reattached === JOB_ID && record !== null && record.job_id === JOB_ID,
-  `active=${JSON.stringify(reattached)} record=${JSON.stringify(record)}`
+  "a gateway that answers still names the job it is running",
+  answeredActive.kind === "job" && answeredActive.jobId === JOB_ID,
+  `read=${JSON.stringify(answeredActive)}`
+);
+check(
+  "a gateway that answers still returns the job's record",
+  answeredRecord.kind === "record" && answeredRecord.record.job_id === JOB_ID,
+  `read=${JSON.stringify(answeredRecord)}`
+);
+const answeredPlan = planReattach(interruptedItem, { active: answeredActive, record: answeredRecord });
+check(
+  "a shot whose job finished while the tab was away still comes back completed",
+  answeredPlan.action === "complete" && answeredPlan.patch.url === JOB_RECORD.video_url,
+  `action=${JSON.stringify(answeredPlan.action)} url=${JSON.stringify(answeredPlan.patch.url)}`
 );
 
-// --- 8. a superseded read cannot overwrite a newer one --------------------------------------------------
+// --- 8. none and unknown are different answers ----------------------------------------------------------
+// The other half of the fourth state: a gateway that answers "no job is running, and I have no record of that
+// job" has told us something. The shot is left exactly as the reload found it, with the note it already had -
+// and specifically without the unknown sentence, which would be a claim about a read that did answer.
+servedHealth = { status: "ok", native_core: { connected: true, families: ["ltx25"] } };
+jobStatus = 404;
+const absentActive = await readActiveJob();
+const absentRecord = await readJobRecord(JOB_ID);
+check(
+  "a gateway with no job running says none",
+  absentActive.kind === "none",
+  `read=${JSON.stringify(absentActive)}`
+);
+check(
+  "a 404 on the record is an answer, not an unknown",
+  absentRecord.kind === "none",
+  `read=${JSON.stringify(absentRecord)}`
+);
+const absentPlan = planReattach(interruptedItem, { active: absentActive, record: absentRecord });
+check(
+  "an answered absence leaves the shot alone",
+  absentPlan.action === "leave",
+  `action=${JSON.stringify(absentPlan.action)} note=${JSON.stringify(absentPlan.note)}`
+);
+check(
+  "and it does not wear the unknown sentence",
+  absentPlan.patch.failureKind === undefined && !/did not answer/i.test(absentPlan.patch.failure ?? ""),
+  `patch=${JSON.stringify(absentPlan.patch)}`
+);
+servedHealth = HEALTH_BODY;
+jobStatus = 200;
+
+// --- 9. a superseded read cannot overwrite a newer one --------------------------------------------------
 // Two rescans overlap: the first is slow, the second answers first. The list on screen must be the second
 // one's, and the first answer must not land on top of it a second later.
 useModelStore.setState({ models: [], status: "idle", error: null, selectedModelId: null });
@@ -317,7 +433,7 @@ check(
   `served=${JSON.stringify(served)} after the fast read=${JSON.stringify(afterFast)} after the slow one settled=${JSON.stringify(afterSlow)}`
 );
 
-// --- 9. a refused read is still a refusal, not a timeout ------------------------------------------------
+// --- 10. a refused read is still a refusal, not a timeout ------------------------------------------------
 // 404 is the gateway answering; the sentence must not claim it waited.
 const refused = await (async () => {
   const read = await (await import(`file://${out.replace(/\\/g, "/")}`)).boundedFetch(

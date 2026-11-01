@@ -14,16 +14,14 @@ import {
 import {
   clearActiveJobLink,
   dispatchGenerate,
-  fetchJobRecord,
   getActiveJobLink,
-  readActiveJobId,
-  setActiveJobLink,
+  readActiveJob,
   USE_MOCK_TELEMETRY,
 } from "@/lib/gateway";
 import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
 import { failurePatchOf } from "@/lib/coreDisconnect";
-import { interruptedShots, planReattach } from "@/lib/reattach";
+import { reattachCandidates, reattachShot } from "@/lib/reattachRun";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
 import { useLayoutStore } from "@/store/useLayoutStore";
@@ -107,27 +105,19 @@ export default function App() {
   // shot that was still rendering reads as failed with the "page was closed" note; it keeps its job id, and the
   // gateway still knows that job — `active_job_id` while it runs, `/api/v1/jobs/<id>` after it ends. A shot that
   // is in fact still running goes back to rendering (and the live socket carries on with it); one that finished
-  // while the tab was away comes back completed with its file; one that was stopped or failed says so.
+  // while the tab was away comes back completed with its file; one that was stopped or failed says so; and one the
+  // gateway did not answer about (Z-300) says that instead, with the stage's "Ask again" as the way out.
   useEffect(() => {
     if (USE_MOCK) return; // the simulator owns the lifecycle; there is no gateway to ask
     let cancelled = false;
     void (async () => {
-      const store = useStudioStore.getState();
-      // a render can outlive "+ New", so the shots of the saved sessions are candidates too
-      const candidates = [
-        ...interruptedShots(store.items),
-        ...store.sessions.flatMap((session) => interruptedShots(session.items)),
-      ];
+      const candidates = reattachCandidates();
       if (candidates.length === 0) return;
-      const activeJobId = await readActiveJobId();
+      // one health read for the whole sweep: the single-job lock is one fact, and every shot shares it
+      const active = await readActiveJob();
       for (const item of candidates) {
         if (cancelled) return;
-        const job = await fetchJobRecord(item.jobId ?? "");
-        const plan = planReattach(item, { activeJobId, job });
-        if (plan.action === "leave") continue;
-        useStudioStore.getState().updateItem(plan.itemId, plan.patch);
-        // the link tells the socket's telemetry and the terminal outcome which shot they belong to
-        if (plan.action === "resume") setActiveJobLink({ jobId: plan.jobId, itemId: plan.itemId });
+        await reattachShot(item, active);
       }
     })();
     return () => {

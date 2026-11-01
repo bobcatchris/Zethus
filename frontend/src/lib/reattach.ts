@@ -14,7 +14,7 @@ import { INTERRUPTED_NOTE } from "@/lib/sessions";
 import { readProvenance } from "@/lib/engineProvenance";
 import type { StudioItem } from "@/store/useStudioStore";
 
-/** How a gateway job record reads. "unknown" means the gateway does not know this job (or did not answer). */
+/** How a gateway job record reads. "unknown" means the gateway does not know this job. */
 export type JobState = "running" | "completed" | "cancelled" | "failed" | "rejected" | "unknown";
 
 /**
@@ -33,6 +33,34 @@ export interface JobRecord {
   width?: number;
   height?: number;
   result?: Record<string, unknown>;
+}
+
+/**
+ * What a bounded read of the gateway can say (Z-300, Argon msg-128 section 3).
+ *
+ * Three outcomes a caller can tell apart: an answer that names a job, an answer that says there is none, and no
+ * answer at all. The third is **not** the second. A gateway that accepts and never answers has told us nothing,
+ * and a bound that maps that silence to `null` - which is what this read did when Z-300 first bounded it - turns
+ * "nobody knows" into "there is no interrupted render": the shot keeps the sentence the page wrote when it closed
+ * and the user is told their render is gone by a read that never happened. An unanswered read is not an answer.
+ */
+export type ActiveJobRead =
+  | { kind: "job"; jobId: string }
+  | { kind: "none" }
+  | { kind: "unknown"; why: string };
+
+/** The same three outcomes for one job's record: a record, no such job, or no answer. */
+export type JobRecordRead =
+  | { kind: "record"; record: JobRecord }
+  | { kind: "none" }
+  | { kind: "unknown"; why: string };
+
+/** The two reads a re-attach needs, kept together so a plan cannot be made from half an answer by accident. */
+export interface GatewayAnswer {
+  /** `GET /api/v1/system/health` - which job holds the single-job lock. */
+  active: ActiveJobRead;
+  /** `GET /api/v1/jobs/<id>` - how this shot's job ended, or that the gateway has no record of it. */
+  record: JobRecordRead;
 }
 
 const STATUS_STATES: Record<string, JobState> = {
@@ -71,11 +99,14 @@ export function jobStateOf(job: JobRecord | null | undefined): JobState {
  * A shot the page left behind: it reads as failed only because the page went away (the note `sessions.ts`
  * writes), and it knows the job it was waiting for. A shot that failed for a real reason, or one stored before
  * job ids were kept, is left alone — there is nothing to re-attach to.
+ *
+ * A shot whose re-attach went unanswered counts too (Z-300): its fate is still unknown, so the next page load -
+ * and the shot's own "Ask again" - must ask rather than treat the sentence as a verdict.
  */
 export function isInterrupted(item: StudioItem): boolean {
   return (
     item.status === "error" &&
-    item.failure === INTERRUPTED_NOTE &&
+    (item.failure === INTERRUPTED_NOTE || item.failureKind === "reattach_unknown") &&
     typeof item.jobId === "string" &&
     item.jobId.length > 0
   );
@@ -86,7 +117,7 @@ export function interruptedShots(items: readonly StudioItem[]): StudioItem[] {
   return items.filter(isInterrupted);
 }
 
-export type ReattachAction = "resume" | "complete" | "cancel" | "fail" | "leave";
+export type ReattachAction = "resume" | "complete" | "cancel" | "fail" | "unanswered" | "leave";
 
 export interface ReattachPlan {
   itemId: string;
@@ -114,28 +145,65 @@ function artifactOf(job: JobRecord): { url: string | null; image: boolean; width
   };
 }
 
+/** What the two reads establish about one job, and where that came from. */
+interface Resolution {
+  state: Exclude<JobState, "unknown"> | "unanswered" | "absent";
+  /** Which read decided, for the receipt line. */
+  source: string;
+  /** The sentence for the fourth state; empty for every other one. */
+  why: string;
+}
+
 /**
- * What a page load should do with one interrupted shot, given the gateway's active job and that job's record.
+ * What became of this job, from the two answers - and the one place where "no answer" is kept apart from "no
+ * such job" (Z-300). The record decides first because it outlives the single-job lock; `active_job_id` is the
+ * fallback for a job the gateway is running but has no record of yet.
+ */
+function resolveAnswer(answer: GatewayAnswer, jobId: string): Resolution {
+  if (answer.record.kind === "record") {
+    const state = jobStateOf(answer.record.record);
+    if (state !== "unknown") return { state, source: "the job record", why: "" };
+    // A record in a state this build does not know: there is nothing to act on, and nothing to claim either.
+    return { state: "absent", source: "a job record whose status this build does not know", why: "" };
+  }
+  if (answer.active.kind === "job" && answer.active.jobId === jobId) {
+    return { state: "running", source: "active_job_id", why: "" };
+  }
+  // Neither read established anything. The record is asked first: it is the better witness, so its silence is
+  // the more informative one.
+  if (answer.record.kind === "unknown") {
+    return { state: "unanswered", source: "the job record", why: answer.record.why };
+  }
+  if (answer.active.kind === "unknown") {
+    return { state: "unanswered", source: "health", why: answer.active.why };
+  }
+  // Both answered, and neither answer concerns this shot: no record, and no job of ours holding the lock.
+  return { state: "absent", source: "the gateway", why: "" };
+}
+
+/**
+ * What a page load should do with one interrupted shot, given what the gateway answered about the active job and
+ * about this job's record.
  *
  * The record is the better witness (it still answers after the single-job lock is released), so it decides
  * whenever it has an opinion; `/api/v1/system/health`'s `active_job_id` is the fallback for a gateway that has
- * the job running but no record yet. Nothing is guessed: an unreachable gateway or an unknown job leaves the
- * shot exactly as the reload found it.
+ * the job running but no record yet. Nothing is guessed.
+ *
+ * The fourth state (Z-300, Argon msg-128 section 3). "The gateway answered that it has no record of this job" and
+ * "the gateway did not answer" used to be the same `null`, so a hung read wrote nothing and the shot kept the
+ * sentence the closed page had left on it - which reads as a verdict. They are now separate outcomes: an answered
+ * nothing leaves the shot alone with its note, and an unanswered read puts the criterion-6 sentence on the shot
+ * (`action: "unanswered"`), which the stage answers with a re-read and never with a re-dispatch.
  */
-export function planReattach(
-  item: StudioItem,
-  gateway: { activeJobId: string | null; job: JobRecord | null }
-): ReattachPlan {
+export function planReattach(item: StudioItem, answer: GatewayAnswer): ReattachPlan {
   const jobId = typeof item.jobId === "string" ? item.jobId : "";
   const base = { itemId: item.id, jobId };
   if (!isInterrupted(item)) {
     return { ...base, action: "leave", patch: {}, note: "not a shot the page left behind" };
   }
 
-  const fromRecord = jobStateOf(gateway.job);
-  const holdsTheLock = gateway.activeJobId !== null && gateway.activeJobId === jobId;
-  const state: JobState = fromRecord !== "unknown" ? fromRecord : holdsTheLock ? "running" : "unknown";
-  const source = fromRecord !== "unknown" ? "the job record" : holdsTheLock ? "active_job_id" : "nothing";
+  const { state, source, why } = resolveAnswer(answer, jobId);
+  const record = answer.record.kind === "record" ? answer.record.record : null;
 
   switch (state) {
     case "running":
@@ -143,17 +211,17 @@ export function planReattach(
         ...base,
         action: "resume",
         // `failure` goes: the shot is not a failure any more, it is the render this page came back to
-        patch: { status: "generating", failure: undefined },
+        patch: { status: "generating", failure: undefined, failureKind: undefined },
         note: `still running per ${source}: re-attached`,
       };
     case "completed": {
-      const artifact = artifactOf(gateway.job ?? {});
+      const artifact = artifactOf(record ?? {});
       if (artifact.url === null) {
         return { ...base, action: "leave", patch: {}, note: "completed, but the record carries no file" };
       }
       // The job's own report of how it ran survives in the record even when the page never saw the socket
       // (Z-119 / Z-122): a shot that finished while the tab was away still reopens with its receipt.
-      const provenance = readProvenance(gateway.job);
+      const provenance = readProvenance(record);
       return {
         ...base,
         action: "complete",
@@ -166,13 +234,19 @@ export function planReattach(
             ? { width: artifact.width, height: artifact.height }
             : {}),
           failure: undefined,
+          failureKind: undefined,
           ...(provenance ?? {}),
         },
         note: `finished while the page was away per ${source}: completed`,
       };
     }
     case "cancelled":
-      return { ...base, action: "cancel", patch: { status: "cancelled", failure: undefined }, note: "was stopped" };
+      return {
+        ...base,
+        action: "cancel",
+        patch: { status: "cancelled", failure: undefined, failureKind: undefined },
+        note: "was stopped",
+      };
     case "failed":
     case "rejected":
       return {
@@ -181,13 +255,36 @@ export function planReattach(
         patch: {
           status: "error",
           failure:
-            (typeof gateway.job?.error === "string" && gateway.job.error.trim()) ||
-            (typeof gateway.job?.reason === "string" && gateway.job.reason.trim()) ||
+            (typeof record?.error === "string" && record.error.trim()) ||
+            (typeof record?.reason === "string" && record.reason.trim()) ||
             (state === "rejected" ? "The gateway refused this job." : "The render failed."),
+          failureKind: undefined,
         },
         note: `ended as ${state} per ${source}`,
       };
+    case "unanswered":
+      // Nothing is known, so nothing is claimed: the shot keeps its job id and says which read failed and after
+      // how long. `failureKind` is what makes the next page load ask again instead of reading the sentence as an
+      // outcome, and what the stage's "Ask again" hangs off - a re-read, never a re-dispatch.
+      return {
+        ...base,
+        action: "unanswered",
+        patch: {
+          status: "error",
+          failure: `${why} Whether this shot finished is unknown, so nothing here was changed.`,
+          failureKind: "reattach_unknown",
+        },
+        note: `the gateway did not answer about this job (${source}): nothing changed`,
+      };
     default:
-      return { ...base, action: "leave", patch: {}, note: `the gateway knows nothing about this job (${source})` };
+      return {
+        ...base,
+        action: "leave",
+        patch: {},
+        note:
+          source === "a job record whose status this build does not know"
+            ? "the gateway's record is in a state this build does not know: nothing changed"
+            : `the gateway answered that it has no record of this job (${source})`,
+      };
   }
 }

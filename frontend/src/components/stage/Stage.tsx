@@ -34,6 +34,7 @@ import {
   resolutionForAspect,
 } from "@/lib/gateway";
 import { stopGeneration } from "@/lib/stopJob";
+import { reattachShot } from "@/lib/reattachRun";
 import { CORE_DISCONNECT_CODE, retryReadiness, type CoreDisconnect } from "@/lib/coreDisconnect";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import {
@@ -426,6 +427,9 @@ export function Stage({ className }: { className?: string }) {
   const heroVideoRef = useRef<HTMLVideoElement>(null);
   const dragDepthRef = useRef(0);
   const [dropArmed, setDropArmed] = useState(false);
+  // "Ask again" on a shot whose re-attach went unanswered (Z-300): a re-read in flight, so the button cannot be
+  // pressed twice and the panel can say it is asking rather than look inert.
+  const [asking, setAsking] = useState(false);
 
   const live = telemetry !== null && RUNNING_PHASES.has(telemetry.status);
   const generating = activeItem?.status === "generating";
@@ -1018,6 +1022,40 @@ export function Stage({ className }: { className?: string }) {
           >
             <RefreshCw className="size-3.5" aria-hidden="true" />
             {readiness.label}
+          </button>
+        </div>
+      )}
+
+      {/* The page load could not get an answer about this shot's job (Z-300): the sentence says which read failed
+          and after how long, and the one action offered is to ask again - a re-read of the gateway, never a
+          re-dispatch, because the job may still be rendering on the core. */}
+      {activeItem?.failureKind === "reattach_unknown" && (
+        <div className="stage-recover" role="alert" data-reattach-unknown="true">
+          <span className="stage-recover-icon" aria-hidden="true">
+            <AlertTriangle className="size-4" />
+          </span>
+          <span className="stage-recover-text">
+            <strong>The gateway did not say what became of this shot</strong>
+            <span className="stage-recover-why" title={activeItem.failure}>
+              {activeItem.failure}
+            </span>
+            <span className="stage-recover-note">
+              Asking again only reads: this shot is not sent a second time, so a job still rendering on the core
+              cannot be started twice.
+            </span>
+          </span>
+          <button
+            type="button"
+            className="stage-recover-act"
+            disabled={asking}
+            onClick={() => {
+              setAsking(true);
+              void reattachShot(activeItem).finally(() => setAsking(false));
+            }}
+            title="Ask the gateway again what became of this shot"
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            {asking ? "Asking…" : "Ask again"}
           </button>
         </div>
       )}

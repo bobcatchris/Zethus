@@ -81,3 +81,16 @@ export async function boundedFetch(
 export function timeoutSentence(what: string, afterMs: number): string {
   return `${what} did not answer within ${Math.round(afterMs / 1000)} s.`;
 }
+
+/**
+ * The sentence for a read that could not answer at all, whichever of the two ways it failed (Z-300).
+ *
+ * A timeout and a refused connect are different facts, and neither of them is "the thing you asked about is not
+ * there". Callers that used to fold both into an empty value now carry this sentence instead, so the panel can
+ * say what happened rather than what it assumed.
+ */
+export function unansweredSentence(what: string, read: Exclude<BoundedRead, { kind: "ok" }>): string {
+  return read.kind === "timeout"
+    ? timeoutSentence(what, read.afterMs)
+    : `${what} could not be reached.`;
+}
