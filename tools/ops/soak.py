@@ -622,6 +622,24 @@ class LiveStack:
             s.settimeout(1.0)
             return s.connect_ex(("127.0.0.1", self.port)) == 0
 
+    def stack_pids(self) -> dict:
+        """The pids this harness started: the core's and whoever listens on the gateway's port.
+
+        msg-126 section 0: a discarded launch must be stopped by PID, not by name (R1). A hard kill of this process runs
+        no `finally`, so the state file is where the next hand finds the two pids it must stop.
+        """
+        pids = {"core": self.core.pid if self.core is not None else None, "gateway": None}
+        try:
+            import psutil
+            for conn in psutil.net_connections(kind="tcp"):
+                laddr = getattr(conn, "laddr", None)
+                if laddr and laddr.port == self.port and conn.status == psutil.CONN_LISTEN and conn.pid:
+                    pids["gateway"] = conn.pid
+                    break
+        except Exception:                                         # noqa: BLE001 - evidence, never a gate
+            pass
+        return pids
+
     def core_alive(self) -> bool:
         # In attach mode the core is not our child, so the gateway's field is the only reading; it must be the
         # connected field, not the dict (msg-122 section 4 - the same defect as handshake_ok).
@@ -893,7 +911,8 @@ class Soak:
             "schema": SCHEMA_STATE, "run_id": self.run_id, "status": status, "plan_sha256": self.plan_sha, "mix": self.mix, "shakedown": self.shakedown,
             "allow_proposed": self.allow_proposed, "started": self.started_iso, "active_s": round(self.active_s(), 3), "next_index": self.next_index,
             "next_checkpoint": self.next_checkpoint, "last_checkpoint_sha256": self.last_checkpoint_sha, "checkpoint_files": self.checkpoint_files,
-            "latent_reference": self.latent_reference, "findings": self.findings}, indent=2) + "\n")
+            "latent_reference": self.latent_reference, "findings": self.findings,
+            "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None)}, indent=2) + "\n")
 
     def _load_resume(self) -> str | None:
         state_path = self.out_dir / "state.json"
@@ -1158,6 +1177,7 @@ class Soak:
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in self.jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
             "findings": self.findings, "checkpoints": self.checkpoint_files, "chain_head_sha256": self.last_checkpoint_sha,
+            "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None),
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
         }
         write_atomic(self.out_dir / "final.json", json.dumps(body, indent=2) + "\n")
@@ -1280,7 +1300,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--attach", action="store_true", help="watch a stack someone else started instead of starting the core and the gateway")
     ap.add_argument("--core-bin", default="", help="directory holding zethus-core.exe and the plugins (the clean HIP set)")
     ap.add_argument("--gateway", default="http://127.0.0.1:31100")
-    ap.add_argument("--agent", default="")
+    ap.add_argument("--agent", default="",
+                    help="the lane that takes the lease; REQUIRED for a real run. The plan's lease.agent is not used: a plan "
+                         "cannot know which lane is running it, and the 16:01 launch took the lease as Cursor though QA ran it "
+                         "(msg-126 section 0)")
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--ckpts-dir", default=os.environ.get("ZETHUS_CKPTS_DIR", ""))
     args = ap.parse_args(argv)
@@ -1312,7 +1335,14 @@ def main(argv: list[str] | None = None) -> int:
 
     root = ROOT
     lease_terms = plan.get("lease") or {}
-    agent = args.agent or lease_terms.get("agent", "OpenCode")
+    # msg-126 section 0: the plan's lease.agent is a default, not a statement of who is running. The 16:01 launch took
+    # the lease as "Cursor" because that is what the plan says, while QA was the lane running it; the launch was then
+    # discarded and its own stack had to be cleaned by hand. Refuse instead of guessing.
+    if not args.agent:
+        print("[soak] --agent is required: the lease names the lane holding the card, and the plan's lease.agent cannot know "
+              "which lane is running it (msg-126 section 0). Pass --agent <lane>.")
+        return EXIT_USAGE
+    agent = args.agent
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     if args.resume:
         out_dir = Path(args.resume)
@@ -1356,3 +1386,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

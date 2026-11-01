@@ -197,6 +197,10 @@ class FakeStack:
     def start(self):
         return (True, "started") if self.start_ok else (False, "the core did not become ready")
 
+    def stack_pids(self) -> dict:
+        # msg-126: the state file names the pids a discarder must stop (R1), so the probe pins that they are written
+        return {"core": 4242, "gateway": 1234}
+
     def wait_connected(self, timeout_s: float = 20.0):
         return (True, "the gateway reports its core connected") if self.connected_ok else (False, f"the gateway reported no connected core within {timeout_s:.0f} s")
 
@@ -1300,6 +1304,22 @@ def group_f() -> None:
 
 # =============================================================================================================== main
 
+def group_g() -> None:
+    """msg-126 section 0: the two process facts - an explicit --agent, and the pids a discarder must stop (R1)."""
+    import subprocess
+    plan_path = ROOT / "tools" / "baselines" / "soak_plan.json"
+    proc = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "soak.py"), "--plan", str(plan_path), "--agent", ""],
+                          cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+    check("G1 a real run without an explicit --agent is refused before anything starts",
+          proc.returncode == 2 and "--agent is required" in (proc.stdout + proc.stderr),
+          f"exit {proc.returncode}: {(proc.stdout + proc.stderr).strip()[-160:]}")
+    r = drive("g2")
+    state = json.loads((r.dir / "state.json").read_text(encoding="utf-8"))
+    check("G2 the state file names the pids a discarder must stop (R1)",
+          state.get("stack") == {"core": 4242, "gateway": 1234}, str(state.get("stack")))
+    check("G3 the final receipt names the same pids", r.final.get("stack") == {"core": 4242, "gateway": 1234}, str(r.final.get("stack")))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="ABCDEF")
@@ -1309,7 +1329,7 @@ def main() -> int:
     shutil.rmtree(SCRATCH, ignore_errors=True)
     SCRATCH.mkdir(parents=True)
     t0 = time.time()
-    groups = {"A": group_a, "B": group_b, "C": group_c, "D": group_d, "E": group_e, "F": group_f}
+    groups = {"A": group_a, "B": group_b, "C": group_c, "D": group_d, "E": group_e, "F": group_f, "G": group_g}
     for letter in args.only.upper():
         groups[letter]()
     passed = len([r for r in results if r["ok"]])
@@ -1327,4 +1347,6 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
 
