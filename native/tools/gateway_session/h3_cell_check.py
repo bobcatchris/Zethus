@@ -24,7 +24,9 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
      2. the route: the gateway read a provisional copy of the repository's table that differs from it in its floor only (lowered to the state this family's entry already reads,
         provisional_floor.py: the entry is not promoted, the core is handed no claim, the receipt is stamped what is true) - or, after the promotion, the table's own entry already
         reads the minimum; the repository's table did not change while the session ran; the decision the repository's own code made against the live core is hybrid, for this cell and
-        this split, made by the manifest the session pointed the gateway at, and the gateway's own health names the same manifest at every boundary it was read;
+        this split, made by the manifest the session pointed the gateway at - by its recorded name and digest when the decision carries them, so a copied session record is judged by
+        identity rather than by where it used to live, or, for a record written before that identity existed, by the manifest's name against the session's own provisional copy and
+        its recorded digest - and the gateway's own health names the same manifest at every boundary it was read;
      3. the cell's plan ran: c1 and c3 completions, c2 the cancel, every runner exiting 0 with its own verdict PASS, each job the baseline's frozen request, one core process for all
         of them, alive at the end;
      4. every completion ran on the hybrid route on the zethus core for this family: the transformer native, the text encoder and the two VAEs in the worker (the route entry's split,
@@ -333,13 +335,24 @@ def judge(b: dict) -> tuple[list[tuple[str, bool, str]], dict]:
               f"before {str(routes.get('repo_sha256_before'))[:12]} | after {str(routes.get('repo_sha256_after'))[:12]}")
         dec = routes.get("decision") if isinstance(routes.get("decision"), dict) else {}
         path = str(dec.get("manifest_path") or "")
-        in_dir = norm(path[:len(path) - len(last_name(path))].rstrip("\\/")) == norm(session_dir) if path else False
+        # The manifest that decided, judged by identity rather than by location (Z-253): the producer now records the
+        # file's basename and the digest of its bytes beside the path, so a session record copied out of its own folder
+        # still names the bytes that decided. A record written before that identity existed carries only the path; it is
+        # judged by the path's basename against the session's own provisional copy, whose digest the record already
+        # carries and the check above already reads - the same file by name and content, never by where the copy now sits.
+        dec_name, dec_sha = str(dec.get("manifest_name") or ""), str(dec.get("manifest_sha256") or "")
+        has_identity = bool(dec_name or dec_sha)
+        expected_sha = routes.get("repo_sha256_before") if in_tree else routes.get("provisional_sha256")
+        identity_ok = has_identity and dec_name == manifest_name and bool(expected_sha) and dec_sha == expected_sha and (in_tree or dec_sha == b.get("prov_sha"))
+        legacy_ok = not has_identity and last_name(path) == manifest_name and (in_tree or (bool(routes.get("provisional_sha256")) and routes.get("provisional_sha256") == b.get("prov_sha")))
         check("the decision the repository's own code made against the live core is hybrid for this cell, with the entry's split, not forced",
               dec.get("mode") == "hybrid" and dec.get("family") == KEY and dec.get("cell") == CELL["capability_cell"] == entry.get("capability_cell") and dec.get("forced") is False
               and list(dec.get("hybrid_components") or []) == split == claim_components and bool(split),
               f"decision {json.dumps(dec)[:300]}; the entry's split {split!r}, the baseline's {claim_components!r}")
-        check("the decision was made by the manifest the session pointed the gateway at" + ("" if in_tree else " (a file in the session's own folder)"),
-              last_name(path) == manifest_name and (in_tree or in_dir), f"manifest_path {path!r}, expected {manifest_name!r}" + ("" if in_tree else f" in {session_dir}"))
+        check("the decision was made by the manifest the session pointed the gateway at" + (" (named by its content, not by where the record now lives)" if has_identity else " (a pre-identity record: its name against the session's own provisional copy)"),
+              identity_ok or legacy_ok,
+              f"manifest_path {path!r}, manifest_name {dec_name!r}, manifest_sha256 {dec_sha[:12]!r}; expected {manifest_name!r} with digest {str(expected_sha)[:12]!r}"
+              + ("" if in_tree else f", the session's copy reading {str(b.get('prov_sha'))[:12]!r}"))
         views = [v for v in (doc.get("health_views") or []) if isinstance(v, dict) and v.get("read_ok") is True]
         names = {str(v.get("native_routes_manifest")) for v in views}
         check("the gateway's own health names the same manifest at every boundary it was read (and was read at least once)",
@@ -907,7 +920,7 @@ def build_synthetic(root: Path, baseline: dict, repo_table: dict, manifest: dict
         row["native_routes_manifest"], row["native_routes_core_connected"] = "native_routes.provisional.json", True
     repo_sha = hashlib.sha256((run / "backend" / "app" / "engine" / "ipc" / "native_routes.json").read_bytes()).hexdigest()
     decision = {"mode": "hybrid", "reason": "FastH3 Omni 8-step hybrid pre-registration", "forced": False, "family": KEY, "cell": CELL["capability_cell"], "qualification": "build_verified",
-                "manifest_path": str(prov_path), "hybrid_components": list(split)}
+                "manifest_path": str(prov_path), "manifest_name": prov_path.name, "manifest_sha256": prov_sha, "hybrid_components": list(split)}
     doc = {"record_version": RECORD_VERSION, "cell": KEY, "ticket": CELL["ticket"], "tag": tag, "run_root": str(run), "head": "0123456789abcdef0123456789abcdef01234567", "dirty_files": [],
            "core_pid": 4242, "core_started": "2026-11-01T04:00:00", "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0,
            "cancel_at": "denoise:3", "python": "python", "ckpts": "G:\\ckpts", "bin": "bin", "zethus_env_cleared": [],
@@ -1083,6 +1096,18 @@ def self_test(part: str = "all") -> int:
 
         text_states = lambda b, i="c1": res(b, i)["staging"]["text_hidden_states"]  # noqa: E731
 
+        def copied_identity(b):
+            doc(b)["routes"]["decision"]["manifest_path"] = "C:\\copied-session\\native_routes.provisional.json"
+
+        def copied_legacy(b):
+            dec = doc(b)["routes"]["decision"]
+            dec["manifest_path"] = "C:\\copied-session\\native_routes.provisional.json"
+            dec.pop("manifest_name", None)
+            dec.pop("manifest_sha256", None)
+
+        run("a copied identity-bearing record still passes when its manifest path names the folder it was copied from", None, copied_identity)
+        run("a copied pre-identity record still passes on its basename against the session's own provisional copy", None, copied_legacy)
+
         faults = [
             # 1. the record
             ("a record of another cell", "names the cell", lambda b: set_(doc(b), ["cell"], "ltx25_uncensored")),
@@ -1124,10 +1149,19 @@ def self_test(part: str = "all") -> int:
             ("a forced decision", "decision the repository's own code made", lambda b: set_(doc(b), ["routes", "decision", "forced"], True)),
             ("a decision with another split", "decision the repository's own code made", lambda b: set_(doc(b), ["routes", "decision", "hybrid_components"], ["text_encoder"])),
             ("no decision at all", "decision the repository's own code made", lambda b: drop(doc(b), ["routes", "decision"])),
-            ("a decision made by the repository's own table", "made by the manifest the session pointed", lambda b: set_(doc(b), ["routes", "decision", "manifest_path"], str(b["run_root"] / "backend/app/engine/ipc/native_routes.json"))),
-            ("a decision made by a file outside the session's folder", "made by the manifest the session pointed", lambda b: set_(doc(b), ["routes", "decision", "manifest_path"], "C:\\other\\native_routes.provisional.json")),
-            ("a decision made by another file in the session's own folder", "made by the manifest the session pointed",
-             lambda b: set_(doc(b), ["routes", "decision", "manifest_path"], str(b["session_dir"] / "native_routes.json"))),
+            ("a decision made by the repository's own table", "made by the manifest the session pointed",
+             lambda b: (set_(doc(b), ["routes", "decision", "manifest_path"], str(b["run_root"] / "backend/app/engine/ipc/native_routes.json")),
+                        set_(doc(b), ["routes", "decision", "manifest_name"], "native_routes.json"),
+                        set_(doc(b), ["routes", "decision", "manifest_sha256"], doc(b)["routes"]["repo_sha256_before"]))),
+            ("a decision whose manifest identity names another file", "made by the manifest the session pointed", lambda b: set_(doc(b), ["routes", "decision", "manifest_name"], "native_routes.json")),
+            ("a decision whose manifest identity digests other bytes", "made by the manifest the session pointed", lambda b: set_(doc(b), ["routes", "decision", "manifest_sha256"], "0" * 64)),
+            ("a decision whose manifest identity is only half recorded", "made by the manifest the session pointed", lambda b: drop(doc(b), ["routes", "decision", "manifest_sha256"])),
+            ("a pre-identity decision made by another manifest", "made by the manifest the session pointed",
+             lambda b: (drop(doc(b), ["routes", "decision", "manifest_name"]), drop(doc(b), ["routes", "decision", "manifest_sha256"]),
+                        set_(doc(b), ["routes", "decision", "manifest_path"], "C:\\copied-session\\native_routes.json"))),
+            ("a pre-identity record whose provisional digest is not the session copy's", "made by the manifest the session pointed",
+             lambda b: (drop(doc(b), ["routes", "decision", "manifest_name"]), drop(doc(b), ["routes", "decision", "manifest_sha256"]),
+                        set_(doc(b), ["routes", "provisional_sha256"], "0" * 64))),
             ("a health that names the repository's manifest", "health names the same manifest", lambda b: [v.__setitem__("native_routes_manifest", "native_routes.json") for v in doc(b)["health_views"]]),
             ("a health reading that never named a manifest", "health names the same manifest", lambda b: [v.pop("native_routes_manifest", None) for v in doc(b)["health_views"]]),
             ("health that could not be read once", "health names the same manifest", lambda b: [v.__setitem__("read_ok", False) for v in doc(b)["health_views"]]),
@@ -1386,6 +1420,8 @@ def self_test(part: str = "all") -> int:
             b["repo_table"] = table
             doc(b)["routes"].update(mode="in_tree", provisional_floor="", provisional_sha256="")
             doc(b)["routes"]["decision"]["manifest_path"] = str(b["run_root"] / "backend/app/engine/ipc/native_routes.json")
+            doc(b)["routes"]["decision"]["manifest_name"] = "native_routes.json"
+            doc(b)["routes"]["decision"]["manifest_sha256"] = doc(b)["routes"]["repo_sha256_before"]
             for v in doc(b)["health_views"]:
                 v["native_routes_manifest"] = "native_routes.json"
             for i in ("c1", "c3"):
