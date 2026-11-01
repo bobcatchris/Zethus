@@ -266,14 +266,10 @@ VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 # It changes where the weights sit, not what is computed (the device runs held the stage latents byte-identical to the streaming
 # ones). The budget is a ceiling, not a reservation: the core stops filling the bank where the card's free memory would drop under
 # its own 8 GiB headroom (or a block fails to go in; a layer the bank cannot hold streams) and gives the bank up before the decode.
-# 15273 MB is 41 of the 48 blocks of the int8 LTX-2.5 distilled checkpoint (370.1 MB each, 15174 MB banked) on a 24 GB card.
-# The figure is the owner's (Z-280, ruled msg-109), from P0-7's headroom rule: the 18,828 MB planning ceiling (the 20,876 MB
-# peak law less the 2,048 MB OS offset) less the measured non-bank peak of 2,531 MB less 1,024 MB of safety leaves 15,273 MB;
-# banked and non-bank together project to about 17.7 GB against that law, and the core's own 8 GiB free-memory headroom still
-# stops the fill earlier on a busier desktop, so the cap is a ceiling and never a promise. It was 10500 MB (28 blocks) until
-# Z-280. 0 sends nothing, and the core streams every block of every pass. Not a memory profile and not a per-job knob: the
-# core's layout is Profile 4 either way. ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
-NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "15273"))), 0xFFFFFFFF)   # a uint32 on the wire
+# 10500 MB is 28 of the 48 blocks of the int8 LTX-2.5 distilled checkpoint (370 MB each) on a 24 GB card. 0 sends nothing, and the
+# core streams every block of every pass. Not a memory profile and not a per-job knob: the core's layout is Profile 4 either way.
+# ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
+NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "10500"))), 0xFFFFFFFF)   # a uint32 on the wire
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
 # The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,
