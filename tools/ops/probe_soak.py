@@ -198,6 +198,7 @@ def make_receipt(wid: str, n: int, **kw) -> dict:
     if latents is None:
         latents = {"video": {"sha256": hashlib.sha256(sig.encode()).hexdigest(), "shape": [1, 2, 3], "dtype": "F32", "finite": kw.get("finite", True)}}
     return {"receipt": "zethus.generation-proof/v1", "verdict": kw.get("verdict", "PASS"), "outcome": kw.get("outcome", "job_completed"), "job_id": kw.get("job_id", f"job-{n}"), "execution_mode": "hybrid",
+            "core_vram": kw.get("core_vram", {"pid": 4242, "samples": 7, "peak_shared_mb": 60.0, "peak_dedicated_mb": 15000.0}),
             "vram": {"peak_dedicated_mb": kw.get("peak", 4000.0), "peak_shared_spill_mb": kw.get("spill", 0.0)},
             "timing": {"end_to_end_s": kw.get("e2e", 30.0), "denoise_span_s": 20.0},
             "result": {"timing": {"denoise_ms": kw.get("denoise", 10000.0)}, "staging_released": {"removed": kw.get("staging_removed", True)}},
@@ -1142,6 +1143,31 @@ def group_e() -> None:
     check("E27d a receipt that never got a job id carries no_job_id, not a fetched record",
           r.jobs()[0].get("gateway_job") is None and r.jobs()[0].get("gateway_job_source") == "no_job_id",
           f"{r.jobs()[0].get('gateway_job_source')}")
+
+    # msg-092 section 2: a hybrid job has two GPU processes and the record judges both (the stat suite's shape)
+    r = drive("e28a", script=lambda k, w: {"core_vram": {"pid": 4242, "samples": 7, "peak_shared_mb": 1252.4, "peak_dedicated_mb": 17500.0}} if w != "beta" else {})
+    ja = [j for j in r.jobs() if j["workload"] == "alpha"][0]
+    check("E28a a core peak over its contract allowance fails the job with the excess named (1252.4 - 80 - 256 = 916.4)",
+          ja["ok"] is False and ja["failure"] == "core_spill" and ja["core_judged_excess_mb"] == 916.4,
+          f"{ja['failure']} excess={ja.get('core_judged_excess_mb')}")
+    r = drive("e28b", script=lambda k, w: {"core_vram": None})
+    check("E28b a hybrid job with no core_vram is refused (an unmeasured process is not zero)",
+          r.jobs()[0]["ok"] is False and r.jobs()[0]["failure"] == "core_unmeasured", f"{r.jobs()[0]['failure']}")
+    beta_plan = frozen_plan()
+    beta_plan["workloads"] = [w for w in beta_plan["workloads"] if w["id"] == "beta"]
+    r = drive("e28c", beta_plan, script=lambda k, w: {"core_vram": None})
+    check("E28c a worker-served job expects no core and is not refused for its absence",
+          r.jobs()[0]["ok"] is True and r.jobs()[0].get("core_judged_excess_mb") is None,
+          f"ok={r.jobs()[0]['ok']} failure={r.jobs()[0]['failure']}")
+    f28 = drive("e28d").final
+    check("E28d the final record names its memory scope: both figures, what they do not cover, the open row",
+          "80 MB" in f28["memory_scope"]["judged_core_figure"] and f28["memory_scope"]["open_row"].startswith("Z-268")
+          and f28["core_judged_excess_mb_max"] == 0.0 and f28["core_shared_peak_mb_max"] == 60.0,
+          f"{f28.get('memory_scope')} max={f28.get('core_judged_excess_mb_max')}")
+    r = drive("e28e", script=lambda k, w: {"core_vram": {"pid": 4242, "samples": 7, "peak_shared_mb": 300.0, "peak_dedicated_mb": 15000.0}} if w != "beta" else {})
+    ja = [j for j in r.jobs() if j["workload"] == "alpha"][0]
+    check("E28e a core peak inside allowance plus floor (300 < 336) records an excess of 0.0 and passes",
+          ja["ok"] is True and ja["core_judged_excess_mb"] == 0.0, f"{ja.get('core_judged_excess_mb')}")
 
     r = drive("e17", script=failing(3))
     check("E17 a failed job under the abort thresholds ends PASS_WITH_FINDINGS, never PASS", r.final["verdict"] == "PASS_WITH_FINDINGS" and r.final["jobs"]["failed"] == 1)

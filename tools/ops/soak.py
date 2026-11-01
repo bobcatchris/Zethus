@@ -59,6 +59,23 @@ QUALIFICATION_ORDER = ("build_verified", "operator_verified", "graph_verified", 
                        "production_enabled")
 NATIVE_MODES = ("hybrid", "native")
 
+# A hybrid job has TWO GPU processes (msg-092 section 2, ratifying the stat suite's two-process judging):
+# the worker's vram block accounts for the engine process, the runner's core_vram block (the core's own
+# sampled WDDM counters, Z-143) for the core. The core's pinned host memory is Z-268's contract figure -
+# a 4 x 16 MiB staging ring plus 16 MiB pageable pieces - until the core reports its own device accounting
+# (ABI 1.16 context_memory); the figure is a bound, not a measurement, and the record says so.
+CORE_PINNED_CONTRACT_MB = 80.0
+CORE_SHARED_FLOOR_MB = 256.0
+
+MEMORY_SCOPE = {
+    "judged_worker_figure": "the worker's vram block (peak_shared_spill_mb: raw minus pinned minus the floor; the 0.0 MB law)",
+    "judged_core_figure": "the core's core_vram peak shared, against Z-268's 80 MB contract allowance plus the 256 MB floor -> judged excess",
+    "does_not_cover": ["the vendor libraries' own workspaces", "any other process on the card (dwm, the Studio)"],
+    "open_row": "Z-268: the core reports no device accounting of its own yet (ABI 1.16 context_memory, instrument first)",
+    "consequence": ("a memory claim on a hybrid soak job rests on both figures; while the core's share is judged against a contract "
+                    "allowance rather than its own report, that figure is a bound and the record says so"),
+}
+
 EXIT_PASS, EXIT_FINDINGS, EXIT_ABORTED, EXIT_INCOMPLETE, EXIT_PREFLIGHT, EXIT_USAGE = 0, 1, 2, 3, 4, 5
 
 
@@ -312,10 +329,25 @@ def denoise_ms(receipt: dict) -> float | None:
     return denoise_measurement(receipt)[0]
 
 
+def core_memory_of(receipt: dict) -> dict:
+    """The second GPU process's memory, from the runner receipt's core_vram block (the stat suite's shape)."""
+    cv = receipt.get("core_vram") if isinstance(receipt.get("core_vram"), dict) else {}
+    peak_shared = cv.get("peak_shared_mb")
+    excess = None
+    if isinstance(peak_shared, (int, float)) and not isinstance(peak_shared, bool):
+        excess = round(max(0.0, float(peak_shared) - CORE_PINNED_CONTRACT_MB - CORE_SHARED_FLOOR_MB), 1)
+    return {"present": bool(cv), "peak_shared_mb": peak_shared, "peak_dedicated_mb": cv.get("peak_dedicated_mb"),
+            "samples": cv.get("samples"), "judged_excess_mb": excess,
+            "allowance_mb": CORE_PINNED_CONTRACT_MB,
+            "allowance_basis": "Z-268's contract: 4 x 16 MiB staging ring plus 16 MiB pageable pieces, so at most ~80 MiB"}
+
+
 def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: float, finish_s: float, root: Path) -> dict:
     receipt = run.receipt if isinstance(run.receipt, dict) else None
     verdict = receipt.get("verdict") if receipt else None
     outcome = receipt.get("outcome") if receipt else None
+    core = core_memory_of(receipt) if receipt else {"present": False, "peak_shared_mb": None, "peak_dedicated_mb": None, "samples": None, "judged_excess_mb": None}
+    core_expected = nested(workload, "request", "expect_engine") in NATIVE_MODES
     failure = None
     if run.timed_out:
         failure = "runner_timeout"
@@ -329,12 +361,17 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         failure = f"outcome_{outcome}"
     elif not isinstance(nested(receipt, "vram", "peak_shared_spill_mb"), (int, float)):
         failure = "spill_unmeasured"                              # a pass that does not say what the card spilled proves nothing about the 0.0 MB rule
+    elif core_expected and core["judged_excess_mb"] is None:
+        failure = "core_unmeasured"                               # a hybrid job whose second GPU process was not measured proves nothing about it either (msg-092 section 2)
+    elif core_expected and core["judged_excess_mb"] > 0.0:
+        failure = "core_spill"
     rec: dict[str, Any] = {
         "schema": SCHEMA_JOB, "n": index, "workload": workload["id"], "tag": tag, "start_s": round(start_s, 3), "finish_s": round(finish_s, 3),
         "wall_s": round(finish_s - start_s, 3), "exit_code": run.exit_code, "verdict": verdict, "outcome": outcome, "ok": failure is None,
         "failure": failure, "receipt": run.receipt_path, "execution_mode": None, "peak_dedicated_mb": None, "spill_mb": None, "end_to_end_s": None,
         "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
         "idle_dedicated_mb": None, "free_ram_mb": None, "gateway_job": None, "gateway_job_source": None,
+        "core_shared_peak_mb": None, "core_dedicated_peak_mb": None, "core_judged_excess_mb": None, "core_samples": None,
     }
     if receipt:
         rec["execution_mode"] = receipt.get("execution_mode") or nested(receipt, "result", "execution_mode")
@@ -351,6 +388,11 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         released = nested(receipt, "result", "staging_released")
         if isinstance(released, dict) and "removed" in released:
             rec["staging_released"] = bool(released["removed"])
+        if core_expected:
+            rec["core_shared_peak_mb"] = core["peak_shared_mb"]
+            rec["core_dedicated_peak_mb"] = core["peak_dedicated_mb"]
+            rec["core_judged_excess_mb"] = core["judged_excess_mb"]
+            rec["core_samples"] = core["samples"]
     return rec
 
 
@@ -1022,6 +1064,9 @@ class Soak:
                      "window_failed": len([j for j in window_jobs if not j["ok"]])},
             "failures": [{"n": j["n"], "workload": j["workload"], "failure": j["failure"]} for j in window_jobs if not j["ok"]],
             "judged_spill_mb_max": max(spills) if spills else 0.0, "peak_dedicated_mb_max": max(peaks) if peaks else None,
+            "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in window_jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
+            "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in window_jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
+            "memory_scope": MEMORY_SCOPE,
             "free_ram_mb_min": min(rams) if rams else None, "staging_dirs": staging_left, "per_workload": per, "findings": new_findings,
             "findings_total": len(self.findings), "core": {"alive": self.env.stack.core_alive(), "built_from": core.get("built_from"), "fresh": core.get("fresh")},
             "lease": self.env.lease.holder(), "created": self.env.clock.iso(), "prev_sha256": self.last_checkpoint_sha,
@@ -1069,6 +1114,9 @@ class Soak:
             "plan_sha256": self.plan_sha, "mix": self.mix, "mix_sha256": mix_hash(self.mix), "plan_frozen": self.plan_frozen, "abort": self.abort,
             "duration_target_s": self.duration_s, "active_s": round(self.active_s(), 3) if self.t_start else 0.0, "started": self.started_iso,
             "finished": self.env.clock.iso(), "jobs": {"total": len(self.jobs), "ok": len(self.jobs) - failures, "failed": failures}, "per_workload": per,
+            "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in self.jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
+            "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in self.jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
+            "memory_scope": MEMORY_SCOPE,
             "findings": self.findings, "checkpoints": self.checkpoint_files, "chain_head_sha256": self.last_checkpoint_sha,
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
         }
