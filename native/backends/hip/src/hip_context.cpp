@@ -1,6 +1,8 @@
 #include "zethus/hip/hip_context.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -70,6 +72,9 @@ Result<std::unique_ptr<HipContext>> HipContext::create(std::int32_t device_ordin
 }
 
 HipContext::~HipContext() {
+  if (const char* gate = std::getenv("ZETHUS_HIP_COPY_STATS"); gate != nullptr && *gate != '\0' && std::strcmp(gate, "0") != 0) {
+    report_copy_stats();
+  }
   // Best effort, in dependency order; a destructor has nobody to report to.
   if (stream_ == nullptr) return;
   (void)hip_.set_device(ordinal_);
@@ -425,9 +430,12 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
       if (const hipError_t e = hip_.event_record(tail_event_, stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
       wait_on = tail_event_;
     }
+    const auto wait_began = std::chrono::steady_clock::now();
     if (const hipError_t e = hip_.stream_wait_event(copy_stream_, wait_on, 0); e != hipSuccess) {
       return hip_failure(hip_, e, "hipStreamWaitEvent");
     }
+    copy_stats_.mark_wait_ns += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_began).count());
     waited_mark_ = remembered ? after_mark : 0;
   }
   auto* dst = static_cast<std::byte*>(device_dst);
@@ -440,11 +448,15 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
     // this slot and goes on in the next, so that every slot is full when the DMA engine gets it.
     if (!staging_open_ || room < kStagingMinRoom || (left <= kStagingWholeBelow && left > room)) {
       if (Status s = open_next_staging_slot(); !s.ok()) return s;
+      ++copy_stats_.slot_opens;
       room = kStagingSlotBytes;
     }
     const std::uint64_t piece = std::min(room, left);
     auto* staged = static_cast<std::byte*>(staging_[open_slot_].host) + open_fill_;
+    const auto copy_began = std::chrono::steady_clock::now();
     std::memcpy(staged, src + done, static_cast<std::size_t>(piece));
+    copy_stats_.memcpy_ns += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - copy_began).count());
     if (const hipError_t e = hip_.memcpy_async(dst + done, staged, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, copy_stream_);
         e != hipSuccess) {
       return hip_failure(hip_, e, "hipMemcpyAsync");
@@ -454,6 +466,11 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
     open_fill_ = std::min(kStagingSlotBytes, (open_fill_ + piece + kStagingAlign - 1) / kStagingAlign * kStagingAlign);
     done += piece;
   }
+  ++copy_stats_.calls;
+  copy_stats_.bytes += bytes;
+  const auto in_flight = static_cast<std::uint32_t>(
+      std::count_if(std::begin(staging_), std::end(staging_), [](const StagingSlot& slot) { return slot.in_flight; }));
+  if (in_flight > copy_stats_.slots_in_flight_peak) copy_stats_.slots_in_flight_peak = in_flight;
   return {};
 }
 
@@ -476,6 +493,20 @@ Status HipContext::drain_copy_stream() {
   for (StagingSlot& slot : staging_) slot.in_flight = false;
   open_fill_ = 0;
   return {};
+}
+
+// Z-277 / plan A.3 H-1: one line, on stderr, when the context goes away, carrying the host side of the asynchronous
+// uploads it made - the `q_stage` the Z-188 frame could not name. Gated by ZETHUS_HIP_COPY_STATS=1 so a session asks for
+// it and every other run stays silent; additive, no ABI change, and it reports only what copy_stats() holds.
+void HipContext::report_copy_stats() const noexcept {
+  const CopyStats& s = copy_stats_;
+  if (s.calls == 0) return;
+  std::fprintf(stderr,
+               "[hip] copy_stats calls=%llu bytes=%llu memcpy_ns=%llu mark_wait_ns=%llu slot_opens=%llu slots_in_flight_peak=%u\n",
+               static_cast<unsigned long long>(s.calls), static_cast<unsigned long long>(s.bytes),
+               static_cast<unsigned long long>(s.memcpy_ns), static_cast<unsigned long long>(s.mark_wait_ns),
+               static_cast<unsigned long long>(s.slot_opens), s.slots_in_flight_peak);
+  std::fflush(stderr);
 }
 
 void HipContext::destroy_copy_path() noexcept {

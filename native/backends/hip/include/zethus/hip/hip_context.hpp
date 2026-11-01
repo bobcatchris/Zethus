@@ -147,6 +147,26 @@ class HipContext final : public backend::DeviceContext {
   std::size_t open_slot_{0};             // the slot the next copy is staged into
   std::uint64_t open_fill_{0};           // how much of it already holds staged copies
   bool staging_open_{false};             // false until the first copy: the slot has not been opened (and waited for) yet
+
+ public:
+  // Z-277 / plan A.3 H-1: the host side of an asynchronous upload, per context, cumulative since it was created. The
+  // Z-188 frame could not name `q_stage` because the staged copy was timed as nothing; these four are that cost split the
+  // way H-1 asks for it - the memcpy into the pinned slot, the wait on the compute stream's mark, the calls and the slots
+  // in flight. Read-only bookkeeping: no vendor call, no wait.
+  struct CopyStats {
+    std::uint64_t calls{0};            // upload_async calls that succeeded
+    std::uint64_t bytes{0};            // bytes they moved
+    std::uint64_t memcpy_ns{0};        // the host memcpy into the staging slots
+    std::uint64_t mark_wait_ns{0};      // the stream_wait_event queued behind the caller's mark
+    std::uint64_t slot_opens{0};       // staging slots opened (a copy opens one when the open one is full)
+    std::uint32_t slots_in_flight_peak{0};  // the most slots the DMA engine held at once
+  };
+  CopyStats copy_stats() const noexcept { return copy_stats_; }
+  // Z-277: one stderr line on destruction, gated by ZETHUS_HIP_COPY_STATS=1 (hip_context.cpp).
+  void report_copy_stats() const noexcept;
+
+ private:
+  CopyStats copy_stats_{};
   std::uint64_t waited_mark_{0};         // the mark the copy stream was last made to wait for: later copies behind it need no second wait
   hipEvent_t fence_event_{nullptr};      // recorded on the copy stream by fence_uploads, waited for by the compute stream
   hipEvent_t tail_event_{nullptr};       // an event for a mark the context has forgotten: everything queued so far
