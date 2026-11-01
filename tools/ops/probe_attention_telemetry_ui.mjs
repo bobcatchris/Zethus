@@ -287,9 +287,12 @@ check(
 check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
 
 // Z-290: `validate_h3_job` refuses an explicit mode outside its family's declared list by name
-// (`native/core/src/ipc_engine.cpp:558-566`), and `h3_hybrid.py:411-413` rewrites only veda/vsa to `auto` before
-// the core sees them. So FastH3 Omni + Flash (or SDPA, or Sage) is a job the core refuses, and the panel offered
-// all three with no warning. The table that gates the chips is read off the manifests, so pin it to the files.
+// (`native/core/src/ipc_engine.cpp:558-566`), and `wire_attention_mode` in `h3_hybrid.py` rewrites only
+// veda/vsa to `auto` before the core sees them. So FastH3 Omni + Flash (or SDPA, or Sage) is a job the core
+// refuses, and the panel offered all three with no warning. The table that gates the chips is read off the
+// manifests, so pin it to the files. (This comment names the function, not a line: the previous version cited
+// `h3_hybrid.py:411-413` and the pin hard-coded `attention_mode`, so `89da6de`'s refactor into a function -
+// no behaviour change - left both pointing at code that no longer existed.)
 const manifestDir = path.join(root, "native", "manifests");
 const manifestModes = {};
 if (fs.existsSync(manifestDir)) {
@@ -320,11 +323,33 @@ check(
   `panel=${show(lib.CORE_DECLARED_ATTENTION)} manifests=${show(manifestModes)}`
 );
 const hybridPy = readSrc(path.join(root, "backend", "app", "engine", "h3_hybrid.py"));
+// The pin is written against the rule, not the identifier: `89da6de` renamed the local to `mode` while moving
+// the rule into `wire_attention_mode`, and the old pin hard-coded `attention_mode` - so a refactor that changed
+// no behaviour redded it. A backreference keeps a rename green and a deletion red.
+const clampFn = (() => {
+  const at = hybridPy.indexOf("def wire_attention_mode");
+  if (at < 0) return "";
+  const next = hybridPy.indexOf("\ndef ", at + 1);
+  return next < 0 ? hybridPy.slice(at) : hybridPy.slice(at, next);
+})();
+const clampMatch = clampFn.match(
+  /\bif\s+(\w+)\s+in\s*\(\s*"veda"\s*,\s*"vsa"\s*\)\s*:\s*\n\s*(\w+)\s*=\s*"auto"/
+);
+const vedaVsaClamp = Boolean(clampMatch) && clampMatch[1] === clampMatch[2];
+// "leaves flash/sdpa/sage alone" is the half the label claims and the regex alone does not test: the function
+// sets `auto` in exactly three places (not a known mode, not declared by the family, and veda/vsa), so a fourth
+// clamp - a new mode silently rewritten - is a red rather than a green. The count follows the identifier the
+// clamp itself uses: hard-coding `mode` here reds a rename, which is the defect this pin was just repaired for.
+const clampIdent = clampMatch ? clampMatch[1] : null;
+const autoAssignments = clampIdent
+  ? (clampFn.match(new RegExp(`\\b${clampIdent}\\s*=\\s*"auto"`, "g")) ?? []).length
+  : 0;
 check(
   "the hybrid path rewrites veda and vsa to auto and leaves flash/sdpa/sage alone, as the table assumes",
-  /if attention_mode in \("veda", "vsa"\):\s*\n\s*attention_mode = "auto"/.test(hybridPy) &&
+  vedaVsaClamp &&
+    autoAssignments === 3 &&
     show([...lib.HYBRID_CLAMPED_ATTENTION]) === show(["veda", "vsa"]),
-  show(lib.HYBRID_CLAMPED_ATTENTION)
+  `clamp=${vedaVsaClamp} auto-assignments=${autoAssignments} ident=${clampIdent} table=${show(lib.HYBRID_CLAMPED_ATTENTION)}`
 );
 check(
   "FastH3 Omni is not offered Flash, SDPA or Sage: it declares VSA only and nothing clamps them",
