@@ -587,6 +587,30 @@ def _native_routes_summary() -> dict:
             "core_families": sorted(k for k in (capabilities or {}) if k.startswith("model."))}
 
 
+def _native_core_live(snapshot) -> dict | None:
+    """The worker's start snapshot with the GATEWAY's live probe laid over it (msg-123 section 5).
+
+    ``native_execution_report()`` runs in the worker once, at ``worker_ready``
+    (``worker.py:1183``, kept by ``telemetry.py:126``), so its ``connected`` is a snapshot taken
+    when the worker started - it cannot know a core that answered later, or one that died since.
+    Health is the place readers look, so the live answer is laid over it from the gateway's own
+    TTL-cached probe, the same value ``native_routes.core_connected`` publishes. Both fields stay
+    on the record: ``connected``/``families`` are the live reading, ``snapshot_connected`` is what
+    the worker saw at its start, and ``source`` says which is which."""
+    from .engine.ipc import routing
+    try:
+        capabilities = routing.connected_core_capabilities()
+    except Exception:
+        capabilities = None
+    live = dict(snapshot) if isinstance(snapshot, dict) else {}
+    live["snapshot_connected"] = live.get("connected")
+    live["connected"] = capabilities is not None
+    live["families"] = sorted(k for k in (capabilities or {}) if k.startswith("model."))
+    live["source"] = ("gateway probe, TTL-cached (native_routes.core_connected); "
+                      "snapshot_connected is the worker's reading at worker_ready")
+    return live
+
+
 @app.get("/api/v1/system/health")
 async def system_health():
     """Machine and engine state for the Studio and for agents reading receipts.
@@ -627,7 +651,7 @@ async def system_health():
         # Z-065/Z-055: the studio reads a declared engine instead of inferring one
         # (python_worker | native_core), with the native core's connection details
         "engine_kind": execution.get("engine") or "python_worker",
-        "native_core": execution.get("native_core"),
+        "native_core": _native_core_live(execution.get("native_core")),
         # Z-102: the production dispatch wiring, as the gateway itself sees it
         "native_routes": _native_routes_summary(),
         "capability_cell": execution.get("capability_cell"),

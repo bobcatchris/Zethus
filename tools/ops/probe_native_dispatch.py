@@ -86,6 +86,13 @@ def main() -> int:
         _down = engine_bridge.native_execution_report(HARDWARE)["native_core"]
         check("Z-100: with nothing answering, native_core.connected is false and names no family",
               _down.get("connected") is False and not _down.get("families"), json.dumps(_down))
+        # Z-100 overlay (msg-123 section 5): health corrects the worker-start snapshot with the
+        # live probe, so a stale TRUE snapshot must come back false when nothing answers.
+        from app import main as _gateway
+        _stale_true = _gateway._native_core_live({"connected": True, "families": ["model.ghost"]})
+        check("Z-100 overlay: nothing answering corrects a stale TRUE snapshot to false",
+              _stale_true.get("connected") is False and _stale_true.get("snapshot_connected") is True
+              and not _stale_true.get("families"), json.dumps(_stale_true)[:150])
 
         # ---- provenance: the decision names the file it was read from (Z-253 precondition) --
         # A session raises a family's entry for one window by pointing the gateway at its own
@@ -149,6 +156,16 @@ def main() -> int:
                   report.get("connected") is True
                   and f"model.{FAMILY}" in (report.get("families") or []),
                   f"connected {report.get('connected')!r}, families {report.get('families')}")
+            # ...and the overlay corrects a stale snapshot the other way: a worker that started
+            # before the core came up says False, and health must say true and name the family.
+            from app import main as _gateway
+            _stale_false = _gateway._native_core_live({"connected": False})
+            check("Z-100 overlay: a core answering corrects a stale FALSE snapshot to true and "
+                  "names the family it advertises",
+                  _stale_false.get("connected") is True
+                  and _stale_false.get("snapshot_connected") is False
+                  and f"model.{FAMILY}" in (_stale_false.get("families") or []),
+                  json.dumps(_stale_false)[:150])
             events.clear()
             result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=HARDWARE)
             route = next(e for e in events if e.get("event") == "route_selected")["route"]

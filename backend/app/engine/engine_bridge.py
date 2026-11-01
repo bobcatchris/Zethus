@@ -2402,8 +2402,16 @@ def capability_cell(hardware: dict | None) -> str:
 
 
 def native_execution_report(hardware: dict | None = None) -> dict:
-    """The execution summary health/worker_ready carry: which engine runs, whether a native core
+    """The execution summary ``worker_ready`` carries: which engine runs, whether a native core
     is reachable, and how many families are qualified natively on this machine.
+
+    **This is a WORKER-START SNAPSHOT, not a live poll** (msg-123 section 5 corrects an earlier
+    version of this docstring, which said "live"): the worker calls it once, at ``worker_ready``
+    (``worker.py:1183``, kept by ``telemetry.py:126``), so ``connected`` here is what was true when
+    the worker started and cannot know a core that answered later or died since. Health overlays
+    the live answer from the gateway's own cached probe (``main.py:_native_core_live``), which is
+    what readers should trust; this function's value is the snapshot that overlay keeps beside it
+    as ``snapshot_connected``.
 
     ``native_core.connected`` is the SAME cached pipe probe routing uses (Z-100 filed this field
     as a hardcoded ``False`` on 2026-10-28; it stayed one, so health, the Studio's engine pill and
