@@ -1707,6 +1707,102 @@ def rejudge(plan: dict, set_path: Path, receipts_root: Path = ROOT) -> tuple[dic
             "checks": judged["checks"]}, checks
 
 
+CELL_STATES = {
+    "memory_verified": [
+        "the receipt carries the memory trace the Profile 4 claim cites",
+        "the core's shared memory is inside its allowance (Z-268's red)",
+        "the applied memory profile is",
+    ],
+    "performance_qualified": [
+        "exactly 2 warm-ups were run",
+        "at least 5 quotable measured runs",
+        "CV is at most 3.0 %",
+        "steady at start (first warm-up within 1.15x the measured mean)",
+        "latents are byte-identical across every measured run",
+        "every run that enters the statistic holds its own conditions",
+    ],
+}
+
+
+def report_state(supported: bool, unmet: list[str]) -> str:
+    if supported:
+        return "**SUPPORTED** by this receipt's own checks"
+    return "**NOT claimed** - " + "; ".join(unmet[:4])
+
+
+def cell_report(set_paths: list[Path]) -> str:
+    """Read set receipts into the shape a cell row needs, with every number taken from the record.
+
+    A reading of the receipts, not a claim: each state is printed as SUPPORTED only when the receipt's own checks for it
+    are TRUE, and every unmet one is named with the check that refused it. It exists because the row text is written by
+    reading receipts, and a number typed from memory is the class of error this board keeps catching.
+    """
+    out: list[str] = []
+    for path in set_paths:
+        try:
+            rec = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            out.append(f"### {Path(path).name}\n\ncannot read: {exc}\n")
+            continue
+        stats = rec.get("stats") or {}
+        runs = rec.get("runs") or []
+        per_run = [c for r in runs for c in r.get("checks") or []]
+        set_checks = list(rec.get("checks") or [])
+        all_checks = per_run + set_checks
+
+        def verdicts(names: list[str]) -> tuple[bool, list[str]]:
+            unmet: list[str] = []
+            for name in names:
+                rows = [c for c in all_checks if name in str(c.get("name", ""))]
+                if not rows:
+                    unmet.append(f"{name}: not on the receipt")
+                elif any(c.get("ok") is False for c in rows):
+                    failed = next(c for c in rows if c.get("ok") is False)
+                    unmet.append(f"{failed.get('name')}: {failed.get('detail')}")
+                elif all(c.get("ok") is None for c in rows):
+                    unmet.append(f"{rows[0].get('name')}: SKIP ({rows[0].get('detail')})")
+            return (not unmet), unmet
+
+        def figure(value, unit: str = "") -> str:
+            return "none" if value is None else f"{value}{unit}"
+
+        def seconds(ms):
+            return "none" if ms is None else f"{round(ms / 1000.0, 2)} s"
+
+        out.append(f"### {rec.get('workload')} - {rec.get('family')} - verdict **{rec.get('verdict')}**")
+        out.append("")
+        out.append(f"- cell: {rec.get('cell')}")
+        out.append(f"- plan `{str(rec.get('plan_sha256'))[:16]}...`, baseline `{str((rec.get('baseline') or {}).get('sha256_now'))[:16]}...` "
+                   f"(tolerances provisional: {(rec.get('baseline') or {}).get('tolerances_provisional')})")
+        out.append(f"- route entry `{json.dumps((rec.get('route') or {}).get('entry'))}`, table `{str((rec.get('route') or {}).get('sha256'))[:16]}...`")
+        out.append(f"- stack `{(rec.get('stack_interpreter') or {}).get('path')}`: torch {(rec.get('stack_interpreter') or {}).get('torch')}, "
+                   f"HIP {(rec.get('stack_interpreter') or {}).get('hip')}")
+        out.append("")
+        out.append("| figure | value |")
+        out.append("|---|---|")
+        out.append(f"| warm-ups + measured attempted/quotable | {figure(stats.get('warmups'))} + "
+                   f"{figure(stats.get('runs_attempted'))}/{figure(stats.get('runs_quotable'))} |")
+        out.append(f"| denoise mean ({figure(stats.get('metric'))}) | {seconds(stats.get('denoise_mean_ms'))} |")
+        out.append(f"| CV, population sd / mean | {figure(None if stats.get('cv_pct') is None else round(stats['cv_pct'], 2))} % |")
+        out.append(f"| first warm-up / mean | {figure(None if stats.get('first_warmup_ratio') is None else round(stats['first_warmup_ratio'], 2))}x (<= 1.15) |")
+        out.append(f"| judged spill (worker) | {figure(stats.get('judged_spill_max_mb'))} MB; raw shared {figure(stats.get('raw_shared_max_mb'))} MB (not the judged figure) |")
+        out.append(f"| core shared peak / judged excess | {figure(stats.get('core_shared_peak_mb'))} / {figure(stats.get('core_judged_excess_max_mb'))} MB |")
+        out.append(f"| machine load, during runs (mean %) | {figure(stats.get('load_during_mean_pct'))} |")
+        out.append(f"| gate 14 ties held | {sum(1 for r in runs if (r.get('tie') or {}).get('held') is True)}/{len(runs)} |")
+        out.append("")
+        out.append(f"- `memory_verified`: {report_state(*verdicts(CELL_STATES['memory_verified']))}")
+        out.append(f"- `performance_qualified`: {report_state(*verdicts(CELL_STATES['performance_qualified']))}")
+        ratified = [c for c in all_checks if "tolerances are ratified" in str(c.get("name", ""))]
+        if ratified and ratified[0].get("ok") is None:
+            out.append("- `performance_qualified` carries the numbers but **no speed claim** until the baseline's tolerances "
+                       "are ratified (plan 12.3, Argon's)")
+        for reason in rec.get("reasons") or []:
+            out.append(f"- refusal: {reason}")
+        out.append(f"- review the record: `python tools/ops/stat_suite.py --judge {path}`")
+        out.append("")
+    return "\n".join(out)
+
+
 def print_checks(checks: list[Check]) -> None:
     width = max((len(c.name) for c in checks), default=10)
     for c in checks:
@@ -1723,6 +1819,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true", help="inside a daemon job: run one workload's distribution")
     parser.add_argument("--self-test", action="store_true", help="CPU only: drive the judgement with fakes, no card")
     parser.add_argument("--judge", metavar="SET", help="re-derive a recorded set's verdict from its cited receipts (no card)")
+    parser.add_argument("--cell-report", nargs="+", metavar="SET", help="read set receipts into a cell row's shape and numbers")
     parser.add_argument("--preflight-only", action="store_true",
                         help="read the window (lease, queue, RAM, disk, routes, config, port) and start nothing")
     parser.add_argument("--workload")
@@ -1748,6 +1845,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.self_test:
         return self_test()
+
+    if args.cell_report:
+        print(cell_report([Path(p) for p in args.cell_report]))
+        return EXIT_PASS
 
     if args.judge:
         verdict, checks = rejudge(plan, Path(args.judge))
@@ -2325,6 +2426,23 @@ def self_test() -> int:
     check("self-test: a worker-served route has no second process to judge (SKIP, not a pass)",
           all(c.ok is None for c in core_memory_checks(clean_core, worker_row)),
           str([(c.name, c.ok) for c in core_memory_checks(clean_core, worker_row)]))
+
+    # 16. the cell report reads a written set into a row's shape
+    report = cell_report([set_path])
+    check("self-test: the cell report names the verdict, the states and the numbers",
+          "verdict **QUALIFIED**" in report and "`memory_verified`: **SUPPORTED**" in report
+          and "`performance_qualified`: **SUPPORTED**" in report and "CV, population sd / mean" in report,
+          report.splitlines()[0] if report else "empty report")
+    check("self-test: the cell report prints the gate-14 tie count from the record",
+          f"{len(written['runs'])}/{len(written['runs'])} |" in report, "tie count")
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5, spill=12.5)
+    envelope = StatSuite(plan_j, Env(runner.clock, FakeHost(), FakeStack(), runner, root=tmp), tmp / "out_r",
+                         receipts_root=tmp, write=True)
+    envelope.run_set(row_j)
+    bad_report = cell_report([tmp / "out_r" / row_j["id"] / "set.json"])
+    check("self-test: a refused set's report names the refusal instead of the numbers",
+          "verdict **FAILED**" in bad_report and "refusal:" in bad_report and "**NOT claimed**" in bad_report,
+          next((line for line in bad_report.splitlines() if "refusal:" in line), "no refusal line")[:150])
 
     # 14e. a systematic finding must not burn the spares
     runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
