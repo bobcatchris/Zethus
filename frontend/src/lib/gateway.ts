@@ -222,6 +222,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     // false unless the family publishes a step cache: the flag reaches both engines and neither reads it
     // (Z-193/Z-201), so sending the switch's own value would claim a capability on every family.
     teacache: teacacheForRequest(settings.teacacheEnabled, stepCache),
+    // Z-278: omitted entirely when off, so the default request is byte-identical to the one this Studio sent
+    // before the option existed - not "present and false", which would change every payload on the wire and make
+    // the backend's own default-payload probe compare against something nobody sends.
+    ...(settings.blockByteReduction ? { block_byte_reduction: true } : {}),
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
     ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),

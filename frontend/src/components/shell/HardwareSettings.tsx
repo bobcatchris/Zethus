@@ -25,6 +25,7 @@ import {
 } from "@/lib/engineSettings";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useModelStore } from "@/store/useModelStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { cn } from "@/lib/utils";
 
 export function HardwareSettings() {
@@ -32,6 +33,10 @@ export function HardwareSettings() {
   const saving = useEngineStore((s) => s.saving);
   const fetchSettings = useEngineStore((s) => s.fetchSettings);
   const setAttention = useEngineStore((s) => s.setAttention);
+  // Z-278's switch lives in the composer settings store, not the engine's: it is a choice about the request the
+  // Studio sends, not a setting the engine is told to apply at its next load.
+  const blockByteReduction = useSettingsStore((s) => s.blockByteReduction);
+  const setBlockByteReduction = useSettingsStore((s) => s.setBlockByteReduction);
   // The selected checkpoint's family is what Auto resolves against, so the note under the chips names it
   // instead of describing the rule in the abstract (Z-134).
   const selectedModelId = useModelStore((s) => s.selectedModelId);
@@ -116,6 +121,28 @@ export function HardwareSettings() {
             </p>
           )}
         </div>
+      </div>
+
+      {/* Z-278 (plan A.3 H-2): the byte-reduction option, off by default and never turned on for the user.
+          The owner ruled the quality-for-speed trade in scope only as an opt-in (msg-109), so the switch is the
+          whole feature on this side: off means the request carries no field at all. */}
+      <div className="space-y-1.5" data-block-bytes-row>
+        <label className="flex items-start gap-2 text-[11px] leading-snug text-[var(--text-2)]">
+          <input
+            type="checkbox"
+            checked={blockByteReduction}
+            onChange={(e) => setBlockByteReduction(e.target.checked)}
+            aria-label="Reduce the bytes of the streamed blocks"
+            className="mt-0.5 accent-primary"
+          />
+          <span>
+            Reduce the bytes of the streamed blocks
+            <span className="block text-[10px] text-muted-foreground">
+              Optional, off by default. Trades output quality for roughly 1.9 s a job (plan A.3 H-2); the run is
+              asked for it explicitly and the request carries nothing when it is off.
+            </span>
+          </span>
+        </label>
       </div>
 
       <div className="space-y-1.5">
