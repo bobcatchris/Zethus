@@ -17,7 +17,9 @@ Groups
      receipt lists as stale
   D  the real pairs on this machine (skipped when the files are not there): `_009` green, the `_006` receipt beside `_009`'s set red on
      exactly the tie
-  E  the command line: the no-argument form does not crash, a missing or unreadable receipt exits 2 (the documented code), not 1
+  E  the command line: the no-argument form does not crash, a missing or unreadable receipt exits 2 (the documented code), not 1,
+     and a defaulted receipt is announced as such - the bare form pairs the newest files of two kinds, a pairing nobody chose, so
+     it must say so before the gates and beside the verdict, or exit 2 naming the patterns it searched (Z-289)
 
     python tools/ops/probe_perf_contract.py [--verifier PATH] [--keep] [--no-receipt] [--only ABCDE]
 """
@@ -498,6 +500,22 @@ def group_e(lab: Lab) -> None:
     junk.write_text("{ not json", encoding="utf-8")
     r = judge(junk, run_path)
     check("E4", "a perf set that is not JSON exits 2 and says so", r["code"] == 2 and "not JSON" in r["err"], f"code {r['code']}, stderr {r['err'].strip()[-120:]!r}")
+    # Z-289: the defaults each pick the newest file of a different kind, so a bare run judges a pairing nobody chose. It must
+    # announce that - [default] lines before the gates and the note beside the verdict - or, where no receipts exist to default
+    # to, exit 2 naming both patterns it searched. Which branch applies depends on the tree the verifier sits in, so both pass.
+    bare = subprocess.run([PY, str(VERIFIER)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(lab.base), timeout=120)
+    if bare.returncode == 2:
+        e5_ok = "*gguf*perf*.json" in bare.stderr and "native_gpu_gemm_check_*.json" in bare.stderr
+        e5_detail = f"exit 2 naming both searched patterns, stderr {bare.stderr.strip()[-160:]!r}"
+    else:
+        banner = any(line.startswith("[default]") for line in bare.stdout.splitlines())  # the note quotes "[default]" too; only a line of its own is the banner
+        e5_ok = bare.returncode in (0, 1) and banner and "names no intended pair" in bare.stdout
+        e5_detail = f"code {bare.returncode}, banner {banner}, note {'names no intended pair' in bare.stdout}"
+    check("E5", "a run on defaulted receipts announces them: [default] before the gates and the note beside the verdict, "
+                "or exit 2 naming both patterns searched (Z-289)", e5_ok, e5_detail)
+    r = judge(perf_path, run_path)
+    check("E6", "a named pair prints no [default] announcement and no default-pairing note (Z-289)",
+          "[default]" not in r["out"] and "names no intended pair" not in r["out"], f"code {r['code']}")
 
 
 def main() -> int:

@@ -38,8 +38,15 @@ The gates, in the order they matter:
 A red gate is reported with the number that failed, never as a rounded verdict. Exit codes: 0 every gate
 passed; 1 a gate failed; 2 a receipt is missing or unreadable.
 
-    python tools/ops/verify_stage1_perf.py                       # newest pair under outputs/receipts
-    python tools/ops/verify_stage1_perf.py --perf <path> --run <path>
+A receipt the command line did not name is chosen as the newest file of its kind, independently of the
+other, so the pairing a bare run judges is one nobody picked: run bare beside two unrelated receipts it
+printed NOT QUALIFIED over a claim that is qualified on its own pair (Z-289, found in the Z-288 audit).
+A defaulted receipt is therefore announced as `[default]` before the gates and noted beside the verdict,
+and the no-pair exit names the patterns it searched - a defaulted verdict never reads as the judgement
+of a named pair.
+
+    python tools/ops/verify_stage1_perf.py                       # newest pair under outputs/receipts, announced as [default]
+    python tools/ops/verify_stage1_perf.py --perf <path> --run <path>   # the pair a claim is made on
 """
 from __future__ import annotations
 
@@ -244,19 +251,33 @@ class Gates:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--perf", help="perf set receipt (default: newest *gguf*perf*.json)")
-    parser.add_argument("--run", help="leased run receipt (default: newest native_gpu_gemm_check_*.json)")
+    parser.add_argument("--perf", help="perf set receipt (default: newest *gguf*perf*.json, announced as [default])")
+    parser.add_argument("--run", help="leased run receipt (default: newest native_gpu_gemm_check_*.json, announced as [default])")
     args = parser.parse_args()
 
-    perf_path = args.perf or newest("*gguf*perf*.json")
-    run_path = args.run or newest("native_gpu_gemm_check_*.json")
+    # Each default picks the newest file of its own kind, so a defaulted pairing is one nobody chose:
+    # announced before the gates and noted beside the verdict, or the run is not read as judging a pair (Z-289).
+    defaulted = []
+    perf_path = args.perf
+    if perf_path is None:
+        perf_path = newest("*gguf*perf*.json")
+        defaulted.append(("--perf", "*gguf*perf*.json", perf_path))
+    run_path = args.run
+    if run_path is None:
+        run_path = newest("native_gpu_gemm_check_*.json")
+        defaulted.append(("--run", "native_gpu_gemm_check_*.json", run_path))
     if perf_path is None or run_path is None:
-        die("no receipt pair found: pass --perf and --run")
+        searched = "; ".join(f"{flag}: no file matching {pattern} under outputs/receipts"
+                             for flag, pattern, path in defaulted if path is None)
+        die(f"no receipt pair found ({searched}): pass --perf and --run to judge a named pair")
 
     perf = load(perf_path, "perf set")
     run = load(run_path, "run")
     gates = Gates()
 
+    for flag, pattern, path in defaulted:
+        print(f"[default] {flag} not given: judging the newest {pattern} = {os.path.relpath(path, ROOT)}"
+              " - pass --perf and --run to judge a named pair")
     print(f"perf set : {os.path.relpath(perf_path, ROOT)}")
     print(f"leased run: {os.path.relpath(run_path, ROOT)}")
     print()
@@ -350,6 +371,8 @@ def main() -> int:
         print("Stage 1 perf: QUALIFIED - every gate above holds on these two receipts.")
     else:
         print("Stage 1 perf: NOT QUALIFIED - a speed claim cannot be made from this pair as it stands.")
+    if defaulted:
+        print("note: this verdict used a defaulted receipt (see [default] above) and names no intended pair.")
     return verdict
 
 
