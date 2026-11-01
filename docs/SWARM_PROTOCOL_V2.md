@@ -50,9 +50,13 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
   $_.Attributes -band 'ReparsePoint' }`) and unlink each link itself
   (`cmd /c rmdir <junction>`); only then remove the worktree.
   `tools/ops/land.py` does this itself (`unlink_junctions`, probe:
-  `tools/ops/probe_land_junctions.py`). A recursive listing does not see
-  a junction's size - never size a tree you are about to delete without
-  the reparse check.
+  `tools/ops/probe_land_junctions.py`). By hand, use the helper:
+  `python tools/ops/worktree_rm.py --audit` lists every worktree's
+  links, and `python tools/ops/worktree_rm.py <name>` does the
+  unlink-first, the dirty check and the target re-read; a plain
+  `git worktree remove` stays unsafe wherever a junction is
+  (Z-285). A recursive listing does not see a junction's size - never
+  size a tree you are about to delete without the reparse check.
 - `BOARD.md`/`MAILBOX.md` edits are made on `main` by the coordinator and
   the gatekeeper only during the pilot (they remain shared-truth files;
   change 3 removes this exception).
