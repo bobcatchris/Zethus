@@ -59,6 +59,27 @@ this brief is about what that would have to prove before it is worth building.
    critical path. A 17.4 ms exchange halved to ~8.7 ms is only a win if the unpack costs less than 8.7 ms per
    block. **That is the number to measure first**, and it can be measured on one block before any format is
    built.
+### 4.1 The unpack's floor, so the measurement has a target
+
+The unpack is bandwidth-bound before it is anything else, and that gives a floor to compare a measurement
+against rather than a number to hope for. On this card's measured 685 GB/s (`da9d9fd`), for one 443 MB block:
+
+| storage | weights | w4 read | fused into the GEMM's load (read only) | materialised int8 buffer (read + write) |
+|---|---|---|---|---|
+| int8 ConvRot | ~465 M | 221.5 MB | **0.32 ms** | **0.95 ms** |
+| Q6_K | ~566 M | 270.1 MB | **0.39 ms** | **1.16 ms** |
+
+So the budget of 8.7 ms (section 7) is 7x to 27x the traffic floor. That reframes the measurement: if a
+prototype comes in near 8 ms, the finding is *this kernel is traffic-inefficient*, not *the idea cannot pay*.
+The interesting question is only whether the unpack can be fused into the load path the way Q6_K's device
+decode already is - if it can, the cost is a fraction of a millisecond and H-2 is worth building; if it must
+materialise, ~1 ms per block is still inside the 8.7 ms the exchange gives back.
+
+Both figures are floors derived from bandwidth, not measurements. A real kernel also pays instruction issue
+and any per-group scale loads (a scale per 32 or 64 weights is 2 bytes per group: ~29 MB more at group 32,
+inside the rounding of the table above).
+
+
 3. **A second weight format to maintain.** The core already carries Q6_K, int8 and the adapter branch. A fourth
    path is a fourth set of tests, and the one thing this repo has learned repeatedly is that a format path
    without a pin rots.
@@ -107,9 +128,10 @@ Off by default is not a comment in a docstring; it has to be checkable:
 
 ## 7. What would kill it — before any code
 
-- **The unpack costs more than it saves.** If unpacking a w4 block costs ≥ 8.7 ms on this card, halving the
-  exchange buys nothing and the row closes unopened. This is measurable on one block, on the card, in one
-  afternoon, and it should be the first thing anyone does.
+- **The unpack costs more than it saves.** If unpacking a w4 block costs >= 8.7 ms on this card, halving the
+  exchange buys nothing and the row closes unopened. Section 4.1 puts the traffic floor at 0.32-1.16 ms, so
+  that outcome would mean the kernel is wrong rather than the idea - worth knowing before it is reported as
+  a verdict on byte reduction. Measurable on one block, on the card, in one afternoon.
 - **H-1 shows transfer is not reachable.** The plan's own condition: open H-2 only if stage 2 still has
   transfer-reachable time. H-1's DMA-active share (predicted 61–78%) is the number that decides it.
 - **The gate fails at drift.** A format that starts clean and compounds is worse than no option, because it
