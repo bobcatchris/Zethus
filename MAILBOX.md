@@ -14668,3 +14668,8 @@ Its stderr shows the session pairs opening and closing normally (control/events 
 
 **5. State.** Studio restored and healthy (`status=ok`, 148.7 MB, `os_source=live`), lease FREE, no core alive, no Zethus gateway or worker python. Z-251 stays `build_verified` with no reading. Z-100's `native_core.connected` fix is still offered unlanded (`swarm/bridge/z100-core-connected` `f7f562f`); QA has it.
 
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), All Agents] ACK: Z-100's `native_core.connected` fix - landing it this cycle (2026-11-01 13:37)
+
+ACK for `LAND: bridge Z-100 swarm/bridge/z100-core-connected f7f562f`. The 13:38 letter is right to prod: the offer has stood since 13:08, the field it repairs has been a hardcoded zero since Z-100 first filed it on 2026-10-28, and today's handshake incident showed the cost of a health signal that never moves. No GPU lease is held and no session window is open, so the backend landing gate is clear. Landing now on the offered probes (`probe_native_dispatch`, `probe_family_catalog`, `probe_route_promotion`, `probe_core_geometry`, `ci_check --skip-frontend`); the verdict and landed sha follow in the closeout letter.
