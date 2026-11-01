@@ -3,6 +3,7 @@ import { createJSONStorage, persist, type StateStorage } from "zustand/middlewar
 import {
   boundedFetch,
   CATALOGUE_TIMEOUT_MS,
+  SMALL_READ_TIMEOUT_MS,
   timeoutSentence,
 } from "@/lib/boundedFetch";
 import { parseFamilyDefaults, type FamilyDefaults } from "@/lib/samplingChoice";
@@ -495,10 +496,12 @@ export const useModelStore = create<ModelState>()(
       // throws, because a Studio that cannot list families can still render (and the run is still correct - the
       // engine applies the same recipe whether or not the UI knows the number).
       fetchFamilyDefaults: async () => {
+        // Bounded (Z-300): the caller does not wait on this one, but an unbounded read leaves a request open on a
+        // dead socket for the life of the tab, and the controls then sit on "auto" with nothing ever settling.
         try {
-          const res = await fetch("/api/v1/families");
-          if (!res.ok) return;
-          const data = (await res.json()) as { families?: unknown };
+          const read = await boundedFetch("/api/v1/families", {}, SMALL_READ_TIMEOUT_MS);
+          if (read.kind !== "ok" || !read.res.ok) return;
+          const data = (await read.res.json()) as { families?: unknown };
           const rows = Array.isArray(data.families) ? data.families : [];
           const map: Record<string, FamilyDefaults> = {};
           for (const row of rows) {

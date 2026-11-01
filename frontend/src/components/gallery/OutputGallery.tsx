@@ -15,6 +15,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { boundedFetch, CATALOGUE_TIMEOUT_MS, timeoutSentence } from "@/lib/boundedFetch";
 import { cn } from "@/lib/utils";
 
 export interface OutputEntry {
@@ -112,12 +113,25 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
   const [selected, setSelected] = useState<OutputEntry | null>(null);
 
   const load = useCallback(async () => {
+    // Bounded (Z-300): this is a directory listing of the outputs store - the catalogue's own size class - and the
+    // gallery is already in its loading state when the answer is due. Unbounded, a gateway that accepts and never
+    // answers left the grid empty with no sentence and a RETRY that never rendered.
     setStatus("loading");
     setError(null);
+    const read = await boundedFetch("/api/v1/outputs", {}, CATALOGUE_TIMEOUT_MS);
+    if (read.kind === "timeout") {
+      setStatus("error");
+      setError(timeoutSentence("The outputs list", read.afterMs));
+      return;
+    }
+    if (read.kind === "unreachable") {
+      setStatus("error");
+      setError(`Gateway unreachable — ${read.reason}`);
+      return;
+    }
     try {
-      const res = await fetch("/api/v1/outputs");
-      if (!res.ok) throw new Error(`gateway responded ${res.status}`);
-      const data = (await res.json()) as OutputsResponse;
+      if (!read.res.ok) throw new Error(`the gateway answered ${read.res.status}`);
+      const data = (await read.res.json()) as OutputsResponse;
       setEntries(Array.isArray(data.outputs) ? data.outputs : []);
       setDir(typeof data.dir === "string" ? data.dir : null);
       setStatus("ready");
@@ -249,9 +263,7 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
             {status === "error" ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
                 <CircleAlert className="h-6 w-6 text-telemetry-amber" />
-                <p className="text-xs text-muted-foreground">
-                  Gateway unreachable — {error}
-                </p>
+                <p className="text-xs text-muted-foreground">{error}</p>
                 <button
                   type="button"
                   onClick={() => void load()}

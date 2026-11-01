@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { boundedFetch, HEALTH_TIMEOUT_MS } from "@/lib/boundedFetch";
+import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, timeoutSentence } from "@/lib/boundedFetch";
 import {
   DEFAULT_ENGINE_SETTINGS,
   type AttentionOption,
@@ -458,14 +458,23 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   },
 
   setMemoryProfile: async (id) => {
+    // Bounded (Z-300): `saving` is set before the request and cleared in both branches, so an unbounded PUT on a
+    // hung gateway left the switches in their saving state for good. A timeout is the same answer as a refusal:
+    // the setting did not take, and the panel says so.
     set({ saving: true });
     try {
-      const res = await fetch("/api/v1/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memory_profile: id }),
-      });
-      if (!res.ok) throw new Error(`gateway refused the profile (${res.status})`);
+      const read = await boundedFetch(
+        "/api/v1/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ memory_profile: id }),
+        },
+        SMALL_READ_TIMEOUT_MS
+      );
+      if (read.kind === "timeout") throw new Error(timeoutSentence("The gateway", read.afterMs));
+      if (read.kind === "unreachable") throw new Error(`Gateway unreachable — ${read.reason}`);
+      if (!read.res.ok) throw new Error(`gateway refused the profile (${read.res.status})`);
       set({
         saving: false,
         settings: { ...get().settings, pending: { ...(get().settings.pending ?? {}), memory_profile: id } },
@@ -480,12 +489,18 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   setAttention: async (id) => {
     set({ saving: true });
     try {
-      const res = await fetch("/api/v1/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attention: id }),
-      });
-      if (!res.ok) throw new Error(`gateway refused the attention backend (${res.status})`);
+      const read = await boundedFetch(
+        "/api/v1/settings",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ attention: id }),
+        },
+        SMALL_READ_TIMEOUT_MS
+      );
+      if (read.kind === "timeout") throw new Error(timeoutSentence("The gateway", read.afterMs));
+      if (read.kind === "unreachable") throw new Error(`Gateway unreachable — ${read.reason}`);
+      if (!read.res.ok) throw new Error(`gateway refused the attention backend (${read.res.status})`);
       set({
         saving: false,
         settings: { ...get().settings, pending: { ...(get().settings.pending ?? {}), attention: id } },

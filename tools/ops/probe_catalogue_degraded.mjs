@@ -51,7 +51,8 @@ await esbuild.build({
       'export { useModelStore } from "@/store/useModelStore";',
       'export { useEngineStore } from "@/store/useEngineStore";',
       'export { engineIdentity, resolveEngineKind } from "@/lib/engineKind";',
-      'export { CATALOGUE_TIMEOUT_MS, HEALTH_TIMEOUT_MS, boundedFetch } from "@/lib/boundedFetch";',
+      'export { readActiveJobId, fetchJobRecord } from "@/lib/gateway";',
+      'export { CATALOGUE_TIMEOUT_MS, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, boundedFetch } from "@/lib/boundedFetch";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
     loader: "ts",
@@ -73,6 +74,9 @@ const {
   resolveEngineKind,
   CATALOGUE_TIMEOUT_MS,
   HEALTH_TIMEOUT_MS,
+  SMALL_READ_TIMEOUT_MS,
+  readActiveJobId,
+  fetchJobRecord,
 } = await import(`file://${out.replace(/\\/g, "/")}`);
 
 let failures = 0;
@@ -85,7 +89,14 @@ function check(name, ok, detail = "") {
 
 // --- the stalling endpoint -------------------------------------------------------------------------------
 // mode "stall": accept, never write a byte, hold the socket open. mode "answer": serve the gateway's shapes.
-const HEALTH_BODY = { status: "ok", native_core: { connected: true, families: ["ltx25"] } };
+const JOB_ID = "probe-job";
+// the gateway's own shape (`lib/reattach.ts` JobRecord), not a fixture invented here
+const JOB_RECORD = { job_id: JOB_ID, status: "completed", video_url: "/outputs/probe.mp4" };
+const HEALTH_BODY = {
+  status: "ok",
+  active_job_id: JOB_ID,
+  native_core: { connected: true, families: ["ltx25"] },
+};
 let mode = "stall";
 // a slow answer, for the superseded-read check: what a catalogue under load does while the user hits rescan
 let delayMs = 0;
@@ -124,6 +135,11 @@ const server = http.createServer((req, res) => {
   if (req.url === "/api/v1/system/health") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(HEALTH_BODY));
+    return;
+  }
+  if (req.url === `/api/v1/jobs/${JOB_ID}`) {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(JOB_RECORD));
     return;
   }
   if (req.url === "/api/v1/settings") {
@@ -207,7 +223,26 @@ check(
   `before=${seeded.kind} after=${after.kind}`
 );
 
-// --- 5. the poll does not stack pending reads -----------------------------------------------------------
+// --- 5. the re-attach path gives up instead of holding the page load --------------------------------------
+// `readActiveJobId` and `fetchJobRecord` run at page load, before anything is drawn (Z-043): unbounded, a
+// gateway that accepts and never answers is a Studio that never finishes opening. Both already answer `null`
+// for "nothing to re-attach to", which is also the right answer when the gateway cannot say.
+const reattach = await elapsed(async () => ({
+  active: await readActiveJobId(),
+  record: await fetchJobRecord(JOB_ID),
+}));
+check(
+  "the re-attach reads give up inside their bounds",
+  reattach.ms <= HEALTH_TIMEOUT_MS + SMALL_READ_TIMEOUT_MS + SLACK_MS,
+  `both settled after ${reattach.ms} ms against bounds of ${HEALTH_TIMEOUT_MS} + ${SMALL_READ_TIMEOUT_MS} ms`
+);
+check(
+  "a hung gateway re-attaches to nothing rather than to a guess",
+  reattach.value.active === null && reattach.value.record === null,
+  `active=${JSON.stringify(reattach.value.active)} record=${JSON.stringify(reattach.value.record)}`
+);
+
+// --- 6. the poll does not stack pending reads -----------------------------------------------------------
 // Five calls in the same tick: one read goes out, the rest are skipped. Before the guard each one opened its
 // own socket, so a hung gateway accumulated a request per tick for as long as the tab stayed open.
 connections = 0;
@@ -218,7 +253,7 @@ check(
   `${connections} connections for 5 calls`
 );
 
-// --- 6. a gateway that answers reads exactly as before ---------------------------------------------------
+// --- 7. a gateway that answers reads exactly as before ---------------------------------------------------
 // The bound must cost nothing on the working path: this is the regression the fix could plausibly cause.
 mode = "answer";
 useModelStore.setState({ models: [], status: "idle", error: null, selectedModelId: null });
@@ -242,7 +277,16 @@ check(
   `kind=${healthy.engine.kind} expected=${expected}`
 );
 
-// --- 7. a superseded read cannot overwrite a newer one --------------------------------------------------
+// the re-attach reads, on a gateway that answers: the bound must cost nothing here either
+const reattached = await readActiveJobId();
+const record = await fetchJobRecord(JOB_ID);
+check(
+  "a gateway that answers still re-attaches to its job",
+  reattached === JOB_ID && record !== null && record.job_id === JOB_ID,
+  `active=${JSON.stringify(reattached)} record=${JSON.stringify(record)}`
+);
+
+// --- 8. a superseded read cannot overwrite a newer one --------------------------------------------------
 // Two rescans overlap: the first is slow, the second answers first. The list on screen must be the second
 // one's, and the first answer must not land on top of it a second later.
 useModelStore.setState({ models: [], status: "idle", error: null, selectedModelId: null });
@@ -273,7 +317,7 @@ check(
   `served=${JSON.stringify(served)} after the fast read=${JSON.stringify(afterFast)} after the slow one settled=${JSON.stringify(afterSlow)}`
 );
 
-// --- 8. a refused read is still a refusal, not a timeout ------------------------------------------------
+// --- 9. a refused read is still a refusal, not a timeout ------------------------------------------------
 // 404 is the gateway answering; the sentence must not claim it waited.
 const refused = await (async () => {
   const read = await (await import(`file://${out.replace(/\\/g, "/")}`)).boundedFetch(

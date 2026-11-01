@@ -12,6 +12,7 @@
 // outcomes to exactly the session item that was dispatched — stale packet
 // tails from an earlier job can never bleed into a newer one.
 import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
+import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS } from "@/lib/boundedFetch";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { JobRecord } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
@@ -152,12 +153,16 @@ export function clearActiveJobLink(): void {
 /**
  * The job holding the gateway's single-job lock, from `GET /api/v1/system/health`; null when no job runs or the
  * gateway did not answer. A page load asks this first when a shot came back interrupted (Z-043).
+ *
+ * Bounded (Z-300): this runs at page load, before anything is drawn, so an unbounded read on a gateway that
+ * accepts and never answers is a Studio that never finishes opening. `null` already means "nothing to re-attach
+ * to", which is also the right answer when the gateway cannot say.
  */
 export async function readActiveJobId(): Promise<string | null> {
+  const read = await boundedFetch("/api/v1/system/health", {}, HEALTH_TIMEOUT_MS);
+  if (read.kind !== "ok" || !read.res.ok) return null;
   try {
-    const res = await fetch("/api/v1/system/health");
-    if (!res.ok) return null;
-    const body = (await res.json()) as { active_job_id?: unknown };
+    const body = (await read.res.json()) as { active_job_id?: unknown };
     return typeof body.active_job_id === "string" && body.active_job_id.length > 0 ? body.active_job_id : null;
   } catch {
     return null;
@@ -168,13 +173,19 @@ export async function readActiveJobId(): Promise<string | null> {
  * One job's record (`GET /api/v1/jobs/<id>`): its lifecycle status, and for a finished job its artifact. The
  * gateway keeps these after the lock is released, which is what lets a page load complete a shot that finished
  * while the tab was closed. Null when the gateway does not know the job (404) or could not be reached.
+ *
+ * Bounded (Z-300) for the same reason as the read above: it is on the re-attach path, and the page load waits.
  */
 export async function fetchJobRecord(jobId: string): Promise<JobRecord | null> {
   if (!jobId) return null;
+  const read = await boundedFetch(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}`,
+    {},
+    SMALL_READ_TIMEOUT_MS
+  );
+  if (read.kind !== "ok" || !read.res.ok) return null;
   try {
-    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
-    if (!res.ok) return null;
-    const body = (await res.json()) as JobRecord;
+    const body = (await read.res.json()) as JobRecord;
     return typeof body === "object" && body !== null ? body : null;
   } catch {
     return null;

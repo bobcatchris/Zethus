@@ -14,12 +14,33 @@
 // The deadline is a floor on the user's wait, not a cure for a slow gateway. If the gateway answers inside
 // its own bound (Z-292 criterion 3, the blocking probe on the event loop), this never fires - and the
 // catalogue's bound is deliberately generous, because a cold scan of the weight store is legitimately slow.
+//
+// What is deliberately NOT bounded, so a later reader does not "fix" it (Z-300). A bound is only honest where
+// the caller can act on the failure; on a dispatch it would report a failure for work that is running:
+//   * `postJob` (generate, upscale) and `dispatchCancel` - the answer is the gateway accepting a job; a timeout
+//     would leave a job running while the Studio says it failed, and there is no idempotent retry.
+//   * `dispatchEnhancePrompt` - the gateway waits up to 120 s for the worker by design (its own comment).
+//   * `dispatchUnloadGpu`, `dispatchConcatExport` - freeing VRAM and an ffmpeg re-encode legitimately take
+//     seconds to tens of seconds.
+//   * `lib/waveform.ts` - a media file stream, not a gateway document.
+//   * `toSendableImage` - a `blob:` URL, which resolves from memory and has no socket to hang on.
+//   * `PhoneAccess` - the dev server's LAN link list, not the gateway.
+//   * `OutputGallery`'s open-folder POST - fire and forget: nothing on screen waits on it, so a bound would
+//     only turn an invisible hang into an invisible log line.
 
 /** How long the catalogue read may stay open. A cold scan of a 586 GiB store is slow; a hang is not. */
 export const CATALOGUE_TIMEOUT_MS = 15_000;
 
 /** How long one health read may stay open. The poll ticks every 10 s, so this always settles first. */
 export const HEALTH_TIMEOUT_MS = 4_000;
+
+/**
+ * One small gateway document the panel waits on that is neither health nor the catalogue: the settings the
+ * hardware panel writes, the family list behind the sampling controls, one job's record. Same size class as a
+ * health read, and the same reason to be bounded - the caller has already put itself in a waiting state by the
+ * time the answer is due (Z-300).
+ */
+export const SMALL_READ_TIMEOUT_MS = 4_000;
 
 export type BoundedRead =
   | { kind: "ok"; res: Response }
