@@ -84,6 +84,13 @@ class RouteDecision:
     cell: str | None = None
     qualification: str | None = None
     manifest_path: str = field(default="")
+    # the same file's identity WITHOUT its location (Z-253): a session record copied out of
+    # its own directory must still be re-judgeable, and the judge today requires the recorded
+    # path to sit inside the session dir (h3_cell_check.py:335-342). ``manifest_name`` is the
+    # basename and ``manifest_sha256`` the digest of the bytes that decided, so a copy can be
+    # verified by identity instead of by where it used to live.
+    manifest_name: str = ""
+    manifest_sha256: str = ""
     forced: bool = False          # ZETHUS_FORCE_ROUTE decided this, not the manifest
     # a hybrid grant carries the route's own component split (Z-129/Cursor 17:50):
     # the single source of truth for what stays on the Python worker, consumed by
@@ -100,6 +107,10 @@ class RouteDecision:
         # through a session manifest says so from the record.
         if self.manifest_path:
             out["manifest_path"] = self.manifest_path
+        if self.manifest_name:
+            out["manifest_name"] = self.manifest_name
+        if self.manifest_sha256:
+            out["manifest_sha256"] = self.manifest_sha256
         if self.hybrid_components:
             out["hybrid_components"] = list(self.hybrid_components)
         return out
@@ -138,6 +149,42 @@ def manifest_target(path: str | None = None) -> str:
     without this the receipt records the qualification it was granted but not the file
     that granted it, and the provenance lives in a letter instead of the record."""
     return path or os.environ.get("ZETHUS_NATIVE_ROUTES", MANIFEST_PATH)
+
+
+_identity_cache: dict = {"path": None, "mtime": None, "sha256": ""}
+
+
+def manifest_identity(path: str) -> tuple[str, str]:
+    """``(basename, sha256)`` of a manifest file: the path-independent half of provenance.
+
+    ``manifest_path`` says where the deciding file was; these say *which* file it was. A session
+    record copied out of its directory - the judge's own re-judge case, where the recorded path
+    must sit inside the session dir (`h3_cell_check.py:335-342`) - can then be verified by name
+    and digest without the original path needing to still exist or still be the same place.
+
+    Cached on ``(path, mtime)`` exactly like :func:`load_manifest`, so the dispatch does not
+    re-hash the table on every job; an unreadable file yields an empty digest rather than an
+    exception, because provenance must never be the reason a job fails."""
+    import hashlib
+    target = str(path)
+    name = os.path.basename(target)
+    try:
+        mtime = os.path.getmtime(target)
+    except OSError:
+        return name, ""
+    with _lock:
+        if (_identity_cache["path"] == target and _identity_cache["mtime"] == mtime
+                and _identity_cache["sha256"]):
+            return name, _identity_cache["sha256"]
+    digest = ""
+    try:
+        with open(target, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        digest = ""
+    with _lock:
+        _identity_cache.update(path=target, mtime=mtime, sha256=digest)
+    return name, digest
 
 
 def load_manifest(path: str | None = None, refresh: bool = False) -> dict:
@@ -281,7 +328,9 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     manifest_path = manifest_target(manifest_path)
     manifest = load_manifest(manifest_path)
     cell = capability_cell(hardware)
+    manifest_name, manifest_sha256 = manifest_identity(manifest_path)
     base = RouteDecision(mode="legacy", family=family, cell=cell, manifest_path=manifest_path,
+                         manifest_name=manifest_name, manifest_sha256=manifest_sha256,
                          reason="")
     forced = force_route()
     if forced == "native":
@@ -292,7 +341,9 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         diag = _diagnostic_route(manifest, family)
         return RouteDecision(mode="native", family=family, cell=cell,
                              qualification=(diag or {}).get("qualification"),
-                             manifest_path=manifest_path, forced=True,
+                             manifest_path=manifest_path,
+                             manifest_name=manifest_name, manifest_sha256=manifest_sha256,
+                             forced=True,
                              reason=(diag or {}).get("reason")
                              or "forced by ZETHUS_FORCE_ROUTE (diagnostic override, not a setting)")
     if forced == "legacy":

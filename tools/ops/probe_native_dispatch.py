@@ -101,6 +101,35 @@ def main() -> int:
               canonical.get("manifest_path") == str(routing.MANIFEST_PATH),
               canonical.get("manifest_path", "<absent>"))
 
+        # ---- provenance that survives a copy (Z-253: a copied record must re-judge) --------
+        # The judge requires the recorded path to sit inside the session dir
+        # (h3_cell_check.py:335-342), so a record copied elsewhere fails on location alone even
+        # though the bytes that decided are identical. The decision now carries the file's
+        # identity as well as its location: name plus a digest of the bytes.
+        import hashlib
+        import shutil
+        sha = hashlib.sha256(Path(str(manifest)).read_bytes()).hexdigest()
+        check("the decision carries the deciding file's identity, not only its path",
+              route.get("manifest_name") == Path(str(manifest)).name
+              and route.get("manifest_sha256") == sha,
+              f"{route.get('manifest_name')} / {str(route.get('manifest_sha256'))[:12]}")
+        elsewhere = ROOT / "Temp" / "provenance_copy"
+        elsewhere.mkdir(parents=True, exist_ok=True)
+        copy = elsewhere / Path(str(manifest)).name
+        shutil.copy2(str(manifest), str(copy))
+        try:
+            moved = routing.route_for(MODEL_ID, FAMILY, hardware=HARDWARE,
+                                      manifest_path=str(copy)).as_dict()
+        finally:
+            copy.unlink(missing_ok=True)
+        check("...and the same identity from a copy in another directory: the name and digest "
+              "travel, only the path differs",
+              moved.get("manifest_name") == route.get("manifest_name")
+              and moved.get("manifest_sha256") == route.get("manifest_sha256")
+              and moved.get("manifest_path") != route.get("manifest_path"),
+              f"{moved.get('manifest_name')} / {str(moved.get('manifest_sha256'))[:12]} "
+              f"from {moved.get('manifest_path')}")
+
         # ---- a. a qualified core connected: native, no env override ------------------------
         ctl, evt = P.control_endpoint(), P.event_endpoint()
         mock = mock_core.MockZethusCore(ctl, evt,
