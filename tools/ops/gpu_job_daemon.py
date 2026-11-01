@@ -39,6 +39,11 @@ except ImportError:                                    # noqa: BLE001 - the stam
     cpu_load = None
 LEASE_AGENT = "gpu-daemon"
 MEMORY_SAMPLE_S = 0.1
+# Z-226/Z-231: how far before a job's start an env-named file's mtime may sit and still count as this job's write.
+# The child writes in its first moments and the filesystem stamp can share the tick with the start; anything older than
+# this was written by an earlier run, and keeping it under this job's name is the 06:41 _006 / 07:22 set mix-up. Such a
+# file is named under `job_outputs_stale` instead, so a verdict refuses it by name.
+OUTPUT_WRITE_SLACK_S = 2.0
 
 for _d in (PENDING, DONE, FAILED, RECEIPTS):
     _d.mkdir(parents=True, exist_ok=True)
@@ -333,6 +338,18 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
         if cpu is not None:
             cpu.mark("during_job")                  # the lease wait is the machine's baseline window
         started = time.time()
+        # Z-226/Z-231: the evidence files a job's env values name. The child writes ONE fixed path per env value, so a
+        # rerun overwrites the previous run's file; the copy below keeps this run's file beside the receipt. A file
+        # whose mtime predates the job's start (beyond the tick slack) was NOT written by this job and must not be
+        # preserved under its name - it is named under job_outputs_stale so a verdict refuses it by name.
+        named_outputs: list[Path] = []
+        for _k, _v in (job.get("env") or {}).items():
+            try:
+                _vp = Path(str(_v))
+            except Exception:                       # noqa: BLE001 - a non-path env value is not evidence
+                continue
+            if "outputs" in _vp.parts and "receipts" in _vp.parts:
+                named_outputs.append(_vp)
         # Z-209a: the child's output goes to a FILE beside the receipt - the Windows pipe holds
         # 4 KiB and a child that logs more blocks on its write while nobody reads until exit.
         # Pins are judged on the file; the receipt keeps the tail and the path.
@@ -374,24 +391,45 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
         log_fh.close()
         stdout = Path(log_path).read_text(encoding="utf-8", errors="replace")
         wall = time.time() - started
-        # Z-226: a job's own output receipts (env values naming files under outputs/receipts/)
-        # are copied beside the daemon receipt - the child writes ONE fixed path per env value,
-        # so every rerun overwriting that path would otherwise destroy the previous run's
-        # per-run evidence (the Stage 1 reruns' warmup/measured times survived only in
-        # stdout_tail). The copies are recorded; the child's path itself is left as submitted.
-        job_outputs = []
-        for _k, v in (job.get("env") or {}).items():
+        # Z-226: a job's own output receipts (env values naming files under outputs/receipts/) are copied beside the
+        # daemon receipt - the child writes ONE fixed path per env value, so every rerun overwriting that path would
+        # otherwise destroy the previous run's per-run evidence (the Stage 1 reruns' warmup/measured times survived only
+        # in stdout_tail). Z-231: only the file THIS job wrote is preserved; a named file older than the start is the
+        # earlier run's, and it is named under job_outputs_stale instead of being kept under this job's name.
+        def _repo_path(p: Path) -> str:
             try:
-                vp = Path(str(v))
-            except Exception:                       # noqa: BLE001
+                return p.resolve().relative_to(ROOT).as_posix()
+            except ValueError:                      # a tree outside the repo (the self-test's redirected receipts)
+                return str(p)
+
+        job_outputs, job_outputs_stale = [], []
+        for vp in named_outputs:
+            if not vp.is_file():
                 continue
-            if vp.is_file() and "outputs" in vp.parts and "receipts" in vp.parts:
+            try:
+                mtime = vp.stat().st_mtime
+            except OSError:                         # noqa: BLE001 - unreadable is neither evidence nor a stale claim
+                continue
+            rel = _repo_path(vp)
+            if mtime >= started - OUTPUT_WRITE_SLACK_S:
                 dest = RECEIPTS / f"{stamp}_{_safe_name(job_id)}_{vp.name}"
                 if not dest.exists():
                     shutil.copy2(vp, dest)
-                job_outputs.append(dest.relative_to(ROOT).as_posix() if ROOT in dest.parents else str(dest))
+                job_outputs.append(_repo_path(dest))
+            else:
+                job_outputs_stale.append({
+                    "path": rel,
+                    "mtime_utc": datetime.fromtimestamp(mtime).astimezone().isoformat(timespec="seconds"),
+                    "age_at_start_s": round(started - mtime, 1),
+                    "reason": ("older than this job's start: written by an earlier run, so it is not this job's "
+                               "evidence and a verdict must refuse it by name (Z-231)"),
+                })
         if job_outputs:
             receipt["job_outputs_preserved"] = job_outputs
+        if job_outputs_stale:
+            receipt["job_outputs_stale"] = job_outputs_stale
+            receipt["job_outputs_stale_note"] = ("a named evidence file was not written by this job; the value names one "
+                                                 "fixed path, so the bytes belong to an earlier run (Z-226/Z-231)")
         if cpu is not None:
             cpu.mark("after_job")
         receipt["timing"] = {"wall_s": round(wall, 2), "killed_on_timeout": killed}

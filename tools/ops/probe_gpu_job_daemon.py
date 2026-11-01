@@ -75,12 +75,9 @@ XFAIL: dict[str, str] = {
     # on main and are removed from this table per the protocol (an XPASS is red until its line is
     # deleted in the change that fixes it). S1 stays: flaky by nature, either outcome allowed.
     "S1": "~Z-213",                                            # "~" = flaky by nature: the race decides, either outcome is allowed (FLAKY), never red
-    # Z-231 daemon half (ZCode-2): the copy guard (Z-226) preserves ANY file the env names, so a job that did not write it hands the
-    # previous run's bytes on under its own name (the 06:41 _006 receipt read the 07:22 set that way). The fix: a file older than
-    # the job's start is not copied; the receipt names it under job_outputs_stale. Delete these three lines in the fixing change.
-    "G2": "Z-231",
-    "G3": "Z-231",
-    "G8": "Z-231",
+    # Z-231 daemon half (ZCode-2) FIXED in the same change that deletes these lines' expectation: the copy guard now
+    # preserves only a file THIS job wrote (mtime at or after its start, less the tick slack) and names an older one
+    # under job_outputs_stale. G2/G3/G8 left this table with the fix; the ids stay in group G as plain checks.
 }
 STRICT = False
 
