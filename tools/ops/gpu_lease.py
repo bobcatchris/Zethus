@@ -214,6 +214,27 @@ def read_lock() -> dict | None:
     return data if isinstance(data, dict) else {"agent": "unreadable", "raw": raw[:200]}
 
 
+def exclusive_create(lock: dict) -> tuple[bool, dict | None]:
+    """Create LOCK only if it does not exist, so the test and the write are one kernel operation (Z-295).
+
+    The old acquire read the state in a slow GPU-counter pass and then wrote the lock unconditionally: two
+    acquirers inside that pass both read free, the second write replaced the first lease, and both receipts said
+    ACQUIRED. `os.open(O_CREAT | O_EXCL)` lets exactly one caller create the file; the loser gets FileExistsError,
+    reads what the winner left and is refused with that holder named. The read-back after writing is the second
+    half: a create that is ours is confirmed by the file saying so, not assumed.
+    """
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(str(LOCK), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        return False, read_lock()
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(lock, indent=2) + "\n")
+    current = read_lock() or {}
+    return (current.get("start") == lock.get("start") and current.get("agent") == lock.get("agent")), current
+
+
+
 def lock_age_seconds(lock: dict) -> float | None:
     try:
         text = str(lock.get("start"))
@@ -396,8 +417,35 @@ def cmd_acquire(args) -> int:
             {"pid": job["pid"], "process": job["process"], "dedicated_mb": job["dedicated_mb"]}
             for job in jobs
         ]
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    LOCK.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    # Z-295: a live core the acquirer did not start is a refusal, not a note. R1 stops cores by PID, and a lease
+    # does not stop a process - the 13:11 window's core was ended by the second holder's by-name cleanup.
+    cores = [job for job in jobs if str(job.get("process", "")).lower().startswith("zethus-core")]
+    adopt = getattr(args, "adopt_core", None)
+    if cores and not any(job["pid"] == adopt for job in cores):
+        print("[refused] a native core this acquirer did not start is alive; stop that PID (R1) or claim it with --adopt-core PID:")
+        for job in cores:
+            print(f"          pid {job['pid']:>6} {job['process']} {job['dedicated_mb']:>9.1f} MB dedicated")
+        write_receipt("acquire_refused", {**payload, "action": "acquire", "requested_by": args.agent,
+                                          "reason": "a foreign native core is alive"})
+        return 2
+    if state == "stale":
+        # Move the stale file aside rather than overwrite it: the move is atomic, so a second take-over cannot
+        # both read "stale" and both write; whoever loses the exclusive create below is refused with the winner named.
+        aside = LOCK.with_name(f"gpu.lock.stale.{os.getpid()}")
+        try:
+            os.replace(str(LOCK), str(aside))
+            print(f"[stale] the stale lease is kept for audit at {aside.name}")
+        except FileNotFoundError:
+            pass                       # another acquirer took it between our read and here; the create decides
+    won, current = exclusive_create(lock)
+    if not won:
+        holder = current or {}
+        print(f"[refused] the lease was taken by another acquirer first: "
+              f"{holder.get('agent')} / {holder.get('task')} since {holder.get('start')}")
+        write_receipt("acquire_refused", {**payload, "action": "acquire", "requested_by": args.agent,
+                                          "reason": "lost the exclusive create to another acquirer",
+                                          "holder": holder})
+        return 3
     receipt = write_receipt("acquire", {"action": "acquire", "verdict": "ACQUIRED", "lease": lock,
                                         # the bar that cleared the compositor belongs ON the receipt: without it
                                         # an ACQUIRED receipt cannot be audited for what it was allowed to ignore
@@ -476,6 +524,9 @@ def main(argv=None) -> int:
                            help="minutes the lease is valid when no PID is recorded")
     p_acquire.add_argument("--pid", type=int, default=None,
                            help="PID of the job process, when the caller wraps it")
+    p_acquire.add_argument("--adopt-core", type=int, default=None, dest="adopt_core",
+                           help="PID of a native core this acquirer already started; acquire refuses while a core "
+                                "it cannot claim is alive (Z-295, R1)")
     p_acquire.set_defaults(func=cmd_acquire)
 
     p_release = sub.add_parser("release", help="release the lease")
