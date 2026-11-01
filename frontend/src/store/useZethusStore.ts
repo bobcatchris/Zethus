@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { mergeProvenance, readProvenance, type ShotProvenance } from "@/lib/engineProvenance";
 import { parseJobFeatures, type JobFeatures } from "@/lib/jobFeatures";
 import { parsePresetOutcome, type PresetOutcome } from "@/lib/presetOutcome";
+import { parseCoreGeometry, type CoreGeometry } from "@/lib/geometryOutcome";
 import type { TelemetryPacket } from "@/types/zethus";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
@@ -59,6 +60,12 @@ export interface JobOutcome {
    * word - every run before Z-248, and every run whose request never had one.
    */
   preset: PresetOutcome | null;
+  /**
+   * What the core's geometry rule did to the requested size (Z-272): the size asked for, the size served, the
+   * family's grid and whether the two differ. Null when the job recorded none - a worker-route job applies the
+   * legacy engine's own `size_snap`, and a job that predates Z-272 says nothing at all.
+   */
+  geometry: CoreGeometry | null;
   /**
    * Pixel size of a result whose size the request did not name, as the job reports it: an upscale (the
    * gateway holds it to its limit) and a repaint (it keeps the painted picture's own size). Null for other jobs.
@@ -460,6 +467,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     // Z-247: the preset expansion is stamped on the result by both routes (`stamp_preset_record`), and read the
     // same way as the other result-borne fields - the top-level key first, since a job record may lift it.
     const preset = parsePresetOutcome(raw.preset ?? result.preset);
+    // Z-272: the core's geometry rule is stamped on the result by the dispatch (`stamp_geometry_record`), read
+    // the same way as the other result-borne fields - the top-level key first, since a job record may lift it.
+    const geometry = parseCoreGeometry(raw.geometry ?? result.geometry);
     const width = Number(result.width);
     const height = Number(result.height);
     const resultSize =
@@ -484,6 +494,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
         features,
         preset,
+        geometry,
         resultSize,
         provenance: mergeProvenance(announcedProvenance, readProvenance(raw)),
         error: typeof raw.error === "string" ? raw.error : null,

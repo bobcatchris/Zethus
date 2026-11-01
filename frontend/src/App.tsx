@@ -222,6 +222,8 @@ export default function App() {
         promptEnhancerSeconds: jobOutcome.features?.promptEnhancerSeconds ?? undefined,
         // set outright, so a shot rendered without a preset never keeps the previous run's recipe row
         preset: jobOutcome.preset ?? undefined,
+        // set outright for the same reason: a job that recorded no geometry must not keep the previous run's snap
+        geometry: jobOutcome.geometry ?? undefined,
         notes:
           jobOutcome.features && jobOutcome.features.notes.length > 0
             ? jobOutcome.features.notes

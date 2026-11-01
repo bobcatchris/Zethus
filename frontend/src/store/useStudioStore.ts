@@ -4,6 +4,7 @@ import { debouncedStorage } from "@/lib/debouncedStorage";
 import type { ExecutionMode } from "@/lib/engineProvenance";
 import type { AttentionNote, ShotTiming } from "@/lib/shotTiming";
 import type { PresetOutcome } from "@/lib/presetOutcome";
+import type { CoreGeometry } from "@/lib/geometryOutcome";
 import { focusPrompt } from "@/lib/promptFocus";
 import {
   cleanName,
@@ -74,6 +75,11 @@ export interface StudioItem {
    * outcome has moved on to the next one.
    */
   preset?: PresetOutcome;
+  /**
+   * What the core's geometry rule did to this render's size (Z-272). Kept on the shot for the same reason as the
+   * preset: the receipt has to name the size that was served after the store's outcome has moved on.
+   */
+  geometry?: CoreGeometry;
   cameraMotion?: string;
   /** Item this one was branched from (animate / inpaint / continue / upscale). */
   parentId?: string;

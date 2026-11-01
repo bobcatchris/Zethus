@@ -63,6 +63,7 @@ await esbuild.build({
       'export * from "@/lib/samplingChoice";',
       'export * from "@/lib/stepCache";',
       'export * from "@/lib/presetOutcome";',
+      'export * from "@/lib/geometryOutcome";',
       'export * from "@/lib/routeLimits";',
       // namespaced on purpose: lib/lora re-exports routeIsCore/routeRefusesLoras, and a second star export of the
       // same names would be ambiguous rather than additive
@@ -839,7 +840,14 @@ check("and explains an `auto` that fell back, in the core's words", /readAttenti
 check("the explanation names what ran and the budget", /receipt-attn-auto/.test(stageSrc) && /receipt-attn-budget/.test(stageSrc));
 check("the stage passes the live step history", /liveSteps=\{live \? stepTimes : \[\]\}/.test(stageSrc));
 check("the stage passes the live resolved backend", /liveAttention=\{live \? telemetry\?\.attention_resolved \?\? null : null\}/.test(stageSrc));
-check("the popover opens when there is any detail, not only routes", /const hasDetail = rows\.length > 0 \|\| step !== null \|\| attention !== null/.test(stageSrc));
+// The rule, not the line breaks: normalised so a wrapped expression is still the same claim. Z-272's geometry line
+// joins the list, so dropping it from `hasDetail` reds this rather than silently hiding the popover's new row.
+check(
+  "the popover opens when there is any detail, not only routes",
+  /const hasDetail = rows\.length > 0 \|\| step !== null \|\| attention !== null \|\| preset !== null \|\| stepNote !== null \|\| geometryText !== null;/.test(
+    stageSrc.replace(/\s+/g, " ")
+  )
+);
 check("a job that reported no timing draws no step line", /timing && timing\.phases\.length > 0/.test(stageSrc));
 
 const css = readSrc(path.join(frontend, "src", "index.css"));
@@ -2072,6 +2080,140 @@ if (fs.existsSync(ltxReceiptPath)) {
     "the live history keeps the diffusion step and drops the encode and decode chunks",
     liveTimes.length === 1 && liveTimes[0] === 11.47,
     show(liveTimes)
+  );
+}
+
+// --------------------------------------------------------------------------------------------- L. geometry (Z-272)
+// The gateway rounds a requested size up to the core's family grid before the pre-stage runs. The Studio's size
+// table is on the 32 grid, so some of its presets are served at a size the panel never names. This section reads
+// the multiples out of `engine_bridge.py` and the presets out of the Studio's own table, and derives which ones
+// move - it does not restate a ticket's count.
+{
+  const snapMatch = /CORE_SIZE_SNAP\s*=\s*\{([\s\S]*?)\}/.exec(bridgeSrc);
+  const multiples = {};
+  if (snapMatch) {
+    for (const m of snapMatch[1].matchAll(/"([a-z0-9_]+)"\s*:\s*(\d+)/g)) multiples[m[1]] = Number(m[2]);
+  }
+  check(
+    "CORE_SIZE_SNAP names both core families' grids (LTX 64, H3 32)",
+    multiples.ltx25_distilled === 64 &&
+      multiples.ltx25_uncensored === 64 &&
+      multiples.h3_fl2va === 32 &&
+      multiples.h3_fasth3_omni === 32,
+    show(multiples)
+  );
+  // The law itself, pinned as source: each side rounded up, and `snapped` set only on a difference.
+  check(
+    "core_geometry rounds each side UP to the multiple",
+    /served_w\s*=\s*\(\(width \+ multiple - 1\) \/\/ multiple\) \* multiple/.test(bridgeSrc) &&
+      /served_h\s*=\s*\(\(height \+ multiple - 1\) \/\/ multiple\) \* multiple/.test(bridgeSrc),
+    "the round-up formula moved in engine_bridge.py"
+  );
+  check(
+    "and marks snapped only when the served pair differs from the requested one",
+    /if \(served_w, served_h\) != \(width, height\):/.test(bridgeSrc),
+    "the snapped condition moved in engine_bridge.py"
+  );
+  // The Studio's own size table - the chips the user picks, not a second copy of the core's rule.
+  const canvasSrc = readSrc(path.join(frontend, "src", "types", "canvas.ts"));
+  const presets = [...canvasSrc.matchAll(/\{\s*label:\s*'([^']+)',\s*width:\s*(\d+),\s*height:\s*(\d+)/g)].map((m) => ({
+    label: m[1],
+    width: Number(m[2]),
+    height: Number(m[3]),
+  }));
+  check("the Studio's size table was found and has five presets", presets.length === 5, show(presets));
+  const serve = (size, multiple) => ({
+    width: Math.ceil(size.width / multiple) * multiple,
+    height: Math.ceil(size.height / multiple) * multiple,
+  });
+  const moved = (multiple) =>
+    presets.filter((p) => {
+      const s = serve(p, multiple);
+      return s.width !== p.width || s.height !== p.height;
+    });
+  const ltxMoved = moved(64);
+  const h3Moved = moved(32);
+  check(
+    "three of the five presets move on an LTX family (16:9, 9:16, 2.39:1)",
+    ltxMoved.length === 3 &&
+      ltxMoved.map((p) => p.label).join(",") === "16:9,9:16,2.39:1",
+    show(ltxMoved.map((p) => p.label))
+  );
+  check(
+    "and the 16:9 preset is served as 832x512, not the 832x480 the chip reads",
+    (() => {
+      const s = serve(presets.find((p) => p.label === "16:9"), 64);
+      return s.width === 832 && s.height === 512;
+    })(),
+    show(serve(presets.find((p) => p.label === "16:9"), 64))
+  );
+  check(
+    "no H3 preset moves - that family's grid is the table's own",
+    h3Moved.length === 0,
+    show(h3Moved.map((p) => p.label))
+  );
+
+  // The reader. A real snapped record says both sizes and the grid; a non-snapped one says nothing at all.
+  const snappedRecord = { requested: "832x480", served: "832x512", multiple: 64, snapped: true };
+  const parsed = lib.parseCoreGeometry(snappedRecord);
+  check(
+    "a snapped record is read with both sizes and the grid",
+    parsed !== null &&
+      parsed.requested === "832x480" &&
+      parsed.served === "832x512" &&
+      parsed.multiple === 64 &&
+      parsed.snapped === true,
+    show(parsed)
+  );
+  check(
+    "and its note names what was asked, what was served and the rule",
+    lib.geometryNote(parsed) ===
+      "Asked for 832 × 480, served 832 × 512: the 64 px core grid rounds each side up.",
+    String(lib.geometryNote(parsed))
+  );
+  const onGrid = lib.parseCoreGeometry({ requested: "640x640", served: "640x640", multiple: 64, snapped: false });
+  check(
+    "an on-grid record draws no line - there is nothing to report",
+    onGrid !== null && onGrid.snapped === false && lib.geometryNote(onGrid) === null,
+    String(onGrid && lib.geometryNote(onGrid))
+  );
+  check(
+    "a record claiming a snap while naming one size twice draws no line either",
+    (() => {
+      const liar = lib.parseCoreGeometry({ requested: "832x512", served: "832x512", multiple: 64, snapped: true });
+      return liar !== null && liar.snapped === false && lib.geometryNote(liar) === null;
+    })(),
+    "the flag was trusted without the difference"
+  );
+  // A worker-route job carries `geometry: null` on purpose and a pre-Z-272 job carries nothing: neither is a snap,
+  // and neither is "unchanged" - the receipt stays silent rather than echoing the request back as a measurement.
+  check(
+    "no record and a null record both read as nothing (never as unchanged)",
+    lib.parseCoreGeometry(null) === null &&
+      lib.parseCoreGeometry(undefined) === null &&
+      lib.parseCoreGeometry({}) === null &&
+      lib.parseCoreGeometry({ served: "" }) === null,
+    "an empty record produced a geometry"
+  );
+  check("a record with no grid still reads, without inventing one", (() => {
+    const g = lib.parseCoreGeometry({ requested: "832x480", served: "832x512", snapped: true });
+    return g !== null && g.multiple === null && /core grid rounds each side up/.test(lib.geometryNote(g));
+  })());
+  // The wire: the dispatch stamps it on the result and the store reads it from there.
+  check(
+    "the dispatch stamps the record on the result",
+    /result\["geometry"\] = job\.get\("_geometry"\)/.test(bridgeSrc),
+    "stamp_geometry_record moved in engine_bridge.py"
+  );
+  check(
+    "the store reads it the way it reads every result-borne field",
+    /parseCoreGeometry\(raw\.geometry \?\? result\.geometry\)/.test(readSrc(path.join(frontend, "src", "store", "useZethusStore.ts"))),
+    "the store stopped reading result.geometry"
+  );
+  check(
+    "the receipt renders it and the shot keeps it",
+    /data-shot-geometry=\{geometry\.served\}/.test(stageSrc) && /geometry=\{activeItem\.geometry \?\? null\}/.test(stageSrc),
+    "the receipt line or its wiring moved in Stage.tsx"
   );
 }
 

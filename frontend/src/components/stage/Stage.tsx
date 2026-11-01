@@ -62,6 +62,7 @@ import {
   presetRows,
   type PresetOutcome,
 } from "@/lib/presetOutcome";
+import { geometryNote, type CoreGeometry } from "@/lib/geometryOutcome";
 import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
@@ -150,6 +151,7 @@ function ShotReceipt({
   liveSteps = [],
   liveAttention = null,
   preset = null,
+  geometry = null,
 }: {
   provenance: ShotProvenance;
   /** The running job's step history, for the live s/step readout (empty once it has finished). */
@@ -158,6 +160,8 @@ function ShotReceipt({
   liveAttention?: string | null;
   /** What a Studio preset did to this run, from the job's own record (Z-247); null when it carried no word. */
   preset?: PresetOutcome | null;
+  /** What the core's geometry rule did to the size asked for (Z-272); null when the job recorded none. */
+  geometry?: CoreGeometry | null;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -191,9 +195,14 @@ function ShotReceipt({
   // and this is the receipt. The rows come from the job's own record, never from the setting that asked for it -
   // a run whose gateway did not expand the word says so instead of echoing the choice back.
   const presetLines = preset ? presetRows(preset) : [];
+  // The geometry line (Z-272): the core requires each side on its family's grid (64 for LTX, 32 for H3) and the
+  // gateway rounds up before the pre-stage, so the Studio's 16:9 (832x480) is served as 832x512 on a native LTX
+  // family. The size table is the user's choice, not a measurement - this line is the measurement.
+  const geometryText = geometry ? geometryNote(geometry) : null;
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
   // anything there is to show rather than only for the route list.
-  const hasDetail = rows.length > 0 || step !== null || attention !== null || preset !== null || stepNote !== null;
+  const hasDetail =
+    rows.length > 0 || step !== null || attention !== null || preset !== null || stepNote !== null || geometryText !== null;
 
   // Close the receipt when a click lands anywhere outside it, like the hardware flyout.
   useEffect(() => {
@@ -286,6 +295,17 @@ function ShotReceipt({
                 </span>
               ))}
             </div>
+          )}
+
+          {geometryText !== null && geometry !== null && (
+            <p
+              className="receipt-phase-note"
+              data-shot-geometry={geometry.served}
+              data-geometry-asked={geometry.requested}
+              data-geometry-grid={geometry.multiple ?? undefined}
+            >
+              {geometryText}
+            </p>
           )}
 
           {timing && timing.phases.length > 0 && (
@@ -1017,6 +1037,7 @@ export function Stage({ className }: { className?: string }) {
                 liveSteps={live ? stepTimes : []}
                 liveAttention={live ? telemetry?.attention_resolved ?? null : null}
                 preset={activeItem.preset ?? null}
+                geometry={activeItem.geometry ?? null}
               />
             )}
             {activeItem.promptUsed && <PromptPlusChip text={activeItem.promptUsed} />}
