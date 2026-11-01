@@ -162,11 +162,19 @@ class FakeStack:
         if self._down("gateway"):
             return None
         mb = self.idle_script() if self.idle_script else self.idle_mb
-        body = {"status": "degraded" if self._down("degraded") else "ok", "vram_dedicated_used_mb": mb}
+        body = {"status": "degraded" if self._down("degraded") else "ok", "vram_dedicated_used_mb": mb,
+                # the producer's shape (engine_bridge: {"connected": capabilities is not None, ...}), never a bool
+                "native_core": {"connected": bool(self.connected_ok and not self._down("core")),
+                                "families": ["h3_fasth3_omni"] if self.connected_ok and not self._down("core") else []}}
         job = self.busy_script() if self.busy_script else None
         if job:
             body["active_job_id"] = job
         return body
+
+    def handshake_ok(self) -> bool:
+        body = self.health() or {}
+        core = body.get("native_core")
+        return isinstance(core, dict) and core.get("connected") is True
 
     def cancel_active(self) -> None:
         self.cancels += 1
@@ -702,6 +710,36 @@ def group_c() -> None:
     check("C34b the pre-job gate names the connected core check in the record",
           any("connected" in str(c.get("name", "")) and c.get("ok") is False for c in (r.final.get("preflight") or [])),
           str([(c.get("name"), c.get("ok")) for c in (r.final.get("preflight") or [])])[-200:])
+
+    # R4 (msg-122): the door's probe must exercise the REAL method over the payload its producer writes, not a
+    # hand-typed fake. engine_bridge builds native_core as {"connected": capabilities is not None, ...}; the cases
+    # below are that shape (plus the wrong shapes that must read as not connected), run through LiveStack.handshake_ok
+    # itself - the ruler that would have caught "bool(native_core) is true whenever the worker reports".
+    class _PayloadStack(soak.LiveStack):
+        payload = None
+
+        def health(self):
+            return self.payload
+
+    ruler = _PayloadStack(ROOT, sys.executable, "http://127.0.0.1:31100", None, None, False, SCRATCH / "r4")
+    cases = [({"native_core": {"connected": True}}, True, "connected true -> true"),
+             ({"native_core": {"connected": False}}, False, "connected false -> false"),
+             ({"native_core": {}}, False, "the pre-Z-100 dict with no connected key -> false"),
+             ({"native_core": True}, False, "a bare truthy value is not the field -> false"),
+             ({"status": "ok"}, False, "missing native_core -> false")]
+    results, r4_ok = [], True
+    for payload, want, why in cases:
+        ruler.payload = payload
+        got = ruler.handshake_ok()
+        r4_ok = r4_ok and got is want
+        results.append(f"{why}: {got}")
+    check("R4 the real handshake_ok reads native_core.connected over the producer's payload shape", r4_ok, "; ".join(results))
+    producer_src = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8", errors="replace")
+    soak_src = (ROOT / "tools" / "ops" / "soak.py").read_text(encoding="utf-8", errors="replace")
+    has_producer = '"native_core": {"connected":' in producer_src
+    has_reader = 'core.get("connected") is True' in soak_src
+    check("R4 the field soak reads is the field engine_bridge writes, so the names cannot drift silently",
+          has_producer and has_reader, f"producer shape {has_producer}, soak field read {has_reader}")
 
     r = drive("c35", script=lambda k, w: {"spill": 0.5} if k == 2 else {})
     check("C35 an abort leaves its checkpoint (partial) and a final receipt naming the condition",
@@ -1289,3 +1327,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

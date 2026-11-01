@@ -560,15 +560,22 @@ class LiveStack:
             return None
 
     def handshake_ok(self) -> bool:
-        """The gateway's own view of its core connection (`health.native_core`).
+        """The gateway's own view of its core connection (`health.native_core.connected`).
 
         A live core process is not a connected core: DeepSeek's 2026-11-01 13:04 finding was a core that reached
         `core_ready` advertising all four families while the gateway's control handshake never completed and this
         field stayed false for 40 s with `/api/v1/models` unanswered (Z-292). Job 1 must not dispatch on
         `status == "ok"` alone.
+
+        Read the FIELD, not the dict: msg-122 section 4's finding is that `native_core` is a non-empty dict whose
+        `connected` was a constant False, so `bool(health.get("native_core"))` was true whenever the worker reported
+        and never false - a door that cannot say no. `connected` is wired to `connected_core_capabilities()` by
+        Z-100 (`b79b69a`); this reads that field and treats any other shape (a bare dict, a bool, a missing key) as
+        not connected rather than as a truthy object.
         """
         health = self.health()
-        return bool(health and health.get("native_core"))
+        core = health.get("native_core") if isinstance(health, dict) else None
+        return isinstance(core, dict) and core.get("connected") is True
 
     def wait_connected(self, timeout_s: float = 20.0) -> tuple[bool, str]:
         """Bound the handshake: a healthy gateway with no connected core is a stack a soak must not dispatch on.
@@ -616,9 +623,10 @@ class LiveStack:
             return s.connect_ex(("127.0.0.1", self.port)) == 0
 
     def core_alive(self) -> bool:
+        # In attach mode the core is not our child, so the gateway's field is the only reading; it must be the
+        # connected field, not the dict (msg-122 section 4 - the same defect as handshake_ok).
         if self.attach or self.core is None:
-            health = self.health()
-            return bool(health and health.get("native_core"))
+            return self.handshake_ok()
         return self.core.poll() is None
 
     def core_info(self) -> dict:
