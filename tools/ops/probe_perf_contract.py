@@ -156,6 +156,9 @@ def good_run(perf: dict, started: str = "2026-10-31T07:19:42", wall_s: float = 1
             "attribution_newest_source": {"path": "native/core/src/ipc_engine.cpp", "mtime_utc": "2026-10-31T12:01:46"},
             "gpu_memory_of_test_process": {"peak_dedicated_mb": 18651.1, "peak_shared_mb": 93.7, "shared_over_floor_mb": 0.0, "samples": 69,
                                            "samples_above_floor": 0, "memory_verdict": "within_floor"},
+            # Z-258: the runner records how often it sampled, beside the target it aimed for. 0.1 s is the fine case.
+            "vram": {"peak_dedicated_mb": 18651.1, "peak_shared_mb": 93.7, "samples": 69,
+                     "sample_interval_s": 0.1, "sample_interval_s_target": 0.1},
             "outcome": "pass"}
 
 
@@ -518,6 +521,28 @@ def group_e(lab: Lab) -> None:
           "[default]" not in r["out"] and "names no intended pair" not in r["out"], f"code {r['code']}")
 
 
+def group_f(lab: Lab) -> None:
+    """Z-258: the sampling interval rides in the run receipt, and the gate refuses or names it - never silently."""
+    perf_path, run_path, _, run = lab.pair("f_fine")
+    r = judge(perf_path, run_path)
+    check("F1", "a 0.1 s sampler (the runner's own target) is accepted without a blind-window note",
+          r["code"] == 0 and "could have been missed" not in r["out"], f"code {r['code']}")
+
+    coarse = json.loads(json.dumps(run))
+    coarse["vram"] = dict(coarse.get("vram") or {}, sample_interval_s=2.5, sample_interval_s_target=0.1)
+    perf_path2, run_path2, _, _ = lab.pair("f_coarse", run=coarse)
+    r = judge(perf_path2, run_path2)
+    check("F2", "a 2.5 s sampler against a 0.1 s target passes but names the interval on its verdict line (Z-258)",
+          r["code"] == 0 and "could have been missed" in r["out"] and "2.5" in r["out"], f"code {r['code']}")
+
+    blind = json.loads(json.dumps(run))
+    blind.pop("vram", None)
+    perf_path3, run_path3, _, _ = lab.pair("f_blind", run=blind)
+    r = judge(perf_path3, run_path3)
+    check("F3", "a run receipt that records no sampling interval is refused, not passed silently (Z-258)",
+          r["code"] == 1 and "sample_interval_s" in r["out"], f"code {r['code']}")
+
+
 def main() -> int:
     global VERIFIER
     ap = argparse.ArgumentParser()
@@ -535,7 +560,7 @@ def main() -> int:
     verifier = load_module(VERIFIER, "verify_stage1_perf_under_probe")
     only = set(args.only.upper())
     steps = (("A", lambda: group_a(verifier)), ("B", lambda: group_b(lab)), ("C", lambda: group_c(lab, verifier)), ("D", group_d),
-             ("E", lambda: group_e(lab)))
+             ("E", lambda: group_e(lab)), ("F", lambda: group_f(lab)))
     for tag, fn in steps:
         if only and tag not in only:
             continue

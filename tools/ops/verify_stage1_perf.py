@@ -74,6 +74,11 @@ MEASURED_RUNS = 5
 WARMUP_RUNS = 3
 # How far the first warmup may sit above the measured mean before the set is called a cold ramp (see the gate's comment).
 STEADY_MARGIN = 1.15
+# How often the runner sampled the card (Z-258). The peak and any zero-spill claim come from the sampler, so a coarse
+# sampler can miss a transient: the Z-153 _009 pair sampled every 2.5 s against a 0.1 s target (69 samples). At or below
+# this bound the reading is fine; above it the claim names the interval and what it could have missed on its verdict line;
+# a receipt that records no interval at all is refused, because it cannot name its blind window.
+SAMPLE_INTERVAL_MAX_S = 0.25
 # Gate 6 (Z-231). The test prints its summary with %.2f and writes the set with six significant digits, so a printed figure ties to the
 # set's when the two agree to half a unit of the printed digit (plus the rounding of the written one).
 PRINTED_TOLERANCE = 0.0051
@@ -326,6 +331,26 @@ def main() -> int:
     gates.check("dedicated (pipeline)", bool(peaks) and max(peaks) < DEDICATED_CAP_MB,
                 f"worst of {len(peaks)} measured {max(peaks) if peaks else None} MB < {DEDICATED_CAP_MB:.0f} MB")
 
+    # 4b. how often the card was sampled (Z-258). The peak and the zero-spill claim above come from the runner's sampler,
+    # and a sampler coarser than the transient it needs to see can miss it entirely: the Z-153 _009 pair sampled every
+    # 2.5 s against its own 0.1 s target and still read a 93.7 MB shared peak. The rule is fail-honest, not silent: an
+    # interval above the bound is named here and beside the verdict; a receipt that records no interval is refused.
+    coarse = None
+    vram_block = run.get("vram") or {}
+    interval = vram_block.get("sample_interval_s")
+    target = vram_block.get("sample_interval_s_target")
+    if interval is None:
+        gates.check("sampling interval", False,
+                    "the run receipt records no vram.sample_interval_s: the sampled peak's blind window cannot be named, so the reading is refused")
+    elif not isinstance(interval, (int, float)) or interval <= 0:
+        gates.check("sampling interval", False, f"vram.sample_interval_s={interval!r} is not a positive number")
+    elif interval <= SAMPLE_INTERVAL_MAX_S:
+        gates.check("sampling interval", True, f"sampled every {interval} s (target {target} s), at or below the {SAMPLE_INTERVAL_MAX_S} s bound")
+    else:
+        coarse = (interval, target)
+        gates.check("sampling interval", True,
+                    f"sampled every {interval} s against a {target} s target: a transient shorter than {interval} s could have been missed, and this verdict names it")
+
     # 5. the set the claim is made on
     warmups = perf.get("warmup_denoise_s") or []
     measured = perf.get("measured") or []
@@ -373,6 +398,9 @@ def main() -> int:
         print("Stage 1 perf: NOT QUALIFIED - a speed claim cannot be made from this pair as it stands.")
     if defaulted:
         print("note: this verdict used a defaulted receipt (see [default] above) and names no intended pair.")
+    if coarse:
+        print(f"note: the card was sampled every {coarse[0]} s (target {coarse[1]} s), so a transient shorter than {coarse[0]} s "
+              "could have been missed by the sampled peak and by any zero-spill reading (Z-258).")
     return verdict
 
 
