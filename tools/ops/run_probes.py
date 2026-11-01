@@ -42,6 +42,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PROBE_DIR = ROOT / "tools" / "ops"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
+try:                                             # Z-283: the one reader for the bytes a probe judges
+    import bytes_reader
+except ImportError:                             # a checkout whose sibling is not importable: say so in the receipt
+    sys.path.insert(0, str(PROBE_DIR))
+    try:
+        import bytes_reader
+    except ImportError:
+        bytes_reader = None                      # the sweep still runs; the receipt's reader block names the absence
+
 # Probes that touch the card even without a top-level torch import (they load a model, launch kernels, or start the engine's
 # real worker, which opens a device context: probe_manual_unload and probe_prompt_plus_coldstart assert the worker is ready and
 # die on a host with no card, Z-240), or require a live interactive GUI window (probe_desktop_window.mjs requires a running
@@ -70,7 +79,8 @@ def classify(path: Path) -> str:
     if path.name in CPU_ONLY_TORCH:
         return "cpu"
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        # Z-283: the source scan is a fold on the one reader (utf-8, errors=ignore), not a private idiom
+        text = bytes_reader.read_source(path) if bytes_reader is not None else path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return "cpu"
     if REAL_WORKER.search(text):
@@ -324,6 +334,10 @@ def main() -> int:
         "node": bool(args.node),
         "include_wip": bool(args.wip),
         "yield": yield_info,
+        # Z-283: the reader set this sweep's verdicts were produced with, named on the receipt itself
+        "reader": bytes_reader.describe() if bytes_reader is not None else {
+            "schema": None, "module": "tools/ops/bytes_reader.py",
+            "note": "the shared reader is not importable in this tree, so the sweep fell back to its own idioms"},
     }
     if aborted:
         payload["aborted"] = aborted
