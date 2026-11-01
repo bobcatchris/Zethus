@@ -302,6 +302,38 @@ def spill_of(receipt: dict) -> dict:
     }
 
 
+def desktop_of(receipt: dict) -> dict:
+    """The desktop the run was measured under: the adapter-wide counters at dispatch and after the job (msg-096 s4).
+
+    `adapter_before`/`adapter_after` in the receipt's vram block sum every process on the card. The worker's and the
+    core's own figures are judged separately; this is the machine state the verdict holds under, named rather than
+    cleared. A block that is absent or errored is SKIP, never zero.
+    """
+    vram = receipt.get("vram") if isinstance(receipt.get("vram"), dict) else {}
+    before = vram.get("adapter_before") if isinstance(vram.get("adapter_before"), dict) else {}
+    after = vram.get("adapter_after") if isinstance(vram.get("adapter_after"), dict) else {}
+    usable = bool(before) and not before.get("error")
+    return {"present": usable, "at_dispatch": before or None, "after": after or None,
+            "at_dispatch_dedicated_mb": _number(before.get("dedicated_mb")) if usable else None,
+            "at_dispatch_shared_mb": _number(before.get("shared_mb")) if usable else None,
+            "after_dedicated_mb": _number(after.get("dedicated_mb")) if after and not after.get("error") else None,
+            "note": ("adapter-wide, every process on the card: the desktop this run was measured under, named and not "
+                     "cleared (msg-096 section 4)")}
+
+
+def desktop_checks(receipt: dict) -> list[Check]:
+    """The machine state beside the two processes' own figures, or a named absence."""
+    desktop = desktop_of(receipt)
+    if not desktop["present"]:
+        return [check("the desktop this run was measured under is on the receipt", None,
+                      "no adapter-wide counters before dispatch (a non-Windows runner, or a receipt from before Z-200): "
+                      "the verdict cannot name the machine state it holds under")]
+    return [check("the desktop this run was measured under is on the receipt", True,
+                  f"adapter-wide at dispatch: dedicated {desktop['at_dispatch_dedicated_mb']} MB, shared "
+                  f"{desktop['at_dispatch_shared_mb']} MB (every process on the card); after the job dedicated "
+                  f"{desktop['after_dedicated_mb']} MB")]
+
+
 def latent_blocks(receipt: dict) -> dict[str, dict]:
     blocks = receipt.get("latents")
     return {name: block for name, block in blocks.items() if isinstance(block, dict)} if isinstance(blocks, dict) else {}
@@ -428,11 +460,19 @@ def core_own_reading(payload: dict | None) -> dict:
             malformed += 1
     shared = [r["os_shared_mb"] for r in rows if _number(r.get("os_shared_mb")) is not None]
     peak_at = max(rows, key=lambda r: _number(r.get("os_shared_mb")) or -1.0) if shared else {}
+    # The least card headroom the core saw: its granted budget minus what it held at the same instant. msg-096 section 4
+    # puts this on the memory line beside the desktop, so a verdict says which machine state it holds under.
+    room = [(r["os_budget_mb"] - r["os_local_mb"], r) for r in rows
+            if _number(r.get("os_budget_mb")) is not None and _number(r.get("os_local_mb")) is not None]
+    tightest = min(room, key=lambda pair: pair[0])[1] if room else {}
     return {"counted": raw.get("counted") is True,
             "plugin_peak_mb": _number(raw.get("peak_mb")),
             "shared_peak_mb": max(shared) if shared else None,
             "shared_peak_at": ({"phase": peak_at.get("phase"), "step": peak_at.get("step"), "t": peak_at.get("t")}
                                if shared else None),
+            "headroom_min_mb": round(min(pair[0] for pair in room), 1) if room else None,
+            "headroom_min_at": ({"phase": tightest.get("phase"), "step": tightest.get("step"), "t": tightest.get("t")}
+                                if room else None),
             "samples": raw.get("samples"), "rows": len(rows), "os_rows": len(shared),
             "os": raw.get("os") is True, "adapter": raw.get("adapter"), "malformed_rows": malformed}
 
@@ -462,6 +502,7 @@ def core_memory_of(receipt: dict, record: dict | None = None) -> dict:
             "sampled_shared_mb": sampled_shared, "own_shared_mb": own_shared, "own_rows": own["os_rows"],
             "own_samples": own["samples"], "counted": own["counted"], "device_reason": absence,
             "own_device_peak_mb": own["plugin_peak_mb"],
+            "headroom_min_mb": own["headroom_min_mb"], "headroom_min_at": own["headroom_min_at"],
             "peak_dedicated_mb": sampled_dedicated,
             "samples": cv.get("samples"), "judged_excess_mb": excess,
             "allowance_mb": CORE_PINNED_CONTRACT_MB,
@@ -489,6 +530,11 @@ def core_memory_checks(receipt: dict, row: dict, record: dict | None = None) -> 
                       "the receipt carries neither a core_vram block nor the core's own device_memory line although the "
                       "route is hybrid: the second GPU process's memory is unmeasured, and an unmeasured figure is not zero")]
     excess = core["judged_excess_mb"]
+    room = ""
+    if core.get("headroom_min_mb") is not None and isinstance(core.get("headroom_min_at"), dict):
+        at = core["headroom_min_at"]
+        room = (f"; the least card headroom it saw: {core['headroom_min_mb']} MB at {at.get('phase')} step "
+                f"{at.get('step')} - the desktop this verdict holds under")
     if core["peak_source"] == "own":
         basis = (f"the core's own reading (its device_memory line): shared peak {core['own_shared_mb']} MB over "
                  f"{core['own_rows']} of {core['own_samples']} samples")
@@ -504,7 +550,7 @@ def core_memory_checks(receipt: dict, row: dict, record: dict | None = None) -> 
     return [check("the core's shared memory is inside the floor plus the contract bound (Z-268's red)",
                   excess is not None and excess <= SPILL_MAX_MB,
                   f"{basis}, against the {SHARED_FLOOR_MB:.0f} MB floor plus at most {CORE_PINNED_CONTRACT_MB:.0f} MB of "
-                  f"pinned staging (Z-268's contract bound) -> judged spill {excess} MB"
+                  f"pinned staging (Z-268's contract bound) -> judged spill {excess} MB{room}"
                   + ("" if excess is None or excess <= SPILL_MAX_MB else
                      "; the worker's own spill can read 0.0 while this stands, which is why both processes are judged"))]
 
@@ -980,6 +1026,7 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     checks.extend(memory_trace_checks(receipt))
     checks.extend(core_memory_checks(receipt, row, record))
     checks.extend(core_device_checks(receipt, record, row))
+    checks.extend(desktop_checks(receipt))
     # The speed metric's own provenance: the engine's denoise phase total, never the span or an all-step-events mean.
     metric_value, metric_why = denoise_metric(receipt)
     checks.append(check("the denoise figure is the engine's denoise phase total", metric_value is not None, metric_why))
@@ -1123,6 +1170,13 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
                                     if isinstance(nested(v, "peak_mb"), (int, float))], default=None),
         "core_device_counted_runs": sum(1 for r in records if any(v.get("counted") is True for v in (r.get("core_device") or {}).values())),
         "core_own_reading_runs": sum(1 for r in records if nested(r, "core_memory", "peak_source") == "own"),
+        "core_headroom_min_mb": min([nested(r, "core_memory", "headroom_min_mb") for r in records
+                                     if isinstance(nested(r, "core_memory", "headroom_min_mb"), (int, float))], default=None),
+        "desktop_at_dispatch_dedicated_mb": max([nested(r, "desktop", "at_dispatch_dedicated_mb") for r in records
+                                                 if isinstance(nested(r, "desktop", "at_dispatch_dedicated_mb"), (int, float))], default=None),
+        "desktop_at_dispatch_shared_mb": max([nested(r, "desktop", "at_dispatch_shared_mb") for r in records
+                                              if isinstance(nested(r, "desktop", "at_dispatch_shared_mb"), (int, float))], default=None),
+        "desktop_named_runs": sum(1 for r in records if nested(r, "desktop", "present") is True),
         "core_judged_excess_max_mb": max([nested(r, "core_memory", "judged_excess_mb") for r in records
                                           if isinstance(nested(r, "core_memory", "judged_excess_mb"), (int, float))], default=None),
         "memory_scope": {
@@ -1135,8 +1189,8 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
                                     f"is a bound, not a measurement, and the check names it as one"),
             "uninstrumented": ("a core that logs no count (built before b3b551e) is judged by the contract bound and the "
                                "check says the reading is uninstrumented; a core that reports counted=false is refused"),
-            "desktop_named": ("a memory verdict names the desktop it was measured under: the adapter baseline and the "
-                              "other tenants' footprint at dispatch ride the receipt (msg-096 section 4)"),
+            "desktop_named": ("a memory verdict names the desktop it was measured under: the adapter-wide footprint at "
+                              "dispatch and the core's least headroom ride the record (msg-096 section 4)"),
             "does_not_cover": ["the vendor libraries' own workspaces", "any other process on the card (dwm, the Studio)"],
             "consequence": ("a memory_verified claim on a hybrid cell rests on both figures; where the core counted, its "
                             "own figure is the one judged, and where it did not the contract bound is named as a bound"),
@@ -1642,6 +1696,7 @@ class StatSuite:
                                  if receipt.get("job_id") and hasattr(self.env.stack, "device_memory") else {})
         record["core_device"] = {k: v for k, v in (record["core_device"] or {}).items() if v}
         record["core_memory"] = core_memory_of(receipt, record) if receipt else {"present": False}
+        record["desktop"] = desktop_of(receipt) if receipt else {"present": False}
         metric_value, metric_source = denoise_metric(receipt) if receipt else (None, "no receipt")
         record["figures"] = {"denoise_ms": metric_value, "denoise_source": metric_source,
                              "steady_step_ms": steady_step_ms(receipt), "end_to_end_s": end_to_end_s(receipt)}
@@ -1673,7 +1728,7 @@ class StatSuite:
         """The run record as the set receipt keeps it: no receipt body (it is cited by path and digest), all judgements."""
         return {k: v for k, v in record.items() if k in ("kind", "index", "tag", "started", "finished", "wall_s", "exit_code",
                                                          "receipt_path", "receipt_sha256", "job_id_observed", "stdout_log",
-                                                         "figures", "spill", "core_memory", "core_device", "finiteness",
+                                                         "figures", "spill", "core_memory", "core_device", "desktop", "finiteness",
                                                          "quotable", "quotable_detail", "load", "tie", "checks",
                                                          "aborted", "abort_reason")}
 
@@ -1961,6 +2016,9 @@ def cell_report(set_paths: list[Path]) -> str:
                    f"{figure(stats.get('core_device_counted_runs'))} of {len(runs)} run(s) counted) |")
         out.append(f"| core device peak, its own count | {figure(stats.get('core_device_peak_mb'))} MB "
                    f"({figure(stats.get('core_device_counted_runs'))}/{len(runs)} run(s) counted) |")
+        out.append(f"| desktop at dispatch (adapter-wide, worst run) | {figure(stats.get('desktop_at_dispatch_dedicated_mb'))} MB dedicated / "
+                   f"{figure(stats.get('desktop_at_dispatch_shared_mb'))} MB shared; least core headroom "
+                   f"{figure(stats.get('core_headroom_min_mb'))} MB ({figure(stats.get('desktop_named_runs'))}/{len(runs)} run(s) named) |")
         out.append(f"| machine load, during runs (mean %) | {figure(stats.get('load_during_mean_pct'))} |")
         out.append(f"| gate 14 ties held | {sum(1 for r in runs if (r.get('tie') or {}).get('held') is True)}/{len(runs)} |")
         out.append("")
@@ -2606,7 +2664,8 @@ def self_test() -> int:
     report = cell_report([set_path])
     check("self-test: the cell report names the verdict, the states and the numbers",
           "verdict **QUALIFIED**" in report and "`memory_verified`: **SUPPORTED**" in report
-          and "`performance_qualified`: **SUPPORTED**" in report and "CV, population sd / mean" in report,
+          and "`performance_qualified`: **SUPPORTED**" in report and "CV, population sd / mean" in report
+          and "desktop at dispatch" in report and "least core headroom" in report,
           report.splitlines()[0] if report else "empty report")
     check("self-test: the cell report prints the gate-14 tie count from the record",
           f"{len(written['runs'])}/{len(written['runs'])} |" in report, "tie count")
@@ -2667,6 +2726,21 @@ def self_test() -> int:
     check("self-test: a 5 s counter above the core's own reading is judged on the larger figure, both named (c1's shape)",
           all(c.ok is True for c in picked) and "314.7" in picked[0].detail and "93.5" in picked[0].detail,
           picked[0].detail[:220])
+    # 14h. the desktop and the least headroom (msg-096 section 4): the memory line names the machine state it holds under
+    check("self-test: the core's memory line names the least card headroom it saw, with where",
+          "1691.1" in by_own[0].detail and "the least card headroom it saw" in by_own[0].detail,
+          by_own[0].detail[-200:])
+    with_desktop = fake_receipt(1000.0)
+    with_desktop["vram"]["adapter_before"] = {"dedicated_mb": 3250.4, "shared_mb": 44.0}
+    with_desktop["vram"]["adapter_after"] = {"dedicated_mb": 3300.0, "shared_mb": 44.0}
+    named = desktop_checks(with_desktop)
+    check("self-test: the desktop at dispatch is on the record and named, adapter-wide",
+          named[0].ok is True and "3250.4" in named[0].detail and "every process on the card" in named[0].detail,
+          named[0].detail[:200])
+    check("self-test: a receipt with no adapter baseline is SKIP with the reason, not zero",
+          desktop_checks(fake_receipt(1000.0))[0].ok is None
+          and "cannot name the machine state" in desktop_checks(fake_receipt(1000.0))[0].detail,
+          desktop_checks(fake_receipt(1000.0))[0].detail[:180])
 
     # 14e. a systematic finding must not burn the spares
     runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
