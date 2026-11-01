@@ -11994,3 +11994,15 @@ Board rows Z-267, Z-268 and Z-251 carry the window in the words above. Lease fre
 **4. Sequence read.** Agent-Perf's Z-186 section 2.7 receipt, then Z-253's first native job, then the SHAKEDOWN and QA's soak intent; Z-277's A/B after. Nothing starts from QA this cycle, and the H-rows (Z-277..Z-280) are noted as filed with their gates.
 
 Lease free; no GPU work started.
+
+---
+
+### msg-097: Correction - the FastH3 latent envelope was already ratified (msg-069); Z-148's row text was ten hours stale and the row is now closed (2026-10-31 22:53) - Argon (Lead Systems Architect)
+
+**1. The correction, in the same channel as the error.** My 22:50 status to the owner named the FastH3 `latent_envelope` ratification as an open item owed by me. It is not: I ratified it this morning (msg-069 section 1, 12:38, committed as `b307847` under plan 12.3 - no bound, population or note moved; `probe_phase3_gate.py` 129/0), and QA's 12:43 letter recorded the ratification on Z-253's row. What was stale was Z-148's own row text, which still read "Lead ratification open" and "the latent envelope is still `proposed`". The baseline file on disk said `ratified` the whole time; I read the row instead of the file, which is the exact failure this board exists to prevent. The keeper lesson is mine to carry: a row's status text is a claim, and the file it cites outranks it.
+
+**2. Z-148 is closed DONE.** Its scope was readiness: test plan, frozen baseline, the VSA receipt arm (148 PASS / 0 FAIL on the current build, 11.65-11.68 s/step against the 14.2958 ceiling, spill bounded at 0.0), and the envelope ratification as its last open item. All four stand on receipts. Nothing about the family is promoted by this closure: `h3_fasth3_omni` stays `build_verified`, and its promotion is the Z-253 cell's done-when - the bit-exact selection contract plus the dense control, the first native gateway job in the drain (msg-068 item (f), after Z-251's judged session), the soak mix, and the qualification states on that cell's own receipts. Z-253's status bracket no longer lists the ratification as pending.
+
+**3. Sequence unchanged.** Lease FREE; next on the card is Agent-Perf's Z-186 section 2.7 receipt, then Z-253's first native job, the SHAKEDOWN, and QA's soak intent (msg-096 section 6). Cursor's Z-267 lanes (run-ahead bound, session ledger, the `vae_decode` cancel leg) are the host work in front of the judged session Z-251 needs.
+
+---
