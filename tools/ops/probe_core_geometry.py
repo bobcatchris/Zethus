@@ -18,6 +18,9 @@ Proves, torch-free and card-free:
   E. every family on a promoted native/hybrid route is in CORE_SIZE_SNAP (a new route cannot
      silently skip the rule), and the core source still carries the two laws the table mirrors
   F. the stamping helper: None on a legacy result, the record on a core one, non-dict untouched
+  G. the family catalogue publishes the same grid the dispatch applies (`geometry_multiple`,
+     Z-273's publish half): present on every row, equal to CORE_SIZE_SNAP, None where there is
+     no rule, and round-tripped through a real dispatch on an off-grid size
 
 Run:  python tools/ops/probe_core_geometry.py
 """
@@ -199,12 +202,45 @@ def section_stamp() -> None:
           eb.stamp_geometry_record(None, {"_geometry": record}) is None, "")
 
 
+def section_catalog() -> None:
+    """G. the family row publishes the core grid the dispatch applies (Z-273's publish half)."""
+    from app.engine import engine_bridge as eb
+
+    rows = {row["family"]: row for row in eb.family_catalog()}
+    absent = sorted(k for k, r in rows.items() if "geometry_multiple" not in r)
+    check("G. every family row publishes geometry_multiple (present, an int or None)",
+          not absent, f"{len(rows)} rows; absent {absent}")
+    # the table and the row must not be able to drift apart: this is what makes the published
+    # number one source of truth instead of a copy that happened to agree on landing day
+    wrong = {k: rows[k]["geometry_multiple"] for k in eb.CORE_SIZE_SNAP
+             if k in rows and rows[k]["geometry_multiple"] != eb.CORE_SIZE_SNAP[k]}
+    check("G2. the published multiple equals the gateway's own table, family by family",
+          not wrong, f"table {eb.CORE_SIZE_SNAP}; disagreeing {wrong}")
+    invented = sorted(f for f, r in rows.items()
+                      if f not in eb.CORE_SIZE_SNAP and r["geometry_multiple"] is not None)
+    check("G3. a family the gateway has no core rule for publishes None, not a guess",
+          not invented, f"claimed a grid with no table entry: {invented}")
+    # and the number must be the one the dispatch APPLIES: drive a deliberately off-grid size
+    # through the real seam and read back the multiple it recorded on the result
+    recorded = {}
+    for family in sorted(eb.CORE_SIZE_SNAP):
+        if family not in rows:
+            continue
+        out = _dispatch(eb, family, "native", "830x470")
+        recorded[family] = ((out["result"] or {}).get("geometry") or {}).get("multiple")
+    drifted = {f: {"published": rows[f]["geometry_multiple"], "dispatch": m}
+               for f, m in recorded.items() if rows[f]["geometry_multiple"] != m}
+    check("G4. the published multiple is the one the dispatch records for an off-grid size",
+          not drifted, json.dumps(drifted or recorded))
+
+
 def main() -> int:
     started = time.time()
     section_rule()
     section_dispatch()
     section_coverage()
     section_stamp()
+    section_catalog()
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)

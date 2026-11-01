@@ -669,6 +669,18 @@ def family_catalog() -> list[dict]:
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
                           **({"shift": gen["shift"]} if gen.get("shift") is not None else {}),
                           "attention": config.attention_for(key)},
+             # Z-272/Z-273: the core's geometry grid for this family, in pixels a side
+             # (`CORE_SIZE_SNAP`). On a core-served route `dispatch_generate` rounds each side
+             # UP to it before any pre-stage encode runs, so a Studio preset that is off the
+             # grid is served a size it did not ask for (Z-273's 3-of-5 LTX presets).
+             # Publishing it on the family row keeps the Studio from hardcoding the table as
+             # a second source of truth (WorkBuddy's Z-273 open ask): the deck can warn BEFORE
+             # the render, with the same number the dispatch applies. ``None`` means the
+             # gateway applies no core geometry rule to this family - the size is left to the
+             # core's own refusal, and no warning is owed. This is the gateway's rule for the
+             # family, not a claim that the family is production-promoted: Z-253's cell raises
+             # its own route on its own receipts.
+             "geometry_multiple": CORE_SIZE_SNAP.get(key),
              # Z-193: TeaCache as a per-family capability. Measured (2026-10-31): the
              # field travels (messages.py tag 12 "B", ipc_messages.cpp:199/:235) and both
              # engines ignore it - the core's ipc_engine.cpp has no consumer and the
