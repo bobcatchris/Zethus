@@ -42,6 +42,17 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
   while another slice is mid-merge; the gatekeeper serializes `main`, so
   authors never wait on each other's *dirty trees* again — only on the
   merge queue, which is minutes, not hours.
+- **Unlink junctions before any worktree removal.** `git worktree remove`
+  FOLLOWS a junction inside the worktree and deletes what it points at
+  (Git for Windows 2.50.1; incident of 2026-11-01 emptied the shared
+  `Temp\build` that way). Before removing a worktree, list its reparse
+  points (`Get-ChildItem -Recurse -Depth 4 -Force | Where-Object {
+  $_.Attributes -band 'ReparsePoint' }`) and unlink each link itself
+  (`cmd /c rmdir <junction>`); only then remove the worktree.
+  `tools/ops/land.py` does this itself (`unlink_junctions`, probe:
+  `tools/ops/probe_land_junctions.py`). A recursive listing does not see
+  a junction's size - never size a tree you are about to delete without
+  the reparse check.
 - `BOARD.md`/`MAILBOX.md` edits are made on `main` by the coordinator and
   the gatekeeper only during the pilot (they remain shared-truth files;
   change 3 removes this exception).

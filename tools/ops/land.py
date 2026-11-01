@@ -208,6 +208,44 @@ def _is_junction(path: Path) -> bool:
         return False
 
 
+def _junctions_under(root: Path) -> list[tuple[Path, str]]:
+    """Every reparse point under `root`, with the target it points at. `git worktree remove` FOLLOWS a junction
+    inside the worktree and deletes what it points at (Git for Windows 2.50.1, incident of 2026-11-01) - a shared
+    `Temp\\build` or `node_modules` dies that way - so nothing removes a worktree before its links are unlinked.
+    A link is never descended into; the listing that sizes a tree does not see it either."""
+    found: list[tuple[Path, str]] = []
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        for name in list(dirnames):
+            path = base / name
+            if _is_junction(path) or path.is_symlink():
+                try:
+                    target = os.readlink(path)
+                except OSError:
+                    target = ""
+                found.append((path, target))
+                dirnames.remove(name)
+    return found
+
+
+def unlink_junctions(worktree: Path) -> list[tuple[Path, str]]:
+    """Unlink every junction inside `worktree` (removing a link never touches its target) and say which were
+    unlinked. The runner's own `frontend/node_modules` link is the known one; a slice's worktree can carry
+    others (`Temp\\build` is the shape that bit on 2026-11-01)."""
+    unlinked: list[tuple[Path, str]] = []
+    for path, target in _junctions_under(worktree):
+        try:
+            os.rmdir(path)
+            unlinked.append((path, target))
+        except OSError:
+            try:
+                os.unlink(path)
+                unlinked.append((path, target))
+            except OSError:
+                pass
+    return unlinked
+
+
 def make_worktree(repo: Path, work_root: Path, name: str, sha: str) -> Path:
     work_root.mkdir(parents=True, exist_ok=True)
     path = work_root / name
@@ -218,7 +256,7 @@ def make_worktree(repo: Path, work_root: Path, name: str, sha: str) -> Path:
 
 
 def drop_worktree(repo: Path, path: Path) -> None:
-    unlink_node_modules(path)
+    unlink_junctions(path)   # `git worktree remove` follows junctions and empties their targets: unlink first
     git(repo, "worktree", "remove", "--force", str(path))
     if path.exists():
         shutil.rmtree(path, onerror=_force_remove)
