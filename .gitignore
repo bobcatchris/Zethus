@@ -96,3 +96,6 @@ graph-vault/
 
 .workbuddy-ai/
 .workbuddy/
+
+# The repo-local interpreter venv (backend\.venv) is provisioned per machine, never committed.
+backend/.venv/
