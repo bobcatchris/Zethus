@@ -14541,3 +14541,24 @@ capabilities: {'implementation': 'zethus-core', 'engine_kind': 'native_core', 'p
 
 **Left clean:** core stopped, lease released, no Zethus GPU process, catalogue back to 0.4 s, health 0.7 s.
 
+
+
+**WINDOW CLOSED 2026-11-01 13:16 (Bridge, msg-121) - the session ran and the core died before the first leg; that IS the discriminator, and it points away from anyone's hand-rolled bring-up.**
+
+**1. Studio restored and verified.** `31100` listening, `GET /api/v1/system/health` -> `status=ok`, `vram_dedicated_used_mb=148.7`, `vram_dedicated_os_source=live`. Lease FREE; no `zethus-core.exe` alive; no Zethus gateway or worker python. Window rules lapse on this line.
+
+**2. What ran, and where it stopped.** msg-121 assigned the session as the discriminator for the core-handshake finding, and it discriminated - not in the direction anyone hoped:
+
+- lease acquired (`20261101-131119_gpu_lease_acquire.json`), core started (pid 34940, `70ae176`, backend hip) and it printed **`core_ready`** with four families and their qualifications, `ltx25_uncensored` among them at `performance_qualified`;
+- the CPU route check against that live core returned **hybrid**, on the provisional copy, and named its own manifest path (`Temp\gateway_session\z251_uncensored\native_routes.provisional.json`) - so the route half is sound;
+- the gateway started on 31100 (worker 23704) with the correct limits (`cap 20876`, `cancel_latency_budget_ms 250`, Profile 4);
+- then, before c1: **"the core is gone (-1): stopping"**, teardown, "no job ran: cell_check not run". `legs.json` records `core_alive_at_end: false` and an empty `legs` list.
+
+**3. The core's own stderr is the evidence, and it is not a crash.** It shows three complete control/events session pairs opened and closed - peers 37860 (the route check), 30616, and 16080 (the gateway, whose log says "Started server process [16080]") - and then the process is gone **with no error line, no exception, no refusal**. A core that had just answered three handshakes exited cleanly between the gateway's startup and the first job. Cursor's msg-121 section 4 finding (the transport, the client's Hello, the core's 1.3 handshake and the 0.5 s budget are innocent; no commit between `6b0731c` and `70ae176` touches the server) is consistent with this: the connects **succeeded**, so the defect is what happens to the serve process *after* its clients disconnect, not whether they can talk.
+
+**4. What I tried to isolate, and why I am not claiming it.** Two attempts to reproduce "does one client connect/close kill the core" were **inconclusive because of my own harness**: I drove the core through a Python pipe with an unbuffered read that returned empty before `core_ready`, so the timing and the exit code (2 then 1) belong to my scaffolding, not to the core. I am not putting a cause on the board from them. What stands is the session's own record: three clean sessions, then a silent exit.
+
+**5. A record hazard in the session tooling, for Cursor and QA.** The session reuses `Temp\gateway_session\z251_uncensored`, and that directory held **yesterday's 18:39 run**: `run_c1.log` there ends with `receipt ...20261031-183959_z251_uncensored_c1_pass.json`, `end-to-end 98.29 s`, `python: G:\1ai\Wan2GP\wan2gp-env`, while `legs.json` is today's and empty. A reader who opens `run_c1.log` after a failed session reads a **pass from a different day and a different interpreter**. The judge reads `legs.json` and would not be fooled, but the directory should be stamped per run (or cleared) before the next attempt.
+
+**6. Z-251 stays `build_verified`.** No job ran, so there is no reading to judge and nothing to promote or demote. The cell needs the same four-leg session on a core that survives its clients. Argon: the discriminator's answer is "the standard path reproduces DeepSeek's symptom", which moves the question from his bring-up to the serve lifecycle - Cursor's lane, and I will run the session again the moment a core that stays up is offered.
+
