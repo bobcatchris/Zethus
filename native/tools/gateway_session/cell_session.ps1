@@ -428,7 +428,15 @@ function Get-GpuLedger([string]$label) {
     } catch { return $unread }
 }
 
-$core = $null; $failed = $false
+function Get-CoreExitText([int]$code) {
+    # What an exit code means on this machine (msg-122, measured there): how a core ended is the first thing read now, not the last.
+    if ($code -eq -1) { return 'stopped from outside: Stop-Process -Force or a .NET Kill() leave -1' }
+    if ($code -eq 1) { return 'ended by taskkill (no /F needed to leave 1 on a process that took the close)' }
+    if ($code -eq 0) { return 'stopped itself: the SHUTDOWN command, a console event or a signal - the core stderr names which' }
+    return "crashed: 0x$($code.ToString('X8')) is an NT status, not a stop"
+}
+
+$core = $null; $coreOutFile = $null; $coreErrFile = $null; $coreOutCopy = $null; $coreErrCopy = $null; $failed = $false
 $legs = New-Object System.Collections.ArrayList
 $ledgers = New-Object System.Collections.ArrayList
 $healthViews = New-Object System.Collections.ArrayList
@@ -460,8 +468,23 @@ try {
     if ($Q6kArenaMb -ne '') { $env:ZETHUS_Q6K_ARENA_MB = $Q6kArenaMb }
     if (-not $NoArenaStats) { $env:ZETHUS_Q6K_ARENA_STATS = '1' }
     if ($gaugeDir) { $env:ZETHUS_POLL_GAUGE = $gaugeDir }
-    $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
-        -RedirectStandardOutput "$log\core_stdout.log" -RedirectStandardError "$log\core_stderr.log" -PassThru -WindowStyle Hidden
+    # The core starts console-less, in the soak's shape (msg-122): CreateNoWindow, both streams straight into the session's
+    # files, and the PID kept here is the only PID this session will ever stop. -WindowStyle Hidden still made a console
+    # window, and a console is a lifetime the launcher owns - the 13:11 session lost its core mid-run with no line anywhere
+    # saying why. What ended a core is read from its exit code now (Get-CoreExitText); a console close is no longer one of
+    # the ways.
+    $coreStart = New-Object System.Diagnostics.ProcessStartInfo
+    $coreStart.FileName = "$bin\zethus-core.exe"
+    $coreStart.Arguments = 'serve --backend hip --plugin-dir "' + $bin + '"'
+    $coreStart.UseShellExecute = $false
+    $coreStart.CreateNoWindow = $true
+    $coreStart.RedirectStandardOutput = $true
+    $coreStart.RedirectStandardError = $true
+    $coreOutFile = New-Object System.IO.FileStream("$log\core_stdout.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    $coreErrFile = New-Object System.IO.FileStream("$log\core_stderr.log", [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    try { $core = [System.Diagnostics.Process]::Start($coreStart) } catch { "the core did not start: $($_.Exception.Message)"; $failed = $true; exit 1 }
+    $coreOutCopy = $core.StandardOutput.BaseStream.CopyToAsync($coreOutFile)
+    $coreErrCopy = $core.StandardError.BaseStream.CopyToAsync($coreErrFile)
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     Remove-Item Env:ZETHUS_Q6K_ARENA_MB, Env:ZETHUS_Q6K_ARENA_STATS -ErrorAction SilentlyContinue
     Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
@@ -471,7 +494,7 @@ try {
     $ready = $false
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 1
-        if ($core.HasExited) { "core exited early: $($core.ExitCode)"; break }
+        if ($core.HasExited) { "core exited early: $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)"; break }
         if ((Get-Content "$log\core_stdout.log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
     }
     if (-not $ready) { "core did not become ready"; Get-Content "$log\core_stderr.log" -Tail 10; $failed = $true; exit 1 }
@@ -489,7 +512,7 @@ try {
     "--- gateway"
     if (-not (Start-Gateway)) { "gateway did not become healthy"; $failed = $true; exit 1 }
     foreach ($job in $plan) {
-        if ($core.HasExited) { "the core is gone ($($core.ExitCode)): stopping"; $failed = $true; break }
+        if ($core.HasExited) { "the core is gone (exit $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)): stopping"; $failed = $true; break }
         $jobTag = "${Tag}_$($job.id)"
         $runLog = "$log\run_$($job.id).log"
         "--- $($job.id) ($($job.kind)): $jobTag"
@@ -534,6 +557,9 @@ try {
     $recordErrors = New-Object System.Collections.ArrayList
     $coreAlive = $false; $shimLines = -1; $repoShaAfter = $null; $changedDuring = @()
     try { $coreAlive = -not $core.HasExited } catch { [void]$recordErrors.Add("core liveness: $($_.Exception.Message)") }
+    $coreExitCode = $null; $coreExitMeaning = ''
+    try { if ($core -and $core.HasExited) { $coreExitCode = $core.ExitCode; $coreExitMeaning = Get-CoreExitText $coreExitCode } }
+    catch { [void]$recordErrors.Add("core exit code: $($_.Exception.Message)") }
     $gwLog = Join-Path $root 'backend\logs\backend-31100.log'
     if (Test-Path -LiteralPath $gwLog) { $shimLines = @(Select-String -Path $gwLog -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count }
     else { [void]$recordErrors.Add("no gateway log at ${gwLog}: the shim lines cannot be counted") }
@@ -548,7 +574,7 @@ try {
     if ($recordErrors.Count -gt 0) { "the record has $($recordErrors.Count) failed read(s): $($recordErrors -join ' | ')"; $failed = $true }
     try {
         Write-Utf8 "$log\legs.json" (([ordered]@{ record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend)
-                core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
+                core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_exit_code = $coreExitCode; core_exit_meaning = $coreExitMeaning; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
                 code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; vae_cancel_at = $VaeCancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
                 zethus_env_cleared = @($zethusCleared)
                 geometry = $geometry
@@ -578,7 +604,16 @@ try {
 finally {
     "--- teardown"
     [void](Stop-Gateway)
-    if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+    if ($core) {
+        if ($core.HasExited) { "core exit: $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)" }
+        else {
+            Stop-Process -Id $core.Id -Force
+            [void]$core.WaitForExit(10000)
+            "core stopped by this session's teardown (exit $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode))"
+        }
+        foreach ($copy in @($coreOutCopy, $coreErrCopy)) { if ($copy) { try { [void]$copy.Wait(3000) } catch { } } }
+        foreach ($file in @($coreOutFile, $coreErrFile)) { if ($file) { try { $file.Dispose() } catch { } } }
+    }
     Start-Sleep -Seconds 2
     Copy-Item (Join-Path $root 'backend\logs\backend-31100.log') "$log\gateway.log" -ErrorAction SilentlyContinue
     $shimLines = @(Select-String -Path "$log\gateway.log" -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count

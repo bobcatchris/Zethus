@@ -2349,7 +2349,7 @@ def self_test(part: str = "all") -> int:
         verdict("the session takes the card's per-process ledger before each job's runner and straight after it (before the gateway's record of the job is read), and keeps every one in the record",
                 "function Get-GpuLedger" in code and "gpu_ledger.py" in code and 0 <= before_at < code.find("$legExit = Invoke-Runner") < after_at < code.find("$jobRecord = Get-JobRecord $receipt")
                 and "ledgers = @($ledgers)" in code, f"before at {before_at}, after at {after_at}")
-        start_at = code.find('$core = Start-Process -FilePath "$bin\\zethus-core.exe"')
+        start_at = code.find('$core = [System.Diagnostics.Process]::Start($coreStart)')
         verdict("the core, and only the core, is started with ZETHUS_POLL_GAUGE: it names the poll_gauge folder under the session's own log, is set after the lease and before the core starts, "
                 "and is taken out of this process right after (the gateway and the worker start later and never hold it), and -NoPollGauge is the only way it is left unset",
                 f"$gaugeDir = Join-Path $log '{GAUGE_DIR}'" in code and "if (-not $NoPollGauge) {" in code
@@ -2408,9 +2408,14 @@ def self_test(part: str = "all") -> int:
                 f"move at {moved_at}, lease at {lease_at}")
         record = re.search(r'(?s)Write-Utf8 "\$log\\legs\.json".*?legs = @\(\$legs\)', code)
         record_text = record.group(0) if record else ""
-        verdict("the session writes what the judge reads about itself into legs.json (core pid and liveness, freshness, routes digests, dirty files, shim lines, changes during)",
-                all(k in record_text for k in ("core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core", "repo_sha256_before", "repo_sha256_after", "provisional_sha256",
+        verdict("the session writes what the judge reads about itself into legs.json (core pid and liveness, how the core ended, freshness, routes digests, dirty files, shim lines, changes during)",
+                all(k in record_text for k in ("core_pid", "core_alive_at_end", "core_exit_code", "core_exit_meaning", "core_freshness_exit", "allow_stale_core", "repo_sha256_before", "repo_sha256_after", "provisional_sha256",
                                                "dirty_files", "shim_lines", "code_changed_during", "cancel_at", "head", "geometry", "legs")))
+        verdict("the core starts console-less in the soak's shape (msg-122: CreateNoWindow, both streams into the session's files, the started PID the one the teardown stops), "
+                "and how it ended is printed with its meaning rather than discovered later",
+                "New-Object System.Diagnostics.ProcessStartInfo" in code and "CreateNoWindow = $true" in code
+                and "CopyToAsync" in code and "core exit: $($core.ExitCode) - $(Get-CoreExitText $core.ExitCode)" in code
+                and "stopped from outside" in code, "the launch shape or the exit-code printing moved")
         verdict("the gateway reads the provisional table: ZETHUS_NATIVE_ROUTES is set before the route check and before the gateway starts, and a failed route check ends the session",
                 0 <= code.find("$env:ZETHUS_NATIVE_ROUTES = $provFile") < code.find("route_check.py") < code.find("if (-not (Start-Gateway))")
                 and re.search(r"if \(\$routeExit -ne 0\) \{[^}]*exit 1", code) is not None)
@@ -2494,6 +2499,7 @@ def self_test(part: str = "all") -> int:
                     ledger_adds += f"[void]$ledgers.Add((Get-Content -LiteralPath '{ledger_file}' -Raw | ConvertFrom-Json))\n"
                 ps = (f"$log = '{log_dir}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'cmd_ps'; $root = '{root}'; $head = '{session['head']}'\n"
                       f"$dirtyBackend = @(); $core = [pscustomobject]@{{ Id = {session['core_pid']} }}; $coreStarted = '2026-10-31T17:00:00.0000000+00:00'; $coreAlive = $true\n"
+                      "$coreExitCode = -1; $coreExitMeaning = 'stopped from outside: Stop-Process -Force or a .NET Kill() leave -1'\n"
                       "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $VaeCancelAt = 'vae_decode:1'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
                       f"$geometry = [ordered]@{{ baseline = '{session['geometry']['baseline']}'; requested = '{session['geometry']['requested']}'; multiple = {CORE_SIZE_MULTIPLE} }}\n"
                       f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
@@ -2505,6 +2511,7 @@ def self_test(part: str = "all") -> int:
                 written = json.loads(legs_path.read_text(encoding="utf-8")) if legs_path.is_file() else {}
                 verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, four legs, eight ledgers as the session reads them back from their files, both cancel triggers)",
                         made_json.returncode == 0 and written.get("dirty_files") == [] and written.get("code_changed_during") == [] and written.get("core_alive_at_end") is True
+                        and written.get("core_exit_code") == -1 and (written.get("core_exit_meaning") or "").startswith("stopped from outside")
                         and written.get("allow_stale_core") is False and written.get("shim_lines") == 0 and written.get("core_pid") == session["core_pid"]
                         and written.get("cancel_at") == "denoise:3" and written.get("vae_cancel_at") == VAE_CANCEL_AT
                         and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 4 and written.get("head") == session["head"]
