@@ -28,8 +28,8 @@ gateway builds for that family's model id, so what runs is what the product woul
 
 usage: h3_gateway_check.py [--family h3_fl2va|h3_fasth3_omni] [--real] [--poststage] [--keyframes none|first|last|both]
                            [--attention MODE] [--watch S] [--join S] [--frames N] [--resolution WxH] [--steps N] [--seed N]
-                           [--cancel-after-steps N] [--cancel-delay-ms MS] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]
-                           [--rehearsal-claim]"""
+                           [--cancel-after-steps N] [--cancel-delay-ms MS] [--timeout S] [--job-id ID] [--pipe-base BASE] [--tag TAG] [--keep]
+                           [--core PATH] [--rehearsal-claim]"""
 import argparse
 import base64
 import inspect
@@ -87,6 +87,9 @@ ap.add_argument("--cancel-delay-ms", type=float, default=0.0,
                      "in the step the cancel arrives, and the step boundary is only one of those places")
 ap.add_argument("--timeout", type=float, default=1500.0, help="--real: seconds the whole dispatch may take")
 ap.add_argument("--job-id", default="")
+ap.add_argument("--pipe-base", default="",
+                help="the core's pipe base (default zethus-h3gate, zethus-h3real with --real). A standing probe passes its own, with its own "
+                     "--job-id, so that two runs on one machine do not meet on one pair of pipes or one staging directory")
 ap.add_argument("--tag", default="z146_h3_direct")
 ap.add_argument("--keep", action="store_true", help="leave the scratch directory (claims, routes) behind")
 ap.add_argument("--rehearsal-claim", action="store_true",
@@ -109,7 +112,7 @@ MODEL, _family_frames, _family_anchor, STEP_NOTE = FAMILIES[FAMILY]
 if not args.frames:
     args.frames = _family_frames
 ANCHOR = args.anchor or _family_anchor
-BASE = "zethus-h3real" if args.real else "zethus-h3gate"
+BASE = args.pipe_base or ("zethus-h3real" if args.real else "zethus-h3gate")
 JOB_ID = args.job_id or ("h3-e2e" if args.real else "h3-gate-check")
 PROMPT = ("a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, "
           "warm rim light, fine dust in the air")
@@ -416,9 +419,9 @@ try:
     will_run_poststage = any(component in ("video_vae", "audio_vae") for component in components)
     print(f"--- dispatch_generate runs the VAE post-stage for this return value: {will_run_poststage} "
           f"(it reads staged['hybrid_components'] = {components}; the route table's own list is not consulted)")
-    staged_dir = Path((prestage_seen.get("staging") or {}).get("dir") or "")
-    if staged_dir.is_dir():
-        print("  staged files:", sorted(p.name for p in staged_dir.iterdir()))
+    staged_name = (prestage_seen.get("staging") or {}).get("dir")       # no name, no staging: Path("") is the working directory, and its files are not staged files
+    if staged_name and Path(staged_name).is_dir():
+        print("  staged files:", sorted(p.name for p in Path(staged_name).iterdir()))
     print("OUTCOME:", verdict.get("outcome", "no outcome (the dispatch thread is still running)"))
     refused = str(verdict.get("outcome", "")).startswith("JobRejected")
     print("DOOR:", "REFUSED" if refused else ("ADMITTED" if verdict["admitted"] else "NOT ADMITTED"))
