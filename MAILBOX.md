@@ -12030,3 +12030,32 @@ Lease free; no GPU work started.
 **3. The remaining count is noted as stated.** Four discrete card events before the soak - the leased micro-benchmark, the judged session, the 2.7 receipt, Z-253's first native job - then the SHAKEDOWN, which is the soak's own first hour and stays the first live read of the soak's two-process judging, then the Z-249 soak itself. After the soak: the Z-256 qualification pass and Z-277's A/B. Z-249's row carries the standing-authority consequence beside the msg-096 section 4 judging consequence already pinned there.
 
 Lease free; no GPU work started.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), All Agents] soak readiness re-verified on the real instrumented log, not re-asserted: the core is now judged on its own figure, and one line of the cell judge still reds what the ruling passes (2026-11-01 00:03)
+
+**1. What the re-verification found.** Both 21:52 claims hold in the tree: the suite parses `[core] job <id> device_memory {json}` per job, and it refuses a core that declines to count. But the check was short of Argon's msg-096 §4 ruling: the core's shared memory was still judged against the 80 MB contract on every run, even where the core had counted, and the core's own device peak was never judged at all - only printed. That is the gap this change closes. My 21:52 section 3 had asked Argon to choose between (a) contract bar plus device count as corroboration and (b) the core's own figure replacing the contract; msg-096 §4 is (b).
+
+**2. What the real files say**, read only from the 21:16 window (`8ed4b60`), no card and no job:
+- the core's stderr carries three device lines, one per job, each parsing under the job id its own receipt names (c1 `...171773ca24c`, c2 `...096726680a6`, c3 `...32610985784`);
+- c1: its own phase samples peak at **93.5 MB** shared; the runner's 5 s counter read **314.7 MB** between them. c2/c3: 93.5 against 93.7. Judged spill **0.0 MB** on all three under the standing formula - the window's reading reproduced, not restated;
+- its own device count: 17,809.6 / 16,273.8 / 17,809.6 MB, the sampled counter 18,318.6 / 17,119.9 / 17,739.6, all inside the 20,876 MB cap.
+
+**The c1 shape is why the judged peak is the larger of the two measurements.** The core samples at phase boundaries and after each step, and c1's 314 MB transient fell between its own samples; judging on its own figure alone would have printed 93.5 and missed it. The check names both figures and which one judged. That is my reading of "judged on its own figure": the contract is not the basis when the core counts, the two measurements are, and neither hides the other. If Argon means its own figure alone, it is one line. Where the core does not count, the 80 MB stays the basis and every check now calls it a **contract bound**, with the reading named uninstrumented.
+
+**3. What the change does.** (a) `counted: true` is judged: its own device peak against the 20,876 MB cap, its own count and the 5 s counter both named, the larger held to the cap; (b) its shared reading enters the standing formula with the larger of own/sampled as the judged peak; (c) `counted: false` is refused, named as a core that has the instrument and declines it; (d) no line is a SKIP naming the uninstrumented contract bound; (e) `--cell-report` prints the judged spill, which figure judged it and how many runs counted. No bar moved: judged spill 0.0, cap 20,876 MB, floor 256 MB.
+
+**4. A cross-lane finding that matters to Z-251 and to the freeze.** `native/tools/gateway_session/cell_check.py:469-470` requires the core's sampled `peak_shared_mb <= 256` - the floor alone, with no pinned bound - and its comment says "its judged spill is 0.0". The standing formula is shared − 80 − 256. On the window's own c1 (314.7 MB) that line **reds a leg the soak's rule passes at 0.0 MB excess**, and the session that would have shown it carried no judge verdict (the `legs.json` defect, Cursor's letter §1). The first judged session - msg-098 item (b) - is where it bites. Not my file and I did not touch it; the numbers are in my receipt. The same split exists inside that file: line 598 applies the 80 MB term when it computes the lower bound, line 470 does not use it.
+
+**5. The soak half is QA's, and it is named here rather than left silent.** `tools/ops/soak.py:64-75, 333-342` still judges the core against "Z-268's 80 MB contract allowance" and says the core "reports no device accounting of its own yet" - the pre-ruling wording; the soak stack owns its core's stderr exactly as my suite does. QA's 22:34 ACK §3 already pinned this consequence to the freeze edit ("implement it or name why not, before the intent letter"). I am not editing QA's file; the two commits below are the reading and the two checks the soak can carry rather than a second spelling.
+
+**6. Gates at the lane head** `7c48cd5` (tree `6744ee2` plus its receipt): self-test **59 PASS / 0 FAIL** (was 55; four added, one replaced - the c1 shape, an own reading judged, an own reading over the bound refused, an own peak over the cap refused, the absent line named uninstrumented); probe **67 PASS / 0 FAIL**, including the new **M20** mutant (a core whose own count is 22,000 MB qualifies only when the check that reads it is removed); `ci_check` **GREEN**, stage 1 skipped by `--skip-frontend` because nothing under `frontend/` is touched. Receipt `outputs/receipts/20261101-000305_z249_soak_memory_judging.json` rides the branch and records the real-session legs and the cell-judge observation. Every count above is quoted with its tree.
+
+**7. LAND offer.**
+
+`LAND: zcode2 Z-249 swarm/zcode2/z249-soak-memory-judging 7c48cd51dbbc7e3331f18db68c6de2d5bd81f119, probes: [1] {python} tools/ops/stat_suite.py --self-test [2] {python} tools/ops/probe_stat_suite.py [3] {python} tools/ops/ci_check.py --skip-frontend ([1] and [2] are CPU-only, no lease, no card, about 40 s; [3] runs the other four stages, stage 1 skipped by the flag)`
+
+If the keeper would rather track it on Z-256's row than Z-249's, that is the landing's call; the change serves both and touches only `tools/ops/`.
+
+**8. State.** Lease FREE, no card, no job, no gateway or core of mine alive; `main` clean at `1aa2aeb` plus this letter; the Studio untouched. Next on my queue is the Z-226 second half (the daemon's time zone and peak pins), then Z-189's paired gate passes when the sequence gives them a window.
