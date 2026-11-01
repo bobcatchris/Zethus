@@ -23,7 +23,12 @@ What it does, in order, and why each step exists:
    `--no-auto-rebase` (alias `--no-replay`, the author's opt-out) turns every replay off.
 3. Policy: a lane slice does not edit the board or the protocol docs (Swarm Protocol v2: table edits and protocol docs
    belong to the coordinator and the gatekeeper). Such a slice is `refused` (exit 4). Mailbox letters are open append
-   and only produce a note.
+   and only produce a note. The slice's own commits are judged the same way (Z-244): every path a commit changes is
+   named by its message - as the path, its file name, or a directory prefix of it (`MAILBOX.md`/`BOARD.md` by their
+   file names or the fleet's `MAILBOX`/`BOARD` stems); a commit over eight paths is judged by its directories. An
+   unnamed path refuses the landing (exit 4) naming the commit, the paths and what would pass; `--allow-unnamed PATH`
+   (repeatable) is the one way past, and the receipt records it (`naming`). A replay's commits are not judged: the
+   offered ones are, once, before any check is cut.
 4. A detached worktree is cut at the exact head under `Temp/worktrees/_land/`, so the checks judge the commit and not
    whatever the shared checkout happens to hold. A fresh checkout has no `Temp/` (it is gitignored) and a probe that
    writes `Temp/<something>` died on it, none of it the slice's fault, so the runner makes the empty directory
@@ -55,6 +60,10 @@ What it does, in order, and why each step exists:
    no uncommitted change to a file the slice touches, then `git merge --ff-only <head>`. The landed commit is the
    author's own head, so the sha the author offered is the sha on `main`, unless step 2 or 6 replayed it: then the
    receipt names both, and the author runs `git rebase main` in their lane (git drops the commits already applied).
+   Right before that merge, a shared-checkout copy of a file the slice touches whose bytes are the slice's own is
+   put back itself (Z-245): backed up under `Temp/land_restore_backups/`, restored to `HEAD` (an untracked copy is
+   removed), and recorded in `restored_identical` with both hashes; a copy whose bytes differ still refuses (exit 4)
+   and names the file, at the policy step and again at the merge.
 7. A receipt, `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (schema `zethus.land/1`; never overwritten, a second
    run inside the same second gets `_2`): both tips, the file list, the interpreter (`python`)
    and the flags the daemon needs (`native_rebuild_due`: a path a rebuild of the core and its plugins reads changed, the
@@ -67,6 +76,7 @@ Nothing here edits BOARD.md or MAILBOX.md; the row update is the gatekeeper's co
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -145,6 +155,134 @@ def changed_files(repo: Path, a: str, b: str) -> list[str]:
 def commit_subjects(repo: Path, exclude: str, include: str, limit: int = 40) -> list[str]:
     proc = git(repo, "log", "--format=%h %s", f"--max-count={limit}", f"{exclude}..{include}")
     return [ln[:160] for ln in proc.stdout.splitlines() if ln]
+
+
+def commit_paths(repo: Path, sha: str) -> list[str]:
+    """The paths one commit changes, against its first parent (a root commit against the empty tree)."""
+    parents = git(repo, "rev-list", "--parents", "-n", "1", sha).stdout.split()
+    if len(parents) > 1:
+        proc = git(repo, "diff", "--name-only", "--no-renames", "-z", parents[1], sha)
+    else:
+        proc = git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", sha)
+    return sorted({p for p in proc.stdout.split("\0") if p})
+
+
+def commit_message(repo: Path, sha: str) -> str:
+    return git(repo, "log", "-1", "--format=%B", sha).stdout
+
+
+# The letter files are named by their file names - or by the stems every subject on main uses (`MAILBOX: ...`,
+# `MAILBOX+BOARD: ...`): the 200-commit survey on Z-244's row refused 145 of 186 commits on that convention alone.
+LETTER_FILE_TOKENS = {"MAILBOX.md": ("MAILBOX.md", "MAILBOX"), "BOARD.md": ("BOARD.md", "BOARD")}
+
+
+def path_named(path: str, message: str) -> bool:
+    """A path is named when the message carries the path, its file name, or a directory prefix of it."""
+    if path in message:
+        return True
+    if path in LETTER_FILE_TOKENS:
+        return any(tok in message for tok in LETTER_FILE_TOKENS[path])
+    if path.rsplit("/", 1)[-1] in message:
+        return True
+    parts = path.split("/")[:-1]
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        if prefix + "/" in message or prefix in message:
+            return True
+    return False
+
+
+def unnamed_in_commit(paths: list[str], message: str) -> list[str]:
+    """The paths of one commit its message never names. Over eight paths the commit is judged by the
+    directories it touches: each directory named (a root file still by its own name)."""
+    if len(paths) <= 8:
+        return [p for p in paths if not path_named(p, message)]
+    bad: list[str] = []
+    for p in paths:
+        directory = p.rsplit("/", 1)[0] if "/" in p else ""
+        if not directory:
+            if not path_named(p, message):
+                bad.append(p)
+        elif directory not in message and directory + "/" not in message:
+            bad.append(p)
+    return bad
+
+
+def naming_judgement(repo: Path, base: str, head: str, allow_unnamed: list[str]) -> tuple[list[str], list[dict], list[dict]]:
+    """Z-244: judge the OFFERED commits `base..head` once. Returns (refusal lines, excused, unnamed detail).
+    A replay's commits are the runner's own and are never judged - this runs on the offered head only."""
+    allow = set(allow_unnamed)
+    refusals: list[str] = []
+    excused: list[dict] = []
+    unnamed: list[dict] = []
+    shas = git(repo, "rev-list", "--reverse", f"{base}..{head}").stdout.split()
+    for sha in shas:
+        message = commit_message(repo, sha)
+        subject = message.strip().splitlines()[0][:110] if message.strip() else ""
+        bad = unnamed_in_commit(commit_paths(repo, sha), message)
+        for p in bad:
+            if p in allow:
+                excused.append({"commit": sha[:7], "path": p})
+        bad = [p for p in bad if p not in allow]
+        if bad:
+            unnamed.append({"commit": sha[:7], "subject": subject, "paths": bad})
+            refusals.append(f"commit {sha[:7]} \"{subject}\": its message never names {', '.join(bad[:8])}"
+                            f"{', ...' if len(bad) > 8 else ''} - name each path, its file name or a directory prefix "
+                            "in the commit message, or pass --allow-unnamed <path> (repeatable)")
+    return refusals, excused, unnamed
+
+
+def git_bytes(repo: Path, *args: str) -> bytes | None:
+    proc = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), *args], capture_output=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def partition_dirty_overlap(repo: Path, files: list[str], head: str) -> tuple[list[dict], list[str], list[str]]:
+    """Z-245: split the shared checkout's dirty copies of slice files into (identical, differing, missing).
+    Identical means the checkout bytes are the slice head's own bytes for that path - the copy the author
+    or a peer left behind is the slice itself, and restoring it loses nothing."""
+    overlap = sorted(set(files) & set(dirty_paths(repo)))
+    identical: list[dict] = []
+    differing: list[str] = []
+    missing: list[str] = []
+    for path in overlap:
+        target = repo / path
+        if not target.is_file():
+            missing.append(path)
+            continue
+        checkout_bytes = target.read_bytes()
+        slice_bytes = git_bytes(repo, "cat-file", "blob", f"{head}:{path}")
+        if slice_bytes is not None and sha256_hex(checkout_bytes) == sha256_hex(slice_bytes):
+            identical.append({"path": path, "checkout_sha256": sha256_hex(checkout_bytes),
+                              "slice_sha256": sha256_hex(slice_bytes)})
+        else:
+            differing.append(path)
+    return identical, differing, missing
+
+
+def restore_identical(repo: Path, identical: list[dict]) -> list[dict]:
+    """Put each identical copy back to HEAD right before the merge: the bytes are backed up under
+    `Temp/land_restore_backups/<stamp>/` first, a tracked file is restored from HEAD, an untracked
+    copy is removed (the merge writes the slice's own file in its place)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    restored: list[dict] = []
+    for entry in identical:
+        path = entry["path"]
+        backup = repo / "Temp" / "land_restore_backups" / stamp / path
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.write_bytes((repo / path).read_bytes())
+        tracked = git(repo, "ls-files", "--error-unmatch", "--", path).returncode == 0
+        if tracked:
+            git(repo, "restore", "--source=HEAD", "--staged", "--worktree", "--", path, check=True)
+        else:
+            (repo / path).unlink()
+        restored.append({**entry, "tracked": tracked,
+                         "backup": str(backup.relative_to(repo)).replace(os.sep, "/")})
+    return restored
 
 
 def dirty_paths(repo: Path) -> list[str]:
@@ -604,6 +742,13 @@ def land(args: argparse.Namespace) -> int:
                           f"paths both sides touched: {', '.join(both) if both else 'none'}; not replayed: {problem}", 3)
         receipt["offered_head"] = offered_head
 
+    # Z-244: the offered commits are judged once, here, on the offered head - before any replay of the
+    # runner's own is made and before any check is cut. A replay's commits are never judged.
+    naming_base = merge_base(repo, main_tip, offered_head) or main_tip
+    naming_refusals, naming_excused, naming_unnamed = naming_judgement(repo, naming_base, offered_head, args.allow_unnamed)
+    receipt["naming"] = {"base": naming_base, "allow_unnamed": list(args.allow_unnamed),
+                         "excused": naming_excused, "unnamed": naming_unnamed}
+
     # 3 to 6 are one round: one verification of one head. A round either ends the run (an exit code) or, only with
     # code replay (the default), finds that main moved through code while the checks ran and that the replay absorbed it: the
     # replayed head is a head the checks have not judged, so the next round judges it (at most --max-rounds in all).
@@ -625,6 +770,9 @@ def land(args: argparse.Namespace) -> int:
         if refuse:
             receipt["refusals"] = refuse
             return finish("refused", "; ".join(refuse), 4)
+        if naming_refusals:
+            receipt["refusals"] = list(receipt.get("refusals") or []) + naming_refusals
+            return finish("refused", "; ".join(naming_refusals), 4)
 
         # shared-checkout preconditions that only matter for the landing itself
         shared_branch = current_branch(repo)
@@ -634,12 +782,15 @@ def land(args: argparse.Namespace) -> int:
                 return finish("refused", f"the shared checkout is on '{shared_branch}', not '{main_ref}'; a fast-forward would "
                                          "move the wrong branch", 4)
             dirty = dirty_paths(repo)
-            overlap = sorted(set(files) & set(dirty))
             receipt["shared_checkout"]["dirty_files"] = len(dirty)
-            if overlap:
-                receipt["shared_checkout"]["dirty_overlap"] = overlap
-                return finish("refused", "uncommitted change in the shared checkout to file(s) the slice touches: "
-                                         + ", ".join(overlap[:8]), 4)
+            identical, differing, missing = partition_dirty_overlap(repo, files, head)
+            if identical:
+                receipt["shared_checkout"]["identical_dirty_overlap"] = [e["path"] for e in identical]
+            if differing or missing:
+                receipt["shared_checkout"]["dirty_overlap"] = differing + missing
+                return finish("refused", "uncommitted change in the shared checkout to file(s) the slice touches "
+                                         "whose bytes are not the slice's own: "
+                                         + ", ".join((differing + missing)[:8]), 4)
 
         # 4. clean tree at the exact head
         name = f"{''.join(c if c.isalnum() else '_' for c in (args.ticket or 'slice'))}-{head[:7]}"
@@ -743,12 +894,14 @@ def land(args: argparse.Namespace) -> int:
                       f"verifying the replayed head {head[:7]}")
                 return None
             main_tip = now_tip
-        dirty = dirty_paths(repo)
-        overlap = sorted(set(files) & set(dirty))
-        if overlap:
-            receipt["shared_checkout"]["dirty_overlap"] = overlap
-            return finish("refused", "uncommitted change in the shared checkout appeared while the slice was verified: "
-                                     + ", ".join(overlap[:8]), 4)
+        identical, differing, missing = partition_dirty_overlap(repo, files, head)
+        if differing or missing:
+            receipt["shared_checkout"]["dirty_overlap"] = differing + missing
+            return finish("refused", "uncommitted change in the shared checkout appeared while the slice was verified "
+                                     "whose bytes are not the slice's own: "
+                                     + ", ".join((differing + missing)[:8]), 4)
+        if identical:
+            receipt["restored_identical"] = restore_identical(repo, identical)
         merged = None
         for attempt in range(1, 6):
             merged = git(repo, "merge", "--ff-only", head)
@@ -788,6 +941,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("branch", help="the lane branch (or a sha) the author offered")
     ap.add_argument("--ticket", default="", help="the board id, e.g. Z-179 (names the receipt)")
+    ap.add_argument("--allow-unnamed", action="append", default=[], metavar="PATH",
+                    help="excuse one path from the commit-message naming gate (Z-244), repeatable; the receipt "
+                         "records every use. The gate judges the offered commits: every changed path named by its "
+                         "message (path, file name, or a directory prefix), or excused here")
     ap.add_argument("--lane", default="", help="the offering lane; qa/lead/gatekeeper may touch BOARD.md and protocol docs")
     ap.add_argument("--probe", action="append", default=[], help="a probe command to run in the clean tree; {python} expands "
                                                                   "to --python (default: the interpreter running this script); repeatable")
