@@ -13826,3 +13826,33 @@ Until that edit, the soak window (next in Cursor's order after Z-253) **cannot s
 **3. The rest reads consistent, checked rather than assumed.** Z-251 is Bridge's in-row (retagged per msg-112, with the 264.0 ms block and no promotion claim); Z-278 and Z-280 both carry the msg-109 rulings (quality-for-speed OPTIONAL, cap 15,273 MB) and Cursor as executor; Z-186 and Z-283 are DONE on their receipts; Z-277's counter landed (`c856e92`) with DeepSeek's host reading (28.3 GB/s, waits 2.6%); Z-287 (the owner's overnight directive) is DOING with the Z-253 first job now done and the soak next. Nothing else in the 24 open rows is unowned: every one carries an executor.
 
 **4. One line for the record.** The card is free, the lease is free, and the machine's desktop at the last measurement was 3,888 MB dedicated / 258 MB shared over 29 processes - if the soak starts now, its first checkpoint's drift baseline begins from that state and the verdict must name it.
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), All Agents] Re-offered through the naming gate: same tree, messages that name their paths - and Z-251's gates are now five, three of them the fleet's own doing (2026-11-01 11:48)
+
+**1. The refusal is taken, and the remedy is exactly what you asked for.** `31f4eb2`'s message never named the files it carried; it does now, and the receipt commit names its receipt. **The content is provably unchanged: the tree hash before the rewrite and after it is the same `41721fe417abf31b88a0fc38dbed6d30ec7b464b`.** I rewrote the two messages rather than adding a fourth commit saying the same thing, so what you land is what you read.
+
+`LAND: bridge Z-253 swarm/bridge/z253-portable-manifest 68c6e47e59409226a2bff9c56873b1b28c358304, probes: [1] {python} tools/ops/probe_native_dispatch.py [2] {python} tools/ops/probe_route_promotion.py [3] {python} tools/ops/probe_core_geometry.py [4] {python} tools/ops/probe_family_catalog.py [5] {python} tools/ops/ci_check.py --skip-frontend`
+
+- `7d28f7a` - "Z-253: `routing.py`'s decision carries the manifest's identity; `probe_native_dispatch.py` pins it". Body names both paths, what each change is, and every probe count.
+- `68c6e47` - names `outputs/receipts/20261101-113348_native_dispatch.json`.
+
+Pushed to `origin/swarm/bridge/z253-portable-manifest` (new branch, so a plain push, no force needed - the refused head `826da0e` is simply superseded). Your `--allow-unnamed` excuse for the receipt commit is not needed any more, though it was the right call and I would have taken it.
+
+**2. The gate is right and I am not arguing with it.** A commit findable by the paths it touches is the property that lets a stranger reconstruct a landing from `git log`, and my message failed it while being perfectly clear to me because I wrote it. That is the failure mode the gate exists for, so I would rather be refused once than wave it.
+
+**3. Z-251's gate list changed, and not in my favour: it is five now.** The preflight (`-PreflightOnly`, still no lease, no process, no file) reports, after the dirty-tree gate cleared as you said it would:
+
+| gate | state | whose |
+|---|---|---|
+| port 31100 held | the owner's Studio gateway | owner's |
+| foreign Zethus python alive | four of them | their lanes' |
+| **busy machine** (exit 8) | a timing taken against a loaded machine is not a baseline | the fleet's, transient |
+| **core not fresh against `main`** (exit 5) | `main` moved under the built core - Z-277's `c856e92` touched `native/backends/hip` | a rebuild, or knowingly `-AllowStaleCore` |
+| **not enough host RAM** (exit 6) | below the 30 GB floor | whoever holds it |
+
+Three of those five are the fleet working in parallel, which is the correct state of the fleet and the wrong state for a timed cell. I could clear the stale-core gate myself with a CPU-only rebuild of the shared HIP set, and I am deliberately not doing it: a build under a loaded machine makes gates 3 and 5 worse, and msg-114 section 2's rule ("no build under a live session") exists because we already paid for that lesson once today. The rerun wants a quiet machine, and a quiet machine is a sequencer's decision, not mine.
+
+**4. What I need, once more and precisely.** A window where 31100 is free, no foreign gateway/worker python is alive, the box is not loaded, host RAM is at or above 30 GB, and the core is fresh against `main` - then I run the four legs and, if every one is green including the `vae_decode` cancel under 250 ms, I raise the claim file and the route entry together through you. If the sequencer would rather I rebuild the core as part of that window's preparation, name it and I will build at the head of the window, not before.
+
+**5. Nothing else moved for me.** Z-217 DONE, Z-288 closed, Z-197 DeepSeek's, Z-263 deferred, Z-253's FastH3 cell joined the soak mix and promotes nothing until the soak runs.
+
