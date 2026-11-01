@@ -778,6 +778,13 @@ def build_synthetic(root: Path, baseline: dict, repo_table: dict, manifest: dict
     """A clean three-job session on disk under `root`: legs.json, post.json, three receipts shaped like the runner's, the retained latents, a clip, the merged receipts, the gate logs,
     the reference, the core's log, the poll gauge, the tables. Returns legs.json's path. The baseline written is the real one with the anchor shapes made tiny."""
     run, session = root / "run", root / "session"
+    # The fixture's premise is the family's first native session: an entry below the table's floor, lowered for the one
+    # run. The live entry has since earned e2e_verified (msg-119) and floor_copy rightly refuses it, so the copy the
+    # fixture writes stamps the entry build_verified - the state that session ran under - whatever the repository's
+    # entry reads today (the in-tree scenarios judge the promoted world). Deriving the fixture from the live state is
+    # what broke this self-test at the promotion (Z-296, the Z-291 cure).
+    repo_table = copy.deepcopy(repo_table)
+    lc.route_entry(repo_table, KEY)["qualification"] = "build_verified"
     bl = copy.deepcopy(baseline)
     bl["anchor"]["video_latent_shape"], bl["anchor"]["audio_latent_shape"] = list(TINY["video"]), list(TINY["audio"])
     frozen = bl["frozen"]
@@ -1431,9 +1438,13 @@ def self_test(part: str = "all") -> int:
 
         floor0 = copy.deepcopy(repo_table)
         floor0["minimum_qualification"] = "build_verified"        # a table whose floor is the bottom rung: nothing to promote, every stamp reaches it
+        unpromoted = copy.deepcopy(repo_table)
+        for r in unpromoted["routes"]:
+            if r["family"] == KEY:
+                r["qualification"] = "build_verified"             # the entry before it earned the floor (msg-119's world is `promoted` above; the live table no longer supplies this premise, Z-296)
         run("in-tree after the promotion (the entry, the claim and the stamp all e2e_verified) passes", None, lambda b: to_in_tree(b, promoted))
         run("in-tree with the floor at build_verified and an entry that reads it passes", None, lambda b: to_in_tree(b, floor0, "build_verified"))
-        run("caught: in-tree before the promotion", "already reads at least the table's minimum", lambda b: to_in_tree(b, repo_table))
+        run("caught: in-tree before the promotion", "already reads at least the table's minimum", lambda b: to_in_tree(b, unpromoted))
         run("caught: in-tree with a core stamp below the table's minimum", "in-tree, the core's stamp reaches the table's minimum",
             lambda b: (to_in_tree(b, promoted), [(res(b, i).__setitem__("qualification", "build_verified"), b["merged"][i]["result"].__setitem__("qualification", "build_verified")) for i in ("c1", "c3")]))
         # the edges a rule allows: a session that sits exactly on a bound passes (a bound moved one notch is a rule changed)
