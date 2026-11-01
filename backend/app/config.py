@@ -101,6 +101,17 @@ ATTENTION_LABELS = {
     "sdpa": "SDPA - PyTorch's portable fallback",
 }
 ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa"}
+# The modes each family's manifest DECLARES (``attention_modes`` in native/manifests/<family>.json).
+# The core's H3 validator refuses an explicit mode outside the family's own list, by name
+# (``ipc_engine.cpp:558-566``), so the hybrid path must never hand it one. Z-290: the Studio offers
+# every ATTENTION_MODES chip, FastH3 Omni declares only ``vsa``, so picking Flash or SDPA there
+# asked the core for a mode the family does not have and every such job was refused. Mirrored here
+# because the gateway must not read the native tree at request time; ``probe_hybrid_prestage.py``
+# pins the mirror against the manifests so the two cannot drift apart.
+ATTENTION_FAMILY_MODES = {
+    "h3_fasth3_omni": ("vsa",),
+    "h3_fl2va": ("sdpa", "flash", "veda"),
+}
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never
 # imports torch, so it reads this from the worker's state instead of probing anything itself).

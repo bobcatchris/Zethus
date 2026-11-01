@@ -107,6 +107,32 @@ def resolution_of(job: dict, spec: dict) -> tuple[int, int]:
                                                      int(spec.get("height") or 480))
 
 
+def wire_attention_mode(family: str, requested) -> str:
+    """The attention mode an H3 job puts on the wire, from what was asked for (Z-290).
+
+    Two rules, both about not asking the core for something it refuses by name:
+
+    * **Z-290 - a mode the family does not declare is clamped to ``auto``.** The H3 validator
+      checks the family's manifest ``attention_modes`` and refuses anything outside it
+      (``ipc_engine.cpp:558-566``). FastH3 Omni declares only ``vsa``, so a Studio choice of
+      Flash or SDPA used to pass through here untouched and every such job was refused; FL2VA
+      declares ``sdpa``/``flash``/``veda`` and keeps a dense choice.
+    * **veda/vsa ride as ``auto``** because this core carries no sparse module for them yet.
+      That is not a silent fallback: the receipt keeps ``attention_requested`` as it was asked.
+
+    Returns one of ``auto`` / ``flash`` / ``sdpa``. ``auto`` resolves to the family's own mode."""
+    from .. import config
+    mode = str(requested or "").strip().lower()
+    if mode not in config.ATTENTION_MODES:
+        mode = "auto"
+    declared = tuple(config.ATTENTION_FAMILY_MODES.get(family) or ())
+    if declared and mode != "auto" and mode not in declared:
+        mode = "auto"
+    if mode in ("veda", "vsa"):
+        mode = "auto"
+    return mode
+
+
 # --- the deterministic CPU noise tape (pipeline.py L1169-1186) ---------------------------
 def unpack_audio_rows(rows):
     """The packed ``(audio_t * 2, 32)`` draw -> the latent the DiT denoises and the
@@ -401,16 +427,8 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
 
     # what the job (or the family default) asks for, recorded for the receipt...
     attention_requested = str(job.get("attention") or config.attention_for(family))
-    # ...and what goes on the wire: this core carries no sparse attention module yet
-    # and refuses veda AND vsa BY NAME (no silent fallback; Cursor 17:50 item B, the
-    # FastH3 directive adds vsa), so a native-routed job stages "auto" (dense flash on
-    # today's core) until the native Veda / VSA modules land; an explicit flash/sdpa
-    # choice passes through untouched
-    attention_mode = attention_requested.strip().lower()
-    if attention_mode not in ("veda", "vsa", "flash", "sdpa", "auto"):
-        attention_mode = "auto"
-    if attention_mode in ("veda", "vsa"):
-        attention_mode = "auto"
+    # ...and what goes on the wire (see wire_attention_mode for both rules)
+    attention_mode = wire_attention_mode(family, attention_requested)
 
     stage_started = time.perf_counter()
     staged: dict = {"staging": {"dir": str(directory),

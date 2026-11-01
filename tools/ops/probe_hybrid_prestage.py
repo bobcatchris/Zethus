@@ -1733,6 +1733,51 @@ def section_z197_c1() -> None:
           _json.dumps({'entries': len(entries), 'live_bytes': live, 'cap': cap8}))
     shutil.rmtree(sweep_root, ignore_errors=True)
 
+def section_z290_attention() -> None:
+    """M, Z-290: an explicit attention mode the family does not declare never reaches the core.
+
+    The Studio offers every ``config.ATTENTION_MODES`` chip, and the core's H3 validator refuses
+    any explicit mode outside the family's manifest ``attention_modes``
+    (``ipc_engine.cpp:558-566``). FastH3 Omni declares only ``vsa``, so picking Flash or SDPA
+    there produced a job the core refused under every such setting.
+    """
+    import json
+
+    from app import config
+    from app.engine import h3_hybrid
+
+    # the mirror cannot drift from the manifests: this is the check that keeps the gateway's copy
+    # honest, because the gateway must not read the native tree at request time
+    for family, expected in sorted(config.ATTENTION_FAMILY_MODES.items()):
+        path = ROOT / "native" / "manifests" / f"{family}.json"
+        declared = ()
+        if path.is_file():
+            declared = tuple(json.loads(path.read_text(encoding="utf-8")).get("attention_modes") or ())
+        check(f"M. {family}: the gateway's declared modes mirror the manifest's attention_modes",
+              declared == tuple(expected), f"manifest {declared} | config {tuple(expected)}")
+
+    cases = [
+        ("h3_fasth3_omni", "flash", "auto", "FastH3 Omni declares only vsa, so Flash is clamped"),
+        ("h3_fasth3_omni", "sdpa", "auto", "...and so is SDPA (the refusal this finding was filed on)"),
+        ("h3_fasth3_omni", "vsa", "auto", "its own sparse mode still rides as auto (no sparse module yet)"),
+        ("h3_fasth3_omni", "auto", "auto", "auto stays auto"),
+        ("h3_fl2va", "flash", "flash", "FL2VA declares flash, so a dense choice is kept"),
+        ("h3_fl2va", "sdpa", "sdpa", "...and sdpa likewise"),
+        ("h3_fl2va", "vsa", "auto", "FL2VA does not declare vsa, so it is clamped"),
+        ("h3_fl2va", "quantum", "auto", "an unknown mode is clamped rather than sent"),
+    ]
+    for family, requested, expected, why in cases:
+        actual = h3_hybrid.wire_attention_mode(family, requested)
+        check(f"M2. {family} + {requested} -> {expected}: {why}", actual == expected,
+              f"got {actual}")
+
+    # and the clamp is what the pre-stage actually stages (not a helper nobody calls)
+    import inspect
+    src = inspect.getsource(h3_hybrid.h3_prestage)
+    check("M3. the pre-stage stages the clamped mode, not the requested one",
+          "wire_attention_mode(" in src, "h3_prestage calls wire_attention_mode")
+
+
 def main() -> int:
     started = time.time()
     print("== Z-110 + Z-141 hybrid pre-stage probe ==")
@@ -1752,6 +1797,7 @@ def main() -> int:
     section_h3_route_components()
     section_z241_staging_release()
     section_z197_c1()
+    section_z290_attention()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
