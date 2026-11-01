@@ -296,6 +296,15 @@ class Ltx25JointBlock {
   Status bank_activate(std::uint32_t slot);
   void bank_release();
 
+  // ------------------------------------------------------------------------------------------ the Q6_K caches (Z-299)
+  // The block's three stages (video, audio, cross attention) each keep the Q6_K blocks of every layer they decode (StageOps' resident cache), and a
+  // forward streams blocks of alike layers through them. Called after the first block that went through the caches has been staged (reload or
+  // prefetch) and before the next one is, with `blocks` the number of blocks that will go through them, that one included, it tells each cache how
+  // many to expect, so that it sizes its arenas by the whole and not by the one block it has seen. A cache that holds nothing yet (a checkpoint with
+  // no Q6_K layer, or blocks the resident bank holds) and one that has been told already ignore it, so asking after every block until then is
+  // harmless. The bytes the caches hold are the same.
+  void project_q6k_cache(std::uint32_t blocks);
+
  private:
   struct Impl;
   explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);

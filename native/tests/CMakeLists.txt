@@ -754,6 +754,12 @@ zethus_add_test(ltx25_blockquant_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# Where a stage's resident Q6_K cache puts its entries (Z-299): the pure packer on the 22B model's three stages' entry sequences, 48 blocks through
+# one resident block, against the newest-slab rule Z-267 shipped; no device, no checkpoint.
+zethus_add_test(ltx25_q6k_pack_test
+    SOURCES models/ltx25_q6k_pack_test.cpp
+    LIBS zethus_ltx25)
+
 # The GGUF block source (GgufBlockSource) on a synthetic GGUF the test writes: a Q6_K layer decoded, encoded and as the
 # blocks the file stores, a float layer, the vectors, the audio prefix and the refusals. No checkpoint, no GPU.
 zethus_add_test(gguf_weights_test

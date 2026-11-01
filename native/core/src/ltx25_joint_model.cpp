@@ -425,6 +425,10 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
       Status activation = i < block.bank_slots() ? block.bank_activate(i) : block.activate_prefetched();
       if (!activation.ok()) return fail(stage_error(what.c_str(), std::move(activation).take_error()));
     }
+    // The first block that went through the stages' Q6_K caches is in them now (block 0, or the first the bank did not hold) and the next is not
+    // staged yet: the blocks are alike, so the caches are told how many are to go through them and size their arenas by the whole (Z-299). A cache
+    // that holds nothing yet, or has been told, ignores it, so this asks at every block, and the answer that counts is the first one that is taken.
+    block.project_q6k_cache(blocks - i);
     Result<std::uint64_t> mark = ctx->mark();  // everything the activation read is behind it
     if (!mark) return fail(stage_error(what.c_str(), std::move(mark).take_error()));
     activated = mark.value();
@@ -638,6 +642,9 @@ Result<JointResult> Ltx25JointModel::Impl::run_forward(const JointInputs& in, bo
       home.emplace(std::move(created).value());
       block = &*home;
     }
+    // The resident block holds block 0's weights, and their Q6_K blocks are in its stages' caches: the caches are told how many blocks there are (Z-299;
+    // see stream_blocks). A block made for this one use has no use for it.
+    if (i == 0 && keep_resident) block->project_q6k_cache(dims.video.layers);
     result.block_load_seconds += since(load_started);
 
     const auto run_started = std::chrono::steady_clock::now();

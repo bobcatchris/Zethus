@@ -22,6 +22,7 @@
 #include "ltx25_device.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_q6k_pack.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 
 namespace zethus::ltx25::detail {
@@ -233,36 +234,45 @@ class StageOps {
   // set (ZETHUS_Q6K_CACHE_MB overrides the budget in MiB, 0 turns the cache off). A layer that does not fit is staged
   // through the scratch as before, so a small card streams where a large one holds.
   //
-  // The entries live packed into slab buffers, not one allocation each (Z-267): a job-scale cache is some sixteen
+  // The entries live packed into arena buffers, not one allocation each (Z-267): a job-scale cache is some sixteen
   // hundred layer tensors, and freeing it at the end of a run was sixteen hundred device frees inside the cancel
-  // law's 250 ms (about 0.13 ms each on the HIP runtime, 232-241 ms of a 245-255 ms unwind). A slab is one buffer
-  // of kQ6kSlabBytes (or of the entry's own size, when a layer is larger), entries are placed at 256-byte-aligned
-  // offsets, and an entry names its slab by index, so the slabs may move in their vector. The cache's byte budget
-  // still counts entry bytes as it did; the slack it may hold beyond them is under one slab per stage plus a tail
-  // under one entry per slab. Nothing is ever evicted or moved once staged, so a staged copy's address is stable
-  // for the stage's life, and the decode reads the same bytes from the same contents it read from a dedicated
-  // buffer: only the allocation's shape changed.
+  // law's 250 ms (about 0.13 ms each on the HIP runtime, 232-241 ms of a 245-255 ms unwind). Where an entry goes and how
+  // large an arena is are ltx25_q6k_pack.hpp's (Z-299): entries are placed first fit at 256-byte-aligned offsets, so the
+  // room left in an arena is used by a later entry that is small enough; and once the stage has been told how many
+  // blocks it will see (q6k_cache_project, which the joint model calls after the first block) its arenas are as large
+  // as ZETHUS_Q6K_ARENA_MB says (a diagnostic knob and not a setting; 0 keeps every arena at kQ6kSlabBytes, which is
+  // Z-267's slab with first fit), the last of them cut to what is still expected. An entry names its arena by index, so
+  // the arenas may move in their vector. The cache's byte budget still counts entry bytes as it did; an arena is never
+  // larger than the part of the budget not yet reserved by arenas. Nothing is ever evicted or moved once staged, so a
+  // staged copy's address is stable for the stage's life, and the decode reads the same bytes from the same contents it
+  // read from a dedicated buffer: only the allocation's shape changed.
   struct Q6kCacheEntry {
     const std::byte* data{nullptr};
     std::size_t size{0};
-    std::size_t slab{0};        // an index into q6k_slabs
-    std::uint64_t offset{0};    // this entry's bytes inside the slab
+    std::size_t slab{0};        // an index into q6k_slabs (the entry's arena)
+    std::uint64_t offset{0};    // this entry's bytes inside the arena
   };
-  static constexpr std::uint64_t kQ6kSlabBytes = 64ull << 20;
+  static constexpr std::uint64_t kQ6kSlabBytes = 64ull << 20;  // the size of an arena when no plan stands
   std::vector<Q6kCacheEntry> q6k_cache;
-  std::vector<host::Buffer> q6k_slabs;
-  std::uint64_t q6k_slab_used{0};  // bytes placed in the newest slab, its aligned tail included
+  std::vector<host::Buffer> q6k_slabs;  // the arenas, in the order the packer opened them (an arena's index is its packer index)
+  Q6kPacker q6k_packer;
+  bool q6k_packer_ready{false};  // configured: the first placement does it, so the environment is read once and late
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
   // The cache index of these blocks, when they are already resident.
   std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
   // Where cache entry `index` sits on the device.
   BufferRef q6k_cache_ref(std::size_t index) const;
-  // The place the next entry of `bytes` goes: a (slab, offset) pair, with a new slab allocated when the newest one
-  // has no room. The place is consumed whether or not the caller's upload then succeeds (a failed upload leaves a
-  // gap, never a wrong address), and no entry is recorded by this: the caller records it once its bytes are on
-  // their way. An allocation failure is the caller's error and consumes nothing.
+  // The place the next entry of `bytes` goes: an (arena, offset) pair, with a new arena allocated when no open one has
+  // room (halved down to the entry's own size while the device refuses it for want of memory). The place is consumed
+  // whether or not the caller's upload then succeeds (a failed upload leaves a gap, never a wrong address), and no entry
+  // is recorded by this: the caller records it once its bytes are on their way. An allocation failure is the caller's
+  // error and consumes nothing.
   Result<std::pair<std::size_t, std::uint64_t>> q6k_cache_place(std::uint64_t bytes);
+  // The plan of the cache (Z-299): the entries of one block of `blocks` alike have been staged, so the stage expects
+  // that many times what it holds, and sizes the arenas it opens from here on by it. Called once by whoever knows the
+  // block count, after the first block's layers and before the second's; a later call, or one before any entry, does nothing.
+  void q6k_cache_project(std::uint32_t blocks);
   // The place to decode these blocks from: the resident copy, made now if the budget has room for it, or a null
   // buffer (the caller stages the blocks through the scratch instead). An allocation or upload failure is the
   // caller's error.

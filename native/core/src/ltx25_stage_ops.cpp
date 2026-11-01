@@ -497,22 +497,47 @@ BufferRef StageOps::q6k_cache_ref(std::size_t index) const {
   return BufferRef{&q6k_slabs[entry.slab], entry.offset};
 }
 
-Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uint64_t bytes) {
-  constexpr std::uint64_t kAlign = 256;
-  const std::uint64_t wanted = std::max<std::uint64_t>(bytes, 16);
-  if (!q6k_slabs.empty()) {
-    const std::uint64_t aligned = (q6k_slab_used + kAlign - 1) / kAlign * kAlign;
-    if (aligned + wanted <= q6k_slabs.back().size_bytes()) {
-      q6k_slab_used = aligned + wanted;
-      return std::pair{q6k_slabs.size() - 1, aligned};
-    }
+// The packer's sizes (Z-299), read when the first entry is placed: the arena of a plan is kQ6kArenaDefaultBytes unless the diagnostic
+// variable ZETHUS_Q6K_ARENA_MB names another (in MiB; 0 means no plan is ever used, so every arena is a kQ6kSlabBytes slab). The
+// default is the size the free-cost bench measured as the cheapest to give back (see Z-299).
+static constexpr std::uint64_t kQ6kArenaDefaultBytes = 1024ull << 20;
+
+static Q6kPacker::Config q6k_packer_config() {
+  Q6kPacker::Config config;
+  config.floor_bytes = StageOps::kQ6kSlabBytes;
+  config.arena_bytes = kQ6kArenaDefaultBytes;
+  if (const char* text = std::getenv("ZETHUS_Q6K_ARENA_MB"); text != nullptr && *text != '\0') {
+    config.arena_bytes = std::strtoull(text, nullptr, 10) << 20;
   }
-  Result<host::Buffer> made = ctx->allocate(std::max(kQ6kSlabBytes, wanted));
-  if (!made) return std::move(made).take_error();
-  q6k_slabs.push_back(std::move(made).value());
-  q6k_slab_used = wanted;
-  return std::pair{q6k_slabs.size() - 1, std::uint64_t{0}};
+  return config;
 }
+
+Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uint64_t bytes) {
+  if (!q6k_packer_ready) {
+    q6k_packer.configure(q6k_packer_config());
+    q6k_packer_ready = true;
+  }
+  if (const std::optional<Q6kPacker::Spot> spot = q6k_packer.place_open(bytes)) return std::pair{spot->arena, spot->offset};
+
+  // No open arena has room: a new one, as large as the packer says but no larger than the budget has left to reserve. A card too full (or too
+  // broken up) for an arena this large gives a smaller one, halved down to the entry's own size; any other refusal is the caller's.
+  const std::uint64_t budget = q6k_cache_budget_bytes();
+  const std::uint64_t reserved = q6k_packer.reserved_bytes();
+  std::uint64_t size = q6k_packer.next_arena_bytes(bytes, budget > reserved ? budget - reserved : 0);
+  for (;;) {
+    Result<host::Buffer> made = ctx->allocate(size);
+    if (made) {
+      q6k_slabs.push_back(std::move(made).value());
+      const Q6kPacker::Spot spot = q6k_packer.open_arena(size, bytes);
+      return std::pair{spot.arena, spot.offset};
+    }
+    const std::uint64_t smaller = q6k_packer.retry_bytes(size, bytes);
+    if (made.error().code != Errc::OutOfMemory || smaller >= size) return std::move(made).take_error();
+    size = smaller;
+  }
+}
+
+void StageOps::q6k_cache_project(std::uint32_t blocks) { q6k_packer.project(blocks); }
 
 Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return q6k_cache_ref(*hit);

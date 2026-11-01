@@ -425,6 +425,9 @@ struct Ltx25JointBlock::Impl {
   Result<JointBlockResult> run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel);
   Status reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, const JointCancelFn* cancel);
 
+  // The Q6_K caches of the three stages are told how many blocks to expect (Z-299): see Ltx25JointBlock::project_q6k_cache.
+  void project_q6k_cache(std::uint32_t blocks);
+
   // Streaming (ABI 1.10): see Ltx25JointBlock::prefetch.
   bool can_prefetch();
   Status prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, std::uint64_t after_mark,
@@ -630,6 +633,16 @@ Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, 
   result.audio_stages = std::move(ares.stages);
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   return result;
+}
+
+// ------------------------------------------------------------------------------------------------------ the Q6_K caches
+
+void Ltx25JointBlock::Impl::project_q6k_cache(std::uint32_t blocks) {
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
+    ops->q6k_cache_project(blocks);
+  }
 }
 
 // ------------------------------------------------------------------------------------------------------ streaming ahead
@@ -957,6 +970,8 @@ Status Ltx25JointBlock::bank_prefetch(std::uint32_t slot, BlockWeightSource& vid
 Status Ltx25JointBlock::bank_activate(std::uint32_t slot) { return impl_->bank_activate(slot); }
 
 void Ltx25JointBlock::bank_release() { impl_->bank_release(); }
+
+void Ltx25JointBlock::project_q6k_cache(std::uint32_t blocks) { impl_->project_q6k_cache(blocks); }
 
 Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
   BlockResult video_result, audio_result;
