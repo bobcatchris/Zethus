@@ -1033,9 +1033,27 @@ def section_z185_text_cache() -> None:
           and "negative_text_hidden_states_path" in g35_a
           and g35_a["staging"]["text_cache"]["key"] != g1_a["staging"]["text_cache"]["key"])
 
+    # plan v4 section 5.3 C1 part 3: the LTX route fixes cfg at 1.0 and the core refuses anything
+    # else (ipc_engine.cpp:465), and the pre-stage runs before the core sees the job - so a negative
+    # asked for on that route is never read and must not be encoded or staged.
+    g35_ltx = {**g1, 'job_id': 'cache_ltx35', 'prompt': f'ltx guidance three five {token}', 'cfg': 3.5}
+    ltx35 = engine_bridge.hybrid_prestage(g35_ltx, emit=None, encode=recording_encode,
+                                          flush=lambda note=None: {}, staging_root=ROOT)
+    check('an LTX job asking for cfg 3.5 does not encode or stage the negative either',
+          asked['negatives'][-1] == '' and 'negative_text_hidden_states_path' not in ltx35,
+          f"asked {asked['negatives'][-1]!r}")
+    ltx35_b = engine_bridge.hybrid_prestage({**g35_ltx, 'job_id': 'cache_ltx35b', 'cfg': 1.0},
+                                            emit=None, encode=recording_encode,
+                                            flush=lambda note=None: {}, staging_root=ROOT)
+    check('...and shares the entry with the same prompt at the family own guide',
+          ltx35_b['staging']['text_cache']['key'] == ltx35['staging']['text_cache']['key']
+          and ltx35_b['staging']['text_cache']['hit'] is True,
+          json.dumps({'a': ltx35['staging']['text_cache'], 'b': ltx35_b['staging']['text_cache']}))
+
+
     for name in ("h3_cache_1", "h3_cache_2", "h3_cache_3"):
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
-    for name in ("cache_1", "cache_2", "cache_3", "cache_4", "cache_5",
+    for name in ("cache_1", "cache_2", "cache_3", "cache_4", "cache_5", "cache_ltx35", "cache_ltx35b", "cache_ltx35", "cache_ltx35b",
                  "h3_pre_1", "h3_pre_fasth3"):
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
     os.environ["ZETHUS_TEXT_CACHE"] = "off"        # back to the module default for later sections

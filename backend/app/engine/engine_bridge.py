@@ -2984,11 +2984,23 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     # classifier-free-guidance branch never reads it, so encoding it is a whole second
     # encoder pass wasted (fp32 [tokens, 3840, 49], ~770 MB staged, plus the second
     # standalone encode). None/0 cfg is Z-184's "no opinion" -> the family's own.
-    effective_negative = "" if _effective_guidance(job, family) <= 1.0 \
+    #
+    # Plan v4 section 5.3 C1 part 3 pins a stronger rule for the LTX route: never stage a
+    # negative there, at any cfg. The core fixes that route's guide at 1.0 and refuses a
+    # job that asks for anything else ("cfg must be 1.0 for the distilled route",
+    # ipc_engine.cpp:465), and the pre-stage runs before the core sees the job - so the
+    # second encoder pass and its ~770 MB write are spent on a job that is about to be
+    # refused. Scoped to LTX on purpose: wan 2.2's guide is 3.5 by default and its negative
+    # is read, so the guidance test above still decides there.
+    ltx_route = family.startswith("ltx25")
+    effective_negative = "" if ltx_route or _effective_guidance(job, family) <= 1.0 \
         else (job.get("negative_prompt") or "")
     # the cache key (Z-185 commit 2) rides the EFFECTIVE negative: two guidance-1.0 jobs
     # that differ only in an unread negative share one entry, and a guidance-3.5 job
-    # with the same prompt gets its own (its staged bytes really do include the pass)
+    # with the same prompt gets its own (its staged bytes really do include the pass).
+    # On the LTX route the effective negative is always empty, so a job that asks for
+    # cfg 3.5 shares the entry with the same prompt at the family's own guide - the bytes
+    # it would have staged are the same bytes, which is the point of the rule.
     cache_on = _text_cache_enabled()
     cache_key = _text_cache_key(family, job.get("prompt") or "", effective_negative,
                                 job.get("camera_motion") or "")
