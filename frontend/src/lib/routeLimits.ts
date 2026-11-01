@@ -6,15 +6,15 @@
 // adapters a job names on the one family whose adapter naming is ported. The refusals are *failures*, not silent
 // drops: the job stops at the core, after the queue wait, with the sentence as its error.
 //
-//     "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route"   ipc_engine.cpp:471
-//     "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"  ipc_engine.cpp:531
+//     "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route"   ipc_engine.cpp:479
+//     "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"  ipc_engine.cpp:538
 //     "the camera move '<id>' is not defined by this route (only 'static': the staged text carries no move)"
-//                                                                                       ipc_engine.cpp:479, :554
+//                                                                                       ipc_engine.cpp:486, :561
 //
-// The LoRA list is gated on `takes_adapters = models::adapter_naming_known(family)` (`ipc_engine.cpp:468`), and
+// The LoRA list is gated on `takes_adapters = models::adapter_naming_known(family)` (`ipc_engine.cpp:475`), and
 // that predicate is exactly one family: `canonical_family(family) == "ltx25_distilled"`
 // (`native/models/src/adapter_binding.cpp:150`, alias `ltx2_5_distilled` in `manifest.cpp:612`). On that family
-// the list reaches `check_family_adapters` (`:644`), which binds each file to the transformer at the door. Every
+// the list reaches `check_family_adapters` (`:651`), which binds each file to the transformer at the door. Every
 // other core family - both H3 routes unconditionally, `ltx25_uncensored` and the rest by the same gate - still
 // refuses it. The hybrid mode is not a separate answer: `ltx25_distilled` runs `mode: "hybrid"` with the text
 // encoder in the worker (`native_routes.json`), the transformer and its adapters on the core, and the gateway
@@ -78,11 +78,11 @@ export const LORA_REFUSAL =
 /**
  * The sampling values a core route accepts. It has no classifier-free guidance (one model call per step, the
  * guide fixed at 1.0) and it generates from the staged noise, so anything but these three is refused - in the
- * core's words: "cfg must be 1.0 for this route ... 0 takes the route's guide" (`ipc_engine.cpp:521`) and
- * "denoising_strength is not defined by this route" (`:526`).
+ * core's words: "cfg must be 1.0 for this route ... 0 takes the route's guide" (`ipc_engine.cpp:555`) and
+ * "denoising_strength is not defined by this route" (`:558`).
  *
  * The negative prompt is the one that bites hardest: an empty string stages nothing, and a non-empty one is
- * encoded into `negative_text_hidden_states` (`engine_bridge.py:2384`) which `validate_h3_job` refuses at `:499`.
+ * encoded into `negative_text_hidden_states` (`engine_bridge.py:2384`) which `validate_h3_job` refuses at `:535`.
  * Every shipped style appends an avoidance clause (`composeStyledNegative`), so on an H3 checkpoint *picking any
  * style at all* used to make the job fail - not an edge case, the default path.
  */
@@ -115,8 +115,8 @@ export const NEGATIVE_REFUSAL =
  *
  * Both validators refuse `guide_frames`, alongside `mask` and `base_image`, in the same sentence that refuses
  * LoRAs: "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"
- * (`native/core/src/ipc_engine.cpp:506`) and "conditioning inputs (images, guides, mask, LoRAs) are not defined by
- * this route" (`:447`). The rack's `GUIDE_FAMILIES` list is about which *family* reads a guide, which is a
+ * (`native/core/src/ipc_engine.cpp:538`) and "conditioning inputs (images, guides, mask, LoRAs) are not defined by
+ * this route" (`:479`). The rack's `GUIDE_FAMILIES` list is about which *family* reads a guide, which is a
  * different question from which *route* carries one - `h3_fl2va` and `ltx25_distilled` are on the list and both
  * run on the core, so a control clip on either was a job that died at the core after the queue wait (Z-273).
  */
@@ -127,3 +127,53 @@ export function routeRefusesGuides(route: Pick<ModelRoute, "mode"> | null | unde
 /** The core's sentence for guide frames (the H3 validator's spelling, guides listed first). */
 export const GUIDES_REFUSAL =
   "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
+
+/**
+ * The families the core sends to `validate_h3_job` (`native/core/src/ipc_engine.cpp:637-640`), and the only ones
+ * whose core route conditions from a first and last frame. `is_h3_family` (`:101`) is exactly `h3_fl2va` plus
+ * `is_fasth3_family`'s own family (`:99`); this is that set, written down, and `probe_route_limits.mjs` derives
+ * it back out of the source so a third H3 family cannot be added without this list being updated.
+ */
+export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
+
+/**
+ * True when a first or last frame (`image_start` / `image_end`) would fail the job.
+ *
+ * This is the one refusal that depends on *which* core validator runs, not on the route alone. The two-stage
+ * validator refuses both frames with the guides: `spec.image_start || spec.image_end || spec.mask ||
+ * spec.base_image || !spec.guide_frames.empty()` (`native/core/src/ipc_engine.cpp:447`). The H3 validator does
+ * not - it takes both, provided the job carries the staged latent it conditions from
+ * (`:528` first_frame_latent, `:531` end_frame_latent). Which one runs is decided by the family
+ * (`:637-640`), so `ltx25_distilled` / `ltx25_uncensored` on the core refuse a frame and `h3_fl2va` takes one.
+ *
+ * The rack's `END_FAMILIES` is about which pipeline reads a frame, which is a different question from which
+ * route carries one: `ltx25_distilled` is on both lists and runs on the core, so a first or last frame there
+ * was a job that died at the core after the queue wait (Z-275).
+ *
+ * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family
+ * cannot know which validator the core will pick.
+ */
+export function routeRefusesImages(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family?: string | null
+): boolean {
+  if (!routeIsCore(route)) return false;
+  if (family === null || family === undefined || family === "") return true;
+  return !H3_VALIDATOR_FAMILIES.has(family);
+}
+
+/**
+ * The core's sentence for a refused frame, in the spelling that family's validator returns. The two-stage
+ * validator names LoRAs in the sentence only for a family whose adapter naming is not ported
+ * (`ipc_engine.cpp:476-479`, the same `takes_adapters` gate as `routeRefusesLoras`), so `ltx25_distilled` gets
+ * the shorter one and every other family the longer.
+ */
+export function imagesRefusal(family?: string | null): string {
+  const takesAdapters = family !== null && family !== undefined && LORA_TAKING_FAMILIES.has(family);
+  return takesAdapters
+    ? "conditioning inputs (images, guides, mask) are not defined by this route"
+    : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
+}
+
+/** The core's sentence for a refused frame, in the spelling every family but `ltx25_distilled` gets. */
+export const IMAGES_REFUSAL = imagesRefusal(null);

@@ -516,7 +516,7 @@ check(
 );
 check(
   "no last/first frame on a family that refuses one, by drop as well as by picker",
-  /if \(!file \|\| !takesEnd \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
+  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
 );
 check("one still is marked with an IMG chip", /guideFrames\.length === 1 && <span className="rack-chip">IMG<\/span>/.test(rackSrc));
 

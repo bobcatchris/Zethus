@@ -80,6 +80,7 @@ import {
   coreFixedSampling,
   routeRefusesCameraMove,
   routeRefusesGuides,
+  routeRefusesImages,
 } from "@/lib/routeLimits";
 import {
   canEnhance,
@@ -315,11 +316,20 @@ export function InspectorDeck({
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
 
-  // A control clip is refused by the core on every native or hybrid route (routeLimits.ts, ipc_engine.cpp:447/:506),
+  // A control clip is refused by the core on every native or hybrid route (routeLimits.ts, ipc_engine.cpp:479/:538),
   // so the run drops the guide fields there - the same rule Z-177/178/180 applied to LoRAs, the camera move and the
-  // sampling. The end frame stays: the H3 route conditions from it through its staged latent.
+  // sampling. A first or last frame is refused by the two-stage validator only (:476): the H3 validator conditions
+  // from both through their staged latents (:528/:531), so the end frame still travels on an H3 route (Z-275).
   const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null);
-  const rackForRun = guidesRefused && rack ? { ...rack, guideFrames: null, guideMode: "" } : rack;
+  const imagesRefused = routeRefusesImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
+  const rackForRun = rack
+    ? {
+        ...rack,
+        guideFrames: guidesRefused ? null : rack.guideFrames,
+        guideMode: guidesRefused ? ("" as const) : rack.guideMode,
+        imageEndUrl: imagesRefused ? null : rack.imageEndUrl,
+      }
+    : rack;
   const mode = kindOfModel(selectedModel);
   // The engine family decides the clip-length envelope (H3 5 s, FastH3 10 s, LTX 30 s) and the rack's grid.
   const family = selectedModel?.engine_family ?? null;
@@ -682,8 +692,9 @@ export function InspectorDeck({
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
-    // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169)
-    const startImage = startFrameFor(rackStart, conditioning?.url);
+    // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
+    // validator refuses images there is no first frame to send either, so the run is text-to-video (Z-275).
+    const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -737,6 +748,18 @@ export function InspectorDeck({
     // when the button was pressed (the same rule Z-163 gave the frame)
     const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null);
     const runCoreSampling = coreFixedSampling(runModel?.route ?? null);
+    // the rack's refusals follow the checkpoint this run lands on too (Z-275): the deck's own `rackForRun` is
+    // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
+    const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null);
+    const runImagesRefused = routeRefusesImages(runModel?.route ?? null, runModel?.engine_family ?? null);
+    const runRack = rack
+      ? {
+          ...rack,
+          guideFrames: runGuidesRefused ? null : rack.guideFrames,
+          guideMode: runGuidesRefused ? ("" as const) : rack.guideMode,
+          imageEndUrl: runImagesRefused ? null : rack.imageEndUrl,
+        }
+      : rack;
     const runNegative = (composed: string) => (runCoreSampling && !runCoreSampling.negative ? "" : composed);
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
@@ -781,11 +804,12 @@ export function InspectorDeck({
       cfg: cfgForRequest(cfgScale, runCoreSampling ? runCoreSampling.cfg : null),
       denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
       ...videoOptions,
-      // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback
-      imageStartUrl: rackStart ?? conditioning.url,
+      // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
+      // neither travels to a route whose validator refuses images (Z-275)
+      ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
-      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode } : {}),
+      ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode } : {}),
     });
     return true;
   };

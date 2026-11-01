@@ -168,7 +168,9 @@ check("the rack's guide list mirrors the gateway's CONDITIONING_GUIDE", rackGuid
 check("the rack's masked list mirrors the gateway's CONDITIONING_GUIDE_MASKED", rackMasked !== null && same(rackMasked, gwMasked), `rack=${show(rackMasked)} gateway=${show(gwMasked)}`);
 check("the rack derives takesEnd from the family, and no family means no permission",
   /const takesEnd = family !== null && END_FAMILIES\.has\(family\)/.test(rackSrc));
-check("the rack derives takesGuide the same way", /const takesGuide = family !== null && GUIDE_FAMILIES\.has\(family\)/.test(rackSrc));
+check("the rack derives takesGuide the same way, then closes it on the route (Z-273)",
+  /const familyTakesGuide = family !== null && GUIDE_FAMILIES\.has\(family\)/.test(rackSrc) &&
+  /const takesGuide = familyTakesGuide && !guidesRefused/.test(rackSrc));
 check("masked denoising (VG) is gated on its own smaller set", /const takesMasked = family !== null && MASKED_FAMILIES\.has\(family\)/.test(rackSrc));
 
 // The gating rule itself, evaluated on the mirrored sets: these are the answers the component computes.
@@ -187,12 +189,13 @@ check("an image family takes neither slot", takesEnd("qwen21_turbo") === false &
 
 // -- 5. the component's drops obey the same permission as its buttons ------------------------------------------------
 console.log("\n# drops obey the buttons");
-check("the first/last pickers are disabled without takesEnd", (rackSrc.match(/disabled=\{!takesEnd\}/g) ?? []).length >= 2);
+check("the first/last pickers are disabled without takesFrames (family AND route, Z-275)",
+  (rackSrc.match(/disabled=\{!takesFrames\}/g) ?? []).length >= 2);
 check("the control picker is disabled without takesGuide (or while sampling)", /disabled=\{!takesGuide \|\| sampling\}/.test(rackSrc));
-check("a first/last drop is refused without takesEnd, even though the button is the narrower gesture",
-  /if \(!file \|\| !takesEnd \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
+check("a first/last drop is refused without takesFrames, even though the button is the narrower gesture",
+  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;/.test(rackSrc));
 check("a first/last drop takes pictures only (a clip there has no meaning)",
-  /if \(!file \|\| !takesEnd \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
+  /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return;\s*\n\s*readPicture/.test(rackSrc));
 check("both end slots accept a dropped picture", (rackSrc.match(/onDrop=\{dropOn\(/g) ?? []).length === 2);
 check("the control drop goes through the same readClip as the picker", /onDrop=\{dropControl\}/.test(rackSrc) && /void readClip\(e\.target\.files\?\.\[0\]\)/.test(rackSrc));
 check("readClip refuses a drop on a family that takes no guide (the button's rule is the drop's rule)",

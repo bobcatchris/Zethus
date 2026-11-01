@@ -54,8 +54,9 @@ await esbuild.build({
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
-  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, coreFixedSampling,
-  cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL,
+  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, coreFixedSampling,
+  cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
+  imagesRefusal, H3_VALIDATOR_FAMILIES,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -68,7 +69,10 @@ function check(name, ok, detail = "") {
 }
 const show = (v) => JSON.stringify(v);
 
-const core = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+// Read as text with the line endings normalised: this checkout has core.autocrlf=true, and a `\n`-anchored pattern
+// matches nothing in a CRLF file while still looking like a rule that holds (Z-234's lesson, learned the hard way).
+const readSrc = (rel) => fs.readFileSync(path.join(root, rel), "utf8").replace(/\r\n/g, "\n");
+const core = readSrc(path.join("native", "core", "src", "ipc_engine.cpp"));
 const count = (pattern) => (core.match(pattern) ?? []).length;
 
 console.log("# the core's refusals, still in its source");
@@ -130,19 +134,76 @@ check("a hybrid route refuses a control clip", routeRefusesGuides({ mode: "hybri
 check("a legacy route takes one", routeRefusesGuides({ mode: "legacy" }) === false);
 check("an unpublished route makes no claim", routeRefusesGuides(null) === false && routeRefusesGuides(undefined) === false);
 
-const rack = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
+const rack = readSrc(path.join("frontend", "src", "components", "inspector", "ConditioningRack.tsx"));
 check("the rack's control clip is gated on the family AND the route", /const takesGuide = familyTakesGuide && !guidesRefused/.test(rack));
 check("the rack says why the slot is off", /data-rack-guides-refused/.test(rack) && /GUIDES_REFUSAL/.test(rack));
 check("a drop obeys the same gate as the button", /if \(!file \|\| !takesGuide\) return/.test(rack));
 
-const deckForGuides = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+const deckForGuides = readSrc(path.join("frontend", "src", "components", "inspector", "InspectorDeck.tsx"));
 check("the run drops the guide fields on a refusing route",
-  /rackForRun = guidesRefused && rack \? \{ \.\.\.rack, guideFrames: null, guideMode: "" \} : rack/.test(deckForGuides));
-check("both dispatch sites send the guarded payload",
-  (deckForGuides.match(/guideFrames: rackForRun\.guideFrames/g) ?? []).length === 2,
-  String((deckForGuides.match(/guideFrames: rackForRun\.guideFrames/g) ?? []).length));
-check("the end frame still travels (the H3 route conditions from its staged latent)", /imageEndUrl: rackForRun\.imageEndUrl/.test(deckForGuides));
+  /guideFrames: guidesRefused \? null : rack\.guideFrames/.test(deckForGuides) &&
+  /guideMode: guidesRefused \? \("" as const\) : rack\.guideMode/.test(deckForGuides));
+check("both dispatch sites send the guarded guide payload",
+  (deckForGuides.match(/guideFrames: (?:rackForRun|runRack)\.guideFrames/g) ?? []).length === 2,
+  String((deckForGuides.match(/guideFrames: (?:rackForRun|runRack)\.guideFrames/g) ?? []).length));
 check("the deck hands the rack the route", /route=\{selectedModel\?\.route \?\? null\}/.test(deckForGuides));
+
+// -----------------------------------------------------------------------------------------------------------
+// Z-275: a first or last frame. This is the one refusal that depends on *which* validator runs, not on the route
+// alone, so the probe derives the set from the core's own dispatch rather than restating it here.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n# first and last frames (Z-275)");
+check("the core dispatches a family to one validator or the other",
+  /is_h3_family\(found->family\)\s*\n?\s*\?\s*validate_h3_job\(spec, manifest, found->family,/.test(core) &&
+  /:\s*validate_two_stage_job\(spec, found->family, manifest\)/.test(core));
+check("the two-stage validator refuses both frames, with the guides",
+  /if \(spec\.image_start \|\| spec\.image_end \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core));
+check("the H3 validator takes them through their staged latents instead",
+  /if \(spec\.image_start && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
+  /if \(spec\.image_end && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
+
+// The module's set is read back out of `is_h3_family` and `is_fasth3_family` (`ipc_engine.cpp:99`/`:101`), so a
+// third H3 family added to the core reds this pin instead of silently being treated as a two-stage one.
+const h3Fns = core.match(/bool is_(?:fasth3|h3)_family\(std::string_view family\) \{[^\n]*\}/g) ?? [];
+const h3Names = [...new Set(h3Fns.flatMap((fn) => [...fn.matchAll(/canonical_family\(family\) == "([a-z0-9_]+)"/g)].map((x) => x[1])))].sort();
+check("the module's H3 set is the core's is_h3_family",
+  h3Names.length > 0 && show([...H3_VALIDATOR_FAMILIES].sort()) === show(h3Names),
+  `${show([...H3_VALIDATOR_FAMILIES].sort())} vs ${show(h3Names)}`);
+
+check("a native two-stage family refuses both frames", routeRefusesImages({ mode: "native" }, "ltx25_distilled") === true);
+check("the hybrid LTX route refuses them too (same validator)", routeRefusesImages({ mode: "hybrid" }, "ltx25_uncensored") === true);
+check("the H3 route takes them", routeRefusesImages({ mode: "hybrid" }, "h3_fl2va") === false);
+check("a legacy route takes them", routeRefusesImages({ mode: "legacy" }, "ltx25_distilled") === false);
+check("an unpublished route makes no claim", routeRefusesImages(null, "ltx25_distilled") === false && routeRefusesImages(undefined, "h3_fl2va") === false);
+check("a core route whose family is not named refuses (the conservative side)",
+  routeRefusesImages({ mode: "hybrid" }) === true && routeRefusesImages({ mode: "hybrid" }, "") === true);
+check("the module quotes the core's image sentences",
+  core.includes(imagesRefusal("ltx25_distilled")) && core.includes(IMAGES_REFUSAL));
+check("the spelling follows the family's adapters, as the core's ternary does",
+  imagesRefusal("ltx25_distilled") === "conditioning inputs (images, guides, mask) are not defined by this route" &&
+  imagesRefusal("h3_fl2va") === "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route" &&
+  imagesRefusal(null) === IMAGES_REFUSAL);
+
+check("the rack gates both frame slots on the family AND the route", /const takesFrames = takesEnd && !imagesRefused/.test(rack));
+check("both pick buttons carry the gate", (rack.match(/disabled=\{!takesFrames\}/g) ?? []).length === 2,
+  String((rack.match(/disabled=\{!takesFrames\}/g) ?? []).length));
+check("a drop on a frame slot obeys the same gate", /if \(!file \|\| !takesFrames \|\| !isStillImage\(file\)\) return/.test(rack));
+check("the swap hides with the slots", /\{takesFrames && \(effectiveStart !== null \|\| endUrl !== null\) && \(/.test(rack));
+check("the rack says why the slots are off, in the core's words", /data-rack-images-refused/.test(rack) && /imagesRefusal\(family\)/.test(rack));
+
+check("the run drops the end frame on a route that refuses images",
+  /imageEndUrl: imagesRefused \? null : rack\.imageEndUrl/.test(deckForGuides) &&
+  /imageEndUrl: runImagesRefused \? null : rack\.imageEndUrl/.test(deckForGuides));
+check("the generate dispatch sends no first frame on such a route",
+  /const startImage = imagesRefused \? null : startFrameFor\(rackStart, conditioning\?\.url\)/.test(deckForGuides));
+check("the animate dispatch sends none either",
+  /\.\.\.\(runImagesRefused \? \{\} : \{ imageStartUrl: rackStart \?\? conditioning\.url \}\)/.test(deckForGuides));
+check("no dispatch sends imageStartUrl unguarded",
+  !/^\s+imageStartUrl: rackStart \?\? conditioning\.url,$/m.test(deckForGuides));
+check("the animate run follows the checkpoint it lands on, not the selected one",
+  /const runImagesRefused = routeRefusesImages\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
+  /guideFrames: runGuidesRefused \? null : rack\.guideFrames/.test(deckForGuides) &&
+  /guideFrames: runRack\.guideFrames/.test(deckForGuides));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
