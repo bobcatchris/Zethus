@@ -1404,9 +1404,11 @@ class StatSuite:
                         clean = record.get("quotable") and all(_ok(c) is not False for c in record.get("checks", []))
                         if clean:
                             quotable_measured += 1
-                        elif spares_left > 0 and quotable_measured < runs:
-                            # A run excluded for a condition is recorded, never quietly averaged in; a spare is run so the
-                            # planned number of quotable runs is still reached when the machine allowed it.
+                        elif not record.get("quotable") and spares_left > 0 and quotable_measured < runs:
+                            # A spare exists for ONE reason: a run excluded because the machine's load stamp is missing
+                            # (someone else's work ran beside it), which a second attempt can genuinely avoid. A run that
+                            # failed a judged condition - a spill, the core's share, a digest that moved - is a finding,
+                            # and repeating it would spend card time to reproduce the same red.
                             spares_left -= 1
                             spare_number += 1
                             queue.append(("measured", runs + spare_number))
@@ -2323,6 +2325,18 @@ def self_test() -> int:
     check("self-test: a worker-served route has no second process to judge (SKIP, not a pass)",
           all(c.ok is None for c in core_memory_checks(clean_core, worker_row)),
           str([(c.name, c.ok) for c in core_memory_checks(clean_core, worker_row)]))
+
+    # 14e. a systematic finding must not burn the spares
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+
+    def heavy_core(receipt_dict, text):
+        receipt_dict["core_vram"]["peak_shared_mb"] = 1252.4
+    runner.mutate = heavy_core
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a systematic red (the core's share) fails the set without spending its spares",
+          receipt["verdict"] == "FAILED" and receipt["stats"]["runs_attempted"] == 5
+          and any("916.4" in r for r in receipt["reasons"]),
+          f"attempted {receipt['stats']['runs_attempted']} (5 planned, 2 spares available), {receipt['verdict']}")
 
     failures = ok.count(False)
     for key in list(os.environ):
