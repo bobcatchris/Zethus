@@ -87,25 +87,38 @@ function check(name, ok, detail = "") {
 // mode "stall": accept, never write a byte, hold the socket open. mode "answer": serve the gateway's shapes.
 const HEALTH_BODY = { status: "ok", native_core: { connected: true, families: ["ltx25"] } };
 let mode = "stall";
+// a slow answer, for the superseded-read check: what a catalogue under load does while the user hits rescan
+let delayMs = 0;
+let catalogueModelId = "probe-image-checkpoint";
+/** Every catalogue answer this server actually served, in order - so a check can prove it discriminated. */
+const served = [];
 let connections = 0;
 const server = http.createServer((req, res) => {
   if (mode === "stall") return; // no write, no end: this is the hang
   if (req.url === "/api/v1/models") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        ckpts_dir: "S:/Zethus/ckpts",
-        models: [
-          {
-            model_id: "probe-image-checkpoint",
-            family: "wan_2_2",
-            relative_path: "wan_2_2/probe.safetensors",
-            quant: "bf16",
-            role: "checkpoint",
-          },
-        ],
-      })
-    );
+    // captured at arrival, so a change made while this answer is in flight does not leak into it
+    const wait = delayMs;
+    const modelId = catalogueModelId;
+    const answer = () => {
+      served.push(modelId);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ckpts_dir: "S:/Zethus/ckpts",
+          models: [
+            {
+              model_id: modelId,
+              family: "wan_2_2",
+              relative_path: "wan_2_2/probe.safetensors",
+              quant: "bf16",
+              role: "checkpoint",
+            },
+          ],
+        })
+      );
+    };
+    if (wait > 0) setTimeout(answer, wait);
+    else answer();
     return;
   }
   if (req.url === "/api/v1/system/health") {
@@ -229,7 +242,38 @@ check(
   `kind=${healthy.engine.kind} expected=${expected}`
 );
 
-// --- 7. a refused read is still a refusal, not a timeout ------------------------------------------------
+// --- 7. a superseded read cannot overwrite a newer one --------------------------------------------------
+// Two rescans overlap: the first is slow, the second answers first. The list on screen must be the second
+// one's, and the first answer must not land on top of it a second later.
+useModelStore.setState({ models: [], status: "idle", error: null, selectedModelId: null });
+served.length = 0;
+delayMs = 1200;
+catalogueModelId = "slow-first-answer";
+const slow = useModelStore.getState().fetchModels();
+await new Promise((resolve) => setTimeout(resolve, 150)); // let the slow request reach the server
+delayMs = 0;
+catalogueModelId = "fast-second-answer";
+await useModelStore.getState().fetchModels();
+const afterFast = useModelStore.getState().models.map((m) => m.model_id);
+await slow;
+const afterSlow = useModelStore.getState().models.map((m) => m.model_id);
+// The check has to prove it exercised the case: the slow answer must have been served AND landed after the fast
+// one. `served` records answers, not arrivals, so the order below is the one that matters - the fast read's
+// answer first, the slow one's second, on the same store. A green here without both is a green that means
+// nothing (this check passed under a mutant that removed a guard the slow path never reached).
+const discriminated =
+  served.length === 2 &&
+  served[0] === "fast-second-answer" &&
+  served[1] === "slow-first-answer";
+check(
+  "the late answer of a superseded read is dropped",
+  discriminated &&
+    afterFast[0] === "fast-second-answer" &&
+    afterSlow[0] === "fast-second-answer",
+  `served=${JSON.stringify(served)} after the fast read=${JSON.stringify(afterFast)} after the slow one settled=${JSON.stringify(afterSlow)}`
+);
+
+// --- 8. a refused read is still a refusal, not a timeout ------------------------------------------------
 // 404 is the gateway answering; the sentence must not claim it waited.
 const refused = await (async () => {
   const read = await (await import(`file://${out.replace(/\\/g, "/")}`)).boundedFetch(
