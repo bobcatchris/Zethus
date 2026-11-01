@@ -174,6 +174,31 @@ function Refuse([int]$code, [string]$why) {
     exit $code
 }
 
+# ---- the per-run stamp (msg-123 section 5(d), msg-124 section 5): a reused tag must never show
+# another run's logs. At 13:11 a failed session's directory still held yesterday's 18:39 c1 log,
+# so a reader of run_c1.log saw a PASS from a different day and a different interpreter. The stem
+# is the tag; the stamp makes the run it belongs to explicit. A directory whose stamp names a
+# different run is REFUSED rather than mixed into this one - pass a new -Tag, which is cheap; the
+# judge reads the directory it is given, so a mixed directory is a wrong record and not a
+# convenience. Preflight never writes (it is the read-only arm), but it does say the tag is taken.
+$stampPath = Join-Path $log 'run_stamp.json'
+$stampHead = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
+$stamp = [ordered]@{ tag = $Tag; head = "$stampHead"; dir = $log
+                     started = (Get-Date).ToUniversalTime().ToString('o')
+                     host = $env:COMPUTERNAME; pid = $PID }
+$previous = $null
+if (Test-Path $stampPath) {
+    try { $previous = Get-Content $stampPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { $previous = 'unreadable' }
+}
+if ($previous -and -not $DryRun) {
+    $was = if ($previous -eq 'unreadable') { 'an unreadable stamp' } else { "a run started $($previous.started) at $($previous.head)" }
+    Refuse 10 "the tag '$Tag' already holds $was ($stampPath): a reused tag would mix two runs' logs; pass a new -Tag"
+}
+if (-not $DryRun -and -not $PreflightOnly) {
+    ($stamp | ConvertTo-Json) | Set-Content -Path $stampPath -Encoding utf8
+    "run stamp: $stampPath (tag $Tag, head $stampHead, started $($stamp.started))"
+}
+
 $pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
 if ($pending.Count -gt 0 -and -not $IgnorePending) { Refuse 7 "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)" }
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { Refuse 4 "a zethus-core is already running; refusing to start a second one" }
