@@ -59,6 +59,11 @@ What it does, in order, and why each step exists:
    check against a field that was never wired (the soak's door check read a non-empty dict whose `connected` was a
    constant, and could therefore never say no). The refusal names the fixture and the function; green checks do
    not waive it.
+   R6 (Argon msg-124): a slice that moves a memory default (a cap, a budget, a profile figure) names in its offer
+   the receipt that read the new value on the hardware it governs. A default that has not been read does not land:
+   the 15,273 MB resident-bank default landed ahead of its own A/B gate and was reverted the same day (`f9ec188`)
+   when the first judged session at the raised figure showed the model's footprint over the OS budget. The owner's
+   approval of a figure is approval to raise it once it qualifies, not a substitute for the reading.
 6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
    is replayed once more on the new tip, the same rule as step 2; a move through code that touches none of the slice's
    paths is replayed too, and then the checks run AGAIN on the replayed head, a new round, at most `--max-rounds` rounds in
