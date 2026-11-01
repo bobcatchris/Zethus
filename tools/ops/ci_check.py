@@ -233,6 +233,32 @@ def check_memory_profile():
     if launcher.exists() and re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher.read_text(encoding="utf-8")):
         problems.append("tools/ops/start_backend.ps1: must not pin ZETHUS_VRAM_CAP_MB (the cap is derived "
                         "from the installed card; the env var is a manual override, not a default)")
+    # Z-302 (Argon msg-128 section 2): ZETHUS_SHARED_ALLOWANCE_MB is a diagnostic an operator sets
+    # for one run (AGENTS.md rule 4); no tracked launcher or wrapper source may set it, because its
+    # mere presence makes config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN true and the guard then judges
+    # spill against a fixed allowance instead of the pinned accounting (Z-026). The one shipped
+    # offender was backend/run-backend.bat:61 (`set ZETHUS_SHARED_ALLOWANCE_MB=1536`, 4ceef3c2).
+    # Probe/receipt diagnostic uses are .py/.json and out of scope here; a deliberate diagnostic
+    # setter in a scanned file must carry the marker ZETHUS_ALLOWANCE_DIAGNOSTIC on the same line.
+    allowance_set = re.compile(
+        r"(?:set\s+\"?ZETHUS_SHARED_ALLOWANCE_MB\s*=|\$env:ZETHUS_SHARED_ALLOWANCE_MB\s*="
+        r"|SetEnvironmentVariable\(\s*\"ZETHUS_SHARED_ALLOWANCE_MB\""
+        r"|export\s+ZETHUS_SHARED_ALLOWANCE_MB\s*=|^\s*ZETHUS_SHARED_ALLOWANCE_MB\s*="
+        r"|set_var\(\s*\"ZETHUS_SHARED_ALLOWANCE_MB\")",
+        re.IGNORECASE)
+    scan_excludes = {".git", "node_modules", "Temp", "outputs", "graphify-out", "dist",
+                     "__pycache__", "graph-vault"}
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file() or any(part in scan_excludes for part in path.relative_to(ROOT).parts):
+            continue
+        is_script = path.suffix.lower() in (".bat", ".cmd", ".ps1", ".sh")
+        is_wrapper_rs = path.suffix.lower() == ".rs" and "src-tauri" in path.parts and "src" in path.parts
+        if not (is_script or is_wrapper_rs):
+            continue
+        for lno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if allowance_set.search(line) and "ZETHUS_ALLOWANCE_DIAGNOSTIC" not in line:
+                problems.append(f"{path.relative_to(ROOT)}:{lno}: sets ZETHUS_SHARED_ALLOWANCE_MB "
+                                f"(rule 4: a diagnostic override for one run, never a shipped default; Z-302)")
     if problems:
         for item in problems:
             log(item, ok=False)
