@@ -9,7 +9,7 @@ conformance workload runs on the host and produces no media.
      before the field) skips tag 3 and keeps what it knows
   C. the client - send_settings leaves a field it is not given off the wire and refuses a budget that is not a uint32;
      run_generate sends the budget as a settings command right before the generate, in that order, and only when asked
-  D. the gateway's side - config.NATIVE_RESIDENT_BUDGET_MB (10500 by default, ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides, never
+  D. the gateway's side - config.NATIVE_RESIDENT_BUDGET_MB (15273 by default since Z-280, ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides, never
      below 0 or above a uint32, importable without torch) and the one place that sends a native job, engine_bridge.dispatch_generate,
      which hands the client that number
   E. the Python mock core over its pipes, through dispatch_generate - the budget arrives before the job, the job takes it
@@ -85,7 +85,7 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 FAMILY = "ltx25_distilled"
 MODEL_ID = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
 HARDWARE = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
-DEFAULT_BUDGET = 10500
+DEFAULT_BUDGET = 15273   # config.py's default since Z-280 (the owner's 15,273 MB cap, msg-109); section D holds the config to it
 # What the Z-188 native half (commit cf17480b) put into native/core/src: the field the gateway sends. A core built from a tree whose core sources do
 # not mention it cannot echo the budget: that is an old core and not a broken one, and the machine's build state decides nothing here (Z-237, the
 # same lesson). The test is the tree's content and not the commit's ancestry, because a lane that rebased or cherry-picked the half carries it
@@ -170,7 +170,7 @@ def section_contract() -> None:
 # ------------------------------------------------------------------------------------------------ B. the Python codec
 def section_codec() -> None:
     only_budget = encode("SettingsCmd", {"resident_budget_mb": DEFAULT_BUDGET})
-    check("10500 MB is tag 3, varint: 18 84 52", only_budget == bytes.fromhex("188452"), only_budget.hex())
+    check("15273 MB is tag 3, varint: 18 a9 77", only_budget == bytes.fromhex("18a977"), only_budget.hex())
     check("it decodes back to the same number", decode("SettingsCmd", only_budget) == {"resident_budget_mb": DEFAULT_BUDGET})
     biggest = encode("SettingsCmd", {"resident_budget_mb": 0xFFFFFFFF})
     check("the largest uint32 round-trips (18 ff ff ff ff 0f)",
@@ -179,12 +179,12 @@ def section_codec() -> None:
           encode("SettingsCmd", {"memory_profile": 4, "resident_budget_mb": 0}) == encode("SettingsCmd", {"memory_profile": 4}) == b"\x08\x04")
     both = encode("SettingsCmd", {"memory_profile": 4, "attention": "auto", "resident_budget_mb": DEFAULT_BUDGET})
     check("all three fields are written in tag order and read back",
-          both == b"\x08\x04" + b"\x12\x04auto" + b"\x18\x84\x52"
+          both == b"\x08\x04" + b"\x12\x04auto" + b"\x18\xa9\x77"
           and decode("SettingsCmd", both) == {"memory_profile": 4, "attention": "auto", "resident_budget_mb": DEFAULT_BUDGET}, both.hex())
     settings_tag = next(t for t, (name, _) in messages.REGISTRY["Command"].items() if name == "settings")
     command = encode("Command", {"settings": {"resident_budget_mb": DEFAULT_BUDGET}})
     check("inside a Command the settings message is length-delimited at its own tag",
-          command == bytes([(settings_tag << 3) | 2, 3]) + bytes.fromhex("188452")
+          command == bytes([(settings_tag << 3) | 2, 3]) + bytes.fromhex("18a977")
           and decode("Command", command) == {"settings": {"resident_budget_mb": DEFAULT_BUDGET}}, f"settings is tag {settings_tag}: {command.hex()}")
 
     # a core built before the field knows tags 1 and 2 only: it reads the frame, skips tag 3 and keeps what it knows
@@ -233,7 +233,7 @@ def section_client() -> None:
         client.send_settings(**kwargs)
         return client.sent[-1][1]
 
-    check("send_settings(resident_budget_mb=10500) puts the budget in the body", settings_body(resident_budget_mb=DEFAULT_BUDGET) == {"resident_budget_mb": DEFAULT_BUDGET})
+    check("send_settings(resident_budget_mb=15273) puts the budget in the body", settings_body(resident_budget_mb=DEFAULT_BUDGET) == {"resident_budget_mb": DEFAULT_BUDGET})
     check("a budget left None or 0 is not in the body (not given)",
           settings_body() == {} and settings_body(resident_budget_mb=None) == {} and settings_body(resident_budget_mb=0) == {})
     check("the three fields travel together and each is left off when it is not given",
