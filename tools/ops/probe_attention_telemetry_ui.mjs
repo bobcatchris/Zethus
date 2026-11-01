@@ -1645,7 +1645,8 @@ const mkAdapter = (id, folder, verdicts) => ({
   role: "lora",
   core_verdicts: verdicts,
 });
-const { coreVerdict, doorFit, doorNote, stackDoorState, filterLoras, doorRefusedLoras } = lib.loraDoor;
+const { coreVerdict, doorFit, doorNote, stackDoorState, filterLoras, doorRefusedLoras, doorCoverage } =
+  lib.loraDoor;
 const FAM = "ltx25_distilled";
 const fitsOne = mkAdapter("ltx-2.3-22b-distilled-lora-384", "ltx2", { [FAM]: { fit: true, reason: "" } });
 const bounce = mkAdapter("bounceV2_5_LTX23_I2V.comfy", "ltx2", { [FAM]: { fit: false, reason: BOUNCE_REASON } });
@@ -1740,6 +1741,28 @@ check(
 check(
   "an unasked stack says the core has not answered",
   /data-lora-door-unasked/.test(drawerSrc) && /has not said whether/.test(drawerSrc)
+);
+// Z-269: the door can only refuse what it was told, and the gateway answers in batches. Measured on the catalogue
+// session (`outputs/receipts/20261031-184414_z247_catalogue_check_pass.json`): fifteen reads to answer 88 adapters,
+// six per read (6, 12, 18 ... 88), the first read 103.24 s against 0.22 s once warm, because
+// `_CORE_VERDICT_BUDGET = 12` is six adapters across the two live families and the cache is in memory. The Studio
+// reads the catalogue once on mount, so on a fresh gateway the drawer's gate covers six of eighty-eight and the
+// rest read "unasked" for the session's life. `probe_lora_drawer` pins the count's arithmetic, the cap against the
+// backend's own budget and the action's bounds; the two here are the ones it does not carry.
+const store88 = Array.from({ length: 88 }, (_, i) => {
+  const id = `adapter-${String(i).padStart(2, "0")}`;
+  return mkAdapter(id, "ltx2", i < 6 ? { [FAM]: { fit: i % 2 === 0, reason: "" } } : undefined);
+});
+const coverage88 = doorCoverage(store88, FAM);
+check(
+  "at the store's real size, the first read's six answers read as six of eighty-eight",
+  coverage88.answered === 6 && coverage88.total === 88 && coverage88.missing === 82,
+  `${coverage88.answered}/${coverage88.total}, ${coverage88.missing} missing`
+);
+check(
+  "a gateway that refused the read is not reported as the core declining to answer",
+  /status === "error"/.test(drawerSrc) && /gateway refused the read/.test(drawerSrc),
+  drawerSrc.match(/setAskNote\("The gateway[^"]*/)?.[0] ?? "no gateway branch"
 );
 // Z-216, second half: the filter belongs in `filterLoras`, because that is the function `probe_lora_route_truth`
 // calls to ask what the drawer offers. A door filter kept only in the component left that measurement answering a
