@@ -283,28 +283,49 @@ def main() -> int:
         _floor = _table.get("minimum_qualification")
         n_live = len([e for e in _table.get("routes", [])
                       if routing._rank(e.get("qualification")) >= routing._rank(_floor)])
-        m._CORE_VERDICT_BUDGET = 2 * n_live    # two adapters x the live families: bounds spawns
+        m._CORE_VERDICT_BUDGET = 2 * n_live    # the constant still exists; the request path uses it for nothing
         m._CORE_VERDICT_CACHE.clear()
         m._CORE_VERDICT_HASH.clear()
+        # Z-297: the memo is the only source on the request path. Clear it in memory and mark it
+        # loaded so this section measures a COLD read without reading another run's disk memo.
+        m._hash_memo.clear()
+        m._verdict_memo.clear()
+        m._memo_loaded["hashes"] = True
+        m._memo_loaded["verdicts"] = True
         _hashlib.file_digest = counting_file_digest
         models = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
                   for p in entries_files]
         m._attach_core_verdicts(models)
-        checked = [e for e in models if e.get("core_verdicts")]
-        check(f"Z-216 the verdict budget bounds one read (2 of 3 rows inspected over {n_live} live families)",
-              len(checked) == 2 and calls["inspect"] == 2 * n_live,
-              f"inspected {calls['inspect']}, rows with verdicts {len(checked)}")
-        check("a verdict carries fit and the core's own reason",
-              checked[0]["core_verdicts"].get("ltx25_distilled", {}).get("fit") is True
-              and checked[1]["core_verdicts"].get("ltx25_distilled", {}).get("fit") is False,
-              json.dumps(checked[0]["core_verdicts"].get("ltx25_distilled")))
+        pending_rows = [e for e in models
+                        if any(v.get("pending") is True for v in (e.get("core_verdicts") or {}).values())]
+        check(f"Z-297 a cold read INSPECTS NOTHING and HASHES NOTHING on the request path ({n_live} live families)",
+              calls["inspect"] == 0 and digest_calls["n"] == 0,
+              f"inspected {calls['inspect']}, digested {digest_calls['n']}")
+        check("Z-297 ...and every LoRA row is served `pending` for each live family, with no `fit`",
+              len(pending_rows) == len(models)
+              and all(len(e.get("core_verdicts") or {}) == n_live for e in models)
+              and all("fit" not in v for e in models for v in (e.get("core_verdicts") or {}).values()),
+              f"{len(pending_rows)} of {len(models)} rows pending")
         m._attach_core_verdicts(models)
-        check("the next read inspects the rest from no new cache (progressive warm)",
-              calls["inspect"] == 3 * n_live and all(e.get("core_verdicts") for e in models),
-              f"inspected {calls['inspect']} total")
+        check("Z-297 a second read is the same: still nothing inspected, still nothing hashed",
+              calls["inspect"] == 0 and digest_calls["n"] == 0,
+              f"inspected {calls['inspect']}, digested {digest_calls['n']}")
+        # the filler is where the answer comes from: wait for it to drain, then the rows settle
+        deadline = time.time() + 30.0
+        while time.time() < deadline:
+            queue_obj = getattr(m, "_filler_queue", None)
+            thread_obj = getattr(m, "_filler_thread", None)
+            if (queue_obj is None or queue_obj.empty()) and (thread_obj is None or not thread_obj.is_alive()):
+                break
+            time.sleep(0.2)
         m._attach_core_verdicts(models)
-        check("a fully warm cache inspects nothing new",
-              calls["inspect"] == 3 * n_live, f"inspected {calls['inspect']} total")
+        settled = [e for e in models
+                   if any("fit" in v for v in (e.get("core_verdicts") or {}).values())]
+        check("Z-297 after the filler drains, the same read answers with a verdict (fit present)",
+              len(settled) == len(models), f"{len(settled)} of {len(models)} rows settled")
+        check("...and the filler did the hashing and inspecting, not the request path",
+              calls["inspect"] >= len(models) * n_live and digest_calls["n"] >= len(models),
+              f"inspected {calls['inspect']}, digested {digest_calls['n']}")
         check("Z-261: a warm read is a stat per file - three adapters streamed once across three reads",
               digest_calls["n"] == len(entries_files),
               f"{digest_calls['n']} digest call(s) for {len(entries_files)} adapters")
