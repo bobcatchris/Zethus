@@ -287,13 +287,13 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
         </div>
       )}
 
-      {/* Catalogue */}
+      {/* Catalogue. The sentence is the store's own and says which failure it is - a gateway that answered
+          with an error, one that is away, or one that never answered - so it is not prefixed with a claim
+          that may be false. RETRY is the way out of all three (Z-292 criterion 6). */}
       {status === "error" ? (
         <div className="flex flex-col items-center gap-1.5 rounded-md border border-border p-4 text-center">
           <CircleAlert className="h-4 w-4 text-telemetry-amber" />
-          <p className="text-[11px] text-muted-foreground">
-            Gateway unreachable — {error}
-          </p>
+          <p className="text-[11px] text-muted-foreground">{error}</p>
           <button
             type="button"
             onClick={() => void fetchModels()}

@@ -71,6 +71,27 @@ globalThis.fetch = async (url, init = {}) => {
   sent.push({ url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });
   return { ok: true, status: 200, json: async () => ({ job_id: "zethus_job_blockbytes", status: "queued" }) };
 };
+
+// zustand v5's persist leaves `store.persist` undefined when it cannot build a storage, and its default storage
+// is `createJSONStorage(() => window.localStorage)` - `window`, not the bare global, so a `localStorage` shim alone
+// is not enough and node has neither. Without this the rehydration check below cannot reach the merge it tests (it
+// threw `Cannot read properties of undefined (reading 'getOptions')`, then `... ('rehydrate')`: the check had never
+// run). A memory storage behind `window.localStorage` is enough - the middleware, the stored JSON and the store's
+// own `merge` are the real ones, which is the point.
+const stored = new Map();
+const memoryStorage = {
+  getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+  setItem: (key, value) => void stored.set(key, String(value)),
+  removeItem: (key) => void stored.delete(key),
+  clear: () => void stored.clear(),
+  key: (i) => [...stored.keys()][i] ?? null,
+  get length() {
+    return stored.size;
+  },
+};
+globalThis.localStorage = memoryStorage;
+globalThis.window = { localStorage: memoryStorage };
+
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const { useSettingsStore, useModelStore, dispatchGenerate } = m;
 
@@ -122,14 +143,22 @@ check("no control writes the store key", !/setBlockByteReduction/.test(panel));
 check("the panel no longer quotes an unmeasured speed for it", !/1\.9 s a job/.test(panel));
 
 console.log("\n# a stored value from the withdrawn control reads as off");
-// Behavioural, through the store's own merge: a Studio that was open while the switch existed may have written
-// `true` to storage, and this build offers no way to see or undo it.
-const merged = useSettingsStore.persist.getOptions().merge(
-  { blockByteReduction: true },
-  useSettingsStore.getState()
+// Behavioural, through the store's own rehydration: a Studio that was open while the switch existed may have
+// written `true` to storage, and this build offers no way to see or undo it. So the probe writes exactly that
+// record and lets the real middleware read it back - the merge under test is the store's, not a copy of it.
+// (The earlier draft called `useSettingsStore.persist.getOptions().merge` directly and threw: without a storage
+// the middleware never attaches its API, so the check had never run. Found by running it.)
+stored.set(
+  "zethus-settings",
+  JSON.stringify({ state: { blockByteReduction: true, steps: 20 }, version: 2 })
 );
-check("a stored true reads as off, not as a trade to send", merged.blockByteReduction === false, show(merged.blockByteReduction));
-check("the key still exists to be read", "blockByteReduction" in merged);
+await useSettingsStore.persist.rehydrate();
+const rehydrated = useSettingsStore.getState();
+check("a stored true reads as off, not as a trade to send", rehydrated.blockByteReduction === false, show(rehydrated.blockByteReduction));
+check("the key still exists to be read", "blockByteReduction" in rehydrated);
+// and the merge is not simply wiping what it reads: a stored value this build does offer survives
+check("a stored value the build does offer survives the merge", rehydrated.steps === 20, show(rehydrated.steps));
+useSettingsStore.setState({ blockByteReduction: false, steps: null });
 
 console.log("\n# the gateway omits rather than sending false");
 const gateway = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");

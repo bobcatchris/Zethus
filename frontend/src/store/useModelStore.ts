@@ -1,5 +1,10 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import {
+  boundedFetch,
+  CATALOGUE_TIMEOUT_MS,
+  timeoutSentence,
+} from "@/lib/boundedFetch";
 import { parseFamilyDefaults, type FamilyDefaults } from "@/lib/samplingChoice";
 import type {
   FeatureState,
@@ -466,6 +471,12 @@ const noStorage: StateStorage = {
   removeItem: () => undefined,
 };
 
+/**
+ * Which catalogue read is the current one. A rescan started while an earlier read is still open supersedes
+ * it: the earlier answer must not overwrite the list the later one already set, whichever settles first.
+ */
+let catalogueSeq = 0;
+
 export const useModelStore = create<ModelState>()(
   persist(
     (set, get) => ({
@@ -503,10 +514,26 @@ export const useModelStore = create<ModelState>()(
       },
 
       fetchModels: async () => {
+        // A read that never settles used to leave this at "loading" for good: the panel spins, its own rescan
+        // is disabled while loading, and the RETRY button lives in the error branch a hang never reaches. So a
+        // hung gateway is reported as the failure it is, with the wait named (Z-292 criterion 6).
+        const seq = ++catalogueSeq;
         set({ status: "loading", error: null });
+        const read = await boundedFetch("/api/v1/models", {}, CATALOGUE_TIMEOUT_MS);
+        if (seq !== catalogueSeq) return; // a later rescan owns the panel now
+        if (read.kind !== "ok") {
+          set({
+            status: "error",
+            error:
+              read.kind === "timeout"
+                ? timeoutSentence("The catalogue", read.afterMs)
+                : `Gateway unreachable — ${read.reason}`,
+          });
+          return;
+        }
+        const res = read.res;
         try {
-          const res = await fetch("/api/v1/models");
-          if (!res.ok) throw new Error(`gateway responded ${res.status}`);
+          if (!res.ok) throw new Error(`the gateway answered ${res.status}`);
           const data = (await res.json()) as ModelsResponse;
           const models = Array.isArray(data.models) ? data.models : [];
           // The current pick is the persisted one on a cold load. It survives the scan only while the
@@ -517,6 +544,7 @@ export const useModelStore = create<ModelState>()(
             current && models.some((m) => m.model_id === current && isCheckpoint(m))
               ? current
               : preferredDefault(models);
+          if (seq !== catalogueSeq) return;
           set({
             models,
             status: "ready",
@@ -525,6 +553,7 @@ export const useModelStore = create<ModelState>()(
             selectedModelId,
           });
         } catch (err) {
+          if (seq !== catalogueSeq) return;
           set({
             status: "error",
             error: err instanceof Error ? err.message : "failed to reach the gateway",

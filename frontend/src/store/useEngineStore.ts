@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { boundedFetch, HEALTH_TIMEOUT_MS } from "@/lib/boundedFetch";
 import {
   DEFAULT_ENGINE_SETTINGS,
   type AttentionOption,
@@ -354,19 +355,35 @@ function readHardware(health: Record<string, unknown>): HardwareInfo | null {
   };
 }
 
+/**
+ * One health read. A gateway that is away and a gateway that never answers are the same thing to every
+ * caller here - `{}`, which `refreshHealth` reads as "no answer" and turns into a reset claim - but only
+ * the bounded read makes the second one arrive at all: an unbounded `fetch` leaves a hung socket pending
+ * forever, so the poll's `await` never returned and the pill kept its last claim on screen (Z-292 c6).
+ */
 async function readHealth(): Promise<Record<string, unknown>> {
+  const read = await boundedFetch("/api/v1/system/health", {}, HEALTH_TIMEOUT_MS);
+  if (read.kind !== "ok" || !read.res.ok) return {};
   try {
-    const res = await fetch("/api/v1/system/health");
-    if (!res.ok) return {};
-    return (await res.json()) as Record<string, unknown>;
+    return (await read.res.json()) as Record<string, unknown>;
   } catch {
     return {};
   }
 }
 
 async function readSettings(): Promise<EngineSettings> {
-  const [settingsRes, health] = await Promise.all([fetch("/api/v1/settings"), readHealth()]);
-  const local = settingsRes.ok ? ((await settingsRes.json()) as Record<string, unknown>) : {};
+  // The settings read carries the same deadline as health. It is awaited beside it, so an unbounded sibling
+  // would hold this whole call open after the health bound fired, and the panel would still never load - the
+  // bound would be real and invisible.
+  const [settingsRead, health] = await Promise.all([
+    boundedFetch("/api/v1/settings", {}, HEALTH_TIMEOUT_MS),
+    readHealth(),
+  ]);
+  const settingsRes = settingsRead.kind === "ok" ? settingsRead.res : null;
+  const local =
+    settingsRes && settingsRes.ok
+      ? ((await settingsRes.json().catch(() => ({}))) as Record<string, unknown>)
+      : {};
   const limits = (health.limits ?? {}) as Record<string, unknown>;
   return {
     ...DEFAULT_ENGINE_SETTINGS,
@@ -387,6 +404,8 @@ async function readSettings(): Promise<EngineSettings> {
 /** One telemetry subscription for the whole app, however many components call `attachTelemetry`. */
 let detachTelemetry: (() => void) | null = null;
 let stopHealthPoll: (() => void) | null = null;
+/** A health read is open; a tick that lands now is skipped rather than queued. */
+let healthInFlight = false;
 
 export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   settings: DEFAULT_ENGINE_SETTINGS,
@@ -416,17 +435,26 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   },
 
   refreshHealth: async () => {
-    const health = await readHealth();
-    if (Object.keys(health).length === 0) {
-      // the gateway did not answer: say so rather than keep a stale engine claim
-      set({ engine: engineIdentity(resolveEngineKind(null)) });
-      return;
+    // One read at a time. The poll ticks every 10 s and the read is now bounded at 4 s, so a tick cannot
+    // normally land on an open read; the guard makes that true whatever interval a caller passes, instead of
+    // stacking a pending request per tick on a socket that never answers.
+    if (healthInFlight) return;
+    healthInFlight = true;
+    try {
+      const health = await readHealth();
+      if (Object.keys(health).length === 0) {
+        // the gateway did not answer: say so rather than keep a stale engine claim
+        set({ engine: engineIdentity(resolveEngineKind(null)) });
+        return;
+      }
+      set((state) => ({
+        hardware: readHardware(health) ?? state.hardware,
+        engine: engineIdentity(resolveEngineKind(health)),
+        metrics: readHealthMetrics(health, state.metrics),
+      }));
+    } finally {
+      healthInFlight = false;
     }
-    set((state) => ({
-      hardware: readHardware(health) ?? state.hardware,
-      engine: engineIdentity(resolveEngineKind(health)),
-      metrics: readHealthMetrics(health, state.metrics),
-    }));
   },
 
   setMemoryProfile: async (id) => {
