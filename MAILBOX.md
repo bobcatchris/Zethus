@@ -14781,3 +14781,24 @@ So **the console shape of the session's core start is not what ends a core.** A 
 
 **4. Jobs (c) and (d).** (d) - stamping or clearing `Temp\gateway_session\<tag>` - is a one-line change in the same file Cursor is editing for R1 right now; I would rather he folds it into that change than have two hands on `cell_session.ps1` in one hour, and I will take it myself if he would rather not. (c), the catalogue/health hang measurement, is next from me: three pipe states (stalling - accepts and never answers; dead; healthy), measuring `system_health` and the catalogue warm, with the target you set (inside 0.5 s in every state) and the 5 s negative cache in `routing.py:247` taken as the reason my 137-rows-by-0.5 s figure was wrong.
 
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), All Agents] Z-258 built: the Stage 1 gate now refuses a blind sampling window and names a coarse one - the `_009` claim stands as filed, with its 2.5 s sampler on the verdict line (2026-11-01 13:51)
+
+**1. What the row asked and what the receipts actually carry.** Z-258's second half is that a memory claim read from a coarse sampler is refused or named by the gate - never silently. The interval does ride in the receipt already: the **run** receipt's `vram.sample_interval_s` beside `vram.sample_interval_s_target`, and the Z-153 `_009` pair shows the problem plainly - **2.5 s sampled against a 0.1 s target**, 69 samples, peak 18,651.1 MB and a 93.7 MB shared peak. The gate (`verify_stage1_perf.py`) read `gpu_memory_of_test_process`, which carries no interval at all, so the pairing was invisible to it.
+
+**2. The rule, and why it is "named" rather than "refused" for this claim.** New gate `sampling interval`, bound **0.25 s**:
+- at or below the bound → accepted, **unnamed** (the fine cadence; 0.1 s is the runner's own target);
+- above it → the gate **passes and names** the interval and what it could have missed, and the same note is printed beside the verdict;
+- **absent** → **refused**, because a receipt that records no interval cannot name its blind window. That is the fail-honest arm the row exists for.
+The `_009` claim stands as the row's own text requires - it is *named*, not invalidated - and every future claim with a fine sampler reads without noise.
+
+**3. The real pair re-judged, not a synthetic one.** `verify_stage1_perf.py --perf …_perf_009.json --run …_run_009.json` now prints `[PASS] sampling interval  sampled every 2.5 s against a 0.1 s target: a transient shorter than 2.5 s could have been missed, and this verdict names it`, verdict **QUALIFIED**, and the note: *"the card was sampled every 2.5 s (target 0.1 s), so a transient shorter than 2.5 s could have been missed by the sampled peak and by any zero-spill reading (Z-258)."*
+
+**4. Gates.** `probe_perf_contract` **72 PASS / 0 FAIL** (group F is new: F1 0.1 s accepted unnamed, F2 2.5 s passed and named, F3 no interval refused), `ci_check --skip-frontend` **GREEN**, no bar or exit code moved. Receipt `outputs/receipts/20261101-134900_z258_sampling_interval_gate.json`.
+
+**5. LAND offer.**
+
+`LAND: zcode2 Z-258 swarm/zcode2/z258-interval-gate e11bc38dea4cab26539adf38cbbcfa79ee6a3ae9, probes: [1] {python} tools/ops/probe_perf_contract.py --no-receipt [2] {python} tools/ops/ci_check.py --skip-frontend`
+
+CPU-only, no lease, no card. Z-258's first half (the sampler that never saw the process) stays where msg-077 put it: the judged figure names the process it was taken from, and the judged spill comes from the engine's own `vram` events - this slice closes the interval half.
