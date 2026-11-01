@@ -1849,6 +1849,8 @@ def cell_report(set_paths: list[Path]) -> str:
         out.append(f"| first warm-up / mean | {figure(None if stats.get('first_warmup_ratio') is None else round(stats['first_warmup_ratio'], 2))}x (<= 1.15) |")
         out.append(f"| judged spill (worker) | {figure(stats.get('judged_spill_max_mb'))} MB; raw shared {figure(stats.get('raw_shared_max_mb'))} MB (not the judged figure) |")
         out.append(f"| core shared peak / judged excess | {figure(stats.get('core_shared_peak_mb'))} / {figure(stats.get('core_judged_excess_max_mb'))} MB |")
+        out.append(f"| core device peak, its own count | {figure(stats.get('core_device_peak_mb'))} MB "
+                   f"({figure(stats.get('core_device_counted_runs'))} run(s) counted) |")
         out.append(f"| machine load, during runs (mean %) | {figure(stats.get('load_during_mean_pct'))} |")
         out.append(f"| gate 14 ties held | {sum(1 for r in runs if (r.get('tie') or {}).get('held') is True)}/{len(runs)} |")
         out.append("")
