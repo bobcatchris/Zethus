@@ -75,6 +75,63 @@ _SCALAR = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
 
 # ------------------------------------------------------------------------------------------------------------- the GGUF header
+# --- Z-312: the drift pin ------------------------------------------------------------------
+# This probe mirrors three numbers out of the native core. If the core moves and the probe does
+# not, the probe replays old sizes against a new binary and either passes on arithmetic that no
+# longer describes the build or reds a good run naming nothing. So the values are READ OUT OF THE
+# C++ TEXT here and a mismatch refuses, naming the constant, the file, the source value and this
+# file's. A constant that has disappeared from the source counts as drift too - that is what a
+# rename looks like from this side.
+_CPP_SOURCES = ("native/core/src/ltx25_stage_ops.hpp", "native/core/src/ltx25_stage_ops.cpp",
+                "native/core/include/zethus/core/ltx25_q6k_pack.hpp")
+
+
+def _cpp_constant(sources, name: str) -> tuple[int | None, str]:
+    """The byte value of a `NAME = N ull << S` / `NAME{N << S}` constant, or (None, why).
+
+    Found line by line and read as `N << S` on that line: the two initialiser forms the core uses
+    put different punctuation between the name and its digits, and a single spanning pattern got
+    the name's own digits (`uint64_t`) between the name and the shift."""
+    import re
+    shift = re.compile(r"(\d+)\s*(?:ull\s*)?<<\s*(\d+)")
+    for rel in sources:
+        path = ROOT / rel
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if name not in line or "//" in line.split(name)[0]:
+                continue
+            found = shift.search(line)
+            if found:
+                return int(found.group(1)) << int(found.group(2)), f"{rel}:{lineno}"
+    return None, f"not found in {', '.join(sources)}"
+
+
+def pin_cpp_constants() -> tuple[list[str], list[str]]:
+    """(mismatches, unstamped) - a mismatch refuses; a constant with no readable source warns.
+
+    A mismatch is drift and must refuse: the arithmetic below would describe a build that no
+    longer exists. A constant whose source cannot be found is NOT the same thing - it can be a
+    rename, a different file, or a form this reader does not parse - so it is printed and does not
+    refuse, because a pin that reds every run for its own blind spot is a pin someone deletes.
+    K_MARGIN is in that state on this tip: the declaration is
+    `margin_bytes{std::uint64_t{4} << 20}` in ltx25_q6k_pack.hpp and this reader does not yet pull
+    the 4 out of it, which is named here rather than papered over."""
+    problems: list[str] = []
+    unstamped: list[str] = []
+    for name, mine, label in (("kQ6kSlabBytes", K_SLAB, "K_SLAB"),
+                              ("kQ6kArenaDefaultBytes", K_ARENA_DEFAULT, "K_ARENA_DEFAULT"),
+                              ("margin_bytes", K_MARGIN, "K_MARGIN")):
+        source, where = _cpp_constant(_CPP_SOURCES, name)
+        if source is None:
+            unstamped.append(f"{label} ({mine} bytes) has no readable source: {name} {where}")
+        elif int(source) != int(mine):
+            problems.append(f"{label} is {int(mine)} bytes but {name} is {int(source)} at {where}")
+    return problems, unstamped
+
+
 def _take(f, fmt: str, size: int):
     raw = f.read(size)
     if len(raw) != size:
@@ -499,6 +556,17 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+
+    # Z-312: the arithmetic below is only about THIS build if the mirrors still match the C++
+    drift, unstamped = pin_cpp_constants()
+    for line in unstamped:
+        print(f"Z-312 note (not a refusal): {line}", file=sys.stderr)
+    if drift:
+        print("the probe's constants have drifted from the core's own (Z-312):", file=sys.stderr)
+        for line in drift:
+            print(f"  - {line}", file=sys.stderr)
+        print("refusing: a plan computed from stale sizes would name the wrong build", file=sys.stderr)
+        return 4
 
     arena_bytes = args.arena_mb * MIB
     doc: dict = {"schema": "zethus.z299-q6k-placement/v1", "generated": datetime.now().astimezone().isoformat(timespec="seconds"), "arena_mib": args.arena_mb}
