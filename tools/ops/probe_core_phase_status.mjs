@@ -18,11 +18,30 @@ import path from "node:path";
 import fs from "node:fs";
 
 const root = path.resolve(import.meta.dirname, "..", "..");
+
+/**
+ * The nearest ancestor of `start` (itself included) that holds `rel`, or null at the drive root.
+ *
+ * A worktree does not sit at a fixed depth: the land replay runs a probe from `Temp\worktrees\_land\Z_...`, one
+ * level deeper than the tree it was authored in, so a fixed number of hops up is a probe of its author's tree
+ * (QA's Z-344 landing RED, 17:34). `root` stays this tree - the frontend under test - and only the fixtures and
+ * the bundler are looked for upwards.
+ */
+function findUp(start, rel) {
+  let dir = path.resolve(start);
+  for (;;) {
+    const candidate = path.join(dir, rel);
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 // A worktree carries no node_modules; the modules are bundled from this tree, the tool that bundles them is the
-// one installed beside the main checkout.
-const depsRoot = fs.existsSync(path.join(root, "frontend", "node_modules", "esbuild"))
-  ? root
-  : path.resolve(root, "..", "..", "..");
+// one installed beside the checkout that has them.
+const esbuildDir = findUp(root, path.join("frontend", "node_modules", "esbuild"));
+const depsRoot = esbuildDir === null ? root : path.resolve(esbuildDir, "..", "..", "..");
 const require = createRequire(path.join(depsRoot, "frontend", "package.json"));
 const esbuild = require("esbuild");
 
@@ -84,6 +103,7 @@ async function mutantStore(name, modulePath, from, to, asEntry) {
 const zethus = await bundle(path.join(SRC, "store", "useZethusStore.ts"), "zethus");
 const develop = await bundle(path.join(SRC, "lib", "develop.ts"), "develop");
 const phase = await bundle(path.join(SRC, "lib", "telemetryPhase.ts"), "phase");
+const longJob = await bundle(path.join(SRC, "lib", "longJob.ts"), "longJob");
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -133,11 +153,33 @@ function progressOver(store) {
   return { state, seen };
 }
 
+/**
+ * The job bar (Z-341) over the same packets: Stage.tsx's `jobSample`, `advanceJobProgress` and `barFraction`,
+ * statement for statement. The bar the owner actually sees is this one - the develop figure only sets the look
+ * of the live preview - so a fix that moved one and not the other would be no fix at all.
+ */
+function barOver(store) {
+  let state = longJob.JOB_PROGRESS_IDLE;
+  const fractions = [];
+  for (const raw of PACKETS) {
+    const read = stageRead(store, raw);
+    const sample = read.live
+      ? {
+          status: read.packet.status,
+          phase: read.packet.phase,
+          passNo: read.packet.pass_no,
+          step: read.step,
+          totalSteps: read.totalSteps,
+        }
+      : null;
+    state = longJob.advanceJobProgress(state, "job_1", sample);
+    fractions.push(longJob.barFraction(state, true));
+  }
+  return { state, fractions };
+}
+
 // ---- 1. the fixture is the tap, when the tap is here -------------------------------------------------------
-const tapPath = [
-  path.join(root, "Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"),
-  path.join(root, "..", "..", "..", "Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"),
-].find((p) => fs.existsSync(p));
+const tapPath = findUp(root, path.join("Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"));
 check("the fixture carries the eleven step_progress packets", PACKETS.length === 11, `${PACKETS.length}`);
 if (tapPath) {
   const live = fs
@@ -225,6 +267,17 @@ check(
   "the bar never runs backwards across the job",
   seen.every((s, i) => i === 0 || s.progress >= seen[i - 1].progress),
   JSON.stringify(seen.map((s) => s.progress))
+);
+const bar = barOver(zethus);
+check(
+  "the job bar (Z-341's) moves with the steps too: 4/11 at step 4",
+  Math.abs(bar.fractions[6] - 4 / 11) < 1e-9,
+  `${bar.fractions[6]}`
+);
+check(
+  "the job bar ends the denoise at 8/11 and is held below 100 % while the job runs",
+  Math.abs(bar.fractions[10] - 8 / 11) < 1e-9 && bar.fractions[10] < longJob.RUNNING_BAR_CEILING,
+  `${bar.fractions[10]}`
 );
 // App.tsx:145 - the item's own step counter is patched only while the status is denoising.
 const appGate = seen.filter((s) => s.status === "denoising").length;
@@ -351,8 +404,12 @@ for (const mutant of mutants) {
         asEntry
       );
       const run = progressOver(store);
-      caught = run.state.progress < 0.5 || run.seen[2].live === false;
-      detail = `progress ${run.state.progress}, live ${run.seen[2].live}`;
+      const barRun = barOver(store);
+      caught =
+        run.state.progress < 0.5 ||
+        run.seen[2].live === false ||
+        barRun.fractions[10] < 0.5;
+      detail = `progress ${run.state.progress}, bar ${barRun.fractions[10]}, live ${run.seen[2].live}`;
     }
   } catch (error) {
     caught = true; // a mutant that cannot even run has not stayed green
