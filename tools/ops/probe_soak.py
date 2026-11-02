@@ -1362,7 +1362,7 @@ def group_g() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="ABCDEF")
+    ap.add_argument("--only", default="", help="groups to run; no value runs every group (a bare run must not pass vacuously)")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--no-receipt", action="store_true")
     args = ap.parse_args()

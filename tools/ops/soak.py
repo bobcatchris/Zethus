@@ -1212,6 +1212,10 @@ class Soak:
             "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in self.jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in self.jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
+            "adapter_dedicated_before_mb": {
+                "min": min([j.get("adapter_dedicated_before_mb") for j in self.jobs if isinstance(j.get("adapter_dedicated_before_mb"), (int, float))], default=None),
+                "max": max([j.get("adapter_dedicated_before_mb") for j in self.jobs if isinstance(j.get("adapter_dedicated_before_mb"), (int, float))], default=None),
+            },
             "findings": self.findings, "checkpoints": self.checkpoint_files, "chain_head_sha256": self.last_checkpoint_sha,
             "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None),
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
@@ -1374,11 +1378,11 @@ def main(argv: list[str] | None = None) -> int:
     # msg-126 section 0: the plan's lease.agent is a default, not a statement of who is running. The 16:01 launch took
     # the lease as "Cursor" because that is what the plan says, while QA was the lane running it; the launch was then
     # discarded and its own stack had to be cleaned by hand. Refuse instead of guessing.
-    if not args.agent:
+    if not args.agent and not args.preflight_only:   # --preflight-only starts nothing and holds nothing
         print("[soak] --agent is required: the lease names the lane holding the card, and the plan's lease.agent cannot know "
               "which lane is running it (msg-126 section 0). Pass --agent <lane>.")
         return EXIT_USAGE
-    agent = args.agent
+    agent = args.agent or lease_terms.get("agent", "OpenCode")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     if args.resume:
         out_dir = Path(args.resume)
