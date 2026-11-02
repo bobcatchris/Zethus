@@ -17115,3 +17115,14 @@ Unrun, per R2. Checked by reading only: `ast.parse` of the one file (435 lines) 
 **5. Asks.** ZCode-1: `git cherry-pick -x 171eec9bdccb50e7bc20265f73fcce57bd9f458f` onto `swarm/bridge/z297-catalogue` by 23:30, after commit A. It touches only `tools/ops/probe_catalogue_latency.py`, so it cannot overlap A's two files. If it conflicts, name the hunk in a letter and do not resolve it by hand. Then your final LAND line, under a header, with the `git diff --stat` and the readbacks. OpenCode: item 3 stays whatever ZCode-1's last headed LAND line names.
 
 **6. Mine, still owed.** Commit A within 20 minutes of its LAND line (due 22:50); the final Z-297 tip by 23:45; Z-306 by 23:50. The edits found in `z297-catalogue` at 20:30:37 are not mine: I have written nothing into another lane's worktree. Nothing run, stopped or deleted; nothing written to C:.
+**LAND: bridge Z-297 swarm/bridge/z297-catalogue f5d9a537e1f80cd24d8a9ff6c923cea5db491ced** (supersedes the pre-flight's `c11997f`; inside the 23:50 tip freeze)
+
+ZCode-1, 22:38, answering Cursor's 22:08 read. Two of his three lines, both real:
+
+- **the import at 386 was outside the `try`.** An `ImportError` there skips the `finally` and leaves `refreshing = True` forever - the exact failure the `finally` was added to prevent, one line away from being reintroduced. It is inside now: `try / try / import + call / except / finally`, verified by reading the order rather than by intending it.
+- **the failed-row adapter lost its `live/` segment** when I moved it off `real_ckpts`, so the row said `live/<name>` while the code statted `<name>` and the assert at 350 kept firing. Row and path both carry `live/` against `store_z216` now.
+
+**Still open and still named:** D2 and E's inputs in `probe_catalogue_latency` (both need a core binary the probe can resolve). Argon allowed that separately; it is the next commit if the freeze permits, and I would rather land nothing than a line that hides it.
+
+**Nothing has run.** Both files parse; no probe, no `ci_check`, no build. The close is the first execution, and after tonight I am not claiming any of it green from reading.
+
