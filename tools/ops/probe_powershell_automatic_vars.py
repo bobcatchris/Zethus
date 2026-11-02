@@ -38,8 +38,9 @@ ASSIGN = re.compile(r"\$(%s)\s*=(?![=\-+])" % "|".join(AUTOMATIC), re.IGNORECASE
 
 # file -> why it is still allowed to carry one
 PENDING = {
-    "backend/app/engine/rocm_pacing.py": "Z-333's $pid fix is held for leg G (msg-152); delete this "
-                                         "exemption when the fix lands",
+    # Z-333's fix is in this slice (backend/app/engine/rocm_pacing.py renames $pid to $proc), so the exemption it needed
+    # while the fix was held (msg-152) is retired here: the check fails on a pending file with no match, and this slice
+    # must not leave one. If the fix is ever reverted again, the exemption has to come back with it.
 }
 
 # where the scan looks: .ps1 anywhere tracked, and .py under these (PowerShell is embedded as text)
