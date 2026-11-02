@@ -29,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 JOBS = ROOT / "Temp" / "gpu_jobs"
 PENDING, DONE, FAILED = JOBS / "pending", JOBS / "done", JOBS / "failed"
 RECEIPTS = JOBS / "receipts"
@@ -624,7 +625,7 @@ def self_test() -> int:
         print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
     global PENDING, DONE, FAILED, RECEIPTS
-    tmp = Path(tempfile.mkdtemp(prefix="z196_selftest_"))
+    tmp = Path(tempfile.mkdtemp(prefix="z196_selftest_", dir=str(ROOT / "Temp")))
     # Z-213 (2): the WHOLE self-test runs on a redirected queue - the early execute() calls
     # would otherwise drop their logs into the shipped Temp/gpu_jobs/receipts (13 per run).
     saved_queues = (PENDING, DONE, FAILED, RECEIPTS)

@@ -42,6 +42,7 @@ from pathlib import Path
 
 SCHEMA = "zethus.native-reference/1"
 REPO = Path(__file__).resolve().parents[2]
+(REPO / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 
 
 def sha256_file(path: Path) -> str:
@@ -197,7 +198,7 @@ def self_test() -> int:
     unfinite = {"x": job(), "y": job()}
     unfinite["y"]["output_audio_latent"]["finite"] = False
     ok &= verdict_of(None, unfinite)["latents_finite"] is False
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=str(REPO / "Temp")) as tmp:
         path = Path(tmp) / "t.safetensors"
         header = json.dumps({"t": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
         path.write_bytes(struct.pack("<Q", len(header)) + header + struct.pack("<2f", 1.0, 2.0))

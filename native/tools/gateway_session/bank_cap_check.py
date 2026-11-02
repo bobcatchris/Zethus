@@ -579,7 +579,7 @@ def self_test() -> int:
     import tempfile as _tempfile
     _today = pin_config_default()
     pin_case("Z-312 pin: the config's default and DEFAULT_MB agree today", not _today, str(_today))
-    with _tempfile.TemporaryDirectory() as _tmp:
+    with _tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as _tmp:
         _flipped = Path(_tmp) / "config.py"
         _other = int(DEFAULT_MB) + 1000      # not DEFAULT_MB whatever DEFAULT_MB is, so this stays a mutant after the default flip
         _flipped.write_text(

@@ -121,7 +121,11 @@ def self_test() -> int:
             failed += 1
             print(f"[FAIL] {name}" + (f"  -- {detail}" if detail else ""))
 
-    tmp = Path(tempfile.mkdtemp(prefix="bytes_reader_selftest_", dir=str(Path(tempfile.gettempdir()))))
+    # rule 2: scratch never goes to the system drive. No ROOT constant here, so the repository is
+    # found by walking up to .git rather than by counting parents.
+    _repo = next(p for p in Path(__file__).resolve().parents if (p / ".git").exists())
+    (_repo / "Temp").mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="bytes_reader_selftest_", dir=str(_repo / "Temp")))
     try:
         plain = tmp / "receipt.json"
         body = '{"receipt": "zethus.test/1", "value": 7, "note": "h\u00e9llo \u2014 \u00fcncode \u2713"}'

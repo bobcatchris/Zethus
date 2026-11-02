@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stat_suite as S                                                    # noqa: E402
 
 ROOT = S.ROOT
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 FAILURES: list[str] = []
 ROWS: list[tuple[str, bool, str]] = []
 VERBOSE = False
@@ -751,7 +752,7 @@ def mutants(tmp: Path) -> None:
 # ==================================================================================================== 3. the real tree
 
 def real_tree() -> None:
-    scratch = Path(tempfile.mkdtemp(prefix="probe_real_tree_"))
+    scratch = Path(tempfile.mkdtemp(prefix="probe_real_tree_", dir=str(ROOT / "Temp")))
     plan_path = ROOT / "tools" / "baselines" / "stat_suite_plan.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     problems = S.validate_plan(plan)
@@ -864,7 +865,7 @@ def real_tree() -> None:
           "; ".join(c.detail for c in contract_checks if c.ok is not True)[:220] or f"{len(contract['flags'])} flags")
 
     # a renamed flag and a reworded print, in a throwaway tree: both must be caught
-    fake_runner = Path(tempfile.mkdtemp(prefix="runner_contract_")) / "tools" / "ops"
+    fake_runner = Path(tempfile.mkdtemp(prefix="runner_contract_", dir=str(ROOT / "Temp"))) / "tools" / "ops"
     fake_runner.mkdir(parents=True)
     (fake_runner / "run_generation_test.py").write_text(
         "import argparse\n"
@@ -951,7 +952,7 @@ def main() -> int:
     args = parser.parse_args()
     VERBOSE = args.verbose
 
-    with tempfile.TemporaryDirectory(prefix="probe_stat_suite_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="probe_stat_suite_", dir=str(ROOT / "Temp")) as tmpdir:
         tmp = Path(tmpdir)
         saved_env = {k: v for k, v in os.environ.items() if k.upper().startswith("ZETHUS_")}
         for key in saved_env:

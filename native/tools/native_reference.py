@@ -43,6 +43,7 @@ except ImportError:  # pragma: no cover - the message is the point
 
 SCHEMA = "zethus.native-reference/1"
 REPO = Path(__file__).resolve().parents[2]
+(REPO / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 SAMPLE_RATE = 48000
 CHANNELS = 2
 WINDOW_S = 0.020          # audio activity is judged in 20 ms windows
@@ -291,7 +292,7 @@ def self_test() -> int:
         tone = (np.sin(2 * np.pi * 440 * t) * 8000 * scale).astype("<i2")
         (d / "audio.s16le").write_bytes(np.stack([tone, tone], axis=1).tobytes())
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=str(REPO / "Temp")) as tmp:
         root = Path(tmp)
         rng = np.random.default_rng(7)
         make_job(root, "a")

@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 RUFF_SELECT = "E9,F63,F7,F82"
 
 # The first-party roots. `backend/engine` is the vendored engine (Wan2GP's), and the two directories below carry
@@ -98,7 +99,7 @@ def findings(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) 
 
 def self_test() -> int:
     """Prove the gate bites: a scratch tree with one undefined name must read 1 and name it; a clean one must read 0."""
-    with tempfile.TemporaryDirectory(prefix="z306_selftest_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="z306_selftest_", dir=str(ROOT / "Temp")) as tmp:
         base = Path(tmp)
         # The scratch tree sits wherever TEMP points, and the repo's convention pins that to Temp/, which .gitignore lists.
         # A linter that honours a parent ignore file can skip the files below an ignored directory: the dirty file would

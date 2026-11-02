@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 
 SCHEMA_PLAN = "zethus.stat-plan/v1"
 SCHEMA_RUN = "zethus.stat-run/v1"
@@ -2224,7 +2225,7 @@ def self_test() -> int:
         ok.append(bool(cond))
         print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
-    tmp = Path(tempfile.mkdtemp(prefix="stat_suite_selftest_"))
+    tmp = Path(tempfile.mkdtemp(prefix="stat_suite_selftest_", dir=str(ROOT / "Temp")))
 
     def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests: tuple[str, str] = ("a" * 64, "b" * 64),
                      stamp: bool = True, mode: str = "hybrid", e2e: float = 80.0) -> dict:
