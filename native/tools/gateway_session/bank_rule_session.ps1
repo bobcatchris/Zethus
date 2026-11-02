@@ -51,6 +51,7 @@ param(
     [int[]]$TakeFromPrior = @(),      # the frame counts whose rule-arm completions come from -PriorLegs (the geometries the change did not move); this session's own -Frames are the ones that moved, with 17 for the warm-up and the cancel
     [double]$CapEntries = 2.5,        # the cap group's cache cap, in entries of the size the first warm-up measured: two fit, a third does not
     [switch]$IgnorePending,
+    [string[]]$AcceptStaleInputs = @(),   # the compiled inputs a core built before them lacks, named (core_freshness.py's changed_since_build, forward slashes): a stale verdict whose every changed input is named here is accepted and recorded (session_info.json core_stale_accepted); one more changed file, a core built from modified sources or a missing core refuses (exit 5)
     [switch]$IgnoreBusy,
     [switch]$DryRun,
     [switch]$PreflightOnly
@@ -180,7 +181,21 @@ if ($busy.Count -gt 0) { "a build or a test is running: $($busy -join ' | ')"; i
 $fresh = & python (Join-Path $root 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $Worktree 2>&1
 $freshExit = $LASTEXITCODE
 "core freshness against the worktree (exit $freshExit): $($fresh | Select-Object -First 1)"
-if ($freshExit -ne 0) { Refuse 5 "the core is not fresh against the worktree's tree" }
+$staleAccepted = @()
+if ($freshExit -ne 0) {
+    # stale by lineage is accepted only for the compiled inputs the operator names (-AcceptStaleInputs), every one of them, and the names are recorded; one more changed file refuses
+    $freshDoc = $null
+    try { $freshDoc = (& python (Join-Path $root 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $Worktree --json 2>$null | Out-String | ConvertFrom-Json) } catch { $freshDoc = $null }
+    $changedInputs = @()
+    if ($freshDoc -and $freshDoc.verdict -eq 'stale' -and $freshDoc.sources -eq 'clean') { $changedInputs = @($freshDoc.changed_since_build) }
+    $unnamedInputs = @($changedInputs | Where-Object { $AcceptStaleInputs -notcontains $_ })
+    if ($changedInputs.Count -gt 0 -and $unnamedInputs.Count -eq 0) {
+        $staleAccepted = $changedInputs
+        "ACCEPTED: the core is stale by lineage in $($changedInputs.Count) compiled input(s), every one named by -AcceptStaleInputs: $($changedInputs -join ', ') (built from $($freshDoc.built_from); recorded in session_info.json as core_stale_accepted)"
+    } else {
+        Refuse 5 "the core is not fresh against the worktree's tree$(if ($unnamedInputs.Count -gt 0) { " (changed compiled inputs not named by -AcceptStaleInputs: $($unnamedInputs -join ', '))" })"
+    }
+}
 $freeRamGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 "free host RAM: $freeRamGb GB (the session wants at least $MinFreeRamGb)"
 if ($freeRamGb -lt $MinFreeRamGb) { Refuse 6 "not enough free host RAM" }
@@ -212,7 +227,7 @@ if ($PreflightOnly) {
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 ([ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; dir = $log; started = (Get-Date).ToUniversalTime().ToString('o'); pid = $PID } | ConvertTo-Json) | Set-Content -Path (Join-Path $log 'run_stamp.json') -Encoding utf8
 @{ tag = $Tag; worktree = $Worktree; head = "$head"; main_head = "$mainHead"; free_ram_gb = $freeRamGb; s_free_gb = $sFree; bin = $bin; ckpts = $CkptsDir; python = $py; frames = @($Frames); cap_mb = $CapMb
-   plans = $plans; zethus_env_cleared = @($zethusCleared); core_freshness_exit = $freshExit; prior_legs = $PriorLegs; take_from_prior = @($TakeFromPrior); started = (Get-Date -Format 'o') } | ConvertTo-Json -Depth 6 | Out-File "$log\session_info.json"
+   plans = $plans; zethus_env_cleared = @($zethusCleared); core_freshness_exit = $freshExit; core_stale_accepted = @($staleAccepted); prior_legs = $PriorLegs; take_from_prior = @($TakeFromPrior); started = (Get-Date -Format 'o') } | ConvertTo-Json -Depth 6 | Out-File "$log\session_info.json"
 python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
 python $lease acquire --agent cursor --task "Z-330 bank rule A/B ($Tag)" --min-dedicated-mb 8000 --min-shared-mb 3200 --ttl $LeaseTtlMin
 if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }

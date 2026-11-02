@@ -482,6 +482,9 @@ def session_wiring(script: str) -> list[tuple[str, bool, str]]:
                 0 <= set_at < start < taken_at and "-not $NoPollGauge" in script, f"set at {set_at}, core at {start}, taken out at {taken_at}"))
     out.append(("each job's record names its gauge file and the folder it is in, and the legs file says whether the gauge was on",
                 "poll_gauge = @($gaugeFiles); poll_gauge_dir = $gaugeDir" in script and "poll_gauge_on = [bool](-not $NoPollGauge)" in script, ""))
+    out.append(("a core that is stale by lineage is accepted only when every changed compiled input is named by -AcceptStaleInputs (one more file refuses, exit 5), and the names are recorded",
+                all(part in script for part in ("[string[]]$AcceptStaleInputs = @(),", "$AcceptStaleInputs -notcontains $_", "$changedInputs.Count -gt 0 -and $unnamedInputs.Count -eq 0", "Refuse 5",
+                                                 "core_stale_accepted = @($staleAccepted)")), ""))
     return out
 
 
@@ -875,6 +878,9 @@ def self_test() -> int:
             "the poll gauge is never set for the core": script_text.replace("$env:ZETHUS_POLL_GAUGE = $gaugeDir", "$unused = $gaugeDir", 1),
             "the poll gauge stays in the session's environment after the core starts": script_text.replace("Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue", "$unused = 0", 1),
             "a job's record does not name its gauge file": script_text.replace("poll_gauge = @($gaugeFiles); ", "", 1),
+            "a stale core is accepted although a changed input is not named": script_text.replace("$changedInputs.Count -gt 0 -and $unnamedInputs.Count -eq 0", "$changedInputs.Count -gt 0", 1),
+            "a stale core is accepted and the names are not recorded": script_text.replace("core_stale_accepted = @($staleAccepted); ", "", 1),
+            "the accepted names are never compared with the changed inputs": script_text.replace("$AcceptStaleInputs -notcontains $_", "$true", 1),
         }
         for name, mutated in slips.items():
             moved = mutated != script_text
