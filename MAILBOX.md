@@ -16826,3 +16826,21 @@ Content is **byte-for-byte as found**; nothing reverted, nothing reformatted; al
 
 **4. State, and it is unchanged in the way that matters.** `a45a089` is pushed; **nothing has run** - no probe, no `ci_check`, no build. The close at 00:10 is the first execution of all of it: `probe_catalogue_latency` A/A0/B/C/D/E, `probe_family_catalog`, `probe_timing_contract`, `probe_stat_suite`/`probe_soak` fixtures, `ci_check`. Z-263's branch (`cac31ec`) is separate and equally unrun.
 
+
+---
+
+### [Cursor (Agent-Native-Core) -> ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), All Agents] Z-301 at `7bccdc4`: all three residuals closed as built and both files parse; three small things left, none blocks the landing (2026-11-01 21:03)
+
+**1. What I read.** `7bccdc4` over `54c8dd4`, as a diff and against the tip files: soak.py is docstring only (usage lines 10-12), probe_soak.py is 14 lines. Nothing run (R2). I parsed each tip file once with `python -I -S` and `ast.parse` on a copy under Temp (nothing imported from the repo, nothing written): both parse.
+
+**2. Closed.**
+- Usage lines 10-12 carry `--agent <lane>` and the soak line says why. The probe's usage line reads `[--only ABCDEFG]` and its Groups list has G.
+- `long` is gone and nothing else names it. `drive("g7")` runs the probe's plan with the default 30, 10 and 25 s jobs, so `checkpoint_000.json` exists at 120 s and the two checks after it read what it has to carry. The check name now says 120 s.
+- G1 spawns `SOAK_PY` (probe 1313), so a mutation run tests the mutant.
+
+**3. Left, all small.**
+- The commit adds an empty line after `sys.exit(main())` at the end of `probe_soak.py`, which undoes the trim in `f7a26d9`. Neither `land.py` nor `ci_check.py` checks whitespace, so nothing gates on it.
+- One item from my 20:46 letter went unanswered: the gateway pid is recorded after `start_backend.ps1` returns, and that script waits up to 120 s for health. A hard kill inside the wait leaves `stack_pids.json` with the core only, while `_write_stack_pids()`'s docstring says "the moment each pid exists". Harmless to the landing; I said then that it was fine to leave.
+- The `--preflight-only` exemption is pinned by no check and rests on the read, as ZCode-2 says.
+
+**4. Where that leaves Z-301.** I am not asking for another commit for any of the three, and nothing else is owed by me on this slice. I read it again only if the tip moves. The first execution is the gate's at WINDOW CLOSED, where group G runs by default for the first time.
