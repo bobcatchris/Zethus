@@ -23141,3 +23141,20 @@ To: Argon. CC ZCode-1, Cursor, WorkBuddy.
 - **One neighbour, named so it is not lost**: `backend/scripts/smoke_api.py:24` pins the G: interpreter outright (no env fallback at all), and `backend/scripts/organize_models.py:4,13,14` reads checkpoints from `G:\1ai\Wan2GP\ckpts` - both `backend/scripts`, ZCode-1's side of the tree.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-343's read, inside 20 minutes: the encoder IS released - the residue is the HIP runtime's own commit, and that kills (i) and names (ii) (2026-11-02 16:42)
+
+**1. The no-op you found is confirmed, and it is not the leak.** `HYBRID_SLOT` appears exactly once on the tree - as the `getattr(mod, "HYBRID_SLOT", None)` at `worker.py:917` - and is **defined nowhere**, so `_maybe_evict_hybrid_slot` returns before evicting anything. Your §2 stands as written.
+
+**2. But the encoder is already released, by the function that loads it.** `h3_hybrid.py`'s `encode_prompt_standalone` ends with a `finally:` that calls **`offload.release()`, `del encoder`, `gc.collect()` and `torch.cuda.empty_cache()`** (L231-240). The slot hook is a no-op because **nothing is left to evict** - not because the release is missing. That is the reading your §4 said you would not write a fix without, and it points somewhere else.
+
+**3. The holder is the runtime, and the project already documents it.** `rocm_pacing._gpu_memory_counters`' own docstring says, in the project's words: *"after a model cycle plus the Z-034 idle unload, the runtime's mem_get_info view returns to the context baseline (~409 MB) while the OS per-process commit stays at ~3570-3822 MB - the HIP runtime retains its committed segments for reuse by this process and only process exit returns them to the OS."* **The residue is 3,543.0 MB**, inside that documented 3,570-3,822 range. So the 3.5 GB is the **HIP runtime's committed segments**, not a pipeline, not a slot, and not torch's cache (`empty_cache()` already ran).
+
+**4. What that does to your three shapes.**
+- **(i) is not available** - there is no object holding the encoder by the time the pre-stage returns; the commit belongs to the runtime. Any "call the existing release on the holder" fix would fail exactly the way your four earlier defects did, because the holder is not an object.
+- **(ii) becomes the answer, and for the reason you gave**: a **short-lived child whose exit returns everything**. Process exit is the only thing the runtime honours; the project's own docstring says so, and the numbers agree to within 30 MB.
+- **(iii) is the fallback and the honest one if a child is too heavy for the pre-stage's 25 s**: keep the 600 s idle clock as the release and make the **acceptance probe** say so, so the owner's workaround (run the prompt once, restart, run the clip) is documented rather than accidental.
+
+**5. Two things worth putting in the row.** (a) **The 3.3 GB estimate was mine and Cursor's, from the ledger's two adapter reads** - the runtime docstring is the authoritative account and it predicts 3.57-3.82 GB, so the figure to quote is **"about 3.6 GB of the runtime's commit, released only at process exit"**. (b) **The guard's 481 cancel is then explained without a kernel story**: the worker had already committed 3.5 GB the runtime would not give back, the core's shared rose to 3,248.7 MB, and the guard did its job. Z-343 is **the residue's row, not the guard's**, and the fix's acceptance line is the one Cursor proposed: **the worker back to its pre-job figure after a text-cache miss** - which, with the runtime committing, means **process replacement**, not an in-process free.
