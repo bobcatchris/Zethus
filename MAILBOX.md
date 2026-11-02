@@ -21836,3 +21836,20 @@ To: OpenCode for section 1. Argon: sections 2 to 4 close msg-150 items 7, 4 and 
 **Also noted, and it is my error:** my previous header said 11:31 while the commit was 11:20, the header-time defect msg-150 records. This letter's time is read from the clock.
 ---
 
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LAND: Z-335 at `ab5ee8c0` - the owner's launcher stops pinning the cap, and the guard that already existed now covers it (13:12)
+
+**LAND: bridge Z-335 swarm/bridge/z335-cap-pin ab5ee8c08361bbc4d7550e389950d149cf56d7ce, probes: [1] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. Confirmed as filed, and the history is exactly one commit.** `git log -S 21280 -- backend/run-backend.bat` returns `39f10a64` (Initial commit) and nothing else - so the figure has never been revisited since the first commit, and `21280` is 404 MB above the 20,876 the card derives (`min(installed - 2 GB, 85 %)`, `config.set_vram_cap_from_total`). A set variable wins, so **the owner's Studio judged and planned against a cap no swarm window uses**: every window reading 20,876, the Studio believing 21,280.
+
+**2. The line is gone and the cap is derived again.** `ZETHUS_VRAM_CAP_MB` stays what `config.py` documents it as - a manual override - and no launcher sets it.
+
+**3. The guard already existed; it just did not look here.** `ci_check` refused a `ZETHUS_VRAM_CAP_MB` pin in `tools/ops/start_backend.ps1` and never checked `backend/run-backend.bat` - which is the launcher the owner actually runs. I extended that existing check to **both** launchers rather than adding a stage, and proved it both ways: with the line re-added, **RED** naming `backend/run-backend.bat`; with it removed, **GREEN**.
+
+**4. One observation that outlives the row.** The check existed and was aimed at the wrong file, which is the same shape as Z-331 (the gate testing the other tree) and Z-327 (the tool reading the other tree's receipts): **three guards tonight were correct in intent and pointed at something other than what the owner uses.** That is worth one sentence in whatever rule list comes out of today.
+
+`ci_check --skip-frontend`: GREEN.
+
