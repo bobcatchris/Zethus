@@ -481,6 +481,93 @@ void seam_probe(DType activation, std::uint32_t tile_cols, std::uint32_t overlap
 
 // ================================================================================================================== plan
 
+// Z-319's wide fixture: the same question as the seam probe, asked on a latent wide enough that a tile has an interior further from every
+// internal seam than the decoder's receptive field. The small plan's field is about seven latent units (conv_in and one residual block at
+// the latent resolution, then an upsample conv and two residual blocks per stage divided by the scale that stage is reached at:
+// 3*1 + 5/2 + 3/4 + 3/8, rounded up), so a 32-unit tile at a 64-unit latent has a clear band by construction, and an 8-unit tile has none.
+// The two arms are each other's control: the wide tile's clear band must be exact, and the narrow tile - which has no clear band at all -
+// must be far worse, which is what tells a missing halo from a global difference in the plan.
+void wide_fixture_probe(DType activation, std::uint32_t wide_tile, std::uint32_t narrow_tile, std::uint32_t overlap, std::uint32_t field,
+                        double bound, std::uint64_t seed, const std::string& file_name) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_synthetic(plan, activation, seed);
+  const std::filesystem::path path = write_safetensors(file_name, model.tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointVideoVaeSource source(file.value());
+  host::Context ctx = mock_context();
+  Result<VideoDecoder> decoder = VideoDecoder::create(ctx, plan, activation, source);
+  ZT_REQUIRE_OK(decoder);
+
+  const VideoExtent latent{2, 4, 64};                     // 4 video frames, 256 pixels wide at this plan's x4: a tile far wider than the field
+  Lcg rng(seed + 5);
+  const std::vector<float> values = random_floats(rng, latent.positions() * plan.latent_channels, 1.0);
+  VideoDecodeOptions options;
+  Result<VideoDecodeResult> whole = decoder.value().decode(values, latent, options);
+  ZT_REQUIRE_OK(whole);
+  const VideoExtent video = whole.value().extent;
+  const std::uint32_t scale = video.width / latent.width;  // pixels per latent unit, this plan's own geometry
+
+  struct Measured {
+    double worst{0.0};
+    std::size_t pixels{0};
+  };
+  const auto measure_band = [&](std::uint32_t tile, std::uint32_t from_latent, std::uint32_t to_latent) -> Measured {
+    VideoTiling tiling;
+    tiling.tile_cols = tile;
+    tiling.overlap_cols = overlap;
+    const VideoTiling copy = tiling;
+    Result<VideoDecodeResult> tiled = decoder.value().decode_tiled(values, latent, copy, options);
+    ZT_REQUIRE_OK(tiled);
+    ZT_REQUIRE_EQ(whole.value().pixels.size(), tiled.value().pixels.size());
+    Measured out;
+    for (std::uint32_t f = 0; f < video.frames; ++f) {
+      for (std::uint32_t r = 0; r < video.height; ++r) {
+        for (std::uint32_t lc = from_latent; lc < to_latent && lc * scale < video.width; ++lc) {
+          for (std::uint32_t dc = 0; dc < scale; ++dc) {
+            const std::uint32_t c = lc * scale + dc;
+            const std::size_t index =
+                (static_cast<std::size_t>(f) * video.height * video.width + static_cast<std::size_t>(r) * video.width + c) * plan.pixel_channels;
+            double worst = 0.0;
+            for (std::uint32_t ch = 0; ch < plan.pixel_channels; ++ch) {
+              worst = std::max(worst, std::abs(static_cast<double>(whole.value().pixels[index + ch]) -
+                                               static_cast<double>(tiled.value().pixels[index + ch])));
+            }
+            out.worst = std::max(out.worst, worst);
+            ++out.pixels;
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  // The wide tile's clear band: each tile's interior at least `field` units from the internal seam around wide - overlap; the image's own
+  // edges are not seams here because the whole decode pads them the same way.
+  const std::uint32_t first_end = wide_tile > field ? wide_tile - field : 0;
+  const std::uint32_t second_begin = (latent.width - wide_tile + overlap) + field;
+  const Measured wide_head = measure_band(wide_tile, 0, first_end);
+  const Measured wide_tail = measure_band(wide_tile, second_begin, latent.width);
+  const double wide_away = std::max(wide_head.worst, wide_tail.worst);
+  const std::size_t wide_pixels = wide_head.pixels + wide_tail.pixels;
+  // The narrow tile: its seams are every narrow - overlap units, closer together than the field, so the whole interior is the measurement.
+  const Measured narrow_all = measure_band(narrow_tile, 0, latent.width);
+
+  std::printf("[ltx25_tiled_wide] latent %ux%ux%u (%u px per unit), overlap %u, field %u units: wide tile %u -> away max %.3e over %zu px; "
+              "narrow tile %u -> interior max %.3e over %zu px; bound %.3e\n",
+              latent.frames, latent.height, latent.width, scale, overlap, field, wide_tile, wide_away, wide_pixels, narrow_tile,
+              narrow_all.worst, narrow_all.pixels, bound);
+  ZT_CHECK(wide_pixels > 0);                                       // the fixture has an interior, or the arm below measures nothing
+  ZT_CHECK(wide_away <= bound);                                    // the wide tile's interior is exact: the difference is the halo's
+  ZT_CHECK(narrow_all.worst >= 10.0 * std::max(wide_away, 1e-9));  // and a tile narrower than the field is far worse: the control
+}
+
+ZT_TEST(ltx25_video_vae, a_wide_tile_has_an_exact_interior_and_a_narrow_one_does_not) {
+  // Z-319's wide fixture (msg-154 section 5): the question the 16-column measurement could not answer. The small plan's field is about 7
+  // latent units; a 32-unit tile at a 64-unit latent has a clear band, an 8-unit tile has none, and the two are each other's control.
+  wide_fixture_probe(DType::BF16, 32, 8, 2, 7, kBf16Bound, 43, "z319_wide_bf16.safetensors");
+}
+
 ZT_TEST(ltx25_video_vae, a_tiled_decode_differs_from_the_whole_one_only_at_its_seams) {
   // Z-319: the probe. bf16 storage (the checkpoint's own), the pipeline's overlap of 2 latent units, and the difference held to the bf16 bound
   // the rest of this file uses. Overlap 0 and an off-by-one seam are the two mutants the same probe catches (see the row's letter).
