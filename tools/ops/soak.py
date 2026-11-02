@@ -370,7 +370,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "wall_s": round(finish_s - start_s, 3), "exit_code": run.exit_code, "verdict": verdict, "outcome": outcome, "ok": failure is None,
         "failure": failure, "receipt": run.receipt_path, "execution_mode": None, "peak_dedicated_mb": None, "spill_mb": None, "end_to_end_s": None,
         "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
-        "idle_dedicated_mb": None, "free_ram_mb": None, "gateway_job": None, "gateway_job_source": None,
+        "idle_dedicated_mb": None, "free_ram_mb": None, "free_disk_mb": None, "gateway_job": None, "gateway_job_source": None,
         "core_shared_peak_mb": None, "core_dedicated_peak_mb": None, "core_judged_excess_mb": None, "core_samples": None,
         "desktop_dedicated_mb": None,
     }
@@ -1019,6 +1019,11 @@ class Soak:
         ram = self.env.host.free_ram_mb()
         rec["free_ram_mb"] = round(ram, 1)
         self._note_ram(ram)
+        # Z-301 (c) / msg-130 section 2: a full disk is the machine-level hazard the soak does not depend on but every
+        # lane's tool does (C: read 0 MB at 18:38 with the soak untouched, TEMP on S:). The job row names the free space
+        # on the soak's own disk beside free RAM, so a checkpoint can say which resource was tight without a reader
+        # reconstructing it from the wall clock.
+        rec["free_disk_mb"] = round(self.env.host.free_disk_mb(), 1)
         return rec
 
     def _after_job(self, rec: dict) -> tuple[str, str] | None:
@@ -1119,6 +1124,7 @@ class Soak:
         spills = [j["spill_mb"] for j in window_jobs if isinstance(j["spill_mb"], (int, float))]
         peaks = [j["peak_dedicated_mb"] for j in window_jobs if isinstance(j["peak_dedicated_mb"], (int, float))]
         rams = [j["free_ram_mb"] for j in window_jobs if isinstance(j["free_ram_mb"], (int, float))]
+        disks = [j["free_disk_mb"] for j in window_jobs if isinstance(j.get("free_disk_mb"), (int, float))]
         desks = [j["desktop_dedicated_mb"] for j in window_jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))]
         core = self.env.stack.core_info()
         body = {
@@ -1133,7 +1139,7 @@ class Soak:
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in window_jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
             "desktop_dedicated_mb": {"min": min([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None), "max": max([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None)},
-            "free_ram_mb_min": min(rams) if rams else None, "staging_dirs": staging_left,
+            "free_ram_mb_min": min(rams) if rams else None, "free_disk_mb_min": min(disks) if disks else None, "staging_dirs": staging_left,
             "desktop_dedicated_mb": {"min": min(desks) if desks else None, "max": max(desks) if desks else None}, "per_workload": per, "findings": new_findings,
             "findings_total": len(self.findings), "core": {"alive": self.env.stack.core_alive(), "built_from": core.get("built_from"), "fresh": core.get("fresh")},
             "lease": self.env.lease.holder(), "created": self.env.clock.iso(), "prev_sha256": self.last_checkpoint_sha,
@@ -1395,5 +1401,6 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 

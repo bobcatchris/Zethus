@@ -1320,6 +1320,9 @@ def group_g() -> None:
           state.get("stack") == {"core": 4242, "gateway": 1234}, str(state.get("stack")))
     check("G3 the final receipt names the same pids", r.final.get("stack") == {"core": 4242, "gateway": 1234}, str(r.final.get("stack")))
     check("G4 the final names the desktop its verdict rides on (Z-249 judgment)", (r.final.get("desktop_dedicated_mb") or {}).get("max") == 4000.0, str(r.final.get("desktop_dedicated_mb")))
+    check("G5 every job row carries free disk on the soak disk beside free RAM (Z-301 c / msg-130)",
+          bool(r.jobs()) and all(isinstance(j.get("free_disk_mb"), (int, float)) and isinstance(j.get("free_ram_mb"), (int, float)) for j in r.jobs()),
+          str([(j.get("free_ram_mb"), j.get("free_disk_mb")) for j in r.jobs()[:3]]))
 
 
 def main() -> int:
@@ -1349,6 +1352,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
 
 
