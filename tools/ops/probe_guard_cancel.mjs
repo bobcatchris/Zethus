@@ -17,17 +17,33 @@ import fs from "node:fs";
 const root = path.resolve(import.meta.dirname, "..", "..");
 // A worktree carries no node_modules; the modules are bundled from this tree, the tool that bundles them is the
 // one installed beside the main checkout.
-const depsRoot = fs.existsSync(path.join(root, "frontend", "node_modules", "esbuild"))
-  ? root
-  : path.resolve(root, "..", "..", "..");
+/**
+ * The nearest ancestor of `start` (itself included) that holds `rel`, or null at the drive root.
+ *
+ * A worktree does not sit at a fixed depth: this probe was authored in `Temp\worktrees\ui-z344-...`, and the
+ * land replay runs it from `Temp\worktrees\_land\Z_344-...` - one level deeper. A fixed number of hops up is
+ * therefore a probe of its author's tree, not of the tree it gates (QA, 17:34, the Z-344 landing RED).
+ */
+function findUp(start, rel) {
+  let dir = path.resolve(start);
+  for (;;) {
+    const candidate = path.join(dir, rel);
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// A worktree carries no node_modules; the modules are bundled from this tree, the tool that bundles them is the
+// one installed beside the checkout that has them.
+const esbuildDir = findUp(root, path.join("frontend", "node_modules", "esbuild"));
+const depsRoot = esbuildDir === null ? root : path.resolve(esbuildDir, "..", "..", "..");
 const require = createRequire(path.join(depsRoot, "frontend", "package.json"));
 const esbuild = require("esbuild");
 
 // The tap is gitignored (it lives under Temp), so a worktree has to reach back to the checkout that recorded it.
-const tapPath = [
-  path.join(root, "Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"),
-  path.join(root, "..", "..", "..", "Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"),
-].find((p) => fs.existsSync(p));
+const tapPath = findUp(root, path.join("Temp", "gateway_session", "z330_win2_legg", "tap_G2.jsonl"));
 
 if (!tapPath) {
   console.log("FAIL  the G2 tap is missing: Temp/gateway_session/z330_win2_legg/tap_G2.jsonl");
