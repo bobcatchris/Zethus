@@ -58,6 +58,30 @@ def main() -> int:
                                                   "kernel_ids": ["zethus.conv.v1"]})
     check("hybrid with routes and kernel ids: all three pass", all(ok for _n, ok, _d in rows))
 
+    # Z-316: a cancelled run proves it ran on the core from the core's own counters; the completed-run fields are gone
+    live_core = {"pid": 36056, "samples": 7, "peak_dedicated_mb": 12792.0}
+    rows = R.engine_expectation_checks("hybrid", {}, live_core, cancelled=True)
+    check("cancelled with the core's counters: one row, and it passes", len(rows) == 1 and rows[0][1], str(rows))
+
+    rows = R.engine_expectation_checks("hybrid", {}, None, cancelled=True)
+    check("cancelled with no core_vram: the core row fails", len(rows) == 1 and not rows[0][1], str(rows))
+
+    rows = R.engine_expectation_checks("native", {}, {"pid": 36056, "samples": 0, "peak_dedicated_mb": 12792.0},
+                                       cancelled=True)
+    check("cancelled with a core pid but no sample: the core row fails", not rows[0][1], rows[0][2])
+
+    rows = R.engine_expectation_checks("hybrid", {}, {"pid": 36056, "samples": 3, "peak_dedicated_mb": 200.0},
+                                       cancelled=True)
+    check("cancelled with a peak under the floor: the core row fails", not rows[0][1], rows[0][2])
+
+    rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid", "component_routes": {"denoise": "native"},
+                                                  "kernel_ids": ["zethus.conv.v1"]})
+    check("a completed run still reads its three provenance rows", len(rows) == 3 and all(r[1] for r in rows), str(rows))
+
+    rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid", "component_routes": {"denoise": "native"}},
+                                       None, cancelled=False)
+    check("a completed run missing kernel ids still fails that row (unchanged)", not rows[2][1], rows[2][2])
+
     name, ok, detail = R.cancel_budget_check(250.0, 0.02)
     check("a 20 ms unwind passes the owner's 250 ms budget", ok and "250 ms" in name, detail)
     name, ok, detail = R.cancel_budget_check(250.0, 0.9)

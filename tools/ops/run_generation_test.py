@@ -58,6 +58,11 @@ TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
 # PowerShell start-up and two Get-Counter queries are seconds of one core) and a round trip to the gateway, and a cancel number taken while
 # they run is the job's unwind plus the driver's own noise.
 CANCEL_QUIET_S = 5.0
+# Z-316: a cancelled run has no completed-run record, so the "it ran on the core" half is read from the core
+# process's own counters instead. The floor is one block's worth of dedicated memory: the smallest peak the
+# Z-256 cancel leg read on the three cells was 3,236.4 MB, so 1,024 MB is three times under the observed
+# figure and still far above an idle core (the core idles under 200 MB).
+CORE_CANCEL_FLOOR_MB = 1024.0
 
 
 def steady_step_ms(raw_ms: list[float]) -> float | None:
@@ -70,14 +75,32 @@ def steady_step_ms(raw_ms: list[float]) -> float | None:
     return round(statistics.median(tail), 1)
 
 
-def engine_expectation_checks(expect: str, result: dict) -> list[tuple[str, bool, str]]:
+def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None = None,
+                              cancelled: bool = False) -> list[tuple[str, bool, str]]:
     """The ``--expect-engine`` audit (Z-118, for the Z-094 qualification receipts).
 
     A native or hybrid run must publish its provenance - ``component_routes`` (which components ran
     where) and ``kernel_ids`` (which native kernels did the work) - so a receipt can be judged
     without trusting a label. A legacy run only has to say so.
+
+    Z-316: a run that ends **cancelled** never completes, so its record carries none of those fields
+    by construction. The leg exists to measure the cancel on the core, so the cancelled run proves
+    the same thing from the core process's own WDDM counters (``core_vram``, Z-143): a live core pid,
+    at least one sample, and a dedicated peak above ``CORE_CANCEL_FLOOR_MB``. A completed run keeps
+    the three checks unchanged; the cancel-law checks are judged elsewhere and untouched.
     """
     result = result or {}
+    if cancelled and expect in ("native", "hybrid"):
+        core = core_vram or {}
+        pid = core.get("pid")
+        samples = int(core.get("samples") or 0)
+        peak = float(core.get("peak_dedicated_mb") or 0.0)
+        live = bool(pid) and samples >= 1 and peak >= CORE_CANCEL_FLOOR_MB
+        return [(
+            f"the cancelled run ran on the core (core_vram: live pid, a sample, peak dedicated >= {CORE_CANCEL_FLOOR_MB:.0f} MB)",
+            live,
+            f"pid {str(pid)[:8] or 'none'}, {samples} sample(s), peak dedicated {peak:.1f} MB",
+        )]
     engine = result.get("execution_mode")
     rows: list[tuple[str, bool, str]] = [(f"execution_mode is '{expect}'", engine == expect, f"got {engine!r}")]
     if expect in ("native", "hybrid"):
@@ -1155,7 +1178,9 @@ async def run(args) -> int:
         check("the preset record is the expansion the recipe table predicts", not mismatch, mismatch)
     if args.expect_engine:
         check(f"engine expectation given: {args.expect_engine}", True)
-        for name, ok, detail in engine_expectation_checks(args.expect_engine, result):
+        ended_cancelled = terminal is not None and terminal.get("event") == "job_cancelled"
+        for name, ok, detail in engine_expectation_checks(args.expect_engine, result, core_vram,
+                                                          cancelled=ended_cancelled):
             check(name, ok, detail)
     if args.test_cancel_ms:
         lag = (receipt.get("cancel") or {}).get("seconds_to_terminal_event")
