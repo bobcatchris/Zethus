@@ -26,8 +26,10 @@ Inputs (msg-133 3(c)): nothing here needs ZETHUS_CORE_EXE, a ckpts link or a Tem
 checkout it runs in - a gate that passes only where a variable is set passes only there. D fakes
 its binary. E takes the LTX 2.5 model, one ltx2 adapter and the newest built zethus-core.exe from
 this checkout or from the shared one that owns this worktree's git directory (`git rev-parse
---git-common-dir`), hardlinks the two files into its own store (it never copies them: the model
-is 18 GB) and, when an input is missing or a link cannot be made, FAILS and says which.
+--git-common-dir`), hardlinks the two files into its own store (the model is never copied, it is
+18 GB; an adapter whose link the OS refuses, as the loras folder is a junction onto another
+volume, is copied under a 256 MiB bar, and a larger file is refused by name, size and bar) and,
+when an input is missing or a link cannot be made, FAILS and says which.
 
 Run (at the close, not inside the window):
   python tools/ops/probe_catalogue_latency.py
@@ -230,6 +232,8 @@ def _link_e_inputs(inputs: dict, store: Path, adapter_name: str) -> tuple[list[P
             except OSError as copy_exc:
                 return made, (f"cannot hardlink ({exc}) or copy ({copy_exc}) {src.name} into the "
                               f"probe store")
+            print(f"[e] copied {src.name} ({size_mib:.0f} MB, under the {_COPY_BAR_MIB:.0f} MB copy bar): "
+                  f"the link was refused ({exc}); the copy is removed when E ends")
         made.append(dst)
     return made, ""
 
@@ -369,8 +373,9 @@ def main() -> int:
     # retryable non-answer, not a settlement), so the door needs the REAL model file, a REAL ltx2
     # adapter inside the store it resolves, and a built core to ask. None of them is in a landing
     # or lane worktree, so E looks in this checkout and in the shared one that owns its git
-    # directory (msg-133 3(c)), hardlinks the model and the adapter into the probe's store (same
-    # volume, instant, never a copy: a copy of the model is 18 GB on S:) and patches the binary
+    # directory (msg-133 3(c)), hardlinks the model into the probe's store (same volume, instant,
+    # never a copy: a copy of the model is 18 GB on S:), links the adapter there too or copies it
+    # under the 256 MiB bar when the OS refuses the link (msg-135), and patches the binary
     # lookup to the core it found. No ZETHUS_CORE_EXE and no ckpts link is needed, and a missing
     # input or a failed link is a FAIL that names it - not a silent pass and not a long wait.
     label_e = ("E. after the filler drains, the row answers with a real fit/refused verdict - "
