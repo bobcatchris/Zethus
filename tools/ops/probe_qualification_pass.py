@@ -5,7 +5,9 @@ before the pass's first GPU leg. Fixtures are shaped like the producers' own rec
 run_generation_test.py writes receipt["cancel"] = {"seconds_to_terminal_event",
 "lag_source", ...}; soak job records carry verdict / workload / core_judged_excess_mb /
 denoise_ms. Mutants: an over-law cancel, a harness-stamped (non-ws_event) lag, a missing
-cancel block, a switch that never returns, a spilling job - each must go RED.
+cancel block, a switch that never returns, a spilling job, a six-job switch in the wrong order
+(A A B B C C), a cold or warm visit with no denoise figure, a leg that lost jobs (five, or
+three) - each must go RED.
 
 The wiring (Cursor, Argon msg-128 section 3 (ii)) is checked the way tools/ops/probe_soak.py
 checks the soak: the legs run against a scripted runtime (no card, no process, no network),
@@ -98,6 +100,50 @@ check("MUTANT a six-job switch whose first cell never returns fails",
                         job("h3-short"), job("h3-fasth3-omni-short"), job("h3-short")])["ok"])
 check("MUTANT a six-job switch whose last warm job spills fails",
       not judge_switch(six[:5] + [job("h3-fasth3-omni-short", excess=3.0)])["ok"])
+
+# ZCode-2's read of 200536c (msg-131 item 1) and QA's agreement: three ways a bad six-job run read GREEN. The judge now takes the sequence the leg was asked to run,
+# wants another cell between a revisited cell's two visits, wants both of those visits stamped, and names what it judged.
+asked = judge_switch(six, qp.SEQUENCE)
+check("the six jobs in the order they were asked for pass, and the verdict names the sequence it judged and the one it was asked for",
+      asked["ok"] and not asked["problems"] and asked["judged_sequence"] == list(qp.SEQUENCE) and asked["expected_sequence"] == list(qp.SEQUENCE)
+      and asked["jobs_judged"] == 6 and asked["cells_judged"] == 3)
+three = judge_switch(good)
+check("a three-job A, B, A names itself a three-job, two-cell switch, with no sequence claimed",
+      three["ok"] and three["jobs_judged"] == 3 and three["cells_judged"] == 2 and three["expected_sequence"] is None)
+doubled = [job("ltx25-short", denoise_ms=1200.0), job("ltx25-short", denoise_ms=900.0), job("h3-short", denoise_ms=3000.0),
+           job("h3-short", denoise_ms=2400.0), job("h3-fasth3-omni-short", denoise_ms=2000.0), job("h3-fasth3-omni-short", denoise_ms=2200.0)]
+doubled_asked = judge_switch(doubled, qp.SEQUENCE)
+check("MUTANT A, A, B, B, C, C fails when the six-job sequence was asked for, and says the records are not that sequence",
+      not doubled_asked["ok"] and any("not the sequence the leg was asked to run" in p for p in doubled_asked["problems"]))
+doubled_alone = judge_switch(doubled)
+check("MUTANT A, A, B, B, C, C fails on its own terms too: a warm visit that follows its cold one with no other cell between is not a switch, named for each cell",
+      not doubled_alone["ok"] and sum("no other cell between" in p for p in doubled_alone["problems"]) == 3)
+no_warm = list(six)
+no_warm[3] = job("ltx25-short", denoise_ms=None)
+no_cold = list(six)
+no_cold[0] = job("ltx25-short", denoise_ms=None)
+no_later_warm = six[:4] + [job("h3-short", denoise_ms=None)] + six[5:]
+zero_warm = six[:3] + [job("ltx25-short", denoise_ms=0.0)] + six[4:]
+check("MUTANT a six-job switch whose first cell has no warm figure fails and names the visit",
+      not judge_switch(no_warm, qp.SEQUENCE)["ok"]
+      and any("warm visit (job 3) carries no denoise figure" in p for p in judge_switch(no_warm, qp.SEQUENCE)["problems"]))
+check("MUTANT a six-job switch whose first cell has no cold figure fails and names the visit",
+      not judge_switch(no_cold, qp.SEQUENCE)["ok"]
+      and any("cold visit (job 0) carries no denoise figure" in p for p in judge_switch(no_cold, qp.SEQUENCE)["problems"]))
+check("MUTANT a missing figure on a later cell (the second cell's warm visit) fails too, not only the first cell's",
+      not judge_switch(no_later_warm, qp.SEQUENCE)["ok"]
+      and any("cell h3-short" in p and "warm visit (job 4)" in p for p in judge_switch(no_later_warm, qp.SEQUENCE)["problems"]))
+check("MUTANT a zero figure is no figure", not judge_switch(zero_warm, qp.SEQUENCE)["ok"] and judge_switch(zero_warm, qp.SEQUENCE)["cold_warm"] is None)
+check("a missing figure gives no ratio and is named, not skipped: the first cell's cold/warm is None and the problem list says why",
+      judge_switch(no_warm, qp.SEQUENCE)["cold_warm"] is None and bool(judge_switch(no_warm, qp.SEQUENCE)["problems"]))
+check("a cell visited once owes no figure: B's single visit in an A, B, A with no figure still passes",
+      judge_switch([job("ltx25-short", denoise_ms=1200.0), job("h3-short", denoise_ms=None), job("ltx25-short", denoise_ms=900.0)])["ok"])
+five = judge_switch(six[:5], qp.SEQUENCE)
+check("MUTANT a five-job run fails when the six-job sequence was asked for, and says how many it judged against how many it was asked for",
+      not five["ok"] and five["jobs_judged"] == 5 and any("judged 5 job(s)" in p and "asked for 6" in p for p in five["problems"]))
+check("MUTANT a leg that lost the second visits of B and C (A, B, A) fails when the six-job sequence was asked for", not judge_switch(good, qp.SEQUENCE)["ok"])
+check("a five-job list judged with no sequence claimed is taken on its own terms (A, B, C, A, B is a valid switch): the claim is what run_switching's call adds",
+      judge_switch(six[:5])["ok"])
 
 WORK = qp.ROOT / "Temp" / "probe_qualification_pass"
 
@@ -350,11 +396,32 @@ def group_legs():
           result["cold_warm_by_cell"]["ltx25-short"]["source"] == "result_denoise_ms" and result["cold_warm_by_cell"]["ltx25-short"]["same_measure"] is True)
     check("the switching jobs' figures all carry the engine's own denoising time, and the receipt can say so",
           qp.denoise_sources([result]) == {wid: ["result_denoise_ms"] for wid in qp.CELLS})
+    check("the switching verdict names the sequence it judged and the one it was asked for, and how many jobs and cells that was",
+          result["judged_sequence"] == list(qp.SEQUENCE) and result["expected_sequence"] == list(qp.SEQUENCE)
+          and result["jobs_judged"] == len(qp.SEQUENCE) and result["cells_judged"] == len(qp.CELLS))
+
+    # the claim reaches the judge: run_switching must hand it the sequence it was asked to run, or the judge cannot hold the records to it
+    seen = {}
+    real_judge = qp.judge_switch
+
+    def spy_judge(jobs, sequence=None):
+        seen["sequence"] = sequence
+        return real_judge(jobs, sequence)
+
+    qp.judge_switch = spy_judge
+    try:
+        qp.run_switching(FakeRuntime(), cells, qp.SEQUENCE, stamp)
+    finally:
+        qp.judge_switch = real_judge
+    check("run_switching hands the judge the sequence it was asked to run (a call without it would leave the records' order unchecked)",
+          seen.get("sequence") is not None and list(seen["sequence"]) == list(qp.SEQUENCE))
 
     rt = FakeRuntime()
     rt.script[("run", "h3-short")] = {"verdict": "FAIL"}
     result = qp.run_switching(rt, cells, qp.SEQUENCE, stamp)
     check("MUTANT a failed job stops the switching leg and fails it", not result["ok"] and len(rt.calls) == 2 and any("stopped early" in p for p in result["problems"]))
+    check("...and the judge names the shortfall too: two jobs judged of the six asked for",
+          result["jobs_judged"] == 2 and any("judged 2 job(s)" in p and f"asked for {len(qp.SEQUENCE)}" in p for p in result["problems"]))
     rt = FakeRuntime()
     rt.script[("run", "h3-short")] = {"core_vram": None}
     result = qp.run_switching(rt, cells, qp.SEQUENCE, stamp)

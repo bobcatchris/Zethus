@@ -8,7 +8,10 @@ in QA's leased window, one leg at a time. Three legs, each judged from receipts:
                    six-job switching sequence (Argon msg-130 section 3(e)): A, B, C, A, B, C.
                    Every cell is cold on its first visit and warm on its second, after the
                    other two cells ran between; every job PASS, judged spill 0.0, cold and
-                   warm both stamped; warm-vs-cold is reported per cell, not gated.
+                   warm both stamped; warm-vs-cold is reported per cell, not gated. The judge
+                   takes the sequence the leg was asked to run and fails records that are not
+                   that order (a lost job, A A B B C C), a revisited cell whose warm visit
+                   follows no other cell, and a cold or warm visit with no denoise figure.
 3. cancel        - the cancellation number measured on the core's own events:
                    a job cancelled mid-flight must read `seconds_to_terminal_event`
                    at or under the 250 ms law (msg-091 section 1: the whole unwind,
@@ -126,14 +129,32 @@ def judge_cancel(receipt: dict) -> dict:
             "spill_mb": spill, "worker_spill_mb": worker, "verdict": verdict, "problems": problems}
 
 
-def judge_switch(jobs: list[dict]) -> dict:
+def _stamped(job: dict) -> bool:
+    """A job record that carries a usable denoise figure: a number above zero (the soak's denoise_ms is None when it could not read one)."""
+    figure = job.get("denoise_ms")
+    return isinstance(figure, (int, float)) and not isinstance(figure, bool) and figure > 0
+
+
+def judge_switch(jobs: list[dict], sequence=None) -> dict:
     """A->B->...->A job records: all PASS, spill 0.0, the first cell cold and then warm, every revisited cell reported cold and warm.
 
     The default sequence is six jobs (A, B, C, A, B, C; Argon msg-130 section 3(e)), so the first cell's warm figure is its SECOND visit, not the leg's last job;
-    a three-job A, B, A is the shortest switch the judge accepts."""
+    a three-job A, B, A is the shortest switch the judge accepts.
+
+    Three ways the first version let a bad run read GREEN (ZCode-2's read of 200536c, msg-131 item 1, and QA's agreement), each closed here:
+      * `sequence` is the order the leg was asked to run (run_switching passes it). When it is given the records must be exactly that, job for job, so a run that lost
+        jobs or ran another order is not the run that was claimed: A, A, B, B, C, C and a five-job run both fail. Without it the judge takes the records on their own terms.
+      * a cell visited more than once must have another cell run between its first and last visits (else its "warm" figure follows no switch), and both of those
+        visits must carry a denoise figure (a missing one is a problem, not a skipped ratio).
+      * the verdict names what it judged (jobs_judged, cells_judged, judged_sequence, and expected_sequence when one was given), so a three-job A, B, A reads as a
+        two-cell switch and not as the six-job one."""
     problems = []
+    judged = [j.get("workload") for j in jobs]
     if len(jobs) < 3:
         problems.append(f"the switch leg needs at least 3 jobs (A cold, B, A warm), got {len(jobs)}")
+    if sequence is not None and judged != list(sequence):
+        problems.append(f"the records are not the sequence the leg was asked to run: judged {len(judged)} job(s) [{', '.join(map(str, judged))}], "
+                        f"asked for {len(list(sequence))} [{', '.join(map(str, sequence))}]")
     for job in jobs:
         if job.get("verdict") != "PASS":
             problems.append(f"job {job.get('workload')} verdict {job.get('verdict')!r}")
@@ -148,13 +169,26 @@ def judge_switch(jobs: list[dict]) -> dict:
     if len(jobs) >= 3 and len(first_visits) >= 2:
         cold, warm = first_visits[0], first_visits[-1]
         c_ms, w_ms = cold.get("denoise_ms"), warm.get("denoise_ms")
-        if c_ms and w_ms:
+        if _stamped(cold) and _stamped(warm):          # a missing figure is named below, per cell; here it only means there is no ratio to give
             cold_warm = {"workload": first_cell, "cold_ms": c_ms, "warm_ms": w_ms,
                          "warm_over_cold": round(w_ms / c_ms, 4)}
     elif len(jobs) >= 3:
         problems.append("the switch leg must return to its first cell (A, B, A)")
+    visits: dict = {}
+    for index, workload in enumerate(judged):
+        visits.setdefault(workload, []).append(index)
+    for workload, at in visits.items():
+        if len(at) < 2:
+            continue                       # a cell visited once owes no cold/warm pair
+        cold_at, warm_at = at[0], at[-1]
+        if all(judged[k] == workload for k in range(cold_at, warm_at + 1)):
+            problems.append(f"cell {workload}: its warm visit (job {warm_at}) follows its cold visit (job {cold_at}) with no other cell between, so it is not a switch")
+        for label, k in (("cold", cold_at), ("warm", warm_at)):
+            if not _stamped(jobs[k]):
+                problems.append(f"cell {workload}: its {label} visit (job {k}) carries no denoise figure, so cold and warm are not both stamped")
     return {"leg": "switching", "ok": not problems, "cold_warm": cold_warm,
-            "cold_warm_by_cell": cold_warm_by_cell(jobs), "problems": problems}
+            "cold_warm_by_cell": cold_warm_by_cell(jobs), "jobs_judged": len(jobs), "cells_judged": len(visits),
+            "judged_sequence": judged, "expected_sequence": None if sequence is None else list(sequence), "problems": problems}
 
 
 def cold_warm_by_cell(jobs: list[dict]) -> dict:
@@ -400,7 +434,7 @@ def run_switching(rt, cells: dict, sequence, stamp: str) -> dict:
         if not rec.get("ok"):
             stopped = f"job {index} ({wid}) failed: {rec.get('failure')}"
             break
-    result = judge_switch(jobs)
+    result = judge_switch(jobs, sequence)
     if stopped:
         result["ok"] = False
         result["problems"].append("the leg stopped early: " + stopped)
