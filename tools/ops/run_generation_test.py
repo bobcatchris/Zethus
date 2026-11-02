@@ -114,6 +114,29 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
     return rows
 
 
+def core_guard_block(events: list, job_id: str) -> dict | str:
+    """Z-333: the guard's own record for one receipt, from the vram events' fields.
+
+    The worker puts `core_guard` (its state: awaiting, clean, over, breach, unmeasured, or unarmed) on every tick, with the
+    excess the formula read, how many successive readings were over and the age of the reading judged. This keeps that per
+    receipt: the count of ticks by state, the largest judged excess, the largest streak and the largest age - or the word
+    UNARMED when no tick carried the field, so a receipt can never be silent about whether a guard was watching."""
+    ticks = [e for e in events if e.get("job_id") == job_id and "core_guard" in e]
+    if not ticks:
+        return "UNARMED"
+    by_state: dict[str, int] = {}
+    for e in ticks:
+        state = str(e["core_guard"])
+        by_state[state] = by_state.get(state, 0) + 1
+    excesses = [e["core_judged_excess_mb"] for e in ticks if isinstance(e.get("core_judged_excess_mb"), (int, float))]
+    overs = [e["core_over_readings"] for e in ticks if isinstance(e.get("core_over_readings"), int)]
+    ages = [e["core_reading_age_s"] for e in ticks if isinstance(e.get("core_reading_age_s"), (int, float))]
+    return {"ticks": len(ticks), "states": by_state,
+            "max_judged_excess_mb": max(excesses) if excesses else None,
+            "max_over_readings": max(overs) if overs else None,
+            "max_reading_age_s": max(ages) if ages else None}
+
+
 def preset_expectation(family: str, preset: str, steps, cfg) -> dict:
     """What the gateway's record must say for one ``--preset`` request (Z-247, the request-side half of Z-248).
 
@@ -1025,6 +1048,9 @@ async def run(args) -> int:
     }
     for e in events:
         receipt["event_counts"][e["event"]] = receipt["event_counts"].get(e["event"], 0) + 1
+    # Z-333: the guard's own record would otherwise be dropped here, which is why a receipt could not say whether a guard
+    # was watching. UNARMED is a state, not an absence: it means no tick carried the field.
+    receipt["core_guard"] = core_guard_block(events, job_id)
 
     checks: list[tuple[str, bool, str]] = []
 
@@ -1068,11 +1094,20 @@ async def run(args) -> int:
     check("vram sampled during the job", vram["samples"] > 0, f"{vram['samples']} samples")
     if vram["peak_dedicated_mb"] is not None:
         check(f"peak dedicated VRAM <= {cap:.0f} MB", vram["peak_dedicated_mb"] <= cap, f"peak {vram['peak_dedicated_mb']} MB")
+        # Z-329's label (msg-150 s3(b)): this line judges the WORKER's process. The core's own judged figure - the cell judge's
+        # formula, shared - the 80 MB contract bound - the 256 MiB floor - is printed beside it, so no reader can take a green
+        # worker line for a statement about the core.
+        from app import config as _config
+        core_shared = (receipt.get("core_vram") or {}).get("peak_shared_mb")
+        core_excess = (max(0.0, core_shared - _config.VRAM_CORE_PINNED_BOUND_MB - _config.VRAM_SHARED_FLOOR_MB)
+                       if isinstance(core_shared, (int, float)) else None)
         check("shared GPU memory spill == 0.0 MB", (vram["peak_shared_spill_mb"] or 0.0) <= shared_limit,
-              f"peak spill {vram['peak_shared_spill_mb']} MB (engine process raw {vram['peak_shared_process_mb']} MB, "
+              f"this line judges the WORKER; peak spill {vram['peak_shared_spill_mb']} MB (engine process raw {vram['peak_shared_process_mb']} MB, "
               f"pinned held {vram['peak_pinned_held_mb']} MB, guard allowed up to {vram['peak_shared_allowance_mb']} MB; "
               f"accounting {health['limits'].get('vram_shared_accounting', 'n/a')}, "
-              f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB)")
+              f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB); "
+              f"the core's judged figure is {core_excess} MB (core shared {core_shared} MB - {_config.VRAM_CORE_PINNED_BOUND_MB:.0f} - "
+              f"{_config.VRAM_SHARED_FLOOR_MB:.0f})")
     check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
 
     if terminal and terminal["event"] == "job_completed":

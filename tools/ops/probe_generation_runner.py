@@ -176,6 +176,49 @@ def main() -> int:
           and (ram["used_pct"] == 0 or ram["available_mb"] < ram["total_mb"])
           and "standby" in ram["source"], str(ram))
 
+    # Z-333: the guard's own record per receipt, and the worker's word when it has no guard
+    import inspect
+
+    guard_events = [
+        {"job_id": "j1", "core_guard": "clean", "core_judged_excess_mb": 0.0, "core_over_readings": 0, "core_reading_age_s": 1.2},
+        {"job_id": "j1", "core_guard": "over", "core_judged_excess_mb": 421.7, "core_over_readings": 1, "core_reading_age_s": 2.4},
+        {"job_id": "j1", "core_guard": "over", "core_judged_excess_mb": 512.0, "core_over_readings": 2, "core_reading_age_s": 3.1},
+        {"job_id": "j2", "core_guard": "unarmed"},
+    ]
+    block = R.core_guard_block(guard_events, "j1")
+    check("Z-333: the receipt's core_guard block counts the ticks by state and keeps the largest figures",
+          isinstance(block, dict) and block["ticks"] == 3 and block["states"] == {"clean": 1, "over": 2}
+          and block["max_judged_excess_mb"] == 512.0 and block["max_over_readings"] == 2 and block["max_reading_age_s"] == 3.1,
+          str(block))
+    check("Z-333: a receipt whose ticks carry no field says UNARMED, not nothing",
+          R.core_guard_block([{"job_id": "j1", "event": "vram"}], "j1") == "UNARMED"
+          and R.core_guard_block([], "j1") == "UNARMED",
+          str(R.core_guard_block([{"job_id": "j1", "event": "vram"}], "j1")))
+
+    # the mutant: the same function with its UNARMED return dropped must red the case above
+    mutant_ns: dict = {}
+    exec(compile(inspect.getsource(R.core_guard_block).replace('return "UNARMED"', "return {}"), "<mutant>", "exec"), mutant_ns)
+    check("mutant: the UNARMED return dropped -> the silent receipt would read as an empty block",
+          mutant_ns["core_guard_block"]([], "j1") != "UNARMED", str(mutant_ns["core_guard_block"]([], "j1")))
+
+    # the worker side: every tick without a guard says `unarmed`, and the arm and the first reading are logged
+    worker_src = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8", errors="replace")
+    pin_worker = lambda src: ('else {"core_guard": "unarmed"}' in src
+                              and "[core_guard] armed for" in src
+                              and "[core_guard] first core reading" in src)
+    check("Z-333: the worker says `unarmed` on every tick without a guard and logs the arm and the first reading", pin_worker(worker_src))
+    check("mutant: the unarmed fallback dropped -> the worker pin goes red",
+          pin_worker(worker_src) and not pin_worker(worker_src.replace('else {"core_guard": "unarmed"}', "else")),
+          "the pin's own predicate no longer discriminates")
+
+    # Z-329's label: the green spill line names the worker and prints the core's judged figure beside it
+    runner_src = (ROOT / "tools" / "ops" / "run_generation_test.py").read_text(encoding="utf-8", errors="replace")
+    pin_label = lambda src: 'f"this line judges the WORKER; ' in src and "the core's judged figure is" in src
+    check("Z-329: the green spill line names which instrument carried the figure", pin_label(runner_src))
+    check("mutant: the label dropped -> the pin goes red",
+          pin_label(runner_src) and not pin_label(runner_src.replace('f"this line judges the WORKER; ', 'f"')),
+          "the pin's own predicate no longer discriminates")
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:

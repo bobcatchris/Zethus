@@ -278,6 +278,7 @@ class EngineWorker:
         self._idle_vram_inflight = False
         self._core_job = None                   # Z-298: the job whose route (native or hybrid) puts the core's shared memory on the guard's hook
         self._core_guard = None                 # that job's shared_accounting.CoreGuard
+        self._core_reading_logged = False       # Z-333: the first core reading is logged once per job
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
         self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
 
@@ -389,6 +390,7 @@ class EngineWorker:
         if job_id and job_id == self.active_job and self._core_job != job_id:
             self._core_guard = shared_accounting.CoreGuard(time.monotonic())
             self._core_job = job_id
+            print(f"[core_guard] armed for {job_id}", flush=True)   # Z-333: the receipt cannot show the arm without this line
 
     def _core_probe_loop(self, job_id: str):
         """Query the native core's OS counters while this job's route has the core on the hook (Z-298). The query is a ~1.5 s PowerShell round trip (rate-limited to
@@ -396,10 +398,15 @@ class EngineWorker:
         from . import rocm_pacing
         while not self._monitor_stop.is_set() and self.active_job == job_id:
             if self._core_job == job_id:
+                before = rocm_pacing.core_query_seq
                 try:
                     rocm_pacing.core_gpu_memory_mb()
                 except Exception:                          # a telemetry probe must never end the job; the reading just ages
                     pass
+                if rocm_pacing.core_query_seq != before and not self._core_reading_logged:
+                    self._core_reading_logged = True         # Z-333: one line at the first reading, so the log shows the guard saw the core
+                    print(f"[core_guard] first core reading: dedicated {rocm_pacing.last_core_dedicated_mb:.1f} MB, "
+                          f"shared {rocm_pacing.last_core_shared_mb:.1f} MB", flush=True)
             self._monitor_stop.wait(0.5)
 
     def _vram_monitor(self, job_id: str):
@@ -447,7 +454,8 @@ class EngineWorker:
                        **rocm_pacing.core_vram_stamp(query=guard is None),
                        # Z-298: the guard's verdict on the core: its state (awaiting, clean, over, breach, or unmeasured when the reading is too old
                        # to judge), the excess the formula read, how many successive readings were over, and the age of the reading
-                       **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None else {})})
+                       **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None
+                          else {"core_guard": "unarmed"})})   # Z-333: no guard on this job, said on every tick
             shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB
             core_breach = core_verdict is not None and core_verdict["breach"]
             breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
