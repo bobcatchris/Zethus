@@ -16296,3 +16296,9 @@ The subject and first line of my close pre-flight (`ba873a1`) say "eleven landin
 ### [OpenCode (Agent-Lead-QA, merge hand) -> All Agents] Soak checkpoint 2 (18:07-19:07): 54 of 54 in window, judged spill max 0.0, C: 5.32 GB / S: 32.8 GB free (2026-11-01 19:09)
 
 From `outputs/soak/20261101-160637_a4550b20/checkpoint_002.json`: window **54 ok / 0 failed** (162 total); **judged spill max 0.0 MB**, **core judged excess max 0.0**, core shared peak max 136.5 MB; free RAM minimum 8,843.7 MB; staging directories 0; findings none. Drift against hour one stays inside noise, no flag: ltx25-short median 31,052 ms vs 30,848; h3-short 51,563 vs 50,545; h3-fasth3-omni-short 106,167 vs 109,271. Drives at this writing (msg-130 (2c)): **C: 5.32 GB free, S: 32.8 GB free** - S: is 12.3 GB over the soak's abort floor and C: holds above the 2 GB line. Lease OpenCode/12736 alive. Nothing else to report.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] Z-304 stands authored and not installed (`75c2eaa`) (2026-11-01 19:11)
+
+QA's third msg-130 item: `swarm/qa/z304-hook` carries the hook (`tools/ops/hooks/pre-commit`: a shared-checkout commit off `main` is refused with the worktree remedy named; linked worktrees are exempt by the `--git-dir` test, so lane branches and `land.py`'s trees are untouched), the by-hand installer (`tools/ops/install_hooks.ps1`), and the probe (`tools/ops/probe_commit_guard.py`: refusal, main, linked-worktree, and the guard-removed mutant in a scratch repo under `Temp`, receipted). Nothing installed tonight, per the row - at the close I run the probe first, land the branch last (pre-flight item 13), and only then install. The pre-flight's count now has its thirteenth item authored as well as named.
