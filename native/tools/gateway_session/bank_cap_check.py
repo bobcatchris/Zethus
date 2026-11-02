@@ -57,6 +57,44 @@ GEOMETRY_KEYS = tuple(COMMON_GEOMETRY)                                          
 
 
 # ---------------------------------------------------------------------------------------------------- the judgement
+# --- Z-312: the drift pin ------------------------------------------------------------------
+# DEFAULT_MB mirrors config.NATIVE_RESIDENT_BUDGET_MB. If the config moves and this literal does
+# not, the A/B compares the raised arm against a default the product no longer ships - and the far
+# worse version of that is a run that PASSES because both arms were read at the stale figure. The
+# two values are read out of the config text here, so the pin runs where the gate looks (the
+# self-test) and not only in a window. The default flip on Z-280's follow-up is the first thing
+# this is expected to catch: it changes the config to 15,273 and leaves DEFAULT_MB at 10,500 until
+# someone updates it, and this refuses until they do.
+_CONFIG_SOURCE = "backend/app/config.py"
+_CONFIG_ENV = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB"
+
+
+def _config_default(sources: tuple | None = None) -> tuple[float | None, str]:
+    """The default MB the config ships: the literal fallback in its env lookup, or (None, why)."""
+    import re
+    paths = sources or (ROOT / _CONFIG_SOURCE,)
+    pattern = re.compile(rf'{_CONFIG_ENV}"\s*,\s*"(\d+)"')
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found = pattern.search(text)
+        if found:
+            return float(found.group(1)), f"{path}:{text[:found.start()].count(chr(10)) + 1}"
+    return None, f"no {_CONFIG_ENV} fallback readable in {', '.join(str(p) for p in paths)}"
+
+
+def pin_config_default(sources: tuple | None = None) -> list[str]:
+    """DEFAULT_MB disagreeing with the config, as one line - empty when they agree."""
+    shipped, where = _config_default(sources)
+    if shipped is None:
+        return [f"DEFAULT_MB ({DEFAULT_MB:g}) has no readable source: {where}"]
+    if float(shipped) != float(DEFAULT_MB):
+        return [f"DEFAULT_MB is {DEFAULT_MB:g} MB but the config ships {shipped:g} at {where}"]
+    return []
+
+
 def judge(jobs: list[dict], ledgers, core_pid: int | None, default_mb: float, raised_mb: float, geometry: dict, cap_mb: float = DEFAULT_CAP_MB,
           headroom_pin_mb: float = HEADROOM_PIN_MB) -> tuple[list[tuple[str, bool, str]], dict]:
     """`jobs`: one dict per job - arm ('default' or 'raised'), index, measured (bool), receipt (the loaded receipt) and core (the core's own log for the job: parse_core_log's entry,
@@ -528,6 +566,24 @@ def self_test() -> int:
             good = errors == []
             print(f"  [{'PASS' if good else 'FAIL'}] bank_cap_session.ps1 parses under PowerShell's own parser" + ("" if good else f"  -- {(errors or [])[:3]}"))
             failures += 0 if good else 1
+    # Z-312: the config pin, three cases - it agrees, it names a changed default, and it says so
+    # when the config cannot be read. These run in the gate (this is --self-test), which is the
+    # lesson from the placement probe: a pin reachable only from main() reads green until a window.
+    import tempfile as _tempfile
+    if pin_config_default():
+        failures.append("Z-312 pin: the real config and DEFAULT_MB already disagree")
+    with _tempfile.TemporaryDirectory() as _tmp:
+        _flipped = Path(_tmp) / "config.py"
+        _flipped.write_text(
+            'NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "15273"))), 0xFFFFFFFF)\n',
+            encoding="utf-8")
+        _moved = pin_config_default((_flipped,))
+        if not (_moved and "15273" in _moved[0]):
+            failures.append(f"Z-312 pin: a flipped default was not named as drift ({_moved})")
+        _gone = pin_config_default((Path(_tmp) / "absent.py",))
+        if not (_gone and "no readable source" in _gone[0]):
+            failures.append(f"Z-312 pin: an unreadable config was not refused ({_gone})")
+
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -548,6 +604,15 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+
+    # Z-312: the numbers below are only about THIS product if DEFAULT_MB still matches the config
+    drift = pin_config_default()
+    if drift:
+        print("this check's default budget has drifted from the config's (Z-312):", file=sys.stderr)
+        for line in drift:
+            print(f"  - {line}", file=sys.stderr)
+        print("refusing: an A/B against a stale default can PASS with both arms misread", file=sys.stderr)
+        return 4
     if not (args.legs and args.core_log):
         ap.error("--legs and --core-log are needed (or --self-test)")
     doc = load_json(args.legs)
