@@ -285,6 +285,8 @@ def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
                     return None          # expired: ignore it. No memo write here - this is the request path
             except (TypeError, ValueError):
                 return None              # an unreadable stored value is asked again; it never raises inside a catalogue read
+        elif verdict.get("failed"):
+            return None                  # a failed row with no expiry would be permanent (the msg-131 defect): ask again
         return verdict
     return None
 
