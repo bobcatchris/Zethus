@@ -21,6 +21,7 @@
 #include "ltx25_branch.hpp"
 #include "ltx25_device.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_bank_pool.hpp"
 #include "zethus/core/ltx25_block.hpp"
 #include "zethus/core/ltx25_q6k_pack.hpp"
 #include "zethus/core/ltx25_weights.hpp"
@@ -343,6 +344,14 @@ class StageOps {
   static bool standby_keepable(const LinearDevice::Standby& standby) noexcept;
   // `values` queued into `standby` (made with `like`'s size when it does not exist yet), after `after_mark`; the vectors a block swaps in.
   Status prefetch_vector(std::optional<host::Buffer>& standby, const host::Buffer& like, DType type, std::span<const float> values, std::uint64_t after_mark);
+  // Where a standby buffer comes from (Z-315). The pool of the resident bank, while the joint block fills one of its slots: the buffer is a view
+  // of one of the pool's arenas, so that the bank's thousands of buffers are a few allocations and giving the bank back is a few frees. A null
+  // pool (every other prefetch: the block's own standby set, which the stage keeps and reuses) is the device allocator, as it always was.
+  // `use` says who reads the buffer, which is where the pool may put it (see BankUse): Shared for what only the activation's DEQUANT_INT8 reads
+  // (the int8 rows and the scales), Private for what the activation swaps into the layer and the block's own work then reads (the biases, the
+  // vectors, an encoded weight, the Q6_K blocks).
+  BankPool* standby_pool{nullptr};
+  Result<host::Buffer> allocate_standby(std::uint64_t bytes, BankUse use);
   // The checks the three ways of writing a layer into buffers that exist (the refills, prefetch_layer) share: the shape, the ConvRot group and
   // whether there is a bias must be those of the layer the buffers belong to.
   Status check_target(const LinearDevice& device, const std::string& what, std::uint32_t out, std::uint32_t in, std::uint32_t group,

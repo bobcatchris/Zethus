@@ -778,10 +778,16 @@ Status StageOps::probe_device_decode() {
   return ctx->synchronize();
 }
 
+Result<host::Buffer> StageOps::allocate_standby(std::uint64_t bytes, BankUse use) {
+  const std::uint64_t wanted = std::max<std::uint64_t>(bytes, 16);
+  return standby_pool != nullptr ? standby_pool->carve(wanted, use) : ctx->allocate(wanted);
+}
+
 Status StageOps::prefetch_vector(std::optional<host::Buffer>& standby, const host::Buffer& like, DType type, std::span<const float> values,
                                  std::uint64_t after_mark) {
   if (!standby) {
-    Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(like.size_bytes(), 16));
+    // the vectors a block swaps in (the biases, the norm weights): the block's own work reads them after the mark, so they are the slot's private pieces
+    Result<host::Buffer> made = allocate_standby(like.size_bytes(), BankUse::Private);
     if (!made) return std::move(made).take_error();
     standby.emplace(std::move(made).value());
   }
@@ -855,7 +861,7 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
       }
       s.blocks_cache.reset();
       if (!s.blocks || s.blocks->size_bytes() < w.blocks.size()) {
-        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w.blocks.size(), 16));
+        Result<host::Buffer> made = allocate_standby(w.blocks.size(), BankUse::Private);  // the bank does not keep a Q6_K layer: gone with its slot
         if (!made) {
           Error e = std::move(made).take_error();
           e.message = what + ": " + e.message;
@@ -925,12 +931,13 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
       if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
       LinearDevice::Standby& standby = device.standby;
       if (!standby.q) {
-        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w.q.size(), 16));
+        // the int8 rows and their scales are read once, by the DEQUANT_INT8 the activation queues before the mark: shared pieces
+        Result<host::Buffer> made = allocate_standby(w.q.size(), BankUse::Shared);
         if (!made) return fail(Status(std::move(made).take_error()));
         standby.q.emplace(std::move(made).value());
       }
       if (!standby.scale) {
-        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+        Result<host::Buffer> made = allocate_standby(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, BankUse::Shared);
         if (!made) return fail(Status(std::move(made).take_error()));
         standby.scale.emplace(std::move(made).value());
       }
@@ -968,7 +975,8 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
   LinearDevice::Standby& standby = device.standby;
   if (!standby.weight) {
-    Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(device.weight.size_bytes(), 16));
+    // an encoded weight is swapped into the layer by the activation and read by the block's own work: a private piece
+    Result<host::Buffer> made = allocate_standby(device.weight.size_bytes(), BankUse::Private);
     if (!made) return fail(Status(std::move(made).take_error()));
     standby.weight.emplace(std::move(made).value());
   }

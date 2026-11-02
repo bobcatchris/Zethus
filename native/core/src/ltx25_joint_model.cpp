@@ -322,7 +322,10 @@ struct Ltx25JointModel::Impl {
     }
     const std::uint64_t held = block.bank_bytes();
     const std::uint64_t each = index == 0 ? 0 : held / index;  // the next block is about as large as the ones held
-    if (held + each > options.resident_bank_bytes || info->free_memory_bytes < each + options.resident_bank_headroom_bytes) {
+    // The bank's arenas (Z-315) hold device memory that no slot has filled yet: it is not free, and the next slot goes into it without asking the device for
+    // any, so it counts as free for the question of room. The bank then grows as far as it would have with an allocation for each of its buffers.
+    const std::uint64_t spare = block.bank_slack_bytes();
+    if (held + each > options.resident_bank_bytes || info->free_memory_bytes + spare < each + options.resident_bank_headroom_bytes) {
       bank_closed = true;
       return false;
     }
@@ -362,12 +365,23 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
     if (!sources) return std::move(sources).take_error();
     BlockSources& use = sources.value();
     if (bank_may_grow(block, index)) {
+      // the bank's arenas (Z-315) leave the headroom alone, as the bank's growth does
+      if (index == 0) block.set_bank_reserve(options.resident_bank_headroom_bytes);
       Status filled = block.bank_prefetch(index, *use.video, *use.audio, *use.cross, after_mark, cancel);
       if (filled.ok() && index == 0 && block.bank_bytes() > options.resident_bank_bytes) {
         // the first block says how large they all are: a budget that holds not even one keeps no bank
         block.bank_release();
         bank_closed = true;
       } else if (filled.ok()) {
+        if (index == 0) {
+          // and how many there will be: as many as the budget holds, of the model's blocks. The shared arenas opened from here on are sized by that,
+          // the last cut to its end, so that a bank of thirty-eight slots is some two hundred allocations and not five and a half thousand (the
+          // room rule may stop it earlier; an arena is never larger than the room, so that costs the bank less than a slot, see
+          // Ltx25JointBlock::bank_slack_bytes)
+          const std::uint64_t each = block.bank_bytes();
+          const std::uint64_t holds = each == 0 ? 0 : options.resident_bank_bytes / each;
+          block.project_bank(static_cast<std::uint32_t>(std::min<std::uint64_t>(holds, blocks)));
+        }
         return {};
       } else if (filled.error().code == Errc::OutOfMemory || filled.error().code == Errc::Unsupported) {
         bank_closed = true;

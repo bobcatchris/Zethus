@@ -760,6 +760,14 @@ zethus_add_test(ltx25_q6k_pack_test
     SOURCES models/ltx25_q6k_pack_test.cpp
     LIBS zethus_ltx25)
 
+# The resident bank's pool (Z-315) and the host wrapper's arena views under it, on the mock backend: a view holds its own bytes and no transfer leaves it,
+# the arena goes with the last hold on it, the first slot is not packed and the plan packs the slots after it (never past the reserve, a smaller arena
+# where the device is too full for the one asked for). No checkpoint, no GPU.
+zethus_add_test(ltx25_bank_pool_test
+    SOURCES models/ltx25_bank_pool_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # The GGUF block source (GgufBlockSource) on a synthetic GGUF the test writes: a Q6_K layer decoded, encoded and as the
 # blocks the file stores, a float layer, the vectors, the audio prefix and the refusals. No checkpoint, no GPU.
 zethus_add_test(gguf_weights_test

@@ -420,7 +420,10 @@ struct Ltx25JointBlock::Impl {
         act(activation),
         video(std::move(video_stream)),
         audio(std::move(audio_stream)),
-        cross(context, activation, std::move(options), cross_shape, video_block.dim, audio_block.dim) {}
+        cross(context, activation, std::move(options), cross_shape, video_block.dim, audio_block.dim),
+        pool(context) {
+    pool.configure(BankPool::config_from_env());
+  }
 
   Result<JointBlockResult> run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel);
   Status reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, const JointCancelFn* cancel);
@@ -453,6 +456,9 @@ struct Ltx25JointBlock::Impl {
     CrossAttention::StandbyBundle cross;
     std::uint64_t bytes{0};
   };
+  // Where the slots' buffers are cut from (Z-315): a few large arenas, so that giving the bank back is a few frees (see BankPool). Declared before
+  // `bank`, whose buffers are views of them: the views go first, and an arena goes with its last view.
+  BankPool pool;
   std::vector<BankSlot> bank;
   // The slot whose activation is outstanding (the block's buffers hold what the slot gave: the slot holds what they held), or -1. Anything that
   // writes the block's buffers or swaps into them undoes it first.
@@ -854,6 +860,23 @@ SlotFacts facts_of(const std::vector<std::optional<host::Buffer>>& vectors, Slot
   return in;
 }
 
+// The bank's pool, installed on the block's three stages for as long as this object lives (Z-315): the standby buffers they stage in that time are
+// cut from the pool's arenas. Whatever way the prefetch returns, the stages allocate as they did before.
+class PoolScope {
+ public:
+  PoolScope(BankPool& pool, std::array<detail::StageOps*, 3> stages) : stages_(stages) {
+    for (detail::StageOps* stage : stages_) stage->standby_pool = &pool;
+  }
+  ~PoolScope() {
+    for (detail::StageOps* stage : stages_) stage->standby_pool = nullptr;
+  }
+  PoolScope(const PoolScope&) = delete;
+  PoolScope& operator=(const PoolScope&) = delete;
+
+ private:
+  std::array<detail::StageOps*, 3> stages_;
+};
+
 }  // namespace
 
 Status Ltx25JointBlock::Impl::bank_prefetch(std::uint32_t index, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
@@ -870,7 +893,14 @@ Status Ltx25JointBlock::Impl::bank_prefetch(std::uint32_t index, BlockWeightSour
   bank.emplace_back();
   BankSlot& slot = bank.back();
   exchange_standby(slot);
-  Status status = prefetch(video_weights, audio_weights, cross_weights, after_mark, cancel);
+  Status status;
+  {
+    // for this prefetch alone the three stages cut their standby buffers from the bank's arenas (Z-315): the stream's own prefetches, which keep
+    // and reuse the block's standby set, allocate as they always did. The slot begins: its private pieces get an arena of the slot's own.
+    pool.begin_slot();
+    const PoolScope pooled(pool, {&detail::BlockAccess::impl(video), &detail::BlockAccess::impl(audio), &cross});
+    status = prefetch(video_weights, audio_weights, cross_weights, after_mark, cancel);
+  }
   const bool filled = prefetched;
   exchange_standby(slot);
   prefetched = staged;
@@ -891,6 +921,9 @@ Status Ltx25JointBlock::Impl::bank_prefetch(std::uint32_t index, BlockWeightSour
     // a slot that was not filled whole is not kept (a copy of it may be on its way: nothing reads it, and the device is waited for before it is freed)
     (void)cross.ctx->synchronize();
     bank.pop_back();
+    // the dropped slot's views are gone, and an arena only it used goes now with the pool's hold; the bytes it had in an arena shared with the slot
+    // before it stay where they are, unused, until the bank is given back (the caller closes a bank that failed to grow, so nothing is placed after them)
+    pool.reset();
     return status;
   }
   slot.bytes = facts.bytes;
@@ -917,6 +950,7 @@ Status Ltx25JointBlock::Impl::bank_activate(std::uint32_t index) {
     bank_active = -1;
     (void)cross.ctx->synchronize();
     bank.clear();
+    pool.reset();
     return status;
   }
   weights_unsettled = false;
@@ -930,6 +964,7 @@ void Ltx25JointBlock::Impl::bank_release() {
   (void)cross.ctx->synchronize();  // nothing that reads a slot is still on the device when its buffers go
   bank.clear();
   bank.shrink_to_fit();
+  pool.reset();  // the views are gone: the arenas go with the pool's hold (a few frees, and not one for each of the slots' buffers)
 }
 
 // ================================================================================================================ public
@@ -980,6 +1015,12 @@ Status Ltx25JointBlock::bank_prefetch(std::uint32_t slot, BlockWeightSource& vid
 Status Ltx25JointBlock::bank_activate(std::uint32_t slot) { return impl_->bank_activate(slot); }
 
 void Ltx25JointBlock::bank_release() { impl_->bank_release(); }
+
+void Ltx25JointBlock::set_bank_reserve(std::uint64_t bytes) { impl_->pool.set_reserve(bytes); }
+
+void Ltx25JointBlock::project_bank(std::uint32_t slots) { impl_->pool.project(slots); }
+
+std::uint64_t Ltx25JointBlock::bank_slack_bytes() const noexcept { return impl_->pool.slack_bytes(); }
 
 void Ltx25JointBlock::project_q6k_cache(std::uint32_t blocks) { impl_->project_q6k_cache(blocks); }
 

@@ -503,6 +503,22 @@ Status Context::synchronize() {
   return call_abi("context_synchronize", [&](zethus_error* err) { return api().context_synchronize(raw(), err); });
 }
 
+namespace {
+
+// A transfer on a view stays inside the view: the plugin sees the allocation the view is cut from, and would take the neighbour's bytes for the
+// view's (Z-315). A buffer that is an allocation of its own is checked by the plugin, as it always was.
+Status check_view_range(const char* what, const Buffer& buffer, std::uint64_t offset_bytes, std::uint64_t length) {
+  if (!buffer.is_view()) return {};
+  if (offset_bytes > buffer.size_bytes() || length > buffer.size_bytes() - offset_bytes) {
+    return make_error(Errc::InvalidArgument,
+                      strf("%s: bytes [%llu, +%llu) leave a view of %llu bytes", what, static_cast<unsigned long long>(offset_bytes),
+                           static_cast<unsigned long long>(length), static_cast<unsigned long long>(buffer.size_bytes())));
+  }
+  return {};
+}
+
+}  // namespace
+
 Result<Buffer> Context::allocate(std::uint64_t size_bytes) {
   if (raw() == nullptr) return moved_from("the context").take_error();
   zethus_buffer handle = 0;
@@ -521,10 +537,11 @@ Result<Buffer> Context::allocate(std::uint64_t size_bytes) {
 
 Status Context::upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data) {
   if (raw() == nullptr) return moved_from("the context");
+  if (Status in_view = check_view_range("upload", dst, dst_offset_bytes, data.size()); !in_view.ok()) return in_view;
   OpProfile& profile = op_profile();
   const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   Status status = call_abi("buffer_upload", [&](zethus_error* err) {
-    return api().buffer_upload(raw(), dst.raw(), dst_offset_bytes, data.data(), data.size(), err);
+    return api().buffer_upload(raw(), dst.raw(), dst.base_offset() + dst_offset_bytes, data.data(), data.size(), err);
   });
   if (profile.on() && status.ok()) {
     status = synchronize();
@@ -546,10 +563,11 @@ Result<std::uint64_t> Context::mark() {
 Status Context::upload_async(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data,
                              std::uint64_t after_mark) {
   if (raw() == nullptr) return moved_from("the context");
+  if (Status in_view = check_view_range("upload_async", dst, dst_offset_bytes, data.size()); !in_view.ok()) return in_view;
   OpProfile& profile = op_profile();
   const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   Status status = call_abi("buffer_upload_async", [&](zethus_error* err) {
-    return api().buffer_upload_async(raw(), dst.raw(), dst_offset_bytes, data.data(), data.size(), after_mark, err);
+    return api().buffer_upload_async(raw(), dst.raw(), dst.base_offset() + dst_offset_bytes, data.data(), data.size(), after_mark, err);
   });
   if (profile.on() && status.ok()) {
     status = synchronize();
@@ -583,10 +601,11 @@ Result<DeviceMemory> Context::device_memory() const {
 
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {
   if (raw() == nullptr) return moved_from("the context");
+  if (Status in_view = check_view_range("download", src, src_offset_bytes, out.size()); !in_view.ok()) return in_view;
   OpProfile& profile = op_profile();
   const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   Status status = call_abi("buffer_download", [&](zethus_error* err) {
-    return api().buffer_download(raw(), src.raw(), src_offset_bytes, out.data(), out.size(), err);
+    return api().buffer_download(raw(), src.raw(), src.base_offset() + src_offset_bytes, out.data(), out.size(), err);
   });
   if (profile.on() && status.ok()) profile.add("download", profile_seconds_since(begun), out.size());
   return status;
@@ -597,9 +616,9 @@ Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRe
   if (a.buffer == nullptr || b.buffer == nullptr || c.buffer == nullptr) {
     return make_error(Errc::InvalidArgument, "gemm: an operand has no buffer");
   }
-  const zethus_buffer_ref ra{a.buffer->raw(), a.offset_bytes};
-  const zethus_buffer_ref rb{b.buffer->raw(), b.offset_bytes};
-  const zethus_buffer_ref rc{c.buffer->raw(), c.offset_bytes};
+  const zethus_buffer_ref ra{a.buffer->raw(), a.buffer->base_offset() + a.offset_bytes};
+  const zethus_buffer_ref rb{b.buffer->raw(), b.buffer->base_offset() + b.offset_bytes};
+  const zethus_buffer_ref rc{c.buffer->raw(), c.buffer->base_offset() + c.offset_bytes};
   zethus_gemm_report report;
   std::memset(&report, 0, sizeof report);
   report.struct_size = static_cast<std::uint32_t>(sizeof report);
@@ -628,7 +647,7 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
   zethus_buffer_ref refs[ZETHUS_OP_MAX_BUFFERS];
   for (std::size_t i = 0; i < buffers.size(); ++i) {
     if (buffers[i].buffer == nullptr) return make_error(Errc::InvalidArgument, strf("op: buffer %zu has no buffer", i));
-    refs[i] = zethus_buffer_ref{buffers[i].buffer->raw(), buffers[i].offset_bytes};
+    refs[i] = zethus_buffer_ref{buffers[i].buffer->raw(), buffers[i].buffer->base_offset() + buffers[i].offset_bytes};
   }
   OpGate* const gate = state_->gate;
   if (gate != nullptr) {
@@ -694,8 +713,10 @@ void count_release(const std::shared_ptr<detail::ContextState>& state, std::uint
 
 }  // namespace
 
+// A view (Z-315) owns no allocation: it holds the arena that does (`hold_`), and the allocation is freed, once and counted once, when the last hold
+// goes: by the arena's own Buffer, which is an allocation like any other. So a view has nothing to free here and nothing to count.
 Buffer::~Buffer() {
-  if (owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
+  if (hold_ == nullptr && owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
     (void)owner_->plugin->api->buffer_free(owner_->ctx, handle_, nullptr);
     count_release(owner_, size_);
   }
@@ -703,26 +724,57 @@ Buffer::~Buffer() {
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept {
   if (this != &other) {
-    if (owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
+    if (hold_ == nullptr && owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
       (void)owner_->plugin->api->buffer_free(owner_->ctx, handle_, nullptr);
       count_release(owner_, size_);
     }
     owner_ = std::move(other.owner_);
     handle_ = other.handle_;
     size_ = other.size_;
+    base_offset_ = other.base_offset_;
+    hold_ = std::move(other.hold_);  // lets go of this buffer's own hold, if it was a view: the arena goes with its last one
     other.handle_ = 0;
+    other.base_offset_ = 0;
   }
   return *this;
 }
 
 Status Buffer::free() {
   if (owner_ == nullptr || handle_ == 0) return moved_from("the buffer");
+  if (hold_ != nullptr) {
+    // A view: the arena keeps the allocation until its last view and the arena object itself are gone.
+    handle_ = 0;
+    base_offset_ = 0;
+    hold_.reset();
+    return {};
+  }
   const zethus_buffer handle = handle_;
   handle_ = 0;
   if (owner_->ctx == nullptr) return {};  // the context already freed everything it held
   Status status = call_abi("buffer_free", [&](zethus_error* err) { return owner_->plugin->api->buffer_free(owner_->ctx, handle, err); });
   count_release(owner_, size_);
   return status;
+}
+
+// ------------------------------------------------------------------------------------------ Arena
+
+Result<Arena> Arena::create(Context& ctx, std::uint64_t size_bytes) {
+  if (size_bytes == 0) return make_error(Errc::InvalidArgument, "an arena of no bytes");
+  Result<Buffer> whole = ctx.allocate(size_bytes);
+  if (!whole) return std::move(whole).take_error();
+  return Arena(std::make_shared<State>(State{std::move(whole).value()}));
+}
+
+std::uint64_t Arena::size_bytes() const noexcept { return state_ != nullptr ? state_->buffer.size_bytes() : 0; }
+
+Result<Buffer> Arena::carve(std::uint64_t offset_bytes, std::uint64_t bytes) const {
+  if (state_ == nullptr) return moved_from("the arena").take_error();
+  const Buffer& whole = state_->buffer;
+  if (bytes == 0 || offset_bytes > whole.size_bytes() || bytes > whole.size_bytes() - offset_bytes) {
+    return make_error(Errc::InvalidArgument, strf("a view of %llu bytes at %llu leaves an arena of %llu bytes", static_cast<unsigned long long>(bytes),
+                                                  static_cast<unsigned long long>(offset_bytes), static_cast<unsigned long long>(whole.size_bytes())));
+  }
+  return Buffer(whole.owner_, whole.handle_, bytes, offset_bytes, state_);
 }
 
 // ------------------------------------------------------------------------------------------ the op profile

@@ -236,19 +236,66 @@ class Buffer {
   Buffer& operator=(const Buffer&) = delete;
   ~Buffer();
 
+  // The device allocation this buffer is, or is cut from (see Arena). `size_bytes` is the buffer's own size either way.
   zethus_buffer raw() const noexcept { return handle_; }
   std::uint64_t size_bytes() const noexcept { return size_; }
+  // Where the buffer begins inside the allocation `raw()` names: 0 for a buffer that is an allocation of its own, the carve's offset for a view
+  // (Z-315). Every offset a caller passes the Context (an upload, a download, a GEMM or operation operand) is from the buffer's start, and the
+  // Context adds this before the call reaches the plugin; a caller that speaks the ABI to `raw()` itself adds it too.
+  std::uint64_t base_offset() const noexcept { return base_offset_; }
+  // Whether this buffer is a view cut from an Arena: it owns no allocation, only a hold on the arena that does.
+  bool is_view() const noexcept { return hold_ != nullptr; }
 
-  // Frees the buffer now (the destructor does it otherwise).
+  // Frees the buffer now (the destructor does it otherwise). A view lets go of its hold on the arena instead: the allocation goes when the arena
+  // object and every view cut from it have.
   Status free();
 
  private:
   friend class Context;
+  friend class Arena;
   Buffer(std::shared_ptr<detail::ContextState> owner, zethus_buffer handle, std::uint64_t size)
       : owner_(std::move(owner)), handle_(handle), size_(size) {}
+  Buffer(std::shared_ptr<detail::ContextState> owner, zethus_buffer handle, std::uint64_t size, std::uint64_t offset, std::shared_ptr<const void> hold)
+      : owner_(std::move(owner)), handle_(handle), size_(size), base_offset_(offset), hold_(std::move(hold)) {}
   std::shared_ptr<detail::ContextState> owner_;
   zethus_buffer handle_{0};
   std::uint64_t size_{0};
+  std::uint64_t base_offset_{0};
+  std::shared_ptr<const void> hold_;  // a view's hold on the arena that owns the allocation; null for a buffer that is an allocation of its own
+};
+
+// One device allocation, cut into buffers (Z-315). The resident bank keeps a block's worth of standby buffers, a hundred and thirty-eight allocations
+// each on the 22B model, and every one of them is a free inside a cancel's 250 ms; carved from an arena they are views, the free is one, and a view is
+// a Buffer like any other to the code that holds it (it is swapped, uploaded to and named in operations as one), so nothing that uses a buffer has
+// to know.
+//
+// The arena object is a handle on shared state: copies of it do not exist, but every view cut from it holds the state, so the allocation outlives the
+// arena object for as long as a view does (a view swapped into a layer by a kept activation is such a hold) and goes with the last of them. A view's
+// bytes are its own range [offset, offset + size) of the allocation: the arena's caller keeps the ranges it carves disjoint, and the Context
+// refuses a transfer that would leave a view's range (a plugin sees only the allocation, and would take the neighbour's bytes for the view's).
+class Arena {
+ public:
+  Arena(Arena&&) noexcept = default;
+  Arena& operator=(Arena&&) noexcept = default;
+  Arena(const Arena&) = delete;
+  Arena& operator=(const Arena&) = delete;
+
+  // One allocation of `size_bytes` on `ctx` (the plugin's refusal comes back as it is: Errc::OutOfMemory for want of memory).
+  static Result<Arena> create(Context& ctx, std::uint64_t size_bytes);
+
+  // The allocation's size. 0 for an arena that was moved from.
+  std::uint64_t size_bytes() const noexcept;
+
+  // A view of `bytes` bytes at `offset_bytes`; Errc::InvalidArgument for an empty view or one that leaves the allocation. Does not check that the
+  // range is free of another view: the caller's placement does.
+  Result<Buffer> carve(std::uint64_t offset_bytes, std::uint64_t bytes) const;
+
+ private:
+  struct State {
+    Buffer buffer;
+  };
+  explicit Arena(std::shared_ptr<State> state) : state_(std::move(state)) {}
+  std::shared_ptr<State> state_;
 };
 
 // A diagnostic, not a setting (like ZETHUS_SHARED_ALLOWANCE_MB): with ZETHUS_OP_PROFILE=<file> in the environment, every GEMM, operation, upload and

@@ -296,6 +296,24 @@ class Ltx25JointBlock {
   Status bank_activate(std::uint32_t slot);
   void bank_release();
 
+  // ------------------------------------------------------------------------------------------ the bank's arenas (Z-315)
+  // The slots' buffers are not allocations of their own: they are views of a few large arenas (BankPool), so that the bank's five and a half
+  // thousand buffers at 38 blocks are some two hundred frees (the first slot's, an arena for the pieces each later slot's work reads, and a few
+  // large arenas for the int8 rows and scales, which nothing reads but the activation) and giving the bank back inside a cancel's 250 ms costs a
+  // few milliseconds and not three hundred. The slots hold the same bytes and the weights the block runs with are the same bits;
+  // ZETHUS_BANK_ARENA_MB=0 makes every buffer an allocation of its own again (a diagnostic knob, for a session that compares the two).
+  //
+  // set_bank_reserve: the device's free memory an arena leaves alone, the bank's headroom (BlockOptions::resident_bank_headroom_bytes). Without
+  //   it an arena is only as large as the plan says.
+  // project_bank: the bank will hold `slots` slots in all, alike, and the first is in: the shared arenas opened from then on are the configured size,
+  //   the last cut to the end of the plan. Called once the first slot is staged; asked again, or before any slot is in, it is ignored.
+  // bank_slack_bytes: the bytes of the shared arenas no slot has filled yet, at most what one slot's shared pieces take (all the next slot can use
+  //   of them). They are device memory the bank holds, not memory that is free, and the model's growth check counts them as free (a slot that fits
+  //   there needs no new allocation), so that the bank grows as far as it would have with an allocation for each buffer.
+  void set_bank_reserve(std::uint64_t bytes);
+  void project_bank(std::uint32_t slots);
+  std::uint64_t bank_slack_bytes() const noexcept;
+
   // ------------------------------------------------------------------------------------------ the Q6_K caches (Z-299)
   // The block's three stages (video, audio, cross attention) each keep the Q6_K blocks of every layer they decode (StageOps' resident cache), and a
   // forward streams blocks of alike layers through them. Called after the first block that went through the caches has been staged (reload or
