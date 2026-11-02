@@ -24,7 +24,7 @@ Where a phase starts is read from the receipt's own timeline (the moment the gat
 seconds after the POST) added to the time the runner printed its `[dispatch]` line, which the session stamps in epoch milliseconds;
 the runner's own `-- phase` lines are only the fallback, because its loop can print one a couple of seconds after the event.
 
-    python bank_check.py --legs legs.json --samples core_samples.jsonl [--budget-mb 15273] [--warmups 1] [--cap-mb 20876] [--reference RECEIPT]
+    python bank_check.py --legs legs.json --samples core_samples.jsonl [--budget-mb 10500] [--warmups 1] [--cap-mb 20876] [--reference RECEIPT]
     python bank_check.py --self-test        # synthetic receipts, logs and samples: the clean set passes, each fault is caught
 
 Exit 0 only when every check passes. The receipt lands in outputs/receipts/<stamp>_z188_bank_check_<verdict>.json."""
@@ -49,8 +49,6 @@ RELEASE_FROM_S, RELEASE_TO_S = 0.5, 4.5     # after the decode phase began: wher
 AFTER_FROM_S, AFTER_TO_S = 3.0, 12.0        # after the job's last phase began: where the memory must be back
 SHARED_FLOOR_MB = 256.0
 POST_JOB_SLACK_MB = 1000.0
-GATEWAY_BUDGET_MB = 15273.0  # the gateway's default resident budget (config.NATIVE_RESIDENT_BUDGET_MB, Z-280): bank_session.ps1 reads
-                             # the live one from the config and passes it, so this is the hand-run fallback and the self-test's session budget
 
 
 # ---------------------------------------------------------------------------------------------------- reading the session's files
@@ -322,7 +320,7 @@ def judge(jobs: list[dict], samples: list, budget_mb: float, cap_mb: float, root
 
 
 # ---------------------------------------------------------------------------------------------------- the self-test
-def _synthetic(root: Path, budget_mb: float = GATEWAY_BUDGET_MB, bank_mb: float = 10362.8) -> tuple[list[dict], list]:
+def _synthetic(root: Path, budget_mb: float = 10500.0, bank_mb: float = 10362.8) -> tuple[list[dict], list]:
     """Three streaming and three bank jobs shaped like the runner's, with real latent files under root/outputs/jobs/, and a
     1 Hz sample series of the core that stands up for the bank's denoise, drops at the decode and is back after the job."""
     request = {"model_id": "m", "prompt": "p", "seed": 424242, "steps": 8, "resolution": "640x384", "frames": 17}
@@ -395,7 +393,7 @@ def self_test() -> int:
                 samples = samples_mutate(samples, jobs)
             if ref_mutate:
                 ref_mutate(reference)
-            checks, _report = judge(jobs, samples, GATEWAY_BUDGET_MB, DEFAULT_CAP_MB, [root], core_pid, reference)
+            checks, _report = judge(jobs, samples, 10500.0, DEFAULT_CAP_MB, [root], core_pid, reference)
             failed = [n for n, ok, _d in checks if not ok]
             good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
             print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
@@ -428,7 +426,7 @@ def self_test() -> int:
         run("a bank job that held no blocks is caught", "the bank ran at the gateway's budget", m_no_blocks)
 
         def m_over_budget(jobs):
-            of(jobs, "bank")[1]["receipt"]["result"]["vram_resident_blocks_mb"] = 16000.0
+            of(jobs, "bank")[1]["receipt"]["result"]["vram_resident_blocks_mb"] = 11000.0
         run("a bank that holds more than its budget is caught", "the bank ran at the gateway's budget", m_over_budget)
 
         def m_stream_bank(jobs):
@@ -645,7 +643,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--legs", type=Path, help="legs.json written by bank_session.ps1: the core's pid and, for every job, its config, index, receipt and run log")
     ap.add_argument("--samples", type=Path, help="core_samples.jsonl written by bank_sampler.ps1")
-    ap.add_argument("--budget-mb", type=float, default=GATEWAY_BUDGET_MB, help="the budget the gateway's default sends (default %(default)s)")
+    ap.add_argument("--budget-mb", type=float, default=10500.0, help="the budget the gateway's default sends (default %(default)s)")
     ap.add_argument("--warmups", type=int, default=1, help="how many jobs at the start of each configuration are warm-ups (default %(default)s)")
     ap.add_argument("--cap-mb", type=float, default=DEFAULT_CAP_MB, help="the dedicated-memory cap (default %(default)s)")
     ap.add_argument("--reference", type=Path, help="a receipt of an earlier streaming job of this workload (Z-205 baseline, Z-094 pass): "
