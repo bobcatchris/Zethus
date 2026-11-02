@@ -262,6 +262,32 @@ class SamePidGuard(acct.CoreGuard):
         return super().judge(reading, now)
 
 
+class CleanLeavesCountGuard(acct.CoreGuard):
+    """MUTANT: a clean reading is swallowed - it is reported clean and never reaches the count, so a clean query between two over queries leaves the streak where it was
+    (the guard's `streak + 1 if excess > 0.0 else 0` read as `else streak`). The ruler's "a clean query between two over queries starts the count again" must see it."""
+
+    def judge(self, reading, now):
+        if isinstance(reading, dict):
+            taken = reading.get("taken_at")
+            excess = acct.core_excess_mb(reading.get("shared_mb"), self.bound_mb, self.floor_mb)
+            if (isinstance(taken, (int, float)) and not isinstance(taken, bool) and taken >= self.started_at
+                    and excess == 0.0 and now - taken <= self.max_age_s):
+                return self._verdict(self.CLEAN, age=max(0.0, now - taken), pid=reading.get("pid"), shared=reading.get("shared_mb"), excess=0.0)
+        return super().judge(reading, now)
+
+
+class StaleClearsCountGuard(acct.CoreGuard):
+    """MUTANT: an `unmeasured` verdict (a reading older than the age bound) resets the count, so a stale spell between two over queries starts it again (the guard returns
+    before the streak is touched, which is the whole of "a stale spell neither adds to the count nor clears it"). The ruler's stale-spell property must see it."""
+
+    def judge(self, reading, now):
+        verdict = super().judge(reading, now)
+        if verdict["state"] == self.UNMEASURED:
+            self.streak = 0
+            verdict = {**verdict, "streak": 0}
+        return verdict
+
+
 def layer_guard() -> None:
     print("\n-- A: the guard against the two Z-251 c1 timelines and the cases around them")
     provenance("20261101-102633_z251_judged_c1_pass.json", CLEAN)
@@ -276,6 +302,8 @@ def layer_guard() -> None:
         "the age bound ignored": lambda t: acct.CoreGuard(t, max_age_s=1.0e12),
         "ticks counted, not queries": lambda t: TickCountingGuard(t),
         "the pid ignored": lambda t: SamePidGuard(t),
+        "a clean query leaving the count": lambda t: CleanLeavesCountGuard(t),
+        "a stale spell clearing the count": lambda t: StaleClearsCountGuard(t),
         "readings before the job began counted": lambda t: acct.CoreGuard(-1.0e9),
     }
     for name, make in mutants.items():
