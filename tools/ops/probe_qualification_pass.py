@@ -80,6 +80,25 @@ check("MUTANT switch with a spilling job fails",
       not judge_switch([job("ltx25-short"), job("h3-short", excess=3.0), job("ltx25-short")])["ok"])
 check("MUTANT two-job switch fails", not judge_switch([job("ltx25-short"), job("h3-short")])["ok"])
 
+# the six-job sequence (Argon msg-130 section 3(e)): every cell cold on its first visit, warm on its second
+check("the default switching sequence is six jobs: A, B, C, then A, B, C again",
+      len(qp.SEQUENCE) == 6 and tuple(qp.SEQUENCE[:3]) == tuple(qp.CELLS) and tuple(qp.SEQUENCE[3:]) == tuple(qp.CELLS))
+six = [job("ltx25-short", denoise_ms=1200.0), job("h3-short", denoise_ms=3000.0), job("h3-fasth3-omni-short", denoise_ms=2000.0),
+       job("ltx25-short", denoise_ms=900.0), job("h3-short", denoise_ms=2400.0), job("h3-fasth3-omni-short", denoise_ms=2200.0)]
+verdict6 = judge_switch(six)
+check("a six-job A-B-C-A-B-C switch passes", verdict6["ok"] and not verdict6["problems"])
+check("the six-job switch reads the first cell's warm figure at its second visit, not at the leg's last job",
+      verdict6["cold_warm"] and verdict6["cold_warm"]["workload"] == "ltx25-short" and verdict6["cold_warm"]["warm_over_cold"] == 0.75)
+check("the six-job switch reports every cell's cold and warm, each with its own ratio",
+      set(verdict6["cold_warm_by_cell"]) == set(qp.CELLS)
+      and verdict6["cold_warm_by_cell"]["h3-short"]["warm_over_cold"] == 0.8
+      and verdict6["cold_warm_by_cell"]["h3-fasth3-omni-short"]["warm_over_cold"] == 1.1)
+check("MUTANT a six-job switch whose first cell never returns fails",
+      not judge_switch([job("ltx25-short"), job("h3-short"), job("h3-fasth3-omni-short"),
+                        job("h3-short"), job("h3-fasth3-omni-short"), job("h3-short")])["ok"])
+check("MUTANT a six-job switch whose last warm job spills fails",
+      not judge_switch(six[:5] + [job("h3-fasth3-omni-short", excess=3.0)])["ok"])
+
 WORK = qp.ROOT / "Temp" / "probe_qualification_pass"
 
 
@@ -317,14 +336,16 @@ def group_legs():
     result = qp.run_switching(rt, cells, qp.SEQUENCE, stamp)
     check("switching runs the sequence in order", [c[1] for c in rt.calls] == list(qp.SEQUENCE))
     check("switching tags are unique and carry the stamp and the position",
-          len({c[0] for c in rt.calls}) == 4 and rt.calls[2][0] == "qual-20260101-000000-sw02-h3-fasth3-omni-short")
+          len({c[0] for c in rt.calls}) == len(qp.SEQUENCE) and rt.calls[2][0] == "qual-20260101-000000-sw02-h3-fasth3-omni-short")
     check("switching adds no extra runner arguments", all(c[2] == () for c in rt.calls))
     check("switching gives each job the plan's timeout plus the soak's slack", all(c[3] == cells[c[1]]["timeout_s"] + 120.0 for c in rt.calls))
     check("an all-green switch passes with no problems", result["ok"] and not result["problems"])
     check("switching reports warm over cold for the first cell", result["cold_warm"] and result["cold_warm"]["warm_over_cold"] == 0.75)
-    check("switching returns the job records and the sequence", len(result["jobs"]) == 4 and result["sequence"] == list(qp.SEQUENCE))
+    check("switching returns the job records and the sequence", len(result["jobs"]) == len(qp.SEQUENCE) and result["sequence"] == list(qp.SEQUENCE))
     check("every switching record is the soak's own, ok", all(j.get("schema") == soak.SCHEMA_JOB and j["ok"] for j in result["jobs"]))
     check("switching reports the first cell's cold and warm in the by-cell view too", "ltx25-short" in result["cold_warm_by_cell"])
+    check("the by-cell view names every cell of the six-job sequence, each visited twice",
+          set(result["cold_warm_by_cell"]) == set(qp.CELLS) and all(v["visits"] == 2 for v in result["cold_warm_by_cell"].values()))
     check("the by-cell view names the source of the cold and warm figures",
           result["cold_warm_by_cell"]["ltx25-short"]["source"] == "result_denoise_ms" and result["cold_warm_by_cell"]["ltx25-short"]["same_measure"] is True)
     check("the switching jobs' figures all carry the engine's own denoising time, and the receipt can say so",
@@ -405,8 +426,10 @@ def group_legs():
     rt = FakeRuntime()
     results = qp.run_gpu_legs(rt, ["switching", "cancel"], cells, qp.SEQUENCE, qp.CANCEL_AT, stamp)
     runs = [x for x in rt.log if x.startswith("run:")]
-    check("the stack starts first and stops last, with every job between", rt.log[0] == "start" and rt.log[-1] == "stop" and len(runs) == 7)
-    check("switching runs before cancel", "-sw00-" in runs[0] and "-sw03-" in runs[3] and "-cx00-" in runs[4])
+    n_switch = len(qp.SEQUENCE)
+    check("the stack starts first and stops last, with every job between",
+          rt.log[0] == "start" and rt.log[-1] == "stop" and len(runs) == n_switch + len(qp.CELLS))
+    check("switching runs before cancel", "-sw00-" in runs[0] and f"-sw{n_switch - 1:02d}-" in runs[n_switch - 1] and "-cx00-" in runs[n_switch])
     check("one switching result and three cancel results", [r["leg"] for r in results] == ["switching", "cancel", "cancel", "cancel"])
     rt = FakeRuntime()
     results = qp.run_gpu_legs(rt, ["cancel"], cells, qp.SEQUENCE, qp.CANCEL_AT, stamp)
@@ -498,11 +521,12 @@ def group_main():
     check("a full green pass exits 0 with a pass receipt", code == 0 and len(files) == 1 and files[0].name.endswith("_z256_qualification_pass.json") and doc["ok"])
     check("the full pass's receipt holds the fault suites, the switch and the three cancels",
           [r["leg"] for r in doc["results"]] == ["fault-suites", "fault-suites", "switching", "cancel", "cancel", "cancel"])
-    check("the full pass starts and stops the stack once, around its seven jobs",
-          rt.log[0] == "start" and rt.log[-1] == "stop" and rt.log.count("start") == 1 and rt.log.count("stop") == 1 and len([x for x in rt.log if x.startswith("run:")]) == 7)
+    check("the full pass starts and stops the stack once, around its switching jobs and its three cancel jobs",
+          rt.log[0] == "start" and rt.log[-1] == "stop" and rt.log.count("start") == 1 and rt.log.count("stop") == 1
+          and len([x for x in rt.log if x.startswith("run:")]) == len(qp.SEQUENCE) + len(qp.CELLS))
     check("the receipt records the agent, the sequence, the cancel trigger, the plan hash and the core",
           doc["agent"] == "OpenCode" and doc["sequence"] == list(qp.SEQUENCE) and doc["cancel_at"] == "denoise:3" and len(doc["plan_sha256"]) == 64 and doc["core"]["fresh"] is True)
-    check("the receipt's switching result carries its job records", len(doc["results"][2]["jobs"]) == 4)
+    check("the receipt's switching result carries its job records", len(doc["results"][2]["jobs"]) == len(qp.SEQUENCE))
     check("the receipt names the span every cell's denoise figure carries (ZCode-1's Z-263 note)",
           doc["denoise_sources"] == {wid: ["result_denoise_ms"] for wid in qp.CELLS})
     code, doc, built, files = drive(["fault-suites"], faults=fake_faults, name="main_sources")

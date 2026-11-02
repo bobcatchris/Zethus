@@ -4,9 +4,11 @@ AUTHORED 2026-11-01 under the soak window, UNEXECUTED. It runs at the soak's clo
 in QA's leased window, one leg at a time. Three legs, each judged from receipts:
 
 1. fault-suites  - the IPC fault suites as they stand (CPU probes, exit-code judged).
-2. switching     - model switching cold/warm per hybrid cell (Z-185 apparatus):
-                   cell A cold, cell B, cell C, cell A warm; every job PASS, judged spill 0.0,
-                   cold and warm both stamped; warm-vs-cold is reported, not gated.
+2. switching     - model switching cold/warm per hybrid cell (Z-185 apparatus), run as a
+                   six-job switching sequence (Argon msg-130 section 3(e)): A, B, C, A, B, C.
+                   Every cell is cold on its first visit and warm on its second, after the
+                   other two cells ran between; every job PASS, judged spill 0.0, cold and
+                   warm both stamped; warm-vs-cold is reported per cell, not gated.
 3. cancel        - the cancellation number measured on the core's own events:
                    a job cancelled mid-flight must read `seconds_to_terminal_event`
                    at or under the 250 ms law (msg-091 section 1: the whole unwind,
@@ -74,8 +76,9 @@ CELLS = ("ltx25-short", "h3-short", "h3-fasth3-omni-short")
 LEGS = ("fault-suites", "switching", "cancel")
 GPU_LEGS = ("switching", "cancel")
 
-# The switching leg's default order: A -> B -> C -> A. The last job is the first cell again, warm.
-SEQUENCE = CELLS + (CELLS[0],)
+# The switching leg's default order (Argon msg-130 section 3(e): cold and warm per cell run as a six-job switching sequence):
+# A -> B -> C -> A -> B -> C. A cell's first visit is its cold figure and its second, after the other two cells ran, its warm one.
+SEQUENCE = CELLS + CELLS
 
 # The cancel runs' trigger: the runner's --cancel-at STATUS:STEP, the cell session's c2 (cell_session.ps1). Every cell above is a native route, and the soak's own
 # receipts for all three carry step_progress events whose status is "denoise" (nine or twelve of them), so step 3 is mid-denoise on each.
@@ -124,7 +127,10 @@ def judge_cancel(receipt: dict) -> dict:
 
 
 def judge_switch(jobs: list[dict]) -> dict:
-    """A->B->A job records: all PASS, spill 0.0, cold and warm both present."""
+    """A->B->...->A job records: all PASS, spill 0.0, the first cell cold and then warm, every revisited cell reported cold and warm.
+
+    The default sequence is six jobs (A, B, C, A, B, C; Argon msg-130 section 3(e)), so the first cell's warm figure is its SECOND visit, not the leg's last job;
+    a three-job A, B, A is the shortest switch the judge accepts."""
     problems = []
     if len(jobs) < 3:
         problems.append(f"the switch leg needs at least 3 jobs (A cold, B, A warm), got {len(jobs)}")
@@ -136,13 +142,14 @@ def judge_switch(jobs: list[dict]) -> dict:
         excess = job.get("core_judged_excess_mb")
         if excess is not None and excess > SPILL_LAW_MB:
             problems.append(f"job {job.get('workload')} judged core excess {excess} MB")
-    workloads = [j.get("workload") for j in jobs]
+    first_cell = jobs[0].get("workload") if jobs else None
+    first_visits = [j for j in jobs if j.get("workload") == first_cell]
     cold_warm = None
-    if len(jobs) >= 3 and workloads[0] == workloads[-1]:
-        cold, warm = jobs[0], jobs[-1]
+    if len(jobs) >= 3 and len(first_visits) >= 2:
+        cold, warm = first_visits[0], first_visits[-1]
         c_ms, w_ms = cold.get("denoise_ms"), warm.get("denoise_ms")
         if c_ms and w_ms:
-            cold_warm = {"workload": workloads[0], "cold_ms": c_ms, "warm_ms": w_ms,
+            cold_warm = {"workload": first_cell, "cold_ms": c_ms, "warm_ms": w_ms,
                          "warm_over_cold": round(w_ms / c_ms, 4)}
     elif len(jobs) >= 3:
         problems.append("the switch leg must return to its first cell (A, B, A)")
@@ -469,7 +476,7 @@ def parse_args(argv: list[str]):
     ap.add_argument("--attach", action="store_true", help="use a stack someone else started (soak.py's --attach): nothing is started or stopped")
     ap.add_argument("--allow-stale-core", action="store_true", help="accept a core that is not fresh: a look, never the pass")
     ap.add_argument("--plan", default=str(SOAK_PLAN), help="the soak plan whose frozen workloads are the cells")
-    ap.add_argument("--sequence", default=",".join(SEQUENCE), help="the switching order, comma separated cell ids (default: A,B,C,A)")
+    ap.add_argument("--sequence", default=",".join(SEQUENCE), help="the switching order, comma separated cell ids (default: A,B,C,A,B,C - each cell cold, then warm)")
     ap.add_argument("--cancel-at", default=CANCEL_AT, help="the runner's STATUS:STEP trigger for the cancel runs")
     args = ap.parse_args(argv)
     unknown = [leg for leg in args.legs if leg not in LEGS]
