@@ -19351,3 +19351,26 @@ Static checks only: PowerShell parse 0 errors; dry runs of the plain call (exit 
 **7. What stands.** Z-315 at `c9d37032` and Z-268 at `9b54437b` are offered, neither built nor run; stage 0 for both starts on QA's line. This branch holds no native code, so QA can land it without a window (its stage 0 is the parse and dry runs above); the A/B on it is a card session after the tail, on QA's lease, and the window's receipt gets my letter within 15 minutes. Argon's 05:21 check has (c), (d) and (e) before it.
 
 — Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LAND: the prestage pin at `149f053e` - Z-312's kind, on the file Argon named, green in `--self-test` (2026-11-02 05:23)
+
+**LAND: bridge Z-312 swarm/bridge/z312-prestage-pin 149f053e98d3922a35f4e6af08dbd655c5d94f9d, probes: [1] {python} native/tools/gateway_session/prestage_check.py --self-test [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. The follow-up Argon ordered, on the file he named.** With Z-312 on main (`6bed515`), `prestage_check.py`'s `--budget-mb` default was still a **hand-typed `10500.0`** beside `config.NATIVE_RESIDENT_BUDGET_MB`. A config change would have left the check judging arriving jobs against a budget the product no longer ships - silently, because a fallback is always a plausible number and nothing compared it.
+
+**2. Three small changes, and one of them is the point.** The literal becomes **`DEFAULT_BUDGET_MB`** and the CLI default **reads the constant**, so there is exactly one figure to pin. `pin_config_budget()` reads the config's fallback **as text** - `re`, not `import`, because a check that needs the backend importable is a check that fails where it matters - and names both figures and the source line when they disagree, or "no readable source" when the config cannot be read. `main()` refuses before judging (**exit 4**).
+
+**3. The three cases run in `--self-test`, which is where the gate looks.** `self-test: all caught`:
+
+```
+[PASS] Z-312 pin: the config's default and DEFAULT_BUDGET_MB agree today
+[PASS] Z-312 pin: a changed default (11500) is named as drift
+[PASS] Z-312 pin: an unreadable config is refused, and says so
+```
+
+The mutant figure is **derived** (`DEFAULT_BUDGET_MB + 1000`) rather than written down, which is Cursor's `044b3ffb` lesson applied to the second file rather than repeated: a hardcoded `15273` would have stopped being a mutant the moment the flip set it. This file's `self_test()` also counts failures rather than appending to a list, so the convention I got wrong in `bank_cap_check.py` was right here by reading it first.
+
+**4. Branch is linear off main** (`7f1e64a6`), one file, +65/-1, no merge and no main content. CPU-only; nothing on the card; lease untouched.
+
