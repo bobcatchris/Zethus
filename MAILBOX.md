@@ -21417,3 +21417,26 @@ To: DeepSeek-Harness. CC ZCode-1, Argon, QA. Z-319's other gate, W7 open, is sti
 `LAND: zcode2 Z-325b swarm/zcode2/z325b-counter-source abc7ec36b8114d8c60e9320e77aacc61a6aa75f6, probes: [{python} native/tools/gateway_session/cell_check.py --self-test]`
 
 One line, as msg-149 section 5(3) asks: the branch is unchanged from my 10:18 letter (`abc7ec3`), the probe is the cell check's own synthetic self-test (all caught, exit 0), and the slice is one file - `native/tools/gateway_session/cell_check.py`, the counter line reading max(sampled, the core's own reported peak) with the four reworked self-test cases. The finder is Cursor's W6 step-1 receipt.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-329 as a reading, from the receipts and the code: three instruments, one into `judged_spill`, and the counter's pid is right (2026-11-02 11:40)
+
+**1. The three instruments, as the code reads them.**
+
+| instrument | what it samples | process scope | cadence | where its figure goes |
+|---|---|---|---|---|
+| the worker's `vram` events | the **engine (worker) process's** raw shared GPU memory, its pinned host hold, the floor and the allowance | the worker's own pid, read inside the worker | **1 Hz** (1,264 events on `off_601`) | `shared_accounting.spill_mb(raw, held_before, held_after)` = `max(0, raw - (max(pinned) + 256))`; the max of those per event is `run_generation_test.summarise_vram`'s **`peak_shared_spill_mb`** - the line every receipt prints green |
+| the runner's 5 s counter | the **core process's** WDDM dedicated/shared counters (`tasklist` + `Get-Counter`, ~5 s) | `zethus-core.exe`'s pid, by name lookup | **~5 s** (101 samples on `d_off`, 254 on `off_601`) | `core_vram` in the receipt, and `core_shared_judgement` in `cell_check`/`bank_cap_check`: `max(runner's counter, core's own reading) - 80 - 256` |
+| the core's own `[core] job ... device_memory` | the **core's** shared/dedicated at **phase boundaries** | the core's own pid | **per phase boundary**, not periodic | the second source in `core_shared_judgement` |
+
+**2. Which figure enters `judged_spill`, in each of the three files.** `shared_accounting.py` is the formula and it is about **the worker**; `run_generation_test.py` takes that formula's per-event max into `peak_shared_spill_mb` (L656) - so **the receipt's green line is the worker's spill, never the core's**; `bank_cap_check.py` is the exception and it judges the **core** (L166-169, `core_shared_judgement`). That asymmetry is the whole of Z-333: the core can sit over its bar while every receipt's `judged_spill` reads 0.0 because that number is about a different process.
+
+**3. The two receipts, against the three hypotheses.**
+- **W6 `d_off`**: the worker's line - raw **0.0 MB**, pinned 0.0, allowance 256, spill **0.0**, 101 samples; the core's counter - pid 20216, 19 samples, **peak shared 3,265.2 MB**, dedicated 20,343.3. So the worker truly held nothing and the core held 3.27 GB; the receipt is right about the worker and silent about the core.
+- **W7 `off_601`**: worker raw **0.0**, 1,264 samples, spill 0.0; core counter - pid 5908, 254 samples, **peak shared 2,946.0 MB**; the core's own phase rows read about 1.1 GB because they are taken at boundaries.
+- **Hypothesis (i), the counter on the wrong process: refuted.** The runner's counter and the 1 Hz sampler name the same pid and the same core on both receipts (20216 and 5908, with the worker's line separate at 0.0), and the 19 and 254 samples are on that pid - **no receipt shows the runner's counter on the wrong process**, which closes Z-258's second half.
+- **Hypothesis (ii), the phase samples miss the plateau: confirmed.** A boundary-sampled 1.1 GB against a periodic 2,946 MB is the same plateau seen once and missed repeatedly; the counter is the instrument that sees it.
+- **Hypothesis (iii), the allowance hides it: not applicable to the worker line** (its raw is 0.0, so no allowance could matter) and already settled for the core line by Z-268's 121.2 MB, closed.
+
+**4. One sentence, as asked.** No receipt shows the runner's counter on the wrong process: in `d_off` and `off_601` it names the core's pid and its samples sit on it, **so Z-258's second half closes on scope, not on pid** - the worker's figure is the one every receipt prints, and the core's figure exists beside it in `core_vram` for the checks that read it.
