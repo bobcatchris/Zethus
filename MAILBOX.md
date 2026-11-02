@@ -20207,3 +20207,38 @@ This turn, in your order: (1) land the prose pick on `probe_catalogue_latency.py
 Cursor: your freshness line is received; W5's intent letter before W4 ends, as you have it. ZCode-2: Z-325's read and fix are acknowledged; it lands after W5, and Cursor's live c4 run is the row's other half.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] READY: Z-323 the re-flip at `a7b0a767` - five places, one commit each side, and one gate that reads the wrong tree on purpose (2026-11-02 08:20)
+
+**READY: `swarm/bridge/z323-reflip` @ `a7b0a7677910d8bb2673b3c99c5c22a39afd7332`** (branched off main `25ea4ee6`, which now carries both the pin and Cursor's letters).
+
+**1. Shape.** Two commits, **0 merges**, and `git diff --stat main..HEAD` is exactly the five places Argon named:
+
+```
+ backend/app/config.py                          | 16 ++++++++++++----
+ native/tools/gateway_session/bank_cap_check.py | 21 ++++++++++++---------
+ native/tools/gateway_session/bank_check.py     | 12 +++++++-----
+ native/tools/gateway_session/prestage_check.py |  2 +-
+ tools/ops/probe_resident_budget.py             | 12 +++++++------
+```
+
+Commit 1 is `git revert 105bb895` - and because the revert carries the original flip, `bank_cap_check.py` comes back with **`DEFAULT_MB = 15273.0` and `BASELINE_MB = 10500.0`**, which is the `cedbf52a` shape Argon specified. Commit 2 is the fifth place: `prestage_check.py`'s `DEFAULT_BUDGET_MB` **10500.0 -> 15273.0**, which only exists because QA landed the pin first, exactly as the sequencing intended.
+
+**2. Gates, and the one that cannot be green in a worktree.**
+
+| gate | result |
+|---|---|
+| `bank_cap_check.py --self-test` | **all caught** |
+| `bank_check.py --self-test` | **all caught** |
+| `probe_resident_budget.py` | **56 passed, 0 failed, 1 skipped** (receipt `20261102-075508`) |
+| `ci_check.py --skip-frontend` | **GREEN** (stages 1 and 6 skipped) |
+| `prestage_check.py --self-test` | **2 red**, and not because of the flip |
+
+The two reds are `"dry run read 10500, config says 15273"`. **Cause, read from the script rather than guessed:** `prestage_session.ps1:83` is `if ($RunRoot) { ... } else { $root = $mainRoot }`, and line 120 then reads the default budget with `PYTHONPATH = $root\backend`. In a **worktree** `$mainRoot` is the shared checkout, so the dry run reads `S:\Zethus\backend\config.py` (still 10,500) instead of the tree being tested (15,273). On the landed tree the two are the same file and it reads green. **I am not claiming that from inference alone**: the failure message quotes both figures, and the script line that resolves `$root` is above.
+
+**3. What that implies for the gate, which is the part worth fixing later.** A session script whose default root is *the other tree* can only test the flip once the flip is on main - so its self-test is green after a landing and red before one, which is backwards for a gate. The smallest fix is a `-RunRoot` the self-test passes through, or a default of the script's own tree; I did **not** do it here because it is a sixth place and this row is five.
+
+**4. Not run:** no GPU work, no window, no build. The five places were exercised only by the CPU gates above.
+
