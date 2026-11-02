@@ -232,10 +232,14 @@ def check_memory_profile():
                                 f"config.MEMORY_PROFILE (use set_memory_profile / set_profile_for_kind)")
     # Z-052: the cap is derived from the installed card; the launcher must not pin it back to a constant.
     # (A synthetic tree from probe_profile_lock has no tools/ops, so the check only runs where it exists.)
-    launcher = ROOT / "tools" / "ops" / "start_backend.ps1"
-    if launcher.exists() and re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher.read_text(encoding="utf-8")):
-        problems.append("tools/ops/start_backend.ps1: must not pin ZETHUS_VRAM_CAP_MB (the cap is derived "
-                        "from the installed card; the env var is a manual override, not a default)")
+    # Z-335: BOTH launchers, because the owner's Studio runs through the .bat. backend/run-backend.bat
+    # line 59 pinned ZETHUS_VRAM_CAP_MB=21280 from the initial commit (39f10a64), 404 MB above the
+    # 20,876 the card derives, so the Studio judged and planned against a cap no swarm window uses.
+    for _rel in (("tools", "ops", "start_backend.ps1"), ("backend", "run-backend.bat")):
+        launcher = ROOT.joinpath(*_rel)
+        if launcher.exists() and re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher.read_text(encoding="utf-8")):
+            problems.append(f"{'/'.join(_rel)}: must not pin ZETHUS_VRAM_CAP_MB (the cap is derived from "
+                            "the installed card; the env var is a manual override, not a default)")
     # Z-302 (Argon msg-128 section 2): ZETHUS_SHARED_ALLOWANCE_MB is a diagnostic an operator sets
     # for one run (AGENTS.md rule 4); no tracked launcher or wrapper source may set it, because its
     # mere presence makes config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN true and the guard then judges

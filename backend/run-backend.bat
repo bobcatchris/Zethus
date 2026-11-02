@@ -56,7 +56,6 @@ set "WGP_VAE_NOMIOPEN=0"
 set "WGP_WAN_LIGHT_VAE=1"
 
 REM Engine switches (defaults in app/config.py; see app/engine/rocm_pacing.py for pacing knobs)
-set ZETHUS_VRAM_CAP_MB=21280
 set ZETHUS_HOLD_MARGIN_MB=2048
 REM Default port 31100 (Navi 31): uncommon by design so nothing else squats on it.
 if not defined ZETHUS_PORT set ZETHUS_PORT=31100
