@@ -1277,7 +1277,9 @@ check(
 );
 check("the route that serves it is mounted", /@app\.get\("\/api\/v1\/families"\)/.test(mainSrc));
 const modelSrc = readSrc(path.join(frontend, "src", "store", "useModelStore.ts"));
-check("the store reads that route", /fetch\("\/api\/v1\/families"\)/.test(modelSrc));
+// Z-300's e2f7c23 moved the read onto the bounded helper; the guard criterion (6) requires is the helper itself,
+// so the pin binds `boundedFetch` on that route - a bare fetch would be the regression the original pin wanted.
+check("the store reads that route through the bounded fetch", /boundedFetch\("\/api\/v1\/families"/.test(modelSrc));
 check("an unknown family count prints 'auto' with no number", lib.stepsReadout(null, null).text === "auto" && lib.stepsReadout(null, null).value === 8, show(lib.stepsReadout(null, null)));
 check("a known family count prints the number the run will use", lib.stepsReadout(null, 16).text === "16 auto" && lib.stepsReadout(null, 16).value === 16, show(lib.stepsReadout(null, 16)));
 check("a chosen count is printed as a choice", lib.stepsReadout(12, 16).text === "12" && lib.stepsReadout(12, 16).auto === false);
@@ -1729,17 +1731,23 @@ if (gatewayPublishesVerdicts) {
     mainPy.match(/\{"fit"[^\n]*/)?.[0] ?? "no verdict literal"
   );
   // And silence has three documented causes, each of which must stay silence rather than become a fit.
+  // Z-297's rewrite serves the verdict from cache and moved the words; the behaviour is the same three causes,
+  // read here from the landed function itself (each pin binds the early return that makes the block absent):
+  const attachSrc = mainPy.slice(mainPy.indexOf("def _attach_core_verdicts"), mainPy.indexOf("def _discover_presets"));
   check(
     "no connected core means no verdict, not a default",
-    /connected_core_capabilities\(\) is None:[\s\S]{0,140}no core connected: no verdict, no promise/.test(mainPy)
+    /if caps is None:\s*\n\s*return\s+# no core connected: no verdict, no promise/.test(attachSrc)
   );
   check(
     "a stale or missing binary means the same",
-    /stale or missing binary: same answer/.test(mainPy)
+    /if caps is not _UNKNOWN and exe is None:\s*\n\s*return\s+# no built core to ask/.test(attachSrc) &&
+      /fresh is False:\s*\n\s*return\s+# stale binary: it will not answer/.test(attachSrc)
   );
   check(
     "an unreadable answer is dropped rather than counted as a fit",
-    /if cached is None:\s*\n\s*continue\s+# the core could not be asked/.test(mainPy)
+    /verdicts\[family\] = \{"pending": True, "reason": _PENDING_REASON\}/.test(attachSrc) &&
+      /if cached\.get\("failed"\):\s*\n\s*continue/.test(attachSrc) &&
+      !/"fit":/.test(attachSrc)
   );
 } else {
   check(
