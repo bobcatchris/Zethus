@@ -482,13 +482,13 @@ try:
             except Exception as exc:  # noqa: BLE001
                 print(f"POSTSTAGE FAILED: {type(exc).__name__}: {exc}")
         if args.cancel_after_steps == 0:
-            # Z-306: 697f1426 removed this assignment and left the three uses below; restored as it was, with the
-            # is_file() test that follows as the guard (Cursor confirms the intent: the change was the native lane's)
-            staged_dir = Path((prestage_seen.get("staging") or {}).get("dir") or "")
-            video = staged_dir / "video_latent.safetensors"
-            audio = staged_dir / "audio_latent.safetensors"
+            # Z-306: 697f1426 removed the assignment this block reads. It binds here again, from the name read at 425, so
+            # that "no staging name" stays "no staging" (None) and never becomes Path(""), the working directory
+            staged_dir = Path(staged_name) if staged_name else None
+            video = staged_dir / "video_latent.safetensors" if staged_dir is not None else None
+            audio = staged_dir / "audio_latent.safetensors" if staged_dir is not None else None
             compare = ROOT / "native" / "tools" / "h3_latent_compare.py"
-            if video.is_file() and audio.is_file() and compare.is_file():
+            if video is not None and audio is not None and video.is_file() and audio.is_file() and compare.is_file():
                 out_json = ROOT / "outputs" / "receipts" / f"{time.strftime('%Y%m%d-%H%M%S')}_{args.tag}_latent_compare.json"
                 anchor_args = ["--anchor", str(ROOT / ANCHOR)] if ANCHOR else []
                 proc = subprocess.run([sys.executable, str(compare), "--video", str(video), "--audio", str(audio), *anchor_args,
@@ -518,7 +518,8 @@ try:
                     print((proc.stdout or "")[-3500:], (proc.stderr or "")[-800:])
                     compare_files.append({"against": name, "receipt": str(out_other)})
             else:
-                print("LATENT COMPARE: the latents were not kept under", staged_dir)
+                print("LATENT COMPARE: the latents were not kept under",
+                      staged_dir if staged_dir is not None else "(the pre-stage reported no staging directory)")
     sys.stdout.flush()
     # A host core runs on a mock device with a fixed memory budget. A family whose first block needs more scratch than the mock has left stops there ("the mock device has N
     # bytes free; M were requested"): that is the host's limit, not the door's. The job was admitted, its files were read and its first block ran into the budget, and whether it
