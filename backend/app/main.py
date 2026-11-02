@@ -267,11 +267,23 @@ def _row_stamp(path: Path):
 
 
 def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
-    """The remembered answer for this exact (path, size, mtime, family, core build), or None."""
+    """The remembered answer for this exact (path, size, mtime, family, core build), or None.
+
+    A NEGATIVE entry expires: a `failed` row is remembered so one poison adapter cannot starve
+    the queue, but it is dropped after ``_FAILED_TTL_S`` and the row is asked again (Cursor's
+    msg-131 read: `expires_at` was written and read nowhere, so a failure was permanent)."""
     _ensure_memo()
-    row = _verdict_memo.get(f"{path}|{family}|{core}")
+    key = f"{path}|{family}|{core}"
+    row = _verdict_memo.get(key)
     if row and row[0] == stamp[0] and row[1] == stamp[1]:
-        return dict(row[2])
+        verdict = dict(row[2])
+        expires = verdict.get("expires_at")
+        if expires is not None and float(expires) <= time.time():
+            with _memo_lock:
+                _verdict_memo.pop(key, None)
+                _memo_save()
+            return None
+        return verdict
     return None
 
 
@@ -345,32 +357,91 @@ def _queue_for_filler(path: Path, family: str) -> None:
     _filler_queue.put((str(path), family))
 
 
-def _core_fresh_cached(exe: Path) -> bool:
-    """core_freshness's verdict for this binary from the CACHE ONLY - never a subprocess here.
+_UNKNOWN = object()           # "not learned yet" - a third answer beside "connected" and "no core"
+_core_probe = {"caps": None, "known": False, "checked_at": 0.0, "refreshing": False}
+_core_binary = {"exe": None, "checked_at": 0.0}
+_fresh_state = {"stamp": None, "fresh": None, "checked_at": 0.0, "refreshing": False}
 
-    The request path must not spawn `core_freshness.py` (which itself runs `zethus-core.exe
-    version`): Cursor's msg-130 review found it on the path once per 60 s per binary, up to a
-    30 s timeout, which is a worse block than the probe it was supposed to bound. A miss answers
-    False (no verdict this read) and refreshes in a background thread."""
+
+def _refresh_in_background(fn, args=()) -> None:
+    threading.Thread(target=fn, args=args, daemon=True, name="core-refresh").start()
+
+
+def _core_probe_now() -> object:
+    """The core's capabilities as this gateway last learned them - **never a blocking probe**.
+
+    msg-131 ruling (a) puts the probe off the request path: a stalling core used to cost the whole
+    0.5 s budget on every read. The request path gets the last value at once and a background
+    thread refreshes it; ``_UNKNOWN`` (never learned) is NOT "no core" and callers must answer
+    ``pending`` for it rather than claiming nobody is connected (Cursor's msg-131 section 3)."""
+    now = time.monotonic()
+    if not _core_probe["known"] or now - _core_probe["checked_at"] > 5.0:
+        if not _core_probe["refreshing"]:
+            _core_probe["refreshing"] = True
+
+            def refresh() -> None:
+                from .engine.ipc import routing
+                try:
+                    caps = routing.connected_core_capabilities()
+                except Exception:
+                    caps = None
+                _core_probe["caps"] = caps
+                _core_probe["known"] = True
+                _core_probe["checked_at"] = time.monotonic()
+                _core_probe["refreshing"] = False
+
+            _refresh_in_background(refresh)
+        if not _core_probe["known"]:
+            return _UNKNOWN
+    return _core_probe["caps"]
+
+
+def _core_exe_cached() -> Path | None:
+    """The built core binary, cached for 60 s: `_core_inspect_exe()` globs and stats every match,
+    which is not the "one stat and two dict reads" the request path promises (msg-131 section 5)."""
+    now = time.monotonic()
+    if now - _core_binary["checked_at"] < 60.0:
+        return _core_binary["exe"]
+    exe = _core_inspect_exe()
+    _core_binary["exe"] = exe
+    _core_binary["checked_at"] = now
+    return exe
+
+
+def _core_fresh_cached(exe: Path) -> bool | None:
+    """core_freshness's verdict from the CACHE ONLY - never a subprocess on the request path.
+
+    Tri-state, because "not learned yet" and "stale" are different answers: ``None`` means the
+    check has not finished (the request serves ``pending`` and a background thread refreshes),
+    ``False`` means the binary is stale (no verdict at all), ``True`` means it may answer. The
+    subprocess is `core_freshness.py`, which itself runs `zethus-core.exe version` - up to 30 s,
+    a worse block than the probe it was meant to bound (Cursor's msg-130 review)."""
     try:
         stamp = (str(exe), exe.stat().st_mtime_ns)
     except OSError:
         return False
     now = time.monotonic()
-    if _CORE_VERDICT_STATE["exe"] == stamp and now - _CORE_VERDICT_STATE["fresh_checked_at"] < 60.0:
-        return bool(_CORE_VERDICT_STATE["fresh"])
+    if _fresh_state["stamp"] == stamp and now - _fresh_state["checked_at"] < 60.0:
+        return _fresh_state["fresh"]
+    if not _fresh_state["refreshing"]:
+        _fresh_state["refreshing"] = True
 
-    def refresh() -> None:
-        try:
-            fresh = _core_binary_fresh(exe)
-        except Exception:
-            fresh = False
-        _CORE_VERDICT_STATE["exe"] = stamp
-        _CORE_VERDICT_STATE["fresh"] = fresh
-        _CORE_VERDICT_STATE["fresh_checked_at"] = time.monotonic()
+        def refresh() -> None:
+            try:
+                fresh = _core_binary_fresh(exe)
+            except Exception:
+                fresh = False
+            _fresh_state["stamp"] = stamp
+            _fresh_state["fresh"] = bool(fresh)
+            _fresh_state["checked_at"] = time.monotonic()
+            _fresh_state["refreshing"] = False
 
-    threading.Thread(target=refresh, daemon=True, name="core-freshness-refresh").start()
-    return False
+        _refresh_in_background(refresh)
+    if _fresh_state["stamp"] != stamp:
+        return None                     # this binary has never been checked: pending, not "no core"
+    if now - _fresh_state["checked_at"] >= 60.0:
+        return _fresh_state["fresh"]    # stale knowledge: answer with its last value while refreshing
+    return _fresh_state["fresh"]
 
 
 def _core_inspect_exe() -> Path | None:
@@ -449,12 +520,17 @@ def _attach_core_verdicts(models: list[dict]) -> None:
     families = _live_native_families()
     if not families:
         return
-    from .engine.ipc import routing
-    if routing.connected_core_capabilities() is None:
+    # msg-131 ruling (a): the probe is served from cache, refreshed off the loop. Three answers,
+    # not two - "no core" is different from "not learned yet", and only the first may omit the
+    # block (Cursor's msg-131 section 3: a cold miss was being reported as "no core connected").
+    caps = _core_probe_now()
+    if caps is None:
         return                                    # no core connected: no verdict, no promise
-    exe = _core_inspect_exe()
-    if exe is None or not _core_fresh_cached(exe):
-        return                                    # binary unknown/stale: no verdict this read, refreshed off-path
+    exe = _core_exe_cached() if caps is not _UNKNOWN else None
+    fresh = _core_fresh_cached(exe) if exe is not None else None
+    if caps is not _UNKNOWN and exe is not None and fresh is False:
+        return                                    # stale binary: it will not answer
+    core = _core_identity(exe)
     for entry in models:
         if entry.get("role") != "lora":
             continue
@@ -466,13 +542,13 @@ def _attach_core_verdicts(models: list[dict]) -> None:
         for family in families:
             if family in verdicts:
                 continue
-            core = _core_identity(exe)
-            cached = _cached_verdict(path, stamp, family, core)
+            cached = _cached_verdict(path, stamp, family, core) if exe is not None else None
             if cached is not None:
                 verdicts[family] = cached
                 continue
             verdicts[family] = {"pending": True, "reason": _PENDING_REASON}
-            _queue_for_filler(path, family)
+            if caps is not _UNKNOWN and fresh is not False and exe is not None:
+                _queue_for_filler(path, family)
 
 
 def _discover_presets() -> list[dict]:

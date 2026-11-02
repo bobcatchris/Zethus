@@ -116,9 +116,16 @@ def main() -> int:
     (store / "probe_adapter.safetensors").write_bytes(b"\0" * 4096)
 
     # ---- A. dead: no core ----
-    reader = _CountingReader()
-    old_open = open
-    del reader
+    # msg-131 section 3: an UNLEARNED probe is not "no core" - the first read serves `pending`
+    # while the background refresh runs. A must learn the answer first, then assert absence.
+    gateway._core_probe.update(known=False, checked_at=0.0, refreshing=False)
+    deadline = time.time() + 15.0
+    while time.time() < deadline and not gateway._core_probe["known"]:
+        gateway._core_probe_now()
+        time.sleep(0.25)
+    check("A0. the probe learns 'no core' in the background without blocking a read",
+          gateway._core_probe["known"] and gateway._core_probe["caps"] is None,
+          f"known={gateway._core_probe['known']} caps={gateway._core_probe['caps']}")
     ms = _catalogue_read(rows)
     check("A. dead: the catalogue path answers from the memo in the budget", ms < TARGET_S * 1000.0,
           f"{ms:.1f} ms")
@@ -156,6 +163,11 @@ def main() -> int:
     mock.start()
     time.sleep(0.2)
     routing.reset_core_caps_cache()
+    gateway._core_probe.update(known=False, checked_at=0.0, refreshing=False)
+    deadline = time.time() + 15.0
+    while time.time() < deadline and not (gateway._core_probe["known"] and gateway._core_probe["caps"]):
+        gateway._core_probe_now()
+        time.sleep(0.25)
     gateway._memo_loaded["verdicts"] = False
     gateway._verdict_memo.clear()
     big = store / "big_600g.safetensors"
@@ -215,6 +227,11 @@ def main() -> int:
         mock.start()
         time.sleep(0.2)
         routing.reset_core_caps_cache()
+        gateway._core_probe.update(known=False, checked_at=0.0, refreshing=False)
+        deadline = time.time() + 15.0
+        while time.time() < deadline and not (gateway._core_probe["known"] and gateway._core_probe["caps"]):
+            gateway._core_probe_now()
+            time.sleep(0.25)
         deadline = time.time() + 20.0
         settled = None
         while time.time() < deadline:

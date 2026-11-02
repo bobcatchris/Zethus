@@ -322,8 +322,8 @@ def main() -> int:
                    if any("fit" in v for v in (e.get("core_verdicts") or {}).values())]
         check("Z-297 after the filler drains, the same read answers with a verdict (fit present)",
               len(settled) == len(models), f"{len(settled)} of {len(models)} rows settled")
-        check("...and the filler did the hashing and inspecting, not the request path",
-              calls["inspect"] >= len(models) * n_live and digest_calls["n"] >= len(models),
+        check("...and the filler did the INSPECTING, not the request path (nothing hashes at all)",
+              calls["inspect"] >= len(models) * n_live and digest_calls["n"] == 0,
               f"inspected {calls['inspect']}, digested {digest_calls['n']}")
         check("Z-261: a warm read is a stat per file - three adapters streamed once across three reads",
               digest_calls["n"] == len(entries_files),
