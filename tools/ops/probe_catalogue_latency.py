@@ -14,11 +14,20 @@ in any budget at all:
   A. dead      - no core: no verdict block, no pending, no read of any adapter
   B. stalling  - a pipe that accepts and never answers: the same, inside the 0.5 s target
   C. healthy   - a mock core: rows are answered from the memo, absent ones as `pending`
-  D. the request path reads ZERO adapter bytes: a 600 GiB SPARSE file (created instantly,
-     allocated on demand) is put in front of the path; a read of it at 0.67 GiB/s would take
-     ~15 minutes, and the check is that no bytes are read at all and the answer is `pending`
-  E. the filler fills: after draining the queue, the same row answers with a verdict (or keeps
-     `pending` if the mock core cannot answer it), and the memo is written where it is read from
+  D. the request path reads ZERO adapter bytes: a 4 KiB file whose Path.stat is patched to
+     600 GiB is put in front of the path (a read of it at 0.67 GiB/s would take ~15 minutes),
+     and the checks are that it is never opened and the row is `pending`. D holds the filler
+     and puts a FAKE core binary in front of the path, so its answer does not depend on whether
+     this checkout has a built core (a landing worktree has none)
+  E. the filler fills: with a built core and a real adapter, the row answers with a real
+     fits/refused verdict (a failed row is not one), and the memo is written where it is read from
+
+Inputs (msg-133 3(c)): nothing here needs ZETHUS_CORE_EXE, a ckpts link or a Temp/build in the
+checkout it runs in - a gate that passes only where a variable is set passes only there. D fakes
+its binary. E takes the LTX 2.5 model, one ltx2 adapter and the newest built zethus-core.exe from
+this checkout or from the shared one that owns this worktree's git directory (`git rev-parse
+--git-common-dir`), hardlinks the two files into its own store (it never copies them: the model
+is 18 GB) and, when an input is missing or a link cannot be made, FAILS and says which.
 
 Run (at the close, not inside the window):
   python tools/ops/probe_catalogue_latency.py
@@ -27,6 +36,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import subprocess
 import sys
 import threading
 import time
@@ -45,6 +56,7 @@ except Exception:
 # the private pipe base MUST be set before any app import: protocol.PIPE_BASE is read at import
 PIPE_BASE = f"zethus-z297-{os.getpid()}"
 os.environ["ZETHUS_CORE_PIPE_BASE"] = PIPE_BASE
+os.environ.pop("ZETHUS_CORE_EXE", None)   # D fakes its binary and E finds its own: the probe must pass where this is unset
 
 TARGET_S = 0.5
 results: list[dict] = []
@@ -99,6 +111,108 @@ def _catalogue_read(models: list) -> float:
 
 def _lora_rows(store: Path, name: str) -> list:
     return [{"model_id": name, "role": "lora", "relative_path": name}]
+
+
+class _FakeExe:
+    """A core binary that exists only as an identity: the three things the request path asks of one
+    (str(), is_file() and stat().st_mtime_ns). D puts it in front of the path so its answer - a
+    `pending` row - does not depend on whether this checkout has a built core."""
+
+    def __str__(self) -> str:
+        return "fake-core.exe"
+
+    def is_file(self) -> bool:
+        return True
+
+    def stat(self):
+        class _Stat:
+            st_mtime_ns = 1
+        return _Stat()
+
+
+def _cold_binary_state(gateway) -> None:
+    """Forget the cached binary and its freshness, so the next read looks both up through whatever
+    the probe has patched (checked_at far in the past: the 60 s caches cannot answer)."""
+    gateway._core_binary.update(exe=None, checked_at=-1e9)
+    gateway._fresh_state.update(stamp=None, fresh=None, checked_at=0.0, refreshing=False)
+
+
+def _settle_refresh(gateway, seconds: float = 2.0) -> None:
+    """Let an in-flight freshness refresh finish before the patched checker is put back: the thread
+    calls the module global when it runs, so a late one would reach the real core_freshness.py."""
+    deadline = time.time() + seconds
+    while gateway._fresh_state["refreshing"] and time.time() < deadline:
+        time.sleep(0.01)
+
+
+def _drain_filler_queue(gateway) -> int:
+    """Empty the filler's queue without running it. D reads with the filler held, so what it queued
+    (170 rows x every live family) must not become E's first work."""
+    drained = 0
+    while True:
+        try:
+            gateway._filler_queue.get_nowait()
+        except queue.Empty:
+            return drained
+        gateway._filler_queue.task_done()
+        drained += 1
+
+
+_E_MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"
+
+
+def _shared_checkout() -> Path | None:
+    """The checkout that owns this worktree's git directory. `git rev-parse --git-common-dir` names
+    the shared .git (relative to the cwd inside the shared checkout, absolute from a worktree) and its
+    parent is the shared tree: a landing or lane worktree carries no ckpts and no Temp/build of its own."""
+    try:
+        done = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = done.stdout.strip()
+    if done.returncode != 0 or not out:
+        return None
+    common = (ROOT / out).resolve()
+    return common.parent if common.name == ".git" else None
+
+
+def _e_inputs() -> tuple[dict | None, str]:
+    """E's three inputs, looked for in this checkout and then in the shared one: the LTX 2.5 model,
+    one ltx2 adapter and the newest built zethus-core.exe. Returns (inputs, "") or (None, what is
+    missing). No environment variable is read."""
+    roots = [ROOT]
+    shared = _shared_checkout()
+    if shared is not None and shared != ROOT:
+        roots.append(shared)
+    model = next((p for r in roots for p in [r / "ckpts" / "ltx_video" / "ltx_2_5" / _E_MODEL] if p.is_file()), None)
+    adapter = next((p for r in roots for p in sorted((r / "ckpts" / "loras" / "ltx2").glob("*.safetensors"))
+                    if p.is_file()), None)
+    exes = [p for r in roots
+            for pattern in ("Temp/build/*/bin/zethus-core.exe", "Temp/worktrees/*/Temp/build/*/bin/zethus-core.exe")
+            for p in r.glob(pattern) if p.is_file()]
+    exe = max(exes, key=lambda p: p.stat().st_mtime, default=None)
+    missing = [what for what, found in (("the LTX 2.5 model", model), ("an ltx2 adapter", adapter),
+                                        ("a built zethus-core.exe", exe)) if found is None]
+    if missing:
+        return None, f"missing {', '.join(missing)} (looked in {', '.join(str(r) for r in roots)})"
+    return {"model": model, "adapter": adapter, "exe": exe}, ""
+
+
+def _link_e_inputs(inputs: dict, store: Path, adapter_name: str) -> tuple[list[Path], str]:
+    """Hardlink the model and the adapter into the probe's store. Returns (the links made, "") or
+    (the links made so far, why it stopped). It never copies: a copy of the model is 18 GB on S:."""
+    pairs = ((inputs["model"], store / "ltx_video" / "ltx_2_5" / inputs["model"].name),
+             (inputs["adapter"], store / adapter_name))
+    made: list[Path] = []
+    for src, dst in pairs:
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.link(str(src), str(dst))
+        except OSError as exc:
+            return made, f"cannot hardlink {src.name} into the probe store ({exc}); E never copies it"
+        made.append(dst)
+    return made, ""
 
 
 def main() -> int:
@@ -192,6 +306,15 @@ def main() -> int:
         return real_open(file, *a, **k)
 
     import builtins
+    # msg-133 3(c): D's rows must be `pending` whatever this checkout has built. With a learned core
+    # and no binary the request path answers by ABSENCE (no row at all), and a landing worktree has no
+    # Temp/build, so D puts a fake binary in front of the path, holds the filler (nothing in D may ask
+    # a real core) and starts from a cold binary cache and a cold freshness state.
+    real_exe, real_fresh, real_hold = gateway._core_inspect_exe, gateway._core_binary_fresh, gateway._FILLER_HOLD
+    gateway._core_inspect_exe = lambda: _FakeExe()
+    gateway._core_binary_fresh = lambda exe: True
+    gateway._FILLER_HOLD = True
+    _cold_binary_state(gateway)
     try:
         Path.stat = big_stat
         builtins.open = counting_open
@@ -202,6 +325,10 @@ def main() -> int:
     finally:
         Path.stat = real_stat
         builtins.open = real_open
+        _settle_refresh(gateway)
+        gateway._core_inspect_exe, gateway._core_binary_fresh, gateway._FILLER_HOLD = real_exe, real_fresh, real_hold
+        _cold_binary_state(gateway)
+        _drain_filler_queue(gateway)
     adapter_reads = [x for x in reads if big.name in x]
     check("D. a 600 GiB adapter (patched stat) is never opened on the request path",
           not adapter_reads, f"{len(adapter_reads)} open(s) of it")
@@ -220,58 +347,76 @@ def main() -> int:
 
     # ---- E. the filler fills the row (with the mock core up) ----
     # Z-297: the settle test requires a real `fit` key (Cursor 19:42 item 4 - a failed row is a
-    # retryable non-answer, not a settlement), so the door needs the model file AND a real
-    # adapter inside the store it resolves: the model is hardlinked (same volume, instant), a
-    # real ltx2 adapter is copied beside it, and `inspect-adapter` answers a genuine
-    # fits/refused verdict instead of "the core did not answer".
+    # retryable non-answer, not a settlement), so the door needs the REAL model file, a REAL ltx2
+    # adapter inside the store it resolves, and a built core to ask. None of them is in a landing
+    # or lane worktree, so E looks in this checkout and in the shared one that owns its git
+    # directory (msg-133 3(c)), hardlinks the model and the adapter into the probe's store (same
+    # volume, instant, never a copy: a copy of the model is 18 GB on S:) and patches the binary
+    # lookup to the core it found. No ZETHUS_CORE_EXE and no ckpts link is needed, and a missing
+    # input or a failed link is a FAIL that names it - not a silent pass and not a long wait.
+    label_e = ("E. after the filler drains, the row answers with a real fit/refused verdict - "
+               "a failed row does not settle it (Cursor 19:42 item 4)")
+    adapter_name = f"probe_real_adapter_{os.getpid()}.safetensors"   # a new path per run: no memo hit from the last
+    inputs, missing = _e_inputs()
+    links: list[Path] = []
+    link_error = ""
+    if inputs is not None:
+        links, link_error = _link_e_inputs(inputs, store, adapter_name)
+    mock = None
+    real_exe, real_fresh, real_hold = gateway._core_inspect_exe, gateway._core_binary_fresh, gateway._FILLER_HOLD
     try:
-        model_src = next((p for root in (ROOT / "ckpts", ROOT.parent / "ckpts")
-                          for p in (root / "ltx_video" / "ltx_2_5").glob(
-                              "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors")
-                          if p.is_file()), None)
-        adapter_src = next((p for root in (ROOT / "ckpts" / "loras", ROOT.parent / "ckpts" / "loras")
-                            for p in sorted(root.glob("ltx2/*.safetensors")) if p.is_file()), None)
-        if model_src is not None and adapter_src is not None:
-            model_dst = store / "ltx_video" / "ltx_2_5" / model_src.name
-            model_dst.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.link(str(model_src), str(model_dst))
-            except OSError:
-                shutil.copy2(model_src, model_dst)
-            shutil.copy2(adapter_src, store / "probe_adapter.safetensors")
-    except OSError:
-        pass
-    try:
-        ctl, evt = f"\\\\.\\pipe\\{base}-control", f"\\\\.\\pipe\\{base}-events"
-        from app.engine.ipc import mock_core        # the probe's own mock, as probe_native_dispatch uses
-        mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"},
-                                        steps=1, step_seconds=0.01)
-        mock.start()
-        time.sleep(0.2)
-        routing.reset_core_caps_cache()
-        gateway._core_probe.update(known=False, checked_at=0.0, refreshing=False)
-        deadline = time.time() + 15.0
-        while time.time() < deadline and not (gateway._core_probe["known"] and gateway._core_probe["caps"]):
-            gateway._core_probe_now()
-            time.sleep(0.25)
-        deadline = time.time() + 20.0
-        settled = None
-        while time.time() < deadline:
-            row = _lora_rows(store, "probe_adapter.safetensors")[0]
-            _catalogue_read([row])
-            verdicts = row.get("core_verdicts") or {}
-            if verdicts and all("fit" in v for v in verdicts.values()):
-                settled = verdicts
-                break
-            time.sleep(0.5)
-        check("E. after the filler drains, the row answers with a real fit/refused verdict - "
-              "a failed row does not settle it (Cursor 19:42 item 4)",
-              settled is not None, json.dumps(settled)[:140] if settled else "still pending after 20 s")
+        if inputs is None:
+            check(label_e, False, f"inputs missing - {missing}")
+        elif link_error:
+            check(label_e, False, link_error)
+        else:
+            # the filler asks the core E found; freshness is the family probe's subject (Z-260), so it is
+            # answered True here: a shared build older than this checkout's sources must not turn E red
+            gateway._core_inspect_exe = lambda: inputs["exe"]
+            gateway._core_binary_fresh = lambda exe: True
+            gateway._FILLER_HOLD = False
+            _cold_binary_state(gateway)
+            ctl, evt = f"\\\\.\\pipe\\{base}-control", f"\\\\.\\pipe\\{base}-events"
+            from app.engine.ipc import mock_core        # the probe's own mock, as probe_native_dispatch uses
+            mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"},
+                                            steps=1, step_seconds=0.01)
+            mock.start()
+            time.sleep(0.2)
+            routing.reset_core_caps_cache()
+            gateway._core_probe.update(known=False, checked_at=0.0, refreshing=False)
+            deadline = time.time() + 15.0
+            while time.time() < deadline and not (gateway._core_probe["known"] and gateway._core_probe["caps"]):
+                gateway._core_probe_now()
+                time.sleep(0.25)
+            deadline = time.time() + 60.0
+            settled = None
+            while time.time() < deadline:
+                row = _lora_rows(store, adapter_name)[0]
+                _catalogue_read([row])
+                verdicts = row.get("core_verdicts") or {}
+                if verdicts and all("fit" in v for v in verdicts.values()):
+                    settled = verdicts
+                    break
+                time.sleep(0.5)
+            with gateway._memo_lock:
+                memo_rows = list(gateway._verdict_memo.items())
+            failed_rows = sum(1 for key, entry in memo_rows
+                              if key.startswith(f"{store / adapter_name}|") and entry[2].get("failed"))
+            check(label_e, settled is not None, json.dumps(settled)[:140] if settled else
+                  f"still pending after 60 s: {failed_rows} failed row(s) in the memo, core {inputs['exe']}")
     finally:
-        try:
-            mock.stop()
-        except Exception:
-            pass
+        _settle_refresh(gateway)
+        gateway._core_inspect_exe, gateway._core_binary_fresh, gateway._FILLER_HOLD = real_exe, real_fresh, real_hold
+        for link in links:
+            try:
+                link.unlink()
+            except OSError:
+                pass
+        if mock is not None:
+            try:
+                mock.stop()
+            except Exception:
+                pass
 
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"
