@@ -438,7 +438,10 @@ class EngineWorker:
             # (shared_accounting.CoreGuard); the reading is the probe thread's cached one, and this tick queries nothing
             guard = self._core_guard if self._core_job == job_id else None
             core_verdict = guard.judge(rocm_pacing.core_reading(), time.monotonic()) if guard is not None else None
-            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1),
+            # Z-343 condition 5: the cold text encode runs in a child, so its own reading is the only
+            # one the guard can judge for that work. Fold it into this job's vram event, stamped with
+            # its source; `pop` so it is counted once, not on every tick.
+            vram_event = {"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1),
                        "vram_dedicated_os_mb": round(os_dedicated, 1),
                        # the key is always present (the guard's contract); this flag says
                        # whether the counter was ever read, so a 0.0 before the first
@@ -455,7 +458,9 @@ class EngineWorker:
                        # Z-298: the guard's verdict on the core: its state (awaiting, clean, over, breach, or unmeasured when the reading is too old
                        # to judge), the excess the formula read, how many successive readings were over, and the age of the reading
                        **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None
-                          else {"core_guard": "unarmed"})})   # Z-333: no guard on this job, said on every tick
+                          else {"core_guard": "unarmed"})}   # Z-333: no guard on this job, said on every tick
+            self.emit(engine_bridge.encode_child.fold_into_vram(
+                vram_event, engine_bridge.pop_child_spill(job_id)))
             shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB
             core_breach = core_verdict is not None and core_verdict["breach"]
             breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic

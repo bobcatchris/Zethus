@@ -107,6 +107,48 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
         raise EncodeChildFailed(f"the cold text encode child wrote an unreadable result: {exc}") from exc
 
 
+_CHILD_SPILL: dict[str, dict] = {}
+_CHILD_SPILL_KEEP = 8
+
+
+def record_child_spill(job_id: str, spill: dict) -> None:
+    """Remember a finished child's spill for the job's next vram event (Z-343 condition 5)."""
+    if not job_id:
+        return
+    _CHILD_SPILL[job_id] = dict(spill or {})
+    while len(_CHILD_SPILL) > _CHILD_SPILL_KEEP:
+        _CHILD_SPILL.pop(next(iter(_CHILD_SPILL)))
+
+
+def pop_child_spill(job_id: str) -> dict | None:
+    """Take the child's spill for this job, once: the fold must not count it twice."""
+    return _CHILD_SPILL.pop(job_id, None) if job_id else None
+
+
+def fold_into_vram(event: dict, spill: dict | None) -> dict:
+    """Fold a child's spill into a vram event, so the guard judges the encode as part of the job.
+
+    Rule 4 judges the spill, and the child's own figure is the only reading of an encode that now
+    happens in another process. ``samples 0`` is carried as a NAMED warning field: a silent zero is
+    the exact failure the guard spent six days in (Z-333).
+    """
+    if not spill:
+        return event
+    peak = float(spill.get("peak_shared_process_mb") or 0.0)
+    dedicated = float(spill.get("peak_dedicated_mb") or 0.0)
+    samples = int(spill.get("samples") or 0)
+    folded = dict(event)
+    folded["vram_shared_mb"] = round(max(float(event.get("vram_shared_mb") or 0.0), peak), 3)
+    folded["vram_dedicated_mb"] = round(max(float(event.get("vram_dedicated_mb") or 0.0), dedicated), 1)
+    folded["child_spill_mb"] = round(peak, 1)
+    folded["child_spill_samples"] = samples
+    folded["child_spill_source"] = spill.get("source") or "text-encode child"
+    if samples <= 0:
+        folded["child_spill_warning"] = ("the cold text encode child sampled no spill figure; the "
+                                         "guard cannot see this encode (Z-343 condition 5)")
+    return folded
+
+
 class _SpillSampler(threading.Thread):
     """Sample this process's shared and dedicated figures at ~1 Hz and keep the peaks."""
 

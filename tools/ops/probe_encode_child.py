@@ -115,6 +115,26 @@ def main() -> int:
         check("E. exit 0 without a result is a failure, not an empty success",
               "without writing its result" in str(exc), str(exc)[:130])
 
+    # G-H-I. condition 5: the child's spill reaches the guard's line, once, and a zero says so
+    folded = encode_child.fold_into_vram({"vram_shared_mb": 0.0, "vram_dedicated_mb": 900.0},
+                                         {"peak_shared_process_mb": 41.5, "peak_dedicated_mb": 1200.0,
+                                          "samples": 3, "source": "text-encode child"})
+    check("G. the child's peak is folded into the vram line the guard judges",
+          folded["vram_shared_mb"] == 41.5 and folded["child_spill_samples"] == 3
+          and folded["child_spill_source"] == "text-encode child", str(folded)[:150])
+    check("G2. a lower child figure never lowers the worker's own reading",
+          encode_child.fold_into_vram({"vram_shared_mb": 99.0}, {"peak_shared_process_mb": 41.5,
+                                                                 "samples": 1})["vram_shared_mb"] == 99.0)
+    zero = encode_child.fold_into_vram({"vram_shared_mb": 0.0}, {"peak_shared_process_mb": 0.0, "samples": 0})
+    check("H. samples 0 is a NAMED warning, not a silent zero",
+          "child_spill_warning" in zero and "cannot see this encode" in zero["child_spill_warning"],
+          str(zero.get("child_spill_warning"))[:110])
+    encode_child.record_child_spill("job_x", {"peak_shared_process_mb": 5.0, "samples": 1})
+    once = encode_child.pop_child_spill("job_x")
+    twice = encode_child.pop_child_spill("job_x")
+    check("I. the spill is taken ONCE, so a fold cannot count it on every tick",
+          once is not None and twice is None, f"once={bool(once)} twice={twice}")
+
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     encode_child.stop_child(sleeper)

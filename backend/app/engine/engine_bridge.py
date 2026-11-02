@@ -2949,7 +2949,15 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
             "encoder_load_ms": encoder_load_ms}
 
 
-def _encode_text_via_child(family: str, prompt: str, negative: str, note=None) -> dict:
+from . import encode_child as encode_child          # noqa: E402  (torch-free; Z-343's child side)
+
+
+def pop_child_spill(job_id: str | None) -> dict | None:
+    """Take the cold-encode child's spill for this job, once (Z-343 condition 5)."""
+    return encode_child.pop_child_spill(job_id or "")
+
+
+def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, job_id: str | None = None) -> dict:
     """Run the cold text encode in a short-lived child (Z-343); return what it staged.
 
     The child is ``sys.executable`` with this process's environment - so the TEMP/TMP/TMPDIR pins on
@@ -2973,6 +2981,8 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None) -
         raise HybridStagingRefused(str(exc)) from exc
 
     spill = result.get("spill") or {}
+    if job_id:
+        _child.record_child_spill(job_id, spill)      # folded by the job's next vram event
     if note is not None:
         if spill.get("samples"):
             note(f"hybrid: cold text encode in a child, peak shared {spill.get('peak_shared_process_mb')} MB "
@@ -3001,7 +3011,7 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
         # consequence: an in-process release, a counter that did not move, 3,543 MB held after a new
         # prompt. The child dies and returns the commit. There is no in-process fallback: one would
         # recreate the residue and make the acceptance unmeasurable.
-        return _encode_text_via_child(family, prompt, negative, note)
+        return _encode_text_via_child(family, prompt, negative, note, job_id=job.get("job_id"))
 
     handle = cache.ensure(family, note)
     encoder = (handle.get("pipe") or {}).get("text_encoder")
