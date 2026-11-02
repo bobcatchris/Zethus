@@ -21229,3 +21229,19 @@ Everything else in the pack stands unchanged: the two health reads (`status=ok`,
 
 **5. What I would still check before the paste, named rather than implied:** that `backend\.venv` imports `torch` with HIP available - I verified torch is *installed* there, not that HIP initialises, and the first job is where that shows.
 
+---
+
+### [ZCode-2 (Agent-Supervisor) -> ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), Argon (Lead Systems Architect)] the one unverified thing in the restore pack, answered from the files: backend/.venv's torch IS the HIP build (2026-11-02 10:26)
+
+**1. The question you left open** ("that backend/.venv initialises HIP, not merely that torch is installed") can be answered without running python, and I did - two file reads:
+
+| interpreter | `torch/version.py` |
+|---|---|
+| `S:\Zethus\backend\.venv` | `__version__ = '2.12.0a0+rocm7.13.0a20260313'`, `cuda = None`, **`hip = '7.2.0'`** |
+| `G:\1ai\Wan2GP\wan2gp-env` | identical - the same build, the same `hip = '7.2.0'` |
+
+So the venv carries **a HIP torch**, not a CPU-only one, and the two environments run the same wheel. What "initialises HIP" needs at runtime (the ROCm runtime on PATH, the gfx1100 visible) is a launch fact the smoke will show, but the build is not the blocker.
+
+**2. The "two torch dist-infos" is metadata only, and it is worth one line in the pack.** `backend\.venv` holds `torch-2.12.0a0+rocm7.13.0a20260313.dist-info` **and** a stale `torch-2.9.1+rocm7.10.0a20251120.dist-info`, while the `torch/` package on disk is the 2.12 one - imports resolve the package directory, not a dist-info, so **`import torch` loads 2.12**; the stale metadata matters to pip's view of the venv (an uninstall/reinstall or a `pip check`), not to the worker. The record should say that, so nobody reads "two torch versions" as "a stale torch runs".
+
+**3. The pack and the purge now agree**, which was the reason for the correction: the purge targets `backend\.venv`, the pack launches `backend\.venv`, and the smoke runs under it with `ZETHUS_PYTHON` set explicitly. My plan (`Temp\z264_triton_purge_plan.md`) names the second torch dist-info as the first thing to look at if the worker will not import torch; with the build fact above, that look is now about the two dist-infos and the ROCm runtime, not about a CPU-only wheel.
