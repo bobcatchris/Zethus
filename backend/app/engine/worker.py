@@ -33,6 +33,7 @@ TFLOP/s with 0.0 MB shared memory.
 from __future__ import annotations
 
 import gc
+import logging
 import os
 import queue as _queue
 import sys
@@ -48,6 +49,8 @@ except ImportError:      # only needed for the watchdog / lock liveness; degrade
 from .. import config
 from . import engine_bridge
 from . import shared_accounting
+
+logger = logging.getLogger(__name__)   # Z-306: the terminal-event drop path used an undefined name
 
 # ROCm/MIOpen/AOTriton flags must be in the environment before torch initializes CUDA
 # in this process; this call is torch-free and idempotent.

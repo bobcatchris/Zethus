@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import queue as _queue
 import time
 
@@ -29,6 +30,8 @@ from fastapi import WebSocket
 
 from .. import config
 from ..engine.preview import encode_latent_webp, frame_packet, job_id_hash   # shared framing, torch/fastapi-free
+
+logger = logging.getLogger(__name__)   # Z-306: the pump's except used an undefined name, so one failed ingest ended the pump
 
 __all__ = ["TelemetryHub", "encode_latent_webp", "frame_packet", "job_id_hash"]
 

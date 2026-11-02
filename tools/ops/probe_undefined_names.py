@@ -1,0 +1,118 @@
+#!/usr/bin/env python
+"""The undefined-name gate (Z-306): a stock linter's E9/F63/F7/F82 class over the first-party tree.
+
+msg-133 section 2: sixteen undefined names in eight of our files, five defects that crash the first time their path runs -
+the pump's own except, the terminal-event drop, the pipe retry guard, the H3 latent compare, and `os` in a probe. Each sits
+in code whose job is to survive a failure, so the failure it was written for takes it down. Nothing in ci_check parsed for
+the class.
+
+This file is the gate, not a rewrite of the linter. It runs the same command Argon ran, over the same first-party roots,
+with an explicit exclusion list (each exclusion named with its reason) and the findings it must not see:
+
+    python -m ruff check --isolated --no-cache --select E9,F63,F7,F82 <roots>
+
+Exit codes: 0 clean, 1 findings (printed one per line), 2 the linter is not installed (the gate cannot judge, and says so
+rather than passing silently).
+
+    python tools/ops/probe_undefined_names.py
+    python tools/ops/probe_undefined_names.py --self-test      # proves the gate can fail, on a scratch tree
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RUFF_SELECT = "E9,F63,F7,F82"
+
+# The first-party roots. `backend/engine` is the vendored engine (Wan2GP's), and the two directories below carry
+# upstream's optional-import code whose names are only bound when the optional package is installed:
+#   * prompt_enhancer/florence2: BartTokenizer/T5Tokenizer are imported inside paths that need transformers' optional tiers
+#   * radial_attention: `flashinfer` is an optional CUDA attention kernel, imported under its own guard in upstream
+# Both are upstream's, ride the port untouched (the row says the ported model code stays out of Z-306), and fixing them
+# would fork the vendored tree from its source. They are excluded by name, not by pattern, so a new file in a first-party
+# directory cannot slip through.
+ROOTS = ("backend/app", "backend/engine", "tools", "native/tools")
+EXCLUDED = (
+    ("backend/engine/models", "upstream ported model code (row Z-306: out of scope, 100+ findings and four syntax errors)"),
+    ("backend/engine/shared/prompt_enhancer", "vendored Florence-2 processor: optional transformers tokenizer tiers"),
+    ("backend/engine/shared/radial_attention", "vendored radial attention: optional flashinfer kernel"),
+)
+
+
+def ruff_cmd(paths: list[str], exclude: list[str]) -> list[str]:
+    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", RUFF_SELECT, "--output-format", "concise"]
+    for ex in exclude:
+        cmd += ["--exclude", ex]
+    return cmd + paths
+
+
+def findings(paths: list[str], exclude: list[str]) -> tuple[int, list[str], str]:
+    """(exit code, finding lines, stderr). 2 means the linter is not installed."""
+    try:
+        proc = subprocess.run(ruff_cmd(paths, exclude), cwd=str(ROOT), capture_output=True, text=True, timeout=600)
+    except Exception as exc:                                      # noqa: BLE001 - the gate says why it cannot judge
+        return 2, [], f"{type(exc).__name__}: {exc}"
+    # a finding is "<path>:<line>:<col>: <code> <message>"; the linter also prints summaries ("All checks passed!",
+    # "Found 3 errors") that are not findings and must not read as one.
+    import re as _re
+    finding = _re.compile(r"^.+\.py:\d+:\d+: [A-Z]\d+ ")
+    lines = [line for line in (proc.stdout or "").splitlines() if finding.match(line)]
+    if proc.returncode not in (0, 1):
+        return 2, lines, (proc.stderr or proc.stdout or "").strip()[-300:]
+    return proc.returncode, lines, ""
+
+
+def self_test() -> int:
+    """Prove the gate bites: a scratch tree with one undefined name must read 1 and name it; a clean one must read 0."""
+    with tempfile.TemporaryDirectory(prefix="z306_selftest_") as tmp:
+        base = Path(tmp)
+        (base / "clean.py").write_text("import os\n\n\ndef f():\n    return os.getcwd()\n", encoding="utf-8")
+        code, lines, err = findings([str(base)], [])
+        ok_clean = code == 0 and not lines
+        (base / "dirty.py").write_text("def f():\n    return undefined_name_here\n", encoding="utf-8")
+        code, lines, err = findings([str(base)], [])
+        ok_dirty = code == 1 and any("undefined_name_here" in line for line in lines)
+        print(f"[{'PASS' if ok_clean else 'FAIL'}] a clean scratch tree reads 0")
+        print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {lines[:1]}")
+        if not (ok_clean and ok_dirty) and err:
+            print(f"        linter said: {err}")
+        return 0 if (ok_clean and ok_dirty) else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--self-test", action="store_true", help="prove the gate can fail, on a scratch tree")
+    ap.add_argument("--json", action="store_true", help="emit the findings as JSON")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+
+    missing = [root for root in ROOTS if not (ROOT / root).is_dir()]
+    if missing:
+        print(f"[undefined-names] a first-party root is missing: {', '.join(missing)}")
+        return 2
+    excluded = [path for path, _ in EXCLUDED]
+    code, lines, err = findings([str(ROOT / root) for root in ROOTS], excluded)
+    if code == 2:
+        print(f"[undefined-names] the linter is not installed, so the gate cannot judge: {err}")
+        return 2
+    if args.json:
+        print(json.dumps({"select": RUFF_SELECT, "roots": list(ROOTS), "excluded": {p: why for p, why in EXCLUDED},
+                          "findings": lines, "ok": code == 0}, indent=1))
+    else:
+        for line in lines:
+            print(line)
+        print(f"[undefined-names] {len(lines)} finding(s) in {', '.join(ROOTS)}"
+              f"{' - the tree is clean' if code == 0 else ''}")
+    return 0 if code == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+

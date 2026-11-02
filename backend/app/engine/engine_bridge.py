@@ -42,7 +42,12 @@ import types
 import weakref
 from pathlib import Path
 
+from typing import TYPE_CHECKING
+
 from .. import config, inpaint
+
+if TYPE_CHECKING:   # Z-306: the quoted return annotation below names routing's RouteDecision; resolve it for checkers
+    from .ipc.routing import RouteDecision
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
@@ -53,7 +58,9 @@ __all__ = [
     # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
     "RouteDecision", "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
     "stamp_preset_record", "stamp_geometry_record", "core_geometry", "CORE_SIZE_SNAP",
-    "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
+    # Z-306: RouteDecision, NativeCoreUnavailable, JobCancelled, JobFailed and JobRejected are the ipc package's
+    # classes (routing.py, protocol.py, native_client.py); this module raises them through lazy imports inside the
+    # dispatch path, so promising them from an import-star here promised names it never defines.
 ]
 
 

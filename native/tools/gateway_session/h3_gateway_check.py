@@ -482,6 +482,9 @@ try:
             except Exception as exc:  # noqa: BLE001
                 print(f"POSTSTAGE FAILED: {type(exc).__name__}: {exc}")
         if args.cancel_after_steps == 0:
+            # Z-306: 697f1426 removed this assignment and left the three uses below; restored as it was, with the
+            # is_file() test that follows as the guard (Cursor confirms the intent: the change was the native lane's)
+            staged_dir = Path((prestage_seen.get("staging") or {}).get("dir") or "")
             video = staged_dir / "video_latent.safetensors"
             audio = staged_dir / "audio_latent.safetensors"
             compare = ROOT / "native" / "tools" / "h3_latent_compare.py"

@@ -537,7 +537,6 @@ __all__ = [
     'attention_mutates_kv',
     'sage_staged',
     'sage_attention_mask',
-    'attention',
 ]
 
 def get_cu_seqlens(batch_size, lens, max_len):
