@@ -44,6 +44,7 @@ param(
     [switch]$NoWarm,
     [string[]]$OnlyGroups = @('S', 'R'),  # the A/B groups to run (a rerun of one group after a block-count change: -OnlyGroups R -Frames 601); the cap group follows only a run of both, or a rerun that reads the session before (-PriorLegs)
     [switch]$NoCapGroup,              # leave out Z-197's cap group (the third group; it runs only when both A/B groups read green)
+    [switch]$KeepLease,               # the window's next leg (Z-333's leg G) runs under this lease: do not release it at the end (the caller releases it, python tools\ops\gpu_lease.py release --agent cursor)
     [string]$PriorLegs = "",          # a rerun (-OnlyGroups R): the legs.json of the session before; its shipped arm and its rule-arm jobs at -TakeFromPrior's frame counts are read with this session's own
     [int[]]$TakeFromPrior = @(),      # the frame counts whose rule-arm completions come from -PriorLegs (the geometries the change did not move); this session's own -Frames are the ones that moved, with 17 for the warm-up and the cancel
     [double]$CapEntries = 2.5,        # the cap group's cache cap, in entries of the size the first warm-up measured: two fit, a third does not
@@ -423,8 +424,8 @@ finally {
     Start-Sleep -Seconds 2
     Copy-Item (Join-Path $Worktree 'backend\logs\backend-31100.log') "$log\gateway_last.log" -ErrorAction SilentlyContinue
     foreach ($r in $jobRecords) { "receipt $($r.job): $($r.receipt)" }
-    python $lease release --agent cursor
-    python $lease status 2>&1 | Out-File "$log\lease_status_after.txt"
+    if ($KeepLease) { "lease kept for the window's next leg (-KeepLease); release it with: python $lease release --agent cursor"; python $lease status 2>&1 | Out-File "$log\lease_status_kept.txt" }
+    else { python $lease release --agent cursor; python $lease status 2>&1 | Out-File "$log\lease_status_after.txt" }
     Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
     "session done; failed=$failed; logs: $log"
 }
