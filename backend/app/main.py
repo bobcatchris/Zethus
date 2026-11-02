@@ -383,9 +383,9 @@ def _core_probe_now() -> object:
             _core_probe["refreshing"] = True
 
             def refresh() -> None:
-                from .engine.ipc import routing
                 try:
                     try:
+                        from .engine.ipc import routing
                         caps = routing.connected_core_capabilities()
                     except Exception:
                         caps = None

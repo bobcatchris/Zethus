@@ -344,8 +344,8 @@ def main() -> int:
         m._fresh_state.update(checked_at=time.monotonic())
         # Z-297 (iii): a failed row is left out of the row inside its TTL, retried after it
         row_z297 = {"model_id": entries_files[0].stem, "role": "lora",
-                    "relative_path": entries_files[0].name}
-        adapter_z = store_z216 / entries_files[0].name
+                    "relative_path": f"live/{entries_files[0].name}"}
+        adapter_z = store_z216 / "live" / entries_files[0].name
         stamp_z = m._row_stamp(adapter_z)
         assert stamp_z is not None, "the probe adapter file must exist"
         core_z = m._core_identity(m._core_inspect_exe())
