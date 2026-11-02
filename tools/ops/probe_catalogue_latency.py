@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -199,18 +200,35 @@ def _e_inputs() -> tuple[dict | None, str]:
     return {"model": model, "adapter": adapter, "exe": exe}, ""
 
 
+_COPY_BAR_MIB = 4096.0        # an adapter may be copied; the 18 GB model may not
+
+
 def _link_e_inputs(inputs: dict, store: Path, adapter_name: str) -> tuple[list[Path], str]:
-    """Hardlink the model and the adapter into the probe's store. Returns (the links made, "") or
-    (the links made so far, why it stopped). It never copies: a copy of the model is 18 GB on S:."""
-    pairs = ((inputs["model"], store / "ltx_video" / "ltx_2_5" / inputs["model"].name),
-             (inputs["adapter"], store / adapter_name))
+    """Link the model into the probe's store and make the adapter available there.
+
+    A hardlink is refused across volumes, and `ckpts\\loras` is a junction onto another volume while
+    the model under `ckpts\\ltx_video` is not (Argon's 00:37 measurement: the model links into
+    Temp without trouble, the adapter does not, same WinError 17 - my earlier "Temp and ckpts are
+    different volumes" was wrong). So: link the model, and for an adapter small enough to copy
+    (192 MB here) copy it, because a copy of the model is 18 GB and that is the only thing this
+    helper refuses on principle rather than by size."""
+    pairs = ((inputs["model"], store / "ltx_video" / "ltx_2_5" / inputs["model"].name, False),
+             (inputs["adapter"], store / adapter_name, True))
     made: list[Path] = []
-    for src, dst in pairs:
+    for src, dst, may_copy in pairs:
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.link(str(src), str(dst))
         except OSError as exc:
-            return made, f"cannot hardlink {src.name} into the probe store ({exc}); E never copies it"
+            size_mib = src.stat().st_size / (1024 * 1024) if src.exists() else 0.0
+            if not may_copy or size_mib > _COPY_BAR_MIB:
+                return made, (f"cannot hardlink {src.name} into the probe store ({exc}) and it is "
+                              f"{size_mib:.0f} MB, above the {_COPY_BAR_MIB:.0f} MB copy bar")
+            try:
+                shutil.copy2(str(src), str(dst))
+            except OSError as copy_exc:
+                return made, (f"cannot hardlink ({exc}) or copy ({copy_exc}) {src.name} into the "
+                              f"probe store")
         made.append(dst)
     return made, ""
 
@@ -361,13 +379,9 @@ def main() -> int:
     links: list[Path] = []
     link_error = ""
     if inputs is not None:
-        # E's store must be on the SAME DEVICE as the inputs: os.link is refused across devices
-        # (WinError 17) and a copy of the model is 18 GB, which E refuses by design. The land
-        # worktree lives on another volume, so the store is placed beside the ckpts' own tree.
-        # S:\Zethus\Temp is itself another volume here (WinError 17 even between ckpts and
-        # Temp), so the store goes INSIDE the ckpts tree: same volume by construction.
-        e_root = Path(inputs["model"]).parents[2] if len(Path(inputs["model"]).parents) > 2 else store
-        store_e = e_root / "Temp" / f"z297_store_e_{os.getpid()}"
+        # the store stays in the probe's own Temp: the model links there fine (Argon 00:37) and
+        # only the adapter's source sits on a junction, which the helper now copies across.
+        store_e = store / "e_inputs"
         store_e.mkdir(parents=True, exist_ok=True)
         links, link_error = _link_e_inputs(inputs, store_e, adapter_name)
     mock = None
@@ -399,7 +413,7 @@ def main() -> int:
             deadline = time.time() + 60.0
             settled = None
             while time.time() < deadline:
-                row = _lora_rows(store, adapter_name)[0]
+                row = _lora_rows(store, f"e_inputs/{adapter_name}")[0]
                 _catalogue_read([row])
                 verdicts = row.get("core_verdicts") or {}
                 if verdicts and all("fit" in v for v in verdicts.values()):
@@ -409,7 +423,7 @@ def main() -> int:
             with gateway._memo_lock:
                 memo_rows = list(gateway._verdict_memo.items())
             failed_rows = sum(1 for key, entry in memo_rows
-                              if key.startswith(f"{store / adapter_name}|") and entry[2].get("failed"))
+                              if key.startswith(f"{store / 'e_inputs' / adapter_name}|") and entry[2].get("failed"))
             check(label_e, settled is not None, json.dumps(settled)[:140] if settled else
                   f"still pending after 60 s: {failed_rows} failed row(s) in the memo, core {inputs['exe']}")
     finally:
