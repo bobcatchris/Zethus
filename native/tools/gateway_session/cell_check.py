@@ -30,7 +30,9 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        encoder), c3 hit it, and c1 and c3 have byte-identical latents (a hit stages the bytes an encode makes, before and after a cancel), whose
        files are on disk, match their digests, are finite and not all zero;
     6. the memory bar, every job: the judged shared spill is 0.0 MB with the accounting named and no vram_violation event; the core's OWN counters
-       were sampled and show it held the card's memory (an idle core is a third of a gigabyte), its shared memory inside the standing formula (the
+       were sampled and show it held the card's memory (an idle core is a third of a gigabyte; the larger of the sampled peak and the
+       core's own reported peak is the figure, so a job too short for two samples is judged on the core's own number rather than on the
+       counter's cadence), its shared memory inside the standing formula (the
        gateway's spill accounting reads the worker; the core is read here: the larger of the runner's counter and the core's own system reading, less
        the 256 MiB floor and the 80 MB contract bound of its pinned staging, is 0.0 - core_shared_judgement, the one bar this file holds the core to,
        and the one the readings print their judged spill from), and the peak dedicated memory within the baseline's cap;
@@ -586,9 +588,16 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
               and r.get("vram_shared_mb") == 0.0 and "vram_violation" not in events and isinstance(v.get("samples"), int) and v["samples"] >= 3,
               f"peak spill {v.get('peak_shared_spill_mb')!r} MB, accounting {v.get('shared_accounting')!r}, vram_shared_mb {r.get('vram_shared_mb')!r}, "
               f"vram_violation events {events.get('vram_violation', 0)}, samples {v.get('samples')!r}")
+        # Z-325's c2: the runner's counter samples about every 5 s, so a 7.7 s job can get one sample - taken before the transformer is on the
+        # card - while the core's own device_memory rows hold the real figure. Read the larger of the two, as the peak-dedicated line below
+        # already reads all three sources: a core that never held the card is still caught, and a short job is not red on the counter's cadence.
+        core_sampled_peak = cv.get("peak_dedicated_mb")
+        core_reported_peak = res.get("vram_dedicated_peak_mb")
+        core_peaks = [x for x in (core_sampled_peak, core_reported_peak) if is_number(x)]
         check(f"{i}: the core's own counters were sampled and show it held the card's memory (past {cell['core_floor_mb']:.0f} MB, an idle core's few hundred)",
-              isinstance(cv.get("samples"), int) and cv["samples"] >= 2 and is_number(cv.get("peak_dedicated_mb")) and cv["peak_dedicated_mb"] >= cell["core_floor_mb"],
-              f"core pid {cv.get('pid')!r}, {cv.get('samples')!r} samples, peak dedicated {cv.get('peak_dedicated_mb')!r} MB")
+              bool(core_peaks) and max(core_peaks) >= cell["core_floor_mb"],
+              f"core pid {cv.get('pid')!r}, {cv.get('samples')!r} samples, sampled peak {core_sampled_peak!r} MB, "
+              f"the core's own reported peak {core_reported_peak!r} MB")
         shared = core_shared_judgement(cv, (jobs.get(str(r.get("job_id"))) or {}).get("device"))
         check(f"{i}: the core's own shared GPU memory is inside the standing formula (shared - {CORE_PINNED_BOUND_MB:.0f} MB contract bound - {CORE_SHARED_FLOOR_MB:.0f} MiB floor is 0.0)",
               shared["within"], shared["detail"])
@@ -1398,9 +1407,16 @@ def self_test(part: str = "all") -> int:
         run("a vram_violation event is caught", "c1: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c1")["event_counts"].update(vram_violation=1))
         run("a job with a shared-memory total above zero is caught", "c3: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c3").update(vram_shared_mb=80.0))
         run("a job whose vram was barely sampled is caught", "c1: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c1")["vram"].update(samples=1))
-        run("a core that was never sampled is caught", "c1: the core's own counters were sampled", lambda by, legs: rcpt(by, "c1").update(core_vram={}))
-        run("a core that never held the card's memory is caught", "c2: the core's own counters were sampled", lambda by, legs: rcpt(by, "c2")["core_vram"].update(peak_dedicated_mb=310.0))
-        run("a core sampled once is caught", "c3: the core's own counters were sampled", lambda by, legs: rcpt(by, "c3")["core_vram"].update(samples=1))
+        run("a core with no counters and no reported peak is caught", "c1: the core's own counters were sampled",
+            lambda by, legs: (rcpt(by, "c1").update(core_vram={}), res(by, "c1").update(vram_dedicated_peak_mb=None)))
+        run("a core that never held the card's memory is caught", "c2: the core's own counters were sampled",
+            lambda by, legs: (rcpt(by, "c2")["core_vram"].update(peak_dedicated_mb=310.0), res(by, "c2").update(vram_dedicated_peak_mb=310.0)))
+        # Z-325's c2 shape: one early sample on a 7.7 s job, and the core's own rows carrying 16,574.2 MB. The sampled figure alone reads red; the
+        # core's own figure is the evidence the line wants, and dropping it is the mutant that proves the second source is what passes the case.
+        run("a short job's one early sample, with the core's own reported peak, passes", None,
+            lambda by, legs: (rcpt(by, "c2")["core_vram"].update(samples=1, peak_dedicated_mb=809.1), res(by, "c2").update(vram_dedicated_peak_mb=16574.2)))
+        run("the same short job with no reported peak is caught", "c2: the core's own counters were sampled",
+            lambda by, legs: (rcpt(by, "c2")["core_vram"].update(samples=1, peak_dedicated_mb=809.1), res(by, "c2").update(vram_dedicated_peak_mb=None)))
         # the core's shared memory is one bar, the standing formula (Z-281): the clean session's c1 already carries the window's shape, a counter of 314.7 MB between the core's own
         # samples (110.0 MB here), which the floor-only bar this replaced called 58.7 MB over and the formula passes at 0.0
         run("a core shared memory above the floor plus the contract bound is caught", "c1: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_shared_mb=480.0))
