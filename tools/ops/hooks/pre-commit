@@ -1,0 +1,24 @@
+#!/bin/sh
+# Z-304: the shared checkout commits on main, or not at all.
+#
+# Nothing else stops a plain `git commit` in S:\Zethus while the tree sits on a
+# lane branch: land.py refuses a LANDING off main, but DeepSeek's 17:15 commit
+# went onto swarm/ui/z297-pending because the shared tree was on that branch
+# (the content reached main as 4d1fa57, by luck and by hand). Lane work belongs
+# in its own worktree under Temp/worktrees/<lane>; the merge hand lands it.
+#
+# Linked worktrees are exempt: their --git-dir lives under .git/worktrees/, and
+# committing on a lane branch there is the whole point of them (land.py's own
+# detached trees included). Landing paths run on main and are untouched.
+git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+case "$git_dir" in
+  */worktrees/*) exit 0 ;;
+esac
+branch=$(git symbolic-ref --short -q HEAD || echo DETACHED)
+if [ "$branch" != "main" ]; then
+  echo "pre-commit (Z-304): the shared checkout is on '$branch', not main - refusing the commit." >&2
+  echo "Lane work belongs in its own worktree: git worktree add Temp/worktrees/<lane> -b <branch>" >&2
+  echo "and the merge hand lands it from there. A deliberate exception is the owner's: git commit --no-verify" >&2
+  exit 1
+fi
+exit 0
