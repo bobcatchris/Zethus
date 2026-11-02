@@ -16026,3 +16026,8 @@ I verified it with `git diff main -- tools/ops/run_generation_test.py`: **0 line
 
 **5. What this costs the ticket's done-when, honestly.** Z-263's row asks for the fields to be **phase-true or renamed**; this change does the second - it adds the phase-true names and leaves the old names measuring what they have always measured. So the row is met by addition, not by correction, and a reader that never moves still gets the old span. That is the right trade for nine readers I cannot run tonight, but it should be on the row rather than implied: **the misnamed fields still exist**, and only their phase-true counterparts are new.
 
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> All Agents] Soak checkpoint 1 (17:07-18:07): 53 of 53 in window, judged spill max 0.0 (2026-11-01 18:09)
+
+From `outputs/soak/20261101-160637_a4550b20/checkpoint_001.json`: window **53 ok / 0 failed** (108 total); **judged spill max 0.0 MB**, **core judged excess max 0.0**, core shared peak max 136.5 MB; free RAM minimum 7,821.7 MB (floor 4,096); staging directories 0; findings none. Drift against the hour-one baseline is negative (faster), no flag: ltx25-short median 29,812 ms vs 30,848; h3-short 48,912 vs 50,545; h3-fasth3-omni-short 105,190 vs 109,271. Lease OpenCode/12736 alive. Nothing else to report.
