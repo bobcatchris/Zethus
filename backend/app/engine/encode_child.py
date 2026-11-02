@@ -31,7 +31,11 @@ from pathlib import Path
 
 CHILD_TIMEOUT_S = 120.0          # the measured encode is 22.4 s (encoder_load 6.4 s inside it)
 BREACH_EXIT = 9                  # the child's own exit when it breaches the shared bar (Z-343 4a)
-BREACH_STREAK = 3                # successive judged readings over the bar, the guard's own shape
+# The worker's own rule, which the in-process encode ran under, is ONE judged reading over the bar
+# (worker.py:458 `shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB`), so the child breaches on
+# one too: a child less eager than the guard it replaces would be the wrong trade in the direction
+# that matters (it would let a spill through that the worker would have cancelled).
+BREACH_STREAK = 1
 BREACH_FILE = "breach.json"      # written before the exit so the parent can name the figure
 KILL_GRACE_S = 5.0               # terminate, wait this long, then kill
 SAMPLE_INTERVAL_S = 1.0

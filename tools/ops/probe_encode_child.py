@@ -150,8 +150,9 @@ def main() -> int:
               "breached the shared GPU memory bar" in message and "1234.5" in message, message[:150])
 
     # K. the sampler's rule is the guard's: the JUDGED figure and the streak, not one reading
-    check("K. the breach shape is the guard's (a streak, not one reading)",
-          encode_child.BREACH_STREAK >= 2, f"streak {encode_child.BREACH_STREAK}")
+    check("K. the breach shape is the WORKER's own rule: ONE judged reading over the bar "
+          "(worker.py:458), not a streak",
+          encode_child.BREACH_STREAK == 1, f"streak {encode_child.BREACH_STREAK}")
 
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
