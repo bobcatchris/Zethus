@@ -62,6 +62,43 @@ ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = "zethus.prestage_breakdown/1"
 LTX_MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
 H3_MODEL = "MiniMax-H3-FL2VA_int8_convrot"
+# --- Z-312's kind, on this file: the hand-run budget is pinned to the config ---------------
+# DEFAULT_BUDGET_MB is the fallback a hand-run uses when no --budget-mb is given. It mirrors
+# config.NATIVE_RESIDENT_BUDGET_MB, and a change to the config would otherwise leave this file
+# judging arriving jobs against a budget the product no longer ships - silently, because the
+# fallback is a plausible number. Read out of the config TEXT (not imported: this is a check, and
+# it must not need the backend importable), and refuse on a mismatch.
+DEFAULT_BUDGET_MB = 10500.0        # config.NATIVE_RESIDENT_BUDGET_MB at the time of writing
+_CONFIG_SOURCE = "backend/app/config.py"
+_CONFIG_ENV = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB"
+
+
+def _config_default(sources: tuple | None = None) -> tuple[float | None, str]:
+    """The default MB the config ships: the literal fallback in its env lookup, or (None, why)."""
+    import re as _re
+    paths = sources or (ROOT / _CONFIG_SOURCE,)
+    pattern = _re.compile(rf'{_CONFIG_ENV}"\s*,\s*"(\d+)"')
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found = pattern.search(text)
+        if found:
+            return float(found.group(1)), f"{path}:{text[:found.start()].count(chr(10)) + 1}"
+    return None, f"no {_CONFIG_ENV} fallback readable in {', '.join(str(p) for p in paths)}"
+
+
+def pin_config_budget(sources: tuple | None = None) -> list[str]:
+    """DEFAULT_BUDGET_MB disagreeing with the config, as one line - empty when they agree."""
+    shipped, where = _config_default(sources)
+    if shipped is None:
+        return [f"DEFAULT_BUDGET_MB ({DEFAULT_BUDGET_MB:g}) has no readable source: {where}"]
+    if float(shipped) != float(DEFAULT_BUDGET_MB):
+        return [f"DEFAULT_BUDGET_MB is {DEFAULT_BUDGET_MB:g} MB but the config ships {shipped:g} at {where}"]
+    return []
+
+
 STUDIO_NEGATIVE = "blurry, low quality, artifacts, watermark"      # frontend/src/store/useSettingsStore.ts DEFAULT_NEGATIVE_PROMPT
 FROZEN_SEED = 424242
 HIT_CONTROL_MS = 200.0               # the plan: a hit's whole pre-stage stays under this
@@ -822,6 +859,24 @@ def self_test() -> int:
             verdict("Get-HostMemory reads available, free, standby and modified GB from the machine's counters (available covers free and standby)",
                     all(is_number(got.get(k)) and got[k] >= 0 for k in keys) and abs(got.get("available_gb", 0) - got.get("free_gb", 1) - got.get("standby_gb", 1)) <= 0.3,
                     f"exit {proc.returncode}: {proc.stdout[-200:]!r} {proc.stderr[-200:]!r}")
+    # Z-312's kind: the config pin, three cases, in this file's own verdict() shape. They run in
+    # --self-test, which is where the gate looks - a pin reachable only from main() reads green
+    # until a window (Cursor's read of the placement pin, 02:26).
+    with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as _ptmp:
+        verdict("Z-312 pin: the config's default and DEFAULT_BUDGET_MB agree today",
+                not pin_config_budget(), str(pin_config_budget()))
+        _other = int(DEFAULT_BUDGET_MB) + 1000      # derived: still a mutant if the default moves
+        _flipped = Path(_ptmp) / "config.py"
+        _flipped.write_text(
+            'NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB",'
+            f' "{_other}"))), 0xFFFFFFFF)\n', encoding="utf-8")
+        _moved = pin_config_budget((_flipped,))
+        verdict(f"Z-312 pin: a changed default ({_other}) is named as drift",
+                bool(_moved) and str(_other) in _moved[0], str(_moved))
+        _gone = pin_config_budget((Path(_ptmp) / "absent.py",))
+        verdict("Z-312 pin: an unreadable config is refused, and says so",
+                bool(_gone) and "no readable source" in _gone[0], str(_gone))
+
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -831,7 +886,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--legs", type=Path, help="legs.json written by prestage_session.ps1: the core's pid, the commit, the dirty flag, the skipped jobs and, "
                                               "for every job, its id, gateway, kind, receipt and run log")
-    ap.add_argument("--budget-mb", type=float, default=10500.0, help="the resident budget the gateway's default sends (default %(default)s)")
+    ap.add_argument("--budget-mb", type=float, default=DEFAULT_BUDGET_MB, help="the resident budget the gateway's default sends (default %(default)s)")
     ap.add_argument("--cap-mb", type=float, default=DEFAULT_CAP_MB, help="the dedicated-memory cap (default %(default)s)")
     ap.add_argument("--reference", type=Path, help="a receipt of an earlier job of the LTX workload (Z-205 baseline, Z-094 pass): the seed-424242 jobs' latent digests must equal its")
     ap.add_argument("--root", type=Path, action="append", default=[], help="a directory the receipts' relative latent paths resolve under")
@@ -839,6 +894,15 @@ def main() -> int:
     ap.add_argument("--no-receipt", action="store_true", help="do not write outputs/receipts/<stamp>_z185_prestage_check_<verdict>.json")
     ap.add_argument("--self-test", action="store_true", help="synthetic receipts: the clean set passes, each fault is caught")
     args = ap.parse_args()
+
+    # Z-312's kind: the fallback below is only about THIS product if it still matches the config
+    drift = pin_config_budget()
+    if drift:
+        print("this check's hand-run budget has drifted from the config's (Z-312):", file=sys.stderr)
+        for line in drift:
+            print(f"  - {line}", file=sys.stderr)
+        print("refusing: a hand-run judged against a stale budget names nothing when it disagrees", file=sys.stderr)
+        return 4
     if args.self_test:
         return self_test()
     if not args.legs:
