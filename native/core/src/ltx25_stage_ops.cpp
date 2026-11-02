@@ -1,8 +1,10 @@
 #include "ltx25_stage_ops.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -512,6 +514,18 @@ static Q6kPacker::Config q6k_packer_config() {
   return config;
 }
 
+// ZETHUS_Q6K_ARENA_STATS=1 (the gate Z-277's ZETHUS_HIP_COPY_STATS=1 is): the stage says on stderr what its arenas cost, a line for each arena and one per
+// stage after a forward, so that a session asks for it and every other run stays silent. Read once; additive, it reports and changes nothing.
+static bool q6k_stats_enabled() {
+  static const bool on = [] {
+    const char* gate = std::getenv("ZETHUS_Q6K_ARENA_STATS");
+    return gate != nullptr && *gate != '\0' && std::strcmp(gate, "0") != 0;
+  }();
+  return on;
+}
+
+static double q6k_mib(std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
+
 Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uint64_t bytes) {
   if (!q6k_packer_ready) {
     q6k_packer.configure(q6k_packer_config());
@@ -523,21 +537,60 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   // broken up) for an arena this large gives a smaller one, halved down to the entry's own size; any other refusal is the caller's.
   const std::uint64_t budget = q6k_cache_budget_bytes();
   const std::uint64_t reserved = q6k_packer.reserved_bytes();
-  std::uint64_t size = q6k_packer.next_arena_bytes(bytes, budget > reserved ? budget - reserved : 0);
+  const std::uint64_t asked = q6k_packer.next_arena_bytes(bytes, budget > reserved ? budget - reserved : 0);
+  std::uint64_t size = asked;
+  std::uint32_t halved = 0;    // the refusals on the way to this arena, each of which halved the ask (Z-299: what the window reads)
+  std::uint64_t spent_ns = 0;  // the time this arena's asks took, the refused ones included
   for (;;) {
+    const auto started = std::chrono::steady_clock::now();
     Result<host::Buffer> made = ctx->allocate(size);
+    const auto took = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+    spent_ns += took;
+    q6k_stats.allocate_ns += took;
+    ++q6k_stats.asks;
     if (made) {
       q6k_slabs.push_back(std::move(made).value());
       const Q6kPacker::Spot spot = q6k_packer.open_arena(size, bytes);
+      if (q6k_stats_enabled()) {
+        std::fprintf(stderr,
+                     "[q6k] arena label=\"%s\" inner=%u index=%zu asked_mb=%.1f got_mb=%.1f halvings=%u alloc_ms=%.3f reserved_mb=%.1f placed_mb=%.1f planned_mb=%.1f\n",
+                     label, inner(), spot.arena, q6k_mib(asked), q6k_mib(size), halved, static_cast<double>(spent_ns) / 1e6, q6k_mib(q6k_packer.reserved_bytes()),
+                     q6k_mib(q6k_packer.placed_bytes()), q6k_mib(q6k_packer.planned_bytes()));
+        std::fflush(stderr);
+      }
       return std::pair{spot.arena, spot.offset};
     }
     const std::uint64_t smaller = q6k_packer.retry_bytes(size, bytes);
-    if (made.error().code != Errc::OutOfMemory || smaller >= size) return std::move(made).take_error();
+    if (made.error().code != Errc::OutOfMemory || smaller >= size) {
+      if (q6k_stats_enabled()) {
+        std::fprintf(stderr, "[q6k] arena label=\"%s\" inner=%u refused asked_mb=%.1f last_mb=%.1f halvings=%u alloc_ms=%.3f reserved_mb=%.1f error_code=%d\n", label,
+                     inner(), q6k_mib(asked), q6k_mib(size), halved, static_cast<double>(spent_ns) / 1e6, q6k_mib(q6k_packer.reserved_bytes()),
+                     static_cast<int>(made.error().code));
+        std::fflush(stderr);
+      }
+      return std::move(made).take_error();
+    }
+    ++halved;
+    ++q6k_stats.halvings;
     size = smaller;
   }
 }
 
 void StageOps::q6k_cache_project(std::uint32_t blocks) { q6k_packer.project(blocks); }
+
+void StageOps::q6k_cache_report(const char* stage) {
+  if (!q6k_stats_enabled() || q6k_cache.empty()) return;
+  const std::uint64_t placed = q6k_packer.placed_bytes();
+  if (placed == q6k_stats.reported_placed) return;
+  q6k_stats.reported_placed = placed;
+  std::fprintf(stderr,
+               "[q6k] stage=\"%s\" label=\"%s\" inner=%u entries=%zu arenas=%zu arena_cfg_mb=%.0f reserved_mb=%.1f placed_mb=%.1f slack_mb=%.1f planned_mb=%.1f "
+               "cache_used_mb=%.1f budget_mb=%.1f asks=%u halvings=%u alloc_ms=%.3f\n",
+               stage, label, inner(), q6k_cache.size(), q6k_packer.arena_count(), q6k_mib(q6k_packer.config().arena_bytes), q6k_mib(q6k_packer.reserved_bytes()),
+               q6k_mib(placed), q6k_mib(q6k_packer.slack_bytes()), q6k_mib(q6k_packer.planned_bytes()), q6k_mib(q6k_cache_used), q6k_mib(q6k_cache_budget_bytes()),
+               q6k_stats.asks, q6k_stats.halvings, static_cast<double>(q6k_stats.allocate_ns) / 1e6);
+  std::fflush(stderr);
+}
 
 Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return q6k_cache_ref(*hit);

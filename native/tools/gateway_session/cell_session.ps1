@@ -31,6 +31,12 @@
 # verdict, and the gauge changes nothing a job does. -NoPollGauge leaves it off. At every ledger boundary the gateway's own health endpoint is read too (health_views): the
 # worker's runtime view of the device beside the operating system's counter.
 #
+# The Q6_K cache arms and what the core says of them (Z-299). The sweep below clears every ZETHUS_* name the caller exported, so the arm is told to the session in a parameter:
+# -Q6kArenaMb N is the core's ZETHUS_Q6K_ARENA_MB (MiB per cache arena; 0 is the baseline arm, Z-267's 64 MiB slabs with first fit and no plan), and left out the core runs its own
+# default (planned arenas of 1 GiB). The core is also started with ZETHUS_Q6K_ARENA_STATS=1, so core_stderr.log holds a line for each arena it opened (what it asked for, what it
+# got, how long the allocation took, how many times the device refused and the ask was halved) and a line per stage after the first forward (what the cache holds and its
+# slack): readings, never verdicts, and cell_check.py ignores lines it has no grammar for. -NoArenaStats leaves the core silent. Both settings are in session_info.json.
+#
 # Where it runs. -RunRoot names the tree whose gateway, caches, outputs and logs the session uses: the MAIN checkout by default, because the gateway's
 # worker imports transformers, which imports flash_attn, which makes triton compile with MSVC at the first import, and only the main checkout's
 # Temp\triton-cache holds a build that works (found by the Z-188 session). The lease comes from the shared checkout's gpu_lease.py either way. The
@@ -44,6 +50,7 @@
 #   cell_session.ps1 -DryRun              # the plan, nothing started
 #   cell_session.ps1 -PreflightOnly       # every gate before the lease, nothing started, no lease
 #   cell_session.ps1 -InTreeRoutes -Tag z251_uncensored_intree     # after the route entry has been promoted
+#   cell_session.ps1 -Q6kArenaMb 0 -Tag z251_uncensored_arena0     # Z-299's baseline arm: the Q6_K cache in 64 MiB slabs, first fit, no plan
 param(
     [string]$Cell = "ltx25_uncensored",
     [string]$Tag = "",                # default: the cell's own (z251_uncensored)
@@ -52,10 +59,12 @@ param(
     [string]$CkptsDir = "",           # the checkpoint store (default: this tree's ckpts when it holds weights, else the shared checkout's)
     [string]$CancelAt = "denoise:3",  # c2's trigger: the runner's --cancel-at STATUS:STEP
     [string]$VaeCancelAt = "vae_decode:1",   # c4's trigger: the first progress event of the video VAE decode (a phase the core asks nothing in yet, Z-267)
+    [string]$Q6kArenaMb = "",         # the core's Q6_K cache arena in MiB (ZETHUS_Q6K_ARENA_MB, Z-299): empty leaves the core's own default (planned arenas of 1 GiB), 0 is the baseline arm
     [switch]$NoCancel,                # leave c2 out (a debugging run: cell_check.py then fails the session, a partial run is not the proof)
     [switch]$NoRepeat,                # leave c3 out (the same)
     [switch]$NoVaeCancel,             # leave c4 out (the same)
     [switch]$NoPollGauge,             # leave the core's poll gauge off (on by default: one file per core job in <log>\poll_gauge, read by the judge, never judged)
+    [switch]$NoArenaStats,            # leave the core's Q6_K arena readings off (on by default: ZETHUS_Q6K_ARENA_STATS=1, lines in core_stderr.log, read by no verdict)
     [switch]$InTreeRoutes,            # use the repository's own route table (the promotion has been made)
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
     [switch]$PreflightOnly,           # run every check before the lease, then exit: no lease, no process
@@ -130,11 +139,17 @@ if ($NoCancel) { $plan = @($plan | Where-Object { $_.id -ne 'c2' }) }
 if ($NoRepeat) { $plan = @($plan | Where-Object { $_.id -ne 'c3' }) }
 if ($NoVaeCancel) { $plan = @($plan | Where-Object { $_.id -ne 'c4' }) }
 
+# The Q6_K arena arm (Z-299): empty (the core's own default) or a whole number of MiB, 0 for the baseline arm. Anything else is refused here, before a lease or a process: the core
+# would read a typo as 0 or as a size nobody meant, and the session's receipt would be for the wrong arm.
+if ($Q6kArenaMb -ne '' -and $Q6kArenaMb -notmatch '^[0-9]+$') { "-Q6kArenaMb takes a whole number of MiB, 0 for the baseline arm (got '$Q6kArenaMb')"; exit 2 }
+if ($Q6kArenaMb -eq '') { $arenaArm = "the core's default (planned arenas of 1 GiB)" } elseif ($Q6kArenaMb -match '^0+$') { $arenaArm = "0 MiB, the baseline arm (64 MiB slabs, first fit, no plan)" } else { $arenaArm = "$Q6kArenaMb MiB per arena" }
+
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "cell $Cell ($($def.ticket)), tag $Tag, route table: $(if ($InTreeRoutes) { 'the repository''s own (in-tree)' } else { 'a provisional copy with the family promoted' })"
     foreach ($job in $plan) { "leg $($job.id) [$($job.kind)]: python $((Get-RunnerArgs $job.kind "${Tag}_$($job.id)" $job.cancel_at) -join ' ')" }
     "poll gauge: $(if ($NoPollGauge) { 'off (-NoPollGauge)' } else { 'on, the core writes one file per job into the session''s own poll_gauge folder (ZETHUS_POLL_GAUGE)' })"
+    "q6k arena arm: $arenaArm; the core's arena readings in core_stderr.log: $(if ($NoArenaStats) { 'off (-NoArenaStats)' } else { 'on (ZETHUS_Q6K_ARENA_STATS=1)' })"
     exit 0
 }
 
@@ -302,6 +317,7 @@ Write-Utf8 "$log\session_info.json" ((@{ cell = $Cell; ticket = $def.ticket; tag
         provisional_sha256 = $provSha; repo_sha256_before = $repoShaBefore; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
         ckpts = $CkptsDir; bin = $bin; python = $py; zethus_env_at_start = @($zethusEnv); zethus_env_cleared = @($zethusCleared); text_cache_entries = $cacheEntries; free_ram_gb = $freeRamGb
         min_dedicated_mb = $def.minDedicatedMb; busiest_processes = @($busiest); build_or_test_running = @($busy)
+        q6k_arena_mb = $(if ($Q6kArenaMb -ne '') { $Q6kArenaMb } else { 'default' }); q6k_arena_stats = (-not $NoArenaStats)
         refusals = @($refusals); started = (Get-Date -Format 'o') }) | ConvertTo-Json -Depth 4)
 
 # which PowerShell runs this, and which Microsoft.PowerShell.Utility it loaded: a Windows PowerShell started from PowerShell 7 loads PowerShell 7's 7.0.0.0 stub (see Get-Sha256Hex)
@@ -439,10 +455,15 @@ try {
     }
     $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+    # The core's Q6_K cache arm and readings (Z-299): the sweep at the start cleared whatever the caller had exported, so the core reads what this session was told. Set after the
+    # lease and taken out of this process right after the core starts, as the gauge's variable is (the gateway and the worker start later and never hold them).
+    if ($Q6kArenaMb -ne '') { $env:ZETHUS_Q6K_ARENA_MB = $Q6kArenaMb }
+    if (-not $NoArenaStats) { $env:ZETHUS_Q6K_ARENA_STATS = '1' }
     if ($gaugeDir) { $env:ZETHUS_POLL_GAUGE = $gaugeDir }
     $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
         -RedirectStandardOutput "$log\core_stdout.log" -RedirectStandardError "$log\core_stderr.log" -PassThru -WindowStyle Hidden
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    Remove-Item Env:ZETHUS_Q6K_ARENA_MB, Env:ZETHUS_Q6K_ARENA_STATS -ErrorAction SilentlyContinue
     Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     "core pid $($core.Id)"
     $coreStarted = ''

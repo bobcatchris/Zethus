@@ -257,6 +257,15 @@ class StageOps {
   std::vector<host::Buffer> q6k_slabs;  // the arenas, in the order the packer opened them (an arena's index is its packer index)
   Q6kPacker q6k_packer;
   bool q6k_packer_ready{false};  // configured: the first placement does it, so the environment is read once and late
+  // What the arenas have cost this stage, for the window that reads them (Z-299). Counted on every run (a few additions per arena), said on stderr only
+  // under ZETHUS_Q6K_ARENA_STATS=1: a line for each arena the stage opens or fails to open, and q6k_cache_report's line per stage. Nothing here changes
+  // a placement, an allocation or a byte.
+  struct Q6kArenaStats {
+    std::uint64_t allocate_ns{0};  // the time spent inside ctx->allocate for arenas, the refused asks included
+    std::uint32_t asks{0};         // allocate calls made for arenas
+    std::uint32_t halvings{0};     // asks repeated at half the size because the device refused the larger one for want of memory
+    std::uint64_t reported_placed{~std::uint64_t{0}};  // the placed bytes q6k_cache_report last said, so that it speaks again only once the cache has moved
+  } q6k_stats;
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
   // The cache index of these blocks, when they are already resident.
@@ -273,6 +282,10 @@ class StageOps {
   // that many times what it holds, and sizes the arenas it opens from here on by it. Called once by whoever knows the
   // block count, after the first block's layers and before the second's; a later call, or one before any entry, does nothing.
   void q6k_cache_project(std::uint32_t blocks);
+  // One line on stderr saying what this stage's cache holds and what its arenas have cost (entries, arenas, bytes reserved, placed and planned, the slack,
+  // the time spent allocating, the halvings), under ZETHUS_Q6K_ARENA_STATS=1 and only when the cache has moved since the last such line; `stage` names the
+  // stage for a reader ("video", "audio", "cross attention"). Silent otherwise, and it changes nothing the stage holds (Z-299).
+  void q6k_cache_report(const char* stage);
   // The place to decode these blocks from: the resident copy, made now if the budget has room for it, or a null
   // buffer (the caller stages the blocks through the scratch instead). An allocation or upload failure is the
   // caller's error.

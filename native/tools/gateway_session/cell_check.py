@@ -2279,6 +2279,17 @@ def self_test(part: str = "all") -> int:
                     gauge_on.returncode == 0 and "poll gauge: on, the core writes one file per job into the session's own poll_gauge folder (ZETHUS_POLL_GAUGE)" in gauge_on.stdout
                     and gauge_off.returncode == 0 and "poll gauge: off (-NoPollGauge)" in gauge_off.stdout and "poll gauge: on" not in gauge_off.stdout
                     and gauge_on_ids == gauge_off_ids == ["c1", "c2", "c3", "c4"], f"{gauge_on.stdout[-200:]!r} | {gauge_off.stdout[-120:]!r}")
+            arm_zero, _arm_zero_lines, arm_zero_ids = dry_legs("-Q6kArenaMb", "0")
+            arm_set, _arm_set_lines, _arm_set_ids = dry_legs("-Q6kArenaMb", "512", "-NoArenaStats")
+            arm_bad, _arm_bad_lines, _arm_bad_ids = dry_legs("-Q6kArenaMb", "1g")
+            verdict("-DryRun names the Q6_K arena arm and the core's arena readings (the core's default with the readings on; -Q6kArenaMb 0 the baseline arm; a number, its size; -NoArenaStats "
+                    "off), no arm changes a leg, and a value that is not a whole number of MiB is refused with exit 2 before anything is planned",
+                    "q6k arena arm: the core's default (planned arenas of 1 GiB); the core's arena readings in core_stderr.log: on (ZETHUS_Q6K_ARENA_STATS=1)" in gauge_on.stdout
+                    and arm_zero.returncode == 0 and "q6k arena arm: 0 MiB, the baseline arm (64 MiB slabs, first fit, no plan); the core's arena readings in core_stderr.log: on" in arm_zero.stdout
+                    and arm_set.returncode == 0 and "q6k arena arm: 512 MiB per arena; the core's arena readings in core_stderr.log: off (-NoArenaStats)" in arm_set.stdout
+                    and arm_zero_ids == gauge_on_ids == ["c1", "c2", "c3", "c4"]
+                    and arm_bad.returncode == 2 and "takes a whole number of MiB" in arm_bad.stdout,
+                    f"{gauge_on.stdout[-200:]!r} | {arm_zero.stdout[-200:]!r} | {arm_set.stdout[-200:]!r} | exit {arm_bad.returncode}: {arm_bad.stdout[-200:]!r}")
             wrote = (ROOT / "Temp" / "gateway_session" / "selftest_dryrun_cell").exists()
             verdict("-DryRun writes no file (no session folder appears)", not wrote)
             errors = ps_parse_errors(script)
@@ -2329,6 +2340,15 @@ def self_test(part: str = "all") -> int:
                 and 0 <= lease_at < code.find("$env:ZETHUS_POLL_GAUGE = $gaugeDir") < start_at < code.find("Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue") < code.find("if (-not (Start-Gateway))")
                 and "if ($gaugeDir) { $env:ZETHUS_POLL_GAUGE = $gaugeDir }" in code and "Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue" in code[code.rfind("finally {"):],
                 f"lease at {lease_at}, start at {start_at}")
+        arm_at = code.find("if ($Q6kArenaMb -ne '') { $env:ZETHUS_Q6K_ARENA_MB = $Q6kArenaMb }")
+        arm_stats_at = code.find("if (-not $NoArenaStats) { $env:ZETHUS_Q6K_ARENA_STATS = '1' }")
+        verdict("the core, and only the core, is started with the Q6_K arm the session was told: ZETHUS_Q6K_ARENA_MB is set only when -Q6kArenaMb was given and ZETHUS_Q6K_ARENA_STATS unless "
+                "-NoArenaStats, both after the lease and before the core starts and taken out of this process right after (the gateway and the worker start later and never hold them), "
+                "and session_info.json says which arm the session was told",
+                0 <= lease_at < arm_at < start_at and 0 <= lease_at < arm_stats_at < start_at
+                and start_at < code.find("Remove-Item Env:ZETHUS_Q6K_ARENA_MB, Env:ZETHUS_Q6K_ARENA_STATS -ErrorAction SilentlyContinue") < code.find("if (-not (Start-Gateway))")
+                and "q6k_arena_mb = $(if ($Q6kArenaMb -ne '') { $Q6kArenaMb } else { 'default' }); q6k_arena_stats = (-not $NoArenaStats)" in code,
+                f"lease at {lease_at}, arm at {arm_at}, stats at {arm_stats_at}, start at {start_at}")
         verdict("each leg's gauge file is whatever the folder holds that it did not hold before the leg, looked for after the runner (and, for a slow disk, a few times), named in the leg's "
                 "record as poll_gauge, and the record says whether the gauge was on",
                 0 <= code.find("$legExit = Invoke-Runner") < code.find("$gaugeFiles = @()") < code.find("[void]$legs.Add(")

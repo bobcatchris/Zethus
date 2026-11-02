@@ -427,6 +427,8 @@ struct Ltx25JointBlock::Impl {
 
   // The Q6_K caches of the three stages are told how many blocks to expect (Z-299): see Ltx25JointBlock::project_q6k_cache.
   void project_q6k_cache(std::uint32_t blocks);
+  // What the caches hold and what their arenas cost, on stderr when asked for (Z-299): see Ltx25JointBlock::report_q6k_cache.
+  void report_q6k_cache();
 
   // Streaming (ABI 1.10): see Ltx25JointBlock::prefetch.
   bool can_prefetch();
@@ -643,6 +645,14 @@ void Ltx25JointBlock::Impl::project_q6k_cache(std::uint32_t blocks) {
   for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
     ops->q6k_cache_project(blocks);
   }
+}
+
+void Ltx25JointBlock::Impl::report_q6k_cache() {
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  detail::StageOps* const stages[] = {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)};
+  const char* const names[] = {"video", "audio", "cross attention"};
+  for (std::size_t i = 0; i < 3; ++i) stages[i]->q6k_cache_report(names[i]);
 }
 
 // ------------------------------------------------------------------------------------------------------ streaming ahead
@@ -972,6 +982,8 @@ Status Ltx25JointBlock::bank_activate(std::uint32_t slot) { return impl_->bank_a
 void Ltx25JointBlock::bank_release() { impl_->bank_release(); }
 
 void Ltx25JointBlock::project_q6k_cache(std::uint32_t blocks) { impl_->project_q6k_cache(blocks); }
+
+void Ltx25JointBlock::report_q6k_cache() { impl_->report_q6k_cache(); }
 
 Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
   BlockResult video_result, audio_result;

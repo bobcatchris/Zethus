@@ -680,6 +680,11 @@ Result<JointResult> Ltx25JointModel::Impl::run_forward(const JointInputs& in, bo
 
   if (auto s = stop(); !s) return std::move(s).take_error();
 
+  // What the stages' Q6_K caches now hold and what their arenas cost (Z-299): a line per stage on stderr under ZETHUS_Q6K_ARENA_STATS=1, and a stage speaks
+  // again only once its cache has moved, so the first forward says its piece and a later one is silent. The caches are the resident block's; a block made for
+  // one use has none.
+  if (keep_resident && resident) resident->report_q6k_cache();
+
   // ---- each stream's output head
   Result<HeadResult> video_head = video->output_head(video_x, vs.embedded_timestep, in.video.tokens, vs.run_rows);
   if (!video_head) return stage_error("video output head", std::move(video_head).take_error());

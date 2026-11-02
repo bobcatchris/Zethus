@@ -305,6 +305,11 @@ class Ltx25JointBlock {
   // harmless. The bytes the caches hold are the same.
   void project_q6k_cache(std::uint32_t blocks);
 
+  // What the three stages' Q6_K caches hold and what their arenas have cost (Z-299): a line per stage on stderr (video, audio, cross attention), under
+  // ZETHUS_Q6K_ARENA_STATS=1 and only for a stage whose cache has moved since it last spoke. Silent in every other run, and it changes nothing a forward
+  // does or a cache holds. Called after a forward.
+  void report_q6k_cache();
+
  private:
   struct Impl;
   explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);
