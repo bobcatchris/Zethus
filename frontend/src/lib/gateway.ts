@@ -306,11 +306,39 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
 }
 
 /** The gateway's own words for a request it refused (FastAPI puts them in `detail`); null when it gave none. */
+/**
+ * The gateway's own words for a request it refused, from a response body (Z-324).
+ *
+ * FastAPI puts them in `detail`, and `detail` has TWO shapes: a string for a refusal written by
+ * hand (`HTTPException(422, "attention must be one of ...")`), and a LIST of `{loc, msg, type}`
+ * for one its own schema validation refused. Reading only the string meant a schema refusal wrote
+ * nothing to the shot and the Studio said nothing at all - worse than a generic sentence, because
+ * the submit was refused in silence. The list's `msg` fields are the same words the gateway would
+ * have written, so they are joined (bounded to the first three) and shown like any other refusal.
+ *
+ * An unparseable body, or a `detail` of any other shape, still returns null: a refusal with nothing
+ * to say must stay silent rather than show `[object Object]`.
+ */
+export function refusalSentence(body: unknown): string | null {
+  const detail = (body as { detail?: unknown } | null | undefined)?.detail;
+  if (typeof detail === "string") {
+    const text = detail.trim();
+    return text.length > 0 ? text : null;
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((entry) => (entry && typeof entry === "object" ? (entry as { msg?: unknown }).msg : null))
+      .filter((msg): msg is string => typeof msg === "string" && msg.trim().length > 0)
+      .slice(0, 3)
+      .map((msg) => msg.trim());
+    return messages.length > 0 ? messages.join("; ") : null;
+  }
+  return null;
+}
+
 async function refusalText(res: Response): Promise<string | null> {
   try {
-    const body = (await res.json()) as { detail?: unknown };
-    const detail = typeof body.detail === "string" ? body.detail.trim() : "";
-    return detail.length > 0 ? detail : null;
+    return refusalSentence(await res.json());
   } catch {
     return null;
   }

@@ -340,6 +340,7 @@ NODE_PROBES = (
     "probe_h3_rack.mjs",
     "probe_attention_telemetry_ui.mjs",
     "probe_failure_face.mjs",
+    "probe_refusal_text.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
