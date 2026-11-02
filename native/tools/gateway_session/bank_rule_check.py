@@ -26,6 +26,11 @@ with, and a longer clip fewer. It lands only through this A/B (Argon msg-148 sec
 It also reports, without judging, what the rule did to the end-to-end time and the bank at every frame count, against the flat raise's 3.5 s at 17 frames (W5(b)) and W7's 601-frame
 readings (1,268.27 s with the old path, 685.29 s with Z-320's release).
 
+And it reads Z-197's card half off the same receipts, with a verdict of its own that does not touch the Z-330 gate and is not touched by it (z197_read): every job of the session carries
+one prompt, so the session is the seed sweep the row describes - one miss at most, the first job, writes the entry, and every other job on either core hits it - and each receipt says
+what the pre-stage staged (rows x 3840 x 49 x 4 bytes plus a header and the mask, at most 100 rows, nothing like the 770,707,624 bytes of an untrimmed entry, no negative), whether it hit,
+and where its time went (a hit has no encode_ms and no stage_write_ms, and is faster than the miss). The cap is not read here: it needs a small cap and eight more jobs (probe_text_cache_sweep.py).
+
     python bank_rule_check.py --legs legs.json [--cap-mb 20876] [--headroom-mb 1024]
     python bank_rule_check.py --self-test        # synthetic receipts, core logs and ledgers: the clean set passes, each fault is caught
 
@@ -238,6 +243,64 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
     return checks, report
 
 
+# ---------------------------------------------------------------------------------------------------- Z-197's card half, read off the session's receipts
+Z197_ROW_BYTES = 3840 * 49 * 4          # one staged LTX text row, [3840, 49] f32
+Z197_UNTRIMMED_BYTES = 770_707_624      # the row's own baseline: one 1,024-row entry
+Z197_MAX_ROWS = 100                     # a short prompt (the session's has 30 tokens: W7's receipts read 30 rows, 22,579,481 B)
+Z197_HEADER_SLACK = 8 * 1024            # the safetensors header and the mask beside the rows
+
+
+def z197_read(jobs: list[dict]) -> tuple[list[tuple[str, bool, str]], dict]:
+    """The staged text and the cache's verdict, read off the receipts of the jobs that ran (completions and warm-ups, in the order they ran). Its own verdict: the Z-330 gate does not
+    depend on it and it does not depend on the Z-330 gate. Returns the checks and a summary (verdict, one row per job) for the receipt."""
+    checks: list[tuple[str, bool, str]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append((name, bool(ok), detail))
+
+    rows = []
+    for j in (j for j in jobs if j["kind"] in ("completion", "warmup")):
+        res = result_of(j["receipt"])
+        staging = res.get("staging") if isinstance(res.get("staging"), dict) else {}
+        hidden = staging.get("text_hidden_states") if isinstance(staging.get("text_hidden_states"), dict) else {}
+        cache = staging.get("text_cache") if isinstance(staging.get("text_cache"), dict) else {}
+        pre = res.get("prestage_breakdown") if isinstance(res.get("prestage_breakdown"), dict) else {}
+        shape = hidden.get("shape") if isinstance(hidden.get("shape"), list) else []
+        rows.append({"job": j["id"], "hit": cache.get("hit"), "key": cache.get("key"), "bytes": hidden.get("bytes"), "shape": shape,
+                     "rows": shape[0] if len(shape) == 3 and list(shape[1:]) == [3840, 49] else None,
+                     "negative_staged": staging.get("negative_text_hidden_states") is not None,
+                     "phases_ms": pre.get("phases_ms") if isinstance(pre.get("phases_ms"), dict) else {}, "prestage_ms": pre.get("total_ms")})
+    complete = [r for r in rows if r["hit"] in (True, False) and isinstance(r["key"], str) and r["key"] and isinstance(r["bytes"], int) and r["rows"] is not None
+                and isinstance(r["prestage_ms"], (int, float))]
+    check("every job's receipt carries the staged text, the cache's verdict and key, and the pre-stage breakdown (result.staging, result.prestage_breakdown)",
+          bool(rows) and len(complete) == len(rows), f"{len(complete)} of {len(rows)} jobs")
+    summary: dict = {"verdict": "FAIL", "jobs": rows, "checks": []}
+    if not rows or len(complete) != len(rows):
+        summary["checks"] = [{"name": n, "ok": o, "detail": d} for n, o, d in checks]
+        return checks, summary
+    keys, sizes = {r["key"] for r in rows}, {r["bytes"] for r in rows}
+    check("one prompt, one entry: every job read the same cache key and staged the same bytes", len(keys) == 1 and len(sizes) == 1, f"keys {sorted(keys)}, bytes {sorted(sizes)}")
+    misses = [n for n, r in enumerate(rows) if r["hit"] is False]
+    check("the cache hit as a seed sweep over one prompt should: at most one miss, the first job's, and a hit for every job after it (the entry outlives the first core's gateway)",
+          len(misses) <= 1 and (not misses or misses[0] == 0) and all(r["hit"] is True for r in rows[1:]),
+          f"misses at job positions {misses} of {len(rows)}" + ("" if misses else " (none: the entry was already there when the session began)"))
+    trimmed = [r for r in rows if isinstance(r["rows"], int) and 1 <= r["rows"] <= Z197_MAX_ROWS
+               and r["rows"] * Z197_ROW_BYTES <= r["bytes"] <= r["rows"] * Z197_ROW_BYTES + Z197_HEADER_SLACK and r["bytes"] < Z197_UNTRIMMED_BYTES // 8]
+    check(f"the staged text is the trimmed shape on every job: rows x {Z197_ROW_BYTES} B plus a header and the mask, at most {Z197_MAX_ROWS} rows, far under an untrimmed {Z197_UNTRIMMED_BYTES} B",
+          len(trimmed) == len(rows), f"rows {sorted({r['rows'] for r in rows})}, bytes {sorted(sizes)}")
+    check("no negative is staged on the LTX route", not any(r["negative_staged"] for r in rows), f"{sum(1 for r in rows if r['negative_staged'])} job(s) staged one")
+    hits = [r for r in rows if r["hit"] is True]
+    check("a hit runs no encode and no stage-write (the pre-stage's own phases)", all("encode_ms" not in r["phases_ms"] and "stage_write_ms" not in r["phases_ms"] for r in hits),
+          f"{len(hits)} hit(s); phases of the first: {json.dumps(hits[0]['phases_ms']) if hits else 'none'}")
+    miss_ms = [r["prestage_ms"] for r in rows if r["hit"] is False]
+    if miss_ms and hits:
+        check("a hit's pre-stage is faster than the miss's (the encoder is skipped)", max(r["prestage_ms"] for r in hits) < min(miss_ms),
+              f"hits up to {max(r['prestage_ms'] for r in hits)} ms, the miss {min(miss_ms)} ms")
+    summary["verdict"] = "PASS" if all(ok for _n, ok, _d in checks) else "FAIL"
+    summary["checks"] = [{"name": n, "ok": o, "detail": d} for n, o, d in checks]
+    return checks, summary
+
+
 # ---------------------------------------------------------------------------------------------------- the self-test
 CARD_BUDGET_MB = 22400.0     # what the synthetic desktop leaves the core on the 24 GB card (W5(b) and W7 read 22,35x to 22,37x)
 BLOCK_MB = 370.0714
@@ -285,6 +348,7 @@ def _synthetic_ledgers(core_pid: int, leg_ids: list[str]) -> list[dict]:
 def _synthetic(plan_fn=rule_plan, frames=(17, 241, 481, 601), cap_mb: float = DEFAULT_CAP_MB) -> tuple[list[dict], list[dict], dict, dict]:
     """Both arms at every frame count and the rule arm's cancel, shaped like the runner's receipts, the cores' logs for them and the ledgers of the boundaries."""
     jobs: list[dict] = []
+    logs_seen: list[str] = []
     cores = {"shipped": 4242, "rule": 4343}
     logs = {"shipped": "[core] H3 sparse attention: VSA, no file\n", "rule": "[core] H3 sparse attention: VSA, no file\n"}
     plans = {f: plan_fn(f, GEOMETRY["resolution"], cap_mb) for f in frames}
@@ -318,6 +382,13 @@ def _synthetic(plan_fn=rule_plan, frames=(17, 241, 481, 601), cap_mb: float = DE
                    "conditions": {"cpu_load": {"schema": "zethus.cpu_load/1", "windows": {
                        "before_dispatch": {"n": 5, "mean_pct": 4.0, "max_pct": 9.0}, "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}}},
                    "_path": f"receipt_{leg_id}.json"}
+        if kind != "cancel":
+            first = not logs_seen
+            logs_seen.append(job_id)
+            receipt["result"]["staging"] = {"dir": f"Temp/ipc_staging/{job_id}", "text_hidden_states": {"shape": [37, 3840, 49], "sha256": "ab" * 32, "bytes": 37 * 752640 + 900},
+                                            "text_cache": {"hit": not first, "key": "0123456789abcdef", **({"evicted": [], "cap": 2147483648, "bytes": 27849660} if first else {})}}
+            receipt["result"]["prestage_breakdown"] = {"schema": "zethus.prestage_breakdown/1", "total_ms": 9100.0 if first else 55.0,
+                                                       "phases_ms": ({"encode_ms": 9000.0, "flush_ms": 40.0, "stage_write_ms": 30.0} if first else {"flush_ms": 40.0}), "subshares_ms": {}}
         if kind == "cancel":
             receipt["cancel_latency_ms"] = 42.0
             receipt["cancel"] = {"at": "vae_decode:1", "requested_ms": 250}
@@ -499,6 +570,65 @@ def self_test() -> int:
         return plan
     run("a plan function that disagrees with what ran is caught", "rule 601 frames: the bank ran at the arm's budget", plan_fn=other_plan)
 
+    # Z-197's read: the clean set passes it, and each fault is caught by the line meant to catch it
+    def run197(what: str, expect_fail: str | None, mutate=None) -> None:
+        nonlocal failures
+        jobs = copy.deepcopy(clean_jobs)
+        if mutate:
+            mutate(jobs)
+        checks, summary = z197_read(jobs)
+        failed = [n for n, ok, _d in checks if not ok]
+        good = (not failed and summary["verdict"] == "PASS") if expect_fail is None else any(expect_fail in n for n in failed)
+        print(f"  [{'PASS' if good else 'FAIL'}] Z-197 read: {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
+        failures += 0 if good else 1
+
+    def staged(jobs):
+        return [j for j in jobs if j["kind"] != "cancel"]
+
+    run197("a clean session reads as one miss then hits, a trimmed entry, no negative, no encode on a hit", None)
+    run197("a receipt without the staging block is caught", "carries the staged text", lambda jobs: staged(jobs)[3]["receipt"]["result"].pop("staging"))
+    run197("a receipt without the pre-stage breakdown is caught", "carries the staged text", lambda jobs: staged(jobs)[3]["receipt"]["result"].pop("prestage_breakdown"))
+    run197("a second prompt (another key) is caught", "one prompt, one entry",
+           lambda jobs: staged(jobs)[4]["receipt"]["result"]["staging"]["text_cache"].update({"key": "fedcba9876543210"}))
+    run197("two misses are caught", "at most one miss", lambda jobs: staged(jobs)[5]["receipt"]["result"]["staging"]["text_cache"].update({"hit": False}))
+
+    def m_late_miss(jobs):
+        staged(jobs)[0]["receipt"]["result"]["staging"]["text_cache"].update({"hit": True})
+        staged(jobs)[5]["receipt"]["result"]["staging"]["text_cache"].update({"hit": False})
+    run197("a miss that is not the first job's (an entry that did not outlive the first gateway) is caught", "at most one miss", m_late_miss)
+
+    def m_all_miss(jobs):
+        for j in staged(jobs):
+            j["receipt"]["result"]["staging"]["text_cache"]["hit"] = False
+    run197("a session of misses only (the cache never hit) is caught", "at most one miss", m_all_miss)
+
+    def m_untrimmed(jobs):
+        for j in staged(jobs):
+            j["receipt"]["result"]["staging"]["text_hidden_states"].update({"shape": [1024, 3840, 49], "bytes": 770707624})
+    run197("an untrimmed 770,707,624-byte entry is caught", "trimmed shape", m_untrimmed)
+
+    def m_wide(jobs):
+        for j in staged(jobs):
+            j["receipt"]["result"]["staging"]["text_hidden_states"].update({"shape": [930, 3840, 49], "bytes": 700000000})
+    run197("a 700 MB entry (below the untrimmed figure, far above a short prompt's) is caught", "trimmed shape", m_wide)
+    run197("bytes that are not rows x row size plus a header are caught", "trimmed shape",
+           lambda jobs: [j["receipt"]["result"]["staging"]["text_hidden_states"].update({"bytes": 37 * 752640 + 50000}) for j in staged(jobs)])
+    run197("a staged negative is caught", "no negative",
+           lambda jobs: staged(jobs)[2]["receipt"]["result"]["staging"].update({"negative_text_hidden_states": {"shape": [37, 3840, 49], "bytes": 27000000}}))
+    run197("a hit that ran the encoder is caught", "no encode", lambda jobs: staged(jobs)[2]["receipt"]["result"]["prestage_breakdown"]["phases_ms"].update({"encode_ms": 9000.0}))
+    run197("a hit that wrote a stage is caught", "no encode", lambda jobs: staged(jobs)[2]["receipt"]["result"]["prestage_breakdown"]["phases_ms"].update({"stage_write_ms": 30.0}))
+    run197("a hit slower than the miss is caught", "faster than the miss", lambda jobs: staged(jobs)[2]["receipt"]["result"]["prestage_breakdown"].update({"total_ms": 20000.0}))
+    # and the Z-330 gate does not move with the read: a red read leaves the gate's verdict alone, and the reverse
+    jobs_red = copy.deepcopy(clean_jobs)
+    for j in jobs_red:
+        if j["kind"] != "cancel":
+            j["receipt"]["result"]["staging"]["text_hidden_states"].update({"shape": [1024, 3840, 49], "bytes": 770707624})
+    gate, _ = judge(jobs_red, copy.deepcopy(clean_ledgers), clean_cores, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)
+    read_red, _ = z197_read(jobs_red)
+    independent = all(ok for _n, ok, _d in gate) and not all(ok for _n, ok, _d in read_red)
+    print(f"  [{'PASS' if independent else 'FAIL'}] Z-197 read: an untrimmed entry turns the read red and leaves the Z-330 gate green (the two verdicts are independent)")
+    failures += 0 if independent else 1
+
     # the session script parses under PowerShell's own parser
     session = Path(__file__).resolve().parent / "bank_rule_session.ps1"
     if session.is_file():
@@ -556,6 +686,13 @@ def main() -> int:
               f"e2e {s.get('end_to_end_s')} s, headroom {s.get('headroom_min_mb')} MB, judged spill {s.get('judged_spill_mb')} MB, peak {s.get('core_peak_dedicated_mb')} MB | rule: {r.get('blocks')} blocks, "
               f"e2e {r.get('end_to_end_s')} s, headroom {r.get('headroom_min_mb')} MB, judged spill {r.get('judged_spill_mb')} MB, peak {r.get('core_peak_dedicated_mb')} MB | "
               f"the rule buys {row.get('rule_buys_s')} s ({row.get('rule_buys_pct')} %)")
+    z_checks, z_summary = z197_read(jobs)
+    print()
+    print("  Z-197 read (its own verdict, off the same receipts; not part of the Z-330 gate): the staged text and the cache")
+    for name, ok, detail in z_checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    print(f"  [Z-197 READ: {z_summary['verdict']}] (the cap is not read here: probe_text_cache_sweep.py reads it with a small cap)")
+    print()
     ref = report["references"]
     print(f"  references (not judged): the flat 15,273 MB bought {ref['flat_raise_buys_17_frames_s']} s at 17 frames (W5(b)); W7 at 601 frames: old path {ref['w7_end_to_end_s']['off_601']} s, "
           f"Z-320's release {ref['w7_end_to_end_s']['on_601']} s; at 481: {ref['w7_end_to_end_s']['off_481']} s and {ref['w7_end_to_end_s']['on_481']} s")
@@ -564,7 +701,8 @@ def main() -> int:
           + f" (all holders {d['total_dedicated_mb']} MB dedicated)")
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.bank-rule-ab/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb, "headroom_pin_mb": args.headroom_mb,
-                   "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL"})
+                   "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL",
+                   "z197_read": z_summary})
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
