@@ -592,6 +592,15 @@ void StageOps::q6k_cache_report(const char* stage) {
   std::fflush(stderr);
 }
 
+void StageOps::q6k_cache_release() {
+  q6k_cache.clear();
+  q6k_slabs.clear();  // each arena is one buffer: its free is the device's, and the Z-299 packer made them few
+  q6k_cache_used = 0;
+  q6k_packer = Q6kPacker();
+  q6k_packer_ready = false;  // the next placement configures it again, from the environment, as the first one did
+  q6k_stats.reported_placed = ~std::uint64_t{0};
+}
+
 Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
   if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return q6k_cache_ref(*hit);
   const std::uint64_t budget = q6k_cache_budget_bytes();

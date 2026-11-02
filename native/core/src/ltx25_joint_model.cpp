@@ -742,6 +742,10 @@ void Ltx25JointModel::release_bank() {
   if (impl_->resident) impl_->resident->bank_release();
 }
 
+void Ltx25JointModel::release_q6k_cache() {
+  if (impl_->resident) (void)impl_->resident->release_q6k_cache();
+}
+
 const RunAheadTotals& Ltx25JointModel::run_ahead_totals() const noexcept { return impl_->run_ahead_total; }
 
 Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {

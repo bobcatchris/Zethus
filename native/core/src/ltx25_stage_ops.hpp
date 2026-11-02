@@ -287,6 +287,11 @@ class StageOps {
   // the time spent allocating, the halvings), under ZETHUS_Q6K_ARENA_STATS=1 and only when the cache has moved since the last such line; `stage` names the
   // stage for a reader ("video", "audio", "cross attention"). Silent otherwise, and it changes nothing the stage holds (Z-299).
   void q6k_cache_report(const char* stage);
+  // Gives the cache back (Z-268): the entries go and every arena is freed now, not with the stage. The caller has waited for the device (nothing queued
+  // reads an arena) and has no standby set waiting that was staged from the cache: such a set names an entry that is gone. What stays is the budget,
+  // which was settled when the cache first filled, so a stage that is asked to decode again fills the cache again from nothing, as it did the first
+  // time, and decodes the same bytes (an entry is only ever a copy of the blocks it came from).
+  void q6k_cache_release();
   // The place to decode these blocks from: the resident copy, made now if the budget has room for it, or a null
   // buffer (the caller stages the blocks through the scratch instead). An allocation or upload failure is the
   // caller's error.

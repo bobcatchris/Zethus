@@ -432,6 +432,8 @@ struct Ltx25JointBlock::Impl {
   void project_q6k_cache(std::uint32_t blocks);
   // What the caches hold and what their arenas cost, on stderr when asked for (Z-299): see Ltx25JointBlock::report_q6k_cache.
   void report_q6k_cache();
+  // The caches given back (Z-268): see Ltx25JointBlock::release_q6k_cache.
+  bool release_q6k_cache();
 
   // Streaming (ABI 1.10): see Ltx25JointBlock::prefetch.
   bool can_prefetch();
@@ -659,6 +661,17 @@ void Ltx25JointBlock::Impl::report_q6k_cache() {
   detail::StageOps* const stages[] = {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)};
   const char* const names[] = {"video", "audio", "cross attention"};
   for (std::size_t i = 0; i < 3; ++i) stages[i]->q6k_cache_report(names[i]);
+}
+
+bool Ltx25JointBlock::Impl::release_q6k_cache() {
+  if (has_prefetched()) return false;  // a standby set staged from a cache names an entry of it
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  (void)cross.ctx->synchronize();  // nothing that reads an arena is still on the device when its buffer goes
+  for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
+    ops->q6k_cache_release();
+  }
+  return true;
 }
 
 // ------------------------------------------------------------------------------------------------------ streaming ahead
@@ -1025,6 +1038,8 @@ std::uint64_t Ltx25JointBlock::bank_slack_bytes() const noexcept { return impl_-
 void Ltx25JointBlock::project_q6k_cache(std::uint32_t blocks) { impl_->project_q6k_cache(blocks); }
 
 void Ltx25JointBlock::report_q6k_cache() { impl_->report_q6k_cache(); }
+
+bool Ltx25JointBlock::release_q6k_cache() { return impl_->release_q6k_cache(); }
 
 Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
   BlockResult video_result, audio_result;

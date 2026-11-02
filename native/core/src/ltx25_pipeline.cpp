@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -34,6 +35,13 @@ using Clock = std::chrono::steady_clock;
 
 double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
   return std::chrono::duration<double, std::milli>(to - from).count();
+}
+
+// Z-268: whether the model's Q6_K caches are given back with the bank, before the decodes. On unless ZETHUS_Q6K_RELEASE is 0: a diagnostic for the
+// A/B arm of a session that has to compare the two in one build, and the way back without a rebuild (not a setting).
+bool release_q6k_before_decode() {
+  const char* text = std::getenv("ZETHUS_Q6K_RELEASE");
+  return text == nullptr || *text == '\0' || std::strcmp(text, "0") != 0;
 }
 
 // The family's scale factors (types.py VIDEO_SCALE_FACTORS) and audio latent rate: latent frames per
@@ -906,6 +914,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // the last pass is done: the resident bank is given back before the decodes, which need the card (the model runs no more passes)
   note_bank();
   model->release_bank();
+  // and so are the Q6_K caches (Z-268): the model is this job's and decodes nothing more, but the arenas of a GGUF checkpoint's cache stood through the
+  // decodes until the model went out of scope after them, in the memory the video decode asks for. The frees are those the model's destructor
+  // would have made, made earlier; a cancel after this point has that many fewer to make. A checkpoint with no Q6_K layer has an empty cache: no-op.
+  if (release_q6k_before_decode()) model->release_q6k_cache();
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
     if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {

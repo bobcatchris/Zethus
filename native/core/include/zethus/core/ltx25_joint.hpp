@@ -328,6 +328,13 @@ class Ltx25JointBlock {
   // does or a cache holds. Called after a forward.
   void report_q6k_cache();
 
+  // Gives the three caches back (Z-268), for the caller whose last forward is done and whose next use of the card needs the memory (the decodes that
+  // follow a job's denoise): the context is waited for first, then every arena is freed. A block with a prefetched set waiting is left as it is and
+  // false is returned (such a set may name an entry of a cache). The weights the block runs are not the caches' (they are decoded into the block's
+  // own buffers), so a forward after this runs as one before it, and the next reload or prefetch of a Q6_K layer stages it into a cache that starts
+  // empty again.
+  bool release_q6k_cache();
+
  private:
   struct Impl;
   explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);
@@ -492,6 +499,11 @@ class Ltx25JointModel {
   std::uint32_t bank_blocks() const noexcept;
   std::uint64_t bank_bytes() const noexcept;
   void release_bank();
+
+  // The resident block's Q6_K caches (Z-299), given back (Z-268): for the caller whose last forward is done and who needs the card's memory for what
+  // follows (a job's decodes). Unlike release_bank it keeps nothing from filling again: a forward after it stages the Q6_K layers into caches that
+  // start empty, and decodes the same bytes. Does nothing for a model without a resident block, or one whose block has a prefetched set waiting.
+  void release_q6k_cache();
 
   // What the run-ahead bound (BlockOptions::run_ahead_ms) has done in the model's forwards so far, the cancelled ones included.
   const RunAheadTotals& run_ahead_totals() const noexcept;

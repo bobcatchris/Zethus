@@ -3637,6 +3637,82 @@ ZT_TEST(ltx25_joint, a_layer_that_waits_as_q6_k_blocks_is_refused_by_the_bank_an
   }
 }
 
+// The Q6_K cache budget of a stage is the device's free memory less a reserve, and the mock's few megabytes leave none: the diagnostic variable gives the
+// stages of a block a budget of their own. A stage settles its budget once, when its cache first fills (the first prefetch or reload of a Q6_K layer: a
+// block's creation forms its first weights without the cache), so the variable has to stand until then, and the stage keeps what it settled after the
+// variable goes. An empty value takes the variable out of the environment.
+static void set_q6k_cache_mb(const char* value) {
+#if defined(_WIN32)
+  (void)_putenv_s("ZETHUS_Q6K_CACHE_MB", value);
+#else
+  if (*value == '\0') {
+    (void)unsetenv("ZETHUS_Q6K_CACHE_MB");
+  } else {
+    (void)setenv("ZETHUS_Q6K_CACHE_MB", value, 1);
+  }
+#endif
+}
+
+// The variable named for as long as the scope lasts and out of the environment again when it ends, a requirement that leaves the test early included.
+struct Q6kCacheMbScope {
+  explicit Q6kCacheMbScope(const char* value) { set_q6k_cache_mb(value); }
+  ~Q6kCacheMbScope() { set_q6k_cache_mb(""); }
+  Q6kCacheMbScope(const Q6kCacheMbScope&) = delete;
+  Q6kCacheMbScope& operator=(const Q6kCacheMbScope&) = delete;
+};
+
+// Z-268: the Q6_K caches are given back on request. A job's last forward is done and its decodes need the memory the caches' arenas hold; the weights the block
+// runs are decoded into its own buffers, so a forward after the release is the forward before it, and the next reload stages the Q6_K layer into a cache that
+// starts empty again and decodes the same bytes. A block with a set waiting is left alone (such a set may name an entry of a cache), and a second release
+// of an empty cache is a no-op.
+ZT_TEST(ltx25_joint, the_q6k_caches_are_given_back_on_request_and_the_block_fills_them_again_with_the_same_bytes) {
+  JointShape shape = small_shape();
+  // the rows of a Q6_K layer are blocks of 256 values: the video stream's widths are multiples of it
+  shape.video.dim = 256;
+  shape.video.heads = 4;
+  shape.video.head_dim = 64;
+  shape.video.ff_dim = 512;
+  shape.video.context_dim = 256;
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 97);
+  host::Context ctx = plugin_context();
+  Q6kBlock video(shape.video, 61, false, LinearSlot::Attn1Q);
+  RandomBlock audio(shape.audio, 62, true);
+  RandomCross cross(shape.video, shape.audio, shape.cross, 63);
+  const Q6kCacheMbScope cache_budget("8");  // it has to stand until the cache's first fill, which is the prefetch below
+  Result<Ltx25JointBlock> made = Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, DType::F32, video, audio, cross, BlockOptions{});
+  ZT_REQUIRE_OK(made);
+  Ltx25JointBlock& block = made.value();
+  const JointBlockResult want = run_joint(block, data);
+
+  // a set that waits is not released from under: nothing is freed and the answer says so
+  ZT_REQUIRE_OK(block.prefetch(video, audio, cross, 0));
+  set_q6k_cache_mb("");  // the stage settled its budget when the cache filled just now, and keeps it through a release
+  const std::uint64_t waiting = ctx.allocation_stats().live_buffers;
+  ZT_CHECK(!block.release_q6k_cache());
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, waiting);
+  ZT_REQUIRE_OK(block.activate_prefetched());
+
+  // released: the video stage's cache is one arena (the Q6_K layer's blocks are far under it), and it is freed now
+  const std::uint64_t held = ctx.allocation_stats().live_buffers;
+  const std::uint64_t held_bytes = ctx.allocation_stats().live_bytes;
+  ZT_CHECK(block.release_q6k_cache());
+  const std::uint64_t released = ctx.allocation_stats().live_buffers;
+  ZT_CHECK_EQ(held - released, std::uint64_t{1});
+  ZT_CHECK(held_bytes > ctx.allocation_stats().live_bytes);
+  ZT_CHECK(block.release_q6k_cache());  // an empty cache: nothing to free
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, released);
+
+  // the block runs what it ran: its weights are its own
+  ZT_CHECK(same_output(run_joint(block, data), want));
+
+  // and the Q6_K layer's next staging fills the cache again, from nothing: the arena is back and the same bytes decode
+  ZT_REQUIRE_OK(block.reload(video, audio, cross));
+  // the arena itself (not a scratch buffer of the layer's size) is what is back: the same buffer count and the same bytes as before the release
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, held);
+  ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, held_bytes);
+  ZT_CHECK(same_output(run_joint(block, data), want));
+}
+
 // A block's work queued and then waited for is the block's run; a run that takes its streams from the device (the block before's output, the context,
 // the tables) is the run that was handed them again; the copies that bring the small per-block vectors up are ordered by the marks.
 ZT_TEST(ltx25_joint, a_block_run_in_two_parts_and_fed_from_the_device_is_the_block_run_whole) {
