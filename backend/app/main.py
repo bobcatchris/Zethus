@@ -205,6 +205,7 @@ _verdict_memo: dict = {}       # "path|family|core" -> [size, mtime_ns, verdict 
 _memo_loaded = {"verdicts": False}
 _filler_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
 _filler_thread = None
+_FILLER_HOLD = False        # Z-297 probe switch: hold the filler while a read asserts the request path
 # a diagnostic escape hatch with the ZETHUS_TEXT_CACHE precedent: off means a row never leaves
 # `pending` for a new adapter (the request path still never hashes), never a Studio setting
 _VERDICT_FILLER_ENABLED = os.environ.get("ZETHUS_VERDICT_FILLER", "").strip().lower() not in ("off", "0", "false")
@@ -283,6 +284,8 @@ def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
                 _verdict_memo.pop(key, None)
                 _memo_save()
             return None
+        if verdict.get("failed"):
+            verdict["_failed_ttl_remaining"] = round(float(expires) - time.time(), 1)
         return verdict
     return None
 
@@ -342,6 +345,8 @@ def _filler_loop() -> None:
 def _start_filler() -> None:
     """Start the one filler thread. Locked: /models reads run on to_thread workers, so two reads
     can overlap and both see no thread (Cursor's msg-130 review)."""
+    if _FILLER_HOLD:
+        return
     global _filler_thread
     with _filler_lock:
         if _filler_thread is None or not _filler_thread.is_alive():
@@ -544,6 +549,8 @@ def _attach_core_verdicts(models: list[dict]) -> None:
                 continue
             cached = _cached_verdict(path, stamp, family, core) if exe is not None else None
             if cached is not None:
+                if cached.get("failed"):
+                    continue      # inside its negative TTL: left out of the row (msg-131 2a)
                 verdicts[family] = cached
                 continue
             verdicts[family] = {"pending": True, "reason": _PENDING_REASON}
@@ -848,14 +855,21 @@ def _native_routes_summary() -> dict:
     makes health say which file is deciding, the same file the route decision publishes."""
     from .engine.ipc import routing
     manifest = routing.load_manifest()
-    capabilities = routing.connected_core_capabilities()
+    # Z-297 third commit (msg-132 ruling 2(c)): health is on the request path too, so it reads the
+    # same cached probe instead of blocking the event loop for up to 0.5 s behind a stalling core.
+    # 'not learned yet' publishes as null, the third answer, so a reader can tell 'no core' from
+    # 'nobody has looked' (Cursor 20:11).
+    capabilities = _core_probe_now()
+    unknown = capabilities is _UNKNOWN
+    caps = None if unknown else capabilities
     families = sorted({r.get("family") for r in manifest.get("routes", []) if r.get("family")})
     return {"manifest": os.path.basename(str(routing.manifest_target())),
             "minimum_qualification": manifest.get("minimum_qualification"),
             "routes": len(manifest.get("routes", [])),
             "families": families,
-            "core_connected": capabilities is not None,
-            "core_families": sorted(k for k in (capabilities or {}) if k.startswith("model."))}
+            "core_connected": None if unknown else caps is not None,
+            "core_families": sorted(k for k in (caps or {}) if k.startswith("model.")),
+            "core_probe": "cached (Z-297); null means not learned yet, not no-core"}
 
 
 def _native_core_live(snapshot) -> dict | None:
