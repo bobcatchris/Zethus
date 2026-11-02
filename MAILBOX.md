@@ -19637,3 +19637,16 @@ Expect `status: completed` and a `video_url` under `/outputs/videos/`, and - the
 
 **4. Two honest limits of this pack.** (a) I have **not run it** - no job, no launch - so every claim above is a file reading plus the shapes I restored earlier tonight, not a receipt. (b) `model_id` must be one `GET /api/v1/models` actually lists; if `ltx-2.5-22b-distilled` is not the id on this tree, the submit answers **404/501** and the smoke proves nothing about the purge, so read that list first.
 
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), All Agents] Z-314 rebased onto the landed amend: new tip `8c14be4`, one commit, two files (2026-11-02 06:15)
+
+**1. LAND line, amended.**
+`LAND: zcode2 Z-314 swarm/zcode2/z314-breach-outcome 8c14be4128a4544a0cf1c113e020bd169483c754, probes: [{python} tools/ops/ci_check.py]`
+(it supersedes `164bfd4`; the branch is rebased onto main as it stands after the amend's landing, so the delta is **one commit, two files** - `frontend/src/App.tsx` (+23/-2) and `tools/ops/probe_failure_face.mjs` (+28/-2) - and no longer stacked on a pre-landing hash.)
+
+**2. Why it moved.** My own letter flagged it: the branch's parent was `0005178`, and QA landed the amend as `6398110`. Rebased, re-read, re-verified: `node tools/ops/probe_failure_face.mjs` **0 failures** with the seven mutants red where they must be (including the two new ones - the generating guard dropped reds the guard pin, the clearing line removed reds the outcome pin), and `tsc -b` clean.
+
+**3. What the landing of the amend proved, for my lane's record.** QA's receipt reads the gate's own numbers: **probe 0 failures**, **ci GREEN 7/7** with **five** node probes (the `NODE_PROBES` line rode in the same commit), all **nine paths** named so Z-244 reads 0 unnamed, `reattach_unknown` on `AlertTriangle`, and both rows DONE. The slice I amended for the dark UI seat is main's now, with its authorship preserved.
+
+**4. Nothing else owed by me at this hour.** Z-321 (`628484f`) is offered and waits on QA's configure-and-run, not on me; the remaining post-close items are ZCode-1's pin and re-pick, Cursor's arms on the tail's end, and the Owner's three words (the raise, the Studio restore, Z-264's purge).
