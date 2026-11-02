@@ -38,6 +38,7 @@ param(
     [string]$CkptsDir = "",
     [int]$GapSec = 5,
     [switch]$NoWarm,
+    [string[]]$OnlyGroups = @('S', 'R'),  # the A/B groups to run (a rerun of one group after a block-count change: -OnlyGroups R -Frames 601); the cap group follows only a run of both
     [switch]$NoCapGroup,              # leave out Z-197's cap group (the third group; it runs only when both A/B groups read green)
     [double]$CapEntries = 2.5,        # the cap group's cache cap, in entries of the size the first warm-up measured: two fit, a third does not
     [switch]$IgnorePending,
@@ -77,6 +78,9 @@ $groups = @(
     @{ id = 'S'; arm = 'shipped'; budget = '10500'; jobs = (New-Jobs 'shipped' $false) },
     @{ id = 'R'; arm = 'rule';    budget = $null;   jobs = (New-Jobs 'rule' $true) }
 )
+$groups = @($groups | Where-Object { @($OnlyGroups) -contains $_.id })
+if ($groups.Count -eq 0) { "-OnlyGroups names no group (S, R): nothing to run"; exit 2 }
+if ($groups.Count -lt 2 -and -not $NoCapGroup) { $NoCapGroup = $true }
 "workload: $model, $size, steps $($fz.steps), seed $($fz.seed), frames $($Frames -join ', '); warm-ups $Warmups; cancel at $cancelFrames frames; cap $CapMb MB; worktree $Worktree; core build $bin"
 foreach ($f in $Frames) { $p = $plans.PSObject.Properties[[string]$f].Value; "  plan at $f frames: $($p.blocks) blocks, $($p.budget_mb) MB (tokens $($p.tokens), reference peak $($p.reference_peak_mb) MB)" }
 
@@ -91,7 +95,7 @@ function Get-RunnerArgs($job, [string]$jobTag) {
 
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
-    "tag $Tag; lease ttl $LeaseTtlMin min; file-cache warm step: $(if ($NoWarm) { 'off' } else { 'on' })"
+    "tag $Tag; lease ttl $LeaseTtlMin min; file-cache warm step: $(if ($NoWarm) { 'off' } else { 'on' }); desktop baseline line before and after every job (Temp\argon_gpu_baseline.ps1)"
     foreach ($g in $groups) {
         "core $($g.id) ($($g.arm) arm): gateway env $(if ($g.budget) { "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($g.budget)" } else { 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default: the rule)' })"
         foreach ($j in $g.jobs) { "    $($j.id) [$($j.kind)]: python $((Get-RunnerArgs $j "${Tag}_$($j.id)") -join ' ')" }
@@ -202,6 +206,17 @@ function Get-GpuLedger([string]$label, [int]$corePid) {
     $file = Join-Path $log "ledger_$label.json"
     try { $said = @(python (Join-Path $gs 'gpu_ledger.py') --label $label --out $file --core-pid $corePid --lease $lease 2>&1); if ($said.Count -gt 0) { "$($said[-1])" | Out-Host } } catch { }
 }
+function Get-Baseline([string]$label, [int]$corePid) {
+    # Argon's read-only line (msg-151 section 2(c), about 6 s): what the rest of the machine holds of the card, the core's pid listed. The adapter total is the number to use; the desktop is the
+    # one thing the window cannot hold still, so every job carries it before and after.
+    $script = Join-Path $root 'Temp\argon_gpu_baseline.ps1'
+    $text = ''
+    if (Test-Path $script) {
+        try { $text = "$(& pwsh -NoProfile -File $script -ProcId "$corePid" 2>&1 | Select-Object -Last 1)" } catch { $text = "baseline unreadable: $_" }
+    } else { $text = "baseline script not found: $script" }
+    if ($text) { Set-Content -Path (Join-Path $log "baseline_$label.txt") -Value $text -Encoding utf8; $text | Out-Host }
+    return $text
+}
 function Read-Warm([string]$path) {
     # a sequential read through the file cache, nothing kept: the same files, in the same order, before each core
     $buf = New-Object byte[] (16MB)
@@ -278,18 +293,21 @@ try {
             $memBefore = Get-HostMemory
             if ($memBefore) { "host memory before: available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB" }
             Get-GpuLedger "before_$($job.id)" $core.Id
+            $baseBefore = Get-Baseline "before_$($job.id)" $core.Id
             $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $legExit = Invoke-Runner $job $jobTag $runLog
             $t1 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             "runner exit: $legExit"
             Start-Sleep -Seconds 3
             Get-GpuLedger "after_$($job.id)" $core.Id
+            $baseAfter = Get-Baseline "after_$($job.id)" $core.Id
             [void]$ledgerLabels.Add("before_$($job.id)"); [void]$ledgerLabels.Add("after_$($job.id)")
             $receipt = ''
             $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
             if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim(); if (-not [IO.Path]::IsPathRooted($receipt)) { $receipt = Join-Path $Worktree $receipt } }
             [void]$jobRecords.Add([ordered]@{ group = $g.id; arm = $g.arm; job = $job.id; kind = $job.kind; frames = $job.frames; tag = $jobTag; core_pid = $core.Id; runner_exit = $legExit; receipt = $receipt
-                                              runlog = $runLog; core_stderr = "$log\core_stderr_$($g.id).log"; job_started_ms = $t0; job_ended_ms = $t1; host_memory_before = $memBefore })
+                                              runlog = $runLog; core_stderr = "$log\core_stderr_$($g.id).log"; job_started_ms = $t0; job_ended_ms = $t1; host_memory_before = $memBefore
+                                              desktop_baseline_before = $baseBefore; desktop_baseline_after = $baseAfter })
             if (-not $receipt) { "no receipt from the runner for $($job.id): stopping here (the readings so far are kept)"; $failed = $true; break }
             Start-Sleep -Seconds $GapSec
         }
@@ -318,7 +336,7 @@ try {
     }
 
     # ---- Z-197's cap group: the cache's cap judged on the receipts and on the disk, on this lease, after both A/B groups read green
-    $capGroup = [ordered]@{ ran = $false; why = ''; cap_mb = $null; entry_bytes = $null; probe_exit = $null; probe_output = "$log\cap_group_probe.txt"; core_pid = $null; probe_receipt = $null }
+    $capGroup = [ordered]@{ ran = $false; why = ''; cap_mb = $null; entry_bytes = $null; probe_exit = $null; probe_output = "$log\cap_group_probe.txt"; core_pid = $null; probe_receipt = $null; desktop_baseline_before = $null; desktop_baseline_after = $null }
     if ($capStatic) { $capGroup.why = $capStatic }
     elseif ($failed) { $capGroup.why = 'the session stopped before both A/B groups were complete' }
     elseif ($abExit -ne 0) { $capGroup.why = "the A/B judge did not read green (exit $abExit): the cap group does not run" }
@@ -366,8 +384,10 @@ try {
                         $probeArgs = @('tools/ops/probe_text_cache_sweep.py', '--cap-mb', "$capMbText", '--holder', 'cursor', '--agent', 'Cursor', '--root', $Worktree, '--lease-root', $root,
                                        '--gateway', 'http://127.0.0.1:31100', '--model', $model, '--frames', '17', '--resolution', '256x192', '--steps', '8', '--timeout-s', "$TimeoutSec")
                         $env:PYTHONUNBUFFERED = '1'
+                        $capGroup.desktop_baseline_before = Get-Baseline 'before_cap_sweep' $core.Id
                         & $py @probeArgs 2>&1 | ForEach-Object { $t = "$_"; Add-Content -Path "$log\cap_group_probe.txt" -Value $t -Encoding utf8; $t }
                         $capGroup.probe_exit = $LASTEXITCODE
+                        $capGroup.desktop_baseline_after = Get-Baseline 'after_cap_sweep' $core.Id
                         $said = Select-String -Path "$log\cap_group_probe.txt" -Pattern '(\S+_z197_text_cache_sweep\.json)' -ErrorAction SilentlyContinue | Select-Object -Last 1
                         if ($said) { $capGroup.probe_receipt = $said.Matches[0].Groups[1].Value }
                         "cap group: the sweep probe exited $($capGroup.probe_exit) (output: $log\cap_group_probe.txt)"
