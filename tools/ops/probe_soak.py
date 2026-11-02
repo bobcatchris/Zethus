@@ -19,8 +19,9 @@ Groups
   E  the findings that do not abort: denoise drift against the first window, a repeat whose latents differ, idle VRAM growth, staging not released or left behind,
      a failed job under the abort thresholds, and what each does to the verdict
   F  the live pieces that can be read without running them: the runner's command line per workload, config.py's literals, the route table, and the real plan file
+  G  the msg-126 process facts and Z-301's fields: a real run without --agent is refused, the state and final name the pids a discarder must stop (the real stack_pids, not the fake's constants), every job row carries free disk beside free RAM, and a checkpoint carries free_disk_mb_min and one adapter key
 
-    python tools/ops/probe_soak.py [--only ABCDEF] [--keep] [--no-receipt]
+    python tools/ops/probe_soak.py [--only ABCDEFG] [--keep] [--no-receipt]   # no --only runs every group
 """
 from __future__ import annotations
 
@@ -1309,7 +1310,7 @@ def group_g() -> None:
     """msg-126 section 0: the two process facts - an explicit --agent, and the pids a discarder must stop (R1)."""
     import subprocess
     plan_path = ROOT / "tools" / "baselines" / "soak_plan.json"
-    proc = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "soak.py"), "--plan", str(plan_path), "--agent", ""],
+    proc = subprocess.run([sys.executable, str(SOAK_PY), "--plan", str(plan_path), "--agent", ""],
                           cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     check("G1 a real run without an explicit --agent is refused before anything starts",
           proc.returncode == soak.EXIT_USAGE and "--agent is required" in (proc.stdout + proc.stderr),
@@ -1346,11 +1347,11 @@ def group_g() -> None:
           bool(r.jobs()) and all(isinstance(j.get("free_disk_mb"), (int, float)) and isinstance(j.get("free_ram_mb"), (int, float)) for j in r.jobs()),
           str([(j.get("free_ram_mb"), j.get("free_disk_mb")) for j in r.jobs()[:3]]))
 
-    # G7: a run that crosses 3,600 s active writes a checkpoint, and it carries the free-disk minimum beside free RAM
-    long = {wid: 4000.0 for wid in ("ltx25-short", "h3-short", "h3-fasth3-omni-short", "qwen21-turbo-1024", "wan22")}
-    r7 = drive("g7", seconds=long)
+    # G7: the probe's own plan checkpoints every 120 s, so its first run writes checkpoint_000; the fields below are
+    # what the checkpoint has to carry (Cursor's read of the G7 premise: `long` named the real plan's ids and did nothing)
+    r7 = drive("g7")
     ck = r7.dir / "checkpoint_000.json"
-    check("G7 the first checkpoint exists for a run that crosses 3,600 s", ck.is_file(), str(sorted(p.name for p in r7.dir.glob("checkpoint_*.json"))))
+    check("G7 the first checkpoint exists (the probe's plan checkpoints every 120 s)", ck.is_file(), str(sorted(p.name for p in r7.dir.glob("checkpoint_*.json"))))
     if ck.is_file():
         body = json.loads(ck.read_text(encoding="utf-8"))
         check("G7 the checkpoint reports free_disk_mb_min beside free_ram_mb_min",
@@ -1389,3 +1390,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

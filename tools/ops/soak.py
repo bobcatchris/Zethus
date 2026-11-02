@@ -7,9 +7,9 @@ jobs.jsonl), a hash-chained checkpoint receipt lands every hour, and the run end
 
     python tools/ops/soak.py --plan tools/baselines/soak_plan.json --dry-run                      # plan, hash, mix, the first scheduled jobs
     python tools/ops/soak.py --plan ... --preflight-only --core-bin <bin>                         # every check, nothing started
-    python tools/ops/soak.py --plan ... --shakedown --core-bin <bin>                              # the plan's shakedown terms; SHAKEDOWN receipts, none counted
-    python tools/ops/soak.py --plan ... --core-bin <bin>                                          # the soak
-    python tools/ops/soak.py --plan ... --resume outputs/soak/<run id> --core-bin <bin>           # continue at the next job (same plan hash)
+    python tools/ops/soak.py --plan ... --shakedown --core-bin <bin> --agent <lane>                # the plan's shakedown terms; SHAKEDOWN receipts, none counted
+    python tools/ops/soak.py --plan ... --core-bin <bin> --agent <lane>                            # the soak (--agent is required: the lease names the lane)
+    python tools/ops/soak.py --plan ... --resume outputs/soak/<run id> --core-bin <bin> --agent <lane>   # continue at the next job (same plan hash)
 
 What it holds to (each is a named condition on the final receipt, never a silent skip):
 
