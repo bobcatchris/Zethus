@@ -288,9 +288,8 @@ def main() -> int:
         m._CORE_VERDICT_HASH.clear()
         # Z-297: the memo is the only source on the request path. Clear it in memory and mark it
         # loaded so this section measures a COLD read without reading another run's disk memo.
-        m._hash_memo.clear()
+        # (No hash memo: Cursor's msg-130 review showed the digest fed no key, so it is gone.)
         m._verdict_memo.clear()
-        m._memo_loaded["hashes"] = True
         m._memo_loaded["verdicts"] = True
         _hashlib.file_digest = counting_file_digest
         models = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
@@ -298,7 +297,7 @@ def main() -> int:
         m._attach_core_verdicts(models)
         pending_rows = [e for e in models
                         if any(v.get("pending") is True for v in (e.get("core_verdicts") or {}).values())]
-        check(f"Z-297 a cold read INSPECTS NOTHING and HASHES NOTHING on the request path ({n_live} live families)",
+        check(f"Z-297 a cold read INSPECTS NOTHING and HASHES NOTHING at all on the request path ({n_live} live families)",
               calls["inspect"] == 0 and digest_calls["n"] == 0,
               f"inspected {calls['inspect']}, digested {digest_calls['n']}")
         check("Z-297 ...and every LoRA row is served `pending` for each live family, with no `fit`",

@@ -138,16 +138,40 @@ def main() -> int:
           ms < TARGET_S * 1000.0, f"{ms:.1f} ms")
     stop.set()
 
-    # ---- D. the 600 GiB sparse file: the request path must read none of it ----
-    sparse = store / "sparse_600g.safetensors"
-    with open(sparse, "wb") as fh:               # NTFS sparse: an instant 600 GiB file
-        fh.seek(600 * 1024 ** 3 - 1)
-        fh.write(b"\0")
-    rows_sparse = _lora_rows(store, sparse.name)
-    gateway._memo_loaded["hashes"] = False
+    # ---- D. a 600 GiB adapter that cannot be hashed in any budget -------------------------
+    # Cursor's msg-130 review killed the first version of this case: `seek(600 GiB); write(1 byte)`
+    # does NOT make an NTFS file sparse (Python never sets FILE_ATTRIBUTE_SPARSE_FILE), so it would
+    # have allocated the whole length - on a machine whose S: had just been squeezed and whose C:
+    # had hit 0 MB. It also assumed the volume supports sparse files, and a failure left the file
+    # behind with no finally.
+    #
+    # The proof never needed a real file: D's evidence is a counting open() and the clock. So the
+    # adapter is 4 KiB on disk and Path.stat is patched to report 600 GiB for it - the request path
+    # sees a 600 GiB adapter and must not open it, and the same run is repeated over 170 rows to
+    # prove the time does not scale with the store.
+    from app.engine.ipc import mock_core
+    ctl, evt = f"\\\\.\\pipe\\{base}-control", f"\\\\.\\pipe\\{base}-events"
+    mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"},
+                                    steps=1, step_seconds=0.01)
+    mock.start()
+    time.sleep(0.2)
+    routing.reset_core_caps_cache()
     gateway._memo_loaded["verdicts"] = False
-    gateway._hash_memo.clear()
     gateway._verdict_memo.clear()
+    big = store / "big_600g.safetensors"
+    big.write_bytes(b"\0" * 4096)
+    real_stat = Path.stat
+    SIX_HUNDRED = 600 * 1024 ** 3
+
+    def big_stat(self, *a, **k):
+        st = real_stat(self, *a, **k)
+        if self.name == big.name:
+            class _Fake:
+                st_size = SIX_HUNDRED
+                st_mtime_ns = st.st_mtime_ns
+            return _Fake()
+        return st
+
     reads: list[str] = []
     real_open = open
 
@@ -156,22 +180,31 @@ def main() -> int:
         return real_open(file, *a, **k)
 
     import builtins
-    builtins.open = counting_open
     try:
-        ms = _catalogue_read(rows_sparse)
+        Path.stat = big_stat
+        builtins.open = counting_open
+        one = [{"model_id": "big", "role": "lora", "relative_path": big.name}]
+        ms_one = _catalogue_read(one)
+        many = [{"model_id": f"r{i}", "role": "lora", "relative_path": big.name} for i in range(170)]
+        ms_many = _catalogue_read(many)
     finally:
+        Path.stat = real_stat
         builtins.open = real_open
-    adapter_reads = [p for p in reads if "sparse_600g" in p]
-    check("D. a 600 GiB adapter is not read at all on the request path", not adapter_reads,
-          f"{len(adapter_reads)} read(s) of the sparse file")
-    check("D2. ...and the row is answered `pending` inside the budget, not refused and not absent",
-          ms < TARGET_S * 1000.0
-          and any(v.get("pending") is True for v in (rows_sparse[0].get("core_verdicts") or {}).values()),
-          f"{ms:.1f} ms | {json.dumps(rows_sparse[0].get('core_verdicts'))[:120]}")
-    check("D3. ...and the memo is written where the next read finds it",
-          (config.WORKSPACE_ROOT / gateway._CORE_CACHE_DIR).is_dir(),
-          str(config.WORKSPACE_ROOT / gateway._CORE_CACHE_DIR))
-    sparse.unlink(missing_ok=True)
+    adapter_reads = [x for x in reads if big.name in x]
+    check("D. a 600 GiB adapter (patched stat) is never opened on the request path",
+          not adapter_reads, f"{len(adapter_reads)} open(s) of it")
+    check("D2. ...and the row is `pending`, inside the budget, not refused and not absent",
+          ms_one < TARGET_S * 1000.0
+          and any(v.get("pending") is True for v in (one[0].get("core_verdicts") or {}).values()),
+          f"{ms_one:.1f} ms | {json.dumps(one[0].get('core_verdicts'))[:110]}")
+    check("D3. ...and 170 rows do not cost more than one: the time does not scale with the store",
+          ms_many < TARGET_S * 1000.0 and ms_many < max(4.0 * ms_one, 100.0),
+          f"1 row {ms_one:.1f} ms, 170 rows {ms_many:.1f} ms")
+    big.unlink(missing_ok=True)
+    try:
+        mock.stop()
+    except Exception:
+        pass
 
     # ---- E. the filler fills the row (with the mock core up) ----
     try:

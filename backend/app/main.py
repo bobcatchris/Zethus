@@ -185,70 +185,77 @@ def _adapter_content_hash(path: Path) -> str:
 
 
 # --- Z-297: the memo behind the catalogue, persisted on S: and off the request path ---------
-# msg-124 section 4: (ii) and (i) together, with the request path hashing nothing at all.
-# The store is 586.3 GiB over 170 files on this machine and hashes at 0.67 GiB/s, so anything
-# that reads its bytes on a request is a 15-minute answer. Two files under the project's cache
-# directory (never C:): the content hashes, and the per-family verdicts, both keyed by the
-# file's (size, mtime_ns) so a replaced adapter invalidates itself. The request path does a
-# stat per row and two dict reads; a row whose answer is not in the memo is served `pending`
-# and queued; a daemon filler hashes and inspects it at low priority (paced, never in a burst)
-# and writes the memo back atomically.
+# msg-124 section 4 as corrected by Cursor's msg-130 review ("the full hash feeds no key", "the
+# filler yields to nothing", "the memo is not keyed by the core", "a failed inspect has no
+# memory"):
+#
+# The old design hashed every adapter to key its verdict, which cost a 586 GiB pass at 0.67 GiB/s
+# with nothing to show for it: the verdict memo was keyed by path+stamp+family anyway, so the
+# digest was decorative. It is gone. The memo is keyed by (path, size, mtime_ns, family, CORE) -
+# a verdict is one core build's answer about one file, and a rebuilt core must not inherit it.
+# The filler therefore never reads a multi-GB adapter to hash it; it only asks the core, which
+# costs 0.07-0.23 s, so there is no 15-minute read competing with a job's block streaming.
 _CORE_CACHE_DIR = "Temp/core_verdict_cache"
-_HASH_MEMO_FILE = "hashes.json"
 _VERDICT_MEMO_FILE = "verdicts.json"
 _PENDING_REASON = "the core's answer for this adapter is being computed; it is not a refusal"
+_FAILED_TTL_S = 900.0          # a core that could not answer is negative for 15 minutes, not forever
 _memo_lock = threading.Lock()
+_filler_lock = threading.Lock()
+_verdict_memo: dict = {}       # "path|family|core" -> [size, mtime_ns, verdict dict]
+_memo_loaded = {"verdicts": False}
+_filler_queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
+_filler_thread = None
 # a diagnostic escape hatch with the ZETHUS_TEXT_CACHE precedent: off means a row never leaves
 # `pending` for a new adapter (the request path still never hashes), never a Studio setting
 _VERDICT_FILLER_ENABLED = os.environ.get("ZETHUS_VERDICT_FILLER", "").strip().lower() not in ("off", "0", "false")
-_hash_memo: dict = {}          # str(path) -> [size, mtime_ns, sha256]
-_verdict_memo: dict = {}       # "str(path)|family" -> [size, mtime_ns, verdict dict]
-_memo_loaded = {"hashes": False, "verdicts": False}
-_filler_queue: "queue.Queue[tuple[str, str | None]]" = None
-_filler_thread = None
 
 
-def _memo_path(name: str) -> Path:
-    return config.WORKSPACE_ROOT / _CORE_CACHE_DIR / name
-
-
-def _memo_load(name: str) -> dict:
+def _core_identity(exe: Path | None) -> str:
+    """Which core build answers: the binary and its mtime. A rebuild changes it by construction."""
+    if exe is None:
+        return "none"
     try:
-        with open(_memo_path(name), "r", encoding="utf-8") as fh:
+        return f"{exe}|{exe.stat().st_mtime_ns}"
+    except OSError:
+        return str(exe)
+
+
+def _memo_path() -> Path:
+    return config.WORKSPACE_ROOT / _CORE_CACHE_DIR / _VERDICT_MEMO_FILE
+
+
+def _memo_load() -> dict:
+    try:
+        with open(_memo_path(), "r", encoding="utf-8") as fh:
             data = json.load(fh)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _memo_save(name: str, data: dict) -> None:
+def _memo_save() -> None:
     """Write the memo atomically: a reader sees the old file or the new one, never a torn one."""
-    path = _memo_path(name)
+    path = _memo_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
+            json.dump(_verdict_memo, fh)
         os.replace(tmp, path)
     except OSError:
-        pass                        # a cache that cannot be written is a cache that always fills again
+        pass                        # a cache that cannot be written is a cache that fills again
 
 
-def _ensure_memo(kind: str) -> None:
-    if _memo_loaded[kind]:
+def _ensure_memo() -> None:
+    if _memo_loaded["verdicts"]:
         return
     with _memo_lock:
-        if _memo_loaded[kind]:
+        if _memo_loaded["verdicts"]:
             return
-        if kind == "hashes":
-            for key, row in _memo_load(_HASH_MEMO_FILE).items():
-                if isinstance(row, list) and len(row) == 3:
-                    _hash_memo.setdefault(key, row)
-        else:
-            for key, row in _memo_load(_VERDICT_MEMO_FILE).items():
-                if isinstance(row, list) and len(row) == 3 and isinstance(row[2], dict):
-                    _verdict_memo.setdefault(key, row)
-        _memo_loaded[kind] = True
+        for key, row in _memo_load().items():
+            if isinstance(row, list) and len(row) == 3 and isinstance(row[2], dict):
+                _verdict_memo.setdefault(key, row)
+        _memo_loaded["verdicts"] = True
 
 
 def _row_stamp(path: Path):
@@ -259,92 +266,111 @@ def _row_stamp(path: Path):
     return (stat.st_size, stat.st_mtime_ns)
 
 
-def _cached_hash(path: Path, stamp) -> str | None:
-    """The remembered content hash for this exact (path, size, mtime), or None. Never reads bytes."""
-    _ensure_memo("hashes")
-    row = _hash_memo.get(str(path))
-    if row and row[0] == stamp[0] and row[1] == stamp[1]:
-        return row[2]
-    return None
-
-
-def _remember_hash(path: Path, stamp, digest: str) -> None:
-    with _memo_lock:
-        _hash_memo[str(path)] = [stamp[0], stamp[1], digest]
-        _memo_save(_HASH_MEMO_FILE, _hash_memo)
-
-
-def _cached_verdict(path: Path, stamp, family: str) -> dict | None:
-    _ensure_memo("verdicts")
-    row = _verdict_memo.get(f"{path}|{family}")
+def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
+    """The remembered answer for this exact (path, size, mtime, family, core build), or None."""
+    _ensure_memo()
+    row = _verdict_memo.get(f"{path}|{family}|{core}")
     if row and row[0] == stamp[0] and row[1] == stamp[1]:
         return dict(row[2])
     return None
 
 
-def _remember_verdict(path: Path, stamp, family: str, verdict: dict) -> None:
+def _remember_verdict(path: Path, stamp, family: str, core: str, verdict: dict) -> None:
     with _memo_lock:
-        _verdict_memo[f"{path}|{family}"] = [stamp[0], stamp[1], dict(verdict)]
-        _memo_save(_VERDICT_MEMO_FILE, _verdict_memo)
+        _verdict_memo[f"{path}|{family}|{core}"] = [stamp[0], stamp[1], dict(verdict)]
+        _memo_save()
 
 
-def _filler_loop(exe) -> None:
-    """Hash and inspect queued adapters one at a time, paced, until the queue is empty.
+def _gateway_busy() -> bool:
+    """True while a job runs - the filler must not compete with it (msg-124: "yields to any
+    running job"). Read defensively: the filler must never be the reason a request fails."""
+    try:
+        state = globals().get("state")
+        return bool(getattr(state, "active_job_id", None))
+    except Exception:
+        return False
 
-    Off the request path by construction: nothing here runs in a handler. The pace (a short
-    sleep between items) is what keeps it a background filler rather than a burst that would
-    compete with a job; it is a daemon thread, so a gateway shutdown does not wait for it."""
+
+def _filler_loop() -> None:
+    """Ask the core about queued adapters one at a time, paced, until the queue is empty.
+
+    Off the request path by construction, and deliberately slow: one inspect per item (0.07-0.23 s
+    here), a pause between items that grows while a job is running, and no hashing at all - the
+    memo does not need a digest, so the filler never reads an adapter's bytes."""
     while True:
         try:
-            item = _filler_queue.get(timeout=30.0)
+            path_str, family = _filler_queue.get(timeout=30.0)
         except queue.Empty:
             return
         try:
-            path_str, family = item
             path = Path(path_str)
             stamp = _row_stamp(path)
             if stamp is None:
                 continue
-            digest = _cached_hash(path, stamp)
-            if digest is None:
-                try:
-                    with open(path, "rb") as fh:
-                        digest = _md5_or_sha(fh)
-                except OSError:
-                    continue
-                _remember_hash(path, stamp, digest)
-            if family and _cached_verdict(path, stamp, family) is None:
-                verdict = _core_adapter_inspect(exe, path, family) if exe else None
-                if verdict is not None:
-                    _remember_verdict(path, stamp, family, verdict)
-            time.sleep(0.05)                  # paced: a filler, not a burst
+            exe = _core_inspect_exe()
+            core = _core_identity(exe)
+            if exe is None or _cached_verdict(path, stamp, family, core) is not None:
+                continue
+            verdict = _core_adapter_inspect(exe, path, family)
+            if verdict is None:
+                # a failed inspect is remembered too, so one poison adapter cannot be re-queued
+                # forever and starve the rows behind it; the entry is negative, not a refusal
+                _remember_verdict(path, stamp, family, core,
+                                  {"failed": True, "expires_at": time.time() + _FAILED_TTL_S,
+                                   "reason": "the core did not answer for this adapter"})
+            else:
+                _remember_verdict(path, stamp, family, core, verdict)
         except Exception:
             continue
         finally:
             _filler_queue.task_done()
+        time.sleep(1.0 if _gateway_busy() else 0.05)
 
 
-def _md5_or_sha(fh) -> str:
-    import hashlib
-    return hashlib.file_digest(fh, "sha256").hexdigest()
+def _start_filler() -> None:
+    """Start the one filler thread. Locked: /models reads run on to_thread workers, so two reads
+    can overlap and both see no thread (Cursor's msg-130 review)."""
+    global _filler_thread
+    with _filler_lock:
+        if _filler_thread is None or not _filler_thread.is_alive():
+            _filler_thread = threading.Thread(target=_filler_loop, daemon=True,
+                                              name="core-verdict-filler")
+            _filler_thread.start()
 
 
-def _start_filler(exe) -> None:
-    global _filler_queue, _filler_thread
-    if _filler_queue is None:
-        _filler_queue = queue.Queue()
-    if _filler_thread is None or not _filler_thread.is_alive():
-        _filler_thread = threading.Thread(target=_filler_loop, args=(exe,), daemon=True,
-                                          name="core-verdict-filler")
-        _filler_thread.start()
-
-
-def _queue_for_filler(path: Path, family: str | None, exe) -> None:
+def _queue_for_filler(path: Path, family: str) -> None:
     if not _VERDICT_FILLER_ENABLED:
         return
-    _start_filler(exe)
-    if _filler_queue is not None:
-        _filler_queue.put((str(path), family))
+    _start_filler()
+    _filler_queue.put((str(path), family))
+
+
+def _core_fresh_cached(exe: Path) -> bool:
+    """core_freshness's verdict for this binary from the CACHE ONLY - never a subprocess here.
+
+    The request path must not spawn `core_freshness.py` (which itself runs `zethus-core.exe
+    version`): Cursor's msg-130 review found it on the path once per 60 s per binary, up to a
+    30 s timeout, which is a worse block than the probe it was supposed to bound. A miss answers
+    False (no verdict this read) and refreshes in a background thread."""
+    try:
+        stamp = (str(exe), exe.stat().st_mtime_ns)
+    except OSError:
+        return False
+    now = time.monotonic()
+    if _CORE_VERDICT_STATE["exe"] == stamp and now - _CORE_VERDICT_STATE["fresh_checked_at"] < 60.0:
+        return bool(_CORE_VERDICT_STATE["fresh"])
+
+    def refresh() -> None:
+        try:
+            fresh = _core_binary_fresh(exe)
+        except Exception:
+            fresh = False
+        _CORE_VERDICT_STATE["exe"] = stamp
+        _CORE_VERDICT_STATE["fresh"] = fresh
+        _CORE_VERDICT_STATE["fresh_checked_at"] = time.monotonic()
+
+    threading.Thread(target=refresh, daemon=True, name="core-freshness-refresh").start()
+    return False
 
 
 def _core_inspect_exe() -> Path | None:
@@ -427,8 +453,8 @@ def _attach_core_verdicts(models: list[dict]) -> None:
     if routing.connected_core_capabilities() is None:
         return                                    # no core connected: no verdict, no promise
     exe = _core_inspect_exe()
-    if exe is None or not _core_binary_fresh(exe):
-        return                                    # stale or missing binary: same answer
+    if exe is None or not _core_fresh_cached(exe):
+        return                                    # binary unknown/stale: no verdict this read, refreshed off-path
     for entry in models:
         if entry.get("role") != "lora":
             continue
@@ -440,12 +466,13 @@ def _attach_core_verdicts(models: list[dict]) -> None:
         for family in families:
             if family in verdicts:
                 continue
-            cached = _cached_verdict(path, stamp, family)
+            core = _core_identity(exe)
+            cached = _cached_verdict(path, stamp, family, core)
             if cached is not None:
                 verdicts[family] = cached
                 continue
             verdicts[family] = {"pending": True, "reason": _PENDING_REASON}
-            _queue_for_filler(path, family, exe)
+            _queue_for_filler(path, family)
 
 
 def _discover_presets() -> list[dict]:
