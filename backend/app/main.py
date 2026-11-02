@@ -385,13 +385,15 @@ def _core_probe_now() -> object:
             def refresh() -> None:
                 from .engine.ipc import routing
                 try:
-                    caps = routing.connected_core_capabilities()
-                except Exception:
-                    caps = None
-                _core_probe["caps"] = caps
-                _core_probe["known"] = True
-                _core_probe["checked_at"] = time.monotonic()
-                _core_probe["refreshing"] = False
+                    try:
+                        caps = routing.connected_core_capabilities()
+                    except Exception:
+                        caps = None
+                    _core_probe["caps"] = caps
+                    _core_probe["known"] = True
+                    _core_probe["checked_at"] = time.monotonic()
+                finally:
+                    _core_probe["refreshing"] = False
 
             _refresh_in_background(refresh)
         if not _core_probe["known"]:
@@ -431,13 +433,15 @@ def _core_fresh_cached(exe: Path) -> bool | None:
 
         def refresh() -> None:
             try:
-                fresh = _core_binary_fresh(exe)
-            except Exception:
-                fresh = False
-            _fresh_state["stamp"] = stamp
-            _fresh_state["fresh"] = bool(fresh)
-            _fresh_state["checked_at"] = time.monotonic()
-            _fresh_state["refreshing"] = False
+                try:
+                    fresh = _core_binary_fresh(exe)
+                except Exception:
+                    fresh = False
+                _fresh_state["stamp"] = stamp
+                _fresh_state["fresh"] = bool(fresh)
+                _fresh_state["checked_at"] = time.monotonic()
+            finally:
+                _fresh_state["refreshing"] = False
 
         _refresh_in_background(refresh)
     if _fresh_state["stamp"] != stamp:
@@ -894,7 +898,7 @@ def _native_core_live(snapshot) -> dict | None:
         capabilities = None
     live = dict(snapshot) if isinstance(snapshot, dict) else {}
     live["snapshot_connected"] = live.get("connected")
-    live["connected"] = capabilities is not None
+    live["connected"] = None if unknown else capabilities is not None
     live["families"] = sorted(k for k in (capabilities or {}) if k.startswith("model."))
     live["source"] = ("gateway probe, TTL-cached (native_routes.core_connected); "
                       "snapshot_connected is the worker's reading at worker_ready")

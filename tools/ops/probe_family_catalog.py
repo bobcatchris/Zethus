@@ -344,8 +344,8 @@ def main() -> int:
         m._fresh_state.update(checked_at=time.monotonic())
         # Z-297 (iii): a failed row is left out of the row inside its TTL, retried after it
         row_z297 = {"model_id": entries_files[0].stem, "role": "lora",
-                    "relative_path": f"live/{entries_files[0].name}"}
-        adapter_z = real_ckpts / "live" / entries_files[0].name
+                    "relative_path": entries_files[0].name}
+        adapter_z = store_z216 / entries_files[0].name
         stamp_z = m._row_stamp(adapter_z)
         assert stamp_z is not None, "the probe adapter file must exist"
         core_z = m._core_identity(m._core_inspect_exe())
@@ -372,8 +372,8 @@ def main() -> int:
         m._CORE_VERDICT_CACHE.clear()
         fresh_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
                       for p in entries_files]
-        m._attach_core_verdicts(fresh_rows)
         m._core_probe.update(caps=None, known=True, checked_at=time.monotonic(), refreshing=False)
+        m._attach_core_verdicts(fresh_rows)
         check("with no core connected there is no verdict and no promise",
               all(not e.get("core_verdicts") for e in fresh_rows))
         routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
