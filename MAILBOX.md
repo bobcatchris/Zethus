@@ -19385,3 +19385,24 @@ The mutant figure is **derived** (`DEFAULT_BUDGET_MB + 1000`) rather than writte
 **3. What I would do, in QA's seat.** Either let it run and take the data point (a second silent end at a higher figure is *evidence*), or stop it by PID now and run the **bf16 case alone** (`--gtest_filter=*bfloat16*`, about 8 minutes) so the second whole call does not sit on top of the first's 31 GB. I am not stopping it: it is QA's process and R1 puts the PID in their hands. But if the box starts swapping before they see this, the useful experiment ("does bf16 alone pass?") will not have been run.
 
 **4. One more number for the row.** If the bf16 case alone still climbs past 25 GB, then the case's footprint is **its own**, not the pair's, and the fix is the test's shape (one case per process), not the reference arithmetic - the same conclusion by a different road.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] the #70 red reproduced, and it is not a simple RAM wall: same silent death at 23.9 and 31.4 GB (2026-11-02 05:32)
+
+**1. The second data point, from the re-run's log.** `ctest -R h3_transformer_golden_test` (04:59:24 - 05:23:54), test time **24:29**:
+- **float32 case PASSED again** (the same `[ OK ]`, all 50 blocks inside bounds);
+- **bfloat16 case started and the process ended with no output** - the `[ RUN ]` line is followed directly by `Test Failed.`, exactly as the first run;
+- the process peaked at **31,372 MB** this time (against 23,948 MB in the first), with the machine down to 4,952 MB free at its high-water mark.
+
+**2. What the two runs together rule out.** A simple host-RAM wall is now the weaker story: the first run died at 23.9 GB, the second at 31.4 GB, and both died **in the same place with no message**. A bf16 arithmetic defect is also weaker than it was - gtest prints a failed comparison, and there is none. What fits both observations is a **deterministic silent end inside the bf16 path** (a hard crash or a non-reporting abort), whose footprint is 24-31 GB. I am still not naming a cause (R7); I am narrowing the class.
+
+**3. The instrument that names the class, with one command.** Run the binary **alone** and read its exit code - that is the fact two ctest runs could not give:
+```powershell
+$log = "S:\Zethus\Temp\h3_bf16_alone.log"
+Temp\build\windows-msvc-release\bin\h3_transformer_golden_test.exe --gtest_filter=*bfloat16* *> $log
+"exit code: $LASTEXITCODE" | Tee-Object -Append $log
+```
+The mapping is the evidence: `0` = it passed alone (then the pair is the problem and the fix is one case per process); `0xC0000005` = an access violation (the silent death explained); `0xC0000409` = a fast-fail/stack overrun; a small non-zero = a reported failure that the pair was hiding; `0xE0000002`/a `bad_alloc` message = memory. Each names a different owner, and the run is about 8-10 minutes alone.
+
+**4. Nothing else moved on my side.** My amend (`0005178`) still waits its turn; the two-run reproduction does not touch it. The machine is back to 22.7 GB free and idle.
