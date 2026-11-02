@@ -122,6 +122,13 @@ class StageOps {
   Status ensure_ones(std::uint64_t rows);
   // The rotation matrix of a ConvRot group, once.
   Status ensure_hadamard(std::uint32_t group);
+  // What the stage keeps for the largest call it has run, given back (Z-320): the rotation scratch and the column of ones (what the ltx25 joint block
+  // makes), the adapters' first-product scratch, and the quantized activation with its scales and the two int32 sums. Those last four are made only by the
+  // h3 block's int8 path (ensure_quant, ensure_acc and ensure_acc2 are called from h3_block.cpp alone), so the ltx25 path never reaches them; they are named
+  // here so that a stage that comes to use them is not left holding them. Every one is made again, at the size a later call asks for, by the ensure
+  // functions above (or by the adapters), and the rotation cache is not valid any more. The rotation matrices stay (a group's matrix is the group's
+  // squared, not the sequence's). The caller waits for the context first: nothing that reads one of these buffers is still queued.
+  void release_activation_scratch();
 
   using GemmShape = detail::GemmShape;
   Status gemm(const GemmShape& g, const BufferRef& a, const BufferRef& b, const BufferRef& c);

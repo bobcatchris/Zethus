@@ -73,6 +73,20 @@ Status StageOps::ensure_ones(std::uint64_t rows) {
   return {};
 }
 
+void StageOps::release_activation_scratch() {
+  rotation.valid = false;  // the cache names a source and a rotated copy: both go, and the next call rotates again
+  rot.reset();
+  rot_elements = 0;
+  ones.reset();
+  ones_rows = 0;
+  qact.reset();
+  qscale.reset();
+  acc.reset();
+  acc2.reset();
+  qact_bytes = qscale_bytes = acc_bytes = acc2_bytes = 0;
+  branch_t.reset();
+}
+
 Status StageOps::ensure_hadamard(std::uint32_t group) {
   if (group == 0 || hadamard.count(group) != 0) return {};
   Result<std::vector<float>> matrix = regular_hadamard(group);

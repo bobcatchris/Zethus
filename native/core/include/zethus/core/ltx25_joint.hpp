@@ -335,6 +335,16 @@ class Ltx25JointBlock {
   // empty again.
   bool release_q6k_cache();
 
+  // The buffers the block's runs size by their tokens, given back (Z-320): the three stages' working buffers (the streams' states, the context, the
+  // modulation and the position tables, the attention's projections and scores, the feed-forward's hidden activations) and what the stages keep for the
+  // largest call they ran (the rotation scratch, the quantized activation and its sums, the adapters' scratch). For the caller whose last run is done and
+  // whose next use of the card needs the memory (the decodes that follow a job's last pass): the context is waited for first, then every one is freed.
+  // The weights are not touched, and a run after this makes the buffers again, at the size it asks for, and computes the same bits. A run that is handed
+  // its streams, its context or its tables "from the device" (BlockInputs::x_on_device and the others) relies on the buffers an earlier run left, so the
+  // first run after this is handed them from the host, as the first block of a model's pass is; one that is not is refused (Errc::Internal), as it is
+  // after any change of size. Safe with a prefetched set waiting: the standby sets are weights.
+  void release_scratch();
+
  private:
   struct Impl;
   explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);
@@ -504,6 +514,11 @@ class Ltx25JointModel {
   // follows (a job's decodes). Unlike release_bank it keeps nothing from filling again: a forward after it stages the Q6_K layers into caches that
   // start empty, and decodes the same bytes. Does nothing for a model without a resident block, or one whose block has a prefetched set waiting.
   void release_q6k_cache();
+
+  // The resident block's scratch (the working buffers its passes size by their tokens, Z-320), given back for the same caller as the cache above: a job's
+  // last pass is done and the decodes need the card. A forward after it makes the buffers again and computes the same bits. Does nothing for a model
+  // without a resident block, whose blocks are made for a pass and go when it ends.
+  void release_scratch();
 
   // What the run-ahead bound (BlockOptions::run_ahead_ms) has done in the model's forwards so far, the cancelled ones included.
   const RunAheadTotals& run_ahead_totals() const noexcept;

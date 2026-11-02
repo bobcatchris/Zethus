@@ -434,6 +434,8 @@ struct Ltx25JointBlock::Impl {
   void report_q6k_cache();
   // The caches given back (Z-268): see Ltx25JointBlock::release_q6k_cache.
   bool release_q6k_cache();
+  // The scratch given back (Z-320): see Ltx25JointBlock::release_scratch.
+  void release_scratch();
 
   // Streaming (ABI 1.10): see Ltx25JointBlock::prefetch.
   bool can_prefetch();
@@ -672,6 +674,20 @@ bool Ltx25JointBlock::Impl::release_q6k_cache() {
     ops->q6k_cache_release();
   }
   return true;
+}
+
+void Ltx25JointBlock::Impl::release_scratch() {
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  (void)cross.ctx->synchronize();  // nothing that reads or writes a scratch buffer is still on the device when it goes
+  // the buffers a run sizes by its tokens, in the three stages: a stage's own set (the streams' stand in the block's Scratch, the cross attention's in
+  // its own), what the attention scratches inside them hold, and what the stage ops keep for the largest call (rotation, quantization, adapters)
+  v.scratch = BlockImpl::Scratch{};
+  a.scratch = BlockImpl::Scratch{};
+  cross.scratch = CrossAttention::Scratch{};
+  for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
+    ops->release_activation_scratch();
+  }
 }
 
 // ------------------------------------------------------------------------------------------------------ streaming ahead
@@ -1040,6 +1056,8 @@ void Ltx25JointBlock::project_q6k_cache(std::uint32_t blocks) { impl_->project_q
 void Ltx25JointBlock::report_q6k_cache() { impl_->report_q6k_cache(); }
 
 bool Ltx25JointBlock::release_q6k_cache() { return impl_->release_q6k_cache(); }
+
+void Ltx25JointBlock::release_scratch() { impl_->release_scratch(); }
 
 Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
   BlockResult video_result, audio_result;

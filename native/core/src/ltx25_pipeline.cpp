@@ -44,6 +44,14 @@ bool release_q6k_before_decode() {
   return text == nullptr || *text == '\0' || std::strcmp(text, "0") != 0;
 }
 
+// Z-320: whether the model's scratch (the working buffers its passes size by their tokens: several GB at the stage 2 of a long clip) is given back
+// with the bank and the caches, before the decodes. On unless ZETHUS_SCRATCH_RELEASE is 0, on the same terms as ZETHUS_Q6K_RELEASE above: the A/B arm
+// in one build and the way back without a rebuild, a diagnostic and not a setting.
+bool release_scratch_before_decode() {
+  const char* text = std::getenv("ZETHUS_SCRATCH_RELEASE");
+  return text == nullptr || *text == '\0' || std::strcmp(text, "0") != 0;
+}
+
 // The family's scale factors (types.py VIDEO_SCALE_FACTORS) and audio latent rate: latent frames per
 // second of video = 16000 / 160 / 4 = 25.
 constexpr std::uint32_t kTimeScale = 8;
@@ -918,6 +926,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // decodes until the model went out of scope after them, in the memory the video decode asks for. The frees are those the model's destructor
   // would have made, made earlier; a cancel after this point has that many fewer to make. A checkpoint with no Q6_K layer has an empty cache: no-op.
   if (release_q6k_before_decode()) model->release_q6k_cache();
+  // and the scratch (Z-320): the buffers stage 2 sized by its tokens (several GB at a long clip: the 25,376 video tokens of 832x512 at 481 frames) are
+  // not read again either, and stood through the decodes, which ask for the card's memory, until the model went out of scope. The same frees, made
+  // earlier; a cancel after this point has that many fewer to make.
+  if (release_scratch_before_decode()) model->release_scratch();
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
     if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {

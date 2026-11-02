@@ -3713,6 +3713,137 @@ ZT_TEST(ltx25_joint, the_q6k_caches_are_given_back_on_request_and_the_block_fill
   ZT_CHECK(same_output(run_joint(block, data), want));
 }
 
+// Z-320: the buffers a block's runs size by their tokens are given back on request. A job's last pass is done and the decodes need the memory they hold
+// (several GB at the stage 2 of a long clip); the weights are not touched, so a run after the release is the run before it, in buffers made again of the
+// same sizes. What the block holds after the release is what it held before its first run (the three stages' working buffers, the attention's, and what
+// the stage ops keep for the largest call), a release of nothing frees nothing, and a release before any run is the same release.
+ZT_TEST(ltx25_joint, a_blocks_scratch_is_given_back_on_request_and_the_next_run_makes_it_again_with_the_same_bits) {
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 105);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = plugin_context();
+    RandomBlock video(shape.video, 91, false), audio(shape.audio, 92, true);
+    RandomCross cross(shape.video, shape.audio, shape.cross, 93);
+    Result<Ltx25JointBlock> made = make_block(ctx, shape, act, video, audio, cross);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointBlock& block = made.value();
+    const host::AllocationStats idle = ctx.allocation_stats();
+
+    // before any run there is nothing to give back
+    block.release_scratch();
+    ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, idle.live_buffers);
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, idle.live_bytes);
+
+    const JointBlockResult want = run_joint(block, data);
+    const host::AllocationStats used = ctx.allocation_stats();
+    ZT_CHECK(used.live_buffers > idle.live_buffers);
+    ZT_CHECK(used.live_bytes > idle.live_bytes);
+
+    // given back: every buffer the run made, and nothing else
+    block.release_scratch();
+    const host::AllocationStats released = ctx.allocation_stats();
+    ZT_CHECK_EQ(released.live_buffers, idle.live_buffers);
+    ZT_CHECK_EQ(released.live_bytes, idle.live_bytes);
+    block.release_scratch();  // nothing left: nothing to free
+    ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, released.live_buffers);
+
+    // what the release took is what a run handed its streams, context and tables "from the device" would rely on (what an earlier run left there): such a
+    // run is refused, as it is for a block that has run nothing since its buffers were made, and the block goes on from the host as it did
+    JointBlockInputs from_device = data.view();
+    from_device.video.x = {};
+    from_device.audio.x = {};
+    from_device.video.x_on_device = from_device.audio.x_on_device = true;
+    from_device.video.context = {};
+    from_device.audio.context = {};
+    from_device.video.context_on_device = from_device.audio.context_on_device = true;
+    from_device.video.cos = {};
+    from_device.video.sin = {};
+    from_device.audio.cos = {};
+    from_device.audio.sin = {};
+    from_device.video.tables_on_device = from_device.audio.tables_on_device = true;
+    from_device.video_cross.cos = {};
+    from_device.video_cross.sin = {};
+    from_device.audio_cross.cos = {};
+    from_device.audio_cross.sin = {};
+    from_device.video_cross.tables_on_device = from_device.audio_cross.tables_on_device = true;
+    ZT_CHECK_ERR_MSG(block.queue(from_device), Errc::Internal, "made for this run");
+
+    // the block runs what it ran, in buffers made again: the same count and the same bytes as after the first run, and the same bits
+    ZT_CHECK(same_output(run_joint(block, data), want));
+    ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, used.live_buffers);
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, used.live_bytes);
+
+    // and again, after a release in the middle of a sequence of runs
+    block.release_scratch();
+    ZT_CHECK(same_output(run_joint(block, data), want));
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, used.live_bytes);
+  }
+}
+
+// Z-320, the model's: after the last pass the resident block's scratch goes with the bank (which the pipeline gives back first), and a pass that follows
+// (of the size it had or of another) makes the buffers again and computes the same bits.
+ZT_TEST(ltx25_joint, the_models_scratch_is_given_back_after_the_last_pass_and_a_later_pass_makes_it_again_with_the_same_bits) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 3;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 181);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 183, 3, 7);  // another size of sequence
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = plugin_context();
+      RandomJoint weights(dims, 179, int8);
+      const StreamedReferences want = streamed_references(ctx, dims, act, weights, data, other);
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+
+      Result<JointResult> first = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(first);
+      ZT_CHECK(same_bits(first.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(first.value().audio_velocity, want.first.audio_velocity));
+
+      // as the pipeline does it after its last pass: the bank, then the scratch
+      model.value().release_bank();
+      const host::AllocationStats held = ctx.allocation_stats();
+      model.value().release_scratch();
+      const host::AllocationStats given = ctx.allocation_stats();
+      ZT_CHECK(given.live_buffers < held.live_buffers);
+      ZT_CHECK(given.live_bytes < held.live_bytes);
+      std::printf("  the model's scratch: %llu buffers, %llu bytes given back\n", static_cast<unsigned long long>(held.live_buffers - given.live_buffers),
+                  static_cast<unsigned long long>(held.live_bytes - given.live_bytes));
+      model.value().release_scratch();  // nothing left
+      ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, given.live_buffers);
+
+      // the passes after it, the same bits as the model's passes without a release. The bank is closed for good now, so these passes stream the blocks
+      // through the block's standby set, which the first of them makes and keeps (weights, not scratch). The first size again, given back as the
+      // pipeline does: what the model holds after it is the baseline of the rest.
+      Result<JointResult> warm = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(warm);
+      ZT_CHECK(same_bits(warm.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(warm.value().audio_velocity, want.first.audio_velocity));
+      model.value().release_bank();
+      model.value().release_scratch();
+      const host::AllocationStats baseline = ctx.allocation_stats();
+
+      // another size, the larger (the buffers are made for it), and given back: the model holds what it held after the smaller and not a byte more,
+      // whatever pass it ran. A buffer a stage keeps for the largest call it has made (the quantized activation and its sums, the rotation scratch, the
+      // adapters') would be there, at the size of the larger.
+      Result<JointResult> second = model.value().run(other.view(), false);
+      ZT_REQUIRE_OK(second);
+      ZT_CHECK(same_bits(second.value().video_velocity, want.second.video_velocity));
+      ZT_CHECK(same_bits(second.value().audio_velocity, want.second.audio_velocity));
+      model.value().release_bank();
+      model.value().release_scratch();
+      ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, baseline.live_buffers);
+      ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, baseline.live_bytes);
+
+      // and the first size again, after the larger one's release: made again at its own size
+      Result<JointResult> third = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(third);
+      ZT_CHECK(same_bits(third.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(third.value().audio_velocity, want.first.audio_velocity));
+    }
+  }
+}
+
 // A block's work queued and then waited for is the block's run; a run that takes its streams from the device (the block before's output, the context,
 // the tables) is the run that was handed them again; the copies that bring the small per-block vectors up are ordered by the marks.
 ZT_TEST(ltx25_joint, a_block_run_in_two_parts_and_fed_from_the_device_is_the_block_run_whole) {
@@ -4289,6 +4420,67 @@ ZT_TEST(ltx25_joint, adapters_ride_in_the_resident_banks_slots_and_give_the_same
         ZT_CHECK_EQ(run.value().blocks_from_bank, pass == 1 ? std::uint32_t{0} : blocks);
         ZT_CHECK(run.value().bank_bytes > plain_bytes);
       }
+    }
+  }
+}
+
+// The adapters' temporary is a stage's scratch too: a model that serves a LoRA makes one for the low-rank branch of every adapted site, as large as the
+// largest call it has served, and the release that follows the last pass gives it back with the rest. The sequence of the test above on an adapted model:
+// what the model holds after a larger pass and its release is what it held after the smaller one, not a byte more, and a later pass makes it again.
+ZT_TEST(ltx25_joint, an_adapted_models_branch_scratch_is_given_back_with_the_rest_and_a_later_pass_makes_it_again_with_the_same_bits) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 197);
+  const ModelData other = make_model_data(dims, 0.5F, 0.8F, 199, 3, 7);  // another size of sequence
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = plugin_context();
+      RandomJoint weights(dims, 201, int8);
+      Adapters adapters;
+      populate(adapters, dims, kEverySite, 3000);
+      AdaptedJointSource adapted(weights, adapters);
+      const StreamedReferences want = streamed_references(ctx, dims, act, adapted, data, other);
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, adapted, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+
+      Result<JointResult> first = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(first);
+      ZT_CHECK(same_bits(first.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(first.value().audio_velocity, want.first.audio_velocity));
+
+      // as the pipeline does it after its last pass: the bank, then the scratch
+      model.value().release_bank();
+      const host::AllocationStats held = ctx.allocation_stats();
+      model.value().release_scratch();
+      const host::AllocationStats given = ctx.allocation_stats();
+      ZT_CHECK(given.live_buffers < held.live_buffers);
+      ZT_CHECK(given.live_bytes < held.live_bytes);
+
+      // the bank is closed for good, so the passes after it stream through the block's standby set (weights and the adapters' slots), which the first of
+      // them makes and keeps. The smaller size again, given back, is the baseline.
+      Result<JointResult> warm = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(warm);
+      ZT_CHECK(same_bits(warm.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(warm.value().audio_velocity, want.first.audio_velocity));
+      model.value().release_bank();
+      model.value().release_scratch();
+      const host::AllocationStats baseline = ctx.allocation_stats();
+
+      // the larger size, given back: the model holds what it held after the smaller and not a byte more. The adapters' temporary, made for the larger
+      // call and kept, would be there.
+      Result<JointResult> second = model.value().run(other.view(), false);
+      ZT_REQUIRE_OK(second);
+      ZT_CHECK(same_bits(second.value().video_velocity, want.second.video_velocity));
+      ZT_CHECK(same_bits(second.value().audio_velocity, want.second.audio_velocity));
+      model.value().release_bank();
+      model.value().release_scratch();
+      ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, baseline.live_buffers);
+      ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, baseline.live_bytes);
+
+      Result<JointResult> third = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(third);
+      ZT_CHECK(same_bits(third.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK(same_bits(third.value().audio_velocity, want.first.audio_velocity));
     }
   }
 }

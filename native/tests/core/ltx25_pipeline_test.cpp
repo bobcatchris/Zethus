@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -1024,6 +1025,39 @@ class CountingMock {
   }
 };
 
+// One environment variable for a scope, put back to what it was (or removed) after it. The pipeline reads its switches when it reaches them, so a
+// variable set after the runner is built is enough.
+class EnvScope {
+ public:
+  EnvScope(const char* name, const char* value) : name_(name) {
+    if (const char* held = std::getenv(name)) {
+      had_ = true;
+      before_ = held;
+    }
+    put(value);
+  }
+  ~EnvScope() { put(had_ ? before_.c_str() : ""); }
+  EnvScope(const EnvScope&) = delete;
+  EnvScope& operator=(const EnvScope&) = delete;
+
+ private:
+  void put(const char* value) const {
+#if defined(_WIN32)
+    (void)_putenv_s(name_.c_str(), value);  // an empty value removes the variable
+#else
+    if (*value == '\0') {
+      unsetenv(name_.c_str());
+    } else {
+      setenv(name_.c_str(), value, 1);
+    }
+#endif
+  }
+
+  std::string name_;
+  std::string before_;
+  bool had_{false};
+};
+
 // The tiny job of the runs above, with a work directory of its own.
 PipelineJob tiny_job(const StagedText& text, const std::vector<float>& sigmas_1, const std::vector<float>& sigmas_2, const std::string& tag) {
   PipelineJob job;
@@ -1118,6 +1152,51 @@ ZT_TEST(ltx25_pipeline, a_plugin_that_does_not_count_gives_no_sample_at_all) {
   Result<PipelineResult> done = runner.run(tiny_job(text, sigmas_1, sigmas_2, "uncounted"), callbacks);
   ZT_REQUIRE_OK(done);
   ZT_CHECK_EQ(samples, std::size_t{0});  // never a zero in the place of a reading
+}
+
+// Z-320: the model's token-proportional scratch is given back right after the last pass, so the video decode starts without it. What the plugin holds
+// when the decode phase opens is read from the counting mock: the run with ZETHUS_SCRATCH_RELEASE=0 (the old path) holds more than the default run, by
+// what the scratch was, and both make the same two latents, because the next call makes the buffers again and never reads stale ones.
+ZT_TEST(ltx25_pipeline, the_models_scratch_is_given_back_before_the_decodes_and_the_switch_keeps_it) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  CountingMock counting;
+  RunFixture fixture;
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+
+  struct Reading {
+    double live_at_decode_mb{-1.0};
+    std::vector<std::vector<std::uint8_t>> latents;
+  };
+  const auto run_with = [&](const char* release_switch, const std::string& tag) {
+    EnvScope scope("ZETHUS_SCRATCH_RELEASE", release_switch);
+    host::Context ctx = mock_context();
+    Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+    ZT_REQUIRE_OK(projection);
+    Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+    Reading reading;
+    PipelineCallbacks callbacks;
+    callbacks.device_memory = [&reading](const DeviceMemorySample& s) {
+      if (s.phase != nullptr && std::string_view(s.phase) == "vae_decode") reading.live_at_decode_mb = s.live_mb;
+    };
+    Result<PipelineResult> done = runner.run(tiny_job(text, sigmas_1, sigmas_2, tag), callbacks);
+    ZT_REQUIRE_OK(done);
+    for (const std::filesystem::path& latent : done->latent_frames) reading.latents.push_back(zt::read_file(latent));
+    return reading;
+  };
+
+  const Reading given_back = run_with("", "scratch_default");  // unset: the default, on
+  const Reading kept = run_with("0", "scratch_kept");
+  ZT_REQUIRE(given_back.live_at_decode_mb >= 0.0);
+  ZT_REQUIRE(kept.live_at_decode_mb >= 0.0);
+  ZT_CHECK(given_back.live_at_decode_mb < kept.live_at_decode_mb);
+  std::printf("  held when the video decode opens: %.4f MB with the scratch given back, %.4f MB with ZETHUS_SCRATCH_RELEASE=0\n", given_back.live_at_decode_mb,
+              kept.live_at_decode_mb);
+  ZT_REQUIRE_EQ(given_back.latents.size(), std::size_t{2});
+  ZT_REQUIRE_EQ(kept.latents.size(), std::size_t{2});
+  ZT_CHECK(given_back.latents[0] == kept.latents[0]);
+  ZT_CHECK(given_back.latents[1] == kept.latents[1]);
 }
 
 ZT_TEST(ltx25_pipeline, the_exit_is_timed_around_the_transformers_free_and_changes_nothing) {
