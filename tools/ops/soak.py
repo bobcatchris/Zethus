@@ -372,7 +372,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
         "idle_dedicated_mb": None, "free_ram_mb": None, "free_disk_mb": None, "gateway_job": None, "gateway_job_source": None,
         "core_shared_peak_mb": None, "core_dedicated_peak_mb": None, "core_judged_excess_mb": None, "core_samples": None,
-        "desktop_dedicated_mb": None,
+        "adapter_dedicated_before_mb": None,
     }
     if receipt:
         rec["execution_mode"] = receipt.get("execution_mode") or nested(receipt, "result", "execution_mode")
@@ -381,7 +381,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         # Z-249's memory judgment says a verdict names the desktop it rides on. The receipt already carries it at
         # dispatch (vram.adapter_before); this lifts it into the job record so the checkpoint and the final can name
         # the desktop rather than leaving it in each receipt for a reader to find.
-        rec["desktop_dedicated_mb"] = nested(receipt, "vram", "adapter_before", "dedicated_mb")
+        rec["adapter_dedicated_before_mb"] = nested(receipt, "vram", "adapter_before", "dedicated_mb")
         rec["end_to_end_s"] = nested(receipt, "timing", "end_to_end_s")
         rec["denoise_ms"], rec["denoise_source"] = denoise_measurement(receipt)
         # the timeline window beside the winning figure (ZCode-2's note on the same fix): the phase total
@@ -539,6 +539,7 @@ class LiveStack:
     def __init__(self, root: Path, python: str, base: str, core_bin: Path | None, ckpts_dir: str | None, attach: bool, log_dir: Path):
         self.root, self.python, self.base, self.core_bin, self.ckpts_dir, self.attach, self.log_dir = root, python, base.rstrip("/"), core_bin, ckpts_dir, attach, log_dir
         self.core: subprocess.Popen | None = None
+        self._gateway_pid: int | None = None   # Z-301 (b): the gateway this run started, found once and kept
         self.port = int(re.search(r":(\d+)$", self.base).group(1)) if re.search(r":(\d+)$", self.base) else 31100
 
     def child_env(self) -> dict[str, str]:
@@ -628,22 +629,38 @@ class LiveStack:
             return s.connect_ex(("127.0.0.1", self.port)) == 0
 
     def stack_pids(self) -> dict:
-        """The pids this harness started: the core's and whoever listens on the gateway's port.
+        """The pids this harness started: the core's and the gateway listening on its port.
 
         msg-126 section 0: a discarded launch must be stopped by PID, not by name (R1). A hard kill of this process runs
-        no `finally`, so the state file is where the next hand finds the two pids it must stop.
+        no `finally`, so the state file and the `stack_pids.json` beside the logs are where the next hand finds the pids
+        it must stop. In `--attach` mode nothing was started here, so this names **nothing** rather than the port's
+        listener: a discarder must never stop a stack that belongs to another lane.
         """
-        pids = {"core": self.core.pid if self.core is not None else None, "gateway": None}
-        try:
-            import psutil
-            for conn in psutil.net_connections(kind="tcp"):
-                laddr = getattr(conn, "laddr", None)
-                if laddr and laddr.port == self.port and conn.status == psutil.CONN_LISTEN and conn.pid:
-                    pids["gateway"] = conn.pid
-                    break
-        except Exception:                                         # noqa: BLE001 - evidence, never a gate
-            pass
-        return pids
+        if self.attach:
+            return {"core": None, "gateway": None, "attached": True}
+        if self._gateway_pid is None:
+            try:
+                import psutil
+                for conn in psutil.net_connections(kind="tcp"):
+                    laddr = getattr(conn, "laddr", None)
+                    if laddr and laddr.port == self.port and conn.status == psutil.CONN_LISTEN and conn.pid:
+                        self._gateway_pid = conn.pid
+                        break
+            except Exception:                                     # noqa: BLE001 - evidence, never a gate
+                pass
+        return {"core": self.core.pid if self.core is not None else None, "gateway": self._gateway_pid, "attached": False}
+
+    def _write_stack_pids(self) -> None:
+        """Write the started pids beside the logs at each step, not only after the stack is up (Z-301 (b)).
+
+        `stack.start()` can run about 200 s (60 s core, 120 s gateway, 20 s handshake); a hard kill inside it would leave
+        a state file that predates the pids. This file is written the moment each pid exists, so the next hand can stop
+        what this run started without stopping anything else (R1).
+        """
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        body = dict(self.stack_pids())
+        body["written_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        write_atomic(self.log_dir / "stack_pids.json", json.dumps(body, indent=1) + "\n")
 
     def core_alive(self) -> bool:
         # In attach mode the core is not our child, so the gateway's field is the only reading; it must be the
@@ -684,6 +701,8 @@ class LiveStack:
         err = open(self.log_dir / "core_stderr.log", "wb")
         self.core = subprocess.Popen([str(self.core_bin / "zethus-core.exe"), "serve", "--backend", "hip", "--plugin-dir", str(self.core_bin)],
                                      stdout=out, stderr=err, env=env, cwd=self.root, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self._gateway_pid = None
+        self._write_stack_pids()
         for _ in range(60):
             time.sleep(1.0)
             if self.core.poll() is not None:
@@ -696,6 +715,7 @@ class LiveStack:
         proc = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "ops" / "start_backend.ps1")], cwd=self.root, env=genv,
                               capture_output=True, text=True)
         (self.log_dir / "gateway_start.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        self._write_stack_pids()
         if proc.returncode != 0:
             return False, f"start_backend.ps1 exited {proc.returncode}"
         for _ in range(120):
@@ -716,14 +736,17 @@ class LiveStack:
     def stop(self) -> None:
         if self.attach:
             return
-        try:
-            import psutil
-            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                cmd = " ".join(proc.info.get("cmdline") or [])
-                if proc.info.get("name", "").lower().startswith("python") and re.search(r"uvicorn app\.main", cmd):
-                    subprocess.run(["taskkill", "/PID", str(proc.info["pid"]), "/T", "/F"], capture_output=True)
-        except Exception:                                         # noqa: BLE001
-            pass
+        # R1: stop the PID this run started, never every python on the machine whose command line says uvicorn. A sweep
+        # by name would stop another lane's gateway on another port; the recorded pid with /T takes this gateway and its
+        # worker down. If the pid was never found, say so and leave it - the next preflight's "port already listening"
+        # refuses the run rather than a by-name cleanup guessing (Z-301 (b), Cursor's review item 3(iii)).
+        gateway_pid = self._gateway_pid
+        if gateway_pid is None:
+            gateway_pid = self.stack_pids().get("gateway")
+        if gateway_pid is None:
+            print("[stack] the gateway pid was never recorded; not stopping anything by name (R1)")
+        else:
+            subprocess.run(["taskkill", "/PID", str(gateway_pid), "/T", "/F"], capture_output=True)
         if self.core is not None and self.core.poll() is None:
             self.core.terminate()
             try:
@@ -1125,7 +1148,7 @@ class Soak:
         peaks = [j["peak_dedicated_mb"] for j in window_jobs if isinstance(j["peak_dedicated_mb"], (int, float))]
         rams = [j["free_ram_mb"] for j in window_jobs if isinstance(j["free_ram_mb"], (int, float))]
         disks = [j["free_disk_mb"] for j in window_jobs if isinstance(j.get("free_disk_mb"), (int, float))]
-        desks = [j["desktop_dedicated_mb"] for j in window_jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))]
+        adapters = [j["adapter_dedicated_before_mb"] for j in window_jobs if isinstance(j.get("adapter_dedicated_before_mb"), (int, float))]
         core = self.env.stack.core_info()
         body = {
             "schema": SCHEMA_CHECKPOINT, "run_id": self.run_id, "shakedown": self.shakedown, "partial": partial, "counts_as_soak": self.counts_as_soak(),
@@ -1138,9 +1161,8 @@ class Soak:
             "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in window_jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in window_jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
-            "desktop_dedicated_mb": {"min": min([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None), "max": max([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None)},
             "free_ram_mb_min": min(rams) if rams else None, "free_disk_mb_min": min(disks) if disks else None, "staging_dirs": staging_left,
-            "desktop_dedicated_mb": {"min": min(desks) if desks else None, "max": max(desks) if desks else None}, "per_workload": per, "findings": new_findings,
+            "adapter_dedicated_before_mb": {"min": min(adapters) if adapters else None, "max": max(adapters) if adapters else None}, "per_workload": per, "findings": new_findings,
             "findings_total": len(self.findings), "core": {"alive": self.env.stack.core_alive(), "built_from": core.get("built_from"), "fresh": core.get("fresh")},
             "lease": self.env.lease.holder(), "created": self.env.clock.iso(), "prev_sha256": self.last_checkpoint_sha,
         }
@@ -1190,7 +1212,6 @@ class Soak:
             "core_judged_excess_mb_max": max([j["core_judged_excess_mb"] for j in self.jobs if isinstance(j["core_judged_excess_mb"], (int, float))], default=None),
             "core_shared_peak_mb_max": max([j["core_shared_peak_mb"] for j in self.jobs if isinstance(j["core_shared_peak_mb"], (int, float))], default=None),
             "memory_scope": MEMORY_SCOPE,
-            "desktop_dedicated_mb": {"min": min([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None), "max": max([j.get("desktop_dedicated_mb") for j in self.jobs if isinstance(j.get("desktop_dedicated_mb"), (int, float))], default=None)},
             "findings": self.findings, "checkpoints": self.checkpoint_files, "chain_head_sha256": self.last_checkpoint_sha,
             "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None),
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
@@ -1401,6 +1422,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
-

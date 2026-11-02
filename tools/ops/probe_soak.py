@@ -1312,17 +1312,52 @@ def group_g() -> None:
     proc = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "soak.py"), "--plan", str(plan_path), "--agent", ""],
                           cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     check("G1 a real run without an explicit --agent is refused before anything starts",
-          proc.returncode == 2 and "--agent is required" in (proc.stdout + proc.stderr),
-          f"exit {proc.returncode}: {(proc.stdout + proc.stderr).strip()[-160:]}")
+          proc.returncode == soak.EXIT_USAGE and "--agent is required" in (proc.stdout + proc.stderr),
+          f"exit {proc.returncode} (want {soak.EXIT_USAGE}): {(proc.stdout + proc.stderr).strip()[-160:]}")
     r = drive("g2")
     state = json.loads((r.dir / "state.json").read_text(encoding="utf-8"))
     check("G2 the state file names the pids a discarder must stop (R1)",
           state.get("stack") == {"core": 4242, "gateway": 1234}, str(state.get("stack")))
     check("G3 the final receipt names the same pids", r.final.get("stack") == {"core": 4242, "gateway": 1234}, str(r.final.get("stack")))
-    check("G4 the final names the desktop its verdict rides on (Z-249 judgment)", (r.final.get("desktop_dedicated_mb") or {}).get("max") == 4000.0, str(r.final.get("desktop_dedicated_mb")))
+    check("G4 the final names the adapter counter its verdict rides on (Z-249 judgment)",
+          (r.final.get("adapter_dedicated_before_mb") or {}).get("max") == 4000.0, str(r.final.get("adapter_dedicated_before_mb")))
+    # G6: the real method, not the fake's constants (Cursor's review item 6): attach names nothing (a discarder must
+    # never stop another lane's stack), and the listener lookup works or degrades to the core only.
+    import types
+    attached = soak.LiveStack(ROOT, sys.executable, "http://127.0.0.1:31100", None, None, True, SCRATCH / "g6")
+    got_attach = attached.stack_pids()
+    check("G6 the real stack_pids names nothing in --attach mode (another lane's stack is not ours to stop)",
+          got_attach.get("attached") is True and got_attach.get("core") is None and got_attach.get("gateway") is None, str(got_attach))
+    managed = soak.LiveStack(ROOT, sys.executable, "http://127.0.0.1:31100", None, None, False, SCRATCH / "g6b")
+    import psutil
+    real_net = psutil.net_connections
+    try:
+        psutil.net_connections = lambda *a, **k: [types.SimpleNamespace(laddr=types.SimpleNamespace(port=31100), status=psutil.CONN_LISTEN, pid=1234)]
+        got_lookup = managed.stack_pids()
+        check("G6 the real stack_pids finds the gateway by its port", got_lookup.get("gateway") == 1234, str(got_lookup))
+        managed._gateway_pid = None
+        psutil.net_connections = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no counters"))
+        got_none = managed.stack_pids()
+        check("G6 and degrades to no gateway pid when the counters cannot be read, never to a guess", got_none.get("gateway") is None, str(got_none))
+    finally:
+        psutil.net_connections = real_net
+
     check("G5 every job row carries free disk on the soak disk beside free RAM (Z-301 c / msg-130)",
           bool(r.jobs()) and all(isinstance(j.get("free_disk_mb"), (int, float)) and isinstance(j.get("free_ram_mb"), (int, float)) for j in r.jobs()),
           str([(j.get("free_ram_mb"), j.get("free_disk_mb")) for j in r.jobs()[:3]]))
+
+    # G7: a run that crosses 3,600 s active writes a checkpoint, and it carries the free-disk minimum beside free RAM
+    long = {wid: 4000.0 for wid in ("ltx25-short", "h3-short", "h3-fasth3-omni-short", "qwen21-turbo-1024", "wan22")}
+    r7 = drive("g7", seconds=long)
+    ck = r7.dir / "checkpoint_000.json"
+    check("G7 the first checkpoint exists for a run that crosses 3,600 s", ck.is_file(), str(sorted(p.name for p in r7.dir.glob("checkpoint_*.json"))))
+    if ck.is_file():
+        body = json.loads(ck.read_text(encoding="utf-8"))
+        check("G7 the checkpoint reports free_disk_mb_min beside free_ram_mb_min",
+              isinstance(body.get("free_disk_mb_min"), (int, float)) and isinstance(body.get("free_ram_mb_min"), (int, float)), str(body.get("free_disk_mb_min")))
+        check("G8 the checkpoint carries the adapter counter under one key (no dead duplicate)",
+              isinstance((body.get("adapter_dedicated_before_mb") or {}).get("max"), (int, float)) and "desktop_dedicated_mb" not in body,
+              str((body.get("adapter_dedicated_before_mb"), "desktop" in str(body))))
 
 
 def main() -> int:
@@ -1335,7 +1370,9 @@ def main() -> int:
     SCRATCH.mkdir(parents=True)
     t0 = time.time()
     groups = {"A": group_a, "B": group_b, "C": group_c, "D": group_d, "E": group_e, "F": group_f, "G": group_g}
-    for letter in args.only.upper():
+    # No --only means every group: a probe that runs nothing when called bare is a vacuous pass, and the landing
+    # gates call it bare (Cursor's review of Z-301: the new group "never runs by default"). --only still selects.
+    for letter in (args.only.upper() or "".join(groups)):
         groups[letter]()
     passed = len([r for r in results if r["ok"]])
     failed_n = len(results) - passed
@@ -1352,8 +1389,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
-
-
-
