@@ -18,6 +18,12 @@ in QA's leased window, one leg at a time. Three legs, each judged from receipts:
                    request to job_released) with `lag_source == "ws_event"` (QA's gate
                    rule, Z-256 row 2026-10-31), judged spill 0.0.
 
+A QUALIFICATION PASS RUNS THE DEFAULT SEQUENCE ONLY (Argon msg-132 ruling 2(a)). The switching leg is judged against the six jobs it was
+asked for, A, B, C, A, B, C, so a run that lost jobs reads RED and a record that says "six jobs" is a record the judge checked as six. A custom
+--sequence (and --allow-stale-core, which its own help always called "a look, never the pass") makes the run a DIAGNOSTIC: the receipt is filed
+as <stamp>_z256_diagnostic_pass|fail.json, carries schema zethus.z256-diagnostic/v1, "diagnostic": true and a verdict that says "not a
+qualification pass", and it cannot close a Z-256 criterion. A --sequence equal to the default is the default run.
+
 The judges below are pure functions over receipt dicts so probe_qualification_pass.py
 can feed them fixtures shaped like the producers' own receipts
 (run_generation_test.py writes receipt["cancel"]["seconds_to_terminal_event"] and
@@ -497,6 +503,19 @@ def run_gpu_legs(rt, legs, cells: dict, sequence, cancel_at: str, stamp: str) ->
 
 
 # ---------------------------------------------------------------- the command
+def diagnostic_reasons(gpu_legs, sequence, allow_stale_core: bool = False) -> list[str]:
+    """Why a run is not a qualification pass (Argon msg-132 ruling 2(a)); an empty list means it is the pass.
+
+    The switching leg qualifies only on the default sequence, the six jobs the judge is asked to check, and a GPU leg qualifies only on a core that was checked fresh.
+    A --sequence that is not the default, and --allow-stale-core, make the run a diagnostic: it is filed and named as one and cannot close a Z-256 criterion."""
+    reasons = []
+    if "switching" in gpu_legs and list(sequence) != list(SEQUENCE):
+        reasons.append(f"a custom --sequence ({', '.join(sequence) or 'empty'}) instead of the default six jobs ({', '.join(SEQUENCE)})")
+    if gpu_legs and allow_stale_core:
+        reasons.append("--allow-stale-core accepted a core that was not checked fresh")
+    return reasons
+
+
 def parse_args(argv: list[str]):
     ap = argparse.ArgumentParser(prog="qualification_pass.py", description="Z-256 qualification pass: fault suites, model switching and the cancel number, judged from receipts")
     ap.add_argument("legs", nargs="*", help="fault-suites, switching and/or cancel (none named: fault-suites alone)")
@@ -508,9 +527,11 @@ def parse_args(argv: list[str]):
     ap.add_argument("--python", default=sys.executable, help="the interpreter for the gateway and the runner (the ROCm one)")
     ap.add_argument("--gateway", default="http://127.0.0.1:31100")
     ap.add_argument("--attach", action="store_true", help="use a stack someone else started (soak.py's --attach): nothing is started or stopped")
-    ap.add_argument("--allow-stale-core", action="store_true", help="accept a core that is not fresh: a look, never the pass")
+    ap.add_argument("--allow-stale-core", action="store_true", help="accept a core that is not fresh: a look, never the pass (the receipt is filed as a diagnostic)")
     ap.add_argument("--plan", default=str(SOAK_PLAN), help="the soak plan whose frozen workloads are the cells")
-    ap.add_argument("--sequence", default=",".join(SEQUENCE), help="the switching order, comma separated cell ids (default: A,B,C,A,B,C - each cell cold, then warm)")
+    ap.add_argument("--sequence", default=None,
+                    help="DIAGNOSTIC: a switching order other than the default (" + ",".join(SEQUENCE) + ": each cell cold, then warm) makes the run a diagnostic; "
+                         "its receipt names itself not a qualification pass and cannot close a Z-256 criterion")
     ap.add_argument("--cancel-at", default=CANCEL_AT, help="the runner's STATUS:STEP trigger for the cancel runs")
     args = ap.parse_args(argv)
     unknown = [leg for leg in args.legs if leg not in LEGS]
@@ -530,13 +551,16 @@ def main(argv: list[str], *, lock=LOCK, receipts=RECEIPTS, out_root=OUT_ROOT, ru
     args = parse_args(argv[1:])
     legs = list(args.legs) or ["fault-suites"]
     gpu_legs = [leg for leg in GPU_LEGS if leg in legs]
-    sequence = [s.strip() for s in args.sequence.split(",") if s.strip()]
+    sequence = list(SEQUENCE) if args.sequence is None else [s.strip() for s in args.sequence.split(",") if s.strip()]
+    reasons = diagnostic_reasons(gpu_legs, sequence, args.allow_stale_core)
     if args.dry_run:
         print("Z-256 qualification pass (authored 2026-11-01, unexecuted in the soak window)")
         print("  leg fault-suites (CPU): " + ", ".join(n for n, _ in FAULT_SUITES))
         print(f"  leg switching (GPU, leased): {' -> '.join(sequence)}; one core and one gateway started by the pass, each job the soak's own runner and record")
         print(f"  leg cancel (GPU, leased): cancel per cell ({', '.join(CELLS)}) at {args.cancel_at}, law {CANCEL_LAW_S} s on ws_event, judged spill 0.0")
         print("  GPU legs need --agent (the lease holder), --core-bin, --ckpts-dir and --python (the ROCm interpreter)")
+        if reasons:
+            print("  NOT A QUALIFICATION PASS: " + "; ".join(reasons) + " (the receipt would be filed as a diagnostic)")
         return EXIT_PASS
     if args.preflight_only and not gpu_legs:
         print("[preflight] nothing to check: only the GPU legs have a preflight")
@@ -559,6 +583,8 @@ def main(argv: list[str], *, lock=LOCK, receipts=RECEIPTS, out_root=OUT_ROOT, ru
         if unknown:
             print(f"[refused] the switching sequence names cells the pass does not run: {', '.join(unknown)} (the cells are {', '.join(CELLS)})")
             return EXIT_REFUSED
+    if reasons:
+        print("[diagnostic] NOT A QUALIFICATION PASS: " + "; ".join(reasons) + "; this run's receipt is filed as a diagnostic")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     rt = None
     if gpu_legs:
@@ -586,15 +612,22 @@ def main(argv: list[str], *, lock=LOCK, receipts=RECEIPTS, out_root=OUT_ROOT, ru
     ok = bool(results) and all(r.get("ok") for r in results)
     stack_failed = any(r.get("leg") == "stack" and not r.get("ok") for r in results)
     Path(receipts).mkdir(parents=True, exist_ok=True)
-    out = Path(receipts) / f"{stamp}_z256_qualification_{'pass' if ok else 'fail'}.json"
-    doc = {"schema": "zethus.z256-qualification/v1", "ok": ok, "legs": legs, "results": results, "agent": args.agent or None, "stamp": stamp,
+    kind = "diagnostic" if reasons else "qualification"
+    out = Path(receipts) / f"{stamp}_z256_{kind}_{'pass' if ok else 'fail'}.json"
+    verdict = "PASS" if ok else "FAIL"
+    if reasons:
+        verdict = f"DIAGNOSTIC {verdict} - not a qualification pass: " + "; ".join(reasons)
+    doc = {"schema": f"zethus.z256-{kind}/v1", "ok": ok, "diagnostic": bool(reasons), "not_a_qualification_pass": reasons, "verdict": verdict,
+           "legs": legs, "results": results, "agent": args.agent or None, "stamp": stamp,
            "started": begun, "finished": time.strftime("%Y-%m-%dT%H:%M:%S"), "sequence": sequence if "switching" in gpu_legs else None,
            "cancel_at": args.cancel_at if "cancel" in gpu_legs else None, "plan_sha256": plan_sha, "argv": argv[1:],
            "core": safe(rt.core_info) if rt is not None else None, "denoise_sources": denoise_sources(results)}
     out.write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
     for wid, sources in doc["denoise_sources"].items():
         print(f"  denoise figure of {wid}: {', '.join(sources)}")
-    print(f"[{'PASS' if ok else 'FAIL'}] {len(results)} result(s); receipt {out}")
+    print(f"[{'DIAGNOSTIC ' if reasons else ''}{'PASS' if ok else 'FAIL'}] {len(results)} result(s); receipt {out}")
+    if reasons:
+        print("  NOT A QUALIFICATION PASS: " + "; ".join(reasons) + "; this receipt cannot close a Z-256 criterion")
     if crashed:
         return EXIT_CRASH
     if stack_failed:

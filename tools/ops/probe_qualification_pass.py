@@ -7,7 +7,10 @@ run_generation_test.py writes receipt["cancel"] = {"seconds_to_terminal_event",
 denoise_ms. Mutants: an over-law cancel, a harness-stamped (non-ws_event) lag, a missing
 cancel block, a switch that never returns, a spilling job, a six-job switch in the wrong order
 (A A B B C C), a cold or warm visit with no denoise figure, a leg that lost jobs (five, or
-three) - each must go RED.
+three) - each must go RED. The command's naming (Argon msg-132 ruling 2(a)) is checked end to end
+too: a custom --sequence (a short A, B, A or the cells in another order) and --allow-stale-core are
+filed and named as diagnostics, the default sequence (even typed out) as the qualification receipt,
+and the judge's claim is the six jobs on a default run.
 
 The wiring (Cursor, Argon msg-128 section 3 (ii)) is checked the way tools/ops/probe_soak.py
 checks the soak: the legs run against a scripted runtime (no card, no process, no network),
@@ -15,6 +18,8 @@ the live runtime's own argv and receipt parsing run against a fake subprocess, a
 command runs end to end against both, with its lease file, receipts and logs under
 Temp/probe_qualification_pass. Nothing here starts a core or a gateway or reads the lease.
 """
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -535,7 +540,7 @@ def group_main():
             return runtime
 
         code = qp.main(["qualification_pass.py"] + argv, lock=lock, receipts=work / "receipts", out_root=work / "out", runtime_factory=factory, fault_suite_runner=faults)
-        files = sorted((work / "receipts").glob("*_z256_qualification_*.json")) if (work / "receipts").is_dir() else []
+        files = sorted((work / "receipts").glob("*_z256_*.json")) if (work / "receipts").is_dir() else []     # qualification and diagnostic receipts both
         doc = json.loads(files[-1].read_text(encoding="utf-8")) if files else None
         return code, doc, built, files
 
@@ -586,6 +591,8 @@ def group_main():
     rt = FakeRuntime()
     code, doc, built, files = drive(["fault-suites", "switching", "cancel", "--agent", "OpenCode"] + gpu, runtime=rt, faults=fake_faults)
     check("a full green pass exits 0 with a pass receipt", code == 0 and len(files) == 1 and files[0].name.endswith("_z256_qualification_pass.json") and doc["ok"])
+    check("the default run's receipt is a qualification receipt: its own schema, diagnostic false, no reasons, the plain verdict",
+          doc["schema"] == "zethus.z256-qualification/v1" and doc["diagnostic"] is False and doc["not_a_qualification_pass"] == [] and doc["verdict"] == "PASS")
     check("the full pass's receipt holds the fault suites, the switch and the three cancels",
           [r["leg"] for r in doc["results"]] == ["fault-suites", "fault-suites", "switching", "cancel", "cancel", "cancel"])
     check("the full pass starts and stops the stack once, around its switching jobs and its three cancel jobs",
@@ -620,6 +627,75 @@ def group_main():
     rt = FakeRuntime()
     code, doc, built, files = drive(["cancel", "--agent", "OpenCode", "--cancel-at", "denoise:5"] + gpu, runtime=rt)
     check("--cancel-at changes the trigger the runner is given", code == 0 and all(c[2][:2] == ("--cancel-at", "denoise:5") for c in rt.calls))
+
+    # Argon msg-132 ruling 2(a): the pass runs the default six jobs; a custom --sequence is a diagnostic that names itself and cannot close a Z-256 criterion
+    check("--sequence is None unless given, so the default run is judged on the module's own six jobs",
+          qp.parse_args([]).sequence is None and qp.parse_args(["switching"]).sequence is None and qp.parse_args(["switching", "--sequence", "a,b"]).sequence == "a,b")
+    short = ["ltx25-short", "h3-short", "ltx25-short"]
+    rt = FakeRuntime()
+    code, doc, built, files = drive(["switching", "--agent", "OpenCode", "--sequence", ",".join(short)] + gpu, runtime=rt, name="main_diag_short")
+    check("MUTANT a three-job run (A, B, A) that the judge passes is filed as a diagnostic, never as a qualification receipt",
+          code == 0 and len(files) == 1 and files[0].name.endswith("_z256_diagnostic_pass.json") and "qualification" not in files[0].name
+          and doc["ok"] is True and doc["results"][0]["jobs_judged"] == 3)
+    check("a diagnostic receipt names itself: its own schema, diagnostic true, a reason that names --sequence, a verdict that says not a qualification pass",
+          doc["schema"] == "zethus.z256-diagnostic/v1" and doc["diagnostic"] is True and len(doc["not_a_qualification_pass"]) == 1
+          and "--sequence" in doc["not_a_qualification_pass"][0] and doc["verdict"].startswith("DIAGNOSTIC PASS") and "not a qualification pass" in doc["verdict"])
+    rt = FakeRuntime()
+    rt.script[("run", "h3-short")] = {"verdict": "FAIL"}
+    code, doc, built, files = drive(["switching", "--agent", "OpenCode", "--sequence", ",".join(short)] + gpu, runtime=rt, name="main_diag_fail")
+    check("a diagnostic that goes RED is a diagnostic fail: exit 1, _z256_diagnostic_fail.json, a verdict that says DIAGNOSTIC FAIL",
+          code == 1 and len(files) == 1 and files[0].name.endswith("_z256_diagnostic_fail.json") and doc["ok"] is False and doc["verdict"].startswith("DIAGNOSTIC FAIL"))
+    rt = FakeRuntime()
+    code, doc, built, files = drive(["switching", "--agent", "OpenCode", "--sequence", ",".join(qp.SEQUENCE)] + gpu, runtime=rt, name="main_diag_default_flag")
+    check("a --sequence equal to the default is the default run: a qualification receipt, not a diagnostic",
+          code == 0 and len(files) == 1 and files[0].name.endswith("_z256_qualification_pass.json") and doc["diagnostic"] is False and doc["not_a_qualification_pass"] == [])
+    rt = FakeRuntime()
+    code, doc, built, files = drive(["switching", "--agent", "OpenCode", "--sequence", ",".join([qp.CELLS[1], qp.CELLS[0], qp.CELLS[2]] * 2)] + gpu, runtime=rt, name="main_diag_reorder")
+    check("MUTANT the same six cells in another order (B, A, C, B, A, C) are a diagnostic",
+          code == 0 and len(files) == 1 and files[0].name.endswith("_z256_diagnostic_pass.json") and doc["diagnostic"] is True)
+    rt = FakeRuntime()
+    code, doc, built, files = drive(["cancel", "--agent", "OpenCode", "--allow-stale-core"] + gpu, runtime=rt, name="main_diag_stale")
+    check("MUTANT --allow-stale-core is a look, never the pass: filed as a diagnostic that names the stale core",
+          code == 0 and len(files) == 1 and files[0].name.endswith("_z256_diagnostic_pass.json") and doc["diagnostic"] is True
+          and len(doc["not_a_qualification_pass"]) == 1 and "--allow-stale-core" in doc["not_a_qualification_pass"][0])
+    code, doc, built, files = drive(["fault-suites", "--allow-stale-core"], faults=fake_faults, name="main_diag_stale_cpu")
+    check("--allow-stale-core with no GPU leg touches no core, so the run is not a diagnostic",
+          code == 0 and len(files) == 1 and files[0].name.endswith("_z256_qualification_pass.json") and doc["diagnostic"] is False)
+
+    claims = []
+    real_judge = qp.judge_switch
+
+    def spy_judge(jobs, sequence=None):
+        claims.append(None if sequence is None else list(sequence))
+        return real_judge(jobs, sequence)
+
+    qp.judge_switch = spy_judge
+    try:
+        drive(["switching", "--agent", "OpenCode"] + gpu, runtime=FakeRuntime(), name="main_claim_default")
+        drive(["switching", "--agent", "OpenCode", "--sequence", ",".join(short)] + gpu, runtime=FakeRuntime(), name="main_claim_custom")
+    finally:
+        qp.judge_switch = real_judge
+    check("the command's judge is asked for the six jobs on a default run and for the custom order on a diagnostic",
+          claims == [list(qp.SEQUENCE), short])
+
+    def dry(legs_and_options):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = qp.main(["qualification_pass.py"] + legs_and_options + ["--dry-run"])
+        return code, out.getvalue()
+
+    code, text = dry(["switching", "--sequence", ",".join(short)])
+    check("--dry-run on a custom sequence says so: not a qualification pass, and why", code == 0 and "NOT A QUALIFICATION PASS" in text and "--sequence" in text)
+    code, text = dry(["switching", "cancel"])
+    check("--dry-run on the default sequence says nothing of the kind", code == 0 and "NOT A QUALIFICATION PASS" not in text and " -> ".join(qp.SEQUENCE) in text)
+    reasons = qp.diagnostic_reasons
+    check("diagnostic_reasons: the default sequence on every GPU leg is no diagnostic", reasons(["switching", "cancel"], list(qp.SEQUENCE)) == [])
+    check("diagnostic_reasons: a custom sequence is one, and it names --sequence", len(reasons(["switching"], short)) == 1 and "--sequence" in reasons(["switching"], short)[0])
+    check("diagnostic_reasons: a custom sequence with no switching leg is never run, so it is no diagnostic", reasons(["cancel"], short) == [] and reasons([], short) == [])
+    check("diagnostic_reasons: --allow-stale-core is one on a GPU leg and none with no GPU leg",
+          len(reasons(["cancel"], list(qp.SEQUENCE), True)) == 1 and reasons([], list(qp.SEQUENCE), True) == [])
+    check("diagnostic_reasons: a custom sequence and a stale core are both named", len(reasons(["switching"], short, True)) == 2)
+    check("MUTANT diagnostic_reasons: an empty sequence is a diagnostic, not the default", len(reasons(["switching"], [])) == 1)
 
 
 group_judges()
