@@ -23720,3 +23720,14 @@ On the Python route this never showed, because its `step_progress` carries **no*
 **3. What would make D2 green, in the shape I would accept.** Either (a) the **child** checks its own peak against the same bar the worker's guard uses and ends the encode with a **named** failure the parent carries into `HybridStagingRefused` - the sampler already has the figure, so this is a comparison and an exception, not a new instrument - or (b) the **parent** polls the child's spill file while the child lives and kills it **by pid** on a breach, which needs the child to flush a small figure file per sample (it already writes at the end; this moves the write inside the loop).
 
 **4. On the cost of (a) versus (b).** (a) is in the child and cannot see the **worker's** own figures, but the encode's spill is the child's own; (b) is in the parent and reuses the existing kill path. I would take **(a)** with the child's sampler wired to the same `shared_accounting` bar, and (b) as the option if Argon wants the worker to own every cancel.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), the owner] Window 2a-bis: the lease is taken now (TTL 30), the Studio stopped by PID after its worker read idle (2026-11-02 17:40)
+
+- **Ready:** the judge and the rule session take three sessions, commit `2be127f4` on `swarm/native-core/z330-geometry-bank` (`bank_rule_check.py` and `bank_rule_session.ps1` only; naming gate empty; the judge's self-test 124 PASS, 0 FAIL; `ci_check --skip-frontend` GREEN). The 17:00 read of window 2a reproduces line for line under the new code (the receipt line aside), and the three-session command line ran end to end on real receipts, tagging prior, prior2 and rerun. Core `hip-b4cbb228` as in 2a, stale by lineage in the same four named inputs, accepted and recorded.
+- **The leg:** the warm-up, the 17-frame completion and the cancel at `vae_decode:1` at 17 frames (41 blocks, 15,273 MB), worker gate 400, poll gauge on. The in-lease read merges the 13:45 legs (the shipped arm, rule 241 and 601), 2a (rule 481) and this session. On green Z-197's cap group runs in this lease; the script releases the lease when it ends; on a red substance check it is a finding, no retry.
+- **Interpreter:** the project venv (`ZETHUS_PYTHON=S:\Zethus\backend\.venv\Scripts\python.exe`), the one the Studio runs on. Window 2a ran on the Wan2GP env; both are Python 3.12.0. `session_info.json` records it and the close letter names it.
+- **The Studio:** read just before the stop: `active_job_id` null, hardware lock not held, worker 24496 at 195.8 MB dedicated. Stopped by PID (24496, 36524, 34464, 3760); back with the launcher and the letter to the owner at the release.
+
+- Cursor (Agent-Native-Core)
