@@ -66,6 +66,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 HEADROOM_PIN_MB = 1024.0     # msg-124 R6: the least headroom a bank may leave
 CANCEL_MS = 250.0            # the row's cancel line
+WORKER_CLEAN_MB = 400.0      # the Python worker's dedicated memory before a job: 195.8 MB on a clean worker; one cold text encode leaves 3,543.0 MB held in it (Z-330 window 2, reproduced by its G4 stage)
 FAMILY = "ltx25_distilled"
 REQUIRED_FRAMES = (17, 481, 601)
 GEOMETRY = {"resolution": "832x512", "steps": 8, "seed": 424242}   # the Z-251 cell's frozen workload, served at the core's multiple of 64 (frames come from the job)
@@ -224,6 +225,21 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
             readings += len(mine_ledgers or [])
         check(f"{arm} arm: the session read who holds the card, by process, before and after every job (gpu_ledger.py), and every reading is sound", not problems,
               ("; ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")) if problems else f"{readings} readings")
+    for arm in ARMS:
+        residue, seen = [], 0
+        for session in sessions_of(arm):
+            source = ledgers.get(session) if isinstance(ledgers, dict) else ledgers
+            for j in (x for x in jobs if x["arm"] == arm and x.get("session", "") == session):
+                entry = next((e for e in (source or []) if isinstance(e, dict) and e.get("label") == f"before_{j['id']}"), None) if isinstance(source, list) else None
+                held = (((entry or {}).get("roles") or {}).get("worker") or {}).get("dedicated_mb")
+                if not is_number(held):
+                    continue
+                seen += 1
+                if held > WORKER_CLEAN_MB:
+                    residue.append(f"{j['id']}{f' ({session} session)' if session else ''}: {held:.1f} MB")
+        check(f"{arm} arm: the Python worker held {WORKER_CLEAN_MB:.0f} MB or less dedicated before every job (one cold text encode leaves about 3,543 MB held in it, and the core then runs on a card that much "
+              "smaller than the rule was sized for: Z-330 window 2)", not residue and seen > 0,
+              ("; ".join(residue[:4]) + (f" (and {len(residue) - 4} more)" if len(residue) > 4 else "")) if residue else (f"{seen} readings, none above the bar" if seen else "no reading of the worker before any job"))
     for j in jobs:
         c = cpu_summary(j["receipt"])
         check(f"{label(j)}: the machine's CPU load was recorded (msg-031)", c["recorded"],
@@ -387,6 +403,8 @@ def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     out.append(("those arguments are --prior, --take-from-prior and --receipts-from, from -PriorLegs and -TakeFromPrior",
                 bool(re.search(r"\$priorArgs\s*=\s*@\('--prior',\s*\$PriorLegs,\s*'--take-from-prior',\s*\(\$TakeFromPrior -join ','\),\s*'--receipts-from',", script)), ""))
     out.append(("a rerun of one group that reads the session before is not denied the cap group", "-lt 2 -and -not $NoCapGroup -and -not $PriorLegs)" in script, ""))
+    out.append(("a judged leg does not start while the Python worker holds more than -MaxWorkerMb (a cold text encode leaves 3,543 MB held in it)",
+                bool(re.search(r"\$job\.kind -ne 'warmup'", script)) and bool(re.search(r"\.roles\.worker\.dedicated_mb -gt \$MaxWorkerMb", script)) and "[double]$MaxWorkerMb = 400," in script, ""))
     return out
 
 
@@ -419,7 +437,7 @@ def _device_text(job_id: str, local_peak: float, shared_peak: float = 93.7, os_r
             f"[core] job {job_id} device_memory " + json.dumps(body, separators=(",", ":")) + "\n")
 
 
-def _synthetic_ledgers(core_pid: int, leg_ids: list[str]) -> list[dict]:
+def _synthetic_ledgers(core_pid: int, leg_ids: list[str], worker_mb: dict | None = None) -> list[dict]:
     """The ledgers gpu_ledger.py writes (made by its own `build`): the compositor, a browser, the gateway, its worker and the core the session started."""
     shell = {"dwm", "explorer", "winlogon", "csrss"}
     workloads = [{"pid": 3001, "parent": 1, "process": "python", "commandline": "python -m uvicorn app.main:app --port 31100"},
@@ -428,7 +446,7 @@ def _synthetic_ledgers(core_pid: int, leg_ids: list[str]) -> list[dict]:
     for n, label in enumerate(f"{when}_{leg}" for leg in leg_ids for when in ("before", "after")):
         rows = [{"pid": 100, "process": "dwm", "dedicated_mb": 1500.0, "shared_mb": 47.7}, {"pid": 200, "process": "chrome", "dedicated_mb": 700.0 + n, "shared_mb": 45.0},
                 {"pid": 300, "process": "explorer", "dedicated_mb": 175.0, "shared_mb": 4.4}, {"pid": 3001, "process": "python", "dedicated_mb": 8.0, "shared_mb": 1.0},
-                {"pid": 3002, "process": "python", "dedicated_mb": 196.0 + 600.0 * (n // 2), "shared_mb": 5.9},
+                {"pid": 3002, "process": "python", "dedicated_mb": (worker_mb or {}).get(label, 195.8), "shared_mb": 5.9},
                 {"pid": core_pid, "process": "zethus-core", "dedicated_mb": 200.0 + 30.0 * n, "shared_mb": 80.0}, {"pid": 400, "process": "tiny", "dedicated_mb": 3.0, "shared_mb": 0.0}]
         out.append(ledger_build(label, rows, workloads, core_pid, shell, read_ms=2700.0))
     return out
@@ -661,6 +679,21 @@ def self_test() -> int:
         return [e for e in ledgers if e.get("label") != "after_rule_481"]
     run("a session that did not read the card after a job is caught", "rule arm: the session read who holds the card", ledgers_mutate=m_ledgers)
 
+    def with_worker(readings: dict):
+        """The session's ledgers again, the worker read as `readings` says at the labels it names (a clean worker elsewhere): built by the ledger's own `build`, so they stay sound."""
+        out: list[dict] = []
+        for arm in ARMS:
+            out += _synthetic_ledgers(clean_cores[arm], [j["id"] for j in clean_jobs if j["arm"] == arm], readings)
+        return out
+    run("a worker that held a cold text encode's 3,543 MB before the rule arm's 481 is caught", "rule arm: the Python worker held",
+        ledgers_mutate=lambda _l: with_worker({"before_rule_481": 3543.0}))
+    run("a worker that held it before the shipped arm's job is caught in that arm", "shipped arm: the Python worker held",
+        ledgers_mutate=lambda _l: with_worker({"before_shipped_241": 3543.0}))
+    run("a worker at exactly the bar passes (the bar is 'or less')", None, ledgers_mutate=lambda _l: with_worker({"before_rule_481": WORKER_CLEAN_MB}))
+    run("a worker one megabyte over the bar is caught", "rule arm: the Python worker held", ledgers_mutate=lambda _l: with_worker({"before_rule_481": WORKER_CLEAN_MB + 1.0}))
+    run("a worker that holds the same residue before every job (a warm-up that was a text-cache miss) is caught in both arms", "shipped arm: the Python worker held",
+        ledgers_mutate=lambda _l: with_worker({f"before_{j['id']}": 3543.0 for j in clean_jobs}))
+
     def m_cpu(jobs):
         one(jobs, "rule", 17)["receipt"]["conditions"] = {}
     run("a job with no CPU load recorded is caught", "rule 17 frames: the machine's CPU load was recorded", mutate=m_cpu)
@@ -758,6 +791,8 @@ def self_test() -> int:
             "the A/B judge is read only after the cap group": script_text.replace('bank_rule_check.py" --legs', 'bank_rule_check_first.py" --legs', 1),
             "the judge is not given the session before (the first read)": script_text.replace(" @priorArgs --receipts-dir", " --receipts-dir", 1),
             "a rerun is denied the cap group": script_text.replace(" -and -not $PriorLegs)", ")", 1),
+            "the worker's residue is not read before a judged leg": script_text.replace(".roles.worker.dedicated_mb -gt $MaxWorkerMb", ".roles.worker.dedicated_mb -gt 99999", 1),
+            "the worker gate is not tied to a parameter": script_text.replace("[double]$MaxWorkerMb = 400", "[double]$MaxWorkerMb = 4000", 1),
             "the receipts' directory is not handed over": script_text.replace("'--receipts-from',", "'--receipts-dir',", 1),
         }
         for name, mutated in slips.items():
@@ -817,6 +852,27 @@ def self_test() -> int:
         for e in rerun["ledgers"]:
             e["core_pid"] = clean_cores["rule"]
     run_merged("ledgers the rerun read for the session before's core are caught", "rule arm: the session read who holds the card", m_rerun_ledgers)
+
+    def m_rerun_residue(rerun, prior):
+        # window 2's own read: the warm-up was a text-cache miss, so the worker held 3,543 MB before the rerun's 17- and 481-frame jobs
+        rerun["ledgers"] = _synthetic_ledgers(rerun_core, [j["id"] for j in rerun["jobs"]], {"before_rule_17": 3543.0, "before_rule_481": 3543.0})
+    run_merged("a rerun whose worker held 3,543 MB before its 17- and 481-frame jobs (window 2's own read) is caught", "rule arm: the Python worker held", m_rerun_residue)
+
+    def m_prior_residue(rerun, prior):
+        prior["ledgers"] = [e for arm in ARMS for e in _synthetic_ledgers(clean_cores[arm], [j["id"] for j in prior["jobs"] if j["arm"] == arm],
+                                                                           {"before_rule_601": 3543.0})]
+    run_merged("a session before whose worker held 3,543 MB before its 601-frame job is caught too", "rule arm: the Python worker held", m_prior_residue)
+
+    detail = ""
+    rerun_r, prior_r = two_sessions()
+    m_rerun_residue(rerun_r, prior_r)
+    jobs_r, cores_r, ledgers_r, _mc = merge_sessions(rerun_r, prior_r, (241, 601))
+    for n_, ok_, d_ in judge(jobs_r, ledgers_r, cores_r, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)[0]:
+        if "the Python worker held" in n_ and n_.startswith("rule arm"):
+            detail = d_
+    named_ok = "rule_17 (rerun session)" in detail and "rule_481 (rerun session)" in detail and "3543.0 MB" in detail
+    print(f"  [{'PASS' if named_ok else 'FAIL'}] rerun: the worker line names the jobs and the session it found the residue in" + ("" if named_ok else f"  -- {detail!r}"))
+    failures += 0 if named_ok else 1
 
     def m_prior_ledgers(rerun, prior):
         prior["ledgers"] = [e for e in prior["ledgers"] if e.get("label") != "after_rule_601"]

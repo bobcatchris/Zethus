@@ -38,6 +38,7 @@ param(
     [int]$LeaseTtlMin = 120,
     [int]$TimeoutSec = 2400,
     [double]$MinFreeRamGb = 30,
+    [double]$MaxWorkerMb = 400,       # a judged leg starts only if the gateway's Python worker holds no more than this dedicated (195.8 MB on a clean worker; one cold text encode leaves 3,543 MB held in it, Z-330 window 2)
     [double]$MinFreeSGb = 8,
     [string]$CkptsDir = "",
     [int]$GapSec = 5,
@@ -307,6 +308,16 @@ try {
             $memBefore = Get-HostMemory
             if ($memBefore) { "host memory before: available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB" }
             Get-GpuLedger "before_$($job.id)" $core.Id
+            if ($job.kind -ne 'warmup') {
+                # Z-330 window 2: a cold text encode (a text-cache miss, which a fresh tree's warm-up always is) leaves about 3.5 GB held in the worker, so the core runs on a card that much smaller than
+                # the rule was sized for and its stage-2 entry spills. Such a leg is not a reading of the bank: stop before it spends the card, and say why.
+                $gate = $null
+                try { $gate = Get-Content (Join-Path $log "ledger_before_$($job.id).json") -Raw | ConvertFrom-Json } catch { }
+                if ($gate -and $gate.read_ok -and $gate.roles.worker.dedicated_mb -gt $MaxWorkerMb) {
+                    "VOID: the Python worker holds $($gate.roles.worker.dedicated_mb) MB dedicated before $($job.id) (the gate is $MaxWorkerMb MB; a clean worker reads about 196). The core would run on a card that much smaller than the rule was sized for, so this leg and every later one on this gateway is not a reading of the bank. Stopping here with the readings so far kept; start a new session (the text cache is warm now, so its warm-up is a hit and leaves no residue)."
+                    $failed = $true; break
+                }
+            }
             $baseBefore = Get-Baseline "before_$($job.id)" $core.Id
             $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $legExit = Invoke-Runner $job $jobTag $runLog
