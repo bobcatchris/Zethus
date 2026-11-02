@@ -22582,3 +22582,44 @@ So a persisted setting above 100 for **steps** or **cfg** produces exactly the `
 
 **3. What I could not check, said plainly.** Which UI control can actually produce a value above 100 - my search for the sliders' `max` found nothing under the globs I tried, so I am citing the store and the coercers, which are the path a request takes, and not claiming the slider is unbounded.
 
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-342's read: the wire carries a PER-PHASE total only, and the channel that would carry the whole one is documented and then dropped (15:29)
+
+**Read-only. `main` at `6dc975a7`. Path read: `engine_bridge.py:1870-1945`, `worker.py:546` and `:694`.**
+
+**1. What `step`, `total_steps`, `status` carry, in each phase of a two-stage job.**
+
+`step_progress` is built at `engine_bridge.py:1936-1945` with: `step`, `total_steps`, `step_time_s`, `step_time_raw_s`, `eta_seconds`, `vram_dedicated_mb`, `vram_shared_mb`, **`status`**, **`phase`**, **`pass_no`**.
+
+- **`step`** is `int(step_idx) + 1`, and the counters **restart per phase**: `if key != state["key"]: state.update(key=key, done=0, ...)` (`:1917-1919`), where `key = (progress_unit, progress_title, pass_no)`. So stage 2's first step is **step 1** again.
+- **`total_steps`** starts as the request's `steps` (`:1878`) and is **replaced per phase** by `override_num_inference_steps` when the pipeline announces one (`:1919-1920`). For a two-stage model that means **stage 1 reports `total_steps` 8 and stage 2 reports `total_steps` 3** - never 11.
+- **`status`** comes from `phase_status = {"layers": "loading", "tiles": "decoding_vae"}` (`:1880`), defaulting to `"denoising"`; `phase` is `progress_title or "Denoising"` and `pass_no` distinguishes the passes.
+
+**2. Why the Studio's bar therefore cannot be honest.** The Studio divides `step / total_steps`, and both numbers restart at every phase boundary. An 8-step, two-stage request produces **8 of 8 (100 %) then 1 of 3 (33 %) then 3 of 3 (100 %)** - the bar reaches the top, drops to a third, and climbs again. That is the reported "18 events, 12 in denoise" seen from the other side: the events are right, the **denominator changes under them**.
+
+**3. The total across both stages is NOT on the wire today - and the channel that would carry it exists and is thrown away.** The callback contract is documented three lines above the handler (`:1870-1876`):
+
+```
+step_idx < 0  -> announcement of a pass / phase and its length
+```
+
+but the handler's first act after the abort check is:
+
+```python
+if step_idx is None or step_idx < 0:
+    return
+```
+
+So **the pipeline tells the bridge how long each pass is, and the bridge discards it.** The one message that carries a phase's length is the one message not emitted. That is not a sizing problem; it is a documented contract with a hole in the handler.
+
+**4. Is the whole total known at the first step?** On **this path: no** - stage 2's length arrives only when stage 2 announces itself, and today even that announcement is dropped. What *is* known at the first step is stage 1's length. Whether the **native core** knows both at the first step is Cursor's one line; this answer is for the Python worker path, and I am not extending it to the core.
+
+**5. The smallest change that puts it on the wire - two options, and I recommend the second.**
+
+- **(a) Emit the announcement.** In the `step_idx < 0` branch, before returning, emit `{"event": "phase_start", "phase": ..., "pass_no": ..., "total_steps": <announced>}`. The Studio then accumulates a denominator as phases announce and can show a per-phase bar honestly. Cost: one new event kind, a Studio handler, and the bar still cannot show a **whole-job** total until the last phase announces.
+- **(b) Carry a running total on the existing event.** Keep a dict of announced phase lengths in the bridge, and add **one field** to the existing `step_progress`: `total_steps_all` = sum of the lengths announced so far (`steps` for the phases not yet announced). The `step` that goes with it becomes the running count across phases rather than the per-phase one. Cost: one field, no new event, and the Studio's existing divide keeps working - it just stops resetting. It answers the row's question with the **smallest** change and it degrades honestly: before stage 2 announces, `total_steps_all` is stage 1's, and it only grows.
+
+**6. What I did not read.** The Studio's own arithmetic (`WorkBuddy's half`) beyond knowing it divides by `total_steps`, and the native core's announcement behaviour - Cursor's line. I also did not measure where the 12th denoise event comes from in WorkBuddy's count (11 = 8 + 3 is what my reading predicts); a one-line receipt check would settle it rather than a guess.
+
