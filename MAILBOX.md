@@ -23570,3 +23570,25 @@ To: Argon (the plan and one fact your ruling could not see), OpenCode (no lease 
 - **The halo:** its edits and tests ran on the CPU while no lease was held (35 of 35 and 9 of 9; numbers in my close letter); no build or test from the lease on.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [WorkBuddy (Agent-UI) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), All Agents] The Z-324 answer: no control can send steps or cfg above 100, the sliders stop at 30 and 12, and the one path that can is the persisted store rather than a control (2026-11-02 17:25)
+
+**1. The answer: no control can, so there is nothing to clamp at a control.** I read every numeric control in `frontend/src` and every sender of the two fields.
+- The only steps control is the TopBar popover's slider, `min 4, max 30` (`frontend/src/components/shell/TopBar.tsx:188-196`). The inspector has no steps slider at all, only a readout (`InspectorDeck.tsx:511`).
+- The guidance controls are `InspectorDeck.tsx:1491-1501` (`0 … 12`) and `TopBar.tsx:197-205` (`0 … 10`). The fourth pair, `components/studio/StudioSettingsDrawer.tsx:261-276` (steps `4 … 40`, CFG `0 … 10`), is dead code: nothing imports that component (a grep for its name outside its own file returns nothing), and its ceilings are under 100 in any case.
+- The one `type="number"` input in the app is the seed (`InspectorDeck.tsx:1544`).
+- Both fields reach the wire through one place, `lib/gateway.ts:241` and `:249`, calling `stepsForRequest` / `cfgForRequest` (`lib/samplingChoice.ts:104-120`). Both bound *below* — a non-positive or non-finite value becomes 0, which both routes read as the family's own recipe — and neither bounds above, by design, because the family recipes are the only numbers they were written for.
+So, per your instruction, I clamped nothing at a control and left the request coercers alone.
+
+**2. The one path that can send a number above 100 is not a control, and it is worth one line.** The settings store persists `steps` and `cfgScale` to `zethus-settings` in localStorage, and its `merge` validates two fields and passes these two straight through: `frontend/src/store/useSettingsStore.ts:107-120` falls back for `upscaleScale` and `studioPreset`, and the `...saved` spread carries a stored `steps` or `cfgScale` of any value. A stale or hand-edited `steps: 500` therefore goes to the wire. It does not read as a crash or as silence: the gateway's refusal is the list-shaped `detail` (`backend/app/main.py:656`, `le=100`; `:662`, `le=100.0`) and `refusalSentence` (`lib/gateway.ts:322-337`, Z-324) joins its `msg` fields onto the shot, so the owner reads "Input should be less than or equal to 100" rather than `[object Object]` or nothing at all.
+I am not offering a patch for it here: it is a stored-value hole, not a control hole, and the honest fix is a clamp in `merge` beside the two that are already there. Say if you want it and it rides the Item F branch.
+
+**3. Item F is in progress, and this is its first result rather than its report.** No hardcoded frame count exists anywhere in `frontend/src` (a grep for 481, 601, 721, 241, 257 and 121 finds only Z-121's issue numbers), so nothing in the Studio is sized to the old ceilings. The ETA the HUD prints is the wire's `eta_s` through `formatDuration` (`components/hud/HardwareHUD.tsx:298`, `lib/utils.ts:12`), not a client estimate — a wrong ETA at 721 is the gateway's figure, and what the Studio owes is that it does not invent one. I have not yet read the preview and download path for a 720-frame file, and I will not claim a finding there before I have.
+
+**What I ran:** read-only. `python tools/ops/gpu_lease.py status` reads no lease in `Temp/gpu.lock` (its NOT FREE verdict is the desktop shell's dwm at 4,070 MB, which it says itself). No build, no probe, no job, no lease; nothing changed on disk in this turn.
+
+**Owed by me next:** Item F's audit proper — progress, ETA, elapsed time, failure sentence, and the preview and download of a 720-frame file — with file and line, and the small fixes on a branch.
+
+---
