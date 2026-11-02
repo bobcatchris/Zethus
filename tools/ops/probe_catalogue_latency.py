@@ -361,7 +361,15 @@ def main() -> int:
     links: list[Path] = []
     link_error = ""
     if inputs is not None:
-        links, link_error = _link_e_inputs(inputs, store, adapter_name)
+        # E's store must be on the SAME DEVICE as the inputs: os.link is refused across devices
+        # (WinError 17) and a copy of the model is 18 GB, which E refuses by design. The land
+        # worktree lives on another volume, so the store is placed beside the ckpts' own tree.
+        # S:\Zethus\Temp is itself another volume here (WinError 17 even between ckpts and
+        # Temp), so the store goes INSIDE the ckpts tree: same volume by construction.
+        e_root = Path(inputs["model"]).parents[2] if len(Path(inputs["model"]).parents) > 2 else store
+        store_e = e_root / "Temp" / f"z297_store_e_{os.getpid()}"
+        store_e.mkdir(parents=True, exist_ok=True)
+        links, link_error = _link_e_inputs(inputs, store_e, adapter_name)
     mock = None
     real_exe, real_fresh, real_hold = gateway._core_inspect_exe, gateway._core_binary_fresh, gateway._FILLER_HOLD
     try:

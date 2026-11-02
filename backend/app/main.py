@@ -558,8 +558,9 @@ def _attach_core_verdicts(models: list[dict]) -> None:
             continue
         verdicts = entry.setdefault("core_verdicts", {})
         for family in families:
-            if family in verdicts:
-                continue
+            existing = verdicts.get(family)
+            if isinstance(existing, dict) and not existing.get("pending"):
+                continue          # a real answer is already on the row; a PENDING one is re-checked
             cached = _cached_verdict(path, stamp, family, core) if exe is not None else None
             if cached is not None:
                 if cached.get("failed"):
