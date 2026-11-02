@@ -22,6 +22,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,32 +47,53 @@ EXCLUDED = (
 )
 
 
-def ruff_cmd(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> list[str]:
+def ruff_args(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> list[str]:
     # --color never: ruff colours piped output when FORCE_COLOR or CLICOLOR_FORCE is set (NO_COLOR does not stop it), and the
     # escape codes land inside the path and the line number, so the finding pattern below would match nothing
-    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--color", "never", "--select", RUFF_SELECT, "--output-format", "concise", *extra]
+    args = ["check", "--isolated", "--no-cache", "--color", "never", "--select", RUFF_SELECT, "--output-format", "concise", *extra]
     for ex in exclude:
-        cmd += ["--exclude", ex]
-    return cmd + paths
+        args += ["--exclude", ex]
+    return args + paths
 
 
-def findings(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> tuple[int, list[str], str]:
-    """(exit code, finding lines, stderr). 2 means the linter is not installed or gave no verdict."""
+def ruff_cmd(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> list[str]:
+    return [sys.executable, "-m", "ruff", *ruff_args(paths, exclude, extra)]
+
+
+def ruff_binary() -> str | None:
+    """A `ruff` executable on PATH, for an interpreter that cannot reach the module (Z-313)."""
+    return shutil.which("ruff")
+
+
+# a finding is "<path>:<line>:<col>: <code> <message>", or "<path>:<line>:<col>: invalid-syntax: <message>" for a file that
+# does not parse (a syntax error carries no rule code, and it is the E9 class this gate exists for); the linter also prints
+# summaries ("All checks passed!", "Found 3 errors") that are not findings and must not read as one.
+_FINDING = re.compile(r"^.+\.py:\d+:\d+: (?:[A-Z]\d+ |invalid-syntax: )")
+
+
+def _run(cmd: list[str]) -> tuple[int, list[str], str]:
     try:
-        proc = subprocess.run(ruff_cmd(paths, exclude, extra), cwd=str(ROOT), capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=600)
     except Exception as exc:                                      # noqa: BLE001 - the gate says why it cannot judge
         return 2, [], f"{type(exc).__name__}: {exc}"
-    # a finding is "<path>:<line>:<col>: <code> <message>", or "<path>:<line>:<col>: invalid-syntax: <message>" for a file
-    # that does not parse (a syntax error carries no rule code, and it is the E9 class this gate exists for); the linter
-    # also prints summaries ("All checks passed!", "Found 3 errors") that are not findings and must not read as one.
-    import re as _re
-    finding = _re.compile(r"^.+\.py:\d+:\d+: (?:[A-Z]\d+ |invalid-syntax: )")
-    lines = [line for line in (proc.stdout or "").splitlines() if finding.match(line)]
+    lines = [line for line in (proc.stdout or "").splitlines() if _FINDING.match(line)]
     # `python -m ruff` with no ruff installed exits 1 ("No module named ruff") with no finding on stdout, so a 1 with no
     # finding line is the linter failing to run, not the tree failing the gate: it reads 2 and carries what the linter said
     if proc.returncode not in (0, 1) or (proc.returncode == 1 and not lines):
         return 2, lines, (proc.stderr or proc.stdout or "").strip()[-300:]
     return proc.returncode, lines, ""
+
+
+def findings(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> tuple[int, list[str], str]:
+    """(exit code, finding lines, stderr). 2 means the linter is not installed or gave no verdict."""
+    code, lines, err = _run(ruff_cmd(paths, exclude, extra))
+    if code == 2 and "No module named ruff" in err:
+        # Z-313: the module call stays first (every landing receipt proved it); only a missing module falls back to a binary
+        # on PATH, with the same arguments, and only if one exists - otherwise the exit 2 above stands, with its words.
+        binary = ruff_binary()
+        if binary:
+            code, lines, err = _run([binary, *ruff_args(paths, exclude, extra)])
+    return code, lines, err
 
 
 def self_test() -> int:
@@ -108,13 +131,33 @@ def self_test() -> int:
                     os.environ[key] = value
         color_lines = [line for line in lines if "undefined_name_here" in line]
         ok_color = code == 1 and bool(color_lines)
+        # Z-313: the fallback itself, with the module call and the binary lookup stubbed - the machine's PATH is not read.
+        here = sys.modules[__name__]
+        real_run, real_binary = here._run, here.ruff_binary
+        try:
+            here._run = lambda cmd: (0, [], "") if cmd[1:3] == ["-m", "ruff"] else (1, [f"{base}/x.py:1:1: F821 Undefined name `x`"], "")
+            here.ruff_binary = lambda: "/fake/ruff"
+            code, lines, err = findings([str(base)], [], scratch_only)
+            ok_module = code == 0 and not lines
+            here._run = lambda cmd: (2, [], "No module named ruff") if cmd[1:3] == ["-m", "ruff"] else (1, [f"{base}/x.py:1:1: F821 Undefined name `x`"], "")
+            code, lines, err = findings([str(base)], [], scratch_only)
+            ok_fallback = code == 1 and any("Undefined name `x`" in line for line in lines)
+            here._run = lambda cmd: (2, [], "No module named ruff")
+            here.ruff_binary = lambda: None
+            code, lines, err = findings([str(base)], [], scratch_only)
+            ok_neither = code == 2 and "No module named ruff" in err
+        finally:
+            here._run, here.ruff_binary = real_run, real_binary
+        print(f"[{'PASS' if ok_module else 'FAIL'}] the module call answers and the fallback stays out of its way")
+        print(f"[{'PASS' if ok_fallback else 'FAIL'}] a missing module falls back to the ruff binary and reads its finding")
+        print(f"[{'PASS' if ok_neither else 'FAIL'}] neither present keeps exit 2 with the linter's words")
         print(f"[{'PASS' if ok_clean else 'FAIL'}] a clean scratch tree reads 0")
         print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {dirty_lines[:1]}")
         print(f"[{'PASS' if ok_syntax else 'FAIL'}] a file that does not parse reads 1 and is named: {syntax_lines[:1]}")
         print(f"[{'PASS' if ok_color else 'FAIL'}] a coloured environment (FORCE_COLOR, CLICOLOR_FORCE) still reads 1 and names it: {color_lines[:1]}")
         if not (ok_clean and ok_dirty and ok_syntax and ok_color) and (dirty_err or err):
             print(f"        linter said: {dirty_err or err}")
-        return 0 if (ok_clean and ok_dirty and ok_syntax and ok_color) else 1
+        return 0 if (ok_clean and ok_dirty and ok_syntax and ok_color and ok_module and ok_fallback and ok_neither) else 1
 
 
 def main() -> int:
