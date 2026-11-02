@@ -131,6 +131,14 @@ check("...and the note says where that came from", plan.note.includes("job recor
 plan = planReattach(shot(), gateway("zethus_job_1", null));
 check("with no record, active_job_id for this job resumes it", plan.action === "resume" && plan.note.includes("active_job_id"), show(plan));
 
+// A record whose status this build has no word for is not an answer about the job: the lock still is one (Z-300).
+plan = planReattach(shot(), gateway("zethus_job_1", { status: "mystery" }));
+check("a record in a status this build does not know yields to the lock: the job is running",
+  plan.action === "resume" && plan.note.includes("active_job_id"), show(plan));
+plan = planReattach(shot(), gateway(null, { status: "mystery" }));
+check("...and with no lock to fall back on it leaves the shot and says the status is unknown to this build",
+  plan.action === "leave" && Object.keys(plan.patch).length === 0 && plan.note.includes("does not know"), show(plan));
+
 plan = planReattach(shot(), gateway("zethus_job_1", { status: "running" }));
 check("the record decides when both agree", plan.action === "resume" && plan.note.includes("job record"), plan.note);
 

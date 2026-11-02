@@ -163,11 +163,14 @@ function resolveAnswer(answer: GatewayAnswer, jobId: string): Resolution {
   if (answer.record.kind === "record") {
     const state = jobStateOf(answer.record.record);
     if (state !== "unknown") return { state, source: "the job record", why: "" };
-    // A record in a state this build does not know: there is nothing to act on, and nothing to claim either.
-    return { state: "absent", source: "a job record whose status this build does not know", why: "" };
+    // A record in a status this build does not know decides nothing by itself: the lock below still may.
   }
   if (answer.active.kind === "job" && answer.active.jobId === jobId) {
     return { state: "running", source: "active_job_id", why: "" };
+  }
+  if (answer.record.kind === "record") {
+    // An unrecognised status, and the lock is not this job's: there is nothing to act on, and nothing to claim either.
+    return { state: "absent", source: "a job record whose status this build does not know", why: "" };
   }
   // Neither read established anything. The record is asked first: it is the better witness, so its silence is
   // the more informative one.

@@ -928,8 +928,23 @@ export function Stage({ className }: { className?: string }) {
       ) : activeItem.status === "error" ? (
         <div className="stage-frame">
           <div className="failed">
-            <AlertTriangle className="size-5 text-telemetry-crimson" />
-            <strong>{isUpscale ? "Upscale failed" : isInpaint ? "Repaint failed" : "Render failed"}</strong>
+            {/* A shot whose fate the gateway did not say (Z-300) is not a failed render: the banner below says what
+                is known, so the frame does not open on a verdict. */}
+            <AlertTriangle
+              className={cn(
+                "size-5",
+                activeItem.failureKind === "reattach_unknown" ? "text-[var(--text-3)]" : "text-telemetry-crimson"
+              )}
+            />
+            <strong>
+              {activeItem.failureKind === "reattach_unknown"
+                ? "Outcome not confirmed"
+                : isUpscale
+                  ? "Upscale failed"
+                  : isInpaint
+                    ? "Repaint failed"
+                    : "Render failed"}
+            </strong>
             <p className="text-xs">
               {activeItem.failure ??
                 (isUpscale
