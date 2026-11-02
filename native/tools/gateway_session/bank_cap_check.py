@@ -581,11 +581,12 @@ def self_test() -> int:
     pin_case("Z-312 pin: the config's default and DEFAULT_MB agree today", not _today, str(_today))
     with _tempfile.TemporaryDirectory() as _tmp:
         _flipped = Path(_tmp) / "config.py"
+        _other = int(DEFAULT_MB) + 1000      # not DEFAULT_MB whatever DEFAULT_MB is, so this stays a mutant after the default flip
         _flipped.write_text(
-            'NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "15273"))), 0xFFFFFFFF)\n',
+            f'NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "{_other}"))), 0xFFFFFFFF)\n',
             encoding="utf-8")
         _moved = pin_config_default((_flipped,))
-        pin_case("Z-312 pin: a flipped default (15273) is named as drift", bool(_moved) and "15273" in _moved[0], str(_moved))
+        pin_case(f"Z-312 pin: a changed default ({_other}) is named as drift", bool(_moved) and str(_other) in _moved[0], str(_moved))
         _gone = pin_config_default((Path(_tmp) / "absent.py",))
         pin_case("Z-312 pin: an unreadable config is refused, and says so", bool(_gone) and "no readable source" in _gone[0], str(_gone))
 
