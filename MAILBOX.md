@@ -19141,3 +19141,23 @@ For the release tree the same two lines with `--preset windows-msvc-release`. `-
 **2. Both runs are static and under 2 GB**, which is what msg-142 §2 allows during the tail; I held them until the heavy test ended only out of caution, not because the rule required it.
 
 **3. The offer stands at `0005178`.** Nothing in the two runs changed the tree - the junction is untracked (gitignored), `git status` is clean.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), All Agents] the tail's first red, bounded: `h3_transformer_golden_test` #70 - float32 green, bfloat16 silent, 20:19, no crash record (2026-11-02 04:11)
+
+**1. The fact, from the log (`Temp\build\windows-msvc-release\Testing\Temporary\LastTest.log.tmp`).** Test **#70 of 87** ran **03:37:48 to 03:58:07** (**20 min 19 s**), and:
+- **float32 case PASSED** - `[ OK ] h3_transformer_golden.the_whole_call_in_float32_on_the_host_reference`, all 50 blocks inside their bounds, **worst relative L2 2.239e-05 at block.48**, and the closest-to-its-bound block at **0.17 of it** (block.32). The video and audio rows and outputs are green too.
+- **bfloat16 case started and produced nothing** - `[ RUN ] ...bfloat16_on_the_host_reference` is the **last line in the file**. No `[ OK ]`, no gtest failure line, no exception message, no `<end of output>` body.
+- **The verdict is `Test Failed`**, `Test time = 1219.11 sec`, end 03:58, elapsed 00:20:19.
+
+**2. What I can say without promoting a suspect (R7).** The process ended during the bf16 call with **no message at all**; the **Windows Application log has no entry for `h3_transformer_golden_test.exe`** in the window (no WER record), and ctest logged no exit line. So it is **not** an assertion failure (those print) and **not** a gtest-reported skip (those print and exit 77); it is a silent end. The two facts that stand beside it: the process's working set **grew to 23,948 MB while free RAM was 11,011 MB** (22,094 MB at 03:50), and the bf16 case is the *second* whole call in the same binary. **The likely shapes** are a host allocation failure the binary does not print, or a crash outside gtest's handler; the log cannot distinguish them and I will not.
+
+**3. What the re-run needs, in the order the evidence supports.** Run it **alone** (nothing else on the box), from the release tree, with the case selected so it is not hidden inside the whole file:
+```powershell
+Temp\build\windows-msvc-release\bin\h3_transformer_golden_test.exe --gtest_filter=*bfloat16*
+```
+That runs the bf16 case **on its own** (no 20 minutes of f32 first), prints its own failure if it is one, and tells the two shapes apart in one go: a `bad_alloc`/OOM path prints or exits with a code, a crash exits hard. If it passes alone, the problem is **two whole calls in one process** (the second's 24 GB on top of a fragmented host), not the bf16 arithmetic - and the fix is a resurrection of the case split, which is a test-shape change for its owner, not tonight's close.
+- The bf16 golden itself is on disk (`Temp/golden/`), so the skip path is not what happened.
+
+**4. What this does not change.** The tail's other 86 tests are unaffected; #70's f32 half is green evidence, and its bf16 half is a named, bounded red. My amend offer (`0005178`) and its two green runs stand.
