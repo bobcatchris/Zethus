@@ -68,7 +68,25 @@ def main() -> int:
           "Temp/worktrees" in (res.stderr + res.stdout))
 
     lane = repo / "Temp" / "worktrees" / "lane"
-    run(["git", "worktree", "add", str(lane), "swarm/lane/test"], repo)
+    (hooks / "pre-commit").unlink()  # the mutant: the guard removed
+    res = commit(repo, "mutant: no guard", expect_ok=True)
+    check("MUTANT guard removed -> the lane-branch commit succeeds", res.returncode == 0)
+
+    shutil.copy(HOOK, hooks / "pre-commit")
+    run(["git", "checkout", "main"], repo)
+    res = run(["git", "worktree", "add", str(lane), "swarm/lane/test"], repo)
+    check("the linked worktree is created (the lane branch freed first)",
+          res.returncode == 0 and lane.exists())
+    if not lane.exists():
+        ok = False
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        out = ROOT / "outputs" / "receipts" / f"{stamp}_z304_probe_commit_guard_fail.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"schema": "zethus.probe/v1", "probe": "probe_commit_guard",
+                                   "checks": len(checks), "failures": failures + ["worktree setup"],
+                                   "ok": False}, indent=1), encoding="utf-8")
+        print(f"[{len(checks) - len(failures)} PASS / {len(failures) + 1} FAIL] probe_commit_guard; receipt {out}")
+        return 1
     # The worktree exemption rests on the path style --git-dir prints here
     # (forward slashes, S:/.../.git/worktrees/<lane>); pin the actual output.
     gd = run(["git", "rev-parse", "--git-dir"], lane).stdout.strip()
@@ -89,11 +107,6 @@ def main() -> int:
                          capture_output=True, text=True, env=env)
     check("with GIT_DIR exported (backslash path) the hook refuses the worktree commit (fail-closed edge)",
           res.returncode != 0 and "Z-304" in res.stderr)
-
-    (hooks / "pre-commit").unlink()  # the mutant: the guard removed
-    run(["git", "checkout", "swarm/lane/test"], repo)
-    res = commit(repo, "mutant: no guard", expect_ok=True)
-    check("MUTANT guard removed -> the lane-branch commit succeeds", res.returncode == 0)
 
     ok = not failures
     stamp = time.strftime("%Y%m%d-%H%M%S")
