@@ -1231,6 +1231,35 @@ class Soak:
             "stack": (self.env.stack.stack_pids() if hasattr(self.env.stack, "stack_pids") else None),
             "preflight": [dataclasses.asdict(c) for c in self.preflight_checks],
         }
+        # Z-309: the maxima the checkpoints carry, lifted into the final so a reader of final.json alone sees the run's
+        # worst readings and the window each fell in. Read from the files the chain above hashes; a checkpoint that
+        # carries no figure is skipped rather than counted as a zero.
+        windows: list[dict] = []
+        for entry in self.checkpoint_files:
+            try:
+                checkpoint_body = json.loads((self.out_dir / entry["file"]).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            windows.append({
+                "file": entry["file"], "sha256": entry["sha256"], "index": checkpoint_body.get("index"),
+                "partial": checkpoint_body.get("partial"), "window_end_s": (checkpoint_body.get("window") or {}).get("end_s"),
+                "judged_spill_mb_max": checkpoint_body.get("judged_spill_mb_max"),
+                "peak_dedicated_mb_max": checkpoint_body.get("peak_dedicated_mb_max"),
+                "free_ram_mb_min": checkpoint_body.get("free_ram_mb_min"),
+            })
+        def _max_figure(key: str):
+            figures = [w[key] for w in windows if isinstance(w[key], (int, float))]
+            return max(figures) if figures else None
+        free_ram_min = (min([w["free_ram_mb_min"] for w in windows if isinstance(w["free_ram_mb_min"], (int, float))])
+                        if any(isinstance(w["free_ram_mb_min"], (int, float)) for w in windows) else None)
+        free_ram_at = next((w["file"] for w in windows if free_ram_min is not None and w["free_ram_mb_min"] == free_ram_min), None)
+        body.update({
+            "judged_spill_mb_max": _max_figure("judged_spill_mb_max"),
+            "peak_dedicated_mb_max": _max_figure("peak_dedicated_mb_max"),
+            "free_ram_mb_min": free_ram_min,
+            "free_ram_mb_min_window": free_ram_at,
+            "per_window": windows,
+        })
         write_atomic(self.out_dir / "final.json", json.dumps(body, indent=2) + "\n")
         return body
 

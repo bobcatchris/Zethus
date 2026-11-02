@@ -1360,6 +1360,71 @@ def group_g() -> None:
               isinstance((body.get("adapter_dedicated_before_mb") or {}).get("max"), (int, float)) and "desktop_dedicated_mb" not in body,
               str((body.get("adapter_dedicated_before_mb"), "desktop" in str(body))))
 
+    # G9-G13 (Z-309): the final carries the maxima the checkpoints carry, names the window the free-RAM minimum fell in,
+    # reads each window back, and a final with a figure dropped must read red. Two checkpoints, so the maxima are maxima.
+    plan9 = copy.deepcopy(frozen_plan())
+    r9 = r7   # G7's run already has the checkpoints (the probe's plan runs 600 s at 120 s windows); no second clean run
+    ck_files = sorted(r9.dir.glob("checkpoint_*.json"))
+    check("G9 the maxima run has at least two checkpoints to take a maximum over", len(ck_files) >= 2, str([c.name for c in ck_files]))
+    bodies9 = [json.loads(c.read_text(encoding="utf-8")) for c in ck_files]
+    final9 = json.loads((r9.dir / "final.json").read_text(encoding="utf-8"))
+
+    def _figure_max(bodies, key):
+        figures = [b[key] for b in bodies if isinstance(b.get(key), (int, float))]
+        return max(figures) if figures else None
+
+    def _figure_min(bodies, key):
+        figures = [b[key] for b in bodies if isinstance(b.get(key), (int, float))]
+        return min(figures) if figures else None
+
+    def _maxima_problems(final_body, bodies, files):
+        problems = []
+        if final_body.get("judged_spill_mb_max") != _figure_max(bodies, "judged_spill_mb_max"):
+            problems.append("judged_spill_mb_max")
+        if final_body.get("peak_dedicated_mb_max") != _figure_max(bodies, "peak_dedicated_mb_max"):
+            problems.append("peak_dedicated_mb_max")
+        ram = _figure_min(bodies, "free_ram_mb_min")
+        if final_body.get("free_ram_mb_min") != ram:
+            problems.append("free_ram_mb_min")
+        at = next((name for name, b in zip(files, bodies) if ram is not None and b.get("free_ram_mb_min") == ram), None)
+        if final_body.get("free_ram_mb_min_window") != at:
+            problems.append("free_ram_mb_min_window")
+        windows = final_body.get("per_window") or []
+        if len(windows) != len(bodies):
+            problems.append("per_window length")
+        elif any(w.get("file") != name or w.get("judged_spill_mb_max") != b.get("judged_spill_mb_max")
+                 or w.get("free_ram_mb_min") != b.get("free_ram_mb_min") for w, name, b in zip(windows, files, bodies)):
+            problems.append("per_window figures")
+        return problems
+
+    check("G10 the final's maxima match the checkpoints it hashes",
+          not _maxima_problems(final9, bodies9, [c.name for c in ck_files]),
+          str(_maxima_problems(final9, bodies9, [c.name for c in ck_files])))
+
+    real_final = soak.Soak._final
+
+    def _final_dropped(self, interrupted=False, preflight_failed=False):
+        dropped = real_final(self, interrupted, preflight_failed)
+        dropped.pop("free_ram_mb_min", None)
+        dropped.pop("free_ram_mb_min_window", None)
+        soak.write_atomic(self.out_dir / "final.json", json.dumps(dropped, indent=2) + "\n")
+        return dropped
+
+    soak.Soak._final = _final_dropped
+    try:
+        r9m = drive("g9m", plan=plan9)
+        mut_bodies = [json.loads(c.read_text(encoding="utf-8")) for c in sorted(r9m.dir.glob("checkpoint_*.json"))]
+        mut_final = json.loads((r9m.dir / "final.json").read_text(encoding="utf-8"))
+        problems = _maxima_problems(mut_final, mut_bodies, [c.name for c in sorted(r9m.dir.glob("checkpoint_*.json"))])
+        check("G11 a final whose free-RAM minimum is dropped reads red (the mutant)", "free_ram_mb_min" in problems, str(problems))
+    finally:
+        soak.Soak._final = real_final
+    check("G12 a final whose per-window figures are invented reads red",
+          bool(_maxima_problems({**final9, "per_window": [dict(w, judged_spill_mb_max=999.0) for w in (final9.get("per_window") or [])]},
+                                bodies9, [c.name for c in ck_files])),
+          "the invented figure is caught")
+    check("G13 the finished run's own final.json is not edited by this probe", (r9.dir / "final.json").is_file() and len(json.loads((r9.dir / "final.json").read_text(encoding="utf-8")).get("per_window") or []) >= 2)
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
