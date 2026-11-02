@@ -16,6 +16,10 @@ namespace {
 
 // The float32 call holds the streaming block (1.9 GB), the token refiner's block (1.5 GB) and the resident layers (0.3 GB) at once: more
 // than the mock device's default 4 GiB. The host that runs this test backs a larger pretend device (it is host memory).
+//
+// Z-321: those 3.7 GB are the live blocks only. The process also holds the real checkpoint's weights and the goldens it compares
+// against them, and its working set was measured at 23.9 to 31.4 GB with about 1.4 GB private - the rest mapped checkpoint pages.
+// That total is why one case runs per process (two ctest entries) and why a reader should size a window from the total, not the blocks.
 void size_the_pretend_device() {
 #if defined(_WIN32)
   (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", "8192");

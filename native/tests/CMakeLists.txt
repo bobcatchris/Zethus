@@ -969,13 +969,28 @@ zethus_add_test(h3_block_golden_test
 # The whole MiniMax-H3 model call of the real FL2VA checkpoint on the host reference, every tensor of it against the engine's own
 # MiniMaxH3Model.forward (native/tools/h3_transformer_golden.py writes it under Temp/golden/): float32 with the limits widened by the
 # measured noise sensitivity of the chain, and bfloat16 by the engine's own bfloat16 error. Skipped without the checkpoint or the golden.
-zethus_add_test(h3_transformer_golden_test
+#
+# Z-321: one case per process. Both cases used to run in one process under a single 3600 s entry, and the second (bfloat16) reached
+# the machine's RAM line before it could finish - twice, at about 31 GB working set - so it had never been seen to pass or fail. The
+# two entries below run the same binary with a case filter each, bounded at 1800 s, so each verdict stands alone and neither case pays
+# for the other's memory.
+zethus_add_test(h3_transformer_golden_f32_test
     SOURCES models/h3_transformer_golden_test.cpp
     LIBS zethus_h3 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
     SKIPPABLE
-    TIMEOUT 3600)
+    ARGS float32
+    TIMEOUT 1800)
+
+zethus_add_test(h3_transformer_golden_bf16_test
+    SOURCES models/h3_transformer_golden_test.cpp
+    LIBS zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    ARGS bfloat16
+    TIMEOUT 1800)
 
 # FastH3 Omni's real checkpoint through the native readers (Z-148): its metadata against the code, the manifest and the VSA module's defaults,
 # every tensor the transformer reads by name, dtype and shape (all 50 blocks, the AdaLN curve table, the stacked PDD heads), and the streaming
