@@ -159,7 +159,7 @@ def real_section() -> None:
     import json
     import subprocess
 
-    python = os.environ.get("ZETHUS_PYTHON") or r"G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe"
+    python = os.environ.get("ZETHUS_PYTHON") or os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "backend", ".venv", "Scripts", "python.exe"))
     if not os.path.isfile(python):
         check(True, "real profile() through torch", f"SKIP - no torch interpreter at {python}; byte-level section stands alone")
         return

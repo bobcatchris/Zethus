@@ -6,7 +6,7 @@
 # route table in Temp asks for that same state, so the route is granted without promoting anything; -RehearsalClaim is the older way (a
 # claim of e2e_verified under Temp, never committed, which makes the core stamp the job with a state the tree does not carry), and the
 # session receipt's `claims` field says which was used. The official run is not this one. Needs the ROCm
-# interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1
+# interpreter (ZETHUS_PYTHON, default backend\.venv\Scripts\python.exe) and a built HIP core (native\tools\build.ps1
 # -Preset windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
 #
 #   dense flash, the whole job:      h3_session.ps1 -Tag z146_h3_direct -Attention flash -Poststage
@@ -52,7 +52,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
 

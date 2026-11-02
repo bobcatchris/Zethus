@@ -10,10 +10,12 @@ param(
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
-if (-not $env:ZETHUS_PYTHON) { $env:ZETHUS_PYTHON = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if (-not $env:ZETHUS_PYTHON) { $env:ZETHUS_PYTHON = Join-Path $root 'backend\.venv\Scripts\python.exe' }
 if (-not $Core) { $Core = Join-Path $root 'Temp\build\windows-msvc-release\bin\zethus-core.exe' }
 $log = Join-Path $root 'Temp\gateway_session\door'
 New-Item -ItemType Directory -Force -Path $log | Out-Null
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; python = $env:ZETHUS_PYTHON; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
 $env:ZETHUS_CORE_PIPE_BASE = 'zethus-door'
 foreach ($case in $Cases) {

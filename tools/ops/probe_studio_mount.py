@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 DIST = ROOT / "frontend" / "dist"
-VENV_PYTHON = Path(os.environ.get("ZETHUS_PYTHON") or r"G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe")
+VENV_PYTHON = Path(os.environ.get("ZETHUS_PYTHON") or (BACKEND / ".venv" / "Scripts" / "python.exe"))
 MARK = "CHECK "
 
 

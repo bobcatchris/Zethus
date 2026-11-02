@@ -29,7 +29,7 @@
 #                           legacy_session.ps1 -Tag z148_legacy_noise16 -Model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot -Attention flash -Frames 175 `
 #                               -EngineNoise 0.0016 -DumpName h3_fasth3_legacy_noise0016
 #
-# Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe). Do not start a native core.
+# Needs the ROCm interpreter (ZETHUS_PYTHON, default backend\.venv\Scripts\python.exe). Do not start a native core.
 param(
     [string]$Tag = "z146_legacy_flash",
     [string]$Attention = "flash",      # the studio setting for the run: flash, sdpa, veda or auto
@@ -47,7 +47,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 # The 22-frame dump keeps its historical name; any other length gets the frame count in it, so a longer run never overwrites it.
 # A forced engine attention is part of the name: it is a different function from the same studio setting left alone.
 $what = $Attention

@@ -14,7 +14,7 @@ for the GPU behind the allocator's back must read as spill. That one needs the c
 running (Rule 1), and the interpreter of the engine's environment:
 
     powershell -File tools\\ops\\stop_backend.ps1
-    G:\\1ai\\Wan2GP\\wan2gp-env\\Scripts\\python.exe tools\\ops\\probe_shared_accounting.py --live
+    backend\\.venv\\Scripts\\python.exe tools\\ops\\probe_shared_accounting.py --live
 """
 from __future__ import annotations
 

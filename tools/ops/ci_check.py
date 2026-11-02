@@ -24,6 +24,14 @@ Verifies:
    one that fails named, one that is cancelled), requiring the receipt each time; mutants with
    the bare import and without the sys.path insert go red. The 13:36 window death was a bare
    import inside run() that a source pin could not see; this runs the path instead.
+9. PowerShell automatic variables (Z-338): probe_powershell_automatic_vars.py scans every .ps1
+   and the PowerShell embedded in Python for an assignment to an automatic variable ($pid and
+   friends), which fails silently at runtime and read as zeros - the guard saw nothing for six
+   days for exactly that reason.
+10. Launcher machine paths (Z-264): no launcher or session script may carry an absolute
+    machine path (a drive-letter path to another tree or env); fallbacks derive the project
+    venv from their own tree instead. Static scan of the launcher/session scope; Python files
+    are judged on their string values, so escapes are not paths and raw pins are.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -33,6 +41,7 @@ Two kinds of line are deliberately not violations:
   third-party files. Their licenses require the notice to stay in the source file, so the scan
   reports them as notes instead of failing, and prints every one so a reviewer can audit them.
 """
+import ast
 import json
 import os
 import py_compile
@@ -73,7 +82,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/9] Frontend Build & Typecheck ---")
+    print("\n--- [1/10] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -98,7 +107,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/9] Backend Syntax & Compilation ---")
+    print("\n--- [2/10] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -114,7 +123,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/9] Brand Purity Scan ---")
+    print("\n--- [3/10] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -161,7 +170,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/9] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/10] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -298,7 +307,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/9] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/10] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -378,7 +387,7 @@ NODE_PROBE_TIMEOUT_S = 240
 
 
 def check_node_probes():
-    print("\n--- [6/9] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/10] Frontend Behaviour Probes (node, Z-300) ---")
     node = shutil.which("node")
     if not node:
         log("node is not on PATH: the frontend probes cannot run (stage 1 needs node too; a gate "
@@ -421,7 +430,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/9] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/10] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -455,7 +464,7 @@ RUNNER_LIVE_DRIVE_TIMEOUT_S = 900
 
 
 def check_runner_live_drive():
-    print("\n--- [8/8] Runner Live Drive (Z-339) ---")
+    print("\n--- [8/10] Runner Live Drive (Z-339) ---")
     probe = ROOT / "tools" / "ops" / "probe_runner_live_drive.py"
     if not probe.is_file():
         log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
@@ -488,7 +497,7 @@ def check_powershell_automatic_vars():
     text embedded in .py files and names file and line; it carries one self-retiring exemption while
     Z-333's fix is off main.
     """
-    print("\n--- [9/9] PowerShell Automatic Variables (Z-338) ---")
+    print("\n--- [9/10] PowerShell Automatic Variables (Z-338) ---")
     probe = ROOT / "tools" / "ops" / "probe_powershell_automatic_vars.py"
     if not probe.is_file():
         log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -509,17 +518,103 @@ def check_powershell_automatic_vars():
     return True
 
 
+# Z-264 (msg-155 section 6): a launcher or session script must not carry a machine path. The
+# reference engine's env on G: was the fallback in sixteen session scripts, the owner's
+# launcher and three interpreter pins; every fallback now derives the project venv from its
+# own tree, and this stage is that rule made checkable. Scope is launchers and session
+# scripts: the .bat and .ps1 that start the product, the gateway session scripts, the two
+# Python tools beside them, the backend scripts that spawn the gateway, and the three
+# tools/ops probes that pin an interpreter. Docs, BOARD and MAILBOX are prose and excluded;
+# data scripts (tools/ops/export_brother_pack.ps1 is a table of source files) are not
+# launchers and are deliberately out.
+LAUNCHER_PATH_FILES = [
+    "backend/run-backend.bat",
+    "tools/ops/start_backend.ps1",
+    "tools/ops/start_native_core.ps1",
+    "tools/ops/probe_mmgp_profile.py",
+    "tools/ops/probe_studio_mount.py",
+    "tools/ops/probe_shared_accounting.py",
+]
+LAUNCHER_PATH_GLOBS = [
+    "backend/**/*.bat",
+    "native/tools/gateway_session/*.ps1",
+    "native/tools/*.py",
+    "backend/scripts/*.py",
+]
+
+# A drive-absolute path starts at a letter that is not part of a longer word (so the regex
+# inside bank_session.ps1's Select-String pattern does not read as one) and continues past
+# the backslash into a path character.
+DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:\\")
+
+
+def _machine_paths_in(path: Path) -> list[str]:
+    hits = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        return [f"unreadable ({error})"]
+    if path.suffix == ".py":
+        # Judged on what the code would actually use: string values with escapes resolved,
+        # so a ":\n" print is not a path and an r"G:\..." pin is.
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return ["does not parse (stage 2 owns the detail)"]
+        lines = text.splitlines()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                lineno = getattr(node, "lineno", 0)
+                # The reference-engine convention of stage 3: a path that exists only to
+                # talk to the reference engine lives on a line carrying its marker.
+                if 0 < lineno <= len(lines) and "REFERENCE_ENGINE" in lines[lineno - 1]:
+                    continue
+                for m in DRIVE_PATH.finditer(node.value):
+                    hits.append(f"line {lineno}: {(lines[lineno - 1].strip() if 0 < lineno <= len(lines) else m.group(0))[:110]}")
+        return hits
+    for i, line in enumerate(text.splitlines(), 1):
+        if "REFERENCE_ENGINE" in line:
+            continue
+        if DRIVE_PATH.search(line):
+            hits.append(f"line {i}: {line.strip()[:110]}")
+    return hits
+
+
+def check_launcher_machine_paths():
+    print("\n--- [10/10] Launcher Machine Paths (Z-264) ---")
+    files: set[Path] = set()
+    for rel in LAUNCHER_PATH_FILES:
+        f = ROOT / rel
+        if f.is_file():
+            files.add(f)
+    for pat in LAUNCHER_PATH_GLOBS:
+        files.update(f for f in ROOT.glob(pat) if f.is_file())
+    if not files:
+        log("launcher machine paths: no launcher or session script found (the scope moved; that is a failure, not a skip)", ok=False)
+        return False
+    bad = 0
+    for f in sorted(files):
+        for hit in _machine_paths_in(f):
+            log(f"{f.relative_to(ROOT)}: {hit}", ok=False)
+            bad += 1
+    if bad:
+        log(f"launcher machine paths: {bad} machine path(s) in {len(files)} scanned files", ok=False)
+        return False
+    log(f"launcher machine paths: 0 absolute drive paths in {len(files)} launcher/session files")
+    return True
+
+
 def main():
     args = sys.argv[1:]
     skip_frontend = "--skip-frontend" in args
     if [a for a in args if a != "--skip-frontend"]:
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
-              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all seven stages)")
+              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all ten stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/9] Frontend Build & Typecheck ---")
-        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other seven stages run)")
+        print("\n--- [1/10] Frontend Build & Typecheck ---")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other eight stages run)")
         f_ok = True
     else:
         f_ok = check_frontend()
@@ -528,7 +623,7 @@ def main():
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     if skip_frontend:
-        print("\n--- [6/9] Frontend Behaviour Probes (node, Z-300) ---")
+        print("\n--- [6/10] Frontend Behaviour Probes (node, Z-300) ---")
         log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
         n_ok = True
     else:
@@ -536,8 +631,9 @@ def main():
     u_ok = check_undefined_names()
     r_ok = check_runner_live_drive()
     ps_ok = check_powershell_automatic_vars()
+    lp_ok = check_launcher_machine_paths()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and lp_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:

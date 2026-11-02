@@ -44,7 +44,7 @@ from pathlib import Path
 try:
     import numpy as np
 except ImportError:  # pragma: no cover - the message is the point
-    sys.exit("native_reference.py needs numpy (the ROCm interpreter G:\\1ai\\Wan2GP\\wan2gp-env has it)")
+    sys.exit("native_reference.py needs numpy (run it with the project venv, backend/.venv, which has it)")
 
 SCHEMA = "zethus.native-reference/1"
 REPO = Path(__file__).resolve().parents[2]

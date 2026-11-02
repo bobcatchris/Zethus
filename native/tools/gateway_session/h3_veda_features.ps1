@@ -4,7 +4,7 @@
 # What DeepSeek's layer golden (native/tools/h3_veda_layer_golden.py --features-from) consumes: per tile shape of the job's plan, the F32 tensors
 # <grid>/<shape>/features_q and features_k, [56, n_video_tiles, 384], one file per layer (Temp\golden\veda_features\veda_features_L<layer>.safetensors)
 # and the real layout's numbers (veda_features_geometry.json). It needs the ROCm interpreter (ZETHUS_PYTHON, default
-# G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe); nothing else of Zethus may be running on the card.
+# backend\.venv\Scripts\python.exe); nothing else of Zethus may be running on the card.
 #
 #   h3_veda_features.ps1
 #   h3_veda_features.ps1 -Layers 0,24 -Frames 22 -Tag z148_veda_features_b
@@ -19,7 +19,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 if (-not $OutDir) { $OutDir = Join-Path $root 'Temp\golden\veda_features' }
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start the probe beside it"; exit 4 }

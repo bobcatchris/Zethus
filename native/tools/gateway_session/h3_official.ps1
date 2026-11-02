@@ -21,7 +21,7 @@
 # The determinism reference (the gate's --native-reference arm) is built from two such sessions, on the CPU, afterwards:
 #   python native\tools\h3_native_reference.py --job gateway_session_1=<receipt 1> --job gateway_session_2=<receipt 2>
 #
-# Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core
+# Needs the ROCm interpreter (ZETHUS_PYTHON, default backend\.venv\Scripts\python.exe) and a built HIP core
 # (native\tools\build.ps1 -Preset windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
 param(
     [string]$Tag = "z147_h3_short_exit",
@@ -42,7 +42,9 @@ $CancelTag = "${Tag}_cancel"
 if ($NoCancel) { $CancelAt = "" }
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $bin = Join-Path $root 'Temp\build\windows-msvc-hip-release\bin'
 $anchor = 'outputs/receipts/20261029-102630_z143_h3_legacy_anchor.json'
 # the frozen workload (tools/baselines/h3_short.json "frozen")

@@ -1,5 +1,5 @@
 <#
-  Start (or restart) the Zethus gateway on :31100 with every scratch path pinned to S:\Zethus\Temp
+  Start (or restart) the Zethus gateway on :31100 with every scratch path pinned to this tree's Temp
   (AGENTS.md section 2: nothing lands on the system drive) and its log in backend\logs\.
 
   Rule 1 (one GPU process at a time): if a Zethus python process is already alive the script
@@ -14,7 +14,7 @@
     powershell -File tools\ops\start_backend.ps1 -AllowCpuOnly  # start a gateway that cannot render (no ROCm torch)
 
   The venv interpreter may be a TRAMPOLINE: the WAN2GP-style venv python.exe spawns the base interpreter
-  with the same command line, so two same-command uvicorn processes (parent G:\...\venv\python.exe, child
+  with the same command line, so two same-command uvicorn processes (parent <tree>\backend\.venv\python.exe, child
   base python) are ONE logical server, not a duplicate - the port-owning child carries the venv's
   site-packages and its ROCm torch (proven 2026-10-30; the "CPU-only twin owns the port" reading was wrong).
   What this script refuses is a port owner OUTSIDE that chain, checked after the start.
@@ -37,7 +37,7 @@ param(
     [int]$WaitSeconds = 120
 )
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # S:\Zethus
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # this tree
 # Interpreter chain, exactly as documented in backend\requirements.txt and the header above:
 #   1. ZETHUS_PYTHON                     an interpreter you name (your ROCm build)
 #   2. backend\.venv\Scripts\python.exe  the repo-local venv, the fresh-clone default

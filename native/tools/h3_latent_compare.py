@@ -36,7 +36,7 @@ The original receipt given to `--merge-into` is never modified: the merged copy 
     python native/tools/h3_latent_compare.py --candidate <another WGP_H3_DUMP_LATENTS dump> [--anchor <the dump to compare it with>]
     python native/tools/h3_latent_compare.py --self-check          # the tool against the dump itself and a perturbed copy
 
-`.pt` anchors need torch (the engine interpreter, G:\\1ai\\Wan2GP\\wan2gp-env\\Scripts\\python.exe); everything else needs numpy and safetensors.
+`.pt` anchors need torch (the engine interpreter, backend\\.venv\\Scripts\\python.exe); everything else needs numpy and safetensors.
 """
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def read_anchor(path: Path) -> dict[str, np.ndarray]:
             import torch
         except ImportError as error:  # the anchor is a torch file
             raise SystemExit(f"{path} is a torch file and torch is not importable here ({error}); run this with the engine interpreter "
-                             r"(G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) or convert the anchor to safetensors")
+                             r"(backend\.venv\Scripts\python.exe) or convert the anchor to safetensors")
         dump = torch.load(str(path), map_location="cpu", weights_only=False)
         if not isinstance(dump, dict) or "video" not in dump or "audio" not in dump:
             raise SystemExit(f"{path}: expected a dict with 'video' and 'audio' tensors, found {type(dump).__name__}")

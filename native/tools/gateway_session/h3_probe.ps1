@@ -1,7 +1,7 @@
 # The engine's own FastH3 forward for the frozen anchor job, one model call, under the GPU lease: lease -> h3_legacy_probe.py -> release.
 #
 # The legacy side of the layer-by-layer comparison with the native core's taps (native/tools/h3_step0_compare.py reads both). It needs the
-# ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe). The legacy pipeline peaks at about 15 GB of
+# ROCm interpreter (ZETHUS_PYTHON, default backend\.venv\Scripts\python.exe). The legacy pipeline peaks at about 15 GB of
 # dedicated memory under Profile 4, so the lease asks for that much; nothing else of Zethus may be running on the card.
 #
 #   h3_probe.ps1 -Tag z148_probe1
@@ -18,7 +18,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 if (-not $Out) { $Out = Join-Path $root 'Temp\golden\h3_fasth3_step0_legacy.safetensors' }
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start the probe beside it"; exit 4 }

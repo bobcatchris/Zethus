@@ -21,7 +21,7 @@ from app import config          # single source of truth for host/port (default 
 
 BASE = f"http://{config.API_HOST}:{config.API_PORT}"
 WS_BASE = f"ws://{config.API_HOST}:{config.API_PORT}{config.WS_PATH}"
-PY = r"G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe"
+PY = os.environ.get("ZETHUS_PYTHON") or str(Path(__file__).resolve().parents[1] / ".venv" / "Scripts" / "python.exe")
 
 RESULTS = []
 

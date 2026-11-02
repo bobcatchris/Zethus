@@ -2,7 +2,7 @@
 #
 # This is how the Z-094 hybrid ratification runs are done (and how the 2026-10-29 rehearsal was done). Everything
 # is released in the finally block; nothing here edits a repository file. Needs the ROCm interpreter (ZETHUS_PYTHON,
-# default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1 -Preset
+# default backend\.venv\Scripts\python.exe) and a built HIP core (native\tools\build.ps1 -Preset
 # windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
 #
 #   rehearsal (labelled, with the stand-in pre-stage):   session.ps1 -Tag z094_rehearsal -WithShim -CancelAt denoise:3
@@ -26,7 +26,9 @@ if (-not $CompleteTag) { $CompleteTag = "${Tag}_complete" }
 if (-not $CancelTag) { $CancelTag = "${Tag}_cancel" }
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $root 'Temp\build\windows-msvc-hip-release\bin' }
 if (-not (Test-Path (Join-Path $bin 'zethus-core.exe'))) { "no zethus-core.exe in $bin"; exit 2 }
 if (-not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus_backend_hip.dll in $bin"; exit 2 }

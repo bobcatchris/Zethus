@@ -1,7 +1,8 @@
 """
 Organize Zethus model checkpoints and presets.
-Creates structured subfolders in S:\\Zethus\\ckpts\\ with symlinks/junctions
-pointing to G:\\1ai\\Wan2GP\\ckpts, preserving all presets and encoders while
+Creates structured subfolders in this tree's ckpts\\ with symlinks/junctions
+pointing to the legacy checkpoint tree named by the ZETHUS_WAN2GP_ROOT
+environment variable, preserving all presets and encoders while
 consuming zero additional disk space on S:.
 """
 import os
@@ -10,10 +11,14 @@ import shutil
 import subprocess
 from pathlib import Path
 
-SRC_CKPTS = Path(r"G:\1ai\Wan2GP\ckpts")
-SRC_PROFILES = Path(r"G:\1ai\Wan2GP\profiles")
-DST_CKPTS = Path(r"S:\Zethus\ckpts")
-DST_PRESETS = Path(r"S:\Zethus\backend\app\presets")
+_REPO = Path(__file__).resolve().parents[2]
+_LEGACY = os.environ.get("ZETHUS_WAN2GP_ROOT", "")
+if not _LEGACY:
+    raise SystemExit("organize_models.py: set ZETHUS_WAN2GP_ROOT to the legacy checkpoint tree (the directory holding ckpts and profiles); no machine path is built in")
+SRC_CKPTS = Path(_LEGACY) / "ckpts"
+SRC_PROFILES = Path(_LEGACY) / "profiles"
+DST_CKPTS = _REPO / "ckpts"
+DST_PRESETS = _REPO / "backend" / "app" / "presets"
 
 # Mapping of destination subfolder -> list of files/patterns or exact filenames
 MODEL_MAP = {

@@ -36,7 +36,7 @@
 # and `preset_check.py --catalogue-session` judges it. No job runs, so a modified runner is not one of the session's facts. The receipt is named
 # z247_catalogue_check_<verdict>: it proves the catalogue and nothing about `preset: fast` on a render.
 #
-# Everything is released in the finally block. Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a
+# Everything is released in the finally block. Needs the ROCm interpreter (ZETHUS_PYTHON, default backend\.venv\Scripts\python.exe) and a
 # built HIP core (native\tools\build.ps1 -Preset windows-msvc-hip-release, from a clean tree: -BinDir names another build); do not rebuild the HIP core
 # while this runs (the exe is locked). The core must be the one main describes (core_freshness.py runs first; -AllowStaleCore overrides it knowingly),
 # and the gateway only asks a fresh core about adapters, so a stale one would also leave the catalogue without verdicts. A filed daemon job in
@@ -161,8 +161,10 @@ if ($DryRun) {
 Set-Location $root
 $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP     # scratch never goes to the system drive (AGENTS.md rule 2)
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
 if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }

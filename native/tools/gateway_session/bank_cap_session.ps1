@@ -31,7 +31,7 @@
 # where the headroom is read. bank_cap_check.py then holds the receipts, that log and the ledgers to the row's gate (read its header).
 #
 # Everything is released in the finally block; nothing here edits a repository file. Needs the ROCm interpreter (ZETHUS_PYTHON, default
-# G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1 -Preset windows-msvc-hip-release); do not rebuild the HIP core while
+# backend\.venv\Scripts\python.exe) and a built HIP core (native\tools\build.ps1 -Preset windows-msvc-hip-release); do not rebuild the HIP core while
 # this runs (the exe is locked). The core must be the one main describes (core_freshness.py runs first, as in bank_session.ps1, and -AllowStaleCore overrides it
 # knowingly). A filed daemon job in Temp\gpu_jobs\pending stops the session before the lease (-IgnorePending overrides it); so does a Studio gateway on 31100 and
 # a build or a test running (-IgnoreBusy). The lease bar is the one the other Z-1xx sessions use: another process holding 8,000 MB of dedicated or 3,200 MB of shared
@@ -45,7 +45,7 @@
 # -DryRun prints the plan (the arms, the budgets, the workload, the runner's command lines) and exits 0 without a lease, a process or a file.
 #
 #   bank_cap_session.ps1 -DryRun
-#   bank_cap_session.ps1 -RunRoot S:\Zethus
+#   bank_cap_session.ps1 -RunRoot <this tree>
 param(
     [string]$Tag = "",                # default: z280_cap_ab_<date>_<time>; a reused tag is refused (one directory, one run)
     [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (see above; default: this script's own tree)
@@ -166,8 +166,6 @@ $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEM
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 if (Test-Path (Join-Path $log 'run_stamp.json')) { "the tag '$Tag' already holds a run ($log\run_stamp.json): a reused tag would mix two runs' logs; pass a new -Tag"; exit 10 }
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
-if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
 
 # The shared checkout: the one place the card's lease lives (tools\ops\gpu_lease.py keeps Temp\gpu.lock under ITS OWN tree) and the one HIP set the swarm's device
 # work runs on. Run from the main checkout it is $root.
@@ -177,6 +175,10 @@ if ($gitCommon) {
     if (-not [IO.Path]::IsPathRooted($gitCommon)) { $gitCommon = Join-Path $root $gitCommon }
     $mainRoot = Split-Path (Resolve-Path $gitCommon).Path -Parent
 }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
+if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
+# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
+[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }

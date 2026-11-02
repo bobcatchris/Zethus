@@ -1,21 +1,20 @@
 @echo off
 REM Zethus Core Engine launcher: FastAPI gateway + isolated ROCm worker process.
-REM Uses the ROCm torch environment of the reference engine (G:\1ai\Wan2GP\wan2gp-env),
-REM where torch 2.12 + HIP 7.2.0 and every dependency of requirements.txt are installed.
+REM Uses this project's ROCm environment (backend\.venv): torch 2.12 + HIP 7.2.0 and
+REM every dependency of requirements.txt are installed there.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 set "ENV_PATH=%~dp0..\.venv"
 if not exist "%ENV_PATH%\Scripts\python.exe" set "ENV_PATH=%~dp0.venv"
-if not exist "%ENV_PATH%\Scripts\python.exe" if exist "G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe" set "ENV_PATH=G:\1ai\Wan2GP\wan2gp-env"
 set "ZETHUS_PYTHON=%ENV_PATH%\Scripts\python.exe"
 if exist "%ENV_PATH%\Scripts\activate.bat" (
     call "%ENV_PATH%\Scripts\activate.bat"
 )
 
 if not exist "%ZETHUS_PYTHON%" (
-    echo [zethus] ROCm python not found at %ZETHUS_PYTHON% - falling back to PATH python ^(needs torch+HIP^)
-    set "ZETHUS_PYTHON=python"
+    echo [zethus] ROCm python not found at %ZETHUS_PYTHON% - the project venv ^(backend\.venv^) is missing; not starting
+    exit /b 1
 )
 
 REM AMD ROCm environment variables (matching reference engine runtime)

@@ -1,7 +1,7 @@
 # Start the Zethus native core (zethus-core.exe serve) with the fleet's hygiene rules (Z-117).
 #
 # What it enforces before the process exists:
-#   * scratch pinned to S:\Zethus\Temp (AGENTS.md rule 2: never the system drive);
+#   * scratch pinned to this tree's Temp (AGENTS.md rule 2: never the system drive);
 #   * a plugin freshness guard: every zethus_backend_*.dll beside the core must exist and must not be
 #     older than the core itself (a pre-ABI-1.2 plugin is refused by the host at load; this refuses it
 #     earlier with an actionable build line, per Cursor's d4f3262 warning);
