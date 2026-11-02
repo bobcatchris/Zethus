@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -299,6 +300,24 @@ def z197_read(jobs: list[dict]) -> tuple[list[tuple[str, bool, str]], dict]:
     summary["verdict"] = "PASS" if all(ok for _n, ok, _d in checks) else "FAIL"
     summary["checks"] = [{"name": n, "ok": o, "detail": d} for n, o, d in checks]
     return checks, summary
+
+
+# ---------------------------------------------------------------------------------------------------- the session script's wiring
+def session_wiring(script: str) -> list[tuple[str, bool, str]]:
+    """What bank_rule_session.ps1 must keep tied together for Z-197's cap group, read off its text (the live run is an hour of card, so a slip here would show only at its end):
+    the number the gateway starts with is the number the sweep probe is told, the probe's holder is the agent the lease was taken under (a probe that is not told whose lease it
+    is refuses, exit 3), and the A/B judge is read before the cap group's core starts (the cap group runs only after both A/B groups read green)."""
+    out: list[tuple[str, bool, str]] = []
+    gateway = re.findall(r'\$env:ZETHUS_TEXT_CACHE_MB\s*=\s*"\$(\w+)"', script)
+    probe = re.findall(r"'--cap-mb',\s*\"\$(\w+)\"", script)
+    out.append(("the cap group's gateway (ZETHUS_TEXT_CACHE_MB) and the sweep probe (--cap-mb) are given the same variable", len(gateway) == 1 and gateway == probe,
+                f"gateway {gateway}, probe {probe}"))
+    holders = re.findall(r"'--holder',\s*'([^']+)'", script)
+    agents = re.findall(r"acquire --agent (\w+)", script)
+    out.append(("the sweep probe's --holder is the agent the lease is acquired under", len(holders) == 1 and holders == agents, f"holder {holders}, lease agent {agents}"))
+    judged, core_c = script.find('bank_rule_check.py" --legs'), script.find("core_stdout_C.log")
+    out.append(("the A/B judge is read before the cap group's core starts", 0 <= judged < core_c, f"judge at {judged}, core C at {core_c}"))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------- the self-test
@@ -639,6 +658,26 @@ def self_test() -> int:
     else:
         print("  [FAIL] bank_rule_session.ps1 is not beside this check")
         failures += 1
+
+    # the cap group's wiring, read off the script's text, and the slips that would show only at the end of an hour of card
+    if session.is_file():
+        script_text = session.read_text(encoding="utf-8")
+        wired = session_wiring(script_text)
+        good = all(ok for _n, ok, _d in wired)
+        print(f"  [{'PASS' if good else 'FAIL'}] bank_rule_session.ps1's cap group is wired as the rules say" + ("" if good else f"  -- {[(n, d) for n, ok, d in wired if not ok]}"))
+        failures += 0 if good else 1
+        slips = {
+            "the probe is given a cap typed in place of the gateway's number": script_text.replace("'--cap-mb', \"$capMbText\"", "'--cap-mb', \"53\""),
+            "the probe is told a holder the lease was not taken under": script_text.replace("'--holder', 'cursor'", "'--holder', 'someone'"),
+            "the lease is taken under another agent than the probe's holder": script_text.replace("acquire --agent cursor", "acquire --agent other"),
+            "the gateway is started on a different variable than the probe's": script_text.replace('$env:ZETHUS_TEXT_CACHE_MB = "$capMbText"', '$env:ZETHUS_TEXT_CACHE_MB = "$capMbOther"'),
+            "the A/B judge is read only after the cap group": script_text.replace('bank_rule_check.py" --legs', 'bank_rule_check_first.py" --legs', 1),
+        }
+        for name, mutated in slips.items():
+            moved = mutated != script_text
+            caught = moved and not all(ok for _n, ok, _d in session_wiring(mutated))
+            print(f"  [{'PASS' if caught else 'FAIL'}] session wiring: {name} is caught" + ("" if moved else "  (the mutation did not apply)"))
+            failures += 0 if caught else 1
 
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0

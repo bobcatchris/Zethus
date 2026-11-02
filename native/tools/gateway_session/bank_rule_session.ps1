@@ -9,6 +9,11 @@
 # The shipped arm runs first on purpose (the control: any drift across the hour can then only count against the arm under test). Each arm has its own core and its own gateway, because the
 # gateway reads the variable when it starts.
 #
+#   cap     THIRD   Z-197's cap group (Argon msg-150): the same lease, only when the A/B judge has just read green (a red leaves the shipped 10,500 and this group does not run)
+#                            a core of its own and a gateway started with ZETHUS_TEXT_CACHE_MB = floor(-CapEntries x the staged text's size the first warm-up measured, in MiB), which is
+#                            two entries and a half: two fit, a third does not. tools/ops/probe_text_cache_sweep.py then drives eight 17-frame jobs at 256x192 over four prompts and holds the
+#                            receipts and the disk to the cache's rules (LRU by use, the entry just written never evicted). The cap and the probe's --cap-mb come from the one number here.
+#
 # Every job is the geometry baseline's frozen request (832x512, 8 steps, seed 424242) at the job's frame count, on the int8 family, through the gateway of -Worktree, hybrid route. The
 # core is the worktree's HIP release set (built from its head, native sources clean: core_freshness.py runs first). The gateway, its worker and the runner come from -Worktree, so what
 # the card reads is the tree under test: its config.py holds the rule, its engine_bridge.py applies it. The worktree borrows main's compiler-cache directories through junctions and
@@ -33,6 +38,8 @@ param(
     [string]$CkptsDir = "",
     [int]$GapSec = 5,
     [switch]$NoWarm,
+    [switch]$NoCapGroup,              # leave out Z-197's cap group (the third group; it runs only when both A/B groups read green)
+    [double]$CapEntries = 2.5,        # the cap group's cache cap, in entries of the size the first warm-up measured: two fit, a third does not
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
     [switch]$DryRun,
@@ -89,7 +96,12 @@ if ($DryRun) {
         "core $($g.id) ($($g.arm) arm): gateway env $(if ($g.budget) { "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($g.budget)" } else { 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default: the rule)' })"
         foreach ($j in $g.jobs) { "    $($j.id) [$($j.kind)]: python $((Get-RunnerArgs $j "${Tag}_$($j.id)") -join ' ')" }
     }
-    "afterwards: python $gs\bank_rule_check.py --legs <log>\legs.json --cap-mb $CapMb"
+    "afterwards: python $gs\bank_rule_check.py --legs <log>\legs.json --cap-mb $CapMb (read inside the lease, before the cap group, once every timed job is over)"
+    if ($NoCapGroup) { "cap group (Z-197): off (-NoCapGroup)" }
+    else {
+        "cap group (Z-197): only if that judge reads green; core C (the rule's default), gateway env ZETHUS_TEXT_CACHE_MB = floor($CapEntries x the first warm-up's staged text bytes / 1 MiB), then:"
+        "    python tools/ops/probe_text_cache_sweep.py --cap-mb <that> --holder cursor --agent Cursor --root $Worktree --lease-root $root --gateway http://127.0.0.1:31100 --model $model --frames 17 --resolution 256x192 --steps 8"
+    }
     exit 0
 }
 
@@ -156,6 +168,15 @@ $dirty = @(git -C $Worktree status --porcelain -- backend native tools CMakeList
 "worktree: $Worktree at $head; modified files under backend/, native/ and tools/: $($dirty.Count)"
 if ($dirty.Count -gt 0) { Refuse 9 "the worktree has modified files ($($dirty[0])): commit what is under test, so that the head names what ran" }
 $mainHead = (git -C $root rev-parse HEAD 2>$null)
+# Z-197's cap group needs the tree under test to carry its sweep probe and its receipt keys: said now, so that the end of an hour of card does not find it out
+$probeFile = Join-Path $Worktree 'tools\ops\probe_text_cache_sweep.py'
+$bridgeFile = Join-Path $Worktree 'backend\app\engine\engine_bridge.py'
+$capStatic = ''
+if ($NoCapGroup) { $capStatic = 'switched off (-NoCapGroup)' }
+elseif (-not (Test-Path $probeFile) -or -not (Select-String -Path $probeFile -Pattern '--cap-mb' -SimpleMatch -Quiet) -or -not (Select-String -Path $bridgeFile -Pattern '_text_cache_receipt' -SimpleMatch -Quiet)) {
+    $capStatic = "the tree under test does not carry Z-197's receipt keys and sweep probe (tools\ops\probe_text_cache_sweep.py with --cap-mb, engine_bridge._text_cache_receipt)"
+}
+"cap group (Z-197): $(if ($capStatic) { "will not run: $capStatic" } else { 'the tree carries the sweep probe and the receipt keys; it runs if the A/B judge reads green' })"
 if ($PreflightOnly) {
     python $lease status 2>&1 | Select-Object -First 1
     if ($refusals.Count -gt 0) { "--- preflight only: $($refusals.Count) gate(s) would refuse the session now:"; foreach ($r in $refusals) { "  [exit $($r.code)] $($r.why)" }; exit ([int]$refusals[0].code) }
@@ -284,6 +305,83 @@ try {
     }
     [ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; worktree = $Worktree; cap_mb = $CapMb; geometry = [ordered]@{ resolution = $size; steps = [int]$fz.steps; seed = [int]$fz.seed }
                 cores = $coreRecords; jobs = @($jobRecords); ledgers = @($ledgers) } | ConvertTo-Json -Depth 12 | Out-File "$log\legs.json" -Encoding utf8
+
+    # ---- the A/B verdict, read now: every timed job is over (the checker's CPU use is in no timing) and Z-197's cap group runs only if both groups read green
+    $abExit = $null
+    if (-not $failed) {
+        $env:PYTHONPATH = Join-Path $Worktree 'backend'
+        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
+        $abExit = $LASTEXITCODE
+        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+        Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40
+        "bank_rule_check exit $abExit (output: $log\bank_rule_check.txt)"
+    }
+
+    # ---- Z-197's cap group: the cache's cap judged on the receipts and on the disk, on this lease, after both A/B groups read green
+    $capGroup = [ordered]@{ ran = $false; why = ''; cap_mb = $null; entry_bytes = $null; probe_exit = $null; probe_output = "$log\cap_group_probe.txt"; core_pid = $null; probe_receipt = $null }
+    if ($capStatic) { $capGroup.why = $capStatic }
+    elseif ($failed) { $capGroup.why = 'the session stopped before both A/B groups were complete' }
+    elseif ($abExit -ne 0) { $capGroup.why = "the A/B judge did not read green (exit $abExit): the cap group does not run" }
+    else {
+        $firstWarm = @($jobRecords | Where-Object { $_.kind -eq 'warmup' }) | Select-Object -First 1
+        $entryBytes = [int64]0
+        if ($firstWarm -and $firstWarm.receipt -and (Test-Path $firstWarm.receipt)) {
+            try { $entryBytes = [int64]((Get-Content $firstWarm.receipt -Raw | ConvertFrom-Json).result.staging.text_hidden_states.bytes) } catch { $entryBytes = [int64]0 }
+        }
+        if ($entryBytes -le 0) { $capGroup.why = 'the first warm-up receipt carries no staged-text size (result.staging.text_hidden_states.bytes): a cap cannot be chosen from a measurement' }
+        else {
+            $capMbText = [int][math]::Floor($CapEntries * $entryBytes / 1MB)
+            $capGroup.cap_mb = $capMbText; $capGroup.entry_bytes = $entryBytes
+            "=== core C (the cap group, Z-197): one entry is $entryBytes B; the gateway starts with ZETHUS_TEXT_CACHE_MB=$capMbText ($CapEntries entries)"
+            $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+            New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+            $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
+                -RedirectStandardOutput "$log\core_stdout_C.log" -RedirectStandardError "$log\core_stderr_C.log" -PassThru -WindowStyle Hidden
+            $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+            "core pid $($core.Id) (C)"
+            $capGroup.core_pid = $core.Id
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+                Start-Sleep -Seconds 1
+                if ($core.HasExited) { "core exited early: $($core.ExitCode)"; break }
+                if ((Get-Content "$log\core_stdout_C.log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
+            }
+            if (-not $ready) { $capGroup.why = 'core C did not become ready'; Get-Content "$log\core_stderr_C.log" -Tail 10 }
+            else {
+                & $py "$gs\route_check.py" --model $model *> "$log\route_check_C.log"
+                if ($LASTEXITCODE -ne 0) { $capGroup.why = "route check failed: the gateway would not choose hybrid for $model" }
+                else {
+                    $env:ZETHUS_PYTHON = $py
+                    Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
+                    $env:ZETHUS_TEXT_CACHE_MB = "$capMbText"
+                    Set-Location $Worktree
+                    Start-OwnGateway "$log\gateway_start_C.log"
+                    $gwCode = $LASTEXITCODE
+                    Remove-Item Env:ZETHUS_TEXT_CACHE_MB -ErrorAction SilentlyContinue
+                    Get-Content "$log\gateway_start_C.log" | Select-Object -Last 3 | Out-Host
+                    if ($gwCode -ne 0) { $capGroup.why = 'the gateway did not become healthy' }
+                    else {
+                        $capGroup.ran = $true
+                        # the probe takes the cap from this one number, the gateway's own variable; the lease is this session's, named as its holder
+                        $probeArgs = @('tools/ops/probe_text_cache_sweep.py', '--cap-mb', "$capMbText", '--holder', 'cursor', '--agent', 'Cursor', '--root', $Worktree, '--lease-root', $root,
+                                       '--gateway', 'http://127.0.0.1:31100', '--model', $model, '--frames', '17', '--resolution', '256x192', '--steps', '8', '--timeout-s', "$TimeoutSec")
+                        $env:PYTHONUNBUFFERED = '1'
+                        & $py @probeArgs 2>&1 | ForEach-Object { $t = "$_"; Add-Content -Path "$log\cap_group_probe.txt" -Value $t -Encoding utf8; $t }
+                        $capGroup.probe_exit = $LASTEXITCODE
+                        $said = Select-String -Path "$log\cap_group_probe.txt" -Pattern '(\S+_z197_text_cache_sweep\.json)' -ErrorAction SilentlyContinue | Select-Object -Last 1
+                        if ($said) { $capGroup.probe_receipt = $said.Matches[0].Groups[1].Value }
+                        "cap group: the sweep probe exited $($capGroup.probe_exit) (output: $log\cap_group_probe.txt)"
+                    }
+                    [void](Stop-OwnGateway)
+                    Copy-Item (Join-Path $Worktree 'backend\logs\backend-31100.log') "$log\gateway_C.log" -ErrorAction SilentlyContinue
+                }
+            }
+            if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+            Start-Sleep -Seconds $GapSec
+        }
+    }
+    if (-not $capGroup.ran) { "cap group (Z-197) not run: $($capGroup.why)" }
+    ($capGroup | ConvertTo-Json -Depth 4) | Out-File "$log\cap_group.json" -Encoding utf8
 }
 finally {
     "--- teardown"
@@ -297,15 +395,20 @@ finally {
     Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
     "session done; failed=$failed; logs: $log"
 }
-# the verdict is read after the lease is back: the checker's CPU use must not be in any job's timing
+# the A/B verdict was read inside the lease, after the last timed job; a session that stopped early still reads the legs it has (its exit stays 1)
+# exit codes: the A/B judge's own when it is red; 13 when the A/B groups read green and the cap group ran and read red; 1 when the session stopped early; 0 otherwise
 if (Test-Path "$log\legs.json") {
-    $env:PYTHONPATH = Join-Path $Worktree 'backend'
-    python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
-    $checkExit = $LASTEXITCODE
-    Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-    Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40
-    "bank_rule_check exit $checkExit (output: $log\bank_rule_check.txt)"
+    if ($null -eq $abExit) {
+        $env:PYTHONPATH = Join-Path $Worktree 'backend'
+        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
+        $abExit = $LASTEXITCODE
+        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+        Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40
+        "bank_rule_check exit $abExit (output: $log\bank_rule_check.txt)"
+    }
     if ($failed) { exit 1 }
-    exit $checkExit
+    if ($abExit -ne 0) { exit $abExit }
+    if ($capGroup -and $capGroup.ran -and $capGroup.probe_exit -ne 0) { exit 13 }
+    exit 0
 }
 if ($failed) { exit 1 }
