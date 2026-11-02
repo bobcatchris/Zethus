@@ -27,6 +27,25 @@ if exist "%WG_ROCM_BASE%_rocm_sdk_devel\bin" (
     set "ROCM_HOME=%WG_ROCM_BASE%_rocm_sdk_devel"
 )
 
+REM Z-340 (AGENTS.md rule 2): every scratch and compile cache on S:, never C:. This launcher sets
+REM CC/CXX to clang-cl, so a Studio started from it compiles Triton kernels and writes temp files -
+REM without these, they land in the user's profile on C:. tools/ops/start_backend.ps1 has pinned the
+REM same seven since Z-052; this file is the launcher the owner actually runs, and ci_check stage 4
+REM now holds both to it.
+set "ZETHUS_TEMP=%~dp0..\Temp"
+if not exist "%ZETHUS_TEMP%" mkdir "%ZETHUS_TEMP%"
+set "TEMP=%ZETHUS_TEMP%"
+set "TMP=%ZETHUS_TEMP%"
+set "TMPDIR=%ZETHUS_TEMP%"
+set "TRITON_CACHE_DIR=%ZETHUS_TEMP%\triton-cache"
+set "TORCHINDUCTOR_CACHE_DIR=%ZETHUS_TEMP%\inductor-cache"
+set "MIOPEN_USER_DB_PATH=%ZETHUS_TEMP%\miopen-db"
+set "MIOPEN_CUSTOM_CACHE_DIR=%ZETHUS_TEMP%\miopen-cache"
+if not exist "%TRITON_CACHE_DIR%" mkdir "%TRITON_CACHE_DIR%"
+if not exist "%TORCHINDUCTOR_CACHE_DIR%" mkdir "%TORCHINDUCTOR_CACHE_DIR%"
+if not exist "%MIOPEN_USER_DB_PATH%" mkdir "%MIOPEN_USER_DB_PATH%"
+if not exist "%MIOPEN_CUSTOM_CACHE_DIR%" mkdir "%MIOPEN_CUSTOM_CACHE_DIR%"
+
 set "CC=clang-cl"
 set "CXX=clang-cl"
 set "DISTUTILS_USE_SDK=1"

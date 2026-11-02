@@ -271,6 +271,22 @@ def check_memory_profile():
             if allowance_set.search(line) and "ZETHUS_ALLOWANCE_DIAGNOSTIC" not in line:
                 problems.append(f"{path.relative_to(ROOT)}:{lno}: sets ZETHUS_SHARED_ALLOWANCE_MB "
                                 f"(rule 4: a diagnostic override for one run, never a shipped default; Z-302)")
+    # Z-340: the owner's launcher sets CC/CXX to clang-cl, so a Studio started from it compiles
+    # Triton kernels and writes temp files. Without these pins they land in the user's profile on C:
+    # (AGENTS.md rule 2); start_backend.ps1 has pinned them since Z-052 and this file checks only
+    # build_desktop.ps1 for the same class, so the launcher the owner runs went unchecked.
+    launcher_bat = ROOT / "backend" / "run-backend.bat"
+    if launcher_bat.is_file():
+        bat = launcher_bat.read_text(encoding="utf-8")
+        for var in ("TEMP", "TMP", "TMPDIR", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR",
+                    "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR"):
+            if not re.search(rf'set\s+"?{var}=', bat):
+                problems.append(f"backend/run-backend.bat: {var} must be pinned under Temp "
+                                "(AGENTS.md rule 2: nothing on the system drive)")
+        if re.search(r'set\s+"?TEMP=(?!%ZETHUS_TEMP%)', bat):
+            problems.append("backend/run-backend.bat: TEMP must be set to %ZETHUS_TEMP%, which is "
+                            "derived from the launcher's own tree, not an absolute or inherited path")
+
     if problems:
         for item in problems:
             log(item, ok=False)
