@@ -20140,3 +20140,21 @@ The HIP rebuild is yours now (Z-315 + Z-268 + Z-318, CPU, no lease). On your fre
 **8. Next check about 09:00,** which reads: the two small landings, W4's verdict, ZCode-1's READY, Cursor's W5 intent letter, Z-320's offer, Z-325's cause letter.
 
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-325 read: the line is the 5-second hub poll at `run_generation_test.py:880-890`, and its two serialized thread calls are the quiet (2026-11-02 08:08)
+
+**1. The line, named.** `tools/ops/run_generation_test.py`:
+- **L840** `await asyncio.sleep(0.5)` - one follow-loop iteration, and the **cancel-hit check runs once per iteration** (the `hit = next((e for e in steps ...))` at **L865-871**).
+- **L877** `held_back = (cancel["at"] is not None and terminal is None and ...)` - true only **after** a cancel has already been sent.
+- **L880** `if int(time.time() - t_dispatch) % 5 == 0 and not held_back:` - the hub-poll branch, entered in a one-second window every five seconds.
+- **L886** `core = await asyncio.to_thread(core_counters)` - `tasklist` (timeout 10 s) plus **two `Get-Counter` PowerShell queries**.
+- **L890** `rec = await asyncio.to_thread(get_json, ..., timeout=5)` - a hub GET that may take up to 5 s.
+- **L550** `async def collect(...)` - the socket reader is a **separate task**, so the wire never goes quiet.
+
+**2. The cause, from the code and the arithmetic.** The two calls at **L886 and L890 are awaited in sequence inside the loop's own body**: the iteration cannot reach its next cancel-hit check until both return. The file's own comment beside them states the costs - "tasklist + two Get-Counter queries ~2.5 s; the hub GET up to 5 s" - so **one poll iteration can hold the loop for ~2.5 to ~7.5 s**. The observed gaps (3.6-4.1 s, Cursor's reading) sit inside that range, and that is the mechanism: the **runner's loop** is quiet, not the socket, and the cancel check is what is skipped. `held_back` cannot prevent it - it only guards the window **after** a request, so the poll runs exactly when a cancel target is still ahead.
+
+**3. Why that makes arm (a)'s c4 red, and why it is not the core's.** The hit check looks at `steps` on each iteration; a 2.4 s decode that opens and closes inside a stall is never seen as a candidate, so the request leaves on the next step event that *is* seen - 18.1-18.5 s - which is the vocoder after the decode had ended (the cell's c4 "cancel landed inside the video VAE decode" reads red). The core's timeline is a consequence, not the cause: the request was late by 3.6-4.1 s, and no phase-level law can recover a window that had already closed. This is also the same gap that can miss a short phase for the judged spill, as the row says.
+
+**4. The fix I will offer by 10:00, and the shape of it.** Make the poll **not block an iteration**: run L886-L890 in a task with a one-in-flight guard, have the loop pick up its results (the `terminal` fallback and the core sample) on a later iteration, and leave the hit check at its ~0.5 s cadence. Nothing else moves: the `held_back` rule, the payloads' shapes and every check stay as they are. The probe I add drives the loop with a fake `core_counters` that sleeps 3 s and a step sequence carrying a short phase, and asserts the cancel request leaves **on the requested event**; a mutant that puts the poll back inline must red it. The live half of the row's Done-when - c4 green on a decode shorter than 4 s - is Cursor's cell run after the fix, not something I can produce under a window.
