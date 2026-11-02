@@ -678,6 +678,53 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   refused(bad_format, "mp4 (h264) only");
 }
 
+ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  // A family job of this size and frame count, run to its release: the id it ran under and the names of its events. This rig carries no
+  // checkpoints, so a job that passes the door fails later, reading what it needs: the outcome that proves the door let it in.
+  const auto run = [&](std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    spec.width = width;
+    spec.height = height;
+    spec.frames = frames;
+    const std::string id = "job-decode-" + std::to_string(++case_no);
+    return std::make_pair(id, run_to_release(f, id, std::move(spec)));
+  };
+  const std::vector<std::string> refused{"job_rejected", "job_released"};
+  const auto let_in = [](const std::vector<std::string>& names) {
+    return std::find(names.begin(), names.end(), "job_rejected") == names.end() &&
+           std::find(names.begin(), names.end(), "job_failed") != names.end();
+  };
+
+  // 1024x576 at 481 frames: a decoder tensor of 2,269,642,752 elements against the 2,147,483,647 the operations index. Refused whole, at the door,
+  // with the figures that say why, and not after a denoise that would have taken most of an hour.
+  {
+    const auto [id, names] = run(1024, 576, 481);
+    ZT_CHECK_EQ(names, refused);
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "a 1024x576 video of 481 frames does not fit one decode"));
+    ZT_CHECK(contains(rejected->reason, "2269642752") && contains(rejected->reason, "2147483647"));
+  }
+  // A job that names no frame count runs with the family's minimum, 17; at the largest side a request may take, that is still too much.
+  {
+    const auto [id, names] = run(16384, 16384, 0);
+    ZT_CHECK_EQ(names, refused);
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "a 16384x16384 video of 17 frames does not fit one decode"));
+  }
+  // What the decoder holds goes through: 832x512 at 481 frames (76.3% of the limit) and the longest 512x512 job (1017 frames); one length more is refused.
+  ZT_CHECK(let_in(run(832, 512, 481).second));
+  ZT_CHECK(let_in(run(512, 512, 1017).second));
+  ZT_CHECK_EQ(run(512, 512, 1025).second, refused);
+  // The size of every job the rig runs elsewhere (640x384 at 17 frames) is a small fraction of it.
+  ZT_CHECK(let_in(run(640, 384, 17).second));
+}
+
 ZT_TEST(ipc_engine, what_the_gateway_puts_on_every_job_is_not_refused_at_the_door) {
   Fixture f(zt::rig::engine_config());
   int case_no = 0;

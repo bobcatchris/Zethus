@@ -673,6 +673,60 @@ ZT_TEST(ltx25_pipeline, positions_follow_the_patchifier_formulas) {
   ZT_CHECK_EQ(audio[5], (9.0F * 160.0F) / 16000.0F);
 }
 
+// ------------------------------------------------------------------------------------ the size a job decodes
+
+ZT_TEST(ltx25_pipeline, a_jobs_latent_extent_is_its_rounded_size_over_the_scales_with_the_first_frame_alone) {
+  // 832x512 at 481 frames: 61 latent frames (the first stands alone, the other 60 are 8 frames each) of 16 rows and 26 columns of 32 pixels.
+  ZT_CHECK(job_latent_extent(832, 512, 481) == (VideoExtent{61, 16, 26}));
+  ZT_CHECK(job_latent_extent(832, 512, 17) == (VideoExtent{3, 16, 26}));
+  ZT_CHECK(job_latent_extent(832, 512, 1) == (VideoExtent{1, 16, 26}));
+  // The run rounds the size up to a multiple of 64 on both axes before anything else, so 833x513 is the latent of 896x576.
+  ZT_CHECK(job_latent_extent(833, 513, 17) == (VideoExtent{3, 18, 28}));
+  ZT_CHECK(job_latent_extent(830, 500, 17) == (VideoExtent{3, 16, 26}));
+  // No frames is no latent frame; the largest request there is does not wrap around into a small one.
+  ZT_CHECK_EQ(job_latent_extent(832, 512, 0).frames, std::uint32_t{0});
+  const VideoExtent absurd = job_latent_extent(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+  ZT_CHECK_EQ(absurd.width, std::uint32_t{1} << 27);
+  ZT_CHECK_EQ(absurd.height, std::uint32_t{1} << 27);
+  ZT_CHECK_EQ(absurd.frames, std::uint32_t{1} << 29);
+}
+
+ZT_TEST(ltx25_pipeline, a_job_the_decoder_cannot_hold_is_refused_from_the_request_alone) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const std::uint64_t limit = (std::uint64_t{1} << 31) - 1;  // the element count the operations index
+  const auto peak = [&plan](std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+    return plan.peak_elements(job_latent_extent(width, height, frames));
+  };
+  // The decoder's largest tensor is 8 values to every pixel of every output frame (128 channels at a pixel patch of 4); a job of 8k + 1 frames
+  // has k * 8 + 1 output frames. This is the arithmetic the owner's A/B was sized by: 832x512 at 481 frames is 76.3% of the limit.
+  ZT_CHECK_EQ(peak(832, 512, 481), std::uint64_t{8} * 481 * 832 * 512);
+  ZT_CHECK_EQ(peak(832, 512, 481), std::uint64_t{1639186432});
+  ZT_CHECK_EQ(peak(1024, 576, 481), std::uint64_t{8} * 481 * 1024 * 576);
+
+  // What fits is let through, to the last frame count that fits at a size, and what does not is refused with the figures that say why.
+  ZT_CHECK_OK(check_decode_fits(832, 512, 481));
+  ZT_CHECK_OK(check_decode_fits(960, 544, 481));
+  ZT_CHECK_OK(check_decode_fits(512, 512, 1017));
+  ZT_CHECK(peak(512, 512, 1017) <= limit && peak(512, 512, 1025) > limit);
+  ZT_CHECK_ERR_MSG(check_decode_fits(512, 512, 1025), Errc::LimitExceeded, "a 512x512 video of 1025 frames does not fit one decode");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a 1024x576 video of 481 frames does not fit one decode");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a tensor of 2269642752 elements");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "(2147483647)");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1280, 704, 481), Errc::LimitExceeded, "does not fit one decode");
+  // A request is judged by the decode's own rule: at every size and length here the two agree.
+  for (const std::uint32_t side : {64u, 256u, 512u, 832u, 1024u, 1280u, 1920u}) {
+    for (const std::uint32_t frames : {1u, 17u, 121u, 257u, 481u, 785u, 1025u}) {
+      const bool request_fits = check_decode_fits(side, side, frames).ok();
+      ZT_CHECK_EQ(request_fits, check_decode_geometry(plan, job_latent_extent(side, side, frames)).ok());
+      ZT_CHECK_EQ(request_fits, peak(side, side, frames) <= limit);
+    }
+  }
+  // An axis beyond what a decode takes, and no frames at all, are refused too, and the largest request there is does not wrap into one that passes.
+  ZT_CHECK_ERR_MSG(check_decode_fits(0xFFFFFFFFu, 64, 17), Errc::LimitExceeded, "an axis above");
+  ZT_CHECK_ERR_MSG(check_decode_fits(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu), Errc::LimitExceeded, "an axis above");
+  ZT_CHECK_ERR_MSG(check_decode_fits(832, 512, 0), Errc::InvalidArgument, "zero axis");
+}
+
 ZT_TEST(ltx25_pipeline, the_noise_source_is_deterministic_and_continuous) {
   std::vector<float> a(100), b(100), c(100);
   PipelineRng(7).fill_gaussian(a);

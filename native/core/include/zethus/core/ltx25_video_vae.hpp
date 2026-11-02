@@ -129,6 +129,11 @@ Result<VideoDecoderPlan> make_video_decoder_plan(std::uint32_t latent_channels, 
 // The 22B model's decoder (see the top of this file): feature channels 1024, patch 4, three pixel channels.
 VideoDecoderPlan ltx25_video_decoder_plan();
 
+// The check a decode makes of a latent's extent before it looks at the latent's data: no axis above the decoder's limit, and no tensor of
+// the plan (peak_elements) beyond the element count the operations index. LimitExceeded names the extent, the tensor and the limit. It needs
+// no weights and no device, so a request can be judged by the very rule its decode will apply (ltx25_pipeline.hpp: check_decode_fits).
+Status check_decode_geometry(const VideoDecoderPlan& plan, VideoExtent latent);
+
 // --------------------------------------------------------------------------------------------------------------------- weights
 
 // The weight source of the decoder: a VaeWeightSource (ltx25_vae_weights.hpp) whose conv() answers the plan's stems and whose statistics

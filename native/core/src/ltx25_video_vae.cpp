@@ -165,6 +165,19 @@ std::uint64_t VideoDecoderPlan::peak_elements(VideoExtent latent) const noexcept
   return peak;
 }
 
+Status check_decode_geometry(const VideoDecoderPlan& plan, VideoExtent latent) {
+  if (Status s = check_extent("latent", latent); !s.ok()) return s;
+  const std::uint64_t peak = plan.peak_elements(latent);
+  if (peak > kVaeMaxElements) {
+    return make_error(Errc::LimitExceeded,
+                      strf("LTX 2.5 video decoder: a latent of %u x %u x %u needs a tensor of %llu elements, more than the operations index "
+                           "(%llu); decode it in tiles",
+                           latent.frames, latent.height, latent.width, static_cast<unsigned long long>(peak),
+                           static_cast<unsigned long long>(kVaeMaxElements)));
+  }
+  return {};
+}
+
 Result<VideoDecoderPlan> make_video_decoder_plan(std::uint32_t latent_channels, std::uint32_t feature_channels,
                                                  std::span<const VaeBlockSpec> blocks, std::uint32_t pixel_channels, std::uint32_t patch,
                                                  float norm_eps) {
@@ -390,16 +403,8 @@ struct VideoDecoder::Impl {
 
   // ------------------------------------------------------------------------------------------------------------ the model
   Status check_latent(std::span<const float> latent, VideoExtent extent) const {
-    if (Status s = check_extent("latent", extent); !s.ok()) return s;
     // The geometry first: an extent no decode can hold is refused before the data is looked at.
-    const std::uint64_t peak = plan.peak_elements(extent);
-    if (peak > kVaeMaxElements) {
-      return make_error(Errc::LimitExceeded,
-                        strf("LTX 2.5 video decoder: a latent of %u x %u x %u needs a tensor of %llu elements, more than the operations index "
-                             "(%llu); decode it in tiles",
-                             extent.frames, extent.height, extent.width, static_cast<unsigned long long>(peak),
-                             static_cast<unsigned long long>(kVaeMaxElements)));
-    }
+    if (Status s = check_decode_geometry(plan, extent); !s.ok()) return s;
     const std::uint64_t want = extent.positions() * plan.latent_channels;
     if (latent.size() != want) {
       return make_error(Errc::InvalidArgument, strf("LTX 2.5 video decoder: %zu latent values for an extent of %u x %u x %u x %u channels, expected %llu",

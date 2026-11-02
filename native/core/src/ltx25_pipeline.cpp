@@ -41,6 +41,10 @@ double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
 constexpr std::uint32_t kTimeScale = 8;
 constexpr std::uint32_t kSpaceScale = 32;
 
+// The output size the phases run at: a size rounded up to a multiple of 64, as the reference pipeline rounds it (ltx2.py's spatial rounding).
+// In 64 bits, so that a request judged before its limits are looked at cannot wrap.
+std::uint64_t round_up_64(std::uint64_t v) { return (v + 63) / 64 * 64; }
+
 std::uint32_t audio_latent_frames(std::uint32_t frames, double fps) {
   // AudioLatentShape.from_video_pixel_shape: round(duration * 25), Python's round (half to even).
   return static_cast<std::uint32_t>(std::nearbyint((static_cast<double>(frames) / fps) * 25.0));
@@ -368,6 +372,23 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
   return out;
 }
 
+// ------------------------------------------------------------------------------------ the size a job decodes
+
+VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+  VideoExtent latent;
+  latent.frames = frames == 0 ? 0 : (frames - 1) / kTimeScale + 1;
+  latent.height = static_cast<std::uint32_t>(round_up_64(height) / kSpaceScale);
+  latent.width = static_cast<std::uint32_t>(round_up_64(width) / kSpaceScale);
+  return latent;
+}
+
+Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+  const Status fits = check_decode_geometry(ltx25_video_decoder_plan(), job_latent_extent(width, height, frames));
+  if (fits.ok()) return {};
+  return make_error(fits.error().code,
+                    strf("a %ux%u video of %u frames does not fit one decode: %s", width, height, frames, fits.error().message.c_str()));
+}
+
 // --------------------------------------------------------------------------------------- job evidence
 
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {
@@ -671,10 +692,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }
   // The output size the phases run at: the requested size rounded up to a multiple of 64 on both
   // axes, as the reference pipeline rounds it (ltx2.py's spatial rounding), so a size the legacy
-  // route accepts is not refused here. The media the job writes is the rounded size.
-  const auto round_up_64 = [](std::uint32_t v) { return (v + 63) / 64 * 64; };
-  const std::uint32_t width = round_up_64(job.width);
-  const std::uint32_t height = round_up_64(job.height);
+  // route accepts is not refused here. The media the job writes is the rounded size (job_latent_extent).
   if (job.frames == 0 || job.fps <= 0.0) return make_error(Errc::InvalidArgument, "the job names no frames or frame rate");
   if (dims_.upscaler.in_channels != latent_channels || dims_.video_decoder.latent_channels != latent_channels ||
       weights_.encoder_std.size() != latent_channels || weights_.encoder_mean.size() != latent_channels) {
@@ -684,8 +702,9 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     return make_error(Errc::InvalidArgument, "the audio decoder's token width is not the audio stream's channel count");
   }
 
-  const std::uint32_t latent_frames = (job.frames - 1) / kTimeScale + 1;
-  const std::uint32_t h2 = height / kSpaceScale, w2 = width / kSpaceScale;
+  const VideoExtent latent_extent = job_latent_extent(job.width, job.height, job.frames);  // what check_decode_fits judged at the door
+  const std::uint32_t latent_frames = latent_extent.frames;
+  const std::uint32_t h2 = latent_extent.height, w2 = latent_extent.width;
   const std::uint32_t h1 = h2 / 2, w1 = w2 / 2;
   const std::uint32_t audio_frames = audio_latent_frames(job.frames, job.fps);
   const std::uint32_t video_tokens_1 = latent_frames * h1 * w1;

@@ -462,6 +462,12 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
     return strf("frames %u is not a frame count of this family (a multiple of %u plus %u, at least %u; 0 takes the minimum)",
                 spec.frames, frame_step, frame_base, frame_min);
   }
+  // The decode of this size, judged here. A latent whose decoder tensor passes the element count the operations index is refused by its decode,
+  // but only after the whole denoise has run (Z-318); the same rule, applied to the request, refuses it before any model is read. The frame
+  // count the job runs with is the one it names, or the family's minimum when it names none.
+  if (const Status fits = ltx25::check_decode_fits(spec.width, spec.height, spec.frames != 0 ? spec.frames : frame_min); !fits.ok()) {
+    return fits.error().message;
+  }
   if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
     return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
   }

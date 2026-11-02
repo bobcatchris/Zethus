@@ -244,6 +244,16 @@ struct LatentFileFacts {
 };
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path);
 
+// The latent a job of this output size and frame count hands the video decoder: the size is rounded up to a multiple of 64 on both axes
+// (the run does the same and writes the rounded size), a latent position is 32 pixels wide and high, and a latent frame is 8 frames with the
+// first standing alone. The run takes its latent extent from here, so a request judged by it and the run it becomes cannot disagree.
+VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+
+// Whether the video decoder can hold a job of this size, judged from the request alone: the geometry check the decode itself makes first
+// (check_decode_geometry), made at the door instead of after the whole denoise. LimitExceeded names the size and the tensor that does not fit;
+// nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
+Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+
 class Ltx25PipelineRunner {
  public:
   // From weight sources (a test's, or the checkpoint factory's below). `context` and `weights`
