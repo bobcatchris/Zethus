@@ -13,6 +13,8 @@ import type { TelemetryPacket } from "@/types/zethus";
 import { VramThermometer, vramZone } from "@/components/hud/VramThermometer";
 import { TflopsGauge } from "@/components/hud/TflopsGauge";
 import { cn, formatDuration } from "@/lib/utils";
+import { barFraction, clampStep, etaText, phaseLine, type JobSample } from "@/lib/longJob";
+import { useJobProgress } from "@/lib/useLongJob";
 import { stepCacheControl } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
 
@@ -181,10 +183,25 @@ export function HardwareHUD({ className }: { className?: string }) {
   const conn = CONNECTION_META[connection];
   const status = telemetry ? STATUS_META[telemetry.status] : null;
   const zone = vramZone(metrics.vram_allocated_mb);
-  const progressPct =
-    telemetry && telemetry.total_steps > 0
-      ? (telemetry.step / telemetry.total_steps) * 100
-      : 0;
+  // The bar is the whole job, not the pass (Z-341): `step / total_steps` restarts at every pass on a two-stage
+  // job, which is what held this bar at 100 % through stage 2. The hook accumulates the passes it has seen.
+  const running =
+    telemetry !== null &&
+    (telemetry.status === "denoising" || telemetry.status === "loading" || telemetry.status === "decoding_vae");
+  const jobSample: JobSample | null =
+    telemetry !== null
+      ? {
+          status: telemetry.status,
+          phase: telemetry.phase,
+          passNo: telemetry.pass_no,
+          step: telemetry.step,
+          totalSteps: telemetry.total_steps,
+        }
+      : null;
+  const jobProgress = useJobProgress(telemetry?.job_id ?? null, jobSample);
+  const progressPct = barFraction(jobProgress, running) * 100;
+  const jobPhase = phaseLine(jobProgress, jobSample);
+  const stepLabel = telemetry ? clampStep(telemetry.step, telemetry.total_steps) : 0;
   const avgStepTime =
     stepTimes.length > 0
       ? stepTimes.reduce((a, b) => a + b, 0) / stepTimes.length
@@ -288,14 +305,23 @@ export function HardwareHUD({ className }: { className?: string }) {
           <div className="space-y-1.5 border-t border-border/60 pt-3">
             <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
               <span className="text-foreground">
-                STEP {telemetry.step}/{telemetry.total_steps || "—"}
+                STEP {stepLabel}/{telemetry.total_steps || "—"}
+                {jobPhase !== null ? ` · ${jobPhase}` : ""}
               </span>
               <span>
                 {telemetry.step_time_s > 0
                   ? `${telemetry.step_time_s.toFixed(2)} s/it`
                   : "—"}
               </span>
-              <span>ETA {formatDuration(telemetry.eta_s)}</span>
+              <span>
+                {etaText(
+                  telemetry.eta_s,
+                  telemetry.step_time_s,
+                  telemetry.step,
+                  telemetry.total_steps,
+                  jobProgress.pass > 1
+                )}
+              </span>
             </div>
             <div className="h-1 overflow-hidden rounded-full bg-secondary">
               <div

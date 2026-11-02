@@ -128,6 +128,14 @@ interface ZethusState {
    * until the Studio patches the shot it belongs to, then cleared, so the reason cannot outlive its job.
    */
   guardStop: GuardStop | null;
+  /**
+   * When the last packet of any kind arrived (ms, `Date.now()`), or null before the wire ever spoke (Z-341).
+   *
+   * Every event counts, the 1 Hz `vram` sample included: that sample is the heartbeat a silent socket stops.
+   * The stage's stall timer reads this, so a render whose wire died stops saying "generating" with nothing
+   * moving, and says what happened instead.
+   */
+  lastPacketAt: number | null;
   /** Drop the held guard stop once its shot carries it (or when no shot on the stage owns that job). */
   clearGuardStop: () => void;
   connect: () => void;
@@ -201,6 +209,12 @@ export function normalizeTelemetryPacket(raw: Record<string, unknown>): Telemetr
   if (typeof raw.attention_resolved === "string" && raw.attention_resolved.trim() !== "") {
     packet.attention_resolved = raw.attention_resolved.trim().toLowerCase();
   }
+  // Z-341: the pass a packet belongs to. `step` and `total_steps` restart per pass (engine_bridge.py:1917-1920),
+  // so these two are what let the stage accumulate a whole-job bar instead of dividing by a denominator that
+  // changes under it. Absent keys stay absent: a wire that names no pass is read by its counter restarting.
+  if (typeof raw.phase === "string" && raw.phase.trim() !== "") packet.phase = raw.phase.trim();
+  const passNo = optNum(raw.pass_no);
+  if (passNo !== undefined && passNo > 0) packet.pass_no = passNo;
   return packet;
 }
 
@@ -237,6 +251,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   route: null,
   loadEvent: null,
   guardStop: null,
+  lastPacketAt: null,
 
   clearGuardStop: () => set({ guardStop: null }),
 
@@ -256,7 +271,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
 
     ws.onopen = () => {
       reconnectAttempts = 0;
-      if (socket === ws) set({ connection: "open" });
+      // A fresh socket starts its own silence clock: the gap across a reconnect is not a stall, and the previous
+      // connection's last packet is no longer evidence about this one (Z-341).
+      if (socket === ws) set({ connection: "open", lastPacketAt: null });
     };
 
     ws.onmessage = (event: MessageEvent) => {
@@ -345,10 +362,13 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
       if (packet.teacache_skipped) teacacheSkips += 1;
     }
 
-    set({ telemetry: patch as TelemetryPacket, stepTimes, teacacheSkips });
+    set({ telemetry: patch as TelemetryPacket, stepTimes, teacacheSkips, lastPacketAt: Date.now() });
   },
 
   ingestEvent: (raw) => {
+    // Any event is a heartbeat, including the 1 Hz `vram` sample that carries no step: the stall timer's clock is
+    // the wire speaking at all, not a step arriving (Z-341).
+    set({ lastPacketAt: Date.now() });
     // The worker multiplexes unrelated events on one socket. A 1 Hz `vram` sample carries no step or
     // status, so letting it through `ingestPacket` would snap a running job back to idle/0 of 0 every
     // second; it only refreshes the memory readings. Lifecycle events set the run state explicitly.
@@ -457,6 +477,8 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     set((state) => ({
       latentFrame: frame,
       frameVersion: state.frameVersion + 1,
+      // a preview frame is the wire speaking too (Z-341)
+      lastPacketAt: Date.now(),
     }));
   },
 

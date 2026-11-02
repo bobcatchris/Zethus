@@ -366,6 +366,8 @@ NODE_PROBES = (
     "probe_attention_telemetry_ui.mjs",
     "probe_failure_face.mjs",
     "probe_refusal_text.mjs",
+    # Z-341: a long job's bar, counter, ETA and the stall sentence on a silent wire
+    "probe_long_job.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 

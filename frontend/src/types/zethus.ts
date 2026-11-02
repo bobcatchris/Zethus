@@ -58,6 +58,14 @@ export interface TelemetryPacket {
    * H3 an "auto" choice resolves to veda, so this is the field a receipt can honestly name.
    */
   attention_resolved?: string;
+  /**
+   * The pass this packet counts (`phase` on every `step_progress`): the pipeline's own name for it. On a
+   * two-stage job `step` and `total_steps` restart here, so the Studio needs the name to say which pass the
+   * counter belongs to (Z-341 / Z-342).
+   */
+  phase?: string;
+  /** The 1-based pass index (`pass_no`): what tells a restarted counter from a repeat packet (Z-341). */
+  pass_no?: number;
 }
 
 /**

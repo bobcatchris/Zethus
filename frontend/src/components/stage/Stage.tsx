@@ -38,6 +38,8 @@ import { reattachShot } from "@/lib/reattachRun";
 import { CORE_DISCONNECT_CODE, retryReadiness, type CoreDisconnect } from "@/lib/coreDisconnect";
 import { failureFaceOf } from "@/lib/failureFace";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
+import { barFraction, phaseLine, type JobSample } from "@/lib/longJob";
+import { useJobProgress, useStallReading } from "@/lib/useLongJob";
 import {
   provenanceDetail,
   provenanceLabel,
@@ -729,7 +731,26 @@ export function Stage({ className }: { className?: string }) {
       ? { status: "denoising", step, totalSteps }
       : null;
   const developProgress = useDevelopProgress(generating ? activeId : null, developSample);
-  const progressPct = developProgress * 100;
+  // The bar is the whole job, not the pass (Z-341): the wire restarts `step` and `total_steps` at every pass, so
+  // dividing one by the other sat at 100 % for the whole of stage 2. This accumulates the passes it has seen.
+  const jobSample: JobSample | null =
+    live && telemetry
+      ? {
+          status: telemetry.status,
+          phase: telemetry.phase,
+          passNo: telemetry.pass_no,
+          step,
+          totalSteps,
+        }
+      : generating && totalSteps > 0
+        ? { status: "denoising", step, totalSteps }
+        : null;
+  const jobProgress = useJobProgress(generating ? activeId : null, jobSample);
+  const progressPct = barFraction(jobProgress, generating) * 100;
+  const jobPhase = phaseLine(jobProgress, jobSample);
+  // A wire that stops speaking under a running job is the one failure no packet can report: the store keeps the
+  // last reading, so the Studio said "generating" with nothing moving. This turns that silence into a sentence.
+  const stall = useStallReading(generating);
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
@@ -987,6 +1008,18 @@ export function Stage({ className }: { className?: string }) {
           LIVE
         </span>
       )}
+      {/* A wire that stopped speaking under a running job (Z-341). No packet can report this - the store keeps the
+          last reading - so the sentence is the only thing that tells the truth: nothing is moving. */}
+      {stall.stalled && stall.sentence !== null && (
+        <div
+          role="status"
+          data-stall-silent-s={Math.floor(stall.silentS)}
+          className="pointer-events-none absolute left-8 top-14 z-20 max-w-[min(30rem,72%)] rounded-md border border-telemetry-amber/40 bg-black/70 px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-telemetry-amber backdrop-blur-md"
+        >
+          {stall.sentence}
+        </div>
+      )}
+
       {generating && (
         <div className="absolute right-8 top-4 z-10 flex items-center gap-1.5">
           {(totalSteps > 0 || live) && (
@@ -995,6 +1028,16 @@ export function Stage({ className }: { className?: string }) {
               {live && telemetry!.status === "denoising" && stepTime > 0
                 ? ` · ${stepTime.toFixed(2)} s/it`
                 : ""}
+            </span>
+          )}
+          {/* Which pass the counter belongs to (Z-341): a second pass counts from 1 again, and the counter alone
+              cannot say so. */}
+          {jobPhase !== null && (
+            <span
+              data-job-phase={jobProgress.pass}
+              className="pointer-events-none rounded-full border border-white/10 bg-black/50 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums tracking-wider text-white/70 backdrop-blur-md"
+            >
+              {jobPhase}
             </span>
           )}
           {/* Stop, in the corner of the card that is developing (the job stops, the model stays hot) */}

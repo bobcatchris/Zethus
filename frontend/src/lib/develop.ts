@@ -90,9 +90,15 @@ export function isFurtherAlong(
  * The step counter's wording for the phase it counts: "Loading 7/24", "Step 3/8", "Decoding 2/9".
  * Prompt+ counts tokens against the most it may write, which is rarely reached, so it reads as a plain
  * "Writing prompt" rather than a fraction that stops short.
+ *
+ * The step is clamped to its total (Z-341): the wire's `step` and `total_steps` are both per-phase counters that
+ * restart at every phase boundary, so a packet can carry a step past the total the Studio kept, and this label
+ * printed "Step 11/8" on a 481-frame job. A counter above its total is not a reading.
  */
 export function counterLabel(status: string, step: number, totalSteps: number): string {
   if (status === "enhancing") return "Writing prompt";
   const unit = status === "loading" ? "Loading" : status === "decoding_vae" ? "Decoding" : "Step";
-  return totalSteps > 0 ? `${unit} ${step}/${totalSteps}` : unit;
+  if (!(totalSteps > 0)) return unit;
+  const counted = Math.min(Math.max(0, Math.floor(step)), Math.floor(totalSteps));
+  return `${unit} ${counted}/${totalSteps}`;
 }
