@@ -569,20 +569,25 @@ def self_test() -> int:
     # Z-312: the config pin, three cases - it agrees, it names a changed default, and it says so
     # when the config cannot be read. These run in the gate (this is --self-test), which is the
     # lesson from the placement probe: a pin reachable only from main() reads green until a window.
+    # `failures` is a count here, as in every other case: a case that fails is counted and printed,
+    # where `.append` on it would raise out of the self-test with no word about which case.
+    def pin_case(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal failures
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f"  -- {detail}"))
+        failures += 0 if ok else 1
+
     import tempfile as _tempfile
-    if pin_config_default():
-        failures.append("Z-312 pin: the real config and DEFAULT_MB already disagree")
+    _today = pin_config_default()
+    pin_case("Z-312 pin: the config's default and DEFAULT_MB agree today", not _today, str(_today))
     with _tempfile.TemporaryDirectory() as _tmp:
         _flipped = Path(_tmp) / "config.py"
         _flipped.write_text(
             'NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "15273"))), 0xFFFFFFFF)\n',
             encoding="utf-8")
         _moved = pin_config_default((_flipped,))
-        if not (_moved and "15273" in _moved[0]):
-            failures.append(f"Z-312 pin: a flipped default was not named as drift ({_moved})")
+        pin_case("Z-312 pin: a flipped default (15273) is named as drift", bool(_moved) and "15273" in _moved[0], str(_moved))
         _gone = pin_config_default((Path(_tmp) / "absent.py",))
-        if not (_gone and "no readable source" in _gone[0]):
-            failures.append(f"Z-312 pin: an unreadable config was not refused ({_gone})")
+        pin_case("Z-312 pin: an unreadable config is refused, and says so", bool(_gone) and "no readable source" in _gone[0], str(_gone))
 
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
