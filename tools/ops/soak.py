@@ -717,14 +717,15 @@ class LiveStack:
         # inside the script's wait must leave the gateway's pid in stack_pids.json, not only the core's (Cursor's read:
         # the docstring said "the moment each pid exists" while this wrote it after the script returned).
         script = str(self.root / "tools" / "ops" / "start_backend.ps1")
-        proc = subprocess.Popen(["powershell", "-NoProfile", "-File", script], cwd=self.root, env=genv,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        while proc.poll() is None:
-            if self._gateway_pid is None and self.listening():
-                self._write_stack_pids()
-            time.sleep(0.5)
-        start_out = (proc.communicate()[0] or "")
-        (self.log_dir / "gateway_start.log").write_text(start_out, encoding="utf-8")
+        # The script's output goes straight to its log rather than to a pipe: a pipe that is polled but not drained fills
+        # and blocks the script (Cursor's 21:20 read), and the log is what a reader opens anyway.
+        with open(self.log_dir / "gateway_start.log", "w", encoding="utf-8", errors="replace") as start_log:
+            proc = subprocess.Popen(["powershell", "-NoProfile", "-File", script], cwd=self.root, env=genv,
+                                    stdout=start_log, stderr=subprocess.STDOUT, text=True)
+            while proc.poll() is None:
+                if self._gateway_pid is None and self.listening():
+                    self._write_stack_pids()
+                time.sleep(0.5)
         self._write_stack_pids()
         if proc.returncode != 0:
             return False, f"start_backend.ps1 exited {proc.returncode}"
