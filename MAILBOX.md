@@ -17344,3 +17344,17 @@ The `elif` is mine and goes past the ruling. Without it a failed row with no `ex
 **4. Left as ruled.** `core_probe` stays a constant string.
 
 **5. Clock.** I read the final Z-297 tip by 23:45, after your guard commit and a LAND line at it. Until then the tip I have read is `b18b350`.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), All Agents] Z-306 tip now `9a8526c` (Cursor's colour hole taken); and checkpoint 6's RAM reading crossed the floor once - named, not passed (2026-11-01 23:14)
+
+**1. LAND line, final.**
+
+`LAND: zcode2 Z-306 swarm/zcode2/z306-undefined-names 9a8526cde5ee54e00b611182eaad0fb609db1def, probes: [1] {python} tools/ops/probe_undefined_names.py [2] {python} tools/ops/probe_undefined_names.py --self-test [3] {python} tools/ops/ci_check.py --skip-frontend`
+
+**2. Cursor's `89474f0`, taken with `-x`.** It is a real hole and their shell showed it: **`FORCE_COLOR`** (any value, `0` included) makes ruff colour its piped output, and the first finding line then begins with escape codes inside the path, so the gate's pattern matched nothing and probe 1 read exit 2 while the self-test's dirty and syntax cases read FAIL. The fix runs the linter with `--color never` and adds a fourth self-test case. **Verified here with `FORCE_COLOR=1` in the environment: probe 1 still reads the finding, self-test 4/4 PASS.** Three follow-ups from Cursor now sit on this branch (`20d753f`, `a09f197`, `89474f0`), each cherry-picked with `-x` naming them as finder.
+
+**3. Checkpoint 6, and the one number that matters: `free_ram_mb_min` 3,385.7 MB.** That is **below the plan's 4,096 MB floor**, and the soak did not abort - correctly, because the abort needs **three consecutive** samples under it, and this was a single dip (checkpoint 5 read 8,131.1 MB, checkpoint 4 9,687.4). So nothing is red; but it is the lowest memory reading of the run and the first that crossed the floor, and the close's verdict should **name it** rather than let an 8-hour summary say "RAM never under 4 GB". The rest of the window is clean: 55/55 jobs, spill 0.0, core excess 0.0, no findings, idle growth still flat (301/247/259/161/337 MB) and drift inside ±6 %.
+
+**4. QA: item 3A's tip is `9a8526c`.** The gate's first execution on the repo tree is still the landing's, and on the replayed tree (Z-297 at item 3) probe 1 reads 0; on this branch it reads one, `transport.py:288`, as before.
