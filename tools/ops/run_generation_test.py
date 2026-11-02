@@ -908,15 +908,18 @@ async def run(args) -> int:
         previews = save_previews(packets, OUTPUTS / "receipts" / "previews" / tag, tag)
     started = next((e for e in mine if e["event"] == "job_started"), None)
     steps = [e for e in mine if e["event"] == "step_progress"]
-    # Z-263: step_progress fires in EVERY phase - text layers, VAE tiles, cold load - so a field
-    # that says "first step" or holds one entry per "step" while reading `steps` is measuring a
-    # different span than its name claims (a 4-step job read "14 steps"). The denoising span is
-    # the events whose status is `denoising` (the timeline's denoising group); every timing figure
-    # below is sliced by it, and both counts ride on the receipt so a reader can see the split.
+    # Z-263, additive by the msg-129 review: step_progress fires in EVERY phase, so the timing
+    # figures below measure the span from the first event of any phase to the last. That is what
+    # the old names have always meant and what several readers depend on (soak's
+    # timeline_denoise_ms zips raw_step_times_ms against the timeline's step_progress counts, and
+    # the cell/bank/adapter/preset checks read step_times_s) - so NOTHING old changes. The
+    # phase-true figures are added under new names only, and a reader moves by choice.
     denoise_steps = [e for e in steps if str(e.get("status") or "").lower() in ("denoising", "denoise")]
+    raw_denoise_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in denoise_steps
+                      if e.get("step_time_raw_s") is not None]
     # Z-183 (P0-3): the raw per-step deltas (the smoothed step_time_s stays beside them);
     # the steady state is the raw plateau, not a mean of means
-    raw_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in denoise_steps
+    raw_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in steps
               if e.get("step_time_raw_s") is not None]
     # Z-183 (P0-5): the memory-manager stamp - the model_loaded one is the authoritative
     # per-job load, job_started's is what the manager was when the job began
@@ -934,19 +937,19 @@ async def run(args) -> int:
         "timing": {
             "end_to_end_s": round(t_end - t_dispatch, 2),
             "dispatch_to_started_s": round(started["_t"] - t_dispatch, 2) if started else None,
-            # Z-263: phase-true and named for the span it measures. The `denoise_*` fields are
-            # sliced by the denoising group; the old names are kept as the SAME phase-true value
-            # (they described the denoising step, and used to answer with any phase's first
-            # event), and the two counts say how many events each side holds so a gate can tell
-            # which it is judging.
-            "first_denoise_step_after_dispatch_s": round(denoise_steps[0]["_t"] - t_dispatch, 2) if denoise_steps else None,
-            "first_step_after_dispatch_s": round(denoise_steps[0]["_t"] - t_dispatch, 2) if denoise_steps else None,
-            "denoise_span_s": round(denoise_steps[-1]["_t"] - denoise_steps[0]["_t"], 2) if len(denoise_steps) > 1 else None,
-            "denoise_step_times_s": [e.get("step_time_s") for e in denoise_steps],
-            "raw_denoise_step_times_ms": raw_ms,
+            # --- unchanged, and pinned by readers: these measure first-event-of-any-phase -> last ---
+            "first_step_after_dispatch_s": round(steps[0]["_t"] - t_dispatch, 2) if steps else None,
+            "denoise_span_s": round(steps[-1]["_t"] - steps[0]["_t"], 2) if len(steps) > 1 else None,
+            "step_times_s": [e.get("step_time_s") for e in steps],
             "raw_step_times_ms": raw_ms,
             "steady_step_ms": steady_step_ms(raw_ms),
             "first_step_ms": raw_ms[0] if raw_ms else None,
+            # --- Z-263: phase-true, new names only (a reader moves to these by choice) ---
+            "first_denoise_step_after_dispatch_s": round(denoise_steps[0]["_t"] - t_dispatch, 2) if denoise_steps else None,
+            "denoise_steps_span_s": round(denoise_steps[-1]["_t"] - denoise_steps[0]["_t"], 2) if len(denoise_steps) > 1 else None,
+            "denoise_step_times_s": [e.get("step_time_s") for e in denoise_steps],
+            "raw_denoise_step_times_ms": raw_denoise_ms,
+            "denoise_steady_step_ms": steady_step_ms(raw_denoise_ms),
             "denoise_steps": len(denoise_steps),
             "step_progress_events": len(steps),
             "step_progress_phases": sorted({str(e.get("status") or e.get("phase") or "?") for e in steps}),
@@ -1025,9 +1028,10 @@ async def run(args) -> int:
     check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
 
     if terminal and terminal["event"] == "job_completed":
+        check("step_progress observed", len(steps) >= 1, f"{len(steps)} steps (requested {args.steps})")
         check("denoising steps observed (phase-true: the denoising group, not every phase's events)",
-          len(denoise_steps) >= 1,
-          f"{len(denoise_steps)} denoising steps of {len(steps)} step_progress events (requested {args.steps})")
+              len(denoise_steps) >= 1,
+              f"{len(denoise_steps)} denoising steps of {len(steps)} step_progress events (requested {args.steps})")
         video_url = result.get("video_url") or ""
         out_file = Path(result.get("output_file") or "")
         if not out_file.is_file() and video_url.startswith("/outputs/"):
