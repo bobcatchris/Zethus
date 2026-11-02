@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,9 @@ EXCLUDED = (
 
 
 def ruff_cmd(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> list[str]:
-    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", RUFF_SELECT, "--output-format", "concise", *extra]
+    # --color never: ruff colours piped output when FORCE_COLOR or CLICOLOR_FORCE is set (NO_COLOR does not stop it), and the
+    # escape codes land inside the path and the line number, so the finding pattern below would match nothing
+    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--color", "never", "--select", RUFF_SELECT, "--output-format", "concise", *extra]
     for ex in exclude:
         cmd += ["--exclude", ex]
     return cmd + paths
@@ -91,12 +94,27 @@ def self_test() -> int:
         code, lines, err = findings([str(base)], [], scratch_only)
         syntax_lines = [line for line in lines if "invalid-syntax" in line]
         ok_syntax = code == 1 and bool(syntax_lines)
+        # a coloured environment (FORCE_COLOR or CLICOLOR_FORCE set, as in some agent shells) must read the same
+        saved_color = {key: os.environ.get(key) for key in ("FORCE_COLOR", "CLICOLOR_FORCE")}
+        os.environ["FORCE_COLOR"] = "1"
+        os.environ["CLICOLOR_FORCE"] = "1"
+        try:
+            code, lines, err = findings([str(base)], [], scratch_only)
+        finally:
+            for key, value in saved_color.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        color_lines = [line for line in lines if "undefined_name_here" in line]
+        ok_color = code == 1 and bool(color_lines)
         print(f"[{'PASS' if ok_clean else 'FAIL'}] a clean scratch tree reads 0")
         print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {dirty_lines[:1]}")
         print(f"[{'PASS' if ok_syntax else 'FAIL'}] a file that does not parse reads 1 and is named: {syntax_lines[:1]}")
-        if not (ok_clean and ok_dirty and ok_syntax) and (dirty_err or err):
+        print(f"[{'PASS' if ok_color else 'FAIL'}] a coloured environment (FORCE_COLOR, CLICOLOR_FORCE) still reads 1 and names it: {color_lines[:1]}")
+        if not (ok_clean and ok_dirty and ok_syntax and ok_color) and (dirty_err or err):
             print(f"        linter said: {dirty_err or err}")
-        return 0 if (ok_clean and ok_dirty and ok_syntax) else 1
+        return 0 if (ok_clean and ok_dirty and ok_syntax and ok_color) else 1
 
 
 def main() -> int:
