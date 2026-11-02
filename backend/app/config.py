@@ -282,9 +282,96 @@ VRAM_CORE_READING_MAX_AGE_S = 10.0
 # ones). The budget is a ceiling, not a reservation: the core stops filling the bank where the card's free memory would drop under
 # its own 8 GiB headroom (or a block fails to go in; a layer the bank cannot hold streams) and gives the bank up before the decode.
 # 10500 MB is 28 of the 48 blocks of the int8 LTX-2.5 distilled checkpoint (370 MB each) on a 24 GB card. 0 sends nothing, and the
-# core streams every block of every pass. Not a memory profile and not a per-job knob: the core's layout is Profile 4 either way.
-# ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
+# core streams every block of every pass. Not a memory profile: the core's layout is Profile 4 either way. This is the FLAT figure: since Z-330 the
+# figure a job is sent comes from the geometry rule below for the families that have a demand curve, and this one is what the rest get and what
+# the rule falls back to. ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides it and pins every job.
 NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "10500"))), 0xFFFFFFFF)   # a uint32 on the wire
+# An explicit ZETHUS_NATIVE_RESIDENT_BUDGET_MB is the owner's word and always wins, for every job and every family (0 included: it sends nothing).
+NATIVE_RESIDENT_BUDGET_PINNED = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB" in os.environ
+
+# --- The bank follows the job's geometry (Z-330) ----------------------------------------------------------------------------------------
+# NATIVE_RESIDENT_BUDGET_MB above is the FLAT figure: what a family with no measured demand curve gets, and what an explicit environment value
+# pins for every job. For the families named here the budget is worked out per job, because what the card can keep is what the job's own working
+# set leaves, and that working set grows with the video tokens of stage 2 (the core's count, ltx25_pipeline.cpp: latent frames x (width / 32) x
+# (height / 32), the size rounded up to 64 on both axes, 8 frames to a latent frame).
+#   - the demand: the counted peak of the stage-2 passes with the shipped 28 blocks held, measured (W5(b), 17 and 481 frames; W7, 601 frames) at
+#     the three points of NATIVE_BANK_DEMAND; between them the curve is the straight line through its neighbours, past the last it is that point
+#     plus the steepest slope any segment measured (the curve bends down, so that over-reads and is the safe side);
+#   - a block more costs the card 444 MB (Argon's reading of W5(b)'s two points; measured 401 to 439 MB, the 370.07 MB of its weights and the arena
+#     and staging that go with it), a block fewer is trusted to give back its 370.07 MB and no more: the rule is slow to add and quick to drop;
+#   - the plan is held under the card's cap (VRAM_DEDICATED_CAP_MB, the worker's probe of the card) less NATIVE_BANK_MARGIN_MB.
+# So a short clip gets the owner's figure (the core stops where its own 8 GiB free-memory headroom says: 38 blocks at 17 frames), a job at 481 frames
+# at 832x512 gets the 28 blocks it was proven with, and a longer one gets fewer, so stage 2 does not spill (W7: 601 frames with 28 blocks held ran
+# stage 2 through 1.1 to 1.9 GB of shared GPU memory). A job that carries adapters is never given more than the flat figure (their weights ride on
+# the card beside the bank and no demand point was measured with them). ltx25_uncensored banks nothing (its Q6_K layers cannot be kept) and is not here.
+NATIVE_BANK_FAMILIES = ("ltx25_distilled",)
+NATIVE_BANK_BLOCK_MB = 370.0714          # one block of the 22B int8 checkpoint as the core reports it (vram_resident_blocks_mb / blocks_resident)
+NATIVE_BANK_REFERENCE_BLOCKS = 28        # the bank the demand points were measured with (the shipped 10,500 MB holds 28)
+NATIVE_BANK_CEILING_MB = 15273           # the owner's figure (msg-109): the most a bank is ever asked to hold
+NATIVE_BANK_MARGIN_MB = 64.0             # kept between the plan and the cap
+NATIVE_BANK_COST_UP_MB = 444.0           # what one more block costs the card
+NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB    # what one block fewer is trusted to give back
+NATIVE_BANK_DEMAND = ((1248, 13465.4), (25376, 20780.4), (31616, 22386.1))   # (stage-2 video tokens, counted peak MB with 28 blocks held), ascending
+
+
+def _ltx_stage2_tokens(frames, resolution) -> int:
+    """The core's count of stage-2 video tokens for a job (ltx25_pipeline.cpp), or 0 when the job names no frames or no readable WxH size."""
+    try:
+        frames = int(frames or 0)
+        left, sep, right = str(resolution or "").strip().lower().partition("x")
+        width, height = (int(left.strip()), int(right.strip())) if sep else (0, 0)
+    except (TypeError, ValueError):
+        return 0
+    if frames <= 0 or width <= 0 or height <= 0:
+        return 0
+    latent_frames = (frames - 1) // 8 + 1
+    return latent_frames * (-(-height // 64) * 2) * (-(-width // 64) * 2)
+
+
+def _bank_demand_mb(tokens: int) -> float:
+    """The counted peak, in MB, the stage-2 passes reach with the reference bank held, for a job of `tokens` stage-2 video tokens."""
+    points = NATIVE_BANK_DEMAND
+    slopes = [(points[i + 1][1] - points[i][1]) / (points[i + 1][0] - points[i][0]) for i in range(len(points) - 1)]
+    if tokens >= points[-1][0]:
+        return points[-1][1] + max(slopes) * (tokens - points[-1][0])
+    i = max(0, next((k for k in range(len(points) - 1) if tokens < points[k + 1][0]), len(points) - 2))
+    return points[i][1] + slopes[i] * (tokens - points[i][0])
+
+
+def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> dict:
+    """The resident bank budget for one native job and how it was reached: {"rule", "budget_mb", ...}. `rule` is "flat" (the flat figure: an explicit
+    environment value, or a family with no demand curve) or "geometry" (the job's own plan: tokens, reference_peak_mb, cap_mb, blocks, budget_mb).
+    `resolution` is the size the core serves ("WxH"); `cap_mb` defaults to the card's cap this process knows (the worker's, once it has probed the card)."""
+    flat = NATIVE_RESIDENT_BUDGET_MB
+    if NATIVE_RESIDENT_BUDGET_PINNED:
+        return {"rule": "flat", "budget_mb": flat, "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"}
+    if family not in NATIVE_BANK_FAMILIES:
+        return {"rule": "flat", "budget_mb": flat, "why": f"no demand curve for family {family!r}"}
+    tokens = _ltx_stage2_tokens(frames, resolution)
+    cap = float(VRAM_DEDICATED_CAP_MB if cap_mb is None else cap_mb)
+    reference = _bank_demand_mb(tokens)
+    over = reference - (cap - NATIVE_BANK_MARGIN_MB)           # MB the reference bank's peak sits above the plan; negative: room
+    ceiling_blocks = int(NATIVE_BANK_CEILING_MB // NATIVE_BANK_BLOCK_MB)
+    if over <= 0:
+        blocks = NATIVE_BANK_REFERENCE_BLOCKS + int(-over // NATIVE_BANK_COST_UP_MB)
+    else:
+        blocks = NATIVE_BANK_REFERENCE_BLOCKS - int(-(-over // NATIVE_BANK_SAVING_DOWN_MB))
+    blocks = max(0, min(blocks, ceiling_blocks))
+    if blocks >= ceiling_blocks:
+        budget = NATIVE_BANK_CEILING_MB
+    else:
+        budget = 0 if blocks == 0 else int(-(-blocks * NATIVE_BANK_BLOCK_MB // 1)) + 1     # whole MB holding `blocks` blocks and not one more
+    why = "the job's own demand against the card's cap"
+    if adapters and budget > flat:
+        budget, blocks, why = flat, int(flat // NATIVE_BANK_BLOCK_MB), "the job carries adapters: never more than the flat figure"
+    return {"rule": "geometry", "family": family, "tokens": tokens, "reference_peak_mb": round(reference, 1), "cap_mb": cap,
+            "blocks": blocks, "budget_mb": int(budget), "why": why}
+
+
+def native_resident_budget_mb(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> int:
+    """The budget, in MB, the gateway sends the core for this job (0 sends nothing). See native_resident_budget_plan."""
+    return min(max(0, int(native_resident_budget_plan(family, frames, resolution, adapters, cap_mb)["budget_mb"])), 0xFFFFFFFF)
+
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
 # The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,

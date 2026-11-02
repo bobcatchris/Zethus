@@ -11,10 +11,15 @@ conformance workload runs on the host and produces no media.
      run_generate sends the budget as a settings command right before the generate, in that order, and only when asked
   D. the gateway's side - config.NATIVE_RESIDENT_BUDGET_MB (10500 by default, ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides, never
      below 0 or above a uint32, importable without torch) and the one place that sends a native job, engine_bridge.dispatch_generate,
-     which hands the client that number
+     which hands the client the budget the rule worked out for that job
+  D2. the bank follows the job's geometry (Z-330) - config.native_resident_budget_plan answers a table of literal rows (frames, the
+     size the core serves, adapters -> blocks and MB at the card's cap), never gives a longer clip a bigger bank, falls back to the
+     flat figure for a family with no demand curve, is pinned by an explicit ZETHUS_NATIVE_RESIDENT_BUDGET_MB, and eleven mutants of
+     the rule's real text (one decision undone each) all fail the table
   E. the Python mock core over its pipes, through dispatch_generate - the budget arrives before the job, the job takes it
      (job_started.settings_applied, result.resident_budget_mb) and the next job starts from nothing, so a sender repeats it for
-     every job; a budget of 0 sends no command at all
+     every job; a budget of 0 sends no command at all; unpinned, a 17-frame job is sent the ceiling and a 601-frame job 8,513 MB,
+     and the result carries the plan (result.bank_plan)
   F. the mock core's pipes (Windows) - a session closes each handle once. This probe opens a dozen sessions on the mock, and the mock's
      server used to close every pipe handle twice: the second close of a handle value can land on a handle another thread was given
      in between, and about one run in thirty hung on it
@@ -290,8 +295,14 @@ def section_gateway() -> None:
     source = read(ENGINE_BRIDGE)
     calls = re.findall(r"\.run_generate\(([^)]*)\)", source, re.S)
     sites = [c for c in calls if "job" in c]
-    check("engine_bridge has one place that sends a native job, and it hands the client config.NATIVE_RESIDENT_BUDGET_MB",
-          len(sites) == 1 and re.search(r"resident_budget_mb\s*=\s*config\.NATIVE_RESIDENT_BUDGET_MB", sites[0]) is not None, json.dumps(sites)[:240])
+    planned = re.search(r"bank_plan\s*=\s*config\.native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*"
+                        r"resolution=job\.get\(\"resolution\"\)\s*,\s*adapters=bool\(job\.get\(\"loras\"\)\)\s*\)", source)
+    check("engine_bridge has one place that sends a native job, and it hands the client the budget config.native_resident_budget_plan worked out "
+          "for that job (Z-330: the family, the job's frames, its served size and whether it carries adapters)",
+          len(sites) == 1 and re.search(r"resident_budget_mb\s*=\s*bank_plan\[\"budget_mb\"\]", sites[0]) is not None and planned is not None,
+          json.dumps(sites)[:240] + ("" if planned else " | no bank_plan = config.native_resident_budget_plan(family, frames, resolution, adapters) before the connect"))
+    check("...and the plan is put on the job's result (result.bank_plan) beside what the core says it ran with",
+          re.search(r"result\[\"bank_plan\"\]\s*=\s*bank_plan", source) is not None)
     others = []
     for path in sorted((BACKEND / "app").rglob("*.py")):
         if path.name in ("native_client.py", "engine_bridge.py"):
@@ -299,6 +310,143 @@ def section_gateway() -> None:
         if ".run_generate(" in read(path):
             others.append(str(path.relative_to(ROOT)))
     check("no other module under backend/app sends a native job (a second sender would have to remember the budget)", not others, ", ".join(others))
+
+
+# ------------------------------------------------------------------------------------------------ D2. the rule (Z-330)
+# The bank follows the job's geometry: what the card can keep is what the job's working set leaves, and stage 2's working set grows with the video
+# tokens. config.native_resident_budget_plan holds the rule; these rows pin its answers as LITERALS (a probe that recomputed them with the rule's own
+# arithmetic would pass any rule). Every row is a job on the family with a demand curve, at the card's cap of 20,876 MB:
+#   (frames, size the core serves, carries adapters, blocks held, budget MB the core is sent, why the row is here)
+RULE_CAP_MB = 20876
+RULE_ROWS = (
+    (0, "832x512", False, 41, 15273, "a job that names no frames is given the ceiling (the owner's 15,273)"),
+    (17, "832x512", False, 41, 15273, "the cell's short clip: the owner's figure (W5(b)'s raised arm, where the core's own free-memory stop held 38 of the 41)"),
+    (17, "832x512", True, 28, 10500, "the same clip carrying an adapter: never above the flat 10,500 (28 blocks)"),
+    (121, "832x512", False, 40, 14804, "a longer clip gives up a block for every 6,656 tokens it adds: 40 blocks at 121 frames"),
+    (241, "832x512", False, 36, 13324, "36 blocks at 241 frames: the interior of the curve, between W5(b)'s 17-frame and 481-frame readings"),
+    (481, "832x512", False, 28, 10363, "481 frames at 832x512: the 28 blocks W5(b) proved (peak 20,780.4 MB, 95.6 MB under the cap), 10,363 holds 28 and not a 29th"),
+    (481, "832x480", False, 28, 10363, "the size is the one the core serves: 832x480 is 832x512 (rounded up to 64 on both axes), the same tokens, the same bank"),
+    (497, "640x640", False, 28, 10363, "a square size, 25,200 tokens: just under the 481-frame demand, still 28 blocks"),
+    (505, "640x640", False, 27, 9993, "25,600 tokens: 26 MB over the plan (the 64 MB margin below the cap is what makes this a block fewer, not a block kept)"),
+    (601, "832x512", False, 23, 8513, "601 frames: W7 ran this with 28 blocks held and stage 2 went through 1.1 to 1.9 GB of shared memory; 23 blocks plan to fit"),
+    (601, "832x512", True, 23, 8513, "adapters never raise a budget the rule has already cut"),
+    (721, "832x512", False, 18, 6663, "721 frames: 18 blocks"),
+    (721, "640x640", False, 19, 7033, "721 frames at 640x640 (36,400 tokens): 19 blocks"),
+    (721, "768x576", False, 17, 6293, "721 frames at 768x576 (39,312 tokens): 17 blocks"),
+    (1441, "832x512", False, 0, 0, "far past anything measured the plan is no bank at all (0 sends nothing), not a negative figure"),
+)
+
+
+def rule_rows_failures(config_module) -> list[str]:
+    """The rows RULE_ROWS that `config_module`'s rule does not answer as written, and the invariants it breaks. [] when the rule holds."""
+    bad: list[str] = []
+    for frames, size, adapters, blocks, budget, why in RULE_ROWS:
+        plan = config_module.native_resident_budget_plan(FAMILY, frames=frames, resolution=size, adapters=adapters, cap_mb=RULE_CAP_MB)
+        if (plan.get("blocks"), plan.get("budget_mb")) != (blocks, budget) or plan.get("rule") != "geometry":
+            bad.append(f"{frames} frames at {size}{' with an adapter' if adapters else ''}: wanted {blocks} blocks / {budget} MB, the rule says "
+                       f"{plan.get('blocks')} / {plan.get('budget_mb')} ({plan.get('rule')})")
+        if config_module.native_resident_budget_mb(FAMILY, frames=frames, resolution=size, adapters=adapters, cap_mb=RULE_CAP_MB) != budget:
+            bad.append(f"{frames} frames at {size}: native_resident_budget_mb is not the plan's budget")
+    # the curve only ever gives blocks up as the clip grows, never past the owner's figure, and a family it has no curve for gets the flat figure
+    previous = None
+    for frames in range(1, 1500, 8):
+        plan = config_module.native_resident_budget_plan(FAMILY, frames=frames, resolution="832x512", cap_mb=RULE_CAP_MB)
+        if previous is not None and plan["budget_mb"] > previous:
+            bad.append(f"at {frames} frames the budget ({plan['budget_mb']}) is above the shorter clip's ({previous}): a longer clip never gets a bigger bank")
+            break
+        if not 0 <= plan["budget_mb"] <= config_module.NATIVE_BANK_CEILING_MB:
+            bad.append(f"at {frames} frames the budget {plan['budget_mb']} is outside 0..{config_module.NATIVE_BANK_CEILING_MB}")
+            break
+        previous = plan["budget_mb"]
+    other = config_module.native_resident_budget_plan("ltx25_uncensored", frames=601, resolution="832x512", cap_mb=RULE_CAP_MB)
+    if (other.get("rule"), other.get("budget_mb")) != ("flat", config_module.NATIVE_RESIDENT_BUDGET_MB):
+        bad.append(f"a family with no demand curve is not given the flat figure: {other}")
+    tight = config_module.native_resident_budget_plan(FAMILY, frames=601, resolution="832x512", cap_mb=21280)
+    if (tight.get("blocks"), tight.get("budget_mb")) != (24, 8883):
+        bad.append(f"the cap is not what the plan is held under: 601 frames at a 21,280 MB cap should be 24 blocks / 8,883 MB, it is {tight.get('blocks')} / {tight.get('budget_mb')}")
+    return bad
+
+
+# What the rule's source is mutated into to prove the rows above would notice: (name, text to find, text to put in its place)
+RULE_MUTANTS = (
+    ("the adapters guard is gone", "if adapters and budget > flat:", "if False and budget > flat:"),
+    ("the size is not rounded up to the core's 64 (480 stays 480)", "-(-height // 64) * 2", "(height // 32)"),
+    ("a latent frame is counted short (frames // 8)", "(frames - 1) // 8 + 1", "frames // 8"),
+    ("the ceiling does not clamp the blocks", "blocks = max(0, min(blocks, ceiling_blocks))", "blocks = max(0, blocks)"),
+    ("the budget is cut a whole MB short of its blocks", "// 1)) + 1     # whole MB", "// 1))     # whole MB"),
+    ("a block added costs what a block dropped saves", "NATIVE_BANK_COST_UP_MB = 444.0", "NATIVE_BANK_COST_UP_MB = 370.0714"),
+    ("a block dropped saves what a block added costs", "NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB", "NATIVE_BANK_SAVING_DOWN_MB = 444.0"),
+    ("no margin is kept below the cap", "NATIVE_BANK_MARGIN_MB = 64.0", "NATIVE_BANK_MARGIN_MB = 0.0"),
+    ("the 601-frame demand point is read 1.4 GB low", "(31616, 22386.1)", "(31616, 21000.0)"),
+    ("the family's curve is not applied", 'NATIVE_BANK_FAMILIES = ("ltx25_distilled",)', "NATIVE_BANK_FAMILIES = ()"),
+    ("the ceiling is the flat figure", "NATIVE_BANK_CEILING_MB = 15273 ", "NATIVE_BANK_CEILING_MB = 10500 "),
+)
+
+
+def load_rule_variant(source: str, environ: dict | None = None):
+    """config.py's text, executed as a throwaway module (under `environ` when given) - what a mutant is made of. Nothing it does touches the real module."""
+    import types
+    module = types.ModuleType("config_variant")
+    module.__file__ = str(BACKEND / "app" / "config.py")
+    saved = {k: os.environ.get(k) for k in (environ or {})}
+    os.environ.update(environ or {})
+    try:
+        exec(compile(source, module.__file__, "exec"), module.__dict__)          # noqa: S102 - the repository's own config text
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return module
+
+
+def section_rule() -> None:
+    from app import config
+    check("the rule is in config.py: native_resident_budget_plan / native_resident_budget_mb, NATIVE_BANK_FAMILIES = ltx25_distilled only",
+          callable(getattr(config, "native_resident_budget_plan", None)) and callable(getattr(config, "native_resident_budget_mb", None))
+          and tuple(getattr(config, "NATIVE_BANK_FAMILIES", ())) == ("ltx25_distilled",), str(getattr(config, "NATIVE_BANK_FAMILIES", None)))
+    check("the flat figure is still 10,500 and the owner's ceiling 15,273 (the rule moves neither; the flat figure is the baseline arm and the fallback)",
+          config.NATIVE_RESIDENT_BUDGET_MB == DEFAULT_BUDGET and config.NATIVE_BANK_CEILING_MB == 15273,
+          f"flat {config.NATIVE_RESIDENT_BUDGET_MB}, ceiling {config.NATIVE_BANK_CEILING_MB}")
+    bad = rule_rows_failures(config)
+    check(f"the rule answers all {len(RULE_ROWS)} rows of its table as written (frames, served size, adapters -> blocks and MB) at the {RULE_CAP_MB} MB cap, "
+          "never gives a longer clip a bigger bank, falls back to the flat figure for a family it has no curve for and is held under the cap it is given",
+          not bad, "; ".join(bad[:3]))
+    plan = config.native_resident_budget_plan(FAMILY, frames=601, resolution="832x512", cap_mb=RULE_CAP_MB)
+    check("the plan says what it did: rule, family, tokens, reference peak, cap, blocks, budget and why",
+          all(k in plan for k in ("rule", "family", "tokens", "reference_peak_mb", "cap_mb", "blocks", "budget_mb", "why")) and plan["tokens"] == 31616
+          and plan["cap_mb"] == RULE_CAP_MB, json.dumps(plan)[:300])
+    # an explicit environment value is the owner's word: it pins every job, for every family, and 0 still turns the bank off
+    source = read(BACKEND / "app" / "config.py")
+    for env_value, wanted in (("7777", 7777), ("0", 0)):
+        pinned = load_rule_variant(source, {"ZETHUS_NATIVE_RESIDENT_BUDGET_MB": env_value})
+        plans = [pinned.native_resident_budget_plan(FAMILY, frames=f, resolution="832x512", cap_mb=RULE_CAP_MB) for f in (17, 481, 601)]
+        check(f"ZETHUS_NATIVE_RESIDENT_BUDGET_MB={env_value} pins every job to {wanted} whatever its geometry (the owner's explicit figure always wins)",
+              pinned.NATIVE_RESIDENT_BUDGET_PINNED is True and all(p["budget_mb"] == wanted and p["rule"] == "flat" for p in plans), json.dumps([p["budget_mb"] for p in plans]))
+    unpinned = load_rule_variant(source, {})
+    check("with the variable unset nothing is pinned", unpinned.NATIVE_RESIDENT_BUDGET_PINNED is False)
+    # the table has to notice a wrong rule: each mutant is the real text with one decision undone, and each must fail the rows
+    survivors, missing = [], []
+    for name, old, new in RULE_MUTANTS:
+        if source.count(old) != 1:
+            missing.append(name)
+            continue
+        try:
+            failures = rule_rows_failures(load_rule_variant(source.replace(old, new)))
+        except Exception as exc:                                            # noqa: BLE001 - a mutant that cannot run is caught as much as one that is wrong
+            failures = [f"{type(exc).__name__}: {exc}"]
+        if not failures:
+            survivors.append(name)
+    check(f"each of the {len(RULE_MUTANTS)} mutants of the rule (one decision undone in the real text) fails the table", not survivors and not missing,
+          ("survived: " + "; ".join(survivors) if survivors else "") + (" | text not found (the mutant is stale): " + "; ".join(missing) if missing else ""))
+    pin_mutant = source.replace('NATIVE_RESIDENT_BUDGET_PINNED = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB" in os.environ', "NATIVE_RESIDENT_BUDGET_PINNED = False")
+    if pin_mutant == source:
+        check("the pin mutant (an explicit figure ignored) is still made from the real text", False, "the pin line is not where the mutant looks")
+    else:
+        ignored = load_rule_variant(pin_mutant, {"ZETHUS_NATIVE_RESIDENT_BUDGET_MB": "7777"})
+        check("a rule that ignored the explicit figure would be caught (mutant: the pin line made False)",
+              ignored.native_resident_budget_plan(FAMILY, frames=601, resolution="832x512", cap_mb=RULE_CAP_MB)["budget_mb"] != 7777)
 
 
 # ------------------------------------------------------------------------------------------------ E. the Python mock core
@@ -324,21 +472,25 @@ def section_mock_core() -> None:
     original_generate = engine_bridge.generate
     engine_bridge.generate = lambda *a, **k: legacy_calls.append(1) or {"legacy": True}
     original_budget = config.NATIVE_RESIDENT_BUDGET_MB
+    original_pinned, original_cap = config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB
     mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(), capabilities={f"model.{FAMILY}": "e2e_verified"},
                                     steps=2, step_seconds=0.02)
     mock.start()
     time.sleep(0.2)
 
-    def dispatch(job_id: str) -> tuple[dict | None, list[dict], list[str]]:
+    def dispatch(job_id: str, **extra) -> tuple[dict | None, list[dict], list[str]]:
         routing.connected_core_capabilities(refresh=True)
         before = len(mock.received_commands)
         events: list[dict] = []
-        result = engine_bridge.dispatch_generate({"job_id": job_id, "model_id": MODEL_ID, "prompt": "p", "resolution": "640x384", "steps": 2},
+        result = engine_bridge.dispatch_generate({"job_id": job_id, "model_id": MODEL_ID, "prompt": "p", "resolution": "640x384", "steps": 2, **extra},
                                                  emit=events.append, hardware=HARDWARE)
         sent = [c["cmd"] for c in mock.received_commands[before:]]
         return result, events, sent
 
     try:
+        # the flat checks below are about the wire (what a budget does between the gateway and the core), so the figure is pinned: the rule
+        # (Z-330) would otherwise give this family's jobs their own, and the rule has its own checks at the end of this section
+        config.NATIVE_RESIDENT_BUDGET_PINNED = True
         config.NATIVE_RESIDENT_BUDGET_MB = DEFAULT_BUDGET
         result, events, sent = dispatch("e_one")
         names = [e.get("event") for e in events]
@@ -371,6 +523,26 @@ def section_mock_core() -> None:
               and not any(e.get("event") == "settings_queued" for e in events3), f"{sent3}; {result3.get('resident_budget_mb')}")
         config.NATIVE_RESIDENT_BUDGET_MB = DEFAULT_BUDGET
 
+        # Z-330: not pinned, the budget is the rule's, worked out per job from what the job names (frames and the size the core serves)
+        config.NATIVE_RESIDENT_BUDGET_PINNED = False
+        config.VRAM_DEDICATED_CAP_MB = RULE_CAP_MB
+        for job_id, frames, wanted_blocks, wanted_budget in (("e_rule_short", 17, 41, 15273), ("e_rule_long", 601, 23, 8513)):
+            heard_before = len(mock.received_settings)
+            result_r, events_r, sent_r = dispatch(job_id, frames=frames, resolution="832x512")
+            plan = (result_r or {}).get("bank_plan") or {}
+            started_r = next((e for e in events_r if e.get("event") == "job_started"), {})
+            check(f"the rule through dispatch_generate, {frames} frames at 832x512: the core hears {wanted_budget} MB, the job takes it and the result carries the plan ({wanted_blocks} blocks)",
+                  sent_r == ["settings", "generate"] and mock.received_settings[heard_before:] == [{"resident_budget_mb": wanted_budget}]
+                  and started_r.get("settings_applied") == {"resident_budget_mb": wanted_budget} and result_r.get("resident_budget_mb") == wanted_budget
+                  and plan.get("budget_mb") == wanted_budget and plan.get("blocks") == wanted_blocks and plan.get("rule") == "geometry",
+                  f"{sent_r}; heard {mock.received_settings[heard_before:]}; plan {json.dumps(plan)[:200]}")
+        config.NATIVE_RESIDENT_BUDGET_PINNED = True
+        pinned_result, _, _ = dispatch("e_pinned", frames=601, resolution="832x512")
+        check("a pinned figure keeps its job's budget whatever the geometry (601 frames with the figure pinned: the flat figure, rule 'flat')",
+              (pinned_result or {}).get("resident_budget_mb") == DEFAULT_BUDGET and ((pinned_result or {}).get("bank_plan") or {}).get("rule") == "flat",
+              json.dumps({k: (pinned_result or {}).get(k) for k in ("resident_budget_mb", "bank_plan")})[:240])
+        config.NATIVE_RESIDENT_BUDGET_PINNED = True
+
         # the client alone: a budget queued ahead of a job is taken by that job only
         ctl, evt = P.control_endpoint(), P.event_endpoint()
         client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt)
@@ -390,6 +562,7 @@ def section_mock_core() -> None:
         check("mock core over its pipes", False, f"{type(exc).__name__}: {exc}")
     finally:
         config.NATIVE_RESIDENT_BUDGET_MB = original_budget
+        config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
         engine_bridge.generate = original_generate
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
         mock.stop()
@@ -746,7 +919,8 @@ def main() -> int:
     started = dt.datetime.now()
     print(f"== Z-188 resident budget probe, Python half (protocol {P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}) ==")
     for name, section in (("A. contract", section_contract), ("B. codec", section_codec), ("C. client", section_client),
-                          ("D. the gateway's side", section_gateway), ("E. mock core", section_mock_core),
+                          ("D. the gateway's side", section_gateway), ("D2. the bank follows the job's geometry (Z-330)", section_rule),
+                          ("E. mock core", section_mock_core),
                           ("F. the mock core's pipes", section_mock_pipes)):
         print(f"-- {name}")
         try:

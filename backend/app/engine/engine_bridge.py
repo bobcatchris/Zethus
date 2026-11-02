@@ -3364,6 +3364,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                  hybrid_components=tuple(decision.hybrid_components) or None,
                                  flush_policy=policy)
         job = {**job, **staged}
+    # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
+    bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
+                                                   adapters=bool(job.get("loras")))
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
@@ -3372,9 +3375,11 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # Z-188: the resident block bank's budget goes out before every native generate (the core applies a setting to the
         # next job start only); config owns the number, and 0 sends nothing
         result = client.run_generate(job, emit=emit, cancel_flag=cancel_flag,
-                                     resident_budget_mb=config.NATIVE_RESIDENT_BUDGET_MB)
+                                     resident_budget_mb=bank_plan["budget_mb"])
     finally:
         client.close()
+    if isinstance(result, dict):
+        result["bank_plan"] = bank_plan      # what the rule worked out for this job, beside what the core says it ran with (resident_budget_mb)
     if decision.mode == "hybrid":
         components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
         if any(component in ("video_vae", "audio_vae") for component in components):

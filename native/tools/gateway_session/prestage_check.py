@@ -21,7 +21,7 @@ Judged (a red makes the session FAIL; each is a way the numbers would not mean w
        facts are in the result;
     4. the cache did what its gateway was set to: jobs in A encoded (hit false, the encode and stage_write phases timed), b2 hit (no
        encoder phase, no encoder load), b1's result says which and its phases agree;
-    5. the bank ran at the production default in every LTX job (the budget the gateway sends, blocks resident, inside the budget);
+    5. the bank ran at the flat default, pinned to the gateway, in every LTX job (the budget the gateway sends, blocks resident, inside the budget);
     6. the latents: a1, a2, b1 and b2 byte-identical (a text-cache hit stages the bytes an encode makes), equal to a reference receipt of
        this workload when one is given (the negative prompt aside: LTX distilled never reads one), a3 different (the seed arrives),
        and a3's files are on disk, match their digests, are finite and not all zero;
@@ -788,9 +788,9 @@ def self_test() -> int:
                     f"exit {code}, ran {sorted(seen)}, left out {left_out}, output {out[-300:]!r}")
             verdict("-DryRun puts every job under the gateway the plan names, of the kind the plan names",
                     bool(seen) and all(seen[i]["gw"] == PLAN[i]["gw"] and seen[i]["kind"] == PLAN[i]["kind"] for i in seen), f"{ {i: (v['gw'], v['kind']) for i, v in seen.items()} }")
-            verdict("-DryRun runs gateway A with the text cache off and gateway B on the product default, the bank budget unset in both",
-                    header.get("cacheoff", "").startswith("ZETHUS_TEXT_CACHE=off") and "ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset" in header.get("cacheoff", "")
-                    and "ZETHUS_TEXT_CACHE unset" in header.get("cacheon", "") and "ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset" in header.get("cacheon", ""), f"{header}")
+            verdict("-DryRun runs gateway A with the text cache off and gateway B with it on, the bank budget pinned to the flat default in both (Z-330: unset is the rule's figure per job)",
+                    budget_read is not None and header.get("cacheoff", "").startswith("ZETHUS_TEXT_CACHE=off") and f"ZETHUS_NATIVE_RESIDENT_BUDGET_MB={budget_read}" in header.get("cacheoff", "")
+                    and "ZETHUS_TEXT_CACHE unset" in header.get("cacheon", "") and f"ZETHUS_NATIVE_RESIDENT_BUDGET_MB={budget_read}" in header.get("cacheon", ""), f"{header}")
             verdict("-DryRun seeds a1, a2, b1 and b2 with the frozen 424242 and a3 with another",
                     all(seen.get(i, {}).get("seed") == FROZEN_SEED and f"--seed {FROZEN_SEED}" in seen[i]["args"] for i in FROZEN)
                     and seen.get("a3", {}).get("seed") not in (None, FROZEN_SEED) and f"--seed {seen['a3']['seed']} " in seen["a3"]["args"] + " ",
@@ -812,9 +812,9 @@ def self_test() -> int:
             verdict("-DryRun -SkipH3 leaves a4 out with its reason and keeps the five LTX jobs",
                     code2 == 0 and "job a4 [h3]: skipped - -SkipH3 was passed" in out2 and "[h3, seed" not in out2 and out2.count("[ltx, seed") == 5, f"exit {code2}, {out2[-300:]!r}")
             code3, out3 = dry_run([], {"ZETHUS_NATIVE_RESIDENT_BUDGET_MB": "4000", "ZETHUS_TEXT_CACHE": "off"})
-            verdict("-DryRun clears a stale export of either switch: gateway B still starts with the cache on and the product default budget",
+            verdict("-DryRun clears a stale export of either switch: gateway B still starts with the cache on and the flat default budget pinned (not the stale 4000)",
                     code3 == 0 and "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=4000" not in out3 and expected_budget is not None
-                    and f"production default budget: {expected_budget} MB" in out3 and f"ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset ({expected_budget} MB" in out3
+                    and f"production default budget: {expected_budget} MB" in out3 and f"ZETHUS_NATIVE_RESIDENT_BUDGET_MB={expected_budget}" in out3
                     and re.search(r"gateway B \(cacheon\): ZETHUS_TEXT_CACHE unset", out3) is not None, f"exit {code3}, {out3[:600]!r}")
             wrote = (ROOT / "Temp" / "gateway_session" / "dryrun_selftest").exists()
             verdict("-DryRun writes no file (no session folder appears)", not wrote)

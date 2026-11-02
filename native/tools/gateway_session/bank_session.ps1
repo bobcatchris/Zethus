@@ -7,7 +7,8 @@
 # seed 424242, the product's own text pre-stage) through the gateway in each configuration, a warm-up and the measured jobs in each:
 #
 #   stream   ZETHUS_NATIVE_RESIDENT_BUDGET_MB=0     the gateway sends no budget; every pass streams every block, as every job ran before
-#   bank     (unset)                                the product default (config.NATIVE_RESIDENT_BUDGET_MB, read here, not assumed)
+#   bank     ZETHUS_NATIVE_RESIDENT_BUDGET_MB=<flat> the flat default (config.NATIVE_RESIDENT_BUDGET_MB, read here, not assumed), PINNED: since Z-330 the unset default is
+#                                                    the geometry rule's own figure per job (15,273 MB at this workload) and this session proves the bank's mechanics at a stated figure
 #
 # The gateway reads the budget when it starts, so each configuration has its own gateway; the core is started once and serves both,
 # and the core applies a budget to the next job only (settings are consumed at job start), so nothing carries over from one to the next.
@@ -174,7 +175,7 @@ $core = $null; $sampler = $null; $failed = $false
 $legs = New-Object System.Collections.ArrayList
 $configs = @(
     @{ name = 'stream'; budget = '0' },     # the gateway sends no budget: every pass streams every block
-    @{ name = 'bank';   budget = $null }    # the product default
+    @{ name = 'bank';   budget = "$defaultBudget" }    # the flat default, pinned (Z-330: unset is the rule's figure per job, which the check does not hold this session to)
 )
 try {
     Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue

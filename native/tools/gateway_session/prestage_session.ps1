@@ -6,7 +6,7 @@
 # Z-185's three commits (the demote policy, the prompt-hash text cache, no negative at guidance 1.0) closed with the claim that a warm hybrid
 # job saves 15 to 25 s of Python pre-stage stall. The plan bounds it by a measurement that has never been taken: the pre-stage's own clock
 # (_PrestageClock: encode, stage_write, flush, the encoder's load share, core_connect_ms) on jobs through the gateway, on the card. Every job here
-# runs the hybrid route at the production default (the resident bank on, config.NATIVE_RESIDENT_BUDGET_MB, read here and not assumed) with the
+# runs the hybrid route with the resident bank on at the flat default (config.NATIVE_RESIDENT_BUDGET_MB, read here and not assumed, and PINNED to the gateway: since Z-330 the unset default is the geometry rule's figure per job) with the
 # Studio's default negative prompt:
 #
 #   gateway A   ZETHUS_TEXT_CACHE=off     a1 LTX 640x384x17, seed 424242, cold worker
@@ -14,7 +14,7 @@
 #                                         a3 the same prompt, another seed, warm worker
 #                                         a4 H3-FL2VA 832x480x22, warm worker             (skipped, with its reason in legs.json, if there is no
 #                                                                                           checkpoint or the route is not hybrid)
-#   gateway B   (unset: the product default)
+#   gateway B   (the text cache on)
 #                                         b1 LTX, seed 424242, cold worker                (a hit if the prompt is already on disk, else it fills the cache)
 #                                         b2 the same, warm worker                        (the hit control: its whole pre-stage should stay under 200 ms)
 #
@@ -125,14 +125,14 @@ if ($defaultBudget -le 0) { "the production default budget read from backend\app
 
 function Set-GatewayEnv([string]$gw) {
     # The environment a gateway starts with (it reads both switches when it starts): made in this one place, by the live legs and the dry run alike.
-    # The bank budget is never set (the product default, which is what the plan measures); only gateway A turns the text cache off.
-    Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
+    # The bank budget is always set to the flat default (Z-330: unset is the rule's figure per job, which this plan does not measure); only gateway A turns the text cache off.
+    $env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB = "$defaultBudget"
     if ($gw -eq 'cacheoff') { $env:ZETHUS_TEXT_CACHE = 'off' } else { Remove-Item Env:ZETHUS_TEXT_CACHE -ErrorAction SilentlyContinue }
 }
 function Show-GatewayEnv {
     if ($env:ZETHUS_TEXT_CACHE) { $cache = "ZETHUS_TEXT_CACHE=$($env:ZETHUS_TEXT_CACHE)" } else { $cache = 'ZETHUS_TEXT_CACHE unset (cache on)' }
     if ($env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB) { $budget = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB)" }
-    else { $budget = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset ($defaultBudget MB, the product default)" }
+    else { $budget = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the rule's own figure per job; the flat default is $defaultBudget MB)" }
     return "$cache, $budget"
 }
 

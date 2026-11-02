@@ -50,6 +50,7 @@ param(
     [string]$Tag = "",                # default: z280_cap_ab_<date>_<time>; a reused tag is refused (one directory, one run)
     [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (see above; default: this script's own tree)
     [int]$RaisedMb = 15273,           # the raised cap under test (the owner's figure, msg-109)
+    [int]$CapMb = 20876,              # the card's cap the geometry rule plans against (config.vram_cap_for(24560); adapter_check.DEFAULT_CAP_MB)
     [int]$BaselineMb = 0,             # the lower arm's budget: 0 leaves it unset (the tree's product default); a figure (10500) pins it, for a tree whose default has moved up to the raised one
     [string]$Baseline = "tools\baselines\ltx25_uncensored_short.json",   # the cell whose frozen workload the A/B runs at: read, never typed
     [string]$Model = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",   # a family the bank applies to (the int8 family: Q6_K layers cannot be banked)
@@ -189,7 +190,8 @@ if (-not (Test-Path $modelFile)) { "the model is not in the checkpoint store ($m
 
 # The budget the product sends by default, read from the repository's own config (the gateway's PYTHONPATH is the run root's backend).
 $env:PYTHONPATH = Join-Path $root 'backend'
-$defaultBudget = [int](& python -c "from app import config; print(config.NATIVE_RESIDENT_BUDGET_MB)" 2>$null)
+# Since Z-330 the unset default is the geometry rule's figure for the job (frames and size), not the flat NATIVE_RESIDENT_BUDGET_MB: it is read through the rule at this session's own geometry.
+$defaultBudget = [int](& python -c "from app import config; print(config.native_resident_budget_mb('ltx25_distilled', frames=$frames, resolution='$size', cap_mb=$CapMb))" 2>$null)
 Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 # The lower arm's figure: the product default, or the one -BaselineMb pins. Everything below that says "default budget" (the legs, the session record, the check's --default-mb) means this.
 if ($BaselineMb -gt 0) {

@@ -154,7 +154,9 @@ cancel_ack, job_released`):
   device memory, in MB, the next job's transformer may spend on keeping its first blocks resident between its
   passes (the block bank, Z-188); the job's result says what ran (`resident_budget_mb`, `blocks_resident`,
   `vram_resident_blocks_mb`). A core that does not know the tag skips it. The gateway sends it before every native
-  `generate` (`config.NATIVE_RESIDENT_BUDGET_MB`, 0 = never).
+  `generate`: the figure `config.native_resident_budget_plan` works out for that job (Z-330: for a family with a measured
+  demand curve, the job's frames and served size against the card's cap; otherwise, or when `ZETHUS_NATIVE_RESIDENT_BUDGET_MB`
+  is set, the flat `config.NATIVE_RESIDENT_BUDGET_MB`; 0 = never). The plan rides on the job's result as `bank_plan`.
 
 ## 8. Vectors and bring-up
 

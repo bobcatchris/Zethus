@@ -1,0 +1,311 @@
+# One leased Z-330 session: the resident bank's budget follows the job's geometry, read on the card against the shipped flat 10,500 MB (Argon msg-148 section 3, msg-149).
+#
+# lease -> HIP core -> gateway of the tree under test -> jobs -> teardown, twice (an arm each), then bank_rule_check.py holds the receipts to the row's gate.
+#
+#   core S  FIRST   shipped  ZETHUS_NATIVE_RESIDENT_BUDGET_MB=10500   the gateway sends the flat figure for every job (pinned, as the arm W5(b) and W7 measured)
+#                            a 17-frame warm-up, then the completions at every -Frames count
+#   core R  SECOND  rule     (unset)                                  the product default: the gateway sends the rule's own figure for each job
+#                            a 17-frame warm-up, the same completions, then ONE cancel at vae_decode:1 at the geometry whose plan holds the most blocks
+# The shipped arm runs first on purpose (the control: any drift across the hour can then only count against the arm under test). Each arm has its own core and its own gateway, because the
+# gateway reads the variable when it starts.
+#
+# Every job is the geometry baseline's frozen request (832x512, 8 steps, seed 424242) at the job's frame count, on the int8 family, through the gateway of -Worktree, hybrid route. The
+# core is the worktree's HIP release set (built from its head, native sources clean: core_freshness.py runs first). The gateway, its worker and the runner come from -Worktree, so what
+# the card reads is the tree under test: its config.py holds the rule, its engine_bridge.py applies it. The worktree borrows main's compiler-cache directories through junctions and
+# the three compiled kernel modules (backend\app\kernels\*.pyd) - a fresh tree's first job otherwise dies in `cl` compiling flash_attn's hip_utils.c (found 2026-10-31, bank_session.ps1).
+# Nothing is stopped by name: the session stops only the core and the gateway it started, by pid.
+#
+#   bank_rule_session.ps1 -DryRun                   # the plan, nothing started
+#   bank_rule_session.ps1 -PreflightOnly            # every gate before the lease, nothing started
+#   bank_rule_session.ps1 -Tag z330_ab_<hhmm>       # the live run (about 60 minutes of card at 17,241,481,601 frames)
+#   -Frames 17,481,601                              # the row's three geometries only
+param(
+    [string]$Tag = "",
+    [string]$Worktree = "",           # the tree under test: its gateway, worker, runner and checker (default: the tree this script is in)
+    [string]$BinDir = "",             # the HIP release set to serve (default: <Worktree>\Temp\build\windows-msvc-hip-release\bin)
+    [int[]]$Frames = @(17, 241, 481, 601),
+    [int]$Warmups = 1,                # 17-frame jobs at the start of each arm that are not compared: the cold file cache, the first load, the text pre-stage
+    [int]$CapMb = 20876,              # the card's cap the rule plans against and the judges hold (config.vram_cap_for(24560); adapter_check.DEFAULT_CAP_MB)
+    [int]$LeaseTtlMin = 120,
+    [int]$TimeoutSec = 2400,
+    [double]$MinFreeRamGb = 30,
+    [double]$MinFreeSGb = 8,
+    [string]$CkptsDir = "",
+    [int]$GapSec = 5,
+    [switch]$NoWarm,
+    [switch]$IgnorePending,
+    [switch]$IgnoreBusy,
+    [switch]$DryRun,
+    [switch]$PreflightOnly
+)
+$ErrorActionPreference = 'Continue'
+$root = 'S:\Zethus'                                    # the shared checkout: the lease, the checkpoints, the logs
+if (-not $Worktree) { $Worktree = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
+$Worktree = (Resolve-Path $Worktree).Path
+$gs = Join-Path $Worktree 'native\tools\gateway_session'
+if (-not $Tag) { $Tag = "z330_ab_$(Get-Date -Format 'HHmm')" }
+if (-not $BinDir) { $BinDir = Join-Path $Worktree 'Temp\build\windows-msvc-hip-release\bin' }
+$bin = $BinDir
+$cBase = Get-Content (Join-Path $Worktree 'tools\baselines\ltx25_video_geometry.json') -Raw | ConvertFrom-Json
+$fz = $cBase.frozen
+$model = 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot'
+$w = [int]([math]::Ceiling([double]$fz.width / 64) * 64); $h = [int]([math]::Ceiling([double]$fz.height / 64) * 64)
+$size = "{0}x{1}" -f $w, $h
+
+# the geometry whose plan holds the most blocks takes the cancel: the plan comes from the tree's own config, not from a figure typed here
+$env:PYTHONPATH = Join-Path $Worktree 'backend'
+$planJson = & python -c "import json,sys; from app import config; print(json.dumps({str(f): config.native_resident_budget_plan('ltx25_distilled', frames=f, resolution='$size', cap_mb=$CapMb) for f in [$($Frames -join ',')]}))" 2>$null
+Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+try { $plans = $planJson | ConvertFrom-Json } catch { $plans = $null }
+if (-not $plans) { "the rule could not be read from $Worktree\backend\app\config.py (native_resident_budget_plan): nothing to run"; exit 2 }
+$cancelFrames = ($Frames | Sort-Object { -[int]($plans.PSObject.Properties[[string]$_].Value.blocks) }, { [int]$_ } | Select-Object -First 1)
+function New-Jobs([string]$arm, [bool]$withCancel) {
+    $list = @()
+    for ($i = 1; $i -le $Warmups; $i++) { $list += @{ id = "${arm}_warm$i"; frames = 17; kind = 'warmup' } }
+    foreach ($f in $Frames) { $list += @{ id = "${arm}_$f"; frames = $f; kind = 'completion' } }
+    if ($withCancel) { $list += @{ id = "${arm}_${cancelFrames}_cancel"; frames = $cancelFrames; kind = 'cancel' } }
+    return $list
+}
+$groups = @(
+    @{ id = 'S'; arm = 'shipped'; budget = '10500'; jobs = (New-Jobs 'shipped' $false) },
+    @{ id = 'R'; arm = 'rule';    budget = $null;   jobs = (New-Jobs 'rule' $true) }
+)
+"workload: $model, $size, steps $($fz.steps), seed $($fz.seed), frames $($Frames -join ', '); warm-ups $Warmups; cancel at $cancelFrames frames; cap $CapMb MB; worktree $Worktree; core build $bin"
+foreach ($f in $Frames) { $p = $plans.PSObject.Properties[[string]$f].Value; "  plan at $f frames: $($p.blocks) blocks, $($p.budget_mb) MB (tokens $($p.tokens), reference peak $($p.reference_peak_mb) MB)" }
+
+function Get-RunnerArgs($job, [string]$jobTag) {
+    $a = @('tools/ops/run_generation_test.py', '--model', $model, '--prompt', [string]$fz.prompt, '--resolution', $size, '--frames', "$($job.frames)", '--steps', "$($fz.steps)",
+           '--seed', "$($fz.seed)", '--timeout', "$TimeoutSec")
+    if ([string]$fz.negative_prompt) { $a += @('--negative', [string]$fz.negative_prompt) }
+    if ($job.kind -eq 'cancel') { $a += @('--cancel-at', 'vae_decode:1', '--test-cancel-ms', '250') } else { $a += @('--expect-engine', 'hybrid') }
+    $a += @('--tag', $jobTag)
+    return $a
+}
+
+if ($DryRun) {
+    "--- dry run: nothing is started, no lease is taken, no file is written"
+    "tag $Tag; lease ttl $LeaseTtlMin min; file-cache warm step: $(if ($NoWarm) { 'off' } else { 'on' })"
+    foreach ($g in $groups) {
+        "core $($g.id) ($($g.arm) arm): gateway env $(if ($g.budget) { "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($g.budget)" } else { 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default: the rule)' })"
+        foreach ($j in $g.jobs) { "    $($j.id) [$($j.kind)]: python $((Get-RunnerArgs $j "${Tag}_$($j.id)") -join ' ')" }
+    }
+    "afterwards: python $gs\bank_rule_check.py --legs <log>\legs.json --cap-mb $CapMb"
+    exit 0
+}
+
+# ---- the gates
+$refusals = New-Object System.Collections.ArrayList
+function Refuse([int]$code, [string]$why) { $why; if ($PreflightOnly) { [void]$refusals.Add([ordered]@{ code = $code; why = $why }); return }; exit $code }
+function Clear-ZethusEnv {
+    $present = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'ZETHUS_*' } | ForEach-Object { $_.Name })
+    Remove-Item Env:ZETHUS_FORCE_ROUTE, Env:ZETHUS_NATIVE_ROUTES, Env:ZETHUS_TEXT_CACHE, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB, Env:ZETHUS_KEEP_H3_STAGING -ErrorAction SilentlyContinue
+    $cleared = @($present | Where-Object { $_ -ne 'ZETHUS_PYTHON' })
+    foreach ($name in $cleared) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    return $cleared
+}
+$zethusCleared = @(Clear-ZethusEnv)
+if ($zethusCleared.Count -gt 0) { "ZETHUS_* variables present at the start and cleared for this session (the product defaults): $($zethusCleared -join ', ')" }
+Set-Location $Worktree
+$env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+$log = Join-Path $root "Temp\gateway_session\$Tag"
+if (Test-Path (Join-Path $log 'run_stamp.json')) { "the tag '$Tag' already holds a run ($log\run_stamp.json): pass a new -Tag"; exit 10 }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
+$lease = Join-Path $root 'tools\ops\gpu_lease.py'
+if (-not (Test-Path (Join-Path $bin 'zethus-core.exe')) -or -not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus-core.exe and zethus_backend_hip.dll in $bin (the worktree's HIP build has not been made)"; exit 2 }
+if (-not $CkptsDir) { $CkptsDir = Join-Path $root 'ckpts' }
+foreach ($need in 'tools\ops\start_backend.ps1', 'tools\ops\run_generation_test.py', 'native\tools\gateway_session\bank_rule_check.py') {
+    if (-not (Test-Path (Join-Path $Worktree $need))) { "no $need under $Worktree"; exit 2 }
+}
+. "$gs\gateway_guard.ps1"
+
+# the borrowed pieces a fresh tree lacks: main's compiler caches (junctions) and the three compiled kernel modules
+foreach ($d in 'triton-cache', 'inductor-cache', 'miopen-db', 'miopen-cache') {
+    $item = Get-Item (Join-Path $Worktree "Temp\$d") -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.LinkType -ne 'Junction') { Refuse 11 "Temp\$d in the worktree is not a junction to main's cache (New-Item -ItemType Junction -Path $Worktree\Temp\$d -Target $root\Temp\$d): a cold cache's first job dies in cl" }
+}
+foreach ($k in 'wangp_veda.pyd', 'wangp_vsa.pyd', 'wangp_wmma.pyd') {
+    if (-not (Test-Path (Join-Path $Worktree "backend\app\kernels\$k"))) { Refuse 11 "backend\app\kernels\$k is not in the worktree (copy it from $root\backend\app\kernels)" }
+}
+$pending = @(Get-ChildItem (Join-Path $root 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
+if ($pending.Count -gt 0 -and -not $IgnorePending) { Refuse 7 "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name))" }
+if (Get-Process zethus-core -ErrorAction SilentlyContinue) { Refuse 4 "a zethus-core is already running; refusing to start a second one" }
+if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { Refuse 4 "something already listens on 31100; this session never stops what it did not start" }
+if (-not (Test-NoZethusPython)) { Refuse 4 "a Zethus gateway or worker python is alive (listed above); it is not this session's" }
+$buildNames = '^(cl|link|lld-link|ninja|cmake|ctest|msbuild|clang|clang\+\+|hipcc|nvcc|devenv)$'
+$buildCommands = 'ctest|pytest|probe_[a-z_0-9]+\.py|ci_check\.py|land\.py|build\.ps1|cmake --build|ninja '
+$busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $buildNames } | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" })
+$busy += @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match '^(python|pythonw|powershell|pwsh|cmd)\.exe$' -and $_.CommandLine -match $buildCommands -and $_.CommandLine -notmatch 'bank_rule_session' } |
+    ForEach-Object { "$($_.Name) (pid $($_.ProcessId)): $($_.CommandLine.Substring(0, [Math]::Min(110, $_.CommandLine.Length)))" })
+if ($busy.Count -gt 0) { "a build or a test is running: $($busy -join ' | ')"; if (-not $IgnoreBusy) { Refuse 8 "a timing taken against a loaded machine is not a reading: wait for it (or pass -IgnoreBusy, knowingly)" } }
+# the core this worktree describes: built from its head, native sources clean
+$fresh = & python (Join-Path $root 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $Worktree 2>&1
+$freshExit = $LASTEXITCODE
+"core freshness against the worktree (exit $freshExit): $($fresh | Select-Object -First 1)"
+if ($freshExit -ne 0) { Refuse 5 "the core is not fresh against the worktree's tree" }
+$freeRamGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+"free host RAM: $freeRamGb GB (the session wants at least $MinFreeRamGb)"
+if ($freeRamGb -lt $MinFreeRamGb) { Refuse 6 "not enough free host RAM" }
+$sFree = [math]::Round((Get-PSDrive S).Free / 1GB, 2)
+"S: free: $sFree GB (the session wants at least ${MinFreeSGb}; every job leaves its frames and latents under the worktree's outputs\)"
+if ($sFree -lt $MinFreeSGb) { Refuse 12 "S: has $sFree GB free; the jobs' frames and latents need room" }
+$modelFile = Join-Path $CkptsDir "ltx_video\ltx_2_5\$model.safetensors"
+if (-not (Test-Path $modelFile)) { Refuse 2 "the int8 model is not in the checkpoint store ($modelFile)" }
+$head = (git -C $Worktree rev-parse HEAD 2>$null)
+$dirty = @(git -C $Worktree status --porcelain -- backend native tools CMakeLists.txt 2>$null)
+"worktree: $Worktree at $head; modified files under backend/, native/ and tools/: $($dirty.Count)"
+if ($dirty.Count -gt 0) { Refuse 9 "the worktree has modified files ($($dirty[0])): commit what is under test, so that the head names what ran" }
+$mainHead = (git -C $root rev-parse HEAD 2>$null)
+if ($PreflightOnly) {
+    python $lease status 2>&1 | Select-Object -First 1
+    if ($refusals.Count -gt 0) { "--- preflight only: $($refusals.Count) gate(s) would refuse the session now:"; foreach ($r in $refusals) { "  [exit $($r.code)] $($r.why)" }; exit ([int]$refusals[0].code) }
+    "--- preflight only: every check before the lease passed; nothing was started and the lease was not taken"
+    exit 0
+}
+New-Item -ItemType Directory -Force -Path $log | Out-Null
+([ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; dir = $log; started = (Get-Date).ToUniversalTime().ToString('o'); pid = $PID } | ConvertTo-Json) | Set-Content -Path (Join-Path $log 'run_stamp.json') -Encoding utf8
+@{ tag = $Tag; worktree = $Worktree; head = "$head"; main_head = "$mainHead"; free_ram_gb = $freeRamGb; s_free_gb = $sFree; bin = $bin; ckpts = $CkptsDir; python = $py; frames = @($Frames); cap_mb = $CapMb
+   plans = $plans; zethus_env_cleared = @($zethusCleared); core_freshness_exit = $freshExit; started = (Get-Date -Format 'o') } | ConvertTo-Json -Depth 6 | Out-File "$log\session_info.json"
+python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
+python $lease acquire --agent cursor --task "Z-330 bank rule A/B ($Tag)" --min-dedicated-mb 8000 --min-shared-mb 3200 --ttl $LeaseTtlMin
+if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
+
+# ---- the pieces the groups share
+function Get-HostMemory {
+    $m = Get-CimInstance Win32_PerfRawData_PerfOS_Memory -ErrorAction SilentlyContinue
+    if (-not $m) { return $null }
+    return [ordered]@{ available_gb = [math]::Round($m.AvailableBytes / 1GB, 1); free_gb = [math]::Round($m.FreeAndZeroPageListBytes / 1GB, 1)
+                       standby_gb = [math]::Round(($m.StandbyCacheCoreBytes + $m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes) / 1GB, 1); modified_gb = [math]::Round($m.ModifiedPageListBytes / 1GB, 1) }
+}
+function Get-GpuLedger([string]$label, [int]$corePid) {
+    $file = Join-Path $log "ledger_$label.json"
+    try { $said = @(python (Join-Path $gs 'gpu_ledger.py') --label $label --out $file --core-pid $corePid --lease $lease 2>&1); if ($said.Count -gt 0) { "$($said[-1])" | Out-Host } } catch { }
+}
+function Read-Warm([string]$path) {
+    # a sequential read through the file cache, nothing kept: the same files, in the same order, before each core
+    $buf = New-Object byte[] (16MB)
+    $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try { while ($fs.Read($buf, 0, $buf.Length) -gt 0) { } } finally { $fs.Dispose() }
+}
+function Invoke-Runner($job, [string]$jobTag, [string]$runLog) {
+    $runnerArgs = Get-RunnerArgs $job $jobTag
+    $env:PYTHONUNBUFFERED = '1'
+    $writer = New-Object System.IO.StreamWriter($runLog, $false, (New-Object System.Text.UTF8Encoding($false)))
+    $writer.AutoFlush = $true
+    $exit = 1
+    try {
+        & $py @runnerArgs 2>&1 | ForEach-Object {
+            $text = "$_"
+            $writer.WriteLine(('{0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $text))
+            if ($text -match '^\s*(\[dispatch\]|--\s|receipt:|\[VERDICT|\[FAIL|\[vram_violation|\[cancel)') { Write-Host $text }
+        }
+        $exit = $LASTEXITCODE
+    } finally { $writer.Dispose() }
+    return $exit
+}
+$warmFiles = @($modelFile) + @(Get-ChildItem (Join-Path $CkptsDir 'ltx_video\ltx_2_5') -Filter '*int8_convrot.safetensors' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } | Where-Object { $_ -ne $modelFile }) +
+    @(Get-ChildItem (Join-Path $CkptsDir 'ltx_video\ltx_2_5') -Filter '*bf16.safetensors' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+
+$core = $null; $failed = $false
+$jobRecords = New-Object System.Collections.ArrayList
+$coreRecords = [ordered]@{}
+$ledgerLabels = New-Object System.Collections.ArrayList
+try {
+    Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
+    $env:ZETHUS_GPU_LEASE_HELD = '1'
+    $env:ZETHUS_CKPTS_DIR = $CkptsDir
+    foreach ($g in $groups) {
+        if ($failed) { break }
+        "=== core $($g.id) ($($g.arm) arm)"
+        if (-not $NoWarm) {
+            $tw = Get-Date
+            foreach ($f in $warmFiles) { Read-Warm $f }
+            "file-cache warm: $($warmFiles.Count) files in $([math]::Round(((Get-Date) - $tw).TotalSeconds, 1)) s"
+        }
+        $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+        New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+        $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
+            -RedirectStandardOutput "$log\core_stdout_$($g.id).log" -RedirectStandardError "$log\core_stderr_$($g.id).log" -PassThru -WindowStyle Hidden
+        $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+        "core pid $($core.Id) ($($g.id))"
+        $coreRecords[$g.arm] = [ordered]@{ pid = $core.Id; stderr = "$log\core_stderr_$($g.id).log"; stdout = "$log\core_stdout_$($g.id).log" }
+        $ready = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            if ($core.HasExited) { "core exited early: $($core.ExitCode)"; break }
+            if ((Get-Content "$log\core_stdout_$($g.id).log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
+        }
+        if (-not $ready) { "core did not become ready"; Get-Content "$log\core_stderr_$($g.id).log" -Tail 10; $failed = $true; break }
+        & $py "$gs\route_check.py" --model $model *> "$log\route_check_$($g.id).log"
+        $routeExit = $LASTEXITCODE
+        Get-Content "$log\route_check_$($g.id).log" | Select-Object -Last 3
+        if ($routeExit -ne 0) { "route check failed: the gateway would not choose hybrid for $model"; $failed = $true; break }
+        # the gateway of the tree under test, started from it (start_backend.ps1 takes its repository root from its own path)
+        $env:ZETHUS_PYTHON = $py
+        if ($g.budget) { $env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB = $g.budget } else { Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue }
+        Set-Location $Worktree
+        Start-OwnGateway "$log\gateway_start_$($g.id).log"
+        $gwCode = $LASTEXITCODE
+        Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
+        Get-Content "$log\gateway_start_$($g.id).log" | Select-Object -Last 3 | Out-Host
+        if ($gwCode -ne 0) { "gateway did not become healthy"; $failed = $true; break }
+        foreach ($job in $g.jobs) {
+            if ($core.HasExited) { "the core is gone ($($core.ExitCode)): stopping"; $failed = $true; break }
+            "--- $($job.id) [$($job.kind)] at $($job.frames) frames"
+            $jobTag = "${Tag}_$($job.id)"
+            $runLog = "$log\run_$($job.id).log"
+            $memBefore = Get-HostMemory
+            if ($memBefore) { "host memory before: available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB" }
+            Get-GpuLedger "before_$($job.id)" $core.Id
+            $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $legExit = Invoke-Runner $job $jobTag $runLog
+            $t1 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            "runner exit: $legExit"
+            Start-Sleep -Seconds 3
+            Get-GpuLedger "after_$($job.id)" $core.Id
+            [void]$ledgerLabels.Add("before_$($job.id)"); [void]$ledgerLabels.Add("after_$($job.id)")
+            $receipt = ''
+            $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
+            if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim(); if (-not [IO.Path]::IsPathRooted($receipt)) { $receipt = Join-Path $Worktree $receipt } }
+            [void]$jobRecords.Add([ordered]@{ group = $g.id; arm = $g.arm; job = $job.id; kind = $job.kind; frames = $job.frames; tag = $jobTag; core_pid = $core.Id; runner_exit = $legExit; receipt = $receipt
+                                              runlog = $runLog; core_stderr = "$log\core_stderr_$($g.id).log"; job_started_ms = $t0; job_ended_ms = $t1; host_memory_before = $memBefore })
+            if (-not $receipt) { "no receipt from the runner for $($job.id): stopping here (the readings so far are kept)"; $failed = $true; break }
+            Start-Sleep -Seconds $GapSec
+        }
+        [void](Stop-OwnGateway)
+        Copy-Item (Join-Path $Worktree 'backend\logs\backend-31100.log') "$log\gateway_$($g.id).log" -ErrorAction SilentlyContinue
+        if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+        Start-Sleep -Seconds $GapSec
+    }
+    $ledgers = @()
+    foreach ($label in $ledgerLabels) {
+        $file = Join-Path $log "ledger_$label.json"
+        if (Test-Path $file) { try { $ledgers += (Get-Content $file -Raw | ConvertFrom-Json) } catch { } }
+    }
+    [ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; worktree = $Worktree; cap_mb = $CapMb; geometry = [ordered]@{ resolution = $size; steps = [int]$fz.steps; seed = [int]$fz.seed }
+                cores = $coreRecords; jobs = @($jobRecords); ledgers = @($ledgers) } | ConvertTo-Json -Depth 12 | Out-File "$log\legs.json" -Encoding utf8
+}
+finally {
+    "--- teardown"
+    [void](Stop-OwnGateway)
+    if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+    Start-Sleep -Seconds 2
+    Copy-Item (Join-Path $Worktree 'backend\logs\backend-31100.log') "$log\gateway_last.log" -ErrorAction SilentlyContinue
+    foreach ($r in $jobRecords) { "receipt $($r.job): $($r.receipt)" }
+    python $lease release --agent cursor
+    python $lease status 2>&1 | Out-File "$log\lease_status_after.txt"
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
+    "session done; failed=$failed; logs: $log"
+}
+# the verdict is read after the lease is back: the checker's CPU use must not be in any job's timing
+if (Test-Path "$log\legs.json") {
+    $env:PYTHONPATH = Join-Path $Worktree 'backend'
+    python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
+    $checkExit = $LASTEXITCODE
+    Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+    Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40
+    "bank_rule_check exit $checkExit (output: $log\bank_rule_check.txt)"
+    if ($failed) { exit 1 }
+    exit $checkExit
+}
+if ($failed) { exit 1 }

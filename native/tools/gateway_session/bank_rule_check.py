@@ -1,0 +1,579 @@
+"""CPU-only: the receipts of a Z-330 bank-rule A/B session, held to the row's gate (no GPU, no lease).
+
+Z-330 makes the resident block bank's budget follow the job's geometry (backend/app/config.py: native_resident_budget_plan). The flat 10,500 MB that ships holds 28 of the
+int8 checkpoint's blocks at every size of clip: at 17 frames the card has 6 GB to spare, at 481 frames the 28 blocks are the most that fit under the cap (W5(b), peak 20,780.4 MB), and at
+601 frames they do not fit (W7: stage 2 ran through 1.1 to 1.9 GB of shared GPU memory). The rule gives a short clip the owner's 15,273 MB, a 481-frame clip the 28 blocks it was proven
+with, and a longer clip fewer. It lands only through this A/B (Argon msg-148 section 3, msg-149):
+
+    bank_rule_session.ps1 runs the Z-251 cell's frozen geometry (832x512, 8 steps, seed 424242) at each frame count on the int8 distilled checkpoint through the gateway of the tree under
+    test, hybrid route, twice: the SHIPPED arm pins the flat figure (ZETHUS_NATIVE_RESIDENT_BUDGET_MB=10500) and the RULE arm leaves the variable unset (the product default, the rule's own
+    figure for each job). Each arm has its own core. A cancel at vae_decode:1 runs last in the rule arm, at the geometry whose plan has the most blocks. This holds what it leaves to:
+
+     1. every job completed on the hybrid route with the runner's own verdict PASS, one core per arm (the session's), one workload at the geometry (resolution, frames, steps, seed), no adapter;
+     2. the session ran the frame counts the row names (17, 481 and 601) in both arms;
+     3. the shipped arm's jobs ran on the flat figure (resident_budget_mb 10,500, bank_plan.rule "flat") and the rule arm's on the rule's: the figure the checker works out itself from the
+        tree's config at the cap, the figure the result says the core was handed, the plan the result carries (rule "geometry", the cap, the blocks) - three that agree; the bank holds
+        blocks, within the budget, and no more than the plan said;
+     4. at every frame count the rule arm's bank differs from the shipped arm's in the direction the plan says (more blocks, the same, or fewer) - the rule did what it was written to do;
+     5. the latents are byte-identical between the arms at every frame count, both stages (the bank moves weights, not arithmetic);
+     6. the core's own log carries the system's reading of every job (counted, with the operating system's local, budget and shared figures);
+     7. on every rule-arm job: the judged core shared spill is exactly 0.0 (cell_check.core_shared_judgement), the headroom is at least +1,024 MB (cell_check.memory_reading: the operating
+        system's budget for the core less what it held, at its tightest sample) and the peak dedicated memory is under the cap (the receipt's core, result and worker figures and the
+        plugin's count, all under it). The shipped arm's are read and shown, not judged: at 601 frames it is the arm that spills;
+     8. one cancel at vae_decode:1 with the largest bank the session held reads at most 250 ms, request to terminal event;
+     9. the session read who holds the card before and after every job and every reading is sound, and the machine's CPU load was recorded for every job.
+
+It also reports, without judging, what the rule did to the end-to-end time and the bank at every frame count, against the flat raise's 3.5 s at 17 frames (W5(b)) and W7's 601-frame
+readings (1,268.27 s with the old path, 685.29 s with Z-320's release).
+
+    python bank_rule_check.py --legs legs.json [--cap-mb 20876] [--headroom-mb 1024]
+    python bank_rule_check.py --self-test        # synthetic receipts, core logs and ledgers: the clean set passes, each fault is caught
+
+Exit 0 only when every check passes. The receipt lands in outputs/receipts/<stamp>_z330_bank_rule_ab_<verdict>.json."""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adapter_check import DEFAULT_CAP_MB, STAGES, cpu_summary, median, ps_parse_errors  # noqa: E402
+from bank_check import load_json, request_core, result_of, step_numbers  # noqa: E402
+from cell_check import core_shared_judgement, is_number, ledger_faults, memory_reading, parse_core_log  # noqa: E402
+from gpu_ledger import build as ledger_build  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "backend"))
+
+HEADROOM_PIN_MB = 1024.0     # msg-124 R6: the least headroom a bank may leave
+CANCEL_MS = 250.0            # the row's cancel line
+FAMILY = "ltx25_distilled"
+REQUIRED_FRAMES = (17, 481, 601)
+GEOMETRY = {"resolution": "832x512", "steps": 8, "seed": 424242}   # the Z-251 cell's frozen workload, served at the core's multiple of 64 (frames come from the job)
+ARMS = ("shipped", "rule")
+# reference readings the report sets the rule's against (not judged)
+FLAT_RAISE_SAVING_17_S = 3.5                                   # W5(b): the flat 15,273 MB saved 3.5 s a 17-frame job
+W7_E2E_S = {"off_481": 332.6, "on_481": 327.99, "off_601": 1268.27, "on_601": 685.29}   # W7: the old path and Z-320's release, the shipped bank
+
+
+def rule_plan(frames: int, resolution: str, cap_mb: float) -> dict:
+    """The plan the tree's own config works out for a job: what the checker holds the rule arm's figure to, and the flat figure the shipped arm is pinned to (read, not typed)."""
+    from app import config
+    plan = dict(config.native_resident_budget_plan(FAMILY, frames=frames, resolution=resolution, cap_mb=cap_mb))
+    plan["flat_mb"] = config.NATIVE_RESIDENT_BUDGET_MB
+    plan["reference_blocks"] = config.NATIVE_BANK_REFERENCE_BLOCKS
+    return plan
+
+
+# ---------------------------------------------------------------------------------------------------- the judgement
+def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float = DEFAULT_CAP_MB, headroom_pin_mb: float = HEADROOM_PIN_MB,
+          plan_fn=rule_plan, required_frames=REQUIRED_FRAMES) -> tuple[list[tuple[str, bool, str]], dict]:
+    """`jobs`: one dict per job - id, arm ('shipped' or 'rule'), kind ('completion', 'warmup' - a 17-frame job at the start of an arm that is not compared - or 'cancel'), frames, receipt (the loaded receipt) and core (the core's own log for the job:
+    parse_core_log's entry, {} when the log has no line for it). `ledgers`: the session's per-boundary ledgers, in the order the jobs ran. `cores`: {arm: the pid of the arm's core}.
+    `geometry`: the request fields every job is held to except its frames. `plan_fn(frames, resolution, cap_mb)`: the plan the tree's config works out."""
+    checks: list[tuple[str, bool, str]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append((name, bool(ok), detail))
+
+    done = [j for j in jobs if j["kind"] == "completion"]
+    ran = [j for j in jobs if j["kind"] in ("completion", "warmup")]
+    cancels = [j for j in jobs if j["kind"] == "cancel"]
+    label = lambda j: f"{j['arm']} {j['frames']} frames" + {"warmup": " (warm-up)", "cancel": " (cancel)"}.get(j["kind"], "")  # noqa: E731
+    digest = lambda j, s: ((j["receipt"].get("latents") or {}).get(s) or {}).get("sha256")  # noqa: E731
+    dev_of = lambda j: (j.get("core") or {}).get("device") or {}  # noqa: E731
+    vram_of = lambda j: j["receipt"].get("core_vram") or {}  # noqa: E731
+    memory = {id(j): memory_reading(dev_of(j), vram_of(j)) for j in jobs}
+    frames_of = lambda arm: sorted({j["frames"] for j in done if j["arm"] == arm})  # noqa: E731
+    at = lambda arm, frames: next((j for j in done if j["arm"] == arm and j["frames"] == frames), None)  # noqa: E731
+    plans = {f: plan_fn(f, geometry["resolution"], cap_mb) for f in sorted({j["frames"] for j in jobs})}
+
+    # 1. the session's shape
+    check("the session ran the frame counts the row names in both arms (and the rule arm's cancel)",
+          all(f in frames_of(a) for f in required_frames for a in ARMS) and len(cancels) >= 1,
+          f"shipped {frames_of('shipped')}, rule {frames_of('rule')}, required {list(required_frames)}, cancels {len(cancels)}")
+    check("both arms' completions cover the same frame counts, one job each", frames_of("shipped") == frames_of("rule")
+          and all(sum(1 for j in done if j["arm"] == a and j["frames"] == f) == 1 for a in ARMS for f in frames_of(a)),
+          f"shipped {[j['frames'] for j in done if j['arm'] == 'shipped']}, rule {[j['frames'] for j in done if j['arm'] == 'rule']}")
+
+    # 2. each job completed on the hybrid route, on its arm's core, one workload at the geometry
+    for j in ran:
+        r = j["receipt"]
+        mode = result_of(r).get("execution_mode") or r.get("execution_mode")
+        check(f"{label(j)}: completed on the hybrid route with the runner's own verdict PASS",
+              r.get("outcome") == "job_completed" and r.get("verdict") == "PASS" and mode == "hybrid",
+              f"outcome {r.get('outcome')!r}, verdict {r.get('verdict')!r}, execution_mode {mode!r}")
+    for arm in ARMS:
+        pids = {vram_of(j).get("pid") for j in jobs if j["arm"] == arm and j["receipt"]}
+        want = cores.get(arm)
+        check(f"every {arm}-arm job ran on the one core process the session started for it" + (f" (pid {want})" if want else ""),
+              len(pids) == 1 and None not in pids and 0 not in pids and (want is None or pids == {want}), f"core pids in the receipts: {sorted(p for p in pids if p is not None)}")
+    for j in jobs:
+        core = request_core(j["receipt"])
+        wanted = {**geometry, "frames": j["frames"]}
+        ok = bool(core) and all(str(core.get(k)) == str(v) for k, v in wanted.items()) and not (j["receipt"].get("request") or {}).get("loras")
+        check(f"{label(j)}: one workload at the geometry (resolution, frames, steps, seed) and no adapter", ok,
+              "" if ok else f"wanted {wanted}; the receipt says {json.dumps(core, default=str)[:240]}")
+
+    # 3. what the results say ran
+    for j in done:
+        res, plan = result_of(j["receipt"]), plans[j["frames"]]
+        asked, blocks, mb, named = res.get("resident_budget_mb"), res.get("blocks_resident"), res.get("vram_resident_blocks_mb"), res.get("bank_plan") or {}
+        if j["arm"] == "shipped":
+            want = float(plan["flat_mb"])
+            plan_ok = named.get("rule") == "flat" and named.get("budget_mb") == want
+            held_ok = True
+        else:
+            want = float(plan["budget_mb"])
+            plan_ok = (named.get("rule") == "geometry" and named.get("budget_mb") == want and named.get("blocks") == plan["blocks"] and is_number(named.get("cap_mb"))
+                       and float(named["cap_mb"]) == float(cap_mb) and isinstance(blocks, int) and blocks <= plan["blocks"])
+            held_ok = True
+        ok = (is_number(asked) and asked == want and plan_ok and held_ok and isinstance(blocks, int) and blocks >= 1 and is_number(mb) and 0 < mb <= want)
+        check(f"{label(j)}: the bank ran at the arm's budget ({want:g} MB), holding blocks within it, and the result names the plan",
+              ok, f"resident_budget_mb {asked}, blocks_resident {blocks}, vram_resident_blocks_mb {mb}, bank_plan {json.dumps(named)[:260]}; the tree's rule says {plan['blocks']} blocks / {plan['budget_mb']} MB"
+              + (f" ({round(mb / blocks, 1)} MB a block)" if is_number(mb) and isinstance(blocks, int) and blocks else ""))
+    for f in frames_of("rule"):
+        s, r_ = at("shipped", f), at("rule", f)
+        if s is None or r_ is None:
+            continue
+        bs, br = result_of(s["receipt"]).get("blocks_resident"), result_of(r_["receipt"]).get("blocks_resident")
+        want_blocks, ref = plans[f]["blocks"], plans[f]["reference_blocks"]
+        direction = "more" if want_blocks > ref else ("same" if want_blocks == ref else "fewer")
+        words = {"more": "more blocks than", "same": "as many blocks as", "fewer": "fewer blocks than"}[direction]
+        ok = isinstance(bs, int) and isinstance(br, int) and ((br > bs) if direction == "more" else (br == bs) if direction == "same" else (br < bs))
+        check(f"{f} frames: the rule arm's bank holds {words} the shipped arm's (the plan says {want_blocks} against the reference {ref})", ok,
+              f"shipped {bs} blocks, rule {br} blocks")
+
+    # 4. the latents, every frame count, both stages
+    for f in frames_of("rule"):
+        s, r_ = at("shipped", f), at("rule", f)
+        if s is None or r_ is None:
+            continue
+        for stage in STAGES:
+            a, b = digest(s, stage), digest(r_, stage)
+            check(f"{f} frames, {stage}: byte-identical latents across the arms", bool(a) and a == b, f"shipped {str(a)[:16]}, rule {str(b)[:16]}")
+
+    # 5. the core's own log carries the system's reading
+    for j in jobs:
+        dev, rows = dev_of(j), dev_of(j).get("timeline") or []
+        seen = [row for row in rows if "os_shared_mb" in row]
+        check(f"{label(j)}: the core's own log carries the system's reading of the job (counted, with the operating system's local, budget and shared figures)",
+              dev.get("counted") is True and dev.get("os") is True and len(seen) >= 3 and len(seen) == len(rows) and not dev.get("malformed_rows"),
+              f"counted {dev.get('counted')!r}, os {dev.get('os')!r}, {len(seen)} of {len(rows)} rows carry it" + (f" | {dev['error']}" if dev.get("error") else ""))
+
+    # 6. the three lines on every rule-arm completion
+    for j in done:
+        if j["arm"] != "rule":
+            continue
+        r = j["receipt"]
+        judged = core_shared_judgement(vram_of(j), dev_of(j))
+        check(f"{label(j)}: the judged core shared spill is 0.0", judged["within"] and judged["excess_mb"] == 0.0, judged["detail"])
+        m = memory[id(j)]
+        low = m.get("headroom_min_at") or {}
+        ok = bool(m.get("os")) and is_number(m.get("headroom_min_mb")) and m["headroom_min_mb"] >= headroom_pin_mb
+        check(f"{label(j)}: the headroom is at least +{headroom_pin_mb:,.0f} MB", ok,
+              (f"{m.get('headroom_min_mb')} MB at {low.get('phase')} step {low.get('step')} (the card's budget for the core {m.get('budget_min_mb')} MB, the most it held there {m.get('local_max_mb')} MB)"
+               if m.get("os") else "no system reading, so no headroom to read"))
+        figures = [x for x in (vram_of(j).get("peak_dedicated_mb"), result_of(r).get("vram_dedicated_peak_mb"), (r.get("vram") or {}).get("peak_dedicated_mb"),
+                               dev_of(j).get("peak_mb")) if is_number(x)]
+        check(f"{label(j)}: the core's peak dedicated memory is under the {cap_mb:.0f} MB cap", len(figures) >= 3 and max(figures) <= cap_mb,
+              f"core (receipt) {vram_of(j).get('peak_dedicated_mb')} | result {result_of(r).get('vram_dedicated_peak_mb')} | worker {(r.get('vram') or {}).get('peak_dedicated_mb')} "
+              f"| plugin count {dev_of(j).get('peak_mb')} MB")
+
+    # 7. the cancel, with the largest bank the session held
+    most = max((plans[f]["blocks"] for f in frames_of("rule")), default=None)
+    for j in cancels:
+        ms = j["receipt"].get("cancel_latency_ms")
+        check(f"cancel at vae_decode:1 ({j['frames']} frames, the rule arm): request to terminal event at most {CANCEL_MS:.0f} ms", is_number(ms) and ms <= CANCEL_MS,
+              f"{ms} ms; {json.dumps(j['receipt'].get('cancel'), default=str)[:240]}")
+        check(f"the cancel ran at the geometry whose plan holds the most blocks ({j['frames']} frames: {plans[j['frames']]['blocks']} blocks, the most is {most})",
+              j["arm"] == "rule" and plans[j["frames"]]["blocks"] == most, f"arm {j['arm']}")
+
+    # 8. the desktop and the load
+    for arm in ARMS:
+        mine = [j for j in jobs if j["arm"] == arm]
+        leg_ids = [j["id"] for j in mine]
+        mine_ledgers = [e for e in (ledgers or []) if isinstance(e, dict) and str(e.get("label", "")).split("_", 1)[-1] in set(leg_ids)] if isinstance(ledgers, list) else ledgers
+        problems = ledger_faults(mine_ledgers, leg_ids, cores.get(arm))
+        check(f"{arm} arm: the session read who holds the card, by process, before and after every job (gpu_ledger.py), and every reading is sound", not problems,
+              ("; ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")) if problems else f"{len(mine_ledgers or [])} readings")
+    for j in jobs:
+        c = cpu_summary(j["receipt"])
+        check(f"{label(j)}: the machine's CPU load was recorded (msg-031)", c["recorded"],
+              (f"before dispatch {c['before_mean_pct']}% mean | during the job {c['during_mean_pct']}% mean / {c['during_max_pct']}% max") if c["recorded"]
+              else f"not recorded: {c['error'] or 'no windows'}")
+
+    # reported, not judged
+    def steady(r: dict) -> float | None:
+        steps = step_numbers(r)
+        return median(steps[1:]) if len(steps) > 1 else None
+
+    report: dict = {"geometries": [], "jobs": []}
+    for f in sorted({j["frames"] for j in done}):
+        s, r_ = at("shipped", f), at("rule", f)
+        row: dict = {"frames": f, "plan": {k: plans[f].get(k) for k in ("blocks", "budget_mb", "tokens", "reference_peak_mb", "cap_mb")}}
+        for arm, j in (("shipped", s), ("rule", r_)):
+            if j is None:
+                continue
+            m, judged, res = memory[id(j)], core_shared_judgement(vram_of(j), dev_of(j)), result_of(j["receipt"])
+            row[arm] = {"job": j["id"], "budget_mb": res.get("resident_budget_mb"), "blocks": res.get("blocks_resident"), "bank_mb": res.get("vram_resident_blocks_mb"),
+                        "end_to_end_s": (j["receipt"].get("timing") or {}).get("end_to_end_s"), "step_median_excl_first_s": steady(j["receipt"]),
+                        "headroom_min_mb": m.get("headroom_min_mb"), "judged_spill_mb": judged["excess_mb"], "core_peak_dedicated_mb": vram_of(j).get("peak_dedicated_mb"),
+                        "plugin_peak_mb": dev_of(j).get("peak_mb"), "receipt": j["receipt"].get("_path")}
+        if s is not None and r_ is not None and is_number(row["shipped"]["end_to_end_s"]) and is_number(row["rule"]["end_to_end_s"]):
+            row["rule_buys_s"] = round(row["shipped"]["end_to_end_s"] - row["rule"]["end_to_end_s"], 3)
+            row["rule_buys_pct"] = round(100.0 * (row["shipped"]["end_to_end_s"] - row["rule"]["end_to_end_s"]) / row["shipped"]["end_to_end_s"], 2)
+        report["geometries"].append(row)
+    report["references"] = {"flat_raise_buys_17_frames_s": FLAT_RAISE_SAVING_17_S, "w7_end_to_end_s": W7_E2E_S}
+    for j in jobs:
+        report["jobs"].append({"id": j["id"], "arm": j["arm"], "kind": j["kind"], "frames": j["frames"], "job_id": j["receipt"].get("job_id"), "receipt": j["receipt"].get("_path"),
+                               "cancel_latency_ms": j["receipt"].get("cancel_latency_ms")})
+    first = next((e for e in (ledgers or []) if isinstance(e, dict) and e.get("read_ok") is True and isinstance(e.get("holders"), list)), None)
+    report["desktop"] = ({"label": first.get("label"), "tenants": [{"process": h.get("process"), "role": h.get("role"), "dedicated_mb": h.get("dedicated_mb")}
+                                                                   for h in first["holders"] if h.get("role") in ("shell", "other")],
+                          "total_dedicated_mb": (first.get("total") or {}).get("dedicated_mb")} if first else {"label": None, "tenants": [], "total_dedicated_mb": None})
+    return checks, report
+
+
+# ---------------------------------------------------------------------------------------------------- the self-test
+CARD_BUDGET_MB = 22400.0     # what the synthetic desktop leaves the core on the 24 GB card (W5(b) and W7 read 22,35x to 22,37x)
+BLOCK_MB = 370.0714
+# per frame count: the peak (MB) the shipped bank of 28 reaches (W5(b), W7) and the shared spill it runs stage 2 through
+SYNTH_SHIPPED_PEAK = {17: 13465.4, 241: 16996.8, 481: 20780.4, 601: 22386.1}
+SYNTH_SHIPPED_SPILL = {17: 0.0, 241: 0.0, 481: 0.0, 601: 1907.0}
+SYNTH_E2E = {("shipped", 17): 41.0, ("rule", 17): 37.6, ("shipped", 241): 171.0, ("rule", 241): 166.0, ("shipped", 481): 331.0, ("rule", 481): 330.0,
+             ("shipped", 601): 690.0, ("rule", 601): 421.0}
+
+
+def _device_text(job_id: str, local_peak: float, shared_peak: float = 93.7, os_reading: bool = True) -> str:
+    """The core's two lines for a completed job (native/core/include/zethus/core/ipc/trace.hpp writes them, cell_check.py's reader holds the grammar): its exit and its device-memory
+    timeline (a row of 7 numbers carries the system's reading, a row of 4 the plugin's count alone)."""
+    marks = [("setup", 0), ("cold_load", 0), ("text_encode", 0), ("denoise", 0)] + [("denoise", s) for s in range(1, 8)] + [("vae_decode", 7), ("audio_vocoder", 7), ("export", 7), ("end_to_end", 7)]
+    rows = []
+    for n, (phase, step) in enumerate(marks):
+        local = 600.0 + (local_peak - 600.0) * min(1.0, n / 6.0)
+        row = [round(0.5 * n, 3), phase, step, round(max(0.0, local - 640.0), 1)]
+        if os_reading:
+            row += [round(local, 1), CARD_BUDGET_MB, 44.0 if phase == "setup" else (shared_peak if phase == "denoise" and step == 7 else 93.7)]
+        rows.append(row)
+    body = {"counted": True, "samples": len(rows), "peak_mb": max(row[3] for row in rows), "os": os_reading}
+    if os_reading:
+        body["adapter"] = "AMD Radeon RX 7900 XTX"
+    body["timeline"] = rows
+    return (f"[core] job {job_id} exit kind=completed marker_to_returned_ms=306.0 model_free_ms=301.0 model_frees=1832 model_freed_mb=15310.5\n"
+            f"[core] job {job_id} device_memory " + json.dumps(body, separators=(",", ":")) + "\n")
+
+
+def _synthetic_ledgers(core_pid: int, leg_ids: list[str]) -> list[dict]:
+    """The ledgers gpu_ledger.py writes (made by its own `build`): the compositor, a browser, the gateway, its worker and the core the session started."""
+    shell = {"dwm", "explorer", "winlogon", "csrss"}
+    workloads = [{"pid": 3001, "parent": 1, "process": "python", "commandline": "python -m uvicorn app.main:app --port 31100"},
+                 {"pid": 3002, "parent": 3001, "process": "python", "commandline": "python -c from multiprocessing.spawn import spawn_main; spawn_main(parent_pid=3001)"}]
+    out = []
+    for n, label in enumerate(f"{when}_{leg}" for leg in leg_ids for when in ("before", "after")):
+        rows = [{"pid": 100, "process": "dwm", "dedicated_mb": 1500.0, "shared_mb": 47.7}, {"pid": 200, "process": "chrome", "dedicated_mb": 700.0 + n, "shared_mb": 45.0},
+                {"pid": 300, "process": "explorer", "dedicated_mb": 175.0, "shared_mb": 4.4}, {"pid": 3001, "process": "python", "dedicated_mb": 8.0, "shared_mb": 1.0},
+                {"pid": 3002, "process": "python", "dedicated_mb": 196.0 + 600.0 * (n // 2), "shared_mb": 5.9},
+                {"pid": core_pid, "process": "zethus-core", "dedicated_mb": 200.0 + 30.0 * n, "shared_mb": 80.0}, {"pid": 400, "process": "tiny", "dedicated_mb": 3.0, "shared_mb": 0.0}]
+        out.append(ledger_build(label, rows, workloads, core_pid, shell, read_ms=2700.0))
+    return out
+
+
+def _synthetic(plan_fn=rule_plan, frames=(17, 241, 481, 601), cap_mb: float = DEFAULT_CAP_MB) -> tuple[list[dict], list[dict], dict, dict]:
+    """Both arms at every frame count and the rule arm's cancel, shaped like the runner's receipts, the cores' logs for them and the ledgers of the boundaries."""
+    jobs: list[dict] = []
+    cores = {"shipped": 4242, "rule": 4343}
+    logs = {"shipped": "[core] H3 sparse attention: VSA, no file\n", "rule": "[core] H3 sparse attention: VSA, no file\n"}
+    plans = {f: plan_fn(f, GEOMETRY["resolution"], cap_mb) for f in frames}
+    order = ([("shipped", 17, "warmup")] + [("shipped", f, "completion") for f in frames]
+             + [("rule", 17, "warmup")] + [("rule", f, "completion") for f in frames] + [("rule", frames[0], "cancel")])
+    for arm, f, kind in order:
+        plan = plans[f]
+        shipped = arm == "shipped"
+        blocks = 28 if shipped else min(plan["blocks"], 38)            # the core's own free-memory stop holds 38 of a 41-block plan at 17 frames
+        budget = plan["flat_mb"] if shipped else plan["budget_mb"]
+        local_peak = SYNTH_SHIPPED_PEAK[f] + (blocks - 28) * (401.5 if blocks > 28 else BLOCK_MB)
+        shared = SYNTH_SHIPPED_SPILL[f] + 93.7 + 256.0 if shipped else 93.7
+        suffix = {"warmup": "_warm1", "cancel": "_cancel"}.get(kind, "")
+        job_id = f"job_{arm}_{f}{suffix}"
+        leg_id = f"{arm}_{f}{suffix}" if kind != "warmup" else f"{arm}_warm1"
+        request = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "prompt": "p", "seed": GEOMETRY["seed"], "steps": GEOMETRY["steps"],
+                   "resolution": GEOMETRY["resolution"], "frames": f}
+        latents = {stage: {"file": f"outputs/jobs/{job_id}/latent_{stage}.safetensors", "sha256": (f"{f:03x}ab" if stage == "stage1" else f"{f:03x}cd") * 12, "bytes": 1000, "dtype": "F32"}
+                   for stage in STAGES}
+        receipt = {"receipt": "zethus.generation-proof/v1", "job_id": job_id, "outcome": "job_cancelled" if kind == "cancel" else "job_completed",
+                   "verdict": "PASS", "request": dict(request),
+                   "result": {"execution_mode": "hybrid", "vram_dedicated_peak_mb": local_peak, "resident_budget_mb": int(budget), "blocks_resident": blocks,
+                              "vram_resident_blocks_mb": round(blocks * BLOCK_MB, 1),
+                              "bank_plan": ({"rule": "flat", "budget_mb": int(budget), "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"} if shipped else
+                                            {"rule": "geometry", "family": FAMILY, "tokens": plan["tokens"], "reference_peak_mb": plan["reference_peak_mb"], "cap_mb": float(cap_mb),
+                                             "blocks": plan["blocks"], "budget_mb": int(plan["budget_mb"]), "why": "the job's own demand against the card's cap"})},
+                   "latents": latents,
+                   "vram": {"cap_mb": 20876.0, "peak_dedicated_mb": local_peak - 100.0, "peak_shared_spill_mb": 0.0, "peak_shared_process_mb": shared},
+                   "core_vram": {"pid": cores[arm], "peak_dedicated_mb": local_peak, "peak_shared_mb": shared},
+                   "timing": {"end_to_end_s": SYNTH_E2E[(arm, f)] + (12.0 if kind == "warmup" else 0.0), "denoise_ms": 14300.0, "step_times_s": [None, None, None, 6.0] + [0.6] * 10 + [None] * 4},
+                   "conditions": {"cpu_load": {"schema": "zethus.cpu_load/1", "windows": {
+                       "before_dispatch": {"n": 5, "mean_pct": 4.0, "max_pct": 9.0}, "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}}},
+                   "_path": f"receipt_{leg_id}.json"}
+        if kind == "cancel":
+            receipt["cancel_latency_ms"] = 42.0
+            receipt["cancel"] = {"at": "vae_decode:1", "requested_ms": 250}
+            receipt["result"] = {}
+        logs[arm] += _device_text(job_id, local_peak, shared)
+        jobs.append({"id": leg_id, "arm": arm, "kind": kind, "frames": f, "receipt": receipt, "core": {}})
+    for arm in ARMS:
+        parsed = parse_core_log(logs[arm])
+        for job in jobs:
+            if job["arm"] == arm:
+                job["core"] = parsed.get(job["receipt"]["job_id"], {})
+    ledgers: list[dict] = []
+    for arm in ARMS:
+        ledgers += _synthetic_ledgers(cores[arm], [j["id"] for j in jobs if j["arm"] == arm])
+    return jobs, ledgers, cores, logs
+
+
+def self_test() -> int:
+    failures = 0
+    clean_jobs, clean_ledgers, clean_cores, clean_logs = _synthetic()
+
+    def run(what: str, expect_fail: str | None, mutate=None, ledgers_mutate=None, cores=None, log_mutate=None, plan_fn=rule_plan, geometry: dict | None = None,
+            required=REQUIRED_FRAMES) -> None:
+        nonlocal failures
+        jobs = copy.deepcopy(clean_jobs)
+        ledgers = copy.deepcopy(clean_ledgers)
+        if mutate:
+            mutate(jobs)
+        if ledgers_mutate:
+            ledgers = ledgers_mutate(ledgers)
+        if log_mutate:
+            for arm in ARMS:
+                parsed = parse_core_log(log_mutate(arm, clean_logs[arm]))
+                for j in jobs:
+                    if j["arm"] == arm:
+                        j["core"] = parsed.get(j["receipt"]["job_id"], {})
+        checks, _report = judge(jobs, ledgers, cores or clean_cores, geometry or GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB, plan_fn, required)
+        failed = [n for n, ok, _d in checks if not ok]
+        good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
+        print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
+        failures += 0 if good else 1
+
+    def one(jobs, arm, frames, kind="completion"):
+        return next(j for j in jobs if j["arm"] == arm and j["frames"] == frames and j["kind"] == kind)
+
+    run("a clean session passes every check (the shipped arm at 601 frames spills and has no headroom, and is read, not judged)", None)
+
+    # the session's shape
+    run("a session that never ran 601 frames is caught", "ran the frame counts the row names",
+        mutate=lambda jobs: [jobs.remove(j) for j in [j for j in jobs if j["frames"] == 601]])
+    run("a session without its cancel is caught", "ran the frame counts the row names", mutate=lambda jobs: jobs.remove(one(jobs, "rule", 17, "cancel")))
+    run("a frame count run in one arm only is caught", "cover the same frame counts", mutate=lambda jobs: jobs.remove(one(jobs, "shipped", 241)))
+
+    # what ran
+    def m_unpinned(jobs):
+        one(jobs, "shipped", 17)["receipt"]["result"]["resident_budget_mb"] = 15273
+    run("a shipped arm that was not held to the flat figure (the rule's figure at 17 frames) is caught", "17 frames: the bank ran at the arm's budget", mutate=m_unpinned)
+
+    def m_flat_rule(jobs):
+        j = one(jobs, "rule", 601)
+        j["receipt"]["result"]["resident_budget_mb"] = 10500
+        j["receipt"]["result"]["bank_plan"] = {"rule": "flat", "budget_mb": 10500, "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"}
+    run("a rule arm that was sent the flat figure at 601 frames (the variable was set) is caught", "rule 601 frames: the bank ran at the arm's budget", mutate=m_flat_rule)
+
+    def m_noplan(jobs):
+        del one(jobs, "rule", 481)["receipt"]["result"]["bank_plan"]
+    run("a result that does not name the plan is caught", "rule 481 frames: the bank ran at the arm's budget", mutate=m_noplan)
+
+    def m_cap(jobs):
+        one(jobs, "rule", 601)["receipt"]["result"]["bank_plan"]["cap_mb"] = 21280.0
+    run("a plan worked out against another cap than the judge's 20,876 MB is caught", "rule 601 frames: the bank ran at the arm's budget", mutate=m_cap)
+
+    def m_over_plan(jobs):
+        one(jobs, "rule", 601)["receipt"]["result"]["blocks_resident"] = 29
+    run("a bank holding more blocks than the plan said is caught", "rule 601 frames: the bank ran at the arm's budget", mutate=m_over_plan)
+
+    def m_wrong_budget(jobs):
+        j = one(jobs, "rule", 241)
+        j["receipt"]["result"]["resident_budget_mb"] = 13324 + 370
+        j["receipt"]["result"]["bank_plan"]["budget_mb"] = 13324 + 370
+    run("a figure that is not the tree's own rule is caught", "rule 241 frames: the bank ran at the arm's budget", mutate=m_wrong_budget)
+
+    def m_direction(jobs):
+        one(jobs, "rule", 601)["receipt"]["result"]["blocks_resident"] = 28
+        one(jobs, "rule", 601)["receipt"]["result"]["vram_resident_blocks_mb"] = round(28 * BLOCK_MB, 1)
+    run("a rule arm that holds as many blocks as the shipped one at 601 frames is caught", "601 frames: the rule arm's bank holds fewer blocks than", mutate=m_direction)
+
+    def m_same(jobs):
+        one(jobs, "rule", 481)["receipt"]["result"]["blocks_resident"] = 29
+    run("a rule arm that holds more at 481 frames, where the plan is the shipped 28, is caught", "481 frames: the rule arm's bank holds as many blocks as", mutate=m_same)
+
+    # the latents
+    def m_latents(jobs):
+        one(jobs, "rule", 601)["receipt"]["latents"]["stage2"]["sha256"] = "ee" * 32
+    run("a latent that differs between the arms at 601 frames is caught", "601 frames, stage2: byte-identical", mutate=m_latents)
+
+    # the three lines on the rule arm
+    def m_spill(jobs):
+        one(jobs, "rule", 601)["receipt"]["core_vram"]["peak_shared_mb"] = 93.7 + 400.0
+    run("a rule job with a judged core shared spill is caught", "rule 601 frames: the judged core shared spill is 0.0", mutate=m_spill)
+
+    def log_tight(arm, text):
+        out = []
+        for line in text.splitlines():
+            if "job job_rule_481 " in line and "device_memory" in line:
+                line = line.replace(str(CARD_BUDGET_MB), str(CARD_BUDGET_MB - 700.0))
+            out.append(line)
+        return "\n".join(out) + "\n"
+    run("a rule job whose headroom falls under +1,024 MB is caught", "rule 481 frames: the headroom is at least", log_mutate=log_tight)
+
+    def m_over_cap(jobs):
+        r = one(jobs, "rule", 241)["receipt"]
+        r["core_vram"]["peak_dedicated_mb"] = 21000.0
+        r["result"]["vram_dedicated_peak_mb"] = 21000.0
+        r["vram"]["peak_dedicated_mb"] = 20900.0
+    run("a rule job whose peak is over the cap is caught", "rule 241 frames: the core's peak dedicated memory is under", mutate=m_over_cap)
+
+    def log_shipped_tight(arm, text):
+        if arm != "shipped":
+            return text
+        return "\n".join(line.replace(str(CARD_BUDGET_MB), str(CARD_BUDGET_MB - 9000.0)) if "device_memory" in line else line for line in text.splitlines()) + "\n"
+    run("a shipped arm with no headroom at all is read and shown, never judged", None, log_mutate=log_shipped_tight)
+
+    def log_missing(arm, text):
+        return "\n".join(line for line in text.splitlines() if "job job_rule_17 " not in line or "device_memory" not in line) + "\n"
+    run("a rule job the core's log has no device-memory line for is caught", "rule 17 frames: the core's own log carries", log_mutate=log_missing)
+
+    # the cancel
+    def m_cancel(jobs):
+        one(jobs, "rule", 17, "cancel")["receipt"]["cancel_latency_ms"] = 300.0
+    run("a cancel slower than 250 ms is caught", "request to terminal event at most 250", mutate=m_cancel)
+
+    def m_cancel_small(jobs):
+        j = one(jobs, "rule", 17, "cancel")
+        j["frames"] = 601
+        j["receipt"]["request"]["frames"] = 601
+    run("a cancel at a geometry that does not hold the largest bank is caught", "the cancel ran at the geometry whose plan holds the most blocks", mutate=m_cancel_small)
+
+    # who ran what, where
+    def m_pid(jobs):
+        one(jobs, "rule", 481)["receipt"]["core_vram"]["pid"] = 9999
+    run("a job that ran on another core than the arm's is caught", "every rule-arm job ran on the one core process", mutate=m_pid)
+
+    def m_geometry(jobs):
+        one(jobs, "shipped", 241)["receipt"]["request"]["seed"] = 7
+    run("a job at another seed is caught", "shipped 241 frames: one workload at the geometry", mutate=m_geometry)
+
+    def m_adapter(jobs):
+        one(jobs, "rule", 241)["receipt"]["request"]["loras"] = [{"path": "x.safetensors"}]
+    run("a job carrying an adapter is caught", "rule 241 frames: one workload at the geometry", mutate=m_adapter)
+
+    def m_failed(jobs):
+        one(jobs, "shipped", 481)["receipt"]["verdict"] = "FAIL"
+    run("a job whose runner verdict is not PASS is caught", "shipped 481 frames: completed on the hybrid route", mutate=m_failed)
+
+    def m_warm_failed(jobs):
+        one(jobs, "rule", 17, "warmup")["receipt"]["outcome"] = "job_failed"
+    run("a warm-up that did not complete is caught", "rule 17 frames (warm-up): completed on the hybrid route", mutate=m_warm_failed)
+
+    def m_warm_odd(jobs):
+        w = one(jobs, "rule", 17, "warmup")["receipt"]
+        w["latents"]["stage1"]["sha256"] = "ff" * 32
+        w["result"]["resident_budget_mb"] = 1
+    run("a warm-up's own latents and budget are not compared (it is the first load, read for nothing but that it completed)", None, mutate=m_warm_odd)
+
+    def m_ledgers(ledgers):
+        return [e for e in ledgers if e.get("label") != "after_rule_481"]
+    run("a session that did not read the card after a job is caught", "rule arm: the session read who holds the card", ledgers_mutate=m_ledgers)
+
+    def m_cpu(jobs):
+        one(jobs, "rule", 17)["receipt"]["conditions"] = {}
+    run("a job with no CPU load recorded is caught", "rule 17 frames: the machine's CPU load was recorded", mutate=m_cpu)
+
+    # the plan the check holds the rule arm to is the tree's own: a different rule is a different answer
+    def other_plan(frames, resolution, cap_mb):
+        plan = rule_plan(frames, resolution, cap_mb)
+        if frames == 601:
+            plan["budget_mb"], plan["blocks"] = 9000, 24
+        return plan
+    run("a plan function that disagrees with what ran is caught", "rule 601 frames: the bank ran at the arm's budget", plan_fn=other_plan)
+
+    # the session script parses under PowerShell's own parser
+    session = Path(__file__).resolve().parent / "bank_rule_session.ps1"
+    if session.is_file():
+        errors = ps_parse_errors(session)
+        good = errors == []
+        print(f"  [{'PASS' if good else 'FAIL'}] bank_rule_session.ps1 parses under PowerShell's own parser" + ("" if good else f"  -- {(errors or [])[:3]}"))
+        failures += 0 if good else 1
+    else:
+        print("  [FAIL] bank_rule_session.ps1 is not beside this check")
+        failures += 1
+
+    print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------------------------------------------- the command
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--legs", type=Path, help="legs.json written by bank_rule_session.ps1: the cores, the geometry, the ledgers and, for every job, its arm, frames and receipt")
+    ap.add_argument("--cap-mb", type=float, default=DEFAULT_CAP_MB, help="the dedicated-memory cap (default %(default)s)")
+    ap.add_argument("--headroom-mb", type=float, default=HEADROOM_PIN_MB, help="the least headroom a rule-arm job may leave (default %(default)s)")
+    ap.add_argument("--receipts-dir", type=Path, help="where the check's own receipt goes (default: outputs/receipts of the tree this file is in)")
+    ap.add_argument("--no-receipt", action="store_true", help="do not write outputs/receipts/<stamp>_z330_bank_rule_ab_<verdict>.json")
+    ap.add_argument("--self-test", action="store_true", help="synthetic receipts, core logs and ledgers: the clean set passes, each fault is caught")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.legs:
+        ap.error("--legs is needed (or --self-test)")
+    doc = load_json(args.legs)
+    cores = {arm: int((doc.get("cores") or {}).get(arm, {}).get("pid") or 0) or None for arm in ARMS}
+    recorded = doc.get("geometry") if isinstance(doc.get("geometry"), dict) else {}
+    geometry = {k: recorded.get(k, GEOMETRY[k]) for k in GEOMETRY}
+    jobs, logs = [], {}
+    for rec in doc.get("jobs", []):
+        receipt_path = Path(str(rec.get("receipt") or ""))
+        if not receipt_path.is_file():
+            print(f"[FAIL] {rec.get('job')}: no receipt ({rec.get('receipt')!r}); the runner exited {rec.get('runner_exit')}")
+            return 1
+        receipt = load_json(receipt_path)
+        receipt["_path"] = str(receipt_path)
+        stderr = Path(str(rec.get("core_stderr") or ""))
+        if str(stderr) not in logs:
+            logs[str(stderr)] = parse_core_log(stderr.read_text(encoding="utf-8-sig", errors="replace")) if stderr.is_file() else {}
+        jobs.append({"id": rec["job"], "arm": rec["arm"], "kind": rec["kind"], "frames": int(rec["frames"]), "receipt": receipt,
+                     "core": logs[str(stderr)].get(str(receipt.get("job_id"))) or {}})
+    checks, report = judge(jobs, doc.get("ledgers") or [], cores, geometry, args.cap_mb, args.headroom_mb)
+    print()
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    print()
+    for row in report["geometries"]:
+        s, r = row.get("shipped") or {}, row.get("rule") or {}
+        print(f"  {row['frames']:4d} frames | plan {row['plan']['blocks']} blocks / {row['plan']['budget_mb']} MB (tokens {row['plan']['tokens']}) | shipped: {s.get('blocks')} blocks, "
+              f"e2e {s.get('end_to_end_s')} s, headroom {s.get('headroom_min_mb')} MB, judged spill {s.get('judged_spill_mb')} MB, peak {s.get('core_peak_dedicated_mb')} MB | rule: {r.get('blocks')} blocks, "
+              f"e2e {r.get('end_to_end_s')} s, headroom {r.get('headroom_min_mb')} MB, judged spill {r.get('judged_spill_mb')} MB, peak {r.get('core_peak_dedicated_mb')} MB | "
+              f"the rule buys {row.get('rule_buys_s')} s ({row.get('rule_buys_pct')} %)")
+    ref = report["references"]
+    print(f"  references (not judged): the flat 15,273 MB bought {ref['flat_raise_buys_17_frames_s']} s at 17 frames (W5(b)); W7 at 601 frames: old path {ref['w7_end_to_end_s']['off_601']} s, "
+          f"Z-320's release {ref['w7_end_to_end_s']['on_601']} s; at 481: {ref['w7_end_to_end_s']['off_481']} s and {ref['w7_end_to_end_s']['on_481']} s")
+    d = report["desktop"]
+    print(f"  the desktop, as {d['label']} names it: " + (", ".join(f"{t['process']} {t['dedicated_mb']:.0f} MB" for t in d["tenants"]) or "no other holder of 16 MB or more")
+          + f" (all holders {d['total_dedicated_mb']} MB dedicated)")
+    ok = all(ok for _n, ok, _d in checks)
+    report.update({"schema": "zethus.bank-rule-ab/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb, "headroom_pin_mb": args.headroom_mb,
+                   "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL"})
+    if not args.no_receipt:
+        out = args.receipts_dir or ROOT / "outputs" / "receipts"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{datetime.now():%Y%m%d-%H%M%S}_z330_bank_rule_ab_{report['verdict'].lower()}.json"
+        path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        print(f"  receipt: {path}")
+    print(f"[VERDICT: {report['verdict']}]")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
