@@ -37,6 +37,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from . import config
+from . import job_records
 from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers
 from .ws.telemetry import TelemetryHub
 
@@ -1452,9 +1453,15 @@ async def export_concat(req: ConcatRequest):
 @app.get("/api/v1/jobs/{job_id}")
 async def job_detail(job_id: str):
     job = state.hub.job_status.get(job_id)
-    if job is None:
+    if job is not None:
+        return job
+    # Z-305: a restart drops the in-memory dict, not the job. A finished job answers with its
+    # terminal state and outputs from the small durable record; an id that never existed still
+    # 404s, so the two answers stay distinct (ZCode-1's 19:14 read).
+    recorded = job_records.recall(job_id)
+    if recorded is None:
         raise HTTPException(status_code=404, detail=f"unknown job_id {job_id}")
-    return job
+    return {**recorded, "source": "durable record"}
 
 
 @app.websocket(config.WS_PATH)

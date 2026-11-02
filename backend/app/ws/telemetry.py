@@ -187,6 +187,9 @@ class TelemetryHub:
                 if kind == "job_cancelled":
                     record["cancel_latency_ms"] = evt.get("cancel_latency_ms")
                 self.state["last_job"] = record
+                if kind in ("job_completed", "job_cancelled", "job_failed", "job_rejected"):
+                    from .. import job_records        # Z-305: the record a restart does not lose
+                    job_records.record_terminal(record)
         ack = self._pending_cancel_acks.pop(evt.get("job_id"), None) if kind == "cancel_ack" else None
         if ack is not None and not ack.done():
             ack.set_result(evt)
