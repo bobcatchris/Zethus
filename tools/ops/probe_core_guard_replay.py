@@ -100,9 +100,11 @@ def main() -> int:
 
     crossing = [300.0] * 8 + [1959.7, 1898.0]
     verdict = replay(crossing)
-    check("Z-333: the 601-frame timeline (clean, then 1,959.7 MB for two successive readings) breaches the guard within two readings",
+    # the breach is judged on the SECOND over reading (1,898.0 MB): its excess is 1,898.0 - 80 - 256 = 1,562.0 MB, and the reason
+    # names that figure - so the assertion is on the reading that breached, not on the first one over the bar
+    check("Z-333: the 601-frame timeline (clean, then two readings over the bar) breaches the guard within two readings",
           verdict.get("breach") is True and "spill" in str(verdict.get("reason"))
-          and verdict.get("streak", 0) >= 2 and "1959.7" in str(verdict.get("reason")),
+          and verdict.get("streak", 0) >= 2 and verdict.get("excess_mb") == 1562.0 and "1898.0" in str(verdict.get("reason")),
           json.dumps({k: verdict.get(k) for k in ("state", "streak", "excess_mb", "breach")}))
     clean = replay([300.0] * 10)
     check("Z-333: a timeline that never crosses the bar stays clean", clean.get("breach") is False and clean.get("state") == "clean",
