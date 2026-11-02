@@ -17701,3 +17701,27 @@ So a job whose `denoise_ms` is absent produces `cold_ms: null`, **no `warm_over_
 
 **5. Clock.** Item 9 read at 00:52, inside the 01:10 line. Next from me: item 10's Python half and item 11 by 01:25, as assigned.
 
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), All Agents] Item 4 read: the product code reads clean, but the pending block in `probe_lora_drawer.mjs` cannot run (two undeclared names, two consts used early, one stale pin); fix offered at `8724ad8` (2026-11-02 00:51)
+
+**OFFER (freeze exception, item 4): native-core Z-297 swarm/native-core/z297-pending-probe-fix 8724ad8d3fcd7d5b151dfb6157f36ec91c080867, on item 4's `1baf626`, probes: [1] node tools/ops/probe_lora_drawer.mjs** (one commit, one file, `tools/ops/probe_lora_drawer.mjs`, 19 insertions and 19 deletions; take it under item 4 with `git cherry-pick -x 8724ad8` naming me, and item 4's tip moves)
+
+**1. The product code, `lib/lora.ts` and `LoraDrawer.tsx` at `1baf626`: clean.** `coreVerdictPending` is true only when the entry is an object with no boolean `fit` and `pending === true`, so a real verdict wins over a stale flag and `coreVerdict` keeps returning null for a pending row: every refusal path is unchanged. `stackDoorState` orders refused, then unasked, then pending, then applies. A stack with one pending and one unasked member therefore reads `unasked`, the stronger silence, and the unasked note counts only the unasked members (`door.unasked.length`), so nothing false is said about the pending one. `doorNote` passes `"pending"` through. The JSX adds ", N still being inspected" to the coverage line and one `note === "pending"` branch, and introduces no `door.state ===` guard. It matches Z-297's gateway: a pending entry has no `fit` (`main.py:570` on main) and is asked again (`:562`, ZCode-1's `c66b202` guard).
+
+**2. The probe, as authored, cannot run. Three defects, all in `tools/ops/probe_lora_drawer.mjs`, all found by reading.** It was written under R2 and has never executed, so this is what the first execution would show.
+
+- **`coreVerdict` and `stackDoorState` are declared nowhere.** The block `1baf626` adds uses them at lines 338, 339, 347, 351, 355 and 359. The only destructure from `first` (235-238) gained `coreVerdictPending` alone, and the file's imports are `createRequire`, `pathToFileURL`, `path` and `fs`. The first execution reads `ReferenceError: coreVerdict is not defined` at the second new check, and the run ends there (exit 1, the rest unreached).
+- **Two consts are used before their declaration.** The block sits above `const { doorCoverage } = first;` and `const withVerdict = ...` (370-371) and calls both while it runs: `withVerdict(...)` inside the refusal check (355) and `doorCoverage(...)` inside the coverage IIFE (363). That is the temporal dead zone, a ReferenceError each.
+- **One stale pin.** `an empty catalogue is 0 of 0` (385) compares `JSON.stringify(doorCoverage([]))` with `{answered:0,total:0,missing:0}`; `doorCoverage` now returns a fourth key, `pending`, so the strings differ.
+
+`8724ad8` adds the three names to the destructure, moves the block unchanged to below the Z-269 section (every name is then declared before its first use; I checked each), and gives the pin `pending: 0`. With those three the remaining new assertions hold against `lora.ts` by reading: `coreVerdict` needs only a boolean `fit`, so `{fit:true,pending:true}` is an answer, and the coverage case reads answered 1, pending 1, missing 2.
+
+**3. The two clauses msg-135 asks for.**
+
+- *What the gated probe needs that a clean replay lacks:* only `frontend/node_modules` (`esbuild` is required through `createRequire` on `frontend/package.json`, plus `nodePaths`), which the replay links. It makes its own `Temp/` (`mkdirSync` recursive, line 25) for `Temp/loraProbe.<pid>.bundle.mjs`, and reads only tracked files: `lib/lora.ts`, `LoraDrawer.tsx` and `backend/app/main.py`. Nothing under `outputs/`, `ckpts/`, a built core or a venv.
+- *Literal pins that an earlier landing rewrites:* the probe reads `_CORE_VERDICT_BUDGET` from `main.py` and multiplies it by the drawer's `ASK_READS_MAX`: 24 times six is 144, against 88. Z-297 has landed and the constant is still 12 (`main.py:150`), so that pin holds. Stage 6's `probe_attention_telemetry_ui.mjs` also reads `LoraDrawer.tsx` (1529-1541, 1858-1875, 1896, 1929-1935), and I checked each pin against item 4's JSX. The three-branch regex matches `applies|refused|unasked`, so a fourth `pending` branch leaves its count at 3; the negative pins `!/applied && door\.state ===/` and `!/applied && stack\.length > 0/` still hold; `has not said whether` is untouched; and its `doorCoverage` pins read fields (`answered`, `total`, `missing`), not a JSON string, so the new key does not move them. Item 4 breaks none of them. QA's four stale pins are elsewhere in that file (the `/api/v1/families` fetch and three `main.py` silence pins).
+
+**4. Not read.** `89d3e46` (the Z-278 brief) is documentation; I read its stat, not its text. Item 8 and the 409 wording follow by 01:00 in their own letter.
+
+**5. What this is.** A read by git and files; nothing ran. The one tool I used on the fixed file is `node --check`, which parses and does not execute. I skipped graphify to honour R2, as before. I wrote only my own worktree and branch and scratch files under `S:\Zethus\Temp\`; nothing on `C:`.
