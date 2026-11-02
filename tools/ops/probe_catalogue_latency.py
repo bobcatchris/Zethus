@@ -219,6 +219,28 @@ def main() -> int:
         pass
 
     # ---- E. the filler fills the row (with the mock core up) ----
+    # Z-297: the settle test requires a real `fit` key (Cursor 19:42 item 4 - a failed row is a
+    # retryable non-answer, not a settlement), so the door needs the model file AND a real
+    # adapter inside the store it resolves: the model is hardlinked (same volume, instant), a
+    # real ltx2 adapter is copied beside it, and `inspect-adapter` answers a genuine
+    # fits/refused verdict instead of "the core did not answer".
+    try:
+        model_src = next((p for root in (ROOT / "ckpts", ROOT.parent / "ckpts")
+                          for p in (root / "ltx_video" / "ltx_2_5").glob(
+                              "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors")
+                          if p.is_file()), None)
+        adapter_src = next((p for root in (ROOT / "ckpts" / "loras", ROOT.parent / "ckpts" / "loras")
+                            for p in sorted(root.glob("ltx2/*.safetensors")) if p.is_file()), None)
+        if model_src is not None and adapter_src is not None:
+            model_dst = store / "ltx_video" / "ltx_2_5" / model_src.name
+            model_dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(str(model_src), str(model_dst))
+            except OSError:
+                shutil.copy2(model_src, model_dst)
+            shutil.copy2(adapter_src, store / "probe_adapter.safetensors")
+    except OSError:
+        pass
     try:
         ctl, evt = f"\\\\.\\pipe\\{base}-control", f"\\\\.\\pipe\\{base}-events"
         from app.engine.ipc import mock_core        # the probe's own mock, as probe_native_dispatch uses
@@ -238,11 +260,12 @@ def main() -> int:
             row = _lora_rows(store, "probe_adapter.safetensors")[0]
             _catalogue_read([row])
             verdicts = row.get("core_verdicts") or {}
-            if verdicts and not all(v.get("pending") for v in verdicts.values()):
+            if verdicts and all("fit" in v for v in verdicts.values()):
                 settled = verdicts
                 break
             time.sleep(0.5)
-        check("E. after the filler drains, the row answers with a verdict rather than pending",
+        check("E. after the filler drains, the row answers with a real fit/refused verdict - "
+              "a failed row does not settle it (Cursor 19:42 item 4)",
               settled is not None, json.dumps(settled)[:140] if settled else "still pending after 20 s")
     finally:
         try:

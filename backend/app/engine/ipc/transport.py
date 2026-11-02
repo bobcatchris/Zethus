@@ -88,6 +88,7 @@ _ERROR_IO_PENDING = 997
 _ERROR_MORE_DATA = 234
 _ERROR_PIPE_CONNECTED = 535
 _ERROR_PIPE_BUSY = 231
+_ERROR_ACCESS_DENIED = 5   # Z-297: _serve_winpipe's retry guard names it; it was never defined
 _ERROR_FILE_NOT_FOUND = 2
 _ERROR_PATH_NOT_FOUND = 3     # Windows 11 24H2+: a missing pipe name can surface as 3, not 2
 _ERROR_BROKEN_PIPE = 109

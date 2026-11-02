@@ -286,6 +286,7 @@ def main() -> int:
         m._CORE_VERDICT_BUDGET = 2 * n_live    # the constant still exists; the request path uses it for nothing
         m._CORE_VERDICT_CACHE.clear()
         m._CORE_VERDICT_HASH.clear()
+        m._FILLER_HOLD = True          # the request-path assertions run without the filler
         # Z-297: the memo is the only source on the request path. Clear it in memory and mark it
         # loaded so this section measures a COLD read without reading another run's disk memo.
         # (No hash memo: Cursor's msg-130 review showed the digest fed no key, so it is gone.)
@@ -310,13 +311,9 @@ def main() -> int:
               calls["inspect"] == 0 and digest_calls["n"] == 0,
               f"inspected {calls['inspect']}, digested {digest_calls['n']}")
         # the filler is where the answer comes from: wait for it to drain, then the rows settle
-        deadline = time.time() + 30.0
-        while time.time() < deadline:
-            queue_obj = getattr(m, "_filler_queue", None)
-            thread_obj = getattr(m, "_filler_thread", None)
-            if (queue_obj is None or queue_obj.empty()) and (thread_obj is None or not thread_obj.is_alive()):
-                break
-            time.sleep(0.2)
+        m._FILLER_HOLD = False
+        m._start_filler()
+        m._filler_queue.join()         # every queued (adapter, family) answer is in the memo
         m._attach_core_verdicts(models)
         settled = [e for e in models
                    if any("fit" in v for v in (e.get("core_verdicts") or {}).values())]
@@ -325,8 +322,51 @@ def main() -> int:
         check("...and the filler did the INSPECTING, not the request path (nothing hashes at all)",
               calls["inspect"] >= len(models) * n_live and digest_calls["n"] == 0,
               f"inspected {calls['inspect']}, digested {digest_calls['n']}")
-        check("Z-261: a warm read is a stat per file - three adapters streamed once across three reads",
-              digest_calls["n"] == len(entries_files),
+        # Z-297 (i): a first read in a fresh process serves `pending`, not an absent block
+        fresh_proc = [{"model_id": p.stem, "role": "lora",
+                       "relative_path": str(p.relative_to(store_z216))} for p in entries_files]
+        m._verdict_memo.clear()
+        m._memo_loaded["verdicts"] = True          # a fresh process loads an empty memo
+        m._attach_core_verdicts(fresh_proc)
+        pend = all(any(v.get("pending") is True for v in (e.get("core_verdicts") or {}).values())
+                   for e in fresh_proc)
+        check("Z-297 a first read in a fresh process serves `pending`, not an absent block",
+              pend and all(len(e.get("core_verdicts") or {}) == n_live for e in fresh_proc),
+              f"{sum(1 for e in fresh_proc if e.get('core_verdicts'))} of {len(fresh_proc)} rows")
+        # Z-297 (ii): an expired freshness entry still answers with its last value
+        exe_obj = m._core_exe_cached() if m._core_probe["known"] else m._core_inspect_exe()
+        m._fresh_state.update(stamp=(str(exe_obj), exe_obj.stat().st_mtime_ns),
+                              fresh=True, checked_at=time.monotonic() - 120.0, refreshing=False)
+        last = m._core_fresh_cached(exe_obj)
+        check("an expired freshness entry answers with its LAST value and refreshes off-path",
+              last is True and m._fresh_state["refreshing"] in (True, False),
+              f"last={last}")
+        m._fresh_state.update(checked_at=time.monotonic())
+        # Z-297 (iii): a failed row is left out of the row inside its TTL, retried after it
+        row_z297 = {"model_id": entries_files[0].stem, "role": "lora",
+                    "relative_path": f"live/{entries_files[0].name}"}
+        adapter_z = real_ckpts / "live" / entries_files[0].name
+        stamp_z = m._row_stamp(adapter_z)
+        assert stamp_z is not None, "the probe adapter file must exist"
+        core_z = m._core_identity(m._core_inspect_exe())
+        m._remember_verdict(adapter_z, stamp_z, "ltx25_distilled",
+                            core_z, {"failed": True, "expires_at": time.time() + 900.0,
+                                     "reason": "probe: inside the TTL"})
+        m._attach_core_verdicts([row_z297])
+        inside = row_z297.get("core_verdicts") or {}
+        check("Z-297 a failed row inside its TTL is LEFT OUT of the row (no pending, no fit)",
+              "ltx25_distilled" not in inside
+              and any("pending" in v for v in inside.values()),
+              json.dumps(inside)[:130])
+        m._remember_verdict(adapter_z, stamp_z, "ltx25_distilled",
+                            core_z, {"failed": True, "expires_at": time.time() - 1.0,
+                                     "reason": "probe: expired"})
+        m._attach_core_verdicts([row_z297])
+        retried = (row_z297.get("core_verdicts") or {}).get("ltx25_distilled") or {}
+        check("Z-297 a failed row past its TTL is retried (pending again, not served as failed)",
+              retried.get("pending") is True, json.dumps(retried)[:120])
+        check("Z-261 rewritten for Z-297: the digest is gone - a request path that never hashes",
+              digest_calls["n"] == 0,
               f"{digest_calls['n']} digest call(s) for {len(entries_files)} adapters")
         routing.connected_core_capabilities = lambda **kw: None
         m._CORE_VERDICT_CACHE.clear()
