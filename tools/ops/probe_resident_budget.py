@@ -324,15 +324,15 @@ RULE_ROWS = (
     (17, "832x512", True, 28, 10500, "the same clip carrying an adapter: never above the flat 10,500 (28 blocks)"),
     (121, "832x512", False, 40, 14804, "a longer clip gives up a block for every 6,656 tokens it adds: 40 blocks at 121 frames"),
     (241, "832x512", False, 36, 13324, "36 blocks at 241 frames: the interior of the curve, between W5(b)'s 17-frame and 481-frame readings"),
-    (481, "832x512", False, 28, 10363, "481 frames at 832x512: the 28 blocks W5(b) proved (peak 20,780.4 MB, 95.6 MB under the cap), 10,363 holds 28 and not a 29th"),
-    (481, "832x480", False, 28, 10363, "the size is the one the core serves: 832x480 is 832x512 (rounded up to 64 on both axes), the same tokens, the same bank"),
-    (497, "640x640", False, 28, 10363, "a square size, 25,200 tokens: just under the 481-frame demand, still 28 blocks"),
-    (505, "640x640", False, 27, 9993, "25,600 tokens: 26 MB over the plan (the 64 MB margin below the cap is what makes this a block fewer, not a block kept)"),
+    (481, "832x512", False, 27, 9993, "481 frames at 832x512: one under the 28 W5(b) proved (peak 20,780.4 MB, 95.6 MB under the cap; the 28 read a 548 MB ramp at stage 2 in the first window): 9,993 holds 27 and not a 28th"),
+    (481, "832x480", False, 27, 9993, "the size is the one the core serves: 832x480 is 832x512 (rounded up to 64 on both axes), the same tokens, the same bank"),
+    (497, "640x640", False, 27, 9993, "a square size, 25,200 tokens: just under the 481-frame demand, 107 MB over the line (cap less the 256 MB margin): the same 27 blocks"),
+    (505, "640x640", False, 27, 9993, "25,600 tokens: 218 MB over the line (the 256 MB margin below the cap): still one block fewer than the 28, not two"),
     (601, "832x512", False, 23, 8513, "601 frames: W7 ran this with 28 blocks held and stage 2 went through 1.1 to 1.9 GB of shared memory; 23 blocks plan to fit"),
     (601, "832x512", True, 23, 8513, "adapters never raise a budget the rule has already cut"),
     (721, "832x512", False, 18, 6663, "721 frames: 18 blocks"),
     (721, "640x640", False, 19, 7033, "721 frames at 640x640 (36,400 tokens): 19 blocks"),
-    (721, "768x576", False, 17, 6293, "721 frames at 768x576 (39,312 tokens): 17 blocks"),
+    (721, "768x576", False, 16, 5923, "721 frames at 768x576 (39,312 tokens): 16 blocks (17 at the 64 MB margin: this row sits 4,099 MB over the line, 11.1 blocks)"),
     (1441, "832x512", False, 0, 0, "far past anything measured the plan is no bank at all (0 sends nothing), not a negative figure"),
 )
 
@@ -376,7 +376,8 @@ RULE_MUTANTS = (
     ("the budget is cut a whole MB short of its blocks", "// 1)) + 1     # whole MB", "// 1))     # whole MB"),
     ("a block added costs what a block dropped saves", "NATIVE_BANK_COST_UP_MB = 444.0", "NATIVE_BANK_COST_UP_MB = 370.0714"),
     ("a block dropped saves what a block added costs", "NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB", "NATIVE_BANK_SAVING_DOWN_MB = 444.0"),
-    ("no margin is kept below the cap", "NATIVE_BANK_MARGIN_MB = 64.0", "NATIVE_BANK_MARGIN_MB = 0.0"),
+    ("no margin is kept below the cap", "NATIVE_BANK_MARGIN_MB = 256.0", "NATIVE_BANK_MARGIN_MB = 0.0"),
+    ("the margin is the 64 MB of the first window (481 frames keeps its 28 blocks)", "NATIVE_BANK_MARGIN_MB = 256.0", "NATIVE_BANK_MARGIN_MB = 64.0"),
     ("the 601-frame demand point is read 1.4 GB low", "(31616, 22386.1)", "(31616, 21000.0)"),
     ("the family's curve is not applied", 'NATIVE_BANK_FAMILIES = ("ltx25_distilled",)', "NATIVE_BANK_FAMILIES = ()"),
     ("the ceiling is the flat figure", "NATIVE_BANK_CEILING_MB = 15273 ", "NATIVE_BANK_CEILING_MB = 10500 "),
@@ -440,6 +441,20 @@ def section_rule() -> None:
             survivors.append(name)
     check(f"each of the {len(RULE_MUTANTS)} mutants of the rule (one decision undone in the real text) fails the table", not survivors and not missing,
           ("survived: " + "; ".join(survivors) if survivors else "") + (" | text not found (the mutant is stale): " + "; ".join(missing) if missing else ""))
+    # the margin is a choice with a range, and the range is pinned: the four geometries the card measured (z330_win_1345: 17, 241, 481 and 601 frames at 832x512) keep their
+    # blocks (41, 36, 27, 23) for every margin from 96 to 327 MB; 64 MB leaves 481 frames on the 28 that read a 548 MB ramp at stage 2, 328 MB takes 241 frames down a block
+    measured = (17, 241, 481, 601)
+
+    def blocks_at(margin: float) -> list[int]:
+        variant = load_rule_variant(source.replace("NATIVE_BANK_MARGIN_MB = 256.0", f"NATIVE_BANK_MARGIN_MB = {margin}"))
+        return [variant.native_resident_budget_plan(FAMILY, frames=f, resolution="832x512", cap_mb=RULE_CAP_MB)["blocks"] for f in measured]
+
+    held = {m: blocks_at(m) for m in (96.0, 128.0, 200.0, 256.0, 327.0)}
+    check("the margin keeps the four measured geometries at 41, 36, 27 and 23 blocks anywhere from 96 to 327 MB (the shipped 256 is inside that range)",
+          all(blocks == [41, 36, 27, 23] for blocks in held.values()) and 96.0 <= config.NATIVE_BANK_MARGIN_MB <= 327.0, json.dumps(held))
+    below, above = blocks_at(64.0), blocks_at(328.0)
+    check("the range's edges are where the card put them: 64 MB leaves 481 frames at 28 blocks, 328 MB takes 241 frames to 35",
+          below == [41, 36, 28, 23] and above == [41, 35, 27, 23], f"64 MB: {below}; 328 MB: {above}")
     pin_mutant = source.replace('NATIVE_RESIDENT_BUDGET_PINNED = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB" in os.environ', "NATIVE_RESIDENT_BUDGET_PINNED = False")
     if pin_mutant == source:
         check("the pin mutant (an explicit figure ignored) is still made from the real text", False, "the pin line is not where the mutant looks")

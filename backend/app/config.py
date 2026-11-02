@@ -301,14 +301,20 @@ NATIVE_RESIDENT_BUDGET_PINNED = "ZETHUS_NATIVE_RESIDENT_BUDGET_MB" in os.environ
 #     and staging that go with it), a block fewer is trusted to give back its 370.07 MB and no more: the rule is slow to add and quick to drop;
 #   - the plan is held under the card's cap (VRAM_DEDICATED_CAP_MB, the worker's probe of the card) less NATIVE_BANK_MARGIN_MB.
 # So a short clip gets the owner's figure (the core stops where its own 8 GiB free-memory headroom says: 38 blocks at 17 frames), a job at 481 frames
-# at 832x512 gets the 28 blocks it was proven with, and a longer one gets fewer, so stage 2 does not spill (W7: 601 frames with 28 blocks held ran
-# stage 2 through 1.1 to 1.9 GB of shared GPU memory). A job that carries adapters is never given more than the flat figure (their weights ride on
+# at 832x512 gets 27 (one under the 28 it was proven with: see NATIVE_BANK_MARGIN_MB), and a longer one gets fewer, so stage 2 does not spill (W7: 601
+# frames with 28 blocks held ran stage 2 through 1.1 to 1.9 GB of shared GPU memory). A job that carries adapters is never given more than the flat figure (their weights ride on
 # the card beside the bank and no demand point was measured with them). ltx25_uncensored banks nothing (its Q6_K layers cannot be kept) and is not here.
 NATIVE_BANK_FAMILIES = ("ltx25_distilled",)
 NATIVE_BANK_BLOCK_MB = 370.0714          # one block of the 22B int8 checkpoint as the core reports it (vram_resident_blocks_mb / blocks_resident)
 NATIVE_BANK_REFERENCE_BLOCKS = 28        # the bank the demand points were measured with (the shipped 10,500 MB holds 28)
 NATIVE_BANK_CEILING_MB = 15273           # the owner's figure (msg-109): the most a bank is ever asked to hold
-NATIVE_BANK_MARGIN_MB = 64.0             # kept between the plan and the cap
+# The margin was 64 MB in the rule's first window (z330_win_1345, 2026-11-02). At 481 frames the reference peak (20,780.4 MB, which that window's plugin count
+# reproduced to the decimal) sat 31.6 MB inside the line (cap - margin), so the rule kept the shipped 28 blocks there, and the rule's 481-frame leg read 547.9 MB of
+# core shared at the entry to stage 2 (judged spill 211.9 MB; the shipped twin, the same 28 blocks, read 291.9 MB in the same ramp) with the desktop's share of the
+# card moving 148 MB before the leg and 200 MB inside it (428 MB across the window). 256 MB moves that one plan a block (27 blocks, 9,993 MB) and no other of the four
+# measured geometries: any margin from 96 to 327 MB leaves 17, 241 and 601 frames at 41, 36 and 23 blocks (probe_resident_budget.py pins the range). A larger margin can
+# only remove blocks, and never more than one against 64 (192 MB is under a block's 370).
+NATIVE_BANK_MARGIN_MB = 256.0            # kept between the plan and the cap
 NATIVE_BANK_COST_UP_MB = 444.0           # what one more block costs the card
 NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB    # what one block fewer is trusted to give back
 NATIVE_BANK_DEMAND = ((1248, 13465.4), (25376, 20780.4), (31616, 22386.1))   # (stage-2 video tokens, counted peak MB with 28 blocks held), ascending

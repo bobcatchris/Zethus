@@ -24,6 +24,10 @@
 #   bank_rule_session.ps1 -PreflightOnly            # every gate before the lease, nothing started
 #   bank_rule_session.ps1 -Tag z330_ab_<hhmm>       # the live run (about 60 minutes of card at 17,241,481,601 frames)
 #   -Frames 17,481,601                              # the row's three geometries only
+#   -OnlyGroups R -Frames 17,481 -PriorLegs <the first session's legs.json> -TakeFromPrior 241,601
+#                                                   # a rerun after the rule moved one geometry (Argon msg-152: 481 frames, one block fewer): the rule arm's warm-up, 17, 481 and cancel run on a
+#                                                   # core of their own (about 10 minutes of card); the shipped arm and the rule arm's 241 and 601 are read from the first session's receipts, and
+#                                                   # bank_rule_check.py holds every job to this tree's own plan (the first window's 28-block 481 cannot stand in for the rerun's)
 param(
     [string]$Tag = "",
     [string]$Worktree = "",           # the tree under test: its gateway, worker, runner and checker (default: the tree this script is in)
@@ -38,8 +42,10 @@ param(
     [string]$CkptsDir = "",
     [int]$GapSec = 5,
     [switch]$NoWarm,
-    [string[]]$OnlyGroups = @('S', 'R'),  # the A/B groups to run (a rerun of one group after a block-count change: -OnlyGroups R -Frames 601); the cap group follows only a run of both
+    [string[]]$OnlyGroups = @('S', 'R'),  # the A/B groups to run (a rerun of one group after a block-count change: -OnlyGroups R -Frames 601); the cap group follows only a run of both, or a rerun that reads the session before (-PriorLegs)
     [switch]$NoCapGroup,              # leave out Z-197's cap group (the third group; it runs only when both A/B groups read green)
+    [string]$PriorLegs = "",          # a rerun (-OnlyGroups R): the legs.json of the session before; its shipped arm and its rule-arm jobs at -TakeFromPrior's frame counts are read with this session's own
+    [int[]]$TakeFromPrior = @(),      # the frame counts whose rule-arm completions come from -PriorLegs (the geometries the change did not move); this session's own -Frames are the ones that moved, with 17 for the warm-up and the cancel
     [double]$CapEntries = 2.5,        # the cap group's cache cap, in entries of the size the first warm-up measured: two fit, a third does not
     [switch]$IgnorePending,
     [switch]$IgnoreBusy,
@@ -80,7 +86,14 @@ $groups = @(
 )
 $groups = @($groups | Where-Object { @($OnlyGroups) -contains $_.id })
 if ($groups.Count -eq 0) { "-OnlyGroups names no group (S, R): nothing to run"; exit 2 }
-if ($groups.Count -lt 2 -and -not $NoCapGroup) { $NoCapGroup = $true }
+if ($groups.Count -lt 2 -and -not $NoCapGroup -and -not $PriorLegs) { $NoCapGroup = $true }
+if ($PriorLegs) {
+    if (-not (Test-Path $PriorLegs)) { "-PriorLegs $PriorLegs is not a file"; exit 2 }
+    if (@($OnlyGroups) -contains 'S') { "-PriorLegs reads the shipped arm from the session before: pass -OnlyGroups R"; exit 2 }
+    if (@($TakeFromPrior | Where-Object { @($Frames) -contains $_ }).Count -gt 0) { "-TakeFromPrior names a frame count this session runs itself ($($Frames -join ', ')): a geometry is read from one session"; exit 2 }
+}
+$priorArgs = @()
+if ($PriorLegs) { $priorArgs = @('--prior', $PriorLegs, '--take-from-prior', ($TakeFromPrior -join ','), '--receipts-from', (Join-Path $root 'outputs\receipts')) }
 "workload: $model, $size, steps $($fz.steps), seed $($fz.seed), frames $($Frames -join ', '); warm-ups $Warmups; cancel at $cancelFrames frames; cap $CapMb MB; worktree $Worktree; core build $bin"
 foreach ($f in $Frames) { $p = $plans.PSObject.Properties[[string]$f].Value; "  plan at $f frames: $($p.blocks) blocks, $($p.budget_mb) MB (tokens $($p.tokens), reference peak $($p.reference_peak_mb) MB)" }
 
@@ -100,7 +113,7 @@ if ($DryRun) {
         "core $($g.id) ($($g.arm) arm): gateway env $(if ($g.budget) { "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($g.budget)" } else { 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default: the rule)' })"
         foreach ($j in $g.jobs) { "    $($j.id) [$($j.kind)]: python $((Get-RunnerArgs $j "${Tag}_$($j.id)") -join ' ')" }
     }
-    "afterwards: python $gs\bank_rule_check.py --legs <log>\legs.json --cap-mb $CapMb (read inside the lease, before the cap group, once every timed job is over)"
+    "afterwards: python $gs\bank_rule_check.py --legs <log>\legs.json --cap-mb $CapMb$(if ($PriorLegs) { " --prior $PriorLegs --take-from-prior $($TakeFromPrior -join ',') --receipts-from $root\outputs\receipts" }) (read inside the lease, before the cap group, once every timed job is over)"
     if ($NoCapGroup) { "cap group (Z-197): off (-NoCapGroup)" }
     else {
         "cap group (Z-197): only if that judge reads green; core C (the rule's default), gateway env ZETHUS_TEXT_CACHE_MB = floor($CapEntries x the first warm-up's staged text bytes / 1 MiB), then:"
@@ -190,7 +203,7 @@ if ($PreflightOnly) {
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 ([ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; dir = $log; started = (Get-Date).ToUniversalTime().ToString('o'); pid = $PID } | ConvertTo-Json) | Set-Content -Path (Join-Path $log 'run_stamp.json') -Encoding utf8
 @{ tag = $Tag; worktree = $Worktree; head = "$head"; main_head = "$mainHead"; free_ram_gb = $freeRamGb; s_free_gb = $sFree; bin = $bin; ckpts = $CkptsDir; python = $py; frames = @($Frames); cap_mb = $CapMb
-   plans = $plans; zethus_env_cleared = @($zethusCleared); core_freshness_exit = $freshExit; started = (Get-Date -Format 'o') } | ConvertTo-Json -Depth 6 | Out-File "$log\session_info.json"
+   plans = $plans; zethus_env_cleared = @($zethusCleared); core_freshness_exit = $freshExit; prior_legs = $PriorLegs; take_from_prior = @($TakeFromPrior); started = (Get-Date -Format 'o') } | ConvertTo-Json -Depth 6 | Out-File "$log\session_info.json"
 python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
 python $lease acquire --agent cursor --task "Z-330 bank rule A/B ($Tag)" --min-dedicated-mb 8000 --min-shared-mb 3200 --ttl $LeaseTtlMin
 if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
@@ -328,7 +341,7 @@ try {
     $abExit = $null
     if (-not $failed) {
         $env:PYTHONPATH = Join-Path $Worktree 'backend'
-        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
+        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb @priorArgs --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
         $abExit = $LASTEXITCODE
         Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
         Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40
@@ -420,7 +433,7 @@ finally {
 if (Test-Path "$log\legs.json") {
     if ($null -eq $abExit) {
         $env:PYTHONPATH = Join-Path $Worktree 'backend'
-        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
+        python "$gs\bank_rule_check.py" --legs "$log\legs.json" --cap-mb $CapMb @priorArgs --receipts-dir (Join-Path $Worktree 'outputs\receipts') *> "$log\bank_rule_check.txt"
         $abExit = $LASTEXITCODE
         Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
         Get-Content "$log\bank_rule_check.txt" | Select-Object -Last 40

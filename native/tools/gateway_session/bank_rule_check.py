@@ -2,8 +2,9 @@
 
 Z-330 makes the resident block bank's budget follow the job's geometry (backend/app/config.py: native_resident_budget_plan). The flat 10,500 MB that ships holds 28 of the
 int8 checkpoint's blocks at every size of clip: at 17 frames the card has 6 GB to spare, at 481 frames the 28 blocks are the most that fit under the cap (W5(b), peak 20,780.4 MB), and at
-601 frames they do not fit (W7: stage 2 ran through 1.1 to 1.9 GB of shared GPU memory). The rule gives a short clip the owner's 15,273 MB, a 481-frame clip the 28 blocks it was proven
-with, and a longer clip fewer. It lands only through this A/B (Argon msg-148 section 3, msg-149):
+601 frames they do not fit (W7: stage 2 ran through 1.1 to 1.9 GB of shared GPU memory). The rule gives a short clip the owner's 15,273 MB, a 481-frame clip 27 blocks (one under the 28 it was
+proven with: the margin below the cap, config.NATIVE_BANK_MARGIN_MB, was 64 MB in the rule's first window and 481 frames kept the 28), and a longer clip fewer. It lands only through
+this A/B (Argon msg-148 section 3, msg-149):
 
     bank_rule_session.ps1 runs the Z-251 cell's frozen geometry (832x512, 8 steps, seed 424242) at each frame count on the int8 distilled checkpoint through the gateway of the tree under
     test, hybrid route, twice: the SHIPPED arm pins the flat figure (ZETHUS_NATIVE_RESIDENT_BUDGET_MB=10500) and the RULE arm leaves the variable unset (the product default, the rule's own
@@ -31,7 +32,16 @@ one prompt, so the session is the seed sweep the row describes - one miss at mos
 what the pre-stage staged (rows x 3840 x 49 x 4 bytes plus a header and the mask, at most 100 rows, nothing like the 770,707,624 bytes of an untrimmed entry, no negative), whether it hit,
 and where its time went (a hit has no encode_ms and no stage_write_ms, and is faster than the miss). The cap is not read here: it needs a small cap and eight more jobs (probe_text_cache_sweep.py).
 
+A rerun after the rule moved one geometry (Argon msg-152: 481 frames, one block fewer) does not run what it did not change. The rerun session (bank_rule_session.ps1 -OnlyGroups R
+-Frames 17,481 -PriorLegs <the first legs.json> -TakeFromPrior 241,601) runs the rule arm's warm-up, its 17- and 481-frame completions and its cancel, on a core and a gateway of its own;
+this read then takes the shipped arm whole from the session before (--prior) and the rule arm's completions at the frame counts --take-from-prior names, and holds every job, from
+either session, to the checks above against the tree under test's own plan: a job the first window ran at a plan this tree no longer says fails check 3, so the first window's 481-frame
+job cannot stand in for the rerun's. Each session keeps its own core (the pid in every receipt) and its own ledgers; the two ran the same geometry on the same cap, no frame count is taken
+from the first that the rerun also ran, and the receipt names both sessions. A receipt whose recorded path is gone (the tree that wrote it was taken down, its receipts kept) is looked
+for by file name under --receipts-from.
+
     python bank_rule_check.py --legs legs.json [--cap-mb 20876] [--headroom-mb 1024]
+    python bank_rule_check.py --legs rerun\\legs.json --prior first\\legs.json --take-from-prior 241,601 [--receipts-from outputs\\receipts]     # a rerun: see above
     python bank_rule_check.py --self-test        # synthetic receipts, core logs and ledgers: the clean set passes, each fault is caught
 
 Exit 0 only when every check passes. The receipt lands in outputs/receipts/<stamp>_z330_bank_rule_ab_<verdict>.json."""
@@ -78,8 +88,8 @@ def rule_plan(frames: int, resolution: str, cap_mb: float) -> dict:
 def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float = DEFAULT_CAP_MB, headroom_pin_mb: float = HEADROOM_PIN_MB,
           plan_fn=rule_plan, required_frames=REQUIRED_FRAMES) -> tuple[list[tuple[str, bool, str]], dict]:
     """`jobs`: one dict per job - id, arm ('shipped' or 'rule'), kind ('completion', 'warmup' - a 17-frame job at the start of an arm that is not compared - or 'cancel'), frames, receipt (the loaded receipt) and core (the core's own log for the job:
-    parse_core_log's entry, {} when the log has no line for it). `ledgers`: the session's per-boundary ledgers, in the order the jobs ran. `cores`: {arm: the pid of the arm's core}.
-    `geometry`: the request fields every job is held to except its frames. `plan_fn(frames, resolution, cap_mb)`: the plan the tree's config works out."""
+    parse_core_log's entry, {} when the log has no line for it). `ledgers`: the session's per-boundary ledgers, in the order the jobs ran. `cores`: {arm: the pid of the arm's core} (a read of two sessions: each job names its
+    'session', `cores` is {arm: {session: pid}} and `ledgers` is {session: [ledgers]}). `geometry`: the request fields every job is held to except its frames. `plan_fn(frames, resolution, cap_mb)`: the plan the tree's config works out."""
     checks: list[tuple[str, bool, str]] = []
 
     def check(name: str, ok: bool, detail: str = "") -> None:
@@ -88,7 +98,9 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
     done = [j for j in jobs if j["kind"] == "completion"]
     ran = [j for j in jobs if j["kind"] in ("completion", "warmup")]
     cancels = [j for j in jobs if j["kind"] == "cancel"]
-    label = lambda j: f"{j['arm']} {j['frames']} frames" + {"warmup": " (warm-up)", "cancel": " (cancel)"}.get(j["kind"], "")  # noqa: E731
+    label = lambda j: (f"{j['arm']} {j['frames']} frames" + {"warmup": " (warm-up)", "cancel": " (cancel)"}.get(j["kind"], "")  # noqa: E731
+                       + (f" [{j['session']} session]" if j.get("session") else ""))
+    from_ = lambda s, r: f" [shipped: {s['session']} session, rule: {r['session']} session]" if s.get("session") and r.get("session") else ""  # noqa: E731
     digest = lambda j, s: ((j["receipt"].get("latents") or {}).get(s) or {}).get("sha256")  # noqa: E731
     dev_of = lambda j: (j.get("core") or {}).get("device") or {}  # noqa: E731
     vram_of = lambda j: j["receipt"].get("core_vram") or {}  # noqa: E731
@@ -112,11 +124,14 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
         check(f"{label(j)}: completed on the hybrid route with the runner's own verdict PASS",
               r.get("outcome") == "job_completed" and r.get("verdict") == "PASS" and mode == "hybrid",
               f"outcome {r.get('outcome')!r}, verdict {r.get('verdict')!r}, execution_mode {mode!r}")
+    sessions_of = lambda arm: sorted({j.get("session", "") for j in jobs if j["arm"] == arm})  # noqa: E731
+    core_of = lambda arm, session: cores.get(arm).get(session) if isinstance(cores.get(arm), dict) else cores.get(arm)  # noqa: E731
     for arm in ARMS:
-        pids = {vram_of(j).get("pid") for j in jobs if j["arm"] == arm and j["receipt"]}
-        want = cores.get(arm)
-        check(f"every {arm}-arm job ran on the one core process the session started for it" + (f" (pid {want})" if want else ""),
-              len(pids) == 1 and None not in pids and 0 not in pids and (want is None or pids == {want}), f"core pids in the receipts: {sorted(p for p in pids if p is not None)}")
+        for session in sessions_of(arm):
+            pids = {vram_of(j).get("pid") for j in jobs if j["arm"] == arm and j.get("session", "") == session and j["receipt"]}
+            want = core_of(arm, session)
+            check(f"every {arm}-arm job ran on the one core process the session started for it" + (f" (pid {want})" if want else "") + (f", the {session} session" if session else ""),
+                  len(pids) == 1 and None not in pids and 0 not in pids and (want is None or pids == {want}), f"core pids in the receipts: {sorted(p for p in pids if p is not None)}")
     for j in jobs:
         core = request_core(j["receipt"])
         wanted = {**geometry, "frames": j["frames"]}
@@ -150,7 +165,7 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
         direction = "more" if want_blocks > ref else ("same" if want_blocks == ref else "fewer")
         words = {"more": "more blocks than", "same": "as many blocks as", "fewer": "fewer blocks than"}[direction]
         ok = isinstance(bs, int) and isinstance(br, int) and ((br > bs) if direction == "more" else (br == bs) if direction == "same" else (br < bs))
-        check(f"{f} frames: the rule arm's bank holds {words} the shipped arm's (the plan says {want_blocks} against the reference {ref})", ok,
+        check(f"{f} frames: the rule arm's bank holds {words} the shipped arm's (the plan says {want_blocks} against the reference {ref})" + from_(s, r_), ok,
               f"shipped {bs} blocks, rule {br} blocks")
 
     # 4. the latents, every frame count, both stages
@@ -160,7 +175,7 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
             continue
         for stage in STAGES:
             a, b = digest(s, stage), digest(r_, stage)
-            check(f"{f} frames, {stage}: byte-identical latents across the arms", bool(a) and a == b, f"shipped {str(a)[:16]}, rule {str(b)[:16]}")
+            check(f"{f} frames, {stage}: byte-identical latents across the arms" + from_(s, r_), bool(a) and a == b, f"shipped {str(a)[:16]}, rule {str(b)[:16]}")
 
     # 5. the core's own log carries the system's reading
     for j in jobs:
@@ -200,12 +215,15 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
 
     # 8. the desktop and the load
     for arm in ARMS:
-        mine = [j for j in jobs if j["arm"] == arm]
-        leg_ids = [j["id"] for j in mine]
-        mine_ledgers = [e for e in (ledgers or []) if isinstance(e, dict) and str(e.get("label", "")).split("_", 1)[-1] in set(leg_ids)] if isinstance(ledgers, list) else ledgers
-        problems = ledger_faults(mine_ledgers, leg_ids, cores.get(arm))
+        problems, readings = [], 0
+        for session in sessions_of(arm):
+            leg_ids = [j["id"] for j in jobs if j["arm"] == arm and j.get("session", "") == session]
+            source = ledgers.get(session) if isinstance(ledgers, dict) else ledgers
+            mine_ledgers = [e for e in (source or []) if isinstance(e, dict) and str(e.get("label", "")).split("_", 1)[-1] in set(leg_ids)] if isinstance(source, list) else source
+            problems += [f"{session} session: {p}" if session else p for p in ledger_faults(mine_ledgers, leg_ids, core_of(arm, session))]
+            readings += len(mine_ledgers or [])
         check(f"{arm} arm: the session read who holds the card, by process, before and after every job (gpu_ledger.py), and every reading is sound", not problems,
-              ("; ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")) if problems else f"{len(mine_ledgers or [])} readings")
+              ("; ".join(problems[:3]) + (f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")) if problems else f"{readings} readings")
     for j in jobs:
         c = cpu_summary(j["receipt"])
         check(f"{label(j)}: the machine's CPU load was recorded (msg-031)", c["recorded"],
@@ -225,7 +243,7 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
             if j is None:
                 continue
             m, judged, res = memory[id(j)], core_shared_judgement(vram_of(j), dev_of(j)), result_of(j["receipt"])
-            row[arm] = {"job": j["id"], "budget_mb": res.get("resident_budget_mb"), "blocks": res.get("blocks_resident"), "bank_mb": res.get("vram_resident_blocks_mb"),
+            row[arm] = {"job": j["id"], **({"session": j["session"]} if j.get("session") else {}), "budget_mb": res.get("resident_budget_mb"), "blocks": res.get("blocks_resident"), "bank_mb": res.get("vram_resident_blocks_mb"),
                         "end_to_end_s": (j["receipt"].get("timing") or {}).get("end_to_end_s"), "step_median_excl_first_s": steady(j["receipt"]),
                         "headroom_min_mb": m.get("headroom_min_mb"), "judged_spill_mb": judged["excess_mb"], "core_peak_dedicated_mb": vram_of(j).get("peak_dedicated_mb"),
                         "plugin_peak_mb": dev_of(j).get("peak_mb"), "receipt": j["receipt"].get("_path")}
@@ -236,8 +254,9 @@ def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float 
     report["references"] = {"flat_raise_buys_17_frames_s": FLAT_RAISE_SAVING_17_S, "w7_end_to_end_s": W7_E2E_S}
     for j in jobs:
         report["jobs"].append({"id": j["id"], "arm": j["arm"], "kind": j["kind"], "frames": j["frames"], "job_id": j["receipt"].get("job_id"), "receipt": j["receipt"].get("_path"),
-                               "cancel_latency_ms": j["receipt"].get("cancel_latency_ms")})
-    first = next((e for e in (ledgers or []) if isinstance(e, dict) and e.get("read_ok") is True and isinstance(e.get("holders"), list)), None)
+                               "cancel_latency_ms": j["receipt"].get("cancel_latency_ms"), **({"session": j["session"]} if j.get("session") else {})})
+    every_ledger = [e for part in (ledgers.values() if isinstance(ledgers, dict) else [ledgers]) for e in (part or [])]
+    first = next((e for e in every_ledger if isinstance(e, dict) and e.get("read_ok") is True and isinstance(e.get("holders"), list)), None)
     report["desktop"] = ({"label": first.get("label"), "tenants": [{"process": h.get("process"), "role": h.get("role"), "dedicated_mb": h.get("dedicated_mb")}
                                                                    for h in first["holders"] if h.get("role") in ("shell", "other")],
                           "total_dedicated_mb": (first.get("total") or {}).get("dedicated_mb")} if first else {"label": None, "tenants": [], "total_dedicated_mb": None})
@@ -302,6 +321,51 @@ def z197_read(jobs: list[dict]) -> tuple[list[tuple[str, bool, str]], dict]:
     return checks, summary
 
 
+# ---------------------------------------------------------------------------------------------------- reading a session, merging two
+def read_jobs(doc: dict, logs: dict, session: str = "", receipts_from: Path | None = None) -> tuple[list[dict], str | None]:
+    """The jobs of one session's legs.json with each receipt and the core's own lines for the job read: (jobs, None), or ([], why a job cannot be read). `session` tags the jobs
+    when two sessions are read. A receipt whose recorded path is gone (the tree that wrote it was taken down and its receipts kept) is looked for by file name in `receipts_from`."""
+    jobs: list[dict] = []
+    for rec in doc.get("jobs", []):
+        receipt_path = Path(str(rec.get("receipt") or ""))
+        if not receipt_path.is_file() and receipts_from is not None and receipt_path.name:
+            receipt_path = receipts_from / receipt_path.name
+        if not receipt_path.is_file():
+            return [], f"{rec.get('job')}: no receipt ({rec.get('receipt')!r}); the runner exited {rec.get('runner_exit')}"
+        receipt = load_json(receipt_path)
+        receipt["_path"] = str(receipt_path)
+        stderr = Path(str(rec.get("core_stderr") or ""))
+        if str(stderr) not in logs:
+            logs[str(stderr)] = parse_core_log(stderr.read_text(encoding="utf-8-sig", errors="replace")) if stderr.is_file() else {}
+        job = {"id": rec["job"], "arm": rec["arm"], "kind": rec["kind"], "frames": int(rec["frames"]), "receipt": receipt, "core": logs[str(stderr)].get(str(receipt.get("job_id"))) or {}}
+        if session:
+            job["session"] = session
+        jobs.append(job)
+    return jobs, None
+
+
+def merge_sessions(rerun: dict, prior: dict, take_frames) -> tuple[list[dict], dict, dict, list[tuple[str, bool, str]]]:
+    """Two sessions read as one, a rerun after the rule moved one geometry. `rerun` and `prior` are {jobs (each tagged with its session), cores {arm: pid}, ledgers [...], geometry, cap_mb}.
+    The jobs read are the session before's for every arm the rerun did not run (the shipped arm, whole) and its rule-arm completions at `take_frames`, then the rerun's own: the
+    session before's come first, so the first job of the read is still the first job that ran. Returns (jobs, cores {arm: {session: pid}}, ledgers {session: [...]}, the checks the merge earns)."""
+    checks: list[tuple[str, bool, str]] = []
+    take = sorted({int(f) for f in take_frames})
+    rerun_arms = {j["arm"] for j in rerun["jobs"]}
+    ran_again = {j["frames"] for j in rerun["jobs"] if j["kind"] == "completion" and j["arm"] == "rule"}
+    ran_before = {j["frames"] for j in prior["jobs"] if j["kind"] == "completion" and j["arm"] == "rule"}
+    taken = [j for j in prior["jobs"] if j["arm"] not in rerun_arms or (j["kind"] == "completion" and j["frames"] in take)]
+    checks.append(("the rerun and the session before it ran the same geometry (resolution, steps, seed) and the same cap",
+                   dict(rerun["geometry"]) == dict(prior["geometry"]) and is_number(rerun.get("cap_mb")) and is_number(prior.get("cap_mb")) and float(rerun["cap_mb"]) == float(prior["cap_mb"]),
+                   f"rerun {rerun['geometry']} on {rerun.get('cap_mb')} MB, before {prior['geometry']} on {prior.get('cap_mb')} MB"))
+    checks.append(("every frame count taken from the session before is a rule-arm completion it ran, and none is one the rerun ran again (a geometry is read from one session)",
+                   all(f in ran_before and f not in ran_again for f in take), f"taken {take}, the session before ran {sorted(ran_before)}, the rerun ran {sorted(ran_again)}"))
+    checks.append(("every arm is in one session or the other (the arms the rerun did not run are the session before's)",
+                   all(any(j["arm"] == arm for j in taken + rerun["jobs"]) for arm in ARMS), f"from the session before {sorted({j['arm'] for j in taken})}, from the rerun {sorted(rerun_arms)}"))
+    jobs = taken + list(rerun["jobs"])
+    cores = {arm: {s: pid for s, pid in (("prior", prior["cores"].get(arm)), ("rerun", rerun["cores"].get(arm))) if any(j["arm"] == arm and j.get("session") == s for j in jobs)} for arm in ARMS}
+    return jobs, cores, {"rerun": rerun["ledgers"], "prior": prior["ledgers"]}, checks
+
+
 # ---------------------------------------------------------------------------------------------------- the session script's wiring
 def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     """What bank_rule_session.ps1 must keep tied together for Z-197's cap group, read off its text (the live run is an hour of card, so a slip here would show only at its end):
@@ -317,6 +381,12 @@ def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     out.append(("the sweep probe's --holder is the agent the lease is acquired under", len(holders) == 1 and holders == agents, f"holder {holders}, lease agent {agents}"))
     judged, core_c = script.find('bank_rule_check.py" --legs'), script.find("core_stdout_C.log")
     out.append(("the A/B judge is read before the cap group's core starts", 0 <= judged < core_c, f"judge at {judged}, core C at {core_c}"))
+    reads = re.findall(r'bank_rule_check\.py" --legs[^\n]*', script)
+    out.append(("both reads of the A/B judge (inside the lease and after it) hand it the session before and where its receipts are", len(reads) == 2 and all("@priorArgs" in r for r in reads),
+                f"{len(reads)} reads, {sum('@priorArgs' in r for r in reads)} with @priorArgs"))
+    out.append(("those arguments are --prior, --take-from-prior and --receipts-from, from -PriorLegs and -TakeFromPrior",
+                bool(re.search(r"\$priorArgs\s*=\s*@\('--prior',\s*\$PriorLegs,\s*'--take-from-prior',\s*\(\$TakeFromPrior -join ','\),\s*'--receipts-from',", script)), ""))
+    out.append(("a rerun of one group that reads the session before is not denied the cap group", "-lt 2 -and -not $NoCapGroup -and -not $PriorLegs)" in script, ""))
     return out
 
 
@@ -495,9 +565,23 @@ def self_test() -> int:
         one(jobs, "rule", 601)["receipt"]["result"]["vram_resident_blocks_mb"] = round(28 * BLOCK_MB, 1)
     run("a rule arm that holds as many blocks as the shipped one at 601 frames is caught", "601 frames: the rule arm's bank holds fewer blocks than", mutate=m_direction)
 
+    def plan_28_at_481(frames, resolution, cap_mb):
+        plan = rule_plan(frames, resolution, cap_mb)
+        if frames == 481:
+            plan["blocks"], plan["budget_mb"] = 28, 10363                     # the plan at the first window's 64 MB margin: the shipped 28
+        return plan
+
     def m_same(jobs):
-        one(jobs, "rule", 481)["receipt"]["result"]["blocks_resident"] = 29
-    run("a rule arm that holds more at 481 frames, where the plan is the shipped 28, is caught", "481 frames: the rule arm's bank holds as many blocks as", mutate=m_same)
+        res = one(jobs, "rule", 481)["receipt"]["result"]
+        res.update({"resident_budget_mb": 10363, "blocks_resident": 29, "vram_resident_blocks_mb": round(29 * BLOCK_MB, 1)})
+        res["bank_plan"].update({"blocks": 28, "budget_mb": 10363})
+    run("a rule arm that holds more where the plan is the shipped 28 (481 frames at the first window's 64 MB margin) is caught", "481 frames: the rule arm's bank holds as many blocks as",
+        mutate=m_same, plan_fn=plan_28_at_481)
+
+    def m_kept_28(jobs):
+        res = one(jobs, "rule", 481)["receipt"]["result"]
+        res.update({"blocks_resident": 28, "vram_resident_blocks_mb": round(28 * BLOCK_MB, 1)})
+    run("a rule arm that kept the shipped 28 blocks at 481 frames, where the plan says 27, is caught", "481 frames: the rule arm's bank holds fewer blocks than", mutate=m_kept_28)
 
     # the latents
     def m_latents(jobs):
@@ -513,7 +597,7 @@ def self_test() -> int:
         out = []
         for line in text.splitlines():
             if "job job_rule_481 " in line and "device_memory" in line:
-                line = line.replace(str(CARD_BUDGET_MB), str(CARD_BUDGET_MB - 700.0))
+                line = line.replace(str(CARD_BUDGET_MB), str(CARD_BUDGET_MB - 1200.0))
             out.append(line)
         return "\n".join(out) + "\n"
     run("a rule job whose headroom falls under +1,024 MB is caught", "rule 481 frames: the headroom is at least", log_mutate=log_tight)
@@ -672,12 +756,109 @@ def self_test() -> int:
             "the lease is taken under another agent than the probe's holder": script_text.replace("acquire --agent cursor", "acquire --agent other"),
             "the gateway is started on a different variable than the probe's": script_text.replace('$env:ZETHUS_TEXT_CACHE_MB = "$capMbText"', '$env:ZETHUS_TEXT_CACHE_MB = "$capMbOther"'),
             "the A/B judge is read only after the cap group": script_text.replace('bank_rule_check.py" --legs', 'bank_rule_check_first.py" --legs', 1),
+            "the judge is not given the session before (the first read)": script_text.replace(" @priorArgs --receipts-dir", " --receipts-dir", 1),
+            "a rerun is denied the cap group": script_text.replace(" -and -not $PriorLegs)", ")", 1),
+            "the receipts' directory is not handed over": script_text.replace("'--receipts-from',", "'--receipts-dir',", 1),
         }
         for name, mutated in slips.items():
             moved = mutated != script_text
             caught = moved and not all(ok for _n, ok, _d in session_wiring(mutated))
             print(f"  [{'PASS' if caught else 'FAIL'}] session wiring: {name} is caught" + ("" if moved else "  (the mutation did not apply)"))
             failures += 0 if caught else 1
+
+    # a rerun (Argon msg-152): the rule arm's warm-up, its 17- and 481-frame completions and its cancel come from a second session (a core, a gateway and ledgers of its own); the shipped
+    # arm and the rule arm's 241 and 601 from the session before, which ran the same geometry on the same cap
+    rerun_core = 4444
+    in_rerun = lambda j: j["arm"] == "rule" and (j["kind"] in ("warmup", "cancel") or j["frames"] in (17, 481))  # noqa: E731
+
+    def two_sessions():
+        every = copy.deepcopy(clean_jobs)
+        rerun_jobs = [j for j in copy.deepcopy(clean_jobs) if in_rerun(j)]
+        for j in rerun_jobs:
+            j["session"] = "rerun"
+            j["receipt"]["core_vram"]["pid"] = rerun_core
+        for j in every:
+            j["session"] = "prior"
+        return ({"jobs": rerun_jobs, "cores": {"shipped": None, "rule": rerun_core}, "ledgers": _synthetic_ledgers(rerun_core, [j["id"] for j in rerun_jobs]),
+                 "geometry": dict(GEOMETRY), "cap_mb": DEFAULT_CAP_MB},
+                {"jobs": every, "cores": dict(clean_cores), "ledgers": copy.deepcopy(clean_ledgers), "geometry": dict(GEOMETRY), "cap_mb": DEFAULT_CAP_MB})
+
+    def run_merged(what: str, expect_fail: str | None, mutate=None, take=(241, 601)) -> None:
+        nonlocal failures
+        rerun, prior = two_sessions()
+        if mutate:
+            mutate(rerun, prior)
+        jobs, cores, ledgers, merge_checks = merge_sessions(rerun, prior, take)
+        checks, _report = judge(jobs, ledgers, cores, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)
+        failed = [n for n, ok, _d in merge_checks + checks if not ok]
+        good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
+        print(f"  [{'PASS' if good else 'FAIL'}] rerun: {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
+        failures += 0 if good else 1
+
+    rerun0, prior0 = two_sessions()
+    merged_jobs, _c, _l, _m = merge_sessions(rerun0, prior0, (241, 601))
+    picked = sorted((j["session"], j["id"]) for j in merged_jobs)
+    wanted_ids = sorted([("prior", i) for i in ("shipped_warm1", "shipped_17", "shipped_241", "shipped_481", "shipped_601", "rule_241", "rule_601")]
+                        + [("rerun", i) for i in ("rule_warm1", "rule_17", "rule_481", "rule_17_cancel")])
+    print(f"  [{'PASS' if picked == wanted_ids else 'FAIL'}] rerun: the read takes the shipped arm and the rule arm's 241 and 601 from the session before and the rule arm's warm-up, 17, 481 and cancel "
+          "from the rerun, and drops the session before's own copies of those" + ("" if picked == wanted_ids else f"  -- {picked}"))
+    failures += 0 if picked == wanted_ids else 1
+    run_merged("a rerun that takes the shipped arm and the 241- and 601-frame rule jobs from the session before passes every check", None)
+
+    def m_prior_on_rerun_core(rerun, prior):
+        next(j for j in prior["jobs"] if j["arm"] == "rule" and j["frames"] == 241)["receipt"]["core_vram"]["pid"] = rerun_core
+    run_merged("a rule job of the session before that names the rerun's core is caught", "every rule-arm job ran on the one core process", m_prior_on_rerun_core)
+
+    def m_rerun_on_prior_core(rerun, prior):
+        next(j for j in rerun["jobs"] if j["frames"] == 481)["receipt"]["core_vram"]["pid"] = clean_cores["rule"]
+    run_merged("a rerun job that names the session before's core is caught", "every rule-arm job ran on the one core process", m_rerun_on_prior_core)
+
+    def m_rerun_ledgers(rerun, prior):
+        for e in rerun["ledgers"]:
+            e["core_pid"] = clean_cores["rule"]
+    run_merged("ledgers the rerun read for the session before's core are caught", "rule arm: the session read who holds the card", m_rerun_ledgers)
+
+    def m_prior_ledgers(rerun, prior):
+        prior["ledgers"] = [e for e in prior["ledgers"] if e.get("label") != "after_rule_601"]
+    run_merged("a missing reading in the session before's ledgers is caught", "rule arm: the session read who holds the card", m_prior_ledgers)
+
+    def m_prior_ledgers_all(rerun, prior):
+        prior["ledgers"] = []
+    run_merged("a session before that has no ledgers at all is caught (the shipped arm's readings are its)", "shipped arm: the session read who holds the card", m_prior_ledgers_all)
+    run_merged("a frame count taken from the session before that the rerun ran again is caught", "taken from the session before", take=(241, 481, 601))
+    run_merged("a frame count the session before never ran is caught", "taken from the session before", take=(241, 321, 601))
+    run_merged("a rerun that leaves 601 frames to nobody is caught", "ran the frame counts the row names", take=(241,))
+
+    def m_geometry_prior(rerun, prior):
+        prior["geometry"] = {**GEOMETRY, "resolution": "640x640"}
+    run_merged("a session before on another size is caught", "ran the same geometry", m_geometry_prior)
+
+    def m_cap_prior(rerun, prior):
+        prior["cap_mb"] = 21280.0
+    run_merged("a session before on another cap is caught", "ran the same geometry", m_cap_prior)
+
+    def m_no_shipped(rerun, prior):
+        prior["jobs"] = [j for j in prior["jobs"] if j["arm"] != "shipped"]
+    run_merged("a pair of sessions with no shipped arm in either is caught", "every arm is in one session or the other", m_no_shipped)
+
+    def m_first_window_481(rerun, prior):
+        rerun["jobs"] = [j for j in rerun["jobs"] if not (j["kind"] == "completion" and j["frames"] == 481)]
+        old = next(j for j in prior["jobs"] if j["arm"] == "rule" and j["frames"] == 481)["receipt"]["result"]
+        old.update({"resident_budget_mb": 10363, "blocks_resident": 28, "vram_resident_blocks_mb": round(28 * BLOCK_MB, 1)})
+        old["bank_plan"].update({"blocks": 28, "budget_mb": 10363})
+    run_merged("the first window's 481-frame job (the 28-block plan) taken in the rerun's place is caught by a tree whose rule says 27", "rule 481 frames [prior session]: the bank ran at the arm's budget",
+               m_first_window_481, take=(241, 481, 601))
+
+    def m_rerun_old_plan(rerun, prior):
+        old = next(j for j in rerun["jobs"] if j["kind"] == "completion" and j["frames"] == 481)["receipt"]["result"]
+        old.update({"resident_budget_mb": 10363, "blocks_resident": 28, "vram_resident_blocks_mb": round(28 * BLOCK_MB, 1)})
+        old["bank_plan"].update({"blocks": 28, "budget_mb": 10363})
+    run_merged("a rerun whose 481-frame job ran the old 28-block plan is caught", "rule 481 frames [rerun session]: the bank ran at the arm's budget", m_rerun_old_plan)
+
+    job_lines = [n for n, _ok, _d in judge(merged_jobs, _l, _c, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)[0] if "completed on the hybrid route" in n]
+    named = bool(job_lines) and all("session]" in n for n in job_lines) and any("[rerun session]" in n for n in job_lines) and any("[prior session]" in n for n in job_lines)
+    print(f"  [{'PASS' if named else 'FAIL'}] rerun: every line about a job names the session it came from (msg-153 2(b))" + ("" if named else f"  -- {job_lines[:3]}"))
+    failures += 0 if named else 1
 
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
@@ -687,6 +868,9 @@ def self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--legs", type=Path, help="legs.json written by bank_rule_session.ps1: the cores, the geometry, the ledgers and, for every job, its arm, frames and receipt")
+    ap.add_argument("--prior", type=Path, help="a rerun: the legs.json of the session before, whose shipped arm and whose rule-arm jobs at --take-from-prior's frame counts are read with this session's own")
+    ap.add_argument("--take-from-prior", default="", help="the frame counts whose rule-arm completions come from --prior (comma-separated), ones the rerun did not run: the geometries its rule change did not move")
+    ap.add_argument("--receipts-from", type=Path, help="where a receipt is looked for by file name when its recorded path is gone (the tree that wrote it was taken down)")
     ap.add_argument("--cap-mb", type=float, default=DEFAULT_CAP_MB, help="the dedicated-memory cap (default %(default)s)")
     ap.add_argument("--headroom-mb", type=float, default=HEADROOM_PIN_MB, help="the least headroom a rule-arm job may leave (default %(default)s)")
     ap.add_argument("--receipts-dir", type=Path, help="where the check's own receipt goes (default: outputs/receipts of the tree this file is in)")
@@ -698,31 +882,42 @@ def main() -> int:
     if not args.legs:
         ap.error("--legs is needed (or --self-test)")
     doc = load_json(args.legs)
-    cores = {arm: int((doc.get("cores") or {}).get(arm, {}).get("pid") or 0) or None for arm in ARMS}
-    recorded = doc.get("geometry") if isinstance(doc.get("geometry"), dict) else {}
-    geometry = {k: recorded.get(k, GEOMETRY[k]) for k in GEOMETRY}
-    jobs, logs = [], {}
-    for rec in doc.get("jobs", []):
-        receipt_path = Path(str(rec.get("receipt") or ""))
-        if not receipt_path.is_file():
-            print(f"[FAIL] {rec.get('job')}: no receipt ({rec.get('receipt')!r}); the runner exited {rec.get('runner_exit')}")
+    pid_of = lambda d: {arm: int((d.get("cores") or {}).get(arm, {}).get("pid") or 0) or None for arm in ARMS}  # noqa: E731
+    geometry_of = lambda d: {k: (d.get("geometry") if isinstance(d.get("geometry"), dict) else {}).get(k, GEOMETRY[k]) for k in GEOMETRY}  # noqa: E731
+    geometry = geometry_of(doc)
+    logs: dict = {}
+    sessions: dict = {}
+    merge_checks: list[tuple[str, bool, str]] = []
+    if args.prior:
+        prior_doc = load_json(args.prior)
+        take = sorted({int(x) for x in re.split(r"[,\s]+", args.take_from_prior or "") if x})
+        rerun_jobs, why = read_jobs(doc, logs, "rerun", args.receipts_from)
+        prior_jobs, why_prior = ([], None) if why else read_jobs(prior_doc, logs, "prior", args.receipts_from)
+        if why or why_prior:
+            print(f"[FAIL] {why or why_prior}")
             return 1
-        receipt = load_json(receipt_path)
-        receipt["_path"] = str(receipt_path)
-        stderr = Path(str(rec.get("core_stderr") or ""))
-        if str(stderr) not in logs:
-            logs[str(stderr)] = parse_core_log(stderr.read_text(encoding="utf-8-sig", errors="replace")) if stderr.is_file() else {}
-        jobs.append({"id": rec["job"], "arm": rec["arm"], "kind": rec["kind"], "frames": int(rec["frames"]), "receipt": receipt,
-                     "core": logs[str(stderr)].get(str(receipt.get("job_id"))) or {}})
-    checks, report = judge(jobs, doc.get("ledgers") or [], cores, geometry, args.cap_mb, args.headroom_mb)
+        jobs, cores, ledgers, merge_checks = merge_sessions(
+            {"jobs": rerun_jobs, "cores": pid_of(doc), "ledgers": doc.get("ledgers") or [], "geometry": geometry, "cap_mb": doc.get("cap_mb")},
+            {"jobs": prior_jobs, "cores": pid_of(prior_doc), "ledgers": prior_doc.get("ledgers") or [], "geometry": geometry_of(prior_doc), "cap_mb": prior_doc.get("cap_mb")}, take)
+        sessions = {"rerun": {k: doc.get(k) for k in ("tag", "head", "main_head", "worktree")}, "prior": {k: prior_doc.get(k) for k in ("tag", "head", "main_head", "worktree")},
+                    "taken_from_prior": {"arms_whole": sorted({j["arm"] for j in jobs if j["session"] == "prior"} - {j["arm"] for j in jobs if j["session"] == "rerun"}), "rule_frames": take}}
+    else:
+        jobs, why = read_jobs(doc, logs, "", args.receipts_from)
+        if why:
+            print(f"[FAIL] {why}")
+            return 1
+        cores, ledgers = pid_of(doc), doc.get("ledgers") or []
+    checks, report = judge(jobs, ledgers, cores, geometry, args.cap_mb, args.headroom_mb)
+    checks = merge_checks + checks
     print()
     for name, ok, detail in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
     print()
+    sess = lambda x: f" [{x['session']} session]" if x.get("session") else ""  # noqa: E731
     for row in report["geometries"]:
         s, r = row.get("shipped") or {}, row.get("rule") or {}
-        print(f"  {row['frames']:4d} frames | plan {row['plan']['blocks']} blocks / {row['plan']['budget_mb']} MB (tokens {row['plan']['tokens']}) | shipped: {s.get('blocks')} blocks, "
-              f"e2e {s.get('end_to_end_s')} s, headroom {s.get('headroom_min_mb')} MB, judged spill {s.get('judged_spill_mb')} MB, peak {s.get('core_peak_dedicated_mb')} MB | rule: {r.get('blocks')} blocks, "
+        print(f"  {row['frames']:4d} frames | plan {row['plan']['blocks']} blocks / {row['plan']['budget_mb']} MB (tokens {row['plan']['tokens']}) | shipped{sess(s)}: {s.get('blocks')} blocks, "
+              f"e2e {s.get('end_to_end_s')} s, headroom {s.get('headroom_min_mb')} MB, judged spill {s.get('judged_spill_mb')} MB, peak {s.get('core_peak_dedicated_mb')} MB | rule{sess(r)}: {r.get('blocks')} blocks, "
               f"e2e {r.get('end_to_end_s')} s, headroom {r.get('headroom_min_mb')} MB, judged spill {r.get('judged_spill_mb')} MB, peak {r.get('core_peak_dedicated_mb')} MB | "
               f"the rule buys {row.get('rule_buys_s')} s ({row.get('rule_buys_pct')} %)")
     z_checks, z_summary = z197_read(jobs)
@@ -741,7 +936,7 @@ def main() -> int:
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.bank-rule-ab/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb, "headroom_pin_mb": args.headroom_mb,
                    "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL",
-                   "z197_read": z_summary})
+                   "z197_read": z_summary, **({"sessions": sessions} if sessions else {})})
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
