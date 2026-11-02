@@ -395,7 +395,10 @@ def _core_probe_now() -> object:
                 finally:
                     _core_probe["refreshing"] = False
 
-            _refresh_in_background(refresh)
+            try:
+                _refresh_in_background(refresh)
+            except Exception:
+                _core_probe["refreshing"] = False     # Thread.start() failed: leave it retryable
         if not _core_probe["known"]:
             return _UNKNOWN
     return _core_probe["caps"]
@@ -443,7 +446,10 @@ def _core_fresh_cached(exe: Path) -> bool | None:
             finally:
                 _fresh_state["refreshing"] = False
 
-        _refresh_in_background(refresh)
+        try:
+            _refresh_in_background(refresh)
+        except Exception:
+            _fresh_state["refreshing"] = False        # Thread.start() failed: leave it retryable
     if _fresh_state["stamp"] != stamp:
         return None                     # this binary has never been checked: pending, not "no core"
     if now - _fresh_state["checked_at"] >= 60.0:
