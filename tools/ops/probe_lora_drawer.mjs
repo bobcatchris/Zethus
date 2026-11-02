@@ -234,7 +234,7 @@ check("one adapter is still an array", Array.isArray(body.loras) && body.loras.l
 console.log("\n# family filter and search (Z-172)");
 const {
   LORA_FOLDERS, filterLoras, loraFit, loraFolder, routeRefusesLoras,
-  coreVerdictPending,
+  coreVerdict, coreVerdictPending, stackDoorState,
 } = first;
 
 // A LoRA's family fact is the store's own folder: the gateway publishes every adapter with engine_family null
@@ -328,6 +328,24 @@ check("a route the gateway did not publish makes no claim", routeRefusesLoras(nu
 const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
 
 // -- Z-269: how much of the store the core has answered, and the drawer's own ask -------------------------------
+console.log("\n# the core's coverage (Z-269)");
+const { doorCoverage } = first;
+const withVerdict = (id, family, fit, reason = "") => ({
+  ...loraIn(id, "krea2"), core_verdicts: { [family]: { fit, reason } },
+});
+const covered = [
+  withVerdict("a-one", "krea_noct", true),
+  withVerdict("b-two", "krea_noct", false, "rank 256 is above this family's 64"),
+  loraIn("c-three", "krea2"),
+  { ...loraIn("d-four", "krea2"), core_verdicts: { krea_noct: { fit: "yes" } } },   // malformed: not a boolean
+];
+const cov = doorCoverage(covered, "krea_noct");
+check("coverage counts the answers the core gave, not the rows", cov.answered === 2 && cov.total === 4 && cov.missing === 2, show(cov));
+check("a malformed verdict is no answer, the rule coreVerdict applies", doorCoverage([covered[3]], "krea_noct").answered === 0);
+check("no selected family answers nothing", doorCoverage(covered, null).answered === 0 && doorCoverage(covered, null).total === 4);
+check("a fully answered store has nothing missing", doorCoverage(covered.slice(0, 2), "krea_noct").missing === 0);
+check("an empty catalogue is 0 of 0", show(doorCoverage([], "krea_noct")) === show({ answered: 0, total: 0, missing: 0, pending: 0 }));
+
 console.log("\n# pending is not the same silence as absent (Z-297)");
 // The catalogue serves a row it has not finished inspecting as `pending == true` with no `fit`. Absent means no
 // core will ever ask. A panel that reads both as "unasked" tells the user the opposite thing in each case.
@@ -365,24 +383,6 @@ check(
 );
 check("the drawer says the core is still inspecting, in its own branch", /data-lora-door-pending/.test(drawerSrc) && /still inspecting/.test(drawerSrc));
 check("the coverage line names the in-flight count", /still being inspected/.test(drawerSrc));
-
-console.log("\n# the core's coverage (Z-269)");
-const { doorCoverage } = first;
-const withVerdict = (id, family, fit, reason = "") => ({
-  ...loraIn(id, "krea2"), core_verdicts: { [family]: { fit, reason } },
-});
-const covered = [
-  withVerdict("a-one", "krea_noct", true),
-  withVerdict("b-two", "krea_noct", false, "rank 256 is above this family's 64"),
-  loraIn("c-three", "krea2"),
-  { ...loraIn("d-four", "krea2"), core_verdicts: { krea_noct: { fit: "yes" } } },   // malformed: not a boolean
-];
-const cov = doorCoverage(covered, "krea_noct");
-check("coverage counts the answers the core gave, not the rows", cov.answered === 2 && cov.total === 4 && cov.missing === 2, show(cov));
-check("a malformed verdict is no answer, the rule coreVerdict applies", doorCoverage([covered[3]], "krea_noct").answered === 0);
-check("no selected family answers nothing", doorCoverage(covered, null).answered === 0 && doorCoverage(covered, null).total === 4);
-check("a fully answered store has nothing missing", doorCoverage(covered.slice(0, 2), "krea_noct").missing === 0);
-check("an empty catalogue is 0 of 0", show(doorCoverage([], "krea_noct")) === show({ answered: 0, total: 0, missing: 0 }));
 
 // The drawer's ask is bounded and its cap has to cover a fresh gateway: the backend inspects
 // `_CORE_VERDICT_BUDGET` (adapter, family) pairs per catalogue read, so a read answers budget/families adapters.
