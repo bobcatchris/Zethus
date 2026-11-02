@@ -44,10 +44,24 @@ export const BUSY_SENTENCE =
 
 /**
  * What a guard stop says under its heading. It names the memory the guard is protecting (rule 4's spill, not
- * the person's Stop button) and says the shot is still runnable, because a stopped job is not a lost one.
+ * the person's Stop button), says the spill **happened** rather than that it was prevented - the guard cancels
+ * on two successive readings, so by the time it stopped the job the memory was already in host RAM - and gives
+ * an action that changes the outcome: the same length stops the same way, and a shorter clip is what runs
+ * (Z-344: on the shipped bank 481 frames ran with 0.0 MB judged spill and 601 breached the bar).
  */
-export const GUARD_SENTENCE =
-  "The engine stopped this render because it would have used shared GPU memory, which slows every render on this machine. Regenerate runs it again.";
+function guardSentenceFor(clip: string): string {
+  return `The engine stopped ${clip} because it began using shared GPU memory - the card's overflow, which Windows pages through the CPU and which slows every render on this machine. Running the same length again stops the same way; a shorter clip runs on this card.`;
+}
+
+/** The sentence for a shot that does not know its own length (an image, an item stored before `frames`). */
+export const GUARD_SENTENCE = guardSentenceFor("this render");
+
+/** The guard's sentence, naming the clip when the shot knows how many frames it asked for (Z-344). */
+export function guardSentence(frames?: number | null): string {
+  return typeof frames === "number" && Number.isFinite(frames) && frames > 0
+    ? guardSentenceFor(`this ${Math.round(frames)}-frame clip`)
+    : GUARD_SENTENCE;
+}
 
 /** The stage's own words for an ordinary failure, kept exactly as they were before this module existed. */
 const DEFAULT_SENTENCES = {
@@ -76,6 +90,8 @@ export function failureFaceOf(item: {
   failureKind?: string | null;
   failure?: string | null;
   action?: string | null;
+  /** The clip length the shot asked for, so a guard stop can name it (Z-344). */
+  frames?: number | null;
 }): FailureFace {
   const detail = text(item.failure) || null;
 
@@ -83,7 +99,7 @@ export function failureFaceOf(item: {
     return { heading: BUSY_HEADING, tone: "neutral", sentence: BUSY_SENTENCE, detail };
   }
   if (item.failureKind === "vram_violation") {
-    return { heading: GUARD_HEADING, tone: "neutral", sentence: GUARD_SENTENCE, detail };
+    return { heading: GUARD_HEADING, tone: "neutral", sentence: guardSentence(item.frames), detail };
   }
   if (item.failureKind === "reattach_unknown") {
     // Z-300's third state, kept here when this module absorbed the stage's branch: the shot's own `failure` IS

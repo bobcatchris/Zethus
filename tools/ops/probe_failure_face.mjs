@@ -244,8 +244,8 @@ check(
 // M2: the guard face painted crimson - it would read as a failed render again.
 const m2 = await mutatedModule(
   path.join("lib", "failureFace.ts"),
-  'return { heading: GUARD_HEADING, tone: "neutral", sentence: GUARD_SENTENCE, detail };',
-  'return { heading: GUARD_HEADING, tone: "crimson", sentence: GUARD_SENTENCE, detail };',
+  'return { heading: GUARD_HEADING, tone: "neutral", sentence: guardSentence(item.frames), detail };',
+  'return { heading: GUARD_HEADING, tone: "crimson", sentence: guardSentence(item.frames), detail };',
   faceChecks
 );
 check(
