@@ -69,8 +69,26 @@ def main() -> int:
 
     lane = repo / "Temp" / "worktrees" / "lane"
     run(["git", "worktree", "add", str(lane), "swarm/lane/test"], repo)
+    # The worktree exemption rests on the path style --git-dir prints here
+    # (forward slashes, S:/.../.git/worktrees/<lane>); pin the actual output.
+    gd = run(["git", "rev-parse", "--git-dir"], lane).stdout.strip()
+    check("the linked worktree's --git-dir names /worktrees/ (forward-slash path style)",
+          "/worktrees/" in gd)
     res = commit(lane, "in the linked worktree", expect_ok=True)
-    check("commit on a branch inside Temp/worktrees/ passes", res.returncode == 0)
+    check("commit on a branch inside Temp/worktrees/ passes (GIT_DIR unset)", res.returncode == 0)
+    # Named edge, pinned the way it goes: an exported GIT_DIR in backslash form
+    # hides the forward-slash /worktrees/ path from the hook's test, so a
+    # legitimate worktree commit is REFUSED by the hook (fails closed).
+    # Exporting GIT_DIR by hand is outside every lane's flow; the case exists
+    # so the refusal is never a surprise at 01:50.
+    backslash_dir = str(repo / ".git" / "worktrees" / "lane")  # backslashes on Windows
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_DIR": backslash_dir}
+    (lane / "file.txt").write_text("with GIT_DIR set", encoding="utf-8")
+    run(["git", "add", "file.txt"], lane)
+    res = subprocess.run(["git", "commit", "-m", "with GIT_DIR set"], cwd=str(lane),
+                         capture_output=True, text=True, env=env)
+    check("with GIT_DIR exported (backslash path) the hook refuses the worktree commit (fail-closed edge)",
+          res.returncode != 0 and "Z-304" in res.stderr)
 
     (hooks / "pre-commit").unlink()  # the mutant: the guard removed
     run(["git", "checkout", "swarm/lane/test"], repo)

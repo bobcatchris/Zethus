@@ -16,9 +16,13 @@ case "$git_dir" in
 esac
 branch=$(git symbolic-ref --short -q HEAD || echo DETACHED)
 if [ "$branch" != "main" ]; then
-  echo "pre-commit (Z-304): the shared checkout is on '$branch', not main - refusing the commit." >&2
-  echo "Lane work belongs in its own worktree: git worktree add Temp/worktrees/<lane> -b <branch>" >&2
-  echo "and the merge hand lands it from there. A deliberate exception is the owner's: git commit --no-verify" >&2
+  if [ "$branch" = "DETACHED" ]; then
+    echo "pre-commit (Z-304): HEAD is detached in the shared checkout - a rebase or a detached checkout here is refused too." >&2
+  else
+    echo "pre-commit (Z-304): the shared checkout is on '$branch', not main - refusing the commit." >&2
+  fi
+  echo "Land and rebase in a worktree: git worktree add Temp/worktrees/<lane> -b <branch>; the merge hand lands it from there." >&2
+  echo "\`--no-verify\` is the owner's exception, not a lane's." >&2
   exit 1
 fi
 exit 0
