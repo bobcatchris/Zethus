@@ -89,11 +89,11 @@ _CPP_SOURCES = ("native/core/src/ltx25_stage_ops.hpp", "native/core/src/ltx25_st
 def _cpp_constant(sources, name: str) -> tuple[int | None, str]:
     """The byte value of a `NAME = N ull << S` / `NAME{N << S}` constant, or (None, why).
 
-    Found line by line and read as `N << S` on that line: the two initialiser forms the core uses
-    put different punctuation between the name and its digits, and a single spanning pattern got
-    the name's own digits (`uint64_t`) between the name and the shift."""
+    Split on the shift rather than regex-matched across it: the two initialiser forms put different
+    punctuation between the name and the digits, and matching `N << S` in one pattern kept picking
+    the name's own digits (`uint64_t`) or failing outright on the brace-init form. Reading the last
+    number before `<<` and the first after it is unambiguous for both forms."""
     import re
-    shift = re.compile(r"(\d+)\s*(?:ull\s*)?<<\s*(\d+)")
     for rel in sources:
         path = ROOT / rel
         try:
@@ -103,9 +103,13 @@ def _cpp_constant(sources, name: str) -> tuple[int | None, str]:
         for lineno, line in enumerate(text.splitlines(), start=1):
             if name not in line or "//" in line.split(name)[0]:
                 continue
-            found = shift.search(line)
-            if found:
-                return int(found.group(1)) << int(found.group(2)), f"{rel}:{lineno}"
+            if "<<" not in line:
+                continue
+            left, right = line.split("<<", 1)
+            before = re.findall(r"(\d+)", left.split(name)[-1])
+            after = re.findall(r"(\d+)", right)
+            if before and after:
+                return int(before[-1]) << int(after[0]), f"{rel}:{lineno}"
     return None, f"not found in {', '.join(sources)}"
 
 
