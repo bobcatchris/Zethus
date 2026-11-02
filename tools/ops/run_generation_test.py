@@ -137,6 +137,20 @@ def core_guard_block(events: list, job_id: str) -> dict | str:
             "max_reading_age_s": max(ages) if ages else None}
 
 
+def backend_config():
+    """The gateway's own ``app.config``, imported from the backend tree (Z-333's second commit).
+
+    ``app`` lives under ``backend/`` and this runner is started from the repo root, where it is not importable, so the tree goes
+    onto ``sys.path`` first - the way ``preset_expectation`` and the media helpers do. ``run()`` imported it bare at the spill
+    line, and every live job that reached its receipt died there with ModuleNotFoundError after the core had finished and before
+    anything was written (Z-330's first window start, 13:36: the 17-frame warm-up completed, the receipt never existed)."""
+    backend = ROOT / "backend"
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from app import config
+    return config
+
+
 def preset_expectation(family: str, preset: str, steps, cfg) -> dict:
     """What the gateway's record must say for one ``--preset`` request (Z-247, the request-side half of Z-248).
 
@@ -1101,7 +1115,7 @@ async def run(args) -> int:
         # Z-329's label (msg-150 s3(b)): this line judges the WORKER's process. The core's own judged figure - the cell judge's
         # formula, shared - the 80 MB contract bound - the 256 MiB floor - is printed beside it, so no reader can take a green
         # worker line for a statement about the core.
-        from app import config as _config
+        _config = backend_config()
         core_shared = (receipt.get("core_vram") or {}).get("peak_shared_mb")
         core_excess = (max(0.0, core_shared - _config.VRAM_CORE_PINNED_BOUND_MB - _config.VRAM_SHARED_FLOOR_MB)
                        if isinstance(core_shared, (int, float)) else None)

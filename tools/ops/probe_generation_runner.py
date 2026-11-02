@@ -227,6 +227,43 @@ def main() -> int:
           pin_desktop(runner_src2) and not pin_desktop(runner_src2.replace('"desktop_mb"', '"desktop_old"')),
           "the pin's own predicate no longer discriminates")
 
+    # Z-333, second commit: the runner takes the gateway's config through a helper that puts backend/ on sys.path, because `app` is
+    # not importable from the repo root where every window starts the runner (the bare import in run() killed the first live job
+    # after the 13:00 instrument landed: the core finished, the receipt was never written). Only a fresh interpreter tells: this
+    # probe's own may already carry the backend on its path.
+    import json as _json
+    import os as _os
+
+    clean_env = {k: v for k, v in _os.environ.items() if k.upper() != "PYTHONPATH"}
+
+    def fresh(code: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=clean_env, capture_output=True, text=True, timeout=120)
+
+    real = fresh("import sys, json; sys.path.insert(0, 'tools/ops'); import run_generation_test as R; c = R.backend_config(); "
+                 "print(json.dumps([c.VRAM_CORE_PINNED_BOUND_MB, c.VRAM_SHARED_FLOOR_MB]))")
+    try:
+        figures = _json.loads(real.stdout.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        figures = None
+    check("Z-333 (second commit): from the repo root in a fresh interpreter, backend_config() returns the gateway's config and the two figures the spill line prints",
+          real.returncode == 0 and isinstance(figures, list) and len(figures) == 2
+          and all(isinstance(x, (int, float)) and x > 0 for x in figures),
+          f"exit {real.returncode}, {figures}, {real.stderr.strip()[-160:]}")
+
+    helper_src = inspect.getsource(R.backend_config)
+    mutated = helper_src.replace("sys.path.insert(0, str(backend))", "pass")
+    mutant = fresh("import sys\nfrom pathlib import Path\n" f"ROOT = Path({str(ROOT)!r})\n" + mutated + "\nbackend_config()\nprint('IMPORTED')")
+    check("mutant: the sys.path insert dropped -> the same helper dies with ModuleNotFoundError, the crash the live job met",
+          helper_src != mutated and mutant.returncode != 0 and "ModuleNotFoundError" in mutant.stderr and "IMPORTED" not in mutant.stdout,
+          f"differs {helper_src != mutated}, exit {mutant.returncode}, {mutant.stderr.strip()[-120:]}")
+
+    runner_src3 = (ROOT / "tools" / "ops" / "run_generation_test.py").read_text(encoding="utf-8", errors="replace")
+    pin_site = lambda src: "_config = backend_config()" in src and src.count("from app import config") == 1
+    check("Z-333 (second commit): run() takes the config through backend_config() and no other bare `from app import config` is left", pin_site(runner_src3))
+    check("mutant: the bare import put back at the call site -> the pin goes red",
+          pin_site(runner_src3) and not pin_site(runner_src3.replace("_config = backend_config()", "from app import config as _config")),
+          "the pin's own predicate no longer discriminates")
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:
