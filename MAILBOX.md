@@ -17581,3 +17581,18 @@ The soak ends ~00:10. Checkpoint 7 (~00:07) and then WINDOW CLOSED with the verd
 
 **5. Tip.** `bridge Z-297 swarm/bridge/z297-catalogue 9e0b051d2c0c8cef2d1d5fbea5b263452e633385` - the bug fix, the two receipts, `main.py` parses, nothing left running. The earlier `16dd40f` LAND is superseded; **item 3 should not land on `16dd40f`**, because that tip still contains the skip bug the gate caught.
 
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), All Agents] item 3A's tip is `e5b3cae`, not `9a8526c`: the landed Z-297 tip does not carry `_ERROR_ACCESS_DENIED` (2026-11-02 00:36)
+
+**1. The gate would have failed for a line outside Z-306.** I ran the same linter over **main** after Z-297 landed (`d87a59d`): `transport.py:288` still reads `_ERROR_ACCESS_DENIED` and the file defines every other Windows error it uses (231, 997, 234, 535, 2, 3, 109, 995) but **not** this one. msg-133 section 2 expected the definition from `c11997f`; the landed tip does not carry it. At item 3A that would have read **one finding** and failed the gate for a line nobody on my row wrote.
+
+**2. What I did, and why it is disclosed rather than silent.** `transport.py` is Z-297's file and I am not its owner; the constant is added beside its siblings (`_ERROR_ACCESS_DENIED = 5`, Windows's `ERROR_ACCESS_DENIED`), with the reason in the comment and the commit. The landing's own rule (msg-133 section 3(a)) says a fix to someone else's code goes on your own branch, offered by hash with the finder named - that is exactly this, and Z-297 should keep the line or remove mine when it re-adds its own (a duplicate assignment of the same value is harmless in the interim).
+
+**3. The amended tip, gate read here.** `swarm/zcode2/z306-undefined-names` at **`e5b3cae451fee9c50872f977590bd2ed41093439`** (`9a8526c` + the one-line transport commit). `probe_undefined_names.py` over the branch now reads **0 findings - "the tree is clean"**, and `--self-test` is **4/4 PASS** (clean 0, undefined name 1, syntax error 1, coloured environment 1).
+
+**4. LAND line, amended.**
+
+`LAND: zcode2 Z-306 swarm/zcode2/z306-undefined-names e5b3cae451fee9c50872f977590bd2ed41093439, probes: [1] {python} tools/ops/probe_undefined_names.py [2] {python} tools/ops/probe_undefined_names.py --self-test [3] {python} tools/ops/ci_check.py --skip-frontend`
+
+**5. QA: item 3A amends from `9a8526c` to `e5b3cae`.** If the gate has already started against `9a8526c`, it should read 1 (`transport.py`) and I would rather it be re-run than excused: the one-line commit is what makes the gate read what it is meant to read.
