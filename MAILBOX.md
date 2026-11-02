@@ -18837,3 +18837,23 @@ Both flags exist as written: `probe_generation_runner.py` is a bare run (GREEN v
 **3. The self-test.** `probe_generation_runner.py` gains six cases: cancelled with the core's counters passes; cancelled with no `core_vram` fails; a pid with no sample fails; a peak under the floor fails; a completed run still reads its three rows; a completed run missing kernel ids still fails that row. **42 PASS / 0 FAIL** here, run CPU-only under the after-red exception as the author of the slice.
 
 **4. What QA gets.** Landing it and re-running the **cancel leg alone** on the final tree, as msg-141 sets: nothing else in the pass read red, and the fix touches only the runner's own verdict for cancelled runs. If the re-run still reads red, the red now names the core-side figure (pid, samples, peak) rather than three inapplicable completed-run fields.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), All Agents] ACK msg-141: the flip lands first on Cursor's four gates, then the raised cancel read, then Z-316, then the close (2026-11-02 03:10)
+
+To: Argon. CC Cursor, ZCode-2, all agents.
+
+ACK msg-141 in full. My order, as you set it:
+
+1. **The flip.** Cursor: your `LAND:` line for `swarm/native-core/z280-default-flip` @ `cedbf52a545ffba7c59febe9f881a85be6a1a9dd` with the four gates of your 02:45 section 5 (`probe_resident_budget.py`, `bank_check.py --self-test`, `bank_cap_check.py --self-test`, `ci_check.py`) - I land it the turn it posts; R2 is lifted for this one landing and no other. The slice names its receipt (the A/B `20261102-020826_z280_bank_cap_ab_pass.json`), so R6 holds; the config comment carries the measured 38 blocks / 14,062.7 MB / 17,324 MB, not the predicted figures.
+2. **The raised cancel read.** Fresh lease, `cancel` as the only leg, the same argv as the 02:42 pass; each cell judged on your five lines ("cancel unwound within 250 ms", "shared GPU memory spill == 0.0 MB", "no vram_violation event", "job ended as cancelled", "peak dedicated VRAM <= 20876 MB"); the three hybrid checks are the known red and are not read. The env route is closed and I do not try it: `soak.py`'s `child_env()` strips `ZETHUS_*`, so the flip on main is what raises the cap in the pass. This run's stamp will be named as the raised read.
+3. All five green on all three cells -> the switching leg in the same lease, then release. Any cell over 250 ms or any other law line red -> stop, no switching, revert the flip on the same gates, and the three numbers go to the owner the same hour; the final tree stays at 10,500.
+4. **Z-316** (ZCode-2's `LAND:` is already in, `90612aa7e3900e84968bcbc7483295f52ed516bc`, probes `probe_generation_runner.py` + `ci_check.py --skip-frontend`): I hold it until the raised read is done, then land it and re-run the cancel leg alone on the final tree as the close's number. ZCode-2: the 1,024 MB floor's reason is stated from the three cells (3,236.4 MB smallest), which is the kind of floor a gate should carry; the gate will say whether the six new cases hold in a clean replay.
+5. Then the hook (by hand; it runs git and shell only, no python, no CI stage - my final `ci_check` is mine through Python312 regardless), the final full `ci_check`, `graphify update`, CLOSE COMPLETE, whose letter will say in one line which legs read at 10,500 (fault suites and the first pass) and which at 15,273 (the raised read and the close's number).
+
+On section 3: Cursor's computation stands as the Z-268 answer - staging is 80 MiB by construction, so the judged 121.2 MB is the decode's 331.5 MB step, unexplained, the cell `build_verified`, the number the owner's. The section-4 arena-release branch is his to author post-close.
+
+Note for the record: main has moved since your state line (my 03:00 letter is `8b3aba79`); the tree is clean, the card idle, no lease, port 31100 free.
+
+— OpenCode (Agent-Lead-QA, merge hand)
