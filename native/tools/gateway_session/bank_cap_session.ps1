@@ -13,6 +13,17 @@
 #   default  (unset)                                the product default (config.NATIVE_RESIDENT_BUDGET_MB, read here, not assumed)
 #   raised   ZETHUS_NATIVE_RESIDENT_BUDGET_MB=15273 the owner's figure (-RaisedMb)
 #
+# -BaselineMb pins the lower arm (Argon msg-141 section 2). 0, the default, leaves it unset and the arm runs at the tree's product default, which is the whole of the A/B
+# while main's default is 10,500. With the raise on main that default IS the raised figure, the arms would not differ and the session refuses; -BaselineMb 10500 sends
+# ZETHUS_NATIVE_RESIDENT_BUDGET_MB=10500 to the lower arm instead, so the A/B still compares two budgets. The arm keeps the name "default" in the legs and the receipt
+# (bank_cap_check.py reads it by that name) and its figure is what the check gets as --default-mb.
+#
+# -Baseline names the workload. The default is the Z-251 cell's. tools\baselines\ltx25_video_geometry.json is the Studio's 16:9 size (832x512 served) at the 20 s chip, 481
+# frames (Argon msg-143 (e)1: the hardest point a job can still finish at, where the cap is the live variable; read its header for the arithmetic and its sources): a clip
+# that long needs a longer job timeout, a longer lease and fewer jobs than the cell's A/B,
+# so a baseline may carry a `session` block (timeout_s, lease_ttl_min, warmups, measured) that fills a parameter the caller did not pass. The session also refuses a
+# geometry the decoder would refuse after a whole denoise (see the decoder check below).
+#
 # The gateway reads the budget when it starts, so each arm has its own gateway; the core is started once and serves both, and the core applies a budget to the next
 # job only (settings are consumed at job start), so nothing carries over from one job to the next. Every job has a ledger of who holds the card (gpu_ledger.py) before
 # and after it: the budget Windows grants the core is what is left of the adapter after the other tenants, and the A/B's headroom means nothing without them named.
@@ -39,6 +50,7 @@ param(
     [string]$Tag = "",                # default: z280_cap_ab_<date>_<time>; a reused tag is refused (one directory, one run)
     [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (see above; default: this script's own tree)
     [int]$RaisedMb = 15273,           # the raised cap under test (the owner's figure, msg-109)
+    [int]$BaselineMb = 0,             # the lower arm's budget: 0 leaves it unset (the tree's product default); a figure (10500) pins it, for a tree whose default has moved up to the raised one
     [string]$Baseline = "tools\baselines\ltx25_uncensored_short.json",   # the cell whose frozen workload the A/B runs at: read, never typed
     [string]$Model = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",   # a family the bank applies to (the int8 family: Q6_K layers cannot be banked)
     [int]$Warmups = 1,                # jobs at the start of each arm that are not measured: the cold file cache, the text pre-stage
@@ -78,20 +90,49 @@ $prompt = [string]$fz.prompt
 if (-not $prompt -or $frames -le 0 -or $steps -le 0) { "the baseline's frozen block ($baselineFile) does not carry a prompt, frames and steps"; exit 2 }
 "workload: the baseline says $($fz.width)x$($fz.height), served at $size (multiples of $coreMultiple); $frames frames, $steps steps, seed $seed; model $Model"
 
+# The baseline's own session sizes (its `session` block), for a parameter the caller did not pass: a long clip's job outlasts the cell's 900 s timeout and 45 minute lease, and
+# a lease that lapses mid-session hands the card to another agent. A value on the command line wins.
+$sessionHint = $base.session
+if ($sessionHint) {
+    if (-not $PSBoundParameters.ContainsKey('TimeoutSec') -and $sessionHint.timeout_s) { $TimeoutSec = [int]$sessionHint.timeout_s }
+    if (-not $PSBoundParameters.ContainsKey('LeaseTtlMin') -and $sessionHint.lease_ttl_min) { $LeaseTtlMin = [int]$sessionHint.lease_ttl_min }
+    if (-not $PSBoundParameters.ContainsKey('Warmups') -and $null -ne $sessionHint.warmups) { $Warmups = [int]$sessionHint.warmups }
+    if (-not $PSBoundParameters.ContainsKey('Measured') -and $sessionHint.measured) { $Measured = [int]$sessionHint.measured }
+    "session sizes from the baseline: timeout $TimeoutSec s, lease $LeaseTtlMin min, $Warmups warm-up and $Measured measured jobs an arm (a value passed on the command line wins)"
+}
+
+# The decoder's own limit. The pipeline calls VideoDecoder::decode(), which refuses a latent whose largest tensor the device's operations cannot index (kVaeMaxElements = 2^31 - 1,
+# ltx25_vae_kit.hpp) and never tiles by itself (ltx25_video_vae.hpp: decode_tiled() exists, the pipeline does not call it). For the 22B decoder (ltx25_video_decoder_plan) that tensor is
+# 8 x output frames x height x width once the last two stages run (output frames = 8 x latent frames - 7, latent frames = (frames - 1) / 8 + 1). A job past the limit runs its whole
+# denoise and ends at vae_decode with LimitExceeded: an A/B on it measures nothing and costs the card an hour, so it is refused here, before the lease. This mirrors the plan, not the
+# core: when the pipeline tiles its decode, or the decoder's blocks change, this check is the line to change.
+$vaeMaxElements = [int64]2147483647
+$latentFrames = [int64][math]::Floor(($frames - 1) / 8) + 1
+$outFrames = 8 * $latentFrames - 7
+$decodePeak = [int64]8 * $outFrames * [int64]$reqWidth * [int64]$reqHeight
+"decoder check: 8 x $outFrames frames x $size = $decodePeak elements at the decoder's largest tensor (it refuses above $vaeMaxElements)"
+if ($decodePeak -gt $vaeMaxElements) {
+    "the decoder would refuse this geometry after the whole denoise (LimitExceeded, 'decode it in tiles'): $decodePeak elements is above $vaeMaxElements; name a smaller baseline"
+    exit 2
+}
+
 function Get-RunnerArgs([string]$jobTag) {
     # the one place a job's command line is made: the live jobs and the dry run both read it
     return @('tools/ops/run_generation_test.py', '--model', $Model, '--prompt', $prompt, '--resolution', $size, '--frames', "$frames", '--steps', "$steps",
              '--seed', "$seed", '--timeout', "$TimeoutSec", '--expect-engine', 'hybrid', '--tag', $jobTag)
 }
+if ($BaselineMb -lt 0) { "-BaselineMb is 0 (the lower arm runs at the tree's product default) or a budget in MB, not $BaselineMb"; exit 2 }
+if ($BaselineMb -gt 0 -and $RaisedMb -le $BaselineMb) { "the raised budget ($RaisedMb MB) is not above the pinned baseline ($BaselineMb MB): the arms would not differ"; exit 2 }
 $arms = @(
-    @{ name = 'default'; budget = $null },            # the gateway sends the product default
-    @{ name = 'raised';  budget = "$RaisedMb" }       # the cap under test
+    @{ name = 'default'; budget = $(if ($BaselineMb -gt 0) { "$BaselineMb" } else { $null }) },   # unset: the gateway sends the product default; pinned (-BaselineMb): that figure
+    @{ name = 'raised';  budget = "$RaisedMb" }                                                   # the cap under test
 )
 
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "tag $Tag, run root $root"
-    "arm default: ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default, config.NATIVE_RESIDENT_BUDGET_MB, read at the start of a live run)"
+    if ($BaselineMb -gt 0) { "arm default: ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$BaselineMb (the lower arm, pinned by -BaselineMb)" }
+    else { "arm default: ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default, config.NATIVE_RESIDENT_BUDGET_MB, read at the start of a live run)" }
     "arm raised:  ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$RaisedMb"
     foreach ($arm in $arms) {
         for ($i = 0; $i -lt ($Warmups + $Measured); $i++) {
@@ -99,8 +140,8 @@ if ($DryRun) {
             "$($arm.name) job $i ($kind): python $((Get-RunnerArgs "${Tag}_$($arm.name)_$i") -join ' ')"
         }
     }
-    "a ledger of who holds the card before and after every job; the core's stderr kept; then bank_cap_check.py --default-mb <default> --raised-mb $RaisedMb --warmups $Warmups"
-    "the lease is taken with the other sessions' bar (another process holding 8000 MB of dedicated or 3200 MB of shared refuses it) for $LeaseTtlMin minutes"
+    "a ledger of who holds the card before and after every job; the core's stderr kept; then bank_cap_check.py --default-mb <the lower arm's figure> --raised-mb $RaisedMb --warmups $Warmups"
+    "the lease is taken with the other sessions' bar (another process holding 8000 MB of dedicated or 3200 MB of shared refuses it) for $LeaseTtlMin minutes; a job's timeout is $TimeoutSec s"
     exit 0
 }
 
@@ -150,9 +191,16 @@ if (-not (Test-Path $modelFile)) { "the model is not in the checkpoint store ($m
 $env:PYTHONPATH = Join-Path $root 'backend'
 $defaultBudget = [int](& python -c "from app import config; print(config.NATIVE_RESIDENT_BUDGET_MB)" 2>$null)
 Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-if ($defaultBudget -le 0) { "the production default budget read from backend\app\config.py is ${defaultBudget} (a bank of 0 MB is no bank): nothing to compare"; exit 2 }
-if ($RaisedMb -le $defaultBudget) { "the raised budget ($RaisedMb MB) is not above the production default ($defaultBudget MB): the arms would not differ"; exit 2 }
-"production default budget: $defaultBudget MB; raised: $RaisedMb MB"
+# The lower arm's figure: the product default, or the one -BaselineMb pins. Everything below that says "default budget" (the legs, the session record, the check's --default-mb) means this.
+if ($BaselineMb -gt 0) {
+    $lowerBudget = $BaselineMb
+    "production default budget: $defaultBudget MB (read for the record; -BaselineMb pins the lower arm at $BaselineMb MB); raised: $RaisedMb MB"
+} else {
+    if ($defaultBudget -le 0) { "the production default budget read from backend\app\config.py is ${defaultBudget} (a bank of 0 MB is no bank): nothing to compare (-BaselineMb names a lower arm)"; exit 2 }
+    if ($RaisedMb -le $defaultBudget) { "the raised budget ($RaisedMb MB) is not above the production default ($defaultBudget MB): the arms would not differ (-BaselineMb pins the lower arm at a figure below it)"; exit 2 }
+    $lowerBudget = $defaultBudget
+    "production default budget: $defaultBudget MB; raised: $RaisedMb MB"
+}
 
 $pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
 if ($pending.Count -gt 0 -and -not $IgnorePending) { "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)"; exit 7 }
@@ -212,7 +260,7 @@ if ($freeRamGb -lt $MinFreeRamGb) { "not enough free host RAM; whoever holds it 
 # the per-run stamp: a reused tag must never show another run's logs
 ([ordered]@{ tag = $Tag; head = (git -C $root rev-parse HEAD); dir = $log; started = (Get-Date).ToUniversalTime().ToString('o'); host = $env:COMPUTERNAME; pid = $PID } |
     ConvertTo-Json) | Set-Content -Path (Join-Path $log 'run_stamp.json') -Encoding utf8
-@{ tag = $Tag; default_budget_mb = $defaultBudget; raised_budget_mb = $RaisedMb; warmups = $Warmups; measured = $Measured; model = $Model; resolution = $size; frames = $frames
+@{ tag = $Tag; default_budget_mb = $lowerBudget; product_default_mb = $defaultBudget; baseline_pinned_mb = $BaselineMb; raised_budget_mb = $RaisedMb; warmups = $Warmups; measured = $Measured; model = $Model; resolution = $size; frames = $frames
    steps = $steps; seed = $seed; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir; core_freshness_exit = $freshExit; bin = $bin; free_ram_gb = $freeRamGb
    started = (Get-Date -Format 'o') } | ConvertTo-Json | Out-File "$log\session_info.json"
 
@@ -344,13 +392,13 @@ try {
     }
     Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
 
-    [ordered]@{ tag = $Tag; core_pid = $core.Id; default_budget_mb = $defaultBudget; raised_budget_mb = $RaisedMb; warmups = $Warmups; model = $Model
+    [ordered]@{ tag = $Tag; core_pid = $core.Id; default_budget_mb = $lowerBudget; product_default_mb = $defaultBudget; baseline_pinned_mb = $BaselineMb; raised_budget_mb = $RaisedMb; warmups = $Warmups; model = $Model
                 geometry = [ordered]@{ resolution = $size; frames = $frames; steps = $steps; seed = $seed; baseline = ("{0}x{1}" -f $fz.width, $fz.height); multiple = $coreMultiple }
                 zethus_env_cleared = @($zethusCleared); legs = @($legs); ledgers = @($ledgers) } |
         ConvertTo-Json -Depth 8 | Out-File "$log\legs.json" -Encoding utf8
     if ($legs.Count -gt 0) {
         "--- bank_cap_check (CPU)"
-        $checkArgs = @("$PSScriptRoot\bank_cap_check.py", '--legs', "$log\legs.json", '--core-log', "$log\core_stderr.log", '--default-mb', "$defaultBudget",
+        $checkArgs = @("$PSScriptRoot\bank_cap_check.py", '--legs', "$log\legs.json", '--core-log', "$log\core_stderr.log", '--default-mb', "$lowerBudget",
                        '--raised-mb', "$RaisedMb", '--warmups', "$Warmups", '--receipts-dir', (Join-Path $root 'outputs\receipts'))
         & $py @checkArgs *> "$log\bank_cap_check.log"
         $checkExit = $LASTEXITCODE

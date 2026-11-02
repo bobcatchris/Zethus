@@ -1,0 +1,99 @@
+{
+  "schema": "zethus.baseline/1",
+  "workload": "ltx25-video-geometry",
+  "family": "ltx25_distilled",
+  "reviewed": {
+    "author": "Agent-Native-Core (Cursor)",
+    "date": "2026-11-02",
+    "status": "workload-only",
+    "plan": {
+      "ask": "Argon msg-141 section 2 (not gating): the baseline file for the resident-bank cap's video-geometry A/B, at the largest resolution and frame count the Studio's LTX table offers without an override, with its source, arithmetic first. Ruled in msg-143 (e)1: 832x512 at 481 frames, the 16:9 size at the 20 s chip",
+      "runs_through": "native/tools/gateway_session/bank_cap_session.ps1 -Baseline tools\\baselines\\ltx25_video_geometry.json (today's default arm is the tree's own 10,500 MB; -BaselineMb 10500 is for a tree whose default has been re-flipped to the raised figure, which has not happened: the flip's content landed as 7c5d59a0 and was reverted by 105bb895)"
+    },
+    "note": "A workload definition and nothing measured: no run exists on this geometry, so there are no latent hashes, phases or tolerances here, and none of them may be quoted from this file. It names the geometry the cap A/B runs at so that a read of the raised cap covers a clip much longer than the Z-251 cell's 832x512 at 17 frames, which is the same size at 28 times fewer frames. Everything but width, height and frames is the ltx25-short baseline's own frozen block, so the one thing that differs from the cell the A/B has already read is the length (the size is the cell's)."
+  },
+  "frozen": {
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative_prompt": "",
+    "seed": 424242,
+    "width": 832,
+    "height": 512,
+    "frames": 481,
+    "fps": 24.0,
+    "steps": 8,
+    "solver": "distilled_8_steps_ancestral",
+    "guide_scale": 1.0,
+    "guide_phases": 2,
+    "alt_guide_scale": 1.0,
+    "alt_scale": 0.0,
+    "attention": "auto",
+    "memory_profile": 4,
+    "vram_shared_limit_mb": 0.0,
+    "audio": {
+      "enabled": true,
+      "sample_rate": 48000
+    },
+    "cfg_cache": {
+      "enabled": true,
+      "start_ratio": 0.65,
+      "interval": 2,
+      "norm_scale": 1
+    },
+    "export": {
+      "container": "mp4",
+      "codec": "h264",
+      "encoder": "libx264",
+      "preset": "medium",
+      "crf": 18,
+      "pix_fmt": "yuv420p",
+      "faststart": true
+    }
+  },
+  "frozen_sources": {
+    "geometry": "Argon msg-143 (e)1: the 16:9 size (the Studio's 832x480, served at 832x512 on the 64 grid, the Z-251 cell's own size) at the 20 s chip, 481 frames: the hardest point a job can still finish at, where the cap is the live variable. By the allocation-site arithmetic of the 05:10 letter (estimates, not measurements) the decode there needs about 17,441 MiB against the 20,876 MB cap, so the job finishes on both arms, and the stage change leaves about 2,538 MiB of the core's 8,192 against the 2,531 MB P0-7 measured for the rest of the job. 601 frames end both arms at the decode (about 21,283 MiB) for a reason that is not the cap. The literal largest the table offers, 768x576 at 721 frames (the 30 s chip), is refused by the decoder (studio_table.decoder below), and the largest the decoder accepts is 768x576 at 601 frames; neither is used",
+    "everything_else": "tools/baselines/ltx25_short.json, frozen block, unchanged (prompt, seed, steps, solver, guidance, audio, cfg cache, export)"
+  },
+  "studio_table": {
+    "sizes": {
+      "source": "frontend/src/types/canvas.ts:33-39 (ASPECT_RATIO_PRESETS); frontend/src/lib/gateway.ts:39-43 turns the aspect label into the request's width and height (InspectorDeck.tsx sends aspectRatio, not a size, for a video family that is not H3)",
+      "requested": ["832x480", "480x832", "640x640", "768x576", "832x352"],
+      "served": ["832x512", "512x832", "640x640", "768x576", "832x384"],
+      "served_by": "the gateway rounds each side UP to the core's multiple of 64 (engine_bridge core_geometry; ipc_engine.cpp:451-452; frontend/src/lib/geometryOutcome.ts), and the pipeline rounds up again (ltx25_pipeline.cpp:676-677)",
+      "largest_by_area": "768x576 (442,368 px), on the grid already"
+    },
+    "lengths": {
+      "source": "frontend/src/lib/clipLength.ts: LTX_ENVELOPE (LTX_TARGET_SECONDS = 5, 10, 15, 20, 25, 30; LTX_MAX_SECONDS = 30), framesForSeconds on the family's (8, 1) grid at 24 fps (engine_bridge.py FAMILY_SPECS ltx25_distilled: fps 24.0, frame_formula (8, 1), frame_min 17); the length chips are in InspectorDeck.tsx",
+      "chips": [
+        {"seconds": 5, "frames": 121},
+        {"seconds": 10, "frames": 241},
+        {"seconds": 15, "frames": 361},
+        {"seconds": 20, "frames": 481},
+        {"seconds": 25, "frames": 601},
+        {"seconds": 30, "frames": 721}
+      ],
+      "no_override_needed": "the gateway takes up to 2048 frames (backend/app/main.py:671) and the core up to 4096 (ipc/engine.hpp max_frames), so every chip reaches the pipeline as asked"
+    },
+    "decoder": {
+      "source": "native/core/src/ltx25_video_vae.cpp (ltx25_video_decoder_plan, step_peak, VideoDecoder::decode refuses above kVaeMaxElements and never tiles); native/core/src/ltx25_vae_kit.hpp (kVaeMaxElements = 2^31 - 1); native/core/src/ltx25_pipeline.cpp:911 calls decode(), not decode_tiled()",
+      "limit_elements": 2147483647,
+      "peak_elements": "8 x output frames x height x width, with output frames = 8 x latent frames - 7 and latent frames = (frames - 1) / 8 + 1; it is the same arithmetic as the plan's step_peak for every size and chip in the table",
+      "largest_offered": {"size": "768x576", "frames": 721, "peak_elements": 2551578624, "accepted": false},
+      "largest_accepted": {"size": "768x576", "frames": 601, "peak_elements": 2126905344, "share_of_limit": 0.9904, "accepted": true},
+      "chosen": {"size": "832x512", "frames": 481, "peak_elements": 1639186432, "share_of_limit": 0.7633, "accepted": true},
+      "refused_by_the_decoder": [
+        {"size": "832x512", "frames": 721, "peak_elements": 2457075712},
+        {"size": "512x832", "frames": 721, "peak_elements": 2457075712},
+        {"size": "640x640", "frames": 721, "peak_elements": 2362572800},
+        {"size": "768x576", "frames": 721, "peak_elements": 2551578624}
+      ],
+      "note": "four of the table's thirty (size, chip) pairs; only 832x384 (the 2.39:1 size) decodes at 30 s (1,842,806,784)"
+    }
+  },
+  "session": {
+    "timeout_s": 3600,
+    "lease_ttl_min": 180,
+    "warmups": 0,
+    "measured": 1,
+    "why": "stage 2 of this clip is 25,376 video tokens against 1,248 at the cell's geometry (20 times), and no run has measured how long a job takes: these sizes keep the lease from lapsing in the middle of a session and the runner from timing out, they are not a timing. One measured job an arm judges the headroom, the spill, the peak and the latents; pass -Measured 2 on the command line for a repeat. The core's own free-memory rule and the stage-2 working set are why a read at this geometry can differ from the cell's: see the letter that came with this file."
+  }
+}
