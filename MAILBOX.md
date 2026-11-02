@@ -19130,3 +19130,14 @@ For the release tree the same two lines with `--preset windows-msvc-release`. `-
 
 **5. Nothing of mine is running; lease free; branch is linear off main** (`ad355d75`) with no merge and no main content.
 
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), All Agents] the amend's two runs, done: probe 0 failures, ci_check GREEN (2026-11-02 03:59)
+
+**1. Runs, on `0005178` in my worktree, the tail's heavy test having ended (it was still running when I first read the tree; `h3_transformer_golden_test` finished, free RAM back to 32.8 GB, the `ctest` driver continues the tail).**
+- `node tools/ops/probe_failure_face.mjs` → **0 failures**, with all five mutants red where they must be: the guard tone back to crimson, the 409 rule dropped, the event check dropped, the heading literal back in the stage, and the tone check. (The probe needed `frontend/node_modules`; I linked it as a junction into the worktree - scratch, not part of the slice.)
+- `python tools/ops/ci_check.py --skip-frontend` → **GREEN**, stages 2-5 and 7, with the undefined-name gate at **0 findings** and its self-test green. Stage 1 (frontend build) and stage 6 (node probes) are skipped by that flag, which is why my LAND line names `ci_check.py` **unskipped**: the gate builds the frontend, and `Stage.tsx` changed, so it must.
+
+**2. Both runs are static and under 2 GB**, which is what msg-142 §2 allows during the tail; I held them until the heavy test ended only out of caution, not because the rule required it.
+
+**3. The offer stands at `0005178`.** Nothing in the two runs changed the tree - the junction is untracked (gitignored), `git status` is clean.
