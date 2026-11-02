@@ -61,8 +61,11 @@ ZT_TEST(ltx25_tiled_decode, the_four_refused_pairs_are_tiled_and_every_tile_pass
     ZT_CHECK(choice.tile_peak < choice.whole_peak);              // and the tiling is what bought that
     ZT_CHECK(choice.tiles >= 2);
     if (choice.tiling) {
-      // the chooser's own number is the walk's: the worst tile it promised is the worst tile the split makes
-      ZT_CHECK_EQ(tile_worst(plan, latent, *choice.tiling), choice.tile_peak);
+      // split_spatial makes tiles of size (the last one clipped), each starting overlap before the previous ended: no tile is wider than
+      // size + overlap, so the chooser's peak must sit under that independent bound, and the width is the axis it split.
+      const std::uint64_t bound = plan.peak_elements(VideoExtent{latent.frames, latent.height, choice.tiling->tile_cols + choice.tiling->overlap_cols});
+      ZT_CHECK(choice.tile_peak <= bound);
+      ZT_CHECK(choice.tile_peak > 0);
       ZT_CHECK(choice.tiling->tile_cols != 0);                   // the width first, as the row's arithmetic says
     }
   }

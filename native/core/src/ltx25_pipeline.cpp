@@ -991,7 +991,6 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     if (!decoder) return component_error(std::move(decoder).take_error());
     VideoDecodeOptions decode_options;
     decode_options.cancel = component_cancel;
-    const VideoExtent latent_extent{latent_frames, h2, w2};
     // Z-319: the whole decode when it fits (every pair that ran before this change, bit for bit), a tiled one when it does not.
     const DecodeChoice decode_choice =
         decode_tiled_enabled() ? plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes) : DecodeChoice{};

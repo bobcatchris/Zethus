@@ -135,24 +135,6 @@ VideoDecoderPlan ltx25_video_decoder_plan();
 // no weights and no device, so a request can be judged by the very rule its decode will apply (ltx25_pipeline.hpp: check_decode_fits).
 Status check_decode_geometry(const VideoDecoderPlan& plan, VideoExtent latent);
 
-// ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)
-
-// What a latent of this extent needs: one decode (it fits), a tiled one (`tiling` engaged), or nothing (no tiling brings every tile's
-// plan under the limit). `whole_peak` is the whole decode's largest tensor; `tile_peak` the largest tile's, when a tiling is engaged.
-// Pure arithmetic on the plan: no weights, no device, so submit-time admission and the decode call read the same answer.
-struct DecodeChoice {
-  bool fits{true};                     // false: not even a tiling passes, and the refusal stands
-  std::optional<VideoTiling> tiling;   // engaged: decode in tiles with this
-  std::uint64_t whole_peak{0};         // VideoDecoderPlan::peak_elements of the whole extent
-  std::uint64_t tile_peak{0};          // the largest tile's peak_elements, 0 when the whole decode is used
-  std::uint32_t tiles{0};              // how many tiles the tiling makes (0 when the whole decode is used)
-};
-
-// The smallest tiling whose every tile passes `check_decode_geometry`, found by halving one axis at a time - the columns first (the width is
-// the axis every refused pair is over by under 1.2x), then the rows, then the frames - and `overlap` latent units at each seam. The bytes a
-// tile's peak costs are judged against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32.
-DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
-                               std::uint64_t peak_limit_bytes = 0);
 
 // --------------------------------------------------------------------------------------------------------------------- weights
 
@@ -205,6 +187,25 @@ struct VideoTiling {
   std::uint32_t tile_cols{0};
   std::uint32_t overlap_cols{0};
 };
+
+// ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)
+
+// What a latent of this extent needs: one decode (it fits), a tiled one (`tiling` engaged), or nothing (no tiling brings every tile's
+// plan under the limit). `whole_peak` is the whole decode's largest tensor; `tile_peak` the largest tile's, when a tiling is engaged.
+// Pure arithmetic on the plan: no weights, no device, so submit-time admission and the decode call read the same answer.
+struct DecodeChoice {
+  bool fits{true};                     // false: not even a tiling passes, and the refusal stands
+  std::optional<VideoTiling> tiling;   // engaged: decode in tiles with this
+  std::uint64_t whole_peak{0};         // VideoDecoderPlan::peak_elements of the whole extent
+  std::uint64_t tile_peak{0};          // the largest tile's peak_elements, 0 when the whole decode is used
+  std::uint32_t tiles{0};              // how many tiles the tiling makes (0 when the whole decode is used)
+};
+
+// The smallest tiling whose every tile passes `check_decode_geometry`, found by halving one axis at a time - the columns first (the width is
+// the axis every refused pair is over by under 1.2x), then the rows, then the frames - and `overlap` latent units at each seam. The bytes a
+// tile's peak costs are judged against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32.
+DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
+                               std::uint64_t peak_limit_bytes = 0);
 
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width
