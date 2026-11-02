@@ -754,9 +754,11 @@ def self_test() -> int:
         # the session script's own plan, from its -DryRun (no lease, no process, no file): the command lines, held to the plan this checker judges
         shell = shutil.which("pwsh") or shutil.which("powershell")
 
-        def dry_run(extra: list[str], env: dict | None = None) -> tuple[int, str]:
+        def dry_run(extra: list[str], env: dict | None = None, run_root: Path | None = None) -> tuple[int, str]:
             proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "prestage_session.ps1"),
-                                   "-Tag", "dryrun_selftest", "-DryRun"] + extra, capture_output=True, text=True, timeout=180, cwd=str(ROOT),
+                                   "-Tag", "dryrun_selftest", "-DryRun"] + extra
+                  + (["-RunRoot", str(run_root)] if run_root is not None else []),
+                   capture_output=True, text=True, timeout=180, cwd=str(ROOT),
                                   env={**os.environ, **(env or {})})
             return proc.returncode, proc.stdout
 
@@ -876,6 +878,21 @@ def self_test() -> int:
         _gone = pin_config_budget((Path(_ptmp) / "absent.py",))
         verdict("Z-312 pin: an unreadable config is refused, and says so",
                 bool(_gone) and "no readable source" in _gone[0], str(_gone))
+
+    # Z-331: the check must test the tree it runs in. A temp directory is enough to prove the
+    # MECHANISM, because -RunRoot is what the script reports about: with it, the dry run names the
+    # tree under test (and refuses for that tree's reasons); without it, it names whichever tree the
+    # script defaults to. That is exactly the defect - a gate reading another tree's config - and
+    # the second case is the mutant that restores the old default.
+    import tempfile as _tf
+    with _tf.TemporaryDirectory(dir=str(ROOT / "Temp")) as _tree:
+        _tree_path = Path(_tree).resolve()
+        _code, _out = dry_run([], run_root=_tree_path)
+        verdict("Z-331: -RunRoot makes the dry run report on the tree under test",
+                str(_tree_path) in _out, f"exit {_code}; first lines: {_out.splitlines()[:3]}")
+        _code_old, _out_old = dry_run([])
+        verdict("MUTANT: without -RunRoot the same run reports on another tree, so the case above discriminates",
+                str(_tree_path) not in _out_old, f"first lines: {_out_old.splitlines()[:3]}")
 
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
