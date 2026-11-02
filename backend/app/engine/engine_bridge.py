@@ -56,7 +56,7 @@ __all__ = [
     "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
     # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
-    "RouteDecision", "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
+    "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
     "stamp_preset_record", "stamp_geometry_record", "core_geometry", "CORE_SIZE_SNAP",
     # Z-306: RouteDecision, NativeCoreUnavailable, JobCancelled, JobFailed and JobRejected are the ipc package's
     # classes (routing.py, protocol.py, native_client.py); this module raises them through lazy imports inside the

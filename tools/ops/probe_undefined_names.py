@@ -11,8 +11,8 @@ with an explicit exclusion list (each exclusion named with its reason) and the f
 
     python -m ruff check --isolated --no-cache --select E9,F63,F7,F82 <roots>
 
-Exit codes: 0 clean, 1 findings (printed one per line), 2 the linter is not installed (the gate cannot judge, and says so
-rather than passing silently).
+Exit codes: 0 clean, 1 findings (printed one per line), 2 the linter is not installed or did not run to a verdict (the
+gate cannot judge, and says so rather than passing silently).
 
     python tools/ops/probe_undefined_names.py
     python tools/ops/probe_undefined_names.py --self-test      # proves the gate can fail, on a scratch tree
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -45,25 +44,28 @@ EXCLUDED = (
 )
 
 
-def ruff_cmd(paths: list[str], exclude: list[str]) -> list[str]:
-    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", RUFF_SELECT, "--output-format", "concise"]
+def ruff_cmd(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> list[str]:
+    cmd = [sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", RUFF_SELECT, "--output-format", "concise", *extra]
     for ex in exclude:
         cmd += ["--exclude", ex]
     return cmd + paths
 
 
-def findings(paths: list[str], exclude: list[str]) -> tuple[int, list[str], str]:
-    """(exit code, finding lines, stderr). 2 means the linter is not installed."""
+def findings(paths: list[str], exclude: list[str], extra: tuple[str, ...] = ()) -> tuple[int, list[str], str]:
+    """(exit code, finding lines, stderr). 2 means the linter is not installed or gave no verdict."""
     try:
-        proc = subprocess.run(ruff_cmd(paths, exclude), cwd=str(ROOT), capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(ruff_cmd(paths, exclude, extra), cwd=str(ROOT), capture_output=True, text=True, timeout=600)
     except Exception as exc:                                      # noqa: BLE001 - the gate says why it cannot judge
         return 2, [], f"{type(exc).__name__}: {exc}"
-    # a finding is "<path>:<line>:<col>: <code> <message>"; the linter also prints summaries ("All checks passed!",
-    # "Found 3 errors") that are not findings and must not read as one.
+    # a finding is "<path>:<line>:<col>: <code> <message>", or "<path>:<line>:<col>: invalid-syntax: <message>" for a file
+    # that does not parse (a syntax error carries no rule code, and it is the E9 class this gate exists for); the linter
+    # also prints summaries ("All checks passed!", "Found 3 errors") that are not findings and must not read as one.
     import re as _re
-    finding = _re.compile(r"^.+\.py:\d+:\d+: [A-Z]\d+ ")
+    finding = _re.compile(r"^.+\.py:\d+:\d+: (?:[A-Z]\d+ |invalid-syntax: )")
     lines = [line for line in (proc.stdout or "").splitlines() if finding.match(line)]
-    if proc.returncode not in (0, 1):
+    # `python -m ruff` with no ruff installed exits 1 ("No module named ruff") with no finding on stdout, so a 1 with no
+    # finding line is the linter failing to run, not the tree failing the gate: it reads 2 and carries what the linter said
+    if proc.returncode not in (0, 1) or (proc.returncode == 1 and not lines):
         return 2, lines, (proc.stderr or proc.stdout or "").strip()[-300:]
     return proc.returncode, lines, ""
 
@@ -72,17 +74,29 @@ def self_test() -> int:
     """Prove the gate bites: a scratch tree with one undefined name must read 1 and name it; a clean one must read 0."""
     with tempfile.TemporaryDirectory(prefix="z306_selftest_") as tmp:
         base = Path(tmp)
+        # The scratch tree sits wherever TEMP points, and the repo's convention pins that to Temp/, which .gitignore lists.
+        # A linter that honours a parent ignore file can skip the files below an ignored directory: the dirty file would
+        # then be invisible and the self-test would fail where it should pass. Ignore files are not consulted for this
+        # scratch scan, so the result does not depend on where TEMP is; the scan of the real tree keeps the default.
+        scratch_only = ("--no-respect-gitignore",)
         (base / "clean.py").write_text("import os\n\n\ndef f():\n    return os.getcwd()\n", encoding="utf-8")
-        code, lines, err = findings([str(base)], [])
+        code, lines, err = findings([str(base)], [], scratch_only)
         ok_clean = code == 0 and not lines
         (base / "dirty.py").write_text("def f():\n    return undefined_name_here\n", encoding="utf-8")
-        code, lines, err = findings([str(base)], [])
+        code, lines, err = findings([str(base)], [], scratch_only)
         ok_dirty = code == 1 and any("undefined_name_here" in line for line in lines)
+        dirty_lines, dirty_err = lines, err
+        # a file that does not parse is the E9 class too, and the linter prints it with no rule code ("invalid-syntax: ...")
+        (base / "bad.py").write_text("def f(:\n    return 1\n", encoding="utf-8")
+        code, lines, err = findings([str(base)], [], scratch_only)
+        syntax_lines = [line for line in lines if "invalid-syntax" in line]
+        ok_syntax = code == 1 and bool(syntax_lines)
         print(f"[{'PASS' if ok_clean else 'FAIL'}] a clean scratch tree reads 0")
-        print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {lines[:1]}")
-        if not (ok_clean and ok_dirty) and err:
-            print(f"        linter said: {err}")
-        return 0 if (ok_clean and ok_dirty) else 1
+        print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {dirty_lines[:1]}")
+        print(f"[{'PASS' if ok_syntax else 'FAIL'}] a file that does not parse reads 1 and is named: {syntax_lines[:1]}")
+        if not (ok_clean and ok_dirty and ok_syntax) and (dirty_err or err):
+            print(f"        linter said: {dirty_err or err}")
+        return 0 if (ok_clean and ok_dirty and ok_syntax) else 1
 
 
 def main() -> int:
@@ -100,7 +114,7 @@ def main() -> int:
     excluded = [path for path, _ in EXCLUDED]
     code, lines, err = findings([str(ROOT / root) for root in ROOTS], excluded)
     if code == 2:
-        print(f"[undefined-names] the linter is not installed, so the gate cannot judge: {err}")
+        print(f"[undefined-names] the linter is not installed or did not run to a verdict, so the gate cannot judge: {err}")
         return 2
     if args.json:
         print(json.dumps({"select": RUFF_SELECT, "roots": list(ROOTS), "excluded": {p: why for p, why in EXCLUDED},
