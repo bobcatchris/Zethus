@@ -977,6 +977,10 @@ def section_z185_text_cache() -> None:
           and h3_second["text_token_tags_path"].endswith("text_token_tags.safetensors")
           and staging.read_safetensors(h3_second["text_token_tags_path"])["token_tags"].shape
           == (1, 6))
+    check("the H3 receipt carries the commit's evicted, cap and bytes on a miss and none of them on a hit (the keys the LTX path carries, Z-197)",
+          {"evicted", "cap", "bytes"} <= set(h3_first["staging"]["text_cache"])
+          and not ({"evicted", "cap", "bytes"} & set(h3_second["staging"]["text_cache"])),
+          json.dumps({"miss": h3_first["staging"]["text_cache"], "hit": h3_second["staging"]["text_cache"]}))
     # a different conditioning presentation invalidates (the encoder sees a different image)
     other = dict(base, conditions=[{**base["conditions"][0],
                                     "presentation": np.ones((1, 30, 52, 3), "<f4")}])
@@ -1734,12 +1738,16 @@ def section_z197_c1() -> None:
     sweep_job = {'model_id': 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot',
                  'negative_prompt': '', 'steps': 8, 'seed': 3}
     keys = []
+    receipts = []
+    disk_after = []
     try:
         for index in range(3):
             out = engine_bridge.hybrid_prestage(
                 {**sweep_job, 'job_id': f'sweep_{index}', 'prompt': f'sweep prompt {index} {time.time_ns()}'},
                 emit=None, encode=big_encode, flush=lambda note=None: {}, staging_root=sweep_root)
             keys.append(out['staging']['text_cache']['key'])
+            receipts.append(dict(out['staging']['text_cache']))
+            disk_after.append(sum(f.stat().st_size for f in (sweep_root / 'Temp' / 'ipc_text_cache').rglob('*') if f.is_file()))
     finally:
         os.environ.pop('ZETHUS_TEXT_CACHE_MB', None)
     sweep_base = sweep_root / 'Temp' / 'ipc_text_cache'
@@ -1749,6 +1757,14 @@ def section_z197_c1() -> None:
     check('a seed sweep through the real path stays under the cap, and the entry it just wrote survives',
           len(entries) >= 1 and live <= cap8 and (sweep_base / 'ltx25_distilled' / keys[-1]).is_dir(),
           _json.dumps({'entries': len(entries), 'live_bytes': live, 'cap': cap8}))
+    # Z-197's card leg judges these off the receipt, so the worker's own figures must be on it and must be true
+    check("a miss's receipt carries the worker's own cap and the bytes the cache held once the commit was done (the card leg reads them, not an environment variable)",
+          len(receipts) == 3 and all(r.get('cap') == cap8 and r.get('bytes') == disk for r, disk in zip(receipts, disk_after)),
+          _json.dumps({'receipts': receipts, 'disk': disk_after}))
+    check("a miss's receipt names the entries its commit evicted, and they are gone from disk",
+          sum(len(r.get('evicted') or []) for r in receipts) >= 2
+          and all(not Path(p).exists() for r in receipts for p in (r.get('evicted') or [])),
+          _json.dumps([r.get('evicted') for r in receipts]))
     shutil.rmtree(sweep_root, ignore_errors=True)
 
 def section_z290_attention() -> None:

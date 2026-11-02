@@ -2729,6 +2729,14 @@ def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | No
     return receipts
 
 
+def _text_cache_receipt(facts: dict) -> dict:
+    """What a commit puts on the job's receipt (Z-197): the entries it pushed out, the byte budget the worker
+    itself applied, and the bytes the cache held once the commit was done. A card run judges the cap off these,
+    so it reads the worker's own figures and trusts no variable on either side of the process boundary. `bytes`
+    is None when the commit could not count (a cache that cannot be written reports no count rather than a zero)."""
+    return {"evicted": list(facts.get("evicted") or []), "cap": facts.get("cap"), "bytes": facts.get("bytes")}
+
+
 def _text_cache_commit(cache_dir, staging_dir, files: dict) -> dict:
     """Link freshly staged files (name -> receipt block with sha256/shape/bytes, paths
     pointing at the staging copies) into the cache, record the entry's meta.json, and bring
@@ -3098,8 +3106,8 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
             cache_files["negative_text_hidden_states"] = result["staging"]["negative_text_hidden_states"]
         # the entry is complete: link the staged files into the cache (best effort)
         if cache_on:
-            result["staging"]["text_cache"]["evicted"] = _text_cache_commit(
-                cache_dir, directory, cache_files)["evicted"]
+            result["staging"]["text_cache"].update(_text_cache_receipt(
+                _text_cache_commit(cache_dir, directory, cache_files)))
     kept = (directory / "manifest.json")
     kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
     # stage first, then free: the core is handed the job only after the VRAM is back.

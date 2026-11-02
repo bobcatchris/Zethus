@@ -493,9 +493,10 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # the entry is complete: link the staged text pair into the cache (best effort,
     # Z-185 commit 2) - the noise tapes and conditioning latents are per-job, never cached
     if cache_on and cached is None:
-        engine_bridge._text_cache_commit(cache_dir, directory,
-                                         {"text_hidden_states": staged["staging"]["text_hidden_states"],
-                                          "text_token_tags": staged["staging"]["text_token_tags"]})
+        staged["staging"]["text_cache"].update(engine_bridge._text_cache_receipt(
+            engine_bridge._text_cache_commit(cache_dir, directory,
+                                             {"text_hidden_states": staged["staging"]["text_hidden_states"],
+                                              "text_token_tags": staged["staging"]["text_token_tags"]})))
     # the route's own split, not a hardcoded subset (Cursor 17:50 item A): the
     # dispatch runs the VAE post-stage only for the components this list names
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
