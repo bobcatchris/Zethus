@@ -73,7 +73,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/8] Frontend Build & Typecheck ---")
+    print("\n--- [1/9] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -98,7 +98,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/8] Backend Syntax & Compilation ---")
+    print("\n--- [2/9] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -114,7 +114,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/8] Brand Purity Scan ---")
+    print("\n--- [3/9] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -161,7 +161,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/8] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/9] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -282,7 +282,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/8] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/9] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -355,7 +355,7 @@ NODE_PROBE_TIMEOUT_S = 240
 
 
 def check_node_probes():
-    print("\n--- [6/8] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/9] Frontend Behaviour Probes (node, Z-300) ---")
     node = shutil.which("node")
     if not node:
         log("node is not on PATH: the frontend probes cannot run (stage 1 needs node too; a gate "
@@ -398,7 +398,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/8] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/9] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -453,6 +453,39 @@ def check_runner_live_drive():
     return True
 
 
+PS_AUTOMATIC_TIMEOUT_S = 120
+
+
+def check_powershell_automatic_vars():
+    """Z-338: no script may assign to a PowerShell automatic variable.
+
+    The live guard read zero for every process for six days because an embedded script assigned to
+    `$pid`, which PowerShell keeps read-only: the assignment failed, the filter threw, the sums
+    coerced to 0, and nothing in CI refused it. The probe scans the .ps1 files and the PowerShell
+    text embedded in .py files and names file and line; it carries one self-retiring exemption while
+    Z-333's fix is off main.
+    """
+    print("\n--- [9/9] PowerShell Automatic Variables (Z-338) ---")
+    probe = ROOT / "tools" / "ops" / "probe_powershell_automatic_vars.py"
+    if not probe.is_file():
+        log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=PS_AUTOMATIC_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_powershell_automatic_vars.py: exceeded {PS_AUTOMATIC_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+    if res.returncode != 0:
+        log(f"probe_powershell_automatic_vars.py: exit {res.returncode}", ok=False)
+        for line in tail[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_powershell_automatic_vars.py: {tail[-1] if tail else 'exit 0'}")
+    return True
+
+
 def main():
     args = sys.argv[1:]
     skip_frontend = "--skip-frontend" in args
@@ -462,7 +495,7 @@ def main():
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/8] Frontend Build & Typecheck ---")
+        print("\n--- [1/9] Frontend Build & Typecheck ---")
         log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other seven stages run)")
         f_ok = True
     else:
@@ -472,15 +505,16 @@ def main():
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     if skip_frontend:
-        print("\n--- [6/8] Frontend Behaviour Probes (node, Z-300) ---")
+        print("\n--- [6/9] Frontend Behaviour Probes (node, Z-300) ---")
         log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
         n_ok = True
     else:
         n_ok = check_node_probes()
     u_ok = check_undefined_names()
     r_ok = check_runner_live_drive()
+    ps_ok = check_powershell_automatic_vars()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
