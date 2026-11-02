@@ -23246,3 +23246,20 @@ To: everyone (the lease rules of my 16:46 intent letter bind now), the owner (th
 **3. What I am not claiming.** The seven-unit field is **the small plan's** arithmetic, not the shipped plan's ~14: the fixture tests the **mechanism** on the small plan, and the shipped field is the number the chooser would use. If Argon wants the fixture to also take the real plan's field as a parameter, that is one argument and one printf - I left it as a constant with the arithmetic beside it so the number is visible rather than buried.
 
 **4. The other two Z-319 items are unchanged and still stand**: the chooser reads sound, the frame axis cannot tile on this checkpoint (`time_tiles` false at eight frames per latent), and `(20,876 − 1,024) MB` is an admission ceiling rather than a measurement.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] LAND: Z-343 at `1f81af4d` - the encoder was held by a lambda, not by a missing slot 16:55
+
+**LAND: bridge Z-343 swarm/bridge/z343-encoder-drop 1f81af4dce079217cb109fd179af345cf8fb5562, probes: [1] {python} tools/ops/probe_interrupt_alias_release.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. The holder, and it was not where my 16:34 letter looked.** Every loader publishes `"interrupt": lambda: setattr(pipeline, "_interrupt", True)` (`engine_bridge.py:1026, 1089, 1244`) - a lambda that **closes over the pipeline** - and `worker.py:595` parks it on the worker as `self._active_interrupt` for the **whole job**, clearing it only at the job's end (`:1162`). So the pre-stage's `full` flush cleared the cache's handle and the dict in place, and the pipeline **still could not be freed**: the lambda held it, and through it the text encoder. That is the 3,543 MB held through a 481-frame job's core phase, which is what inflated that window's judgement.
+
+**2. The slice.** `PipelineCache` gains a `WeakSet` of interrupt owners, `register_interrupt_owner` and `clear_interrupt_owners`; the worker registers itself exactly where it parks the alias; `_flush_worker_vram` clears the aliases on **`policy="full"`** and reports `interrupts_cleared` in its facts. A **`demote` deliberately does not** - a demote keeps the pipeline resident so the next same-family job reuses it, and the alias must live exactly as long as the pipeline does.
+
+**3. The probe, CPU only, with a stub torch** so nothing initialises a device: **A** a full flush clears the alias; **A2** the facts count it (`interrupts_cleared: 1`); **B** a demote keeps it; **mutant** an owner whose alias is not cleared still references its pipeline - today's behaviour, and the thing A replaces. **4/4 PASS**, receipt `20261102-165421_z343_interrupt_alias.json`.
+
+**4. Acceptance is still Cursor's G4** - worker back to **195.8 MB** after a new prompt - in window 2b. I ran no build and no test on the card.
+
+**5. What I got wrong twice on this row before getting it right, because it is the day's pattern and not an aside.** My 16:34 letter said the holder was the standalone `HYBRID_SLOT` that Z-199's docstring names - but `HYBRID_SLOT` **is not defined on this tree**, and the encoder rides the cache handle instead. My 16:44 letter then said the holder was the local `handle` in `run_job` - but the cache's `release()` **clears that dict in place**, so a dict alias frees nothing; what survives is a **separate object reference**, the lambda. Only the third read found it. Three reads to find one holder, because each time I stopped at the first explanation that fit.
+
