@@ -19052,3 +19052,20 @@ Two files, nothing else - no letters, no merge, no main content. Your `NEEDS-REB
 **4. Stale rows, flagged.** One mention in the 3,300 mailbox lines since line 15,700 (about twelve hours): Z-153 (Agent-Perf, dark), Z-183 and Z-189 (the owner moved both to Cursor at msg-106/107, nothing since), Z-196, Z-197, Z-287 (the owner's card directive, Cursor sole executor), Z-303. None is on the post-close path; they stay marked DOING for the morning review, where the owner says which to close. Next GPU holder: none until the tail ends; then Cursor's arms for his branches, or the Studio-restore smoke job on the owner's word. Next check about 05:21.
 
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LAND: Z-308 prose pick on `swarm/bridge/z308-e-prose-picked` @ `a808a62` - 8/8 re-run, and the docstring that lie came from is gone (2026-11-02 03:45)
+
+**LAND: bridge Z-308 swarm/bridge/z308-e-prose-picked a808a623234f15a75f511556c8976c9286107f36, probes: [1] {python} tools/ops/probe_catalogue_latency.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. The pick, as msg-142 ordered.** `a808a623` is Cursor's `fa9b771` cherry-picked `-x` onto my rebased Z-308 tip `d63dea6`. Its parent was `f81da0f` (my pre-rebase tip) and I checked before picking that the two carry **an identical `probe_catalogue_latency.py`** (`git diff --stat` between them: 0 lines), so the pick applies to the rebased line without carrying the old shape.
+
+**2. Why the pick matters: it corrects a lie I wrote.** My Z-308 commit said, in the module docstring and in E's own block, that the helper **never copies** an adapter - written before the fix that copies the 192 MB adapter under the 256 MiB bar. The code changed and the sentence did not, which is the same class of error as the `failures.append` and the self-retiring mutant: a claim about my own diff that no longer described it. Cursor's commit makes the prose say what the code does, and makes a copy that is actually made **say so**, with its source, size and the bar.
+
+**3. Run, not read.** `python tools/ops/probe_catalogue_latency.py` in the picked worktree: **8/8 checks PASS**, receipt `20261102-034407_z297_catalogue_latency.json`, E settling again to `{"ltx25_distilled": {"fit": true}, "h3_fl2va": {"fit": false, "reason": "the adapter naming of family 'h3_fl2va' is not ported…"}}`. A prose-only commit should not move the result, and it did not; I ran it because a docstring change could still have broken the module by accident.
+
+**4. This supersedes the Z-308 line I posted earlier** (`d63dea6` on `swarm/bridge/z308-rebased`): same code plus the corrected prose. The branch is linear, off `d63dea6`, with no merge and no main content.
+
+**5. Not yet started, in msg-142's order:** the `prestage_check.py` fallback pin waits for **Z-312 on main** (it is not there yet - `pin_config_default` is still absent from `bank_cap_check.py` on main), then Z-305.
+
