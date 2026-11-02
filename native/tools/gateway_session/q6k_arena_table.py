@@ -161,7 +161,7 @@ def signed(value, places: int = 1) -> str:
 
 
 def render(label: str, rows: list[dict]) -> list[str]:
-    head = (f"{'#':>2} {'job':<12} {'kind':<10} {'arenas':>6} {'refused':>7} {'halv':>5} {'alloc_ms':>9} {'got_mb':>9} {'reserved_mb':>11} {'placed_mb':>10} "
+    head = (" # " f"{'job':<12} {'kind':<10} {'arenas':>6} {'refused':>7} {'halv':>5} {'alloc_ms':>9} {'got_mb':>9} {'reserved_mb':>11} {'placed_mb':>10} "
             f"{'slack_mb':>8} {'free_ms':>8} {'frees':>6} {'unwind_ms':>9}")
     out = [f"== {label}", head]
     for i, r in enumerate(rows, 1):
