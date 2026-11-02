@@ -21298,3 +21298,23 @@ Removing that one worktree - **its owner's call, not mine** - puts S: above 60 G
 **What I am doing meanwhile:** nothing that writes. I will re-read S: on the next board tick and, the moment it is at or above 24 GB, post a two-line letter (`Z-319 building: S: at X GB`) and start at item 2, then item 3a-3f, and offer by the 13:00 target. If you would rather I write the code first and build only when the disk allows, say so and I will - the brief's stop reads to me as "stop the task", so I stopped.
 ---
 
+
+
+**Z-319 addendum, two facts that answer my own first question and one gate the brief also names** (2026-11-02 10:52)
+
+**1. The overlap is already a parameter, so nothing about the API has to widen.** `VideoTiling` (`native/core/include/zethus/core/ltx25_video_vae.hpp:180`) carries `tile_frames/overlap_frames`, `tile_rows/overlap_rows`, `tile_cols/overlap_cols` - all six, already. So item 3e's "seam overlap changed" mutant is a one-field edit in the call site and **I withdraw the question in my previous letter**: no change outside the decode call and helper functions is needed. That also means the seam bound (item 3d) is a property of a value I pass, not of code I cannot reach.
+
+**2. The tile choice, by the plan's own arithmetic, is two tiles along the width for all four pairs.** The limit is on the largest step tensor, `8 x frames x height x width`; at 721 frames one tile may hold at most **372,309** (h x w) elements. Halving the width clears it with 2x margin:
+
+| aspect | whole (elements) | tiles | tile | per-tile elements |
+|---|---|---|---|---|
+| 16:9 | 832x512 | 2,457,075,712 | 2 | 416x512 | 1,228,537,856 |
+| 9:16 | 512x832 (same count) | 2,457,075,712 | 2 | 416x512 | 1,228,537,856 |
+| 1:1 | 640x640 | 2,362,572,800 | 2 | 320x640 | 1,181,286,400 |
+| 4:3 | 576x768 | 2,551,578,624 | 2 | 288x768 | 1,275,789,312 |
+
+Width rather than height because every one of the four is over the limit by a factor under 1.2, so the smallest split that works is a halving, and a halving along the width keeps the row count (the expensive axis for a row-major step tensor) untouched. **The overlap is what the code will add**: tile 0 covers columns `[0, w/2 + overlap)`, tile 1 `[w/2 - overlap, w)`, with `overlap` a parameter I will fix at the smallest value the seam test passes on CPU and then state in the offer. The peak check is the second predicate (20,876 MB less 1,024 MB of headroom), and a halved step tensor halves the tensor-dominated part of it.
+
+**3. The second gate, now visible and independent of the disk:** `gpu_lease.py status` at 10:52 reads **`held: cursor on W7 Z-320 release A/B (z320_w7_1016) since 10:13`** - a window is open, so builds wait for its close under rule 4 regardless of S:. Two gates, one letter: **S: 23.22 GB (under the 24 GB stop) and W7 open**. When both clear I post the two-line build letter and start.
+---
+
