@@ -110,8 +110,15 @@ export function advanceJobProgress(
 
   const announcedPass = finite(sample.passNo ?? NaN) && (sample.passNo ?? 0) > 0 ? Math.floor(sample.passNo!) : 0;
   const restarted = current.lastStep > 0 && step < current.lastStep;
+  const totalChanged = total > 0 && current.passTotal > 0 && total !== current.passTotal;
+  // A new pass means a counter that restarted under a new name - not merely a new name. The native core reports
+  // the whole job on one counter (`total_steps` 11, `step` 0..11 across both stages, ZCode-1's Z-342 addendum),
+  // so a `pass_no` that advances while the step keeps climbing is the same pass seen from further on; treating it
+  // as a new one would add 11 to the denominator and read 19/22.
   const newPass =
-    (announcedPass > 0 && announcedPass > current.pass) || (announcedPass === 0 && restarted);
+    announcedPass > 0
+      ? announcedPass > current.pass && (restarted || totalChanged)
+      : restarted;
 
   const doneSteps = newPass ? current.doneSteps + (current.passTotal > 0 ? current.passTotal : current.lastStep) : current.doneSteps;
   const pass = newPass ? (announcedPass > 0 ? announcedPass : current.pass + 1) : current.pass;

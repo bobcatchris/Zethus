@@ -107,7 +107,26 @@ function runChecks(L, D) {
   }
   check("a single-pass job still reads step/total", Math.abs(single.fraction - 1) < 1e-9 && single.pass === 1);
 
-  // a wire that sends no pass_no: the restart itself must be recognised
+  // the native core's shape (ZCode-1's Z-342 addendum): one counter for the whole job, total_steps 11, step
+  // running 0..11 across both stages, post-denoise phases at 11 of 11. A pass_no that advances on a step that
+  // keeps climbing must NOT be read as a new pass, or the denominator becomes 22.
+  let core = L.JOB_PROGRESS_IDLE;
+  const coreFractions = [];
+  for (let step = 0; step <= 11; step += 1) {
+    core = L.advanceJobProgress(core, "job-core", {
+      status: "denoising",
+      phase: step >= 8 ? "Stage 2" : "Denoising",
+      passNo: step >= 8 ? 2 : 1,
+      step,
+      totalSteps: 11,
+    });
+    coreFractions.push(core.fraction);
+  }
+  check("the core's whole-job counter is read as one pass", core.pass === 1, `got ${core.pass}`);
+  check("and it climbs 0 to 11 of 11 without a 22 denominator", coreFractions.every((f, i) => Math.abs(f - i / 11) < 1e-9), JSON.stringify(coreFractions));
+  check("the core's last step is the whole job", Math.abs(core.fraction - 1) < 1e-9, `got ${core.fraction}`);
+
+  // a counter restart with no pass_no is still a new pass
   let noPass = L.JOB_PROGRESS_IDLE;
   for (const p of packets({ passNo: false })) noPass = L.advanceJobProgress(noPass, "job-481b", p);
   check("a counter restart with no pass_no is still a new pass", noPass.pass === 2, `got ${noPass.pass}`);
@@ -238,6 +257,12 @@ const mutants = [
     find: '  const suffix = multiPass ? " (this pass)" : "";',
     replace: '  const suffix = "";',
     expect: "the wire's ETA is labelled as this pass on a two-stage job",
+  },
+  {
+    name: "a pass_no alone treated as a new pass (the core's continuous counter doubled)",
+    find: "      ? announcedPass > current.pass && (restarted || totalChanged)",
+    replace: "      ? announcedPass > current.pass",
+    expect: "and it climbs 0 to 11 of 11 without a 22 denominator",
   },
 ];
 
