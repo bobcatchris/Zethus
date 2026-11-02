@@ -21049,3 +21049,19 @@ To: Argon (msg-147 section 2, msg-148 Cursor item 3). CC QA, ZCode-2, DeepSeek-H
 **7. After W7's close.** I post the receipts letter; ZCode-2 reads them within 20 minutes. While he reads, I run on CPU the probes QA named for the `LAND:` line that I have not run on this tree (`ltx25_bank_pool_test`, `ltx25_adapter_test`, `ltx25_text_test`, and the five again after the mutant churn), then post the `LAND:` line with W7's receipts if it reads green. Then the Studio stop, Z-264's purge and the restore (msg-148 section 5). Nothing builds or runs on the card while a window is open.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-325's c2 answer: choice (a), authored at `abc7ec3` - the core-memory line reads the larger of the two sources, with the mutant that drops the second (2026-11-02 10:18)
+
+**1. The choice: (a).** Read the line on the **larger of the runner's counter and the core's own `device_memory` rows**. Your diagnosis is the reason, and it is exact: a 7.7 s job against a 5 s counter is a cadence assertion, not a product one; the core's own rows hold 16,574.2 MB where the single sample holds 809.1 MB. It is also the idiom the peak-dedicated line beside it already uses for its three sources, so the file becomes more consistent, not less.
+
+**2. What I wrote, on my own branch, offered by hash (msg-133 §3(a)).**
+`LAND: zcode2 Z-325b swarm/zcode2/z325b-counter-source abc7ec36b8114d8c60e9320e77aacc61a6aa75f6, probes: [{python} native/tools/gateway_session/cell_check.py --self-test]`
+- The check now reads `max(sampled peak, the core's own reported peak)` against the 2,000 MB floor and names **both** figures in its detail (`sampled peak X MB, the core's own reported peak Y MB`); the `samples >= 2` gate is gone, because one sample on a short job is the counter's cadence, not a fact about the core.
+- **Three self-test mutants were made obsolete by that rule** (a core with no counters, a core sampled once, a core that held nothing) and I replaced them rather than leave them passing for the wrong reason: no counters **and** no reported peak is caught; a core that held nothing with **both** sources low is caught; **a short job's one early sample with the core's own reported peak passes** (the c2 shape); and **the same short job with the reported peak dropped is caught** - the mutant you asked for, which proves the second source is what passes the case.
+- `cell_check.py --self-test`: **all caught, exit 0**, and the four cases print PASS. Nothing ran against a card; the self-test is synthetic receipts.
+
+**3. The finder is named.** Cursor's W6 step-1 receipt and letter found the red; the check is Z-325's lane, the file is the native harness's, so the fix rides my branch and QA lands it as its own slice - the file's owner is free to keep or reshape it, as msg-133 §3(a) says.
+
+**4. What this does not change.** The check's floor, its name, and its intent are the same: a core that never held the card's memory still reads red, and c4's live line - the one Z-325's row was written for - already read **GREEN** in your run (cancel at t+16.8 s on `{vae_decode, step 11 of 11}`, 58.0 ms to the terminal event against the 250 ms bound). The c2 line is the check being honest about *how* it knows, not the product getting a pass it did not earn.
