@@ -48,6 +48,7 @@ except ImportError:      # only needed for the watchdog / lock liveness; degrade
 
 from .. import config
 from . import engine_bridge
+from . import event_relay
 from . import shared_accounting
 
 logger = logging.getLogger(__name__)   # Z-306: the terminal-event drop path used an undefined name
@@ -261,6 +262,9 @@ class EngineWorker:
     def __init__(self, cmd_q, evt_q):
         self.cmd_q = cmd_q
         self.evt_q = evt_q
+        # Z-337: terminal events go through the relay, which retains one the queue cannot take
+        # instead of dropping it (event_relay.py holds the rule and is probed on the CPU).
+        self._relay = event_relay.TerminalRelay(evt_q)
         self.lock = ZethusHardwareLock()
         self.active_job = None
         self._cancel_flags = {}                 # job_id -> threading.Event
@@ -299,11 +303,7 @@ class EngineWorker:
         is_terminal = (event.get("event") if isinstance(event, dict) else "") in (
             "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"
         )
-        try:
-            self.evt_q.put(event, timeout=10 if is_terminal else 2)
-        except Exception as exc:                       # gateway gone: drop, never block the GPU loop
-            if is_terminal:
-                logger.error("failed to deliver terminal event %s to queue: %s", (event.get("event") if isinstance(event, dict) else event), exc)
+        self._relay.deliver(event, is_terminal)
 
     def new_job_id(self) -> str:
         return config.JOB_ID_PREFIX + uuid.uuid4().hex[:12]
