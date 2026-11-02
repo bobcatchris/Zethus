@@ -603,9 +603,9 @@ def group_main():
     check("the receipt's switching result carries its job records", len(doc["results"][2]["jobs"]) == len(qp.SEQUENCE))
     check("the receipt names the span every cell's denoise figure carries (ZCode-1's Z-263 note)",
           doc["denoise_sources"] == {wid: ["result_denoise_ms"] for wid in qp.CELLS})
+    check("the runtime was built with the logs under the run's own folder", len(built) == 1 and built[0][1].name == "logs")
     code, doc, built, files = drive(["fault-suites"], faults=fake_faults, name="main_sources")
     check("a receipt with no switching jobs names no denoise sources", code == 0 and doc["denoise_sources"] == {})
-    check("the runtime was built with the logs under the run's own folder", len(built) == 1 and built[0][1].name == "logs")
 
     rt = FakeRuntime()
     rt.script[("cancel", "h3-short")] = {"lag": 0.264}
