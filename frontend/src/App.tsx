@@ -180,7 +180,10 @@ export default function App() {
     if (!guardStop) return;
     const studio = useStudioStore.getState();
     const shot = studio.items.find((i) => i.jobId === guardStop.jobId);
-    if (shot) studio.updateItem(shot.id, guardStopPatch(guardStop));
+    // Z-314: the stop is cooperative and the monitor re-emits `vram_violation` every second, so a breach can arrive after the
+    // job finished. A shot that is no longer generating is left alone - its own outcome owns its face, and a stop symbol on a
+    // finished picture says the opposite of what happened.
+    if (shot && shot.status === "generating") studio.updateItem(shot.id, guardStopPatch(guardStop));
     useZethusStore.getState().clearGuardStop();
   }, [guardStop]);
 
@@ -205,9 +208,23 @@ export default function App() {
             (i): i is StudioItem => i !== undefined && i.status === "generating"
           )
         : store.items.filter((i) => i.status === "generating");
+    // Z-314: a shot the guard marked is no longer "generating", so a job that completed under it would be skipped and its
+    // picture lost. A completion belongs to that shot too - it is completed and the guard's marks are cleared, because the
+    // picture exists and the face must say so. Only a completion: a failure keeps the guard's own face.
+    const breached =
+      jobOutcome.event === "job_failed"
+        ? []
+        : (linkedItemId !== null ? [store.itemById(linkedItemId)] : store.items).filter(
+            (i): i is StudioItem =>
+              i !== undefined &&
+              i.status !== "generating" &&
+              i.failureKind === "vram_violation" &&
+              i.jobId === jobOutcome.jobId
+          );
+    const targets = [...running, ...breached.filter((b) => !running.some((r) => r.id === b.id))];
     // what the job said about how it ran, kept on the shot as its receipt (Z-119)
     const provenance = jobOutcome.provenance ? { ...jobOutcome.provenance } : {};
-    for (const item of running) {
+    for (const item of targets) {
       if (jobOutcome.event === "job_failed") {
         // A dropped native core is not an ordinary refusal: the worker's own words are kept and the shot is marked
         // so the stage can offer Retry Shot (Z-125). Every other failure stays exactly as it was.
@@ -234,6 +251,8 @@ export default function App() {
             ? jobOutcome.features.notes
             : undefined,
         ...provenance,
+        // Z-314: the guard's face goes with its marks - a completed shot carries neither.
+        ...(item.failureKind === "vram_violation" ? { failure: undefined, failureKind: undefined } : {}),
       });
     }
     if (linkedItemId !== null) clearActiveJobLink();

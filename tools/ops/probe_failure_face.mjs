@@ -199,12 +199,19 @@ const pinStage = (src) =>
   // the wording has one home: the old literals must not linger in the component as a second copy
   !src.includes("The engine rejected this shot");
 const pinStore = (src) => /readGuardStop\(raw\)/.test(src) && /set\(\{\s*guardStop\s*\}\)/.test(src);
-const pinApp = (src) => /guardStopPatch\(guardStop\)/.test(src) && /i\.jobId === guardStop\.jobId/.test(src);
+// Z-314: the guard reaches a job id, and it leaves a shot that is no longer generating alone; the outcome effect completes a
+// shot the guard marked and clears the marks with it. Split so each half has its own case and its own mutant.
+const pinAppGuard = (src) =>
+  /shot\.status === "generating"/.test(src) && /guardStopPatch\(guardStop\)/.test(src);
+const pinAppOutcome = (src) =>
+  /failureKind === "vram_violation"/.test(src) &&
+  /\.\.\.\(item\.failureKind === "vram_violation" \? \{ failure: undefined, failureKind: undefined \} : \{\}\)/.test(src);
 
 check("pin: postJob tags the refusal with refusalKindOf(res.status)", pinGateway(gatewaySrc));
 check("pin: the stage renders the face module's heading and sentence, and owns no copy of the wording", pinStage(stageSrc));
 check("pin: the store records the guard's reason on vram_violation", pinStore(zethusSrc));
-check("pin: the app applies a guard stop to the shot that owns the job", pinApp(appSrc));
+check("pin: the app applies a guard stop to the shot that owns the job, only while it is generating", pinAppGuard(appSrc));
+check("pin: a completed job completes the shot the guard marked, and clears its marks", pinAppOutcome(appSrc));
 
 // ---- mutants: each one must turn its checks red, or the probe is decoration ------------------------------
 console.log("--- mutants: each mapping removed must go RED ---");
@@ -278,6 +285,23 @@ const stageMutant = stageSrc.replace("{failureFace.heading}", "Render failed");
 check(
   "mutant: heading literal back in the stage -> the stage pin goes red",
   pinStage(stageSrc) && !pinStage(stageMutant),
+  "the pin's own predicate no longer discriminates"
+);
+
+check(
+  "mutant: the generating guard dropped -> the guard pin goes red",
+  pinAppGuard(appSrc) && !pinAppGuard(appSrc.replace('if (shot && shot.status === "generating")', "if (shot)")),
+  "the pin's own predicate no longer discriminates"
+);
+
+// M7: the completion no longer clears the guard's marks - a finished shot would keep "Stopped to protect the GPU".
+const outcomeMutant = appSrc.replace(
+  '...(item.failureKind === "vram_violation" ? { failure: undefined, failureKind: undefined } : {}),',
+  "...{}"
+);
+check(
+  "mutant: the marks not cleared -> the outcome pin goes red",
+  pinAppOutcome(appSrc) && !pinAppOutcome(outcomeMutant),
   "the pin's own predicate no longer discriminates"
 );
 
