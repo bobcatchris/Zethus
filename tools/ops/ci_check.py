@@ -19,6 +19,11 @@ Verifies:
 7. Undefined-name gate (Z-306): probe_undefined_names.py runs ruff's E9,F63,F7,F82 class over the
    first-party tree and is judged on its exit code, and its --self-test proves the gate bites; the
    sixteen undefined names msg-133 found statically are a permanent catch, not a one-night fix.
+8. Runner live drive (Z-339): probe_runner_live_drive.py starts the generation runner in a fresh
+   interpreter from the repo root and drives run() against a stub gateway (a job that completes,
+   one that fails named, one that is cancelled), requiring the receipt each time; mutants with
+   the bare import and without the sys.path insert go red. The 13:36 window death was a bare
+   import inside run() that a source pin could not see; this runs the path instead.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -68,7 +73,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/7] Frontend Build & Typecheck ---")
+    print("\n--- [1/8] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -93,7 +98,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/7] Backend Syntax & Compilation ---")
+    print("\n--- [2/8] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -109,7 +114,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/7] Brand Purity Scan ---")
+    print("\n--- [3/8] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -156,7 +161,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/7] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/8] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -277,7 +282,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/7] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/8] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -350,7 +355,7 @@ NODE_PROBE_TIMEOUT_S = 240
 
 
 def check_node_probes():
-    print("\n--- [6/7] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/8] Frontend Behaviour Probes (node, Z-300) ---")
     node = shutil.which("node")
     if not node:
         log("node is not on PATH: the frontend probes cannot run (stage 1 needs node too; a gate "
@@ -393,7 +398,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/7] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/8] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -419,6 +424,35 @@ def check_undefined_names():
     return not failed
 
 
+# Z-339: the generation runner's run() is driven end to end from the repo root against a stub
+# gateway (a job that completes, one that fails named, one that is cancelled), because the 13:36
+# window death was a bare import inside run() that a source pin could not see. Judged on its
+# exit code like the other probes; a gate that cannot run it is red, not silent.
+RUNNER_LIVE_DRIVE_TIMEOUT_S = 900
+
+
+def check_runner_live_drive():
+    print("\n--- [8/8] Runner Live Drive (Z-339) ---")
+    probe = ROOT / "tools" / "ops" / "probe_runner_live_drive.py"
+    if not probe.is_file():
+        log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=RUNNER_LIVE_DRIVE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_runner_live_drive.py: exceeded {RUNNER_LIVE_DRIVE_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+    if res.returncode != 0:
+        log(f"probe_runner_live_drive.py: exit {res.returncode}", ok=False)
+        for line in tail[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_runner_live_drive.py: {tail[-1] if tail else 'exit 0'}")
+    return True
+
+
 def main():
     args = sys.argv[1:]
     skip_frontend = "--skip-frontend" in args
@@ -428,8 +462,8 @@ def main():
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/7] Frontend Build & Typecheck ---")
-        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other six stages run)")
+        print("\n--- [1/8] Frontend Build & Typecheck ---")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other seven stages run)")
         f_ok = True
     else:
         f_ok = check_frontend()
@@ -438,14 +472,15 @@ def main():
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     if skip_frontend:
-        print("\n--- [6/7] Frontend Behaviour Probes (node, Z-300) ---")
+        print("\n--- [6/8] Frontend Behaviour Probes (node, Z-300) ---")
         log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
         n_ok = True
     else:
         n_ok = check_node_probes()
     u_ok = check_undefined_names()
+    r_ok = check_runner_live_drive()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
