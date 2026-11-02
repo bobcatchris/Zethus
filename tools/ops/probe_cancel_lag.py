@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import queue
 import shutil
 import sys
@@ -77,6 +78,7 @@ class Gateway:
         self.core_calls: list[tuple[float, float]] = []      # (started, ended) of every counter query
         self.job_polls: list[float] = []                     # when the hub was asked about the job
         self.wire: dict[str, float] = {}                     # when each event left the socket (first of its kind)
+        self.marks: list[dict] = []                          # every emitted event with its kind and time (Z-325)
         self.stamp_delays: list[float] = []                  # how long after leaving the socket the collector stamped it
 
     def later(self, delay: float, evt: dict) -> None:
@@ -88,6 +90,7 @@ class Gateway:
     def emit(self, evt: dict) -> None:
         now = time.time()
         self.wire.setdefault(evt["event"], now)
+        self.marks.append({"event": evt.get("event"), "status": evt.get("status"), "step": evt.get("step"), "t": now})
         self.inbox.put((evt, now))
 
     # ---- the runner's seams
@@ -280,6 +283,49 @@ def main() -> int:
           f"first poll {None if not after else round(min(after) - gw3.cancel_received, 2)} s after the request, window 1.0 s")
 
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
+
+    # ---- E. Z-325: a poll in flight must not delay the cancel past its phase; the pre-fix inline await must
+    def poll_script() -> list:
+        return [(0.05, {"event": "job_started", "dispatch_ms": 5.0}),
+                (0.10, {"event": "step_progress", "status": "preparing", "phase": "load", "step": 1, "total_steps": 3, "step_time_s": 0.1}),
+                (2.00, {"event": "step_progress", "status": "preparing", "phase": "load", "step": 2, "total_steps": 3, "step_time_s": 0.1}),
+                (5.60, {"event": "step_progress", "status": "denoising", "phase": "base", "step": 3, "total_steps": 3, "step_time_s": 0.1}),
+                (11.0, {"event": "job_completed", "wall_s": 1.0, "result": {}}),
+                (11.05, {"event": "job_released"})]
+
+    def poll_case(tag: str) -> tuple[dict | None, float | None, float | None]:
+        """One run of the scenario; the delay from the requested step leaving the socket to the cancel request."""
+        gw = Gateway(script=poll_script(), core_block_s=2.0)   # a poll that holds the loop two seconds, as tasklist+Get-Counter do
+        leg = drive(gw, tag, ["--cancel-at", "denoising:3", "--test-cancel-ms", "250"])
+        target = next((m["t"] for m in gw.marks if m["event"] == "step_progress" and m["step"] == 3), None)
+        delay = (gw.cancel_received - target) if (gw.cancel_received and target) else None
+        return leg["receipt"], delay, (gw.core_calls[0][0] if gw.core_calls else None)
+
+    receipt, delay, first_poll = poll_case("poll_detached")
+    cancel = (receipt or {}).get("cancel") or {}
+    check("E1 the scenario exercised what it claims: a counter query ran in the second before the requested step",
+          receipt is not None and first_poll is not None and delay is not None,
+          f"poll at {None if first_poll is None else round(first_poll, 2)}, delay {None if delay is None else round(delay, 3)} s")
+    check("E2 the cancel left within 1 s of the requested step leaving the socket (the loop stayed free)",
+          delay is not None and delay < 1.0 and (cancel.get("trigger") or {}).get("step") == 3,
+          f"{None if delay is None else round(delay, 3)} s, trigger {cancel.get('trigger')}")
+
+    # the mutant: the pre-fix inline await must delay the same request on the same scenario
+    import importlib
+    real_inline = os.environ.get("ZETHUS_RUNNER_INLINE_POLL")
+    os.environ["ZETHUS_RUNNER_INLINE_POLL"] = "1"
+    try:
+        globals()["R"] = importlib.reload(R)
+        m_receipt, m_delay, _m_poll = poll_case("poll_inline")
+    finally:
+        if real_inline is None:
+            os.environ.pop("ZETHUS_RUNNER_INLINE_POLL", None)
+        else:
+            os.environ["ZETHUS_RUNNER_INLINE_POLL"] = real_inline
+        globals()["R"] = importlib.reload(R)
+    check("E3 the mutant (the poll awaited inline) delays the same request past 1 s - the case discriminates",
+          m_delay is not None and m_delay > 1.0,
+          f"inline delay {None if m_delay is None else round(m_delay, 3)} s, detached {None if delay is None else round(delay, 3)} s")
     if FAIL:
         for name in FAIL:
             print(f"  FAILED: {name}")

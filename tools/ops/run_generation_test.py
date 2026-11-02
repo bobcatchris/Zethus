@@ -58,6 +58,9 @@ TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
 # PowerShell start-up and two Get-Counter queries are seconds of one core) and a round trip to the gateway, and a cancel number taken while
 # they run is the job's unwind plus the driver's own noise.
 CANCEL_QUIET_S = 5.0
+# Z-325: the pre-fix shape, kept behind a diagnostic switch so a probe can prove the case discriminates. Set, the hub poll is
+# awaited inline again and the follow loop stalls for its duration (a test-double arm, not a setting).
+_INLINE_POLL = os.environ.get("ZETHUS_RUNNER_INLINE_POLL") == "1"
 # Z-316: a cancelled run has no completed-run record, so the "it ran on the core" half is read from the core
 # process's own counters instead. The floor is one block's worth of dedicated memory: the smallest peak the
 # Z-256 cancel leg read on the three cells was 3,236.4 MB, so 1,024 MB is three times under the observed
@@ -836,6 +839,24 @@ async def run(args) -> int:
     cancel = {"at": None, "http": None, "body": None, "trigger": None}
     core_samples: list[dict] = []          # Z-143: zethus-core.exe's own WDDM footprint, sampled beside the job
     cancel_status, _, cancel_step = args.cancel_at.partition(":")
+
+    async def poll_hub() -> dict:
+        """One hub poll, off the loop. Its two calls are blocking round trips (tasklist + two Get-Counter queries ~2.5 s;
+        the hub GET up to 5 s): the pre-fix loop awaited them in sequence and an iteration could not reach its cancel-hit
+        check for up to ~7.5 s, so a phase shorter than that was skipped and the request left late (Z-325). As a task, the
+        loop keeps iterating every 0.5 s and picks the result up when it lands."""
+        out: dict = {"core": {}, "record": None}
+        try:
+            out["core"] = await asyncio.to_thread(core_counters)
+        except Exception:                                         # noqa: BLE001 - a poll that fails is a poll with nothing in it
+            pass
+        try:
+            out["record"] = await asyncio.to_thread(get_json, f"{base}/api/v1/jobs/{job_id}", timeout=5)
+        except Exception:                                         # noqa: BLE001
+            pass
+        return out
+
+    poll_task: asyncio.Task | None = None
     while time.time() - t_dispatch < args.timeout:
         await asyncio.sleep(0.5)
         mine = [e for e in events if e.get("job_id") == job_id]
@@ -877,28 +898,32 @@ async def run(args) -> int:
         held_back = (cancel["at"] is not None and terminal is None and time.time() - cancel["at"] < CANCEL_QUIET_S)
         if held_back and int(time.time() - t_dispatch) % 5 == 0:
             cancel["ticks_held_back"] = cancel.get("ticks_held_back", 0) + 1
-        if int(time.time() - t_dispatch) % 5 == 0 and not held_back:   # poll the hub record: survives a dropped socket
-            # Z-143 follow-up (found by the Z-112 LTX re-run): both calls below are blocking round
-            # trips (tasklist + two Get-Counter queries ~2.5 s; the hub GET up to 5 s). On the one
-            # asyncio loop they stalled the WS driver, so a terminal event could be stamped up to one
-            # stall late - the 250 ms cancel check read ~2.5 s for a 30 ms unwind. Off the loop, the
-            # driver stamps events as they arrive and the measured lag is the job's own.
-            core = await asyncio.to_thread(core_counters)
+        if int(time.time() - t_dispatch) % 5 == 0 and not held_back and poll_task is None:
+            # Z-325: spawn only - the poll's two blocking calls never hold this iteration. One in flight at a time.
+            poll_task = asyncio.create_task(poll_hub())
+        polled: dict | None = None
+        if poll_task is not None:
+            if _INLINE_POLL:
+                # the mutant arm: the pre-fix inline await, which is exactly what the probe's slow-counter case must red.
+                polled, poll_task = await poll_task, None
+            elif poll_task.done():
+                polled, poll_task = poll_task.result(), None
+        if polled is not None:
+            core = polled.get("core") or {}
             if core.get("pid"):
                 core_samples.append({"t": round(time.time() - t_dispatch, 1), **core})
-            try:
-                rec = await asyncio.to_thread(get_json, f"{base}/api/v1/jobs/{job_id}", timeout=5)
-                if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and terminal is None:
-                    terminal = {"event": {"completed": "job_completed", "failed": "job_failed",
-                                          "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
-                                "job_id": job_id, "result": rec.get("result"), "error": rec.get("error"), "_t": time.time()}
-                    terminal_at = time.time()
-            except Exception:
-                pass
+            rec = polled.get("record") or {}
+            if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and terminal is None:
+                terminal = {"event": {"completed": "job_completed", "failed": "job_failed",
+                                      "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
+                            "job_id": job_id, "result": rec.get("result"), "error": rec.get("error"), "_t": time.time()}
+                terminal_at = time.time()
         if terminal is not None and (any(e["event"] == "job_released" for e in mine)
                                      or time.time() - terminal_at > 3.0):
             break
     t_end = time.time()
+    if poll_task is not None and not poll_task.done():            # Z-325: nothing outlives the follow loop
+        poll_task.cancel()
     if sampler is not None:
         sampler.mark("after_job")
     await asyncio.sleep(2.5)                                         # let job_released + trailing vram land
