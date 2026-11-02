@@ -254,6 +254,21 @@ VRAM_SHARED_FLOOR_MB = 256.0
 VRAM_SHARED_RUNTIME_ALLOWANCE_MB = float(os.environ.get("ZETHUS_SHARED_ALLOWANCE_MB", "1024"))
 VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 
+# The native core is a second process on the card, and on a hybrid job it holds the memory (Z-298, Argon msg-124 section 5). The guard
+# judges its shared GPU memory by the cell judge's own formula,
+#     core excess = core process shared GPU memory - VRAM_CORE_PINNED_BOUND_MB - VRAM_SHARED_FLOOR_MB      (never negative)
+# and cancels the job when the excess is above 0.0 on VRAM_CORE_SAMPLES_TO_CANCEL successive counter queries of the core's pid.
+# The 80 MB is a contract bound and not a measurement (Z-268): the HIP staging ring (HipContext::kStagingSlots 4 x kStagingSlotBytes 16 MiB,
+# 64 MiB of pinned host memory) and one piece in flight (at most one slot, 16 MiB). It has one home here; tools/ops/probe_core_guard.py holds
+# it to the header and to the two copies the judges keep (native/tools/gateway_session/cell_check.py CORE_PINNED_BOUND_MB and
+# tools/ops/soak.py CORE_PINNED_CONTRACT_MB). ZETHUS_SHARED_ALLOWANCE_MB is a diagnostic override of the worker's own accounting and does
+# not reach this one. A core reading older than VRAM_CORE_READING_MAX_AGE_S is named `unmeasured` (the vram event's core_guard field): neither clean nor
+# spilling, and it cancels nothing (a counter that cannot be read is not a spill, and it is not a pass either: the soak and the cell judge
+# fail a hybrid job whose core was never measured).
+VRAM_CORE_PINNED_BOUND_MB = 80.0
+VRAM_CORE_SAMPLES_TO_CANCEL = 2
+VRAM_CORE_READING_MAX_AGE_S = 10.0
+
 # Memory profile of the engine (owner msg-010 keeps Profile 4 as the default and opens the choice):
 # every family, generation and test runs on one of MEMORY_PROFILES, never another profile and never a
 # re-tuned layout. See MEMORY_PROFILE above; tools/ops/ci_check.py enforces the allowed set.

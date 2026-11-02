@@ -21,6 +21,7 @@ Environment switches:
 import math
 import os
 import sys
+import threading
 import time
 
 import torch
@@ -333,6 +334,13 @@ last_core_shared_mb = 0.0
 core_sampled = False              # True once a core counter query has succeeded
 _core_query_t = 0.0               # rate limit: the counter query is a ~1.5 s round trip
 CORE_MIN_QUERY_INTERVAL_S = 3.0
+# Z-298: the guard counts samples and judges how old a reading is, so every successful query is stamped: `core_query_seq` counts them,
+# `last_core_taken_at` is time.monotonic() when the last one returned (0.0 = never) and `last_core_query_pid` is the process it read. The core's
+# probe thread writes these and the monitor thread reads them, so they move together under `_core_lock`. A failed query changes none of them.
+_core_lock = threading.Lock()
+core_query_seq = 0
+last_core_taken_at = 0.0
+last_core_query_pid = None
 
 
 def core_pid():
@@ -364,6 +372,7 @@ def core_gpu_memory_mb(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
     counter set the engine's own reading uses. The query is rate-limited (callers poll at 1 Hz);
     between queries the last readings are served. (None, None) when no core is live."""
     global last_core_dedicated_mb, last_core_shared_mb, core_sampled, _core_query_t
+    global core_query_seq, last_core_taken_at, last_core_query_pid
     pid = core_pid()
     if pid is None:
         return None, None
@@ -377,20 +386,43 @@ def core_gpu_memory_mb(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
             ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", "pid_" + str(pid))],
             capture_output=True, text=True, timeout=10)
         dedicated_bytes, process_bytes, _adapter_bytes = (float(token) for token in out.stdout.split()[:3])
-        last_core_dedicated_mb = dedicated_bytes / (1024 * 1024)
-        last_core_shared_mb = process_bytes / (1024 * 1024)
-        core_sampled = True
+        with _core_lock:                                        # one query's figures, stamp and count land together
+            last_core_dedicated_mb = dedicated_bytes / (1024 * 1024)
+            last_core_shared_mb = process_bytes / (1024 * 1024)
+            core_sampled = True
+            core_query_seq += 1
+            last_core_taken_at = time.monotonic()
+            last_core_query_pid = pid
     except Exception as exc:                                    # noqa: BLE001 - telemetry must never kill a job
         _note("core_probe", f"core {pid} GPU counters unreadable ({type(exc).__name__}: {exc}); keeping the last readings")
     return last_core_dedicated_mb, last_core_shared_mb
 
 
-def core_vram_stamp(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
+def core_reading():
+    """The newest successful core counter query, the way the guard reads it (Z-298), or None while there is none:
+    ``{"pid", "dedicated_mb", "shared_mb", "taken_at" (time.monotonic()), "seq" (counts the successful queries)}``.
+
+    Served from memory: no query and no process scan, so the monitor's tick never waits on PowerShell. None too when the core that answered is not the one
+    running now (it was restarted since): a reading of a dead process is not a reading of this one."""
+    with _core_lock:
+        if core_query_seq == 0 or last_core_query_pid is None:
+            return None
+        reading = {"pid": last_core_query_pid, "dedicated_mb": last_core_dedicated_mb, "shared_mb": last_core_shared_mb,
+                   "taken_at": last_core_taken_at, "seq": core_query_seq}
+    if _core_pid is not None and _core_pid != reading["pid"]:
+        return None
+    return reading
+
+
+def core_vram_stamp(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S, query: bool = True):
     """The vram-event fields for the native core's own footprint: empty dict while no core is live
-    (legacy runs keep their event shape), else pid + the two WDDM figures."""
+    (legacy runs keep their event shape), else pid + the two WDDM figures.
+
+    ``query=False`` serves the cached readings and queries nothing: the worker's guard has a probe thread of its own for the core on a job whose route
+    puts the core on the hook (Z-298), and the 1 Hz monitor tick must not stall on a ~1.5 s counter query."""
     if core_pid() is None:
         return {}
-    dedicated, shared = core_gpu_memory_mb(min_interval_s)
+    dedicated, shared = core_gpu_memory_mb(min_interval_s) if query else (last_core_dedicated_mb, last_core_shared_mb)
     return {"core_pid": _core_pid,
             "core_dedicated_mb": round(dedicated, 1),
             "core_shared_mb": round(shared, 1),

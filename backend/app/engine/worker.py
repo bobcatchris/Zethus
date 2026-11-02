@@ -47,6 +47,7 @@ except ImportError:      # only needed for the watchdog / lock liveness; degrade
 
 from .. import config
 from . import engine_bridge
+from . import shared_accounting
 
 # ROCm/MIOpen/AOTriton flags must be in the environment before torch initializes CUDA
 # in this process; this call is torch-free and idempotent.
@@ -272,6 +273,8 @@ class EngineWorker:
         self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
         self._idle_vram_at = 0.0                 # last idle VRAM sample (the OS figure only a job used to publish)
         self._idle_vram_inflight = False
+        self._core_job = None                   # Z-298: the job whose route (native or hybrid) puts the core's shared memory on the guard's hook
+        self._core_guard = None                 # that job's shared_accounting.CoreGuard
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
         self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
 
@@ -376,9 +379,30 @@ class EngineWorker:
                 pass
             self._monitor_stop.wait(0.25)
 
+    def _arm_core_guard(self, job_id):
+        """Put the native core's shared GPU memory on the guard's hook for this job (Z-298). Called when the job's route comes back native or hybrid: the core is then the
+        process holding the memory, and rule 4 binds it as it binds this one. A legacy route never arms it. The guard starts here, so a reading taken before this
+        point, an earlier job's included, is never counted."""
+        if job_id and job_id == self.active_job and self._core_job != job_id:
+            self._core_guard = shared_accounting.CoreGuard(time.monotonic())
+            self._core_job = job_id
+
+    def _core_probe_loop(self, job_id: str):
+        """Query the native core's OS counters while this job's route has the core on the hook (Z-298). The query is a ~1.5 s PowerShell round trip (rate-limited to
+        one per CORE_MIN_QUERY_INTERVAL_S inside rocm_pacing), so it runs beside the monitor and the 1 Hz tick only reads the cached reading and its age."""
+        from . import rocm_pacing
+        while not self._monitor_stop.is_set() and self.active_job == job_id:
+            if self._core_job == job_id:
+                try:
+                    rocm_pacing.core_gpu_memory_mb()
+                except Exception:                          # a telemetry probe must never end the job; the reading just ages
+                    pass
+            self._monitor_stop.wait(0.5)
+
     def _vram_monitor(self, job_id: str):
         """Sample VRAM for the running job; a cap breach or shared spill auto-cancels it (PRD 5.1)."""
         threading.Thread(target=self._shared_probe_loop, args=(job_id,), daemon=True).start()
+        threading.Thread(target=self._core_probe_loop, args=(job_id,), daemon=True).start()
         torch = self.torch()
         while not self._monitor_stop.wait(1.0):
             if self.active_job != job_id:
@@ -400,6 +424,10 @@ class EngineWorker:
             # vram_shared_mb is the spill the guard judges (0.0 when healthy); the raw readings ride along for diagnosis
             os_dedicated = rocm_pacing.last_process_dedicated_mb
             effective_used = max(used_mb, os_dedicated)   # Z-089: the runtime view ignores other WDDM holds; judge the larger
+            # Z-298: on a native or hybrid route the core holds the memory, so its OS shared figure is judged here too, by the cell judge's own formula
+            # (shared_accounting.CoreGuard); the reading is the probe thread's cached one, and this tick queries nothing
+            guard = self._core_guard if self._core_job == job_id else None
+            core_verdict = guard.judge(rocm_pacing.core_reading(), time.monotonic()) if guard is not None else None
             self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1),
                        "vram_dedicated_os_mb": round(os_dedicated, 1),
                        # the key is always present (the guard's contract); this flag says
@@ -413,16 +441,29 @@ class EngineWorker:
                        "vram_pinned_allocator_mb": rocm_pacing.pinned_allocator_mb(),
                        "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1),
                        # Z-143: the native core's own WDDM footprint beside the engine's, when a core is live
-                       **rocm_pacing.core_vram_stamp()})
+                       **rocm_pacing.core_vram_stamp(query=guard is None),
+                       # Z-298: the guard's verdict on the core: its state (awaiting, clean, over, breach, or unmeasured when the reading is too old
+                       # to judge), the excess the formula read, how many successive readings were over, and the age of the reading
+                       **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None else {})})
+            shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB
+            core_breach = core_verdict is not None and core_verdict["breach"]
             breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
-                      or shared_mb > config.VRAM_SHARED_LIMIT_MB)
+                      or shared_over or core_breach)
             if breach:
-                reason = ("shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
-                          if shared_mb > config.VRAM_SHARED_LIMIT_MB
-                          else "dedicated VRAM %.0f MB above the %.0f MB cap (runtime view %.0f MB)"
-                               % (effective_used, config.VRAM_DEDICATED_CAP_MB, used_mb))
+                if shared_over:
+                    reason = "shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
+                elif core_breach:
+                    reason = core_verdict["reason"]                  # names the process, the 80 MB as a contract bound, and the readings
+                else:
+                    reason = ("dedicated VRAM %.0f MB above the %.0f MB cap (runtime view %.0f MB)"
+                              % (effective_used, config.VRAM_DEDICATED_CAP_MB, used_mb))
+                # `process` is whose counter breached: this worker's shared spill, the core's shared spill, or the card's dedicated cap
+                # (the dedicated figure is the device-wide view, the core's footprint included, so no single process holds it)
                 self.emit({"event": "vram_violation", "job_id": job_id, "reason": reason,
-                           "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+                           "process": "worker" if shared_over else ("core" if core_breach else "card"),
+                           "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+                           **({"core_pid": core_verdict["pid"], "core_shared_mb": round(core_verdict["shared_mb"], 1),
+                               "core_judged_excess_mb": round(core_verdict["excess_mb"], 1)} if core_breach else {})})
                 flag = self._cancel_flags.get(job_id)
                 if flag is not None:
                     flag.set()
@@ -990,6 +1031,10 @@ class EngineWorker:
         def relay(event: dict):
             if event.get("event") in self.LIFECYCLE_EVENTS:
                 return
+            if event.get("event") == "route_selected":
+                route = event.get("route")
+                if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
+                    self._arm_core_guard(event.get("job_id"))        # Z-298: the core holds the memory on this job, so the guard reads it too
             self.emit(event)
         return relay
 
@@ -1101,6 +1146,8 @@ class EngineWorker:
         rocm_pacing.cancel_poll = None
         self._monitor_stop.set()
         self.active_job = None
+        self._core_job = None                    # Z-298: the next job's route decides again whether the core is on the guard's hook
+        self._core_guard = None
         self._active_interrupt = None
         self._cancel_flags.pop(job_id, None)
         self._last_active_time = time.monotonic()           # Z-034: the idle-unload clock restarts now
