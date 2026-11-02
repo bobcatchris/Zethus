@@ -25,16 +25,35 @@ STREAM_NAMES = ("frames.rgb24", "audio.s16le")
 AGE_HOURS = 6.0
 
 
-def job_dir_finished(job_dir: Path) -> bool:
-    """A finished clip in the directory: any .mp4 beside the raw streams."""
-    return any(p.is_file() and p.suffix.lower() == ".mp4" for p in job_dir.iterdir())
+def completed_job_ids(receipts_root: Path) -> set[str]:
+    """Job ids some receipt on disk records as completed.
+
+    "Finished" is evidenced by a receipt, not by a clip beside the streams:
+    job directories hold only the streams and the latents (the muxed clip
+    lands in outputs/videos under a content hash), so the receipt's
+    "outcome": "job_completed" is the completion record. A job with no
+    completed receipt - failed, cancelled, or a test fixture - keeps its
+    streams.
+    """
+    done: set[str] = set()
+    marker = '"outcome": "job_completed"'
+    import re
+    job_re = re.compile(r'"job_id":\s*"([^"]+)"')
+    for f in receipts_root.glob("*.json"):
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if marker in text:
+            done.update(job_re.findall(text))
+    return done
 
 
-def candidates(jobs_root: Path, keep: set[str], now: datetime) -> list[dict]:
+def candidates(jobs_root: Path, keep: set[str], now: datetime, finished: set[str]) -> list[dict]:
     cutoff = now - timedelta(hours=AGE_HOURS)
     rows: list[dict] = []
     for job_dir in sorted(p for p in jobs_root.iterdir() if p.is_dir()):
-        if job_dir.name in keep or not job_dir_finished(job_dir):
+        if job_dir.name in keep or job_dir.name not in finished:
             continue
         for name in STREAM_NAMES:
             f = job_dir / name
@@ -56,7 +75,8 @@ def main() -> int:
 
     now = datetime.now()
     free_before = shutil.disk_usage("S:\\").free
-    rows = candidates(args.jobs_root, set(args.keep), now)
+    rows = candidates(args.jobs_root, set(args.keep), now,
+                      completed_job_ids(ROOT / "outputs" / "receipts"))
     total = sum(r["bytes"] for r in rows)
 
     manifest = ROOT / "Temp" / f"z334_sweep_{now:%Y%m%d-%H%M%S}_manifest.csv"
