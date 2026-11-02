@@ -40,8 +40,17 @@ job cannot stand in for the rerun's. Each session keeps its own core (the pid in
 from the first that the rerun also ran, and the receipt names both sessions. A receipt whose recorded path is gone (the tree that wrote it was taken down, its receipts kept) is looked
 for by file name under --receipts-from.
 
+A second rerun reads THREE sessions (Argon msg-156, window 2a-bis: the 17-frame cancel at the geometry whose plan holds the most blocks, which the first rerun's own frame list did not
+name), and --prior may be given more than once, in the order the sessions ran, each with the frame counts read from it (--prior first\\legs.json=241,601 --prior second\\legs.json=481): the first is
+tagged "prior", the next "prior2", and so on, and the --legs session is the "rerun". The caller says which session each geometry is read from, and nothing is guessed from who ran it last (the
+first session also ran a 481-frame job, at the plan the rule has since left; it is not read). Each frame count is a rule-arm completion that session ran, none is named for two sessions, and none
+is one the last session ran again. The shipped arm (every arm the last session did not run) is read whole from the one session before that has it. A rerun arm's warm-up and cancel come only from
+the last session, whatever an earlier one ran: a cancel an earlier session ran is not taken, so the one judged cancel is the last session's. Each session keeps its own core, its own ledgers and
+its own worker readings. With one --prior the read is the two-session read it always was, line for line (--take-from-prior is that form's list of frame counts; with several --prior it is refused).
+
     python bank_rule_check.py --legs legs.json [--cap-mb 20876] [--headroom-mb 1024]
     python bank_rule_check.py --legs rerun\\legs.json --prior first\\legs.json --take-from-prior 241,601 [--receipts-from outputs\\receipts]     # a rerun: see above
+    python bank_rule_check.py --legs last\\legs.json --prior first\\legs.json=241,601 --prior second\\legs.json=481 [--receipts-from outputs\\receipts]     # a second rerun
     python bank_rule_check.py --self-test        # synthetic receipts, core logs and ledgers: the clean set passes, each fault is caught
 
 Exit 0 only when every check passes. The receipt lands in outputs/receipts/<stamp>_z330_bank_rule_ab_<verdict>.json."""
@@ -89,7 +98,7 @@ def rule_plan(frames: int, resolution: str, cap_mb: float) -> dict:
 def judge(jobs: list[dict], ledgers, cores: dict, geometry: dict, cap_mb: float = DEFAULT_CAP_MB, headroom_pin_mb: float = HEADROOM_PIN_MB,
           plan_fn=rule_plan, required_frames=REQUIRED_FRAMES) -> tuple[list[tuple[str, bool, str]], dict]:
     """`jobs`: one dict per job - id, arm ('shipped' or 'rule'), kind ('completion', 'warmup' - a 17-frame job at the start of an arm that is not compared - or 'cancel'), frames, receipt (the loaded receipt) and core (the core's own log for the job:
-    parse_core_log's entry, {} when the log has no line for it). `ledgers`: the session's per-boundary ledgers, in the order the jobs ran. `cores`: {arm: the pid of the arm's core} (a read of two sessions: each job names its
+    parse_core_log's entry, {} when the log has no line for it). `ledgers`: the session's per-boundary ledgers, in the order the jobs ran. `cores`: {arm: the pid of the arm's core} (a read of two or three sessions: each job names its
     'session', `cores` is {arm: {session: pid}} and `ledgers` is {session: [ledgers]}). `geometry`: the request fields every job is held to except its frames. `plan_fn(frames, resolution, cap_mb)`: the plan the tree's config works out."""
     checks: list[tuple[str, bool, str]] = []
 
@@ -337,10 +346,10 @@ def z197_read(jobs: list[dict]) -> tuple[list[tuple[str, bool, str]], dict]:
     return checks, summary
 
 
-# ---------------------------------------------------------------------------------------------------- reading a session, merging two
+# ---------------------------------------------------------------------------------------------------- reading a session, merging two or three
 def read_jobs(doc: dict, logs: dict, session: str = "", receipts_from: Path | None = None) -> tuple[list[dict], str | None]:
     """The jobs of one session's legs.json with each receipt and the core's own lines for the job read: (jobs, None), or ([], why a job cannot be read). `session` tags the jobs
-    when two sessions are read. A receipt whose recorded path is gone (the tree that wrote it was taken down and its receipts kept) is looked for by file name in `receipts_from`."""
+    when more than one session is read. A receipt whose recorded path is gone (the tree that wrote it was taken down and its receipts kept) is looked for by file name in `receipts_from`."""
     jobs: list[dict] = []
     for rec in doc.get("jobs", []):
         receipt_path = Path(str(rec.get("receipt") or ""))
@@ -361,26 +370,60 @@ def read_jobs(doc: dict, logs: dict, session: str = "", receipts_from: Path | No
     return jobs, None
 
 
-def merge_sessions(rerun: dict, prior: dict, take_frames) -> tuple[list[dict], dict, dict, list[tuple[str, bool, str]]]:
-    """Two sessions read as one, a rerun after the rule moved one geometry. `rerun` and `prior` are {jobs (each tagged with its session), cores {arm: pid}, ledgers [...], geometry, cap_mb}.
-    The jobs read are the session before's for every arm the rerun did not run (the shipped arm, whole) and its rule-arm completions at `take_frames`, then the rerun's own: the
-    session before's come first, so the first job of the read is still the first job that ran. Returns (jobs, cores {arm: {session: pid}}, ledgers {session: [...]}, the checks the merge earns)."""
+def prior_tag(index: int) -> str:
+    """The tag of the index-th session before the last one (0-based, in the order they ran): "prior", "prior2", "prior3"."""
+    return "prior" if index == 0 else f"prior{index + 1}"
+
+
+def prior_entry(value: str) -> tuple[Path, list[int] | None]:
+    """One --prior value: a legs.json path, optionally followed by =<frame counts> (first\\legs.json=241,601): (the path, the frame counts, or None when none are named). The suffix counts only
+    when it is digits, commas and spaces, so a path that holds an equals sign for another reason is still a path."""
+    m = re.fullmatch(r"(.+)=([0-9,\s]*)", value)
+    if not m:
+        return Path(value), None
+    return Path(m.group(1)), sorted({int(x) for x in re.split(r"[,\s]+", m.group(2)) if x})
+
+
+def merge_sessions(rerun: dict, prior, take_frames=None) -> tuple[list[dict], dict, dict, list[tuple[str, bool, str]]]:
+    """Sessions read as one: a rerun after the rule moved one geometry (two sessions), or a second rerun after that (three, Argon msg-156). `rerun` is the last session. `prior` is the one
+    before it, with `take_frames` the frame counts read from it, or the list of those before it in the order they ran, each carrying its own frame counts in "take" (the caller says which
+    session each geometry is read from; nothing is guessed from who ran it last). Each is {jobs (each tagged with its session), cores {arm: pid}, ledgers [...], geometry, cap_mb} and may name
+    its tag in "session" (default prior_tag: "prior", "prior2", ...). The jobs read are, from every session before, each arm the rerun did not run (the shipped arm, whole) and its rule-arm
+    completions at its own frame counts, then the rerun's own: the earlier sessions' come first, in the order they ran, so the first job of the read is still the first job that ran. With one
+    session before, every check and every line below is the two-session read's, word for word. Returns (jobs, cores {arm: {session: pid}}, ledgers {session: [...]}, the checks the merge earns)."""
     checks: list[tuple[str, bool, str]] = []
-    take = sorted({int(f) for f in take_frames})
+    before = [prior] if isinstance(prior, dict) else list(prior)
+    tags = [p.get("session") or prior_tag(i) for i, p in enumerate(before)]
+    many = len(before) > 1
+    takes = {t: sorted({int(f) for f in ((take_frames or []) if isinstance(prior, dict) else (p.get("take") or []))}) for t, p in zip(tags, before)}
+    take = sorted({f for fs in takes.values() for f in fs})
     rerun_arms = {j["arm"] for j in rerun["jobs"]}
     ran_again = {j["frames"] for j in rerun["jobs"] if j["kind"] == "completion" and j["arm"] == "rule"}
-    ran_before = {j["frames"] for j in prior["jobs"] if j["kind"] == "completion" and j["arm"] == "rule"}
-    taken = [j for j in prior["jobs"] if j["arm"] not in rerun_arms or (j["kind"] == "completion" and j["frames"] in take)]
-    checks.append(("the rerun and the session before it ran the same geometry (resolution, steps, seed) and the same cap",
-                   dict(rerun["geometry"]) == dict(prior["geometry"]) and is_number(rerun.get("cap_mb")) and is_number(prior.get("cap_mb")) and float(rerun["cap_mb"]) == float(prior["cap_mb"]),
-                   f"rerun {rerun['geometry']} on {rerun.get('cap_mb')} MB, before {prior['geometry']} on {prior.get('cap_mb')} MB"))
-    checks.append(("every frame count taken from the session before is a rule-arm completion it ran, and none is one the rerun ran again (a geometry is read from one session)",
-                   all(f in ran_before and f not in ran_again for f in take), f"taken {take}, the session before ran {sorted(ran_before)}, the rerun ran {sorted(ran_again)}"))
-    checks.append(("every arm is in one session or the other (the arms the rerun did not run are the session before's)",
-                   all(any(j["arm"] == arm for j in taken + rerun["jobs"]) for arm in ARMS), f"from the session before {sorted({j['arm'] for j in taken})}, from the rerun {sorted(rerun_arms)}"))
+    ran_before = {t: {j["frames"] for j in p["jobs"] if j["kind"] == "completion" and j["arm"] == "rule"} for t, p in zip(tags, before)}
+    taken = [j for t, p in zip(tags, before) for j in p["jobs"] if j["arm"] not in rerun_arms or (j["kind"] == "completion" and j["frames"] in takes[t])]
+    same = all(dict(rerun["geometry"]) == dict(p["geometry"]) and is_number(rerun.get("cap_mb")) and is_number(p.get("cap_mb")) and float(rerun["cap_mb"]) == float(p["cap_mb"]) for p in before)
+    seen = ", ".join(f"{t if many else 'before'} {p['geometry']} on {p.get('cap_mb')} MB" for t, p in zip(tags, before))
+    checks.append((f"the rerun and {'the sessions before' if many else 'the session before'} it ran the same geometry (resolution, steps, seed) and the same cap", same,
+                   f"rerun {rerun['geometry']} on {rerun.get('cap_mb')} MB, {seen}"))
+    if many:
+        listed = [f for fs in takes.values() for f in fs]
+        checks.append(("every frame count taken from a session before is a rule-arm completion that session ran, none is named for two sessions, and none is one the rerun ran again (a geometry is read from one session)",
+                       all(f in ran_before[t] and f not in ran_again for t, fs in takes.items() for f in fs) and len(listed) == len(set(listed)),
+                       "taken " + ", ".join(f"from {t} {fs} (it ran {sorted(ran_before[t])})" for t, fs in takes.items()) + f", the rerun ran {sorted(ran_again)}"))
+        owners = {arm: [t for t, p in zip(tags, before) if any(j["arm"] == arm for j in p["jobs"])] for arm in ARMS if arm not in rerun_arms}
+        checks.append(("every arm the rerun did not run is read whole from exactly one of the sessions before (an arm is not read from two)",
+                       all(len(o) == 1 for o in owners.values()), f"from {owners}, the rerun ran {sorted(rerun_arms)}"))
+        checks.append(("every arm is in one of the sessions (the arms the rerun did not run are one of the sessions before's)",
+                       all(any(j["arm"] == arm for j in taken + rerun["jobs"]) for arm in ARMS), f"from the sessions before {sorted({j['arm'] for j in taken})}, from the rerun {sorted(rerun_arms)}"))
+    else:
+        checks.append(("every frame count taken from the session before is a rule-arm completion it ran, and none is one the rerun ran again (a geometry is read from one session)",
+                       all(f in ran_before[tags[0]] and f not in ran_again for f in take), f"taken {take}, the session before ran {sorted(ran_before[tags[0]])}, the rerun ran {sorted(ran_again)}"))
+        checks.append(("every arm is in one session or the other (the arms the rerun did not run are the session before's)",
+                       all(any(j["arm"] == arm for j in taken + rerun["jobs"]) for arm in ARMS), f"from the session before {sorted({j['arm'] for j in taken})}, from the rerun {sorted(rerun_arms)}"))
     jobs = taken + list(rerun["jobs"])
-    cores = {arm: {s: pid for s, pid in (("prior", prior["cores"].get(arm)), ("rerun", rerun["cores"].get(arm))) if any(j["arm"] == arm and j.get("session") == s for j in jobs)} for arm in ARMS}
-    return jobs, cores, {"rerun": rerun["ledgers"], "prior": prior["ledgers"]}, checks
+    cores = {arm: {s: pid for s, pid in [(t, p["cores"].get(arm)) for t, p in zip(tags, before)] + [("rerun", rerun["cores"].get(arm))]
+                   if any(j["arm"] == arm and j.get("session") == s for j in jobs)} for arm in ARMS}
+    return jobs, cores, {"rerun": rerun["ledgers"], **{t: p["ledgers"] for t, p in zip(tags, before)}}, checks
 
 
 # ---------------------------------------------------------------------------------------------------- the core's poll gauge (Z-267 F1): read, never judged
@@ -470,8 +513,14 @@ def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     reads = re.findall(r'bank_rule_check\.py" --legs[^\n]*', script)
     out.append(("both reads of the A/B judge (inside the lease and after it) hand it the session before and where its receipts are", len(reads) == 2 and all("@priorArgs" in r for r in reads),
                 f"{len(reads)} reads, {sum('@priorArgs' in r for r in reads)} with @priorArgs"))
-    out.append(("those arguments are --prior, --take-from-prior and --receipts-from, from -PriorLegs and -TakeFromPrior",
-                bool(re.search(r"\$priorArgs\s*=\s*@\('--prior',\s*\$PriorLegs,\s*'--take-from-prior',\s*\(\$TakeFromPrior -join ','\),\s*'--receipts-from',", script)), ""))
+    out.append(("those arguments are one --prior for each session -PriorLegs names (in the order given), then --take-from-prior (when -TakeFromPrior is given) and --receipts-from",
+                bool(re.search(r"foreach \(\$earlier in \$PriorLegs\) \{ \$priorArgs \+= @\('--prior', \$earlier\) \}", script))
+                and bool(re.search(r"if \(@\(\$TakeFromPrior\)\.Count -gt 0\) \{ \$priorArgs \+= @\('--take-from-prior', \(\$TakeFromPrior -join ','\)\) \}", script))
+                and bool(re.search(r"\$priorArgs \+= @\('--receipts-from',", script)), ""))
+    out.append(("-PriorLegs is a list (a second rerun reads three sessions) and every session it names is a file, refused before anything starts",
+                "[string[]]$PriorLegs = @()," in script and bool(re.search(r"Test-Path -LiteralPath \$sessionFile\)\) \{[^}]*exit 2 \}", script)), ""))
+    out.append(("several sessions before name the frame counts read from each (none is guessed from who ran a geometry last), and a frame count any of them names that this session runs itself is refused",
+                bool(re.search(r"@\(\$PriorLegs\)\.Count -gt 1 -and \(@\(\$TakeFromPrior\)\.Count -gt 0 -or", script)) and "@($namedFrames | Where-Object { @($Frames) -contains $_ })" in script, ""))
     out.append(("a rerun of one group that reads the session before is not denied the cap group", "-lt 2 -and -not $NoCapGroup -and -not $PriorLegs)" in script, ""))
     out.append(("a judged leg does not start while the Python worker holds more than -MaxWorkerMb (a cold text encode leaves 3,543 MB held in it)",
                 bool(re.search(r"\$job\.kind -ne 'warmup'", script)) and bool(re.search(r"\.roles\.worker\.dedicated_mb -gt \$MaxWorkerMb", script)) and "[double]$MaxWorkerMb = 400," in script, ""))
@@ -874,6 +923,11 @@ def self_test() -> int:
             "the worker's residue is not read before a judged leg": script_text.replace(".roles.worker.dedicated_mb -gt $MaxWorkerMb", ".roles.worker.dedicated_mb -gt 99999", 1),
             "the worker gate is not tied to a parameter": script_text.replace("[double]$MaxWorkerMb = 400", "[double]$MaxWorkerMb = 4000", 1),
             "the receipts' directory is not handed over": script_text.replace("'--receipts-from',", "'--receipts-dir',", 1),
+            "-PriorLegs is one string again (a second session before is not read)": script_text.replace("[string[]]$PriorLegs = @(),", "[string]$PriorLegs = \"\",", 1),
+            "only the first session of -PriorLegs is handed to the judge": script_text.replace("foreach ($earlier in $PriorLegs) { $priorArgs += @('--prior', $earlier) }", "$priorArgs += @('--prior', @($PriorLegs)[0])", 1),
+            "a session of -PriorLegs that is not a file is not refused": script_text.replace("if (-not (Test-Path -LiteralPath $sessionFile))", "if ($false)", 1),
+            "several sessions before are read without each naming its frame counts": script_text.replace("@($PriorLegs).Count -gt 1 -and (", "@($PriorLegs).Count -gt 99 -and (", 1),
+            "a frame count a named session is read at that this session runs itself is not refused": script_text.replace("@($namedFrames | Where-Object { @($Frames) -contains $_ })", "@($TakeFromPrior | Where-Object { @($Frames) -contains $_ })", 1),
             "a frame list bound as one number is not refused": script_text.replace("[int]$_ -ge 10000", "[int]$_ -ge 10000000000", 1),
             "the poll gauge is never set for the core": script_text.replace("$env:ZETHUS_POLL_GAUGE = $gaugeDir", "$unused = $gaugeDir", 1),
             "the poll gauge stays in the session's environment after the core starts": script_text.replace("Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue", "$unused = 0", 1),
@@ -1070,6 +1124,143 @@ def self_test() -> int:
     print(f"  [{'PASS' if named else 'FAIL'}] rerun: every line about a job names the session it came from (msg-153 2(b))" + ("" if named else f"  -- {job_lines[:3]}"))
     failures += 0 if named else 1
 
+    # a second rerun (Argon msg-156, window 2a-bis): THREE sessions. The first ran everything, its own 481-frame job at the plan the rule has since left (28 blocks); the second ran the rule arm's
+    # warm-up, its 481-frame completion at this tree's plan and a cancel at 481 frames that came late (window 2's 29.9 s); the last ran the warm-up, the 17-frame completion and the 17-frame
+    # cancel. The shipped arm and the rule arm's 241 and 601 are read from the first session, the 481 from the second, the rest from the last: each session names its own frame counts.
+    second_core, last_core = 5555, 6666
+    in_last = lambda j: j["arm"] == "rule" and (j["kind"] in ("warmup", "cancel") or j["frames"] == 17)  # noqa: E731
+
+    def three_sessions():
+        first = copy.deepcopy(clean_jobs)
+        for j in first:
+            j["session"] = "prior"
+        old = next(j for j in first if j["arm"] == "rule" and j["frames"] == 481 and j["kind"] == "completion")["receipt"]["result"]
+        old.update({"resident_budget_mb": 10363, "blocks_resident": 28, "vram_resident_blocks_mb": round(28 * BLOCK_MB, 1)})
+        old["bank_plan"].update({"blocks": 28, "budget_mb": 10363})
+        second = [j for j in copy.deepcopy(clean_jobs) if j["arm"] == "rule" and (j["kind"] == "warmup" or (j["kind"] == "completion" and j["frames"] == 481))]
+        slow = copy.deepcopy(next(j for j in clean_jobs if j["kind"] == "cancel"))
+        slow.update({"id": "rule_481_cancel", "frames": 481})
+        slow["receipt"].update({"job_id": "job_rule_481_cancel", "cancel_latency_ms": 29900.0})
+        second.append(slow)
+        for j in second:
+            j["session"] = "prior2"
+            j["receipt"]["core_vram"]["pid"] = second_core
+        last = [j for j in copy.deepcopy(clean_jobs) if in_last(j)]
+        for j in last:
+            j["session"] = "rerun"
+            j["receipt"]["core_vram"]["pid"] = last_core
+        return ({"jobs": last, "cores": {"shipped": None, "rule": last_core}, "ledgers": _synthetic_ledgers(last_core, [j["id"] for j in last]), "geometry": dict(GEOMETRY), "cap_mb": DEFAULT_CAP_MB},
+                {"session": "prior", "jobs": first, "cores": dict(clean_cores), "ledgers": copy.deepcopy(clean_ledgers), "geometry": dict(GEOMETRY), "cap_mb": DEFAULT_CAP_MB, "take": [241, 601]},
+                {"session": "prior2", "jobs": second, "cores": {"shipped": None, "rule": second_core}, "ledgers": _synthetic_ledgers(second_core, [j["id"] for j in second]),
+                 "geometry": dict(GEOMETRY), "cap_mb": DEFAULT_CAP_MB, "take": [481]})
+
+    def run_three(what: str, expect_fail: str | None, mutate=None) -> None:
+        nonlocal failures
+        last, first, second = three_sessions()
+        if mutate:
+            mutate(last, first, second)
+        jobs, cores, ledgers, merge_checks = merge_sessions(last, [first, second])
+        checks, _report = judge(jobs, ledgers, cores, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)
+        failed = [n for n, ok, _d in merge_checks + checks if not ok]
+        good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
+        print(f"  [{'PASS' if good else 'FAIL'}] second rerun: {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
+        failures += 0 if good else 1
+
+    last0, first0, second0 = three_sessions()
+    three_jobs, three_cores, _tl, _tm = merge_sessions(last0, [first0, second0])
+    picked3 = sorted((j["session"], j["id"]) for j in three_jobs)
+    wanted3 = sorted([("prior", i) for i in ("shipped_warm1", "shipped_17", "shipped_241", "shipped_481", "shipped_601", "rule_241", "rule_601")] + [("prior2", "rule_481")]
+                     + [("rerun", i) for i in ("rule_warm1", "rule_17", "rule_17_cancel")])
+    print(f"  [{'PASS' if picked3 == wanted3 else 'FAIL'}] second rerun: the read takes the shipped arm and the rule arm's 241 and 601 from the first session, the 481 from the second and the warm-up, "
+          "17 and cancel from the last, and drops the first's own 481 (the old plan), the second's warm-up and its 481-frame cancel" + ("" if picked3 == wanted3 else f"  -- {picked3}"))
+    failures += 0 if picked3 == wanted3 else 1
+    cores_ok = three_cores["rule"] == {"prior": clean_cores["rule"], "prior2": second_core, "rerun": last_core} and three_cores["shipped"] == {"prior": clean_cores["shipped"]}
+    print(f"  [{'PASS' if cores_ok else 'FAIL'}] second rerun: each session keeps its own core (the first's, the second's and the last's, one process each)" + ("" if cores_ok else f"  -- {three_cores}"))
+    failures += 0 if cores_ok else 1
+    run_three("three sessions that name their own frame counts pass every check (the second's own 481-frame cancel, 29.9 s late, is not taken, and the first's old-plan 481 is not read)", None)
+
+    def m_two_named(last, first, second):
+        first["take"] = [241, 481, 601]
+    run_three("a frame count named for two sessions is caught", "none is named for two sessions", m_two_named)
+
+    def m_old_481(last, first, second):
+        first["take"] = [241, 481, 601]
+        second["take"] = []
+    run_three("the first session's 481-frame job (the 28-block plan) read in the second's place is caught by a tree whose rule says 27", "rule 481 frames [prior session]: the bank ran at the arm's budget", m_old_481)
+
+    def m_never_ran(last, first, second):
+        second["take"] = [481, 321]
+    run_three("a frame count a session is named for that it never ran is caught", "taken from a session before", m_never_ran)
+
+    def m_ran_again(last, first, second):
+        first["take"] = [17, 241, 601]
+    run_three("a frame count the last session ran again, named for an earlier one, is caught", "taken from a session before", m_ran_again)
+
+    def m_second_on_first_core(last, first, second):
+        next(j for j in second["jobs"] if j["kind"] == "completion")["receipt"]["core_vram"]["pid"] = clean_cores["rule"]
+    run_three("a job of the second session that names the first session's core is caught", "every rule-arm job ran on the one core process", m_second_on_first_core)
+
+    def m_last_on_second_core(last, first, second):
+        next(j for j in last["jobs"] if j["kind"] == "completion")["receipt"]["core_vram"]["pid"] = second_core
+    run_three("a job of the last session that names the second session's core is caught", "every rule-arm job ran on the one core process", m_last_on_second_core)
+
+    def m_second_ledgers_core(last, first, second):
+        for e in second["ledgers"]:
+            e["core_pid"] = clean_cores["rule"]
+    run_three("ledgers the second session read for the first session's core are caught", "rule arm: the session read who holds the card", m_second_ledgers_core)
+
+    def m_second_missing(last, first, second):
+        second["ledgers"] = [e for e in second["ledgers"] if e.get("label") != "after_rule_481"]
+    run_three("a missing reading in the second session's ledgers is caught", "rule arm: the session read who holds the card", m_second_missing)
+
+    def m_second_residue(last, first, second):
+        second["ledgers"] = _synthetic_ledgers(second_core, [j["id"] for j in second["jobs"]], {"before_rule_481": 3543.0})
+    run_three("a second session whose worker held 3,543 MB before its 481-frame job is caught", "rule arm: the Python worker held", m_second_residue)
+
+    detail3 = ""
+    last_r, first_r, second_r = three_sessions()
+    m_second_residue(last_r, first_r, second_r)
+    jobs_r3, cores_r3, ledgers_r3, _mc3 = merge_sessions(last_r, [first_r, second_r])
+    for n_, ok_, d_ in judge(jobs_r3, ledgers_r3, cores_r3, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB)[0]:
+        if "the Python worker held" in n_ and n_.startswith("rule arm"):
+            detail3 = d_
+    named3 = "rule_481 (prior2 session)" in detail3 and "3543.0 MB" in detail3
+    print(f"  [{'PASS' if named3 else 'FAIL'}] second rerun: the worker line names the job and the session (prior2) it found the residue in" + ("" if named3 else f"  -- {detail3!r}"))
+    failures += 0 if named3 else 1
+
+    def m_shipped_twice(last, first, second):
+        again = copy.deepcopy(next(j for j in first["jobs"] if j["arm"] == "shipped" and j["frames"] == 17 and j["kind"] == "completion"))
+        again["session"] = "prior2"
+        second["jobs"].append(again)
+    run_three("a shipped arm that two of the sessions before both carry is caught", "read whole from exactly one of the sessions before", m_shipped_twice)
+
+    def m_no_shipped3(last, first, second):
+        first["jobs"] = [j for j in first["jobs"] if j["arm"] != "shipped"]
+    run_three("three sessions with no shipped arm in any is caught", "every arm is in one of the sessions", m_no_shipped3)
+
+    def m_geometry_second(last, first, second):
+        second["geometry"] = {**GEOMETRY, "resolution": "640x640"}
+    run_three("a second session on another size is caught", "ran the same geometry", m_geometry_second)
+
+    def m_cap_second(last, first, second):
+        second["cap_mb"] = 21280.0
+    run_three("a second session on another cap is caught", "ran the same geometry", m_cap_second)
+
+    def m_no_481(last, first, second):
+        second["take"] = []
+    run_three("a read that names the 481-frame completion for nobody is caught", "ran the frame counts the row names", m_no_481)
+
+    one_dict = merge_sessions(rerun0, prior0, (241, 601))
+    one_list = merge_sessions(rerun0, [{**prior0, "take": [241, 601]}])
+    same_read = [(n, ok, d) for n, ok, d in one_dict[3]] == [(n, ok, d) for n, ok, d in one_list[3]] and [(j["session"], j["id"]) for j in one_dict[0]] == [(j["session"], j["id"]) for j in one_list[0]]
+    print(f"  [{'PASS' if same_read else 'FAIL'}] second rerun: one session before given as a list is the two-session read, line for line")
+    failures += 0 if same_read else 1
+    parsed_entries = [prior_entry("first\\legs.json=241,601"), prior_entry("first\\legs.json"), prior_entry("first\\legs.json="), prior_entry("a=b\\legs.json"), prior_entry("s:\\x\\y.json=481")]
+    wanted_entries = [(Path("first\\legs.json"), [241, 601]), (Path("first\\legs.json"), None), (Path("first\\legs.json"), []), (Path("a=b\\legs.json"), None), (Path("s:\\x\\y.json"), [481])]
+    print(f"  [{'PASS' if parsed_entries == wanted_entries else 'FAIL'}] second rerun: --prior path=frames names a session and its frame counts, and an equals sign that is not followed by frame counts stays in the path"
+          + ("" if parsed_entries == wanted_entries else f"  -- {parsed_entries}"))
+    failures += 0 if parsed_entries == wanted_entries else 1
+
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -1078,8 +1269,11 @@ def self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--legs", type=Path, help="legs.json written by bank_rule_session.ps1: the cores, the geometry, the ledgers and, for every job, its arm, frames and receipt")
-    ap.add_argument("--prior", type=Path, help="a rerun: the legs.json of the session before, whose shipped arm and whose rule-arm jobs at --take-from-prior's frame counts are read with this session's own")
-    ap.add_argument("--take-from-prior", default="", help="the frame counts whose rule-arm completions come from --prior (comma-separated), ones the rerun did not run: the geometries its rule change did not move")
+    ap.add_argument("--prior", action="append",
+                    help="a rerun: the legs.json of the session before, whose shipped arm and whose rule-arm jobs at --take-from-prior's frame counts are read with this session's own; given more than once "
+                         "for a second rerun, the sessions in the order they ran (tagged prior, prior2, ...), each with its own frame counts after an equals sign: first\\legs.json=241,601")
+    ap.add_argument("--take-from-prior", default="", help="the one-session form: the frame counts whose rule-arm completions come from --prior (comma-separated), ones the rerun did not run: the geometries "
+                                                         "its rule change did not move; with several --prior the counts go on each (--prior path=241,601)")
     ap.add_argument("--receipts-from", type=Path, help="where a receipt is looked for by file name when its recorded path is gone (the tree that wrote it was taken down)")
     ap.add_argument("--cap-mb", type=float, default=DEFAULT_CAP_MB, help="the dedicated-memory cap (default %(default)s)")
     ap.add_argument("--headroom-mb", type=float, default=HEADROOM_PIN_MB, help="the least headroom a rule-arm job may leave (default %(default)s)")
@@ -1099,18 +1293,32 @@ def main() -> int:
     sessions: dict = {}
     merge_checks: list[tuple[str, bool, str]] = []
     if args.prior:
-        prior_doc = load_json(args.prior)
-        take = sorted({int(x) for x in re.split(r"[,\s]+", args.take_from_prior or "") if x})
+        entries = [prior_entry(v) for v in args.prior]
+        if len(entries) > 1 and (args.take_from_prior or any(f is None for _path, f in entries)):
+            ap.error("with more than one --prior, name the frame counts read from each session on it (--prior first\\legs.json=241,601 --prior second\\legs.json=481; none is guessed from who ran it last), "
+                     "and leave --take-from-prior out")
+        if len(entries) == 1 and entries[0][1] is not None and args.take_from_prior:
+            ap.error("the frame counts are named twice: on --prior and in --take-from-prior")
+        listed = sorted({int(x) for x in re.split(r"[,\s]+", args.take_from_prior or "") if x})
         rerun_jobs, why = read_jobs(doc, logs, "rerun", args.receipts_from)
-        prior_jobs, why_prior = ([], None) if why else read_jobs(prior_doc, logs, "prior", args.receipts_from)
-        if why or why_prior:
-            print(f"[FAIL] {why or why_prior}")
+        earlier: list[dict] = []
+        for index, (path, named) in enumerate(entries):
+            prior_doc = load_json(path)
+            prior_jobs, why_prior = ([], None) if why else read_jobs(prior_doc, logs, prior_tag(index), args.receipts_from)
+            why = why or why_prior
+            earlier.append({"session": prior_tag(index), "doc": prior_doc, "jobs": prior_jobs, "cores": pid_of(prior_doc), "ledgers": prior_doc.get("ledgers") or [],
+                            "geometry": geometry_of(prior_doc), "cap_mb": prior_doc.get("cap_mb"), "take": named if named is not None else listed})
+        if why:
+            print(f"[FAIL] {why}")
             return 1
-        jobs, cores, ledgers, merge_checks = merge_sessions(
-            {"jobs": rerun_jobs, "cores": pid_of(doc), "ledgers": doc.get("ledgers") or [], "geometry": geometry, "cap_mb": doc.get("cap_mb")},
-            {"jobs": prior_jobs, "cores": pid_of(prior_doc), "ledgers": prior_doc.get("ledgers") or [], "geometry": geometry_of(prior_doc), "cap_mb": prior_doc.get("cap_mb")}, take)
-        sessions = {"rerun": {k: doc.get(k) for k in ("tag", "head", "main_head", "worktree")}, "prior": {k: prior_doc.get(k) for k in ("tag", "head", "main_head", "worktree")},
-                    "taken_from_prior": {"arms_whole": sorted({j["arm"] for j in jobs if j["session"] == "prior"} - {j["arm"] for j in jobs if j["session"] == "rerun"}), "rule_frames": take}}
+        rerun_session = {"jobs": rerun_jobs, "cores": pid_of(doc), "ledgers": doc.get("ledgers") or [], "geometry": geometry, "cap_mb": doc.get("cap_mb")}
+        jobs, cores, ledgers, merge_checks = (merge_sessions(rerun_session, earlier[0], earlier[0]["take"]) if len(earlier) == 1 else merge_sessions(rerun_session, earlier))
+        meta = lambda d: {k: d.get(k) for k in ("tag", "head", "main_head", "worktree")}  # noqa: E731
+        take = sorted({f for p in earlier for f in p["take"]})
+        sessions = {"rerun": meta(doc), **{p["session"]: meta(p["doc"]) for p in earlier},
+                    "taken_from_prior": {"arms_whole": sorted({j["arm"] for j in jobs if j["session"] != "rerun"} - {j["arm"] for j in jobs if j["session"] == "rerun"}), "rule_frames": take,
+                                         "rule_frames_by_session": {p["session"]: p["take"] for p in earlier},
+                                         "jobs_by_session": {s: [j["id"] for j in jobs if j["session"] == s] for s in [p["session"] for p in earlier] + ["rerun"]}}}
     else:
         jobs, why = read_jobs(doc, logs, "", args.receipts_from)
         if why:
