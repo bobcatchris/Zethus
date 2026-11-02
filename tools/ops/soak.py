@@ -712,9 +712,19 @@ class LiveStack:
         else:
             return False, "the core did not say core_ready in 60 s"
         genv = self.child_env()
-        proc = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "ops" / "start_backend.ps1")], cwd=self.root, env=genv,
-                              capture_output=True, text=True)
-        (self.log_dir / "gateway_start.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        # Z-301: start_backend.ps1 waits up to 120 s for health, and the gateway's pid exists as soon as its port
+        # listens - so sample the port while the script runs and write the pid the moment it appears. A hard kill
+        # inside the script's wait must leave the gateway's pid in stack_pids.json, not only the core's (Cursor's read:
+        # the docstring said "the moment each pid exists" while this wrote it after the script returned).
+        script = str(self.root / "tools" / "ops" / "start_backend.ps1")
+        proc = subprocess.Popen(["powershell", "-NoProfile", "-File", script], cwd=self.root, env=genv,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        while proc.poll() is None:
+            if self._gateway_pid is None and self.listening():
+                self._write_stack_pids()
+            time.sleep(0.5)
+        start_out = (proc.communicate()[0] or "")
+        (self.log_dir / "gateway_start.log").write_text(start_out, encoding="utf-8")
         self._write_stack_pids()
         if proc.returncode != 0:
             return False, f"start_backend.ps1 exited {proc.returncode}"
