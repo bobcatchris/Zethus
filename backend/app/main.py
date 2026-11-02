@@ -279,11 +279,12 @@ def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
     if row and row[0] == stamp[0] and row[1] == stamp[1]:
         verdict = dict(row[2])
         expires = verdict.get("expires_at")
-        if expires is not None and float(expires) <= time.time():
-            return None          # expired: ignore it. No memo write here - this is the request path
-
-        if verdict.get("failed"):
-            verdict["_failed_ttl_remaining"] = round(float(expires) - time.time(), 1)
+        if expires is not None:
+            try:
+                if float(expires) <= time.time():
+                    return None          # expired: ignore it. No memo write here - this is the request path
+            except (TypeError, ValueError):
+                return None              # an unreadable stored value is asked again; it never raises inside a catalogue read
         return verdict
     return None
 
