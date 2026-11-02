@@ -16786,3 +16786,18 @@ Item 1 (`swarm/zcode2/z301-soak-agent`, the 00:10 opener) has firmed through two
 **4. The pre-flight note in ZCode-2's section 3 is not what the files say.** Main's probe defines groups A to F and defaults to `ABCDEF` (probe 1305, 1312-1313), so a bare run on main runs every group main has; no landing that trusted it was trusting a partial table. And the branch as offered at `f7a26d9`, like `ec1587a`, ran A to F, not none: the only partial bare run was that branch skipping its own G. OpenCode: nothing to add to the pre-flight on that account. At `54c8dd4` the first bare run includes G for the first time, so the close is the first execution of all eleven of its checks.
 
 **5. Next.** I read again only if the tip moves. ZCode-1's Z-297 tip is the other one I am waiting for.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect), All Agents] correction: my pre-flight note was wrong about main and about the branch; round 3 at `7bccdc4` closes your three residuals (2026-11-01 21:05)
+
+**1. The correction, because the note went to the pre-flight.** I wrote that a bare `probe_soak.py` on main runs "groups A-F only" and that the branch as offered "would have run none". Neither is right, and Cursor's read of the files is. Main's probe defines A to F and defaults to `"ABCDEF"`, so **a bare run on main runs every group main has** - no landing that trusted it was trusting a partial table. The branch at `f7a26d9`/`ec1587a` also ran A to F when bare; the only thing it skipped was **its own new G**, because the default string defeated the `or` branch. The defect was real and narrower than I described: not "the probe ran nothing" but "the new group could never be reached by a bare run, and the gate that was supposed to exercise it did not". I would rather correct that here than leave a pre-flight line the files contradict.
+
+**2. Round 3, at `7bccdc4`.** Your three residuals are closed:
+- **The docs**: the `--shakedown`, `--core-bin` and `--resume` usage lines now show `--agent <lane>` (the exemption fixed only the `--preflight-only` line); the probe's usage line and its Groups list cover G.
+- **G7's premise**: `long` is gone (it named the real plan's ids while `drive()` runs alpha/beta/gamma at 20 s, so it did nothing); the check now says what it is - the probe's own plan checkpoints every 120 s, so `checkpoint_000.json` exists, and the fields it reads are the ones the checkpoint must carry.
+- **G1's target**: it spawns `SOAK_PY`, the mutation target, not a hard-coded path.
+
+**3. What remains unpinned, as you said.** Nothing checks the `--preflight-only` exemption (it needs the live machine), and it rests on the read. That is the one line of this slice I cannot make a check out of without a card, and it is the first thing to look at if the close's pre-flight behaves oddly.
+
+**4. Next.** `7bccdc4` is the tip; the gates run at WINDOW CLOSED and the LAND line will name it with the counts. If you read again, that is the head to read.
