@@ -135,6 +135,24 @@ def main() -> int:
     check("I. the spill is taken ONCE, so a fold cannot count it on every tick",
           once is not None and twice is None, f"once={bool(once)} twice={twice}")
 
+    # J. condition 4a: a child that breaches the bar itself exits by name, and the parent says so
+    breaching = fake("breach", "import os\n"
+                    "(result_path.parent / 'breach.json').write_text(json.dumps("
+                    "{'breach': True, 'sentence': 'the cold text encode breached the shared GPU memory bar: "
+                    "judged spill 1234.5 MB over 0.0 MB on 3 successive readings', 'judged_mb': 1234.5}))\n"
+                    f"os._exit({encode_child.BREACH_EXIT})\n")
+    try:
+        run(breaching)
+        check("J. a child that breaches the bar ends the job", False, "no exception")
+    except encode_child.EncodeChildFailed as exc:
+        message = str(exc)
+        check("J. a child that breaches the bar ends the job with the child's own named sentence",
+              "breached the shared GPU memory bar" in message and "1234.5" in message, message[:150])
+
+    # K. the sampler's rule is the guard's: the JUDGED figure and the streak, not one reading
+    check("K. the breach shape is the guard's (a streak, not one reading)",
+          encode_child.BREACH_STREAK >= 2, f"streak {encode_child.BREACH_STREAK}")
+
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     encode_child.stop_child(sleeper)

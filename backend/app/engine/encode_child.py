@@ -30,6 +30,9 @@ import time
 from pathlib import Path
 
 CHILD_TIMEOUT_S = 120.0          # the measured encode is 22.4 s (encoder_load 6.4 s inside it)
+BREACH_EXIT = 9                  # the child's own exit when it breaches the shared bar (Z-343 4a)
+BREACH_STREAK = 3                # successive judged readings over the bar, the guard's own shape
+BREACH_FILE = "breach.json"      # written before the exit so the parent can name the figure
 KILL_GRACE_S = 5.0               # terminate, wait this long, then kill
 SAMPLE_INTERVAL_S = 1.0
 
@@ -95,6 +98,15 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
                     f"the cold text encode exceeded {timeout_s:g} s and was killed; log: {_tail(log_path)}")
             sleep(0.1)
 
+    if proc.returncode == BREACH_EXIT:
+        breach = {}
+        try:
+            breach = json.loads((result_path.parent / BREACH_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        raise EncodeChildFailed(breach.get("sentence")
+                                or f"the cold text encode breached the shared GPU memory bar and was "
+                                   f"stopped; log: {_tail(log_path)}")
     if proc.returncode != 0:
         raise EncodeChildFailed(
             f"the cold text encode child exited {proc.returncode}; log: {_tail(log_path)}")
@@ -152,16 +164,37 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
 class _SpillSampler(threading.Thread):
     """Sample this process's shared and dedicated figures at ~1 Hz and keep the peaks."""
 
-    def __init__(self, interval: float = SAMPLE_INTERVAL_S) -> None:
+    def __init__(self, interval: float = SAMPLE_INTERVAL_S, limit_mb: float | None = None,
+                 breach_path: Path | None = None) -> None:
         super().__init__(name="z343-spill-sampler", daemon=True)
         self.interval = interval
+        self.limit_mb = limit_mb
+        self.breach_path = breach_path
         self.samples = 0
+        self.streak = 0
         self.peak_shared_mb = 0.0
+        self.peak_judged_mb = 0.0
         self.peak_dedicated_mb = 0.0
         self._stop = threading.Event()
 
     def run(self) -> None:
-        from . import rocm_pacing
+        """Sample, and JUDGE against the shared bar at the sampler's own cadence.
+
+        The in-process encode this replaces ran inside the guard's arm - `route_selected` arms it,
+        `hybrid_prestage` follows, the encode follows that - so a spill during the encode could
+        cancel the job while it happened. A child that only reports after death is the guard told,
+        not armed. This applies the guard's own rule (the JUDGED spill, not raw shared, and the
+        guard's successive-readings shape) and ends the process by name when it breaches.
+        """
+        import os
+        from . import rocm_pacing, shared_accounting, config
+
+        def _judged() -> float:
+            return shared_accounting.spill_mb(
+                float(rocm_pacing.last_process_shared_mb),
+                rocm_pacing.pinned_registered_mb(), rocm_pacing.pinned_allocator_mb())
+
+        limit = self.limit_mb if self.limit_mb is not None else float(config.VRAM_SHARED_LIMIT_MB)
         while not self._stop.wait(self.interval):
             try:
                 rocm_pacing._gpu_memory_counters()
@@ -171,6 +204,25 @@ class _SpillSampler(threading.Thread):
             self.peak_shared_mb = max(self.peak_shared_mb, float(rocm_pacing.last_process_shared_mb))
             self.peak_dedicated_mb = max(self.peak_dedicated_mb,
                                          float(rocm_pacing.last_process_dedicated_mb))
+            judged = _judged()
+            self.peak_judged_mb = max(self.peak_judged_mb, judged)
+            self.streak = self.streak + 1 if judged > limit else 0
+            if self.streak >= BREACH_STREAK:
+                sentence = (f"the cold text encode breached the shared GPU memory bar: judged spill "
+                            f"{judged:.1f} MB over {limit:.1f} MB on {self.streak} successive readings "
+                            f"(peak {self.peak_judged_mb:.1f} MB over {self.samples} samples)")
+                print(f"z343: {sentence}", file=__import__("sys").stderr, flush=True)
+                if self.breach_path is not None:
+                    try:
+                        self.breach_path.write_text(
+                            __import__("json").dumps({"breach": True, "sentence": sentence,
+                                                      "judged_mb": round(judged, 1),
+                                                      "limit_mb": round(limit, 1),
+                                                      "streak": self.streak,
+                                                      "samples": self.samples}), encoding="utf-8")
+                    except OSError:
+                        pass
+                os._exit(BREACH_EXIT)
 
     def stop(self) -> None:
         self._stop.set()
@@ -186,7 +238,7 @@ def child_main(argv: list[str]) -> int:
     result_path = Path(request["result_path"])
     from . import engine_bridge
 
-    sampler = _SpillSampler()
+    sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
     sampler.start()
     started = time.perf_counter()
     try:
