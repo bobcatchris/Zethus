@@ -37,6 +37,24 @@ double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
   return std::chrono::duration<double, std::milli>(to - from).count();
 }
 
+// Z-319: how a decode too large for one pass is finished. On (or unset): the decoder is tiled and the four pairs Z-318 refused run; 0: today's
+// behaviour, the whole decode or Z-318's typed refusal. The A/B arm in one build, like ZETHUS_Q6K_RELEASE and ZETHUS_SCRATCH_RELEASE below.
+bool decode_tiled_enabled() {
+  static const bool on = [] {
+    const char* gate = std::getenv("ZETHUS_DECODE_TILED");
+    return gate == nullptr || *gate == '\0' || std::strcmp(gate, "0") != 0;
+  }();
+  return on;
+}
+
+// The seam of a tiled decode, in latent units, as plan_tiled_decode takes it: under one 32nd of the narrowest split the chooser makes, and
+// small enough that a halved tile's overlap cannot itself push the tile over the limit.
+constexpr std::uint32_t kDecodeTileOverlap = 2;
+
+// The decode phase's ceiling on the card (20,876 MB peak dedicated) less the 1,024 MB headroom the standing lines keep, in bytes: the second
+// predicate the tiling choice applies beside the operations' element limit.
+constexpr std::uint64_t kDecodeTilePeakLimitBytes = (20876ull - 1024ull) * 1024ull * 1024ull;
+
 // Z-268: whether the model's Q6_K caches are given back with the bank, before the decodes. On unless ZETHUS_Q6K_RELEASE is 0: a diagnostic for the
 // A/B arm of a session that has to compare the two in one build, and the way back without a rebuild (not a setting).
 bool release_q6k_before_decode() {
@@ -411,10 +429,17 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 }
 
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
-  const Status fits = check_decode_geometry(ltx25_video_decoder_plan(), job_latent_extent(width, height, frames));
-  if (fits.ok()) return {};
-  return make_error(fits.error().code,
-                    strf("a %ux%u video of %u frames does not fit one decode: %s", width, height, frames, fits.error().message.c_str()));
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent latent = job_latent_extent(width, height, frames);
+  const Status whole = check_decode_geometry(plan, latent);
+  if (whole.ok()) return {};
+  // Z-319: a pair the whole decode cannot finish is admitted when a tiling of it can, which is the same answer the decode call acts on.
+  if (decode_tiled_enabled()) {
+    const DecodeChoice choice = plan_tiled_decode(plan, latent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes);
+    if (choice.fits && choice.tiling) return {};
+  }
+  return make_error(whole.error().code,
+                    strf("a %ux%u video of %u frames does not fit one decode: %s", width, height, frames, whole.error().message.c_str()));
 }
 
 // --------------------------------------------------------------------------------------- job evidence
@@ -966,7 +991,13 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     if (!decoder) return component_error(std::move(decoder).take_error());
     VideoDecodeOptions decode_options;
     decode_options.cancel = component_cancel;
-    Result<VideoDecodeResult> ran = decoder->decode(stage_2->video_latent, VideoExtent{latent_frames, h2, w2}, decode_options);
+    const VideoExtent latent_extent{latent_frames, h2, w2};
+    // Z-319: the whole decode when it fits (every pair that ran before this change, bit for bit), a tiled one when it does not.
+    const DecodeChoice decode_choice =
+        decode_tiled_enabled() ? plan_tiled_decode(decoder->plan(), latent_extent, kDecodeTileOverlap, kDecodeTilePeakLimitBytes) : DecodeChoice{};
+    Result<VideoDecodeResult> ran = decode_choice.tiling
+                                         ? decoder->decode_tiled(stage_2->video_latent, latent_extent, *decode_choice.tiling, decode_options)
+                                         : decoder->decode(stage_2->video_latent, latent_extent, decode_options);
     if (!ran) return component_error(std::move(ran).take_error());
     decoded = std::move(ran).value();
   }

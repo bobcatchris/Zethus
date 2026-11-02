@@ -126,6 +126,75 @@ std::vector<float> trapezoidal_mask(std::uint32_t length, std::int64_t ramp_left
 
 // ============================================================================================================================ plan
 
+// Z-319: the tiling a latent needs, or none. The candidate order and the halving are the row's own: every pair the whole decode refuses is
+// over the limit by under 1.2x, so the smallest split that works is a halving, and the width is tried first because a spatial split leaves the
+// row count (the expensive axis of a row-major step tensor) alone. Nothing here touches a device or the weights.
+DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes) {
+  DecodeChoice choice;
+  choice.whole_peak = plan.peak_elements(latent);
+  const auto under = [peak_limit_bytes](std::uint64_t peak) {
+    if (peak > kVaeMaxElements) return false;
+    if (peak_limit_bytes == 0) return true;
+    return peak <= peak_limit_bytes / 4;  // 4 bytes an element: the decoder's activations are f32 (the plan's own arithmetic)
+  };
+  if (under(choice.whole_peak)) return choice;  // the whole decode fits: no tiling, and every accepted pair keeps this path
+
+  // A tiled decode reports no stages and no step times, and time composes only when one latent frame decodes to one frame.
+  const bool time_tiles = plan.output_extent(VideoExtent{1, 1, 1}).frames == 1;
+
+  const auto worst_tile = [&](const VideoTiling& tiling) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
+    const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(latent.frames, tiling.tile_frames, tiling.overlap_frames)
+                                                         : one_interval(latent.frames);
+    const AxisIntervals rows = tiling.tile_rows != 0 ? split_spatial(latent.height, tiling.tile_rows, tiling.overlap_rows)
+                                                     : one_interval(latent.height);
+    const AxisIntervals cols = tiling.tile_cols != 0 ? split_spatial(latent.width, tiling.tile_cols, tiling.overlap_cols)
+                                                     : one_interval(latent.width);
+    std::uint64_t worst = 0;
+    for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+      for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+        for (std::size_t ci = 0; ci < cols.size(); ++ci) {
+          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          const std::uint64_t peak = plan.peak_elements(tile);
+          if (!under(peak)) return std::nullopt;
+          worst = std::max(worst, peak);
+        }
+      }
+    }
+    return std::pair{worst, static_cast<std::uint32_t>(frames.size() * rows.size() * cols.size())};
+  };
+
+  const auto ceil_div = [](std::uint32_t value, std::uint32_t by) { return value / by + (value % by != 0 ? 1u : 0u); };
+  for (std::uint32_t split = 2; split <= 8; ++split) {
+    for (int axis = 0; axis < 3; ++axis) {
+      const std::uint32_t length = axis == 0 ? latent.width : (axis == 1 ? latent.height : latent.frames);
+      if (axis == 2 && !time_tiles) continue;
+      if (length < 2) continue;
+      const std::uint32_t size = ceil_div(length, split);
+      if (size >= length) continue;
+      VideoTiling tiling;
+      const std::uint32_t seam = std::min(overlap, size - 1);
+      if (axis == 0) {
+        tiling.tile_cols = size;
+        tiling.overlap_cols = seam;
+      } else if (axis == 1) {
+        tiling.tile_rows = size;
+        tiling.overlap_rows = seam;
+      } else {
+        tiling.tile_frames = size;
+        tiling.overlap_frames = seam;
+      }
+      if (const std::optional<std::pair<std::uint64_t, std::uint32_t>> worst = worst_tile(tiling)) {
+        choice.tiling = tiling;
+        choice.tile_peak = worst->first;
+        choice.tiles = worst->second;
+        return choice;
+      }
+    }
+  }
+  choice.fits = false;
+  return choice;
+}
+
 const char* vae_step_kind_name(VaeStepKind kind) noexcept {
   switch (kind) {
     case VaeStepKind::ConvIn: return "conv_in";

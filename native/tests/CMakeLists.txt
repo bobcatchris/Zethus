@@ -760,6 +760,12 @@ zethus_add_test(ltx25_q6k_pack_test
     SOURCES models/ltx25_q6k_pack_test.cpp
     LIBS zethus_ltx25)
 
+# The tiling choice a decode too large for one pass takes (Z-319): the four pairs Z-318 refuses are admitted by a tiling whose every tile
+# passes the plan's own limit, the pairs that run whole stay whole, and the peak bound is the second predicate. Pure arithmetic, no device.
+zethus_add_test(ltx25_tiled_decode_test
+    SOURCES models/ltx25_tiled_decode_test.cpp
+    LIBS zethus_ltx25)
+
 # The resident bank's pool (Z-315) and the host wrapper's arena views under it, on the mock backend: a view holds its own bytes and no transfer leaves it,
 # the arena goes with the last hold on it, the first slot is not packed and the plan packs the slots after it (never past the reserve, a smaller arena
 # where the device is too full for the one asked for). No checkpoint, no GPU.
