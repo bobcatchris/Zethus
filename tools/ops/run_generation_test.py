@@ -1035,6 +1035,10 @@ async def run(args) -> int:
                  "vram_device_allocated_mb": (terminal or {}).get("vram_device_allocated_mb"),
                  "vram_device_reserved_mb": (terminal or {}).get("vram_device_reserved_mb"),
                  "adapter_before": baseline, "adapter_after": post,
+                 # Z-336: the desktop's share of the card when the job started, named. It is the adapter-level total every
+                 # process together - the per-process counters count other windows' surfaces twice - and it is what the OS
+                 # budget a window allocates against is missing.
+                 "desktop_mb": (baseline or {}).get("dedicated_mb"),
                  "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the pinned host memory it holds and the floor "
                          "(the 0.0 MB law; shared_allowance_mb is only the fixed fallback / override); "
                          "peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every "
@@ -1107,7 +1111,7 @@ async def run(args) -> int:
               f"accounting {health['limits'].get('vram_shared_accounting', 'n/a')}, "
               f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB); "
               f"the core's judged figure is {core_excess} MB (core shared {core_shared} MB - {_config.VRAM_CORE_PINNED_BOUND_MB:.0f} - "
-              f"{_config.VRAM_SHARED_FLOOR_MB:.0f})")
+              f"{_config.VRAM_SHARED_FLOOR_MB:.0f}); the desktop held {vram.get('desktop_mb')} MB of the card at this job's start")
     check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
 
     if terminal and terminal["event"] == "job_completed":

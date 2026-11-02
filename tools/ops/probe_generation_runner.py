@@ -219,6 +219,14 @@ def main() -> int:
           pin_label(runner_src) and not pin_label(runner_src.replace('f"this line judges the WORKER; ', 'f"')),
           "the pin's own predicate no longer discriminates")
 
+    # Z-336: the receipt names the desktop's share beside the worker's and the core's figures
+    runner_src2 = (ROOT / "tools" / "ops" / "run_generation_test.py").read_text(encoding="utf-8", errors="replace")
+    pin_desktop = lambda src: '"desktop_mb"' in src and "the desktop held" in src
+    check("Z-336: the receipt carries the desktop's share and the line prints it", pin_desktop(runner_src2))
+    check("mutant: the desktop field dropped -> the pin goes red",
+          pin_desktop(runner_src2) and not pin_desktop(runner_src2.replace('"desktop_mb"', '"desktop_old"')),
+          "the pin's own predicate no longer discriminates")
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:

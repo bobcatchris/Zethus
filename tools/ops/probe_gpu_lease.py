@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -323,6 +324,17 @@ def main():
                 leftover.rmdir()
         if scratch.is_dir():
             scratch.rmdir()
+
+    # Z-336: the desktop's share of the card is printed as the adapter total, not a sum of per-process rows
+    payload = gl.status_payload(gl.DEFAULT_MIN_DEDICATED_MB, gl.DEFAULT_MIN_SHARED_MB)
+    check("Z-336: the status payload carries the adapter-level desktop figure (a number, or None when unreadable)",
+          "adapter_dedicated_mb" in payload
+          and (payload["adapter_dedicated_mb"] is None or isinstance(payload["adapter_dedicated_mb"], float)),
+          str(payload.get("adapter_dedicated_mb")))
+    printed = subprocess.run([sys.executable, str(gl.__file__), "status"], capture_output=True, text=True, timeout=120)
+    check("Z-336: `status` prints the desktop share line and says what it is",
+          "desktop share:" in printed.stdout and "adapter total" in printed.stdout,
+          (printed.stdout or "")[:200].replace("\n", " | "))
 
     print(f"\n[{PASS} PASS / {FAIL} FAIL]")
     return 0 if FAIL == 0 else 1

@@ -90,6 +90,22 @@ ConvertTo-Json -InputObject @($rows) -Compress
 """
 
 
+def adapter_dedicated_mb():
+    """The desktop's share of the card: the adapter-level total, every process together (Z-336).
+
+    The per-process counters count other windows' surfaces twice - dwm reads 3.7 GB on them while the adapter total
+    at the same minute reads 2.68 to 3.08 GB - so this is the figure a window's headroom actually rides on: the OS
+    budget the engine's allocator and the core read is the card less this share. None when the counters cannot be read.
+    """
+    script = ("$d=(Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage').CounterSamples | Measure-Object CookedValue -Sum;"
+              "[math]::Round([double]$d.Sum / 1MB, 1)")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip())
+    except Exception:                                           # noqa: BLE001 - a counter that cannot be read is None, never a guess
+        return None
+
+
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -311,6 +327,7 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
         "lease": lock,
         "lease_line": describe(lock, state),
         "counters_ok": bool(holders),
+        "adapter_dedicated_mb": adapter_dedicated_mb(),          # Z-336: the desktop's share, every process together
         "thresholds": {"dedicated_mb": min_dedicated, "shared_mb": min_shared},
         "gpu_holders": holders[:12],
         "workloads": workloads,
@@ -346,6 +363,10 @@ def cmd_status(args) -> int:
             print("[gpu] no process above the lease thresholds")
         else:
             print("[gpu] WARNING: GPU counters could not be read; the lock is the only evidence")
+        # Z-336: the desktop's share as a number, the adapter total rather than a sum of per-process rows
+        adapter = payload.get("adapter_dedicated_mb")
+        print(f"[gpu] desktop share: {adapter if adapter is not None else 'unreadable'} MB dedicated across the card "
+              f"(adapter total, every process together; the per-process rows count other windows' surfaces twice)")
         print(f"[verdict] {'FREE' if payload['free'] else 'NOT FREE'}"
               f"  (holder bar: dedicated >= {payload['thresholds']['dedicated_mb']:.0f} MB"
               f" or shared >= {payload['thresholds']['shared_mb']:.0f} MB)")
@@ -365,7 +386,7 @@ def cmd_status(args) -> int:
         if payload.get("baseline_only"):
             largest = max(row["dedicated_mb"] for row in payload["busy"])
             print(f"[note] the only memory above the bar belongs to the desktop shell "
-                  f"({', '.join(sorted({row['process'] for row in payload['busy']}))}, {largest:.1f} MB). "
+                  f"({', '.join(sorted({row['process'] for row in payload['busy']}))}, {largest:.1f} MB per-process). "
                   f"This bar cannot read FREE here.")
             if payload.get("suggested_min_dedicated_mb"):
                 print(f"       for a device run pass --min-dedicated-mb "
