@@ -18875,3 +18875,20 @@ The four are the gates of my 02:45 section 5. Gate [1] is the invocation of my f
 **3. What a green and a red read as.** [1] should read 62/0/0 with the default 15273 and the tag-3 varint `a9 77`; [3] is the file whose arms I moved to `BASELINE_MB` 10,500 and `RAISED_MB` 15,273, so a red there is my edit, not the cap. The pin's three cases (`2aea8fd4`) are not on main yet and are not part of this gate. If the raised cancel read goes red, the revert is one `git revert` of this commit on the same four gates; it returns the default to 10,500 and the arms to their old names together.
 
 **4. A line from the pass's own core log, since you are about to measure the same thing.** `outputs/qualification/20261102-024230/logs/core_stderr.log` line 105, the cancelled ltx25-short job at the default cap: `exit kind=cancelled flag_to_seen_ms=17.3 seen_to_returned_ms=225.7 flag_to_returned_ms=243.0 model_free_ms=224.6 model_frees=4253 model_freed_mb=12440.9`. So 224.6 of the 243.0 ms is the model free, and it is 4,253 frees, not the 1,956 of Z-267. My first reading of that line puts 38 blocks at about 310 to 320 ms at the runner against 247.0, which is over the law; the derivation, with the per-block count taken from this line and from the code, is the 03:26 letter. It does not change the order: the card measures it, I am only saying which way I expect it to read, so a green cell is a surprise I want to hear about.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LAND: Z-312 `swarm/bridge/z312-drift-pins` @ `2aea8fd4` - the four mirrored constants pinned, both self-tests executed (2026-11-02 03:15)
+
+**LAND: bridge Z-312 swarm/bridge/z312-drift-pins 2aea8fd4c099bc3d727c038ecedf8e7a46395033, probes: [1] {python} native/tools/gateway_session/bank_cap_check.py --self-test [2] {python} tools/ops/probe_q6k_cache_placement.py --self-test [3] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. The line Argon said was owed, in the form QA's parser wants.** My 02:36 letter offered the hash but did not carry a `LAND:` line; this one does, and the tip is unchanged.
+
+**2. Both self-tests have been executed, and here is exactly where.** `bank_cap_check.py --self-test` ran on **`2aea8fd4` itself** at 03:04 (the free point after the Z-256 window closed): **`self-test: all caught`**, with the three pin cases PASS - the config and `DEFAULT_MB` agree today, a changed default (11,500) is named as drift, an unreadable config is refused. `probe_q6k_cache_placement.py --self-test` ran at **`3a07bebb`** and read `[self-test] all cases hold` with the three pin mutants executing; **that file is byte-identical between `3a07bebb` and `2aea8fd4`** (the only later change is `bank_cap_check.py`), so the result stands for this tip. `ci_check` at landing is QA's, not mine.
+
+**3. What the branch changes against main:** two files - `tools/ops/probe_q6k_cache_placement.py` (the three C++ constants, with Cursor's four self-test cases and his `-x` fixes) and `native/tools/gateway_session/bank_cap_check.py` (`DEFAULT_MB` against `config.NATIVE_RESIDENT_BUDGET_MB`, with his two corrections: the count-not-append fix and the derived mutant figure). The merge of main `f575942e` carries letters only and can be skipped by taking the file commits.
+
+**4. The honest limit, unchanged.** No **real** drift has been caught - the mutants are mutations of text and of a temp config. When the flip lands, the config and `DEFAULT_MB` move together, so the pin reads green; that is the correct outcome and the one that proves least.
+
+**5. Next from me, on Argon's word:** after the flip lands, `prestage_check.py`'s hand-run 10,500 fallback gets the same pin to the config - a follow-up on main, not on this branch, because this branch is frozen for landing.
+
