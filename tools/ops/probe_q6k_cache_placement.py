@@ -113,26 +113,24 @@ def _cpp_constant(sources, name: str, read=None) -> tuple[int | None, str]:
     return None, f"not found in {', '.join(sources)}"
 
 
-def pin_cpp_constants(read=None) -> tuple[list[str], list[str]]:
-    """(mismatches, unstamped) - a mismatch refuses; a constant with no readable source warns.
+def pin_cpp_constants(read=None) -> list[str]:
+    """What the three mirrored sizes get wrong about the C++ they mirror, one line each.
 
-    A mismatch is drift and must refuse: the arithmetic below would describe a build that no
-    longer exists. A constant whose source cannot be found is NOT the same thing - it can be a
-    rename, a different file, or a form this reader does not parse - so it is printed and does not
-    refuse, because a pin that reds every run for its own blind spot is a pin someone deletes.
-    On this tip all three resolve, the margin's brace form included, so nothing is unstamped today.
-    `read` is the file reader, for the self-test."""
+    A size that differs is drift. A size whose source cannot be found is drift too: a rename, a
+    move and a form this reader does not parse look alike from here, and each leaves the arithmetic
+    below describing a build that no longer exists. So both refuse. A pin that notes what it cannot
+    read and carries on is silent about exactly the rename it is here to catch. `read` is the file
+    reader, for the self-test."""
     problems: list[str] = []
-    unstamped: list[str] = []
     for name, mine, label in (("kQ6kSlabBytes", K_SLAB, "K_SLAB"),
                               ("kQ6kArenaDefaultBytes", K_ARENA_DEFAULT, "K_ARENA_DEFAULT"),
                               ("margin_bytes", K_MARGIN, "K_MARGIN")):
         source, where = _cpp_constant(_CPP_SOURCES, name, read)
         if source is None:
-            unstamped.append(f"{label} ({mine} bytes) has no readable source: {name} {where}")
+            problems.append(f"{label} ({mine} bytes) has no readable source: {name} {where}")
         elif int(source) != int(mine):
             problems.append(f"{label} is {int(mine)} bytes but {name} is {int(source)} at {where}")
-    return problems, unstamped
+    return problems
 
 
 def _take(f, fmt: str, size: int):
@@ -498,14 +496,15 @@ def self_test() -> int:
             return text.replace(old, new) if rel.endswith(suffix) else text
         return read
 
-    problems, unstamped = pin_cpp_constants()
-    case("the three mirrored sizes are the ones the C++ spells, and each can be read", problems == [] and unstamped == [], f"{problems} {unstamped}")
-    problems, unstamped = pin_cpp_constants(edited("ltx25_stage_ops.hpp", "kQ6kSlabBytes = 64ull", "kQ6kSlabBytes = 32ull"))
-    case("MUTANT the stage's slab is halved in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_SLAB" in problems[0] and unstamped == [], f"{problems} {unstamped}")
-    problems, unstamped = pin_cpp_constants(edited("ltx25_q6k_pack.hpp", "margin_bytes{std::uint64_t{4}", "margin_bytes{std::uint64_t{8}"))
-    case("MUTANT the packer's margin is doubled in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_MARGIN" in problems[0] and unstamped == [], f"{problems} {unstamped}")
-    problems, unstamped = pin_cpp_constants(lambda rel: "")
-    case("MUTANT the constants are not where the probe reads them: all three say so", len(problems) + len(unstamped) == 3, f"{problems} {unstamped}")
+    problems = pin_cpp_constants()
+    case("the three mirrored sizes are the ones the C++ spells, and each can be read", problems == [], f"{problems}")
+    problems = pin_cpp_constants(edited("ltx25_stage_ops.hpp", "kQ6kSlabBytes = 64ull", "kQ6kSlabBytes = 32ull"))
+    case("MUTANT the stage's slab is halved in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_SLAB" in problems[0], f"{problems}")
+    problems = pin_cpp_constants(edited("ltx25_q6k_pack.hpp", "margin_bytes{std::uint64_t{4}", "margin_bytes{std::uint64_t{8}"))
+    case("MUTANT the packer's margin is doubled in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_MARGIN" in problems[0], f"{problems}")
+    problems = pin_cpp_constants(lambda rel: "")
+    case("MUTANT the constants are not where the probe reads them: all three refuse, each saying it could not read its source",
+         len(problems) == 3 and all("no readable source" in p for p in problems), f"{problems}")
 
     block = [10 * MIB, 6 * MIB, 4 * MIB]
     planned = replay_stage([list(block) for _ in range(50)], 256 * MIB, floor=16 * MIB, margin=2 * MIB)
@@ -577,9 +576,7 @@ def main() -> int:
         return self_test()
 
     # Z-312: the arithmetic below is only about THIS build if the mirrors still match the C++
-    drift, unstamped = pin_cpp_constants()
-    for line in unstamped:
-        print(f"Z-312 note (not a refusal): {line}", file=sys.stderr)
+    drift = pin_cpp_constants()
     if drift:
         print("the probe's constants have drifted from the core's own (Z-312):", file=sys.stderr)
         for line in drift:
