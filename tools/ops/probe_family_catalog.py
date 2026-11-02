@@ -373,10 +373,18 @@ def main() -> int:
         fresh_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
                       for p in entries_files]
         m._attach_core_verdicts(fresh_rows)
+        m._core_probe.update(caps=None, known=True, checked_at=time.monotonic(), refreshing=False)
         check("with no core connected there is no verdict and no promise",
               all(not e.get("core_verdicts") for e in fresh_rows))
         routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
+        # Z-297 2(c): the request path reads the CACHE, so the probe sets the cache rather than
+        # relying on the patched router (which only the background refresh thread would call).
+        m._core_probe.update(caps={"model.ltx25_distilled": "e2e_verified"}, known=True,
+                             checked_at=time.monotonic(), refreshing=False)
         m._core_binary_fresh = lambda exe: False
+        _stale_exe = m._core_exe_cached()
+        m._fresh_state.update(stamp=(str(_stale_exe), _stale_exe.stat().st_mtime_ns), fresh=False,
+                              checked_at=time.monotonic(), refreshing=False)
         stale_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
                       for p in entries_files]
         m._attach_core_verdicts(stale_rows)

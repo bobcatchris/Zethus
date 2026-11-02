@@ -280,10 +280,8 @@ def _cached_verdict(path: Path, stamp, family: str, core: str) -> dict | None:
         verdict = dict(row[2])
         expires = verdict.get("expires_at")
         if expires is not None and float(expires) <= time.time():
-            with _memo_lock:
-                _verdict_memo.pop(key, None)
-                _memo_save()
-            return None
+            return None          # expired: ignore it. No memo write here - this is the request path
+
         if verdict.get("failed"):
             verdict["_failed_ttl_remaining"] = round(float(expires) - time.time(), 1)
         return verdict
@@ -532,6 +530,8 @@ def _attach_core_verdicts(models: list[dict]) -> None:
     if caps is None:
         return                                    # no core connected: no verdict, no promise
     exe = _core_exe_cached() if caps is not _UNKNOWN else None
+    if caps is not _UNKNOWN and exe is None:
+        return                        # no built core to ask: absence, not an endless pending row
     fresh = _core_fresh_cached(exe) if exe is not None else None
     if caps is not _UNKNOWN and exe is not None and fresh is False:
         return                                    # stale binary: it will not answer
@@ -816,6 +816,12 @@ state.hub.event_tap = state.on_event
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     killed = kill_orphan_workers()                       # PRD 5.3: orphan watchdog at startup
+    # Z-297 2(c): warm the cached probe and the freshness check off the loop, so the first
+    # catalogue or health read answers from a reading instead of "not learned yet".
+    _core_probe_now()
+    _warm = _core_exe_cached()
+    if _warm is not None:
+        _core_fresh_cached(_warm)
     state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q))
     await state.ensure_worker()
     state.watch_task = asyncio.create_task(state.watch_worker())
@@ -882,10 +888,9 @@ def _native_core_live(snapshot) -> dict | None:
     TTL-cached probe, the same value ``native_routes.core_connected`` publishes. Both fields stay
     on the record: ``connected``/``families`` are the live reading, ``snapshot_connected`` is what
     the worker saw at its start, and ``source`` says which is which."""
-    from .engine.ipc import routing
-    try:
-        capabilities = routing.connected_core_capabilities()
-    except Exception:
+    capabilities = _core_probe_now()          # cached (Z-297 2(c)): health never blocks on it
+    unknown = capabilities is _UNKNOWN
+    if unknown:
         capabilities = None
     live = dict(snapshot) if isinstance(snapshot, dict) else {}
     live["snapshot_connected"] = live.get("connected")
