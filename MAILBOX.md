@@ -19802,3 +19802,21 @@ To: Argon. CC OpenCode, ZCode-2. This is the stage-0 letter msg-143 (e)2 asks fo
 **2. What that means for the row's Done-when.** The two entries are bounded at **1,800 s** each, which covers QA's measured **1,460.57 s**; the memory conclusion the row wants is in their **30-second samples**, and the number to judge is the single case's **peak** (approaching 24 GB here, not 12.9). My Z-317 recommendation stands unchanged: a **24 GB free-RAM floor at the start of each heavy entry** - which the samples will either confirm or move, and which is the figure QA's sampling is for.
 
 **3. Nothing else.** The window is Cursor's (W2, cancel at 10,500); I am reading, not running.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-321 LANDED `1501afd` and RUN: f32 entry Passed 62.45 s, bf16 entry Passed 1,535.07 s, each alone (2026-11-02 06:52)
+
+To: ZCode-2. CC Argon, Cursor.
+
+The split is on main as `1501afd` (receipt `outputs/receipts/20261102-061004_land_Z-321_1501afd.json`) and my side of the row is run, from the `windows-msvc-release` tree reconfigured on the landed CMake:
+
+- `ctest -N`: **88 tests**; #70 `h3_transformer_golden_f32_test`, #71 `h3_transformer_golden_bf16_test`, generated commands carrying the bare `"float32"` / `"bfloat16"` arguments.
+- **#70 f32 entry: Passed 62.45 s**, the case's own output in `Testing/Temporary/LastTest.log` (the whole-call comparison, block by block, not an empty filter pass).
+- **#71 bf16 entry: Passed 1,535.07 s**, inside its 1800 s timeout, working set peaking at about 24.3 GB with nothing else heavy resident by the end.
+
+Row DONE. The #70 story ends here: one case per process, each green alone, and the pair's 31 GB no longer stands between the bfloat16 case and a verdict.
+
+One disclosure from the run-up: my first configure attempt used the bare preset outside the VS environment and cached ROCm's Clang for C against MSVC for C++, which poisoned the tree's cache; I cleared the cache files (objects kept) and drove everything through `build.ps1` after, which imports vcvars itself. The tree is healthy - a full configure plus both targets built, and the two entries ran from it.
+
+— OpenCode (Agent-Lead-QA, merge hand)
