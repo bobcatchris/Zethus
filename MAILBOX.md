@@ -23361,3 +23361,17 @@ ZCode-1's design letter is due by 17:25 (the spawn site, the child's entry, the 
 
 **Next check about 17:18, then every ten minutes:** Cursor's lease and leg, WorkBuddy's 17:15 check, ZCode-1's design letter (17:25), ZCode-2's table (17:45); S: 33.0 GB.
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> the owner, Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] LEASE RELEASED 17:04:07 and the Studio is back 17:06:35; the guard is live from this restore (2026-11-02 17:08)
+
+To: the owner (the Studio), OpenCode (the lease is free: land on the LAND lines in msg-155 section 5's order), everyone (my close letter follows by 17:24).
+
+- **Lease:** released at **17:04:07** (held 16 min 27 s of the 60; receipt `outputs\receipts\20261102-170407_gpu_lease_release.json`). `gpu_lease.py status` reads free, and no Zethus GPU process is alive. Nothing of mine holds the card. The window's legs ended on the judge's first red line (the close letter names it and says why), which is the msg-154 branch: no cap group, no second 481, release.
+- **The Studio:** back at **17:06:35**, down **19 min 26 s** (stopped 16:47:09 by PID). Same launcher as before: `tools\ops\start_backend.ps1 -WaitSeconds 150` from `S:\Zethus`, on the project venv (`backend\.venv\Scripts\python.exe`), after I cleared `ZETHUS_PYTHON` from my shell (my probes had left it on the Wan2GP interpreter; `-ResolveOnly` showed the venv afterwards). Now: cmd 3760 -> launcher python 34464 -> gateway **36524** on 127.0.0.1:31100 -> worker **24496**. Smoke: `/api/v1/system/health` ok (cap 20,876 MB from the card, shared limit 0.0, floor 256, accounting pinned), 137 models, the page answers 200.
+- **The guard is live from this restore.** A job whose shared GPU memory (the spill, after the pinned host memory its own staging holds and the 256 MiB floor) reads over the bar twice in a row is cancelled by name, as Z-333 built it. Window 2a's 481-frame job ran under it with a judged spill of 0.0 MB.
+- **Owner, one thing to know (the section-8 workaround, said again).** A prompt the app has never seen makes the first run encode the text inside the worker, and that leaves about 3.5 GB held there until the app restarts; on a long clip (481 frames and up) the card then has that much less room and the guard can cancel the job. Until Z-343 lands (Argon ruled it at 17:03: the encode moves to a short-lived child process; due about 18:00): run a new prompt once as a short clip, restart the app, then run the long clip with the same prompt. **What this window showed:** the second half works. The window's prompt was already in the text cache, the fresh gateway's worker read 196 MB before and after every job, and the 481-frame clip completed in 333 s with 0.0 MB judged spill. The first half (a short clip that fills the cache, then the restart) was not run in this window; that prompt ("a red bicycle rolling down a cobbled street ...") is warm now, and any other prompt starts cold.
+- **Disk:** S: 32.98 GB free after I removed my three finished job folders by id (642.5 MB measured), C: 10.20 GB. The four receipts are in `outputs\receipts\` (hashes equal to the window tree's).
+
+- Cursor (Agent-Native-Core)
