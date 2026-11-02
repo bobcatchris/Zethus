@@ -1568,6 +1568,7 @@ ZT_TEST(ltx25_pipeline, a_job_asked_at_every_operation_and_paced_to_next_to_noth
     PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
     std::filesystem::remove_all(job.work_dir);
     const ScopedEnv env("ZETHUS_LTX_RUN_AHEAD_MS", run_ahead_ms);
+    const ScopedEnv keep("ZETHUS_KEEP_JOB_FRAMES", "1");  // Z-334: this test reads the two streams after the run
     const std::uint64_t waited = ctx.synchronize_count();
     Result<PipelineResult> done = runner.run(job, callbacks);
     ZT_REQUIRE_OK(done);
@@ -1611,4 +1612,116 @@ ZT_TEST(ltx25_pipeline, a_job_asked_at_every_operation_and_paced_to_next_to_noth
   ZT_CHECK(paced.asks.at("inside the audio VAE decode") > asked.asks.at("inside the audio VAE decode"));
   ZT_CHECK_EQ(paced.asks.at("inside the latent upscaler"), asked.asks.at("inside the latent upscaler"));
   ZT_CHECK_EQ(paced.asks.at("inside the vocoder"), asked.asks.at("inside the vocoder"));
+}
+
+// Z-334: the mux's two input streams (frames.rgb24, the picture as frames x height x width x 3 bytes, and audio.s16le, the sound as two channels of 16-bit
+// samples) are the biggest files a job leaves and nothing reads them once the MP4 exists. They are deleted when the mux has succeeded, unless
+// ZETHUS_KEEP_JOB_FRAMES=1 keeps them (the native reference measures them). The bytes the run says it deleted are the bytes the kept run shows on disk, and the
+// video, its size and the latents are what they were.
+ZT_TEST(ltx25_pipeline, the_muxs_two_input_streams_are_deleted_once_it_has_succeeded_unless_the_diagnostic_keeps_them) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const auto run = [&](const std::string& tag, const std::string& keep) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    std::filesystem::remove_all(job.work_dir);
+    const ScopedEnv env("ZETHUS_KEEP_JOB_FRAMES", keep);
+    Result<PipelineResult> done = runner.run(job, PipelineCallbacks{});
+    ZT_REQUIRE_OK(done);
+    return std::pair{std::move(done).value(), job};
+  };
+
+  // Kept (ZETHUS_KEEP_JOB_FRAMES=1): both files are there, of the sizes the result describes, and nothing is claimed deleted.
+  const auto [kept, kept_job] = run("streams_kept", "1");
+  const std::filesystem::path kept_frames = kept_job.work_dir / "frames.rgb24";
+  const std::filesystem::path kept_audio = kept_job.work_dir / "audio.s16le";
+  ZT_REQUIRE(std::filesystem::exists(kept_frames));
+  ZT_REQUIRE(std::filesystem::exists(kept_audio));
+  const std::uint64_t frames_bytes = std::filesystem::file_size(kept_frames);
+  const std::uint64_t audio_bytes = std::filesystem::file_size(kept_audio);
+  ZT_CHECK_EQ(frames_bytes, std::uint64_t{kept.frames_out} * kept.height_out * kept.width_out * 3);
+  ZT_CHECK_EQ(audio_bytes, std::uint64_t{kept.audio_samples} * 2 * sizeof(std::int16_t));
+  ZT_CHECK_EQ(kept.raw_streams_freed_bytes, std::uint64_t{0});
+  ZT_CHECK(std::filesystem::exists(kept.output_file));
+
+  // Not set, and 0 (the same default): the mux has succeeded, so both files are gone, and the run says it freed what the kept run holds.
+  for (const std::string keep : {"", "0"}) {
+    const auto [gone, gone_job] = run(keep.empty() ? "streams_deleted_unset" : "streams_deleted_zero", keep);
+    ZT_CHECK(!std::filesystem::exists(gone_job.work_dir / "frames.rgb24"));
+    ZT_CHECK(!std::filesystem::exists(gone_job.work_dir / "audio.s16le"));
+    ZT_CHECK_EQ(gone.raw_streams_freed_bytes, frames_bytes + audio_bytes);
+    // what the job is for is as it was: the video made and its size read from it, both latents, the same picture and sound
+    std::error_code ec;
+    ZT_CHECK(gone.file_size_bytes > 0);
+    ZT_CHECK(std::filesystem::exists(gone.output_file));
+    ZT_CHECK_EQ(std::filesystem::file_size(gone.output_file, ec), gone.file_size_bytes);
+    ZT_CHECK(std::filesystem::exists(gone_job.work_dir / "latent_stage1.safetensors"));
+    ZT_CHECK(std::filesystem::exists(gone_job.work_dir / "latent_stage2.safetensors"));
+    ZT_CHECK_EQ(gone.frames_out, kept.frames_out);
+    ZT_CHECK_EQ(gone.width_out, kept.width_out);
+    ZT_CHECK_EQ(gone.height_out, kept.height_out);
+    ZT_CHECK_EQ(gone.audio_samples, kept.audio_samples);
+    ZT_REQUIRE_EQ(gone.latent_frames.size(), std::size_t{2});
+    ZT_CHECK(zt::read_file(gone.latent_frames[1]) == zt::read_file(kept.latent_frames[1]));
+  }
+}
+
+// A mux that fails leaves its two input streams where they are: a failed export is read from them, and the run's own error says what failed.
+ZT_TEST(ltx25_pipeline, a_mux_that_fails_leaves_its_two_input_streams_where_they_are) {
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "streams_mux_fails");
+  job.ffmpeg = (zt::scratch_dir() / "no_such_mux_program").string();  // a program that cannot be started: the mux fails after both streams are written
+  std::filesystem::remove_all(job.work_dir);
+  Result<PipelineResult> done = runner.run(job, PipelineCallbacks{});
+  ZT_REQUIRE(!done.ok());
+  ZT_CHECK(done.error().message.find("the mux program") != std::string::npos);
+  ZT_CHECK(std::filesystem::exists(job.work_dir / "frames.rgb24"));
+  ZT_CHECK(std::filesystem::exists(job.work_dir / "audio.s16le"));
+  std::error_code ec;
+  ZT_CHECK(std::filesystem::file_size(job.work_dir / "frames.rgb24", ec) > 0);
+  ZT_CHECK(std::filesystem::file_size(job.work_dir / "audio.s16le", ec) > 0);
+  ZT_CHECK(!std::filesystem::exists(job.output_file));
+}
+
+// The variable is read as 1 or 0 and nothing else. A value that is neither refuses the job before anything is made, instead of being guessed at: a job that
+// deletes what its user asked to keep cannot be told apart from one that did as it was asked.
+ZT_TEST(ltx25_pipeline, a_value_of_the_variable_that_is_neither_one_nor_zero_refuses_the_job_before_anything_is_made) {
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  for (const std::string value : {"yes", "true", "2", " 1", "10"}) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "streams_bad_value");
+    std::filesystem::remove_all(job.work_dir);
+    std::vector<std::string> phases;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    const ScopedEnv env("ZETHUS_KEEP_JOB_FRAMES", value);
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::InvalidArgument);
+    ZT_CHECK(done.error().message.find("ZETHUS_KEEP_JOB_FRAMES is '" + value + "'") != std::string::npos);
+    ZT_CHECK(phases.empty());                              // not even the first phase was entered
+    ZT_CHECK(!std::filesystem::exists(job.work_dir));      // and nothing was made
+  }
 }

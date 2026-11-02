@@ -107,7 +107,8 @@ struct EngineConfig {
   // (models::checkpoint_root's convention). A family job reads its weights from here.
   std::filesystem::path checkpoint_root;
   // Where a family job's output goes: the muxed video under <output_dir>/videos, the job's latent
-  // frames and mux intermediates under <output_dir>/jobs/<job_id>.
+  // frames under <output_dir>/jobs/<job_id> (and the mux's two input streams there too, until the mux
+  // has succeeded: they are deleted then, and ZETHUS_KEEP_JOB_FRAMES=1 keeps them).
   std::filesystem::path output_dir{"outputs"};
   // The mux program a family job runs (ffmpeg), by path or by name.
   std::string ffmpeg{"ffmpeg"};

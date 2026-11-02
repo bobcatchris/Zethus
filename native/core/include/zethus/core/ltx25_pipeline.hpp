@@ -16,7 +16,8 @@
 //            re-noised at 0.85, the stage-1 audio latent carried over and re-noised at 0.85
 //   decode   the video VAE decoder to pixels, the audio VAE decoder to a mel spectrogram, the
 //            vocoder to a 48 kHz stereo waveform
-//   export   ffmpeg muxes H.264 (yuv420p) and AAC with +faststart to the job's output file
+//   export   ffmpeg muxes H.264 (yuv420p) and AAC with +faststart to the job's output file; the two raw streams it reads (frames.rgb24 and
+//            audio.s16le in the job's work_dir) are deleted once it has succeeded, unless ZETHUS_KEEP_JOB_FRAMES=1 (Z-334)
 //
 // At guide 1.0 there is no CFG: the negative prompt is never read and every step is one joint
 // forward. Noise comes from the runner's own seeded generator (splitmix64, Box-Muller); it does not
@@ -151,7 +152,7 @@ struct PipelineJob {
   std::span<const float> stage_2_sigmas;
   const StagedText* text{nullptr};
   DType activation{DType::BF16};
-  std::filesystem::path work_dir;     // latent frames and mux intermediates of this job
+  std::filesystem::path work_dir;     // the latent frames of this job, and the mux's two input streams until the mux has succeeded (Z-334: ZETHUS_KEEP_JOB_FRAMES=1 keeps them)
   std::filesystem::path output_file;  // the mux's destination
   std::string ffmpeg{"ffmpeg"};       // the mux program, by path or name
   // The job's adapters (ltx25_adapters.hpp), or none. The transformer's layers carry them as low-rank branches beside their own weights for the
@@ -217,6 +218,9 @@ struct PipelineTimings {
 struct PipelineResult {
   std::filesystem::path output_file;
   std::uint64_t file_size_bytes{0};
+  // Z-334: the bytes of the mux's two input streams (frames.rgb24 and audio.s16le) the run deleted once the mux had succeeded: 0 when ZETHUS_KEEP_JOB_FRAMES=1 kept
+  // them, or when a file could not be removed (it is not counted and stays where it is).
+  std::uint64_t raw_streams_freed_bytes{0};
   std::uint32_t frames_out{0};
   std::uint32_t width_out{0};
   std::uint32_t height_out{0};

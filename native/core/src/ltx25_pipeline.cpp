@@ -52,6 +52,18 @@ bool release_scratch_before_decode() {
   return text == nullptr || *text == '\0' || std::strcmp(text, "0") != 0;
 }
 
+// Z-334: whether the mux's two input streams (frames.rgb24 and audio.s16le in the job's work directory) stay there once the mux has succeeded. They go unless
+// ZETHUS_KEEP_JOB_FRAMES is 1: a diagnostic and not a setting (the native reference measures them, native/tools/native_reference.py). Unlike the two switches
+// above, a value that is neither 1 nor 0 is refused and not guessed at: a job that deletes what its user asked to keep, or keeps the gigabytes it was asked to
+// be rid of, cannot be told apart from one that did as it was asked.
+Result<bool> keep_job_streams() {
+  const char* text = std::getenv("ZETHUS_KEEP_JOB_FRAMES");
+  if (text == nullptr || *text == '\0' || std::strcmp(text, "0") == 0) return false;
+  if (std::strcmp(text, "1") == 0) return true;
+  return make_error(Errc::InvalidArgument, std::string("ZETHUS_KEEP_JOB_FRAMES is '") + text +
+                                               "'; it is 1 (keep the mux's two input files) or 0 (the default: delete them once the mux has succeeded)");
+}
+
 // The family's scale factors (types.py VIDEO_SCALE_FACTORS) and audio latent rate: latent frames per
 // second of video = 16000 / 160 / 4 = 25.
 constexpr std::uint32_t kTimeScale = 8;
@@ -692,6 +704,9 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   };
 
   // ---- the job against the dims, before anything is created
+  // Z-334: what becomes of the mux's input streams, read with the rest of what a job is refused for, so that a value that is not 1 or 0 costs nothing.
+  const Result<bool> keep_streams = keep_job_streams();
+  if (!keep_streams) return keep_streams.error();
   const std::uint32_t latent_channels = dims_.joint.video.in_channels;
   const std::uint32_t audio_channels = dims_.joint.audio.in_channels;
   if (weights_.joint == nullptr || weights_.text_projection_file == nullptr || weights_.video_connector == nullptr ||
@@ -1038,6 +1053,18 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     const std::uint64_t size = std::filesystem::file_size(job.output_file, size_ec);
     if (size_ec) return make_error(Errc::Io, "the mux wrote no file at '" + job.output_file.string() + "'");
     result.file_size_bytes = size;
+    // Z-334: the MP4 is made and has a size, so the two streams the mux read have done their work. They are the biggest files a job leaves (the first is
+    // frames x height x width x 3 bytes: 768 MB, 732 MiB, at 601 frames of 832x512), nothing reads them again, and they go unless ZETHUS_KEEP_JOB_FRAMES=1. A mux that
+    // failed returned above and left them: a failed export is read from them. A file that cannot be removed stays where it is and is not counted: the video
+    // is made, and the job is not failed for a stream it could not tidy.
+    if (!keep_streams.value()) {
+      std::error_code frames_ec;
+      std::error_code audio_ec;
+      const bool frames_gone = std::filesystem::remove(frames_file, frames_ec) && !frames_ec;
+      const bool audio_gone = std::filesystem::remove(audio_file, audio_ec) && !audio_ec;
+      if (frames_gone) result.raw_streams_freed_bytes += rgb.size();
+      if (audio_gone) result.raw_streams_freed_bytes += pcm.size() * sizeof(std::int16_t);
+    }
   }
   result.timings.export_ms = ms_between(export_begun, Clock::now());
 

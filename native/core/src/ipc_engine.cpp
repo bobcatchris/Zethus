@@ -1276,6 +1276,11 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     note(trace.exit_line(done ? "completed" : (was_cancelled ? "cancelled" : "failed"), returned,
                          was_cancelled ? cancelled_at() : std::nullopt));
     note(trace.device_line());
+    // Z-334: the mux's two input streams the run deleted, for a reader of the log (the receipts do not carry it: the files are simply not there).
+    if (done && done->raw_streams_freed_bytes != 0) {
+      note(strf("job %s streams_deleted bytes=%llu (frames.rgb24 and audio.s16le, the mux's inputs; ZETHUS_KEEP_JOB_FRAMES=1 keeps them)", job->id.c_str(),
+                static_cast<unsigned long long>(done->raw_streams_freed_bytes)));
+    }
   }
   if (!done) {
     if (done.error().code == Errc::Cancelled) {

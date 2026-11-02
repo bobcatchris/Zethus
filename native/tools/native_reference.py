@@ -16,6 +16,11 @@ It reads the job directories the core leaves under outputs/jobs/<job_id>/ (laten
 latent_stage2.safetensors, frames.rgb24, audio.s16le) and the MP4 under outputs/videos/. It never touches a
 GPU, a gateway or a core, so it may run at any time, lease or no lease.
 
+Since Z-334 the core deletes frames.rgb24 and audio.s16le once the mux has succeeded (they are the biggest
+files a job leaves and nothing reads them after the MP4 exists). A job that is to be measured here is run
+with ZETHUS_KEEP_JOB_FRAMES=1 in the core's environment (set before the gateway starts: the worker and the
+core inherit it); a job without them is refused with that sentence.
+
   python native/tools/native_reference.py --job JOB_A --job JOB_B --tag z094_native_reference
   python native/tools/native_reference.py --job JOB --against outputs/receipts/<stamp>_z094_native_reference.json
   python native/tools/native_reference.py --self-test
@@ -180,7 +185,8 @@ def measure_job(jobs_dir: Path, job_id: str, width: int, height: int, frames: in
     for name, fn in (("video", lambda p: video_stats(p, width, height, frames)), ("audio", audio_stats)):
         p = root / ("frames.rgb24" if name == "video" else "audio.s16le")
         if not p.is_file():
-            raise SystemExit(f"{root} has no {p.name}")
+            raise SystemExit(f"{root} has no {p.name}: the core deletes the mux's two input streams once the mux has succeeded (Z-334); "
+                             "run the job to be measured with ZETHUS_KEEP_JOB_FRAMES=1 to keep them")
         out[name] = fn(p)
     mp4 = jobs_dir.parent / "videos" / f"{job_id}.mp4"
     out["mp4"] = {"path": str(mp4), "sha256": sha256_file(mp4), "bytes": mp4.stat().st_size} if mp4.is_file() else None
@@ -316,6 +322,18 @@ def self_test() -> int:
         expect("a NaN job fails the windows", not all(c["ok"] for c in check_windows(m["nan"], ref)))
         a_cos = m["a"]["latent_stage1"]["adjacent_frame_cosine"]
         expect("adjacent-frame cosine is measured per pair", len(a_cos) == 2 and a_cos[0] > 0.5)
+        # a job the core has tidied (Z-334): the two streams are gone, and the refusal says how to keep them
+        rng = np.random.default_rng(7)
+        make_job(root, "tidied")
+        (jobs / "tidied" / "frames.rgb24").unlink()
+        (jobs / "tidied" / "audio.s16le").unlink()
+        try:
+            measure_job(jobs, "tidied", 16, 12, 4)
+            said = ""
+        except SystemExit as refused:
+            said = str(refused)
+        expect("a job whose streams the core deleted is refused, naming the file and ZETHUS_KEEP_JOB_FRAMES=1",
+               "frames.rgb24" in said and "ZETHUS_KEEP_JOB_FRAMES=1" in said)
     print("native_reference self-test:", "GREEN" if not fails else f"{fails} FAILED")
     return 1 if fails else 0
 
