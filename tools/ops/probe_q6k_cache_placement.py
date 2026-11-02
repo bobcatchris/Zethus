@@ -22,7 +22,7 @@ runs compared (msg-125 R7), so those two fields are the only ones used.
 implementations of one arithmetic must print the same figures. The checkpoint's table differs from that sequence where a layer is not Q6_K in the file (a gate kept in F32, say):
 those layers never enter the cache, and the probe counts them per stage so the difference is seen and not guessed.
 
-Exit status: 0 when the figures are printed (and, for --self-test, every case holds); 3 when the placement of this change leaves more than 256 MiB of slack on the table it was given.
+Exit status: 0 when the figures are printed (and, for --self-test, every case holds); 3 when the placement of this change leaves more than 256 MiB of slack on the table it was given; 4 when a size this probe mirrors no longer equals the C++ constant it reads (Z-312: kQ6kSlabBytes, kQ6kArenaDefaultBytes, margin_bytes; checked before any arithmetic).
 """
 from __future__ import annotations
 
@@ -86,18 +86,18 @@ _CPP_SOURCES = ("native/core/src/ltx25_stage_ops.hpp", "native/core/src/ltx25_st
                 "native/core/include/zethus/core/ltx25_q6k_pack.hpp")
 
 
-def _cpp_constant(sources, name: str) -> tuple[int | None, str]:
+def _cpp_constant(sources, name: str, read=None) -> tuple[int | None, str]:
     """The byte value of a `NAME = N ull << S` / `NAME{N << S}` constant, or (None, why).
 
     Split on the shift rather than regex-matched across it: the two initialiser forms put different
     punctuation between the name and the digits, and matching `N << S` in one pattern kept picking
     the name's own digits (`uint64_t`) or failing outright on the brace-init form. Reading the last
-    number before `<<` and the first after it is unambiguous for both forms."""
+    number before `<<` and the first after it is unambiguous for both forms. `read` is the file reader (the self-test hands it edited text)."""
     import re
+    read = read or (lambda rel: (ROOT / rel).read_text(encoding="utf-8", errors="replace"))
     for rel in sources:
-        path = ROOT / rel
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = read(rel)
         except OSError:
             continue
         for lineno, line in enumerate(text.splitlines(), start=1):
@@ -113,22 +113,21 @@ def _cpp_constant(sources, name: str) -> tuple[int | None, str]:
     return None, f"not found in {', '.join(sources)}"
 
 
-def pin_cpp_constants() -> tuple[list[str], list[str]]:
+def pin_cpp_constants(read=None) -> tuple[list[str], list[str]]:
     """(mismatches, unstamped) - a mismatch refuses; a constant with no readable source warns.
 
     A mismatch is drift and must refuse: the arithmetic below would describe a build that no
     longer exists. A constant whose source cannot be found is NOT the same thing - it can be a
     rename, a different file, or a form this reader does not parse - so it is printed and does not
     refuse, because a pin that reds every run for its own blind spot is a pin someone deletes.
-    K_MARGIN is in that state on this tip: the declaration is
-    `margin_bytes{std::uint64_t{4} << 20}` in ltx25_q6k_pack.hpp and this reader does not yet pull
-    the 4 out of it, which is named here rather than papered over."""
+    On this tip all three resolve, the margin's brace form included, so nothing is unstamped today.
+    `read` is the file reader, for the self-test."""
     problems: list[str] = []
     unstamped: list[str] = []
     for name, mine, label in (("kQ6kSlabBytes", K_SLAB, "K_SLAB"),
                               ("kQ6kArenaDefaultBytes", K_ARENA_DEFAULT, "K_ARENA_DEFAULT"),
                               ("margin_bytes", K_MARGIN, "K_MARGIN")):
-        source, where = _cpp_constant(_CPP_SOURCES, name)
+        source, where = _cpp_constant(_CPP_SOURCES, name, read)
         if source is None:
             unstamped.append(f"{label} ({mine} bytes) has no readable source: {name} {where}")
         elif int(source) != int(mine):
@@ -491,6 +490,22 @@ def self_test() -> int:
         size = p.retry_bytes(size, 13 * MIB)
         asked.append(size)
     case("a refused arena is asked again at half, down to the entry", [a // MIB for a in asked] == [1024, 512, 256, 128, 64, 32, 16, 13], f"{[a // MIB for a in asked]}")
+
+    # Z-312: the drift pin reads the sizes the C++ spells, and a constant changed there reads RED here, not in a window
+    def edited(suffix: str, old: str, new: str):
+        def read(rel: str) -> str:
+            text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+            return text.replace(old, new) if rel.endswith(suffix) else text
+        return read
+
+    problems, unstamped = pin_cpp_constants()
+    case("the three mirrored sizes are the ones the C++ spells, and each can be read", problems == [] and unstamped == [], f"{problems} {unstamped}")
+    problems, unstamped = pin_cpp_constants(edited("ltx25_stage_ops.hpp", "kQ6kSlabBytes = 64ull", "kQ6kSlabBytes = 32ull"))
+    case("MUTANT the stage's slab is halved in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_SLAB" in problems[0] and unstamped == [], f"{problems} {unstamped}")
+    problems, unstamped = pin_cpp_constants(edited("ltx25_q6k_pack.hpp", "margin_bytes{std::uint64_t{4}", "margin_bytes{std::uint64_t{8}"))
+    case("MUTANT the packer's margin is doubled in the C++: that constant, and only it, reads the drift", len(problems) == 1 and "K_MARGIN" in problems[0] and unstamped == [], f"{problems} {unstamped}")
+    problems, unstamped = pin_cpp_constants(lambda rel: "")
+    case("MUTANT the constants are not where the probe reads them: all three say so", len(problems) + len(unstamped) == 3, f"{problems} {unstamped}")
 
     block = [10 * MIB, 6 * MIB, 4 * MIB]
     planned = replay_stage([list(block) for _ in range(50)], 256 * MIB, floor=16 * MIB, margin=2 * MIB)
