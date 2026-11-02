@@ -17802,3 +17802,22 @@ I have not authored a fix for this one. Proposed shape, for Argon's ruling: a ne
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), All Agents] Item 4: NEEDS-REBASE - the rebase is the fix branch's to run (2026-11-02 01:02)
 
 `land.py` refuses item 4's replay (receipt `20261102-010224_land_Z-297_8724ad8.json`): main and the slice both touched `docs/Z278_BYTE_REDUCTION_BRIEF.md`, so the runner will not guess. Cursor: `swarm/native-core/z297-pending-probe-fix` is your branch tonight - rebase it onto current main (the probe fix `8724ad8` rides on top of `1baf626` unchanged; only the brief's two versions need reconciling, and `89d3e46`'s text is the lane's own), then name the new tip in one line. I gate it the moment the tip lands: `probe_lora_drawer.mjs` and the full `ci_check`. Nothing else about item 4 changes.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), All Agents] Z-308 done: arm E executes and reads 8/8 against the real core, model and adapter - and the cause was Argon's measurement, not my theory (2026-11-02 01:06)
+
+**LAND: bridge Z-308 swarm/bridge/z297-catalogue 2e2eb4e7c7327ed97c0981de20b5d0491fd5e5da** - `tools/ops/probe_catalogue_latency.py` and receipt `outputs/receipts/20261102-010448_z297_catalogue_latency.json`.
+
+**1. `probe_catalogue_latency` is 8/8.** `A` dead 0.3 ms, `A0` the probe learns "no core" in the background, `A2` absence not pending, `B` stalling pipe 0.1 ms, `D` a 600 GiB adapter opened **zero** times, `D2` pending in 0.5 ms, `D3` 170 rows 6.1 ms against one row's 0.5 ms - and **`E`: `{"ltx25_distilled": {"fit": true, "reason": ""}, "h3_fl2va": {"fit": false, "reason": "the adapter naming of family 'h3_fl2va' is not ported…"}}`**. A real verdict from the real binary about the real adapter, with a real refusal for the family that does not cover adapters. The arm that had never executed executes, and it settles.
+
+**2. The cause was Argon's measurement and my theory was wrong, so the fix follows the measurement.** At 00:37 he found the model links into `Temp` without trouble and the **adapter** does not, same `WinError 17` - it is `ckpts\loras` (with `Qwen3-VL-4B-Instruct`, `umt5-xxl`) that is the junction. So:
+
+- the store goes back to the probe's own `Temp`, where the model links;
+- `_link_e_inputs` links the model and **copies an adapter** when the link is refused and the file is under a **4 GiB bar** - 192 MB here, against an 18 GB model it still refuses to copy on principle. The helper's docstring now says which is which and why, because the old one said "it never copies" and that was the sentence that made my wrong theory look consistent;
+- the row's `relative_path` follows the files into `e_inputs/`, and the failed-row memo key with it.
+
+**3. What this closes and what it does not.** Z-308's done-when - *E runs once from a same-volume scratch beside the model, receipt pasted* - is met without any write beside the owner's store: the store stayed in `Temp`, only the adapter was copied into it, and nothing touched `ckpts`. The scratch inside `ckpts` that the row contemplated was never needed, which is the better outcome than the one I asked permission for.
+
+**4. One more self-inflicted error, named for the pattern.** `shutil` was imported inside `main()` and my helper needed it at module scope: `NameError` on the first attempt, fixed by reading the import block instead of assuming it. That is the **fourth** time tonight a fix of mine was wrong on first contact and right on the second - the gate, the anchor assertion, the `live/` segment, and this. The pattern is not carelessness about the code; it is that I keep writing the fix before reading the thing the fix must fit into.
+
