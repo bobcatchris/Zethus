@@ -200,7 +200,8 @@ def _e_inputs() -> tuple[dict | None, str]:
     return {"model": model, "adapter": adapter, "exe": exe}, ""
 
 
-_COPY_BAR_MIB = 4096.0        # an adapter may be copied; the 18 GB model may not
+_COPY_BAR_MIB = 256.0         # msg-135: an adapter may be copied only under this bar; the 18 GB
+                             # model never may. The ltx2 adapter is 183 MiB, so E stays inside it.
 
 
 def _link_e_inputs(inputs: dict, store: Path, adapter_name: str) -> tuple[list[Path], str]:
