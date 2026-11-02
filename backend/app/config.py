@@ -281,10 +281,18 @@ VRAM_CORE_READING_MAX_AGE_S = 10.0
 # It changes where the weights sit, not what is computed (the device runs held the stage latents byte-identical to the streaming
 # ones). The budget is a ceiling, not a reservation: the core stops filling the bank where the card's free memory would drop under
 # its own 8 GiB headroom (or a block fails to go in; a layer the bank cannot hold streams) and gives the bank up before the decode.
-# 10500 MB is 28 of the 48 blocks of the int8 LTX-2.5 distilled checkpoint (370 MB each) on a 24 GB card. 0 sends nothing, and the
-# core streams every block of every pass. Not a memory profile and not a per-job knob: the core's layout is Profile 4 either way.
-# ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
-NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "10500"))), 0xFFFFFFFF)   # a uint32 on the wire
+# The figure is the owner's (Z-280, ruled msg-109), from P0-7's headroom rule: the 18,828 MB planning ceiling (the 20,876 MB
+# peak law less the 2,048 MB OS offset) less the measured non-bank peak of 2,531 MB less 1,024 MB of safety leaves 15,273 MB. It
+# went in as the default once before its own A/B had been read and came out again (f9ec188); it returned through that A/B
+# (session z280_cap_ab_20261102, receipt 20261102-020826_z280_bank_cap_ab_pass.json): the int8 LTX-2.5 distilled checkpoint at
+# 832x512, 17 frames, 8 steps banked 38 of its 48 blocks (14,062.7 MB) at 15273 MB against 28 (10,362 MB) at the 10500 MB it
+# replaced, with 4,545.5 MB of headroom at the tightest moment (the pin is 1,024 MB), judged shared spill 0.0 MB on all six jobs,
+# a 17,324 MB peak under the 20,876 MB law and byte-identical latents. It buys 0.079 s a step and 0.055 s a job at that
+# geometry; larger ones were not measured. The fill stopped at 38 blocks, short of the 41 the cap alone would hold (the core's
+# own 8 GiB free-memory headroom, or a block that does not go in, ends it earlier), so the cap is a ceiling and never a
+# promise. 0 sends nothing, and the core streams every block of every pass. Not a memory profile and not a per-job knob: the
+# core's layout is Profile 4 either way. ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
+NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "15273"))), 0xFFFFFFFF)   # a uint32 on the wire
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
 # The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,

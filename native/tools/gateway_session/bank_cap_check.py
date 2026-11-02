@@ -1,8 +1,10 @@
 """CPU-only: the receipts of a Z-280 bank-cap A/B session, held to the row's gate (no GPU, no lease).
 
 Z-280 raised the resident-bank cap from 10,500 MB to 15,273 MB (`56bed86`), the raise landed before its own A/B was read, and no bank-using family had been judged at it, so
-the default went back to 10,500 (`f9ec188`, Argon msg-124 R6) and 15,273 stayed one environment variable away (ZETHUS_NATIVE_RESIDENT_BUDGET_MB). The figure returns only through
-the row's own gate, which this file holds a session to (msg-124 section 2, msg-126 section 3):
+the default went back to 10,500 (`f9ec188`, Argon msg-124 R6) and 15,273 stayed one environment variable away (ZETHUS_NATIVE_RESIDENT_BUDGET_MB). It returned through this file's
+gate (session z280_cap_ab_20261102 read 47 of 47, receipt 20261102-020826_z280_bank_cap_ab_pass.json) and is the product default again since the flip: DEFAULT_MB below is the
+product default (Z-312 holds it to the config), BASELINE_MB the default arm of that A/B and RAISED_MB its raised arm. A figure returns only through the row's own gate, which
+this file holds a session to (msg-124 section 2, msg-126 section 3):
 
     an A/B at the cell's geometry, on a bank-using family (the Z-251 cell banks nothing: Q6_K layers are not kept by the bank), with
       - headroom of at least +1,024 MB (the operating system's budget for the core's process less what it holds on the card, at its tightest sample: cell_check.memory_reading's
@@ -50,8 +52,9 @@ from gpu_ledger import build as ledger_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 HEADROOM_PIN_MB = 1024.0     # msg-124 R6: the least headroom the raised figure may leave (P0-7's own safety margin)
-DEFAULT_MB = 10500.0         # config.NATIVE_RESIDENT_BUDGET_MB after f9ec188
-RAISED_MB = 15273.0          # the owner's figure (msg-109)
+DEFAULT_MB = 15273.0         # config.NATIVE_RESIDENT_BUDGET_MB since Z-280's flip: the hand-run fallback for --default-mb (Z-312 holds this literal to the config)
+BASELINE_MB = 10500.0        # the default arm of the A/B that qualified the raise: the product default until the flip, and the default arm of this file's self-test
+RAISED_MB = 15273.0          # the raised arm of that A/B: the owner's figure (msg-109), the product default since the flip
 COMMON_GEOMETRY = {"resolution": "832x512", "frames": 17, "steps": 8, "seed": 424242}   # the Z-251 cell's frozen workload, served at the core's multiple of 64 (a session passes its own)
 GEOMETRY_KEYS = tuple(COMMON_GEOMETRY)                                                    # the request fields a job is held to
 
@@ -250,7 +253,7 @@ def _synthetic_ledgers(core_pid: int, leg_ids: list[str]) -> list[dict]:
     return out
 
 
-def _synthetic(default_mb: float = DEFAULT_MB, raised_mb: float = RAISED_MB, geometry: dict | None = None) -> tuple[list[dict], list[dict], str]:
+def _synthetic(default_mb: float = BASELINE_MB, raised_mb: float = RAISED_MB, geometry: dict | None = None) -> tuple[list[dict], list[dict], str]:
     """Two arms of three jobs (a warm-up and two measured) shaped like the runner's receipts, the core's log for them and the ledgers of the boundaries."""
     geometry = geometry or COMMON_GEOMETRY
     request = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "prompt": "p", "seed": geometry["seed"], "steps": geometry["steps"],
@@ -296,7 +299,7 @@ def self_test() -> int:
             text = log_mutate(clean_log)
             for j in jobs:
                 j["core"] = parse_core_log(text).get(j["receipt"]["job_id"], {})
-        checks, _report = judge(jobs, ledgers, core_pid, DEFAULT_MB, RAISED_MB, geometry or COMMON_GEOMETRY)
+        checks, _report = judge(jobs, ledgers, core_pid, BASELINE_MB, RAISED_MB, geometry or COMMON_GEOMETRY)
         failed = [n for n, ok, _d in checks if not ok]
         good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
         print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good else f"  -- failed checks: {failed[:4]}"))
@@ -365,7 +368,7 @@ def self_test() -> int:
 
     # the arms and the bank
     def m_budget(jobs):
-        of(jobs, "raised")[0]["receipt"]["result"]["resident_budget_mb"] = int(DEFAULT_MB)
+        of(jobs, "raised")[0]["receipt"]["result"]["resident_budget_mb"] = int(BASELINE_MB)
     run("a raised job whose result says the raised budget was not applied is caught", "the bank ran at the arm's budget", m_budget)
 
     def m_same_budget(jobs):
@@ -453,7 +456,7 @@ def self_test() -> int:
     run("ledgers read for another core are caught", "who holds the card", ledgers_mutate=l_other_core)
 
     # the desktop is named in the report, and the reading shows what the A/B found
-    checks, report = judge(copy.deepcopy(clean_jobs), copy.deepcopy(clean_ledgers), 4242, DEFAULT_MB, RAISED_MB, COMMON_GEOMETRY)
+    checks, report = judge(copy.deepcopy(clean_jobs), copy.deepcopy(clean_ledgers), 4242, BASELINE_MB, RAISED_MB, COMMON_GEOMETRY)
     names = {t["process"] for t in report["desktop"]["tenants"]}
     good = {"dwm", "chrome", "explorer"} <= names and report["desktop"]["label"] == "before_default_0" and "zethus-core" not in names
     print(f"  [{'PASS' if good else 'FAIL'}] the report names the desktop from the first ledger: {sorted(names)}")
@@ -480,7 +483,7 @@ def self_test() -> int:
                 rpath.parent.mkdir(parents=True, exist_ok=True)
                 rpath.write_text(json.dumps(receipt), encoding="utf-8")
                 legs.append({"arm": j["arm"], "index": j["index"], "tag": f"t_{j['arm']}_{j['index']}", "receipt": str(rpath), "runlog": "", "exit": 0})
-            record = {"tag": "t", "core_pid": 4242, "default_budget_mb": DEFAULT_MB, "raised_budget_mb": RAISED_MB, "warmups": 1,
+            record = {"tag": "t", "core_pid": 4242, "default_budget_mb": BASELINE_MB, "raised_budget_mb": RAISED_MB, "warmups": 1,
                       "geometry": dict(COMMON_GEOMETRY, baseline="832x480", multiple=64),      # as bank_cap_session.ps1 writes it: the check holds the four request fields
                       "legs": legs, "ledgers": ledgers}
             (folder / "legs.json").write_text(json.dumps(record), encoding="utf-8-sig")
