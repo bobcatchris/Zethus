@@ -2949,6 +2949,40 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
             "encoder_load_ms": encoder_load_ms}
 
 
+def _encode_text_via_child(family: str, prompt: str, negative: str, note=None) -> dict:
+    """Run the cold text encode in a short-lived child (Z-343); return what it staged.
+
+    The child is ``sys.executable`` with this process's environment - so the TEMP/TMP/TMPDIR pins on
+    S: travel with it - spawned from the engine side only. Its own spill samples ride back in the
+    result and are emitted here as ``vram`` lines stamped with their source, so the guard judges the
+    encode as part of the job instead of not seeing it."""
+    import os as _os                                   # noqa: PLC0415
+    import sys as _sys                                 # noqa: PLC0415
+    import tempfile as _tempfile                       # noqa: PLC0415
+    from . import encode_child as _child                # noqa: PLC0415
+
+    staging = _tempfile.mkdtemp(prefix="z343_encode_")
+    work = Path(staging)
+    request = {"family": family, "prompt": prompt, "negative": negative}
+    try:
+        result = _child.run_child(
+            request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
+            env=dict(_os.environ), request_path=work / "request.json",
+            result_path=work / "result.json", log_path=work / "child.log")
+    except _child.EncodeChildFailed as exc:
+        raise HybridStagingRefused(str(exc)) from exc
+
+    spill = result.get("spill") or {}
+    if note is not None:
+        if spill.get("samples"):
+            note(f"hybrid: cold text encode in a child, peak shared {spill.get('peak_shared_process_mb')} MB "
+                 f"over {spill.get('samples')} samples (source {spill.get('source')})")
+        else:
+            note("hybrid: cold text encode in a child reported NO spill samples - the guard cannot see "
+                 "this encode (Z-343 condition 5)")
+    return result
+
+
 def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
     """The real encoder path: run the family's text encoder on the resident pipeline and
     stage its raw hidden states. Only callable inside the worker (torch + the pipeline)."""
@@ -2962,7 +2996,12 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
     cache = next((c for c in PipelineCache._instances if c.key == family and c.handle), None)
     if cache is None:
-        return _encode_text_only(family, prompt, negative, note)
+        # Z-343: the cold encode runs in a CHILD. In-process, the HIP runtime keeps the encoder's
+        # committed segments until this process exits (rocm_pacing.py:296-302), and G4 measured the
+        # consequence: an in-process release, a counter that did not move, 3,543 MB held after a new
+        # prompt. The child dies and returns the commit. There is no in-process fallback: one would
+        # recreate the residue and make the acceptance unmeasurable.
+        return _encode_text_via_child(family, prompt, negative, note)
 
     handle = cache.ensure(family, note)
     encoder = (handle.get("pipe") or {}).get("text_encoder")

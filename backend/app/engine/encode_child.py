@@ -1,0 +1,171 @@
+"""The cold text encode runs in a child process whose exit returns the commit (Z-343).
+
+The hybrid pre-stage needs text hidden states before the core can be handed a job. On a worker with
+no resident pipeline that encode builds a gemma encoder **in the worker**, and the HIP runtime keeps
+the segments it committed for that encoder **until the process exits** - `rocm_pacing.py:296-302`,
+`worker.py:824-828` and `config.py:197-199` all say so. G4's own tap recorded the consequence: an
+in-process release, a counter that did not move, and a worker holding 3,543 MB after a new prompt.
+
+So the encode moves to a child (`python -m app.engine.encode_child <request.json>`): the encoder and
+its committed segments die with that process, and the parent reads paths and hashes back.
+
+This module holds **both sides** and imports no torch at module scope, so the spawn contract can be
+probed on the CPU with fake children:
+
+* `run_child(...)` - the parent: write the request, spawn `sys.executable`, stop the child by PID on
+  cancel or timeout, read the result, and raise `EncodeChildFailed` with a **named sentence** for
+  every way it can end badly. There is **no in-process fallback**: a fallback would recreate the
+  residue and make the acceptance unmeasurable.
+* `child_main(...)` - the child: run the encode, sample its own shared/dedicated figures at ~1 Hz
+  (condition 5), write the result and die.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+CHILD_TIMEOUT_S = 120.0          # the measured encode is 22.4 s (encoder_load 6.4 s inside it)
+KILL_GRACE_S = 5.0               # terminate, wait this long, then kill
+SAMPLE_INTERVAL_S = 1.0
+
+
+class EncodeChildFailed(RuntimeError):
+    """The cold text encode could not be completed by its child. The sentence is the job's error."""
+
+
+def _tail(path: Path, lines: int = 8) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    except OSError:
+        return ""
+    return " | ".join(line.strip() for line in text[-lines:] if line.strip())
+
+
+def stop_child(proc: subprocess.Popen) -> None:
+    """Stop the child by its own PID: terminate, grace, then kill. Never leaves it running."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=KILL_GRACE_S)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=KILL_GRACE_S)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path: Path,
+              result_path: Path, log_path: Path, timeout_s: float = CHILD_TIMEOUT_S,
+              cancel_flag=None, popen=subprocess.Popen, now=time.monotonic,
+              sleep=time.sleep) -> dict:
+    """Run the encode in a child and return its result. Raises EncodeChildFailed with a sentence."""
+    request = {**request, "result_path": str(result_path)}
+    request_path.parent.mkdir(parents=True, exist_ok=True)
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    if result_path.exists():
+        result_path.unlink()                        # a stale result must never be read as this run's
+
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+        proc = popen([python, "-m", "app.engine.encode_child", str(request_path)],
+                     cwd=str(cwd), env=env, stdout=log, stderr=log)
+        deadline = now() + timeout_s
+        while proc.poll() is None:
+            if cancel_flag is not None and cancel_flag.is_set():
+                stop_child(proc)
+                raise EncodeChildFailed("the job was cancelled while the cold text encode was running")
+            if now() > deadline:
+                stop_child(proc)
+                raise EncodeChildFailed(
+                    f"the cold text encode exceeded {timeout_s:g} s and was killed; log: {_tail(log_path)}")
+            sleep(0.1)
+
+    if proc.returncode != 0:
+        raise EncodeChildFailed(
+            f"the cold text encode child exited {proc.returncode}; log: {_tail(log_path)}")
+    if not result_path.exists():
+        raise EncodeChildFailed(
+            "the cold text encode child exited 0 without writing its result; log: " + _tail(log_path))
+    try:
+        return json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise EncodeChildFailed(f"the cold text encode child wrote an unreadable result: {exc}") from exc
+
+
+class _SpillSampler(threading.Thread):
+    """Sample this process's shared and dedicated figures at ~1 Hz and keep the peaks."""
+
+    def __init__(self, interval: float = SAMPLE_INTERVAL_S) -> None:
+        super().__init__(name="z343-spill-sampler", daemon=True)
+        self.interval = interval
+        self.samples = 0
+        self.peak_shared_mb = 0.0
+        self.peak_dedicated_mb = 0.0
+        self._stop = threading.Event()
+
+    def run(self) -> None:
+        from . import rocm_pacing
+        while not self._stop.wait(self.interval):
+            try:
+                rocm_pacing._gpu_memory_counters()
+            except Exception:
+                continue
+            self.samples += 1
+            self.peak_shared_mb = max(self.peak_shared_mb, float(rocm_pacing.last_process_shared_mb))
+            self.peak_dedicated_mb = max(self.peak_dedicated_mb,
+                                         float(rocm_pacing.last_process_dedicated_mb))
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.join(timeout=5)
+
+
+def child_main(argv: list[str]) -> int:
+    """The child: encode, sample, write the result. Runs only inside the spawned process."""
+    if len(argv) < 2:
+        print("usage: python -m app.engine.encode_child <request.json>", file=sys.stderr)
+        return 2
+    request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+    result_path = Path(request["result_path"])
+    from . import engine_bridge
+
+    sampler = _SpillSampler()
+    sampler.start()
+    started = time.perf_counter()
+    try:
+        staged = engine_bridge._encode_text_only(
+            request["family"], request.get("prompt") or "", request.get("negative") or "",
+            lambda message: print(message, flush=True))
+    finally:
+        sampler.stop()
+        if sampler.samples == 0:
+            print("z343: the spill sampler got no reading; the result says samples 0", file=sys.stderr)
+
+    payload = dict(staged)
+    payload["timings"] = {**(staged.get("timings") or {}),
+                          "process_ms": round((time.perf_counter() - started) * 1000.0, 1)}
+    payload["spill"] = {"peak_shared_process_mb": round(sampler.peak_shared_mb, 1),
+                        "peak_dedicated_mb": round(sampler.peak_dedicated_mb, 1),
+                        "samples": sampler.samples, "source": "text-encode child"}
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text(json.dumps(payload), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(child_main(sys.argv))
