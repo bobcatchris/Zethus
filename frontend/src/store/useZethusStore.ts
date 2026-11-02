@@ -4,6 +4,7 @@ import { parseJobFeatures, type JobFeatures } from "@/lib/jobFeatures";
 import { parsePresetOutcome, type PresetOutcome } from "@/lib/presetOutcome";
 import { parseCoreGeometry, type CoreGeometry } from "@/lib/geometryOutcome";
 import type { TelemetryPacket } from "@/types/zethus";
+import { readGuardStop, type GuardStop } from "@/lib/guardStop";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
 // React tree subscribed to a stale store instance (see useLayoutStore.ts).
@@ -122,6 +123,13 @@ interface ZethusState {
   route: RouteAnnouncement | null;
   /** The last load/unload/exit event the worker emitted (Z-099 / Z-125). */
   loadEvent: EngineLoadEvent | null;
+  /**
+   * The last guard stop the worker reported (Z-307): the job id, the reason and whose counter breached. Held
+   * until the Studio patches the shot it belongs to, then cleared, so the reason cannot outlive its job.
+   */
+  guardStop: GuardStop | null;
+  /** Drop the held guard stop once its shot carries it (or when no shot on the stage owns that job). */
+  clearGuardStop: () => void;
   connect: () => void;
   disconnect: () => void;
   ingestPacket: (packet: TelemetryPacket) => void;
@@ -228,6 +236,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   jobOutcome: null,
   route: null,
   loadEvent: null,
+  guardStop: null,
+
+  clearGuardStop: () => set({ guardStop: null }),
 
   connect: () => {
     if (
@@ -358,6 +369,11 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         break;
       case "vram":
       case "vram_violation": {
+        // Z-307: the guard's reason is the ONLY evidence that the `job_cancelled` which follows was the guard's
+        // doing - that event carries no reason and no code. Kept by job id before the telemetry guard below,
+        // because a reading with no HUD behind it still names a job that was stopped.
+        const guardStop = readGuardStop(raw);
+        if (guardStop !== null) set({ guardStop });
         const current = get().telemetry;
         if (current === null) break;
         const normalized = normalizeTelemetryPacket(raw);

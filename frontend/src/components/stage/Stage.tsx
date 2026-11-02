@@ -36,6 +36,7 @@ import {
 import { stopGeneration } from "@/lib/stopJob";
 import { reattachShot } from "@/lib/reattachRun";
 import { CORE_DISCONNECT_CODE, retryReadiness, type CoreDisconnect } from "@/lib/coreDisconnect";
+import { failureFaceOf } from "@/lib/failureFace";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import {
   provenanceDetail,
@@ -790,6 +791,8 @@ export function Stage({ className }: { className?: string }) {
       ? { code: CORE_DISCONNECT_CODE, message: activeItem.failure ?? "The native core disconnected." }
       : null;
   const readiness = retryReadiness(disconnect, engine.coreConnected);
+  // What the failure face says, from the one module that owns the wording (Z-307 / Z-310).
+  const failureFace = activeItem ? failureFaceOf(activeItem) : null;
   const zoomedBox: CSSProperties | undefined = stageView.transform
     ? { position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: stageView.transform }
     : undefined;
@@ -925,34 +928,29 @@ export function Stage({ className }: { className?: string }) {
             </p>
           </div>
         </div>
-      ) : activeItem.status === "error" ? (
+      ) : activeItem.status === "error" && failureFace !== null ? (
         <div className="stage-frame">
           <div className="failed">
-            {/* A shot whose fate the gateway did not say (Z-300) is not a failed render: the banner below says what
-                is known, so the frame does not open on a verdict. */}
-            <AlertTriangle
-              className={cn(
-                "size-5",
-                activeItem.failureKind === "reattach_unknown" ? "text-[var(--text-3)]" : "text-telemetry-crimson"
-              )}
-            />
-            <strong>
-              {activeItem.failureKind === "reattach_unknown"
-                ? "Outcome not confirmed"
-                : isUpscale
-                  ? "Upscale failed"
-                  : isInpaint
-                    ? "Repaint failed"
-                    : "Render failed"}
-            </strong>
-            <p className="text-xs">
-              {activeItem.failure ??
-                (isUpscale
-                  ? "The engine could not enlarge this shot. It may already be as large as the upscaler goes. Regenerate repeats the upscale."
-                  : isInpaint
-                    ? "The engine could not redraw the painted area. Regenerate tries it again."
-                    : "The engine rejected this shot. Adjust the prompt and regenerate.")}
-            </p>
+            {/* The tone, not the status, says whether this was a failed render (Z-307 / Z-310 / Z-300): a 409, a
+                guard stop and an unanswered re-attach are neutral, because nothing was rendered and nothing was
+                wrong with the request. Every string is the face module's, so the four kinds cannot drift apart. */}
+            {failureFace.tone === "crimson" ? (
+              <AlertTriangle className="size-5 text-telemetry-crimson" />
+            ) : activeItem.failureKind === "reattach_unknown" ? (
+              /* Z-300's third state keeps main's grey warning glyph: "we do not know whether it finished" is not a
+                 stop, and Square is the user-stop face's own glyph two branches above. The other neutral faces
+                 (busy, vram_violation) keep Square. */
+              <AlertTriangle className="size-5 text-[var(--text-3)]" aria-hidden="true" />
+            ) : (
+              <Square className="size-4 text-[var(--text-3)]" aria-hidden="true" />
+            )}
+            <strong>{failureFace.heading}</strong>
+            <p className="text-xs">{failureFace.sentence}</p>
+            {failureFace.detail !== null && (
+              <p className="max-w-full break-words font-mono text-[10px] leading-relaxed text-[var(--text-3)]">
+                {failureFace.detail}
+              </p>
+            )}
           </div>
         </div>
       ) : (

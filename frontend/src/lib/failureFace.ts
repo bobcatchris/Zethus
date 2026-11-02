@@ -1,0 +1,110 @@
+/**
+ * What a stopped or refused shot says to the person who asked for it (Z-307, Z-310).
+ *
+ * Two failures reached the stage in words that were true but described the wrong event:
+ *
+ *   * a 409 ("a job is already running") arrived as the gateway's `detail`, the caller set `status: "error"`,
+ *     and the stage printed it under **"Render failed"** - although nothing was rendered and nothing failed
+ *     (Z-310);
+ *   * a job the runtime spill guard stopped carried no words at all. The guard emits `vram_violation` with its
+ *     reason and then cancels the job, and the shot settled as a cancel - so after a reload the stage told the
+ *     person *they* had stopped a render the machine had stopped for them (Z-307).
+ *
+ * The wording lives here so the stage, the store's patch and the probe cannot disagree about it, and so the
+ * ordinary failure face stays byte-identical: every string below the two new kinds is copied from the stage's
+ * own text, not paraphrased.
+ *
+ * A face is a heading, a tone and two lines: the sentence a person reads, and the technical detail kept under
+ * it for whoever wants it. `tone: "neutral"` means the shot was not a failed render - do not paint it crimson.
+ */
+
+/** The kinds this module gives a face of their own. `core_disconnect` is the banner's (Z-125), not this face's. */
+export type FailureKind = "core_disconnect" | "busy" | "vram_violation";
+
+export interface FailureFace {
+  /** The one line above the sentence. */
+  heading: string;
+  /** Crimson is a failed render; neutral is a shot that never started or was stopped on purpose. */
+  tone: "crimson" | "neutral";
+  /** The sentence a person reads first. */
+  sentence: string;
+  /** The technical words as they arrived, for the line under it; null when there are none worth keeping. */
+  detail: string | null;
+}
+
+/** Z-310's heading, verbatim: the shot was refused before it began, so it did not fail. */
+export const BUSY_HEADING = "Not started: a job is already running";
+
+/** Z-307's heading: the guard stopped it, and that is a decision about the machine, not about the prompt. */
+export const GUARD_HEADING = "Stopped to protect the GPU";
+
+/** What a 409 says under its heading. The shot is untouched, so it can simply be sent again later. */
+export const BUSY_SENTENCE =
+  "Another render is using the engine, so this shot was never started. Its prompt and settings are unchanged - regenerate it when the running one finishes.";
+
+/**
+ * What a guard stop says under its heading. It names the memory the guard is protecting (rule 4's spill, not
+ * the person's Stop button) and says the shot is still runnable, because a stopped job is not a lost one.
+ */
+export const GUARD_SENTENCE =
+  "The engine stopped this render because it would have used shared GPU memory, which slows every render on this machine. Regenerate runs it again.";
+
+/** The stage's own words for an ordinary failure, kept exactly as they were before this module existed. */
+const DEFAULT_SENTENCES = {
+  upscale:
+    "The engine could not enlarge this shot. It may already be as large as the upscaler goes. Regenerate repeats the upscale.",
+  inpaint: "The engine could not redraw the painted area. Regenerate tries it again.",
+  render: "The engine rejected this shot. Adjust the prompt and regenerate.",
+} as const;
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * The kind a refusal's HTTP status earns, or null for an ordinary failure (Z-310). 409 is the gateway's
+ * single-job lock: another job is running, so this request was never started. 422 / 501 (a request it will not
+ * run) and 503 (worker down) are ordinary failures and keep the crimson face - they are not this module's to
+ * reword.
+ */
+export function refusalKindOf(status: number): "busy" | null {
+  return status === 409 ? "busy" : null;
+}
+
+/** The face an item's failure gets. Never null: an unclassified failure keeps the face it had before. */
+export function failureFaceOf(item: {
+  failureKind?: string | null;
+  failure?: string | null;
+  action?: string | null;
+}): FailureFace {
+  const detail = text(item.failure) || null;
+
+  if (item.failureKind === "busy") {
+    return { heading: BUSY_HEADING, tone: "neutral", sentence: BUSY_SENTENCE, detail };
+  }
+  if (item.failureKind === "vram_violation") {
+    return { heading: GUARD_HEADING, tone: "neutral", sentence: GUARD_SENTENCE, detail };
+  }
+  if (item.failureKind === "reattach_unknown") {
+    // Z-300's third state, kept here when this module absorbed the stage's branch: the shot's own `failure` IS
+    // the sentence (which read failed, and after how long), so there is no separate detail line to print.
+    return {
+      heading: "Outcome not confirmed",
+      tone: "neutral",
+      sentence:
+        detail ??
+        "The gateway did not answer about this job. Whether this shot finished is unknown, so nothing here was changed.",
+      detail: null,
+    };
+  }
+
+  const upscale = item.action === "upscale";
+  const inpaint = item.action === "inpaint";
+  return {
+    heading: upscale ? "Upscale failed" : inpaint ? "Repaint failed" : "Render failed",
+    tone: "crimson",
+    // the gateway's words when it gave any, which is what the stage showed before this module existed
+    sentence: detail ?? (upscale ? DEFAULT_SENTENCES.upscale : inpaint ? DEFAULT_SENTENCES.inpaint : DEFAULT_SENTENCES.render),
+    detail: null,
+  };
+}

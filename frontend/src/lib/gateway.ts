@@ -13,6 +13,7 @@
 // tails from an earlier job can never bleed into a newer one.
 import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
 import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, unansweredSentence } from "@/lib/boundedFetch";
+import { refusalKindOf } from "@/lib/failureFace";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
@@ -333,7 +334,17 @@ async function postJob(
     if (!res.ok) {
       // 409 single-job lock, 422 / 501 a request it will not run, 503 worker down, ...
       const detail = await refusalText(res);
-      if (itemId && detail) useStudioStore.getState().updateItem(itemId, { failure: detail });
+      // Z-310: a 409 means another job holds the lock, so nothing was rendered and nothing failed. The status is
+      // tagged here, where the status code is still known, so the stage can head it "Not started" rather than
+      // "Render failed"; the gateway's own words are kept as the detail line. Every other refusal is untagged
+      // and reads exactly as it did.
+      const kind = refusalKindOf(res.status);
+      if (itemId && (detail || kind)) {
+        useStudioStore.getState().updateItem(itemId, {
+          ...(detail ? { failure: detail } : {}),
+          ...(kind ? { failureKind: kind } : {}),
+        });
+      }
       return false;
     }
     const data = (await res.json().catch(() => ({}))) as { job_id?: unknown };

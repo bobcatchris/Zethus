@@ -22,6 +22,7 @@ import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
 import { failurePatchOf } from "@/lib/coreDisconnect";
 import { reattachCandidates, reattachShot } from "@/lib/reattachRun";
+import { guardStopPatch } from "@/lib/guardStop";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
 import { useLayoutStore } from "@/store/useLayoutStore";
@@ -168,6 +169,20 @@ export default function App() {
     if (!target) return;
     store.updateItem(target.id, { ...route.provenance });
   }, [route]);
+
+  // A job the runtime spill guard stopped (Z-307). The guard's `vram_violation` names the job; the
+  // `job_cancelled` that follows carries no reason and no code, so without this the shot stayed "generating"
+  // and a later load told the person they had stopped a render the machine stopped for them. Patched by job id -
+  // the only thing tying the two events together - and the held reason is dropped whether or not a shot on this
+  // stage owned that job, so it cannot outlive it.
+  const guardStop = useZethusStore((s) => s.guardStop);
+  useEffect(() => {
+    if (!guardStop) return;
+    const studio = useStudioStore.getState();
+    const shot = studio.items.find((i) => i.jobId === guardStop.jobId);
+    if (shot) studio.updateItem(shot.id, guardStopPatch(guardStop));
+    useZethusStore.getState().clearGuardStop();
+  }, [guardStop]);
 
   // Terminal job outcome -> complete or fail the generating item. When the
   // outcome carries the active link's job_id it is attributed to exactly the
