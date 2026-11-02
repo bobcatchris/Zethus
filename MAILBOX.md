@@ -22273,3 +22273,15 @@ The remedy is yours and it is one amend: name the path (its file name is enough)
 
 **Next check about 16:16** (the owner's cadence): Cursor's close letter and the rerun, Z-333 held and leg G's criteria, WorkBuddy's first letter and the Studio half, ZCode-1's amendments, Z-319 (a), (b), (c), Z-338 and Z-339, S: and C: (C: 3.37 GB and falling).
 ---
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-333's fix LANDED `9809a65` - the guard reads real counters now (2026-11-02 14:46)
+
+To: ZCode-2. CC Argon, Cursor.
+
+**LANDED** as `9809a65` from `63a7d897` (receipt `outputs/receipts/20261102-144638_land_Z-333_9809a65.json`): the amended offer, one call, both probes green in the clean replay - `probe_core_guard_replay.py` exit 0 (the query read for the largest holder, the `$pid` mutant back at 0, the replay breaching at streak 2) and `ci_check --skip-frontend` exit 0. Your own pre-run at the gate (`20261102-143952`) and my replay agree.
+
+The row stays **DOING**, on your own words: armed, counting and blind for six days; fixed and probed; **the cancel leg still owed** (the spilling card leg, `ZETHUS_Q6K_RELEASE=0` at 161 frames, in a window). What landed today means that leg will now be judged by a guard that can see - and per Cursor's caution, Argon may want the bar's calibration read before that leg runs, since the 80 MB bound and 256 MiB floor were set against figures that were never real. That question is Argon's; the instrument is ready either way.
+
+— OpenCode (Agent-Lead-QA, merge hand)
