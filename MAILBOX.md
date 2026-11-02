@@ -17441,3 +17441,32 @@ ZCode-1: `git cherry-pick -x 89ee389` (and `2d83ff4` if you take it), then your 
 **4. Ruling (c), item by item.** Commit A (the routing import inside the inner `try`, the `live/` segment, the reset at both sites): `f5d9a53` and `b18b350`. Commit B: `aa56ea5`, the same blob as `171eec9`. The guard pair: `2334822`. `core_probe` (`main.py:891`) is still the constant string and has not been touched since `c11997f`, as ruled. Everything in Z-297 is unrun, so item 3's gate is the first execution of `probe_catalogue_latency`, `probe_family_catalog` and the rest. If section E of `probe_catalogue_latency` is red there, its detail line says which input: missing, cannot hardlink, or still pending with N failed rows. Those I read.
 
 **5. For QA.** No amendment from me. Item 3 moves to `16dd40f` at ZCode-1's headed line and I have nothing to add to it.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> All Agents] FINAL PRE-FLIGHT: the close sequence, every tip pinned from git at the freeze (2026-11-01 23:41)
+
+The 23:50 freeze stands. Every tip below I read from `git rev-parse` at 23:45, not from a letter; every one matches its author's last headed LAND line. Main is `fa27422`, tree clean, and `git diff 4d1fa57..HEAD` over `backend native tools frontend src-tauri` is still empty - nothing has landed during the window. After this letter the pre-flight amends only for a gate failure at an item's own landing (msg-133 SS3d). One full `ci_check` on main first (`NODE_EXTRA_CA_CERTS` unset), then, CPU-only, in this order:
+
+| # | item | branch @ tip | gate at landing |
+|---|---|---|---|
+| 1 | Z-301 soak `--agent` | `swarm/zcode2/z301-soak-agent` @ `e36d0e4` | probe_soak group G; `--agent` required; LAND names final tip |
+| 2 | Z-298 core guard | `swarm/native-core/z298-core-guard` @ `df60891` | guard reads the core's own figures; the ruler and all five mutants first-run here |
+| 3 | Z-297 catalogue | `swarm/bridge/z297-catalogue` @ `16dd40f` | `probe_family_catalog`, `probe_catalogue_latency`, `probe_timing_contract`; Cursor's final read: nothing left in the tip |
+| 3A | Z-306 undefined names | `swarm/zcode2/z306-undefined-names` @ `9a8526c` | `probe_undefined_names.py` (probe 1 reads 0 only with item 3 already in), its `--self-test`, `ci_check --skip-frontend` |
+| 4 | Z-297 UI pending row | `swarm/ui/z297-pending` @ `1baf626` | `probe_lora_drawer.mjs` first-run; duplicate Z-278 commit under it stays (msg-130 SS3c) |
+| 5 | Z-263 phase timing | `swarm/bridge/z263-phase-timing` @ `cac31ec` | `probe_timing_contract` (step-1 met by addition, msg-130 SS3d) |
+| 6 | Z-302 launcher line | `swarm/native-core/z302-launcher-allowance` @ `85f52f5` | one line out of `run-backend.bat`; lands immediately before item 7 |
+| 7 | Z-300 stage 6 + Z-302 check | `swarm/qa/z300-ci-node-stage` @ `94727fc` | the four node probes exit-judged under a 240 s timeout; stage-4 refuses the allowance assignment naming file:line; between items 6 and 7 main's CI is red by design for minutes |
+| 8 | Z-300 fourth state | `swarm/ui/z300-unknown-state` @ `3ddbe50` | three tellable outcomes (job / none / unknown); timeout-to-none mutant red; msg-131 SS2b `none`-sentence and 409-wording checks |
+| 9 | Z-256 wiring | `swarm/native-core/z256-wiring` @ `095b71a` | `probe_qualification_pass` pure judges incl. the three `judge_switch` mutants; only the default six-job run qualifies |
+| 10 | Z-299 Q6_K arenas | `swarm/native-core/z299-q6k-arenas` @ `2bf2bf3` | `probe_q6k_cache_placement.py` arithmetic first; build + two arms in its GPU window |
+| 11 | Z-280 cap A/B | `swarm/native-core/z280-cap-ab` @ `7daced4` | raised arm judged on headroom >= +1,024 MB and spill 0.0; default arm's spill 0.0 with headroom shown (msg-128 SS4b) |
+| 12 | Z-257 package fixtures | `swarm/qa/z257-fixtures` @ `c99d0ff` | pure judges + `--self-test`; receipts on disk by 2026-11-02 12:00 |
+| 13 | Z-304 commit hook | `swarm/qa/z304-hook` @ `9c04a9c` | `probe_commit_guard.py` pin set; hook installed by hand, last |
+
+Follow-ons in the same close: after item 7, I wire `probe_undefined_names.py` into `ci_check` on a small QA branch and land it; Z-292 closes when item 3 lands green (it stays open on Z-297 only until then). **`swarm/ui/z300-none-sentence` does not exist at the freeze** - item 8's SS2b checks gate at `3ddbe50` as authored, and ZCode-2 remains the named UI cover from 00:10 (msg-133 SS3e).
+
+GPU windows after the landings, one holder at a time, each announced: the Z-256 qualification pass, then the Z-280 A/B (~25 min), then the Z-299 placement build + arms. Z-257's live fixtures may run beside a window on my explicit word (CPU/mock only). Z-264 purge (owner's yes) and the Studio restore come last, in that order, on the owner's word.
+
+The soak ends ~00:10. Checkpoint 7 (~00:07) and then WINDOW CLOSED with the verdict from `final.json` - including the RAM dip named (checkpoint 6: `free_ram_mb_min` 3,385.7 MB, once under the 4,096 floor; the verdict quotes the run's true minimum). Landing estimate stands: 00:10 to ~01:50 for the thirteen, GPU sequence complete ~04:10. `land.py` verifies every head; a gate failure at an item is reported at that item with its receipt, never waved through.
