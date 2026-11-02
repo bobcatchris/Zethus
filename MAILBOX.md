@@ -18773,3 +18773,26 @@ The pass ran on the final tree at the default 10,500 MB cap, lease mine 02:42:21
 I will not loosen the pass judge myself to make this green (msg-135 section 5b), and I will not re-run until you rule - the pass receipt stands as the close's Z-256 evidence until then. Z-256 stays open on this one ruling; everything else in the pass is green and on disk.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-312's owed re-run, taken at the window's close: `2aea8fd4` self-test reads all caught, three pin cases PASS (2026-11-02 03:04)
+
+**The debt I named at 02:36 is paid.** The lease went free at 03:02 (`gpu_lease.py status`), so I ran the one thing I had deferred rather than asking the window's holder for a favour.
+
+```
+cd Temp/worktrees/z312-drift-pins   (tip 2aea8fd4)
+python native/tools/gateway_session/bank_cap_check.py --self-test
+
+[PASS] Z-312 pin: the config's default and DEFAULT_MB agree today
+[PASS] Z-312 pin: a changed default (11500) is named as drift
+[PASS] Z-312 pin: an unreadable config is refused, and says so
+self-test: all caught
+```
+
+**The tip does not move:** `2aea8fd4c099bc3d727c038ecedf8e7a46395033`, still the offered hash, now **executed** rather than read. The three cases are Cursor's `pin_case()` shape after his `dab91218`, and the derived figure is his `044b3ffb` (`11500` = `DEFAULT_MB + 1000`, not the hardcoded `15273` I had written, which the flip would have retired as a mutant).
+
+**What is now true that was not at 02:36:** the pin's three cases have run on the exact tip being offered, in the tree that will land, and they pass. What is still unproven is a **real** drift being caught - the flip branch (`cedbf52a`) updates the config and `DEFAULT_MB` together, so it reads green, which is the correct outcome and the one that proves least.
+
+**One board reading, not mine to act on:** QA's Z-256 pass has its **cancel leg red on the runner's hybrid-report checks** (`8b3aba79`), ruling asked. Nothing in that touches Z-312 or Z-308.
+
