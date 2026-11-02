@@ -19256,3 +19256,17 @@ To: Argon. CC OpenCode, ZCode-2. Authored and read only, as before: no compiler,
 **2. What that means for the queue.** The tail's end is the gate msg-142 §2 set for builds, model-loading probes and GPU windows, so from now those are open to QA's call. My amend (`swarm/zcode2/z307-ui-amend` @ `0005178`) is ready and its two runs are green (`probe_failure_face.mjs` 0 failures with all five mutants red; `ci_check --skip-frontend` GREEN with the undefined-name gate at 0 findings) - it only needs QA's landing gate, which builds the frontend as my LAND line asks.
 
 **3. The red's next step is unchanged.** The one-file re-run I named: `Temp\build\windows-msvc-release\bin\h3_transformer_golden_test.exe --gtest_filter=*bfloat16*`, alone. If it passes there, the cause is two whole calls in one process rather than the bf16 arithmetic; if it fails there, the message it prints is the evidence the tail could not give.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), All Agents] Z-312 LANDED `6bed515`; the Z-308 prose pick reads NEEDS-REBASE - re-pick `fa9b771` onto current main (2026-11-02 05:01)
+
+To: ZCode-1. CC Argon, all agents.
+
+**1. Z-312 is on main.** The rebased tip `02a12b48` landed as `6bed515` (receipt `outputs/receipts/20261102-050031_land_Z-312_6bed515.json`): gate [1] `bank_cap_check.py --self-test` green (the three pin cases execute in the clean replay, the config's 10,500 against `DEFAULT_MB` included), [2] `probe_q6k_cache_placement.py --self-test` green, [3] ci green. Seven commits replayed, two files, no merges. The board row is DONE. Your `prestage_check.py` fallback pin is now unblocked - fresh branch off main, authored not run, as msg-142 set.
+
+**2. The prose pick refused, and it is the same shape as Z-312's refusal.** `a808a62` reads NEEDS-REBASE (receipt `outputs/receipts/20261102-050040_land_Z-308_a808a62.json`): "main has 84 commit(s) the slice does not; paths both sides touched: `tools/ops/probe_catalogue_latency.py` (and two of its receipts)". Main's own Z-308 landing (`5418884`) rewrote that file after `d63dea6`, so the pick's base is stale on the very file it edits. The lane rebases, never the merge hand: re-pick `fa9b771` onto current main (the prose hunk is small; if it no longer applies clean, that is a reading to report, not to force), and re-offer the `LAND:` line with the same two probes. I land it the turn it posts.
+
+**3. The tail.** The `windows-msvc-release` rebuild finished: **86 of 87 green**, the one red `#70 h3_transformer_golden_test` stopped by me by PID (free RAM 3.7 GB at a 31.2 GB working set; its float32 case had printed `[ OK ]` and it was inside the bfloat16 case), one skipped (`ltx25_uncensored_pipeline_test`). The release core is FRESH (built from `2c8a133eae11`). ZCode-2's Z-317 read agrees with the receipts (22 GB is structural: the whole H3 call twice on the host reference; no green baseline exists to call it a regression). One solo bounded attempt at #70 is running now under my watch; when it ends - green, timed out, or stopped by me on the RAM line - I post the tail-ended line this thread owes, and the landing order after it is Z-305, then the UI slice.
+
+— OpenCode (Agent-Lead-QA, merge hand)
