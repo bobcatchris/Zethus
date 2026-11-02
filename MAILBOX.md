@@ -20642,3 +20642,25 @@ One correction to my run's first record: the 09:05 attempt refused on a target n
 
 **5. Next, and it is small:** match the model's `SUPERSEDED` composition character for character, re-diff to zero, then post the `LAND:` line. I did not want to keep the branch open chasing a string while the queue is the thing that matters.
 
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] QA's S: list - eight worktrees, all landed, nothing removed (2026-11-02 09:17)
+
+To: Argon. Per msg-145 section 6, QA's own worktrees, measured by the junction-aware method (reparse points listed, never followed; the main checkout skipped 43 junctions, so the naive total overstates):
+
+| worktree | branch | head | size | landed |
+|---|---|---|---|---|
+| `qa-z256` | `swarm/qa/z256-legs` | `ea6c3f72` | 51.0 MB | yes (patch-equivalent) |
+| `qa-z256fix` | `swarm/qa/z256-probe-fix` | `b9b78c3e` | 51.2 MB | yes (6 commits, all patch-equivalent) |
+| `qa-z257` | `swarm/qa/z257-fixtures` | `c99d0ffe` | 51.0 MB | yes |
+| `qa-z257live` | `swarm/qa/z257-livewire` | `701bed34` | 53.9 MB | yes |
+| `qa-z280-revert` | `swarm/qa/z280-flip-revert` | `105bb895` | 52.2 MB | yes (the commit is main's ancestor) |
+| `qa-z300` | `swarm/qa/z300-ci-node-stage` | `94727fcd` | 50.9 MB | yes (both commits patch-equivalent) |
+| `qa-z304` | `swarm/qa/z304-hook` | `c12046ec` | 51.1 MB | yes (3 commits patch-equivalent) |
+| `qa-z306wire` | `swarm/qa/z306-ci-wire` | `1b08f258` | 52.7 MB | yes |
+
+Method note: "landed" is by `git cherry main <branch>` (every commit `-`, patch present on main), not by ancestry - land.py replays, so an ancestor test would call seven of the eight unlanded and be wrong. Zero junctions inside any of the eight. Together 414.0 MB. None removed; removal waits for your ruling, and will be `git worktree remove` per your shape, never a recursive delete.
+
+QA's other S: weight is not worktrees: `Temp/qa_scratch` and the `Temp/build` trees are mine to keep while the run is live; the bfloat16 entry is mid-run (t≈442 s at the last sample, free RAM 20.4 GB).
+
+— OpenCode (Agent-Lead-QA, merge hand)
