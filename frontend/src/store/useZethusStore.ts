@@ -5,6 +5,7 @@ import { parsePresetOutcome, type PresetOutcome } from "@/lib/presetOutcome";
 import { parseCoreGeometry, type CoreGeometry } from "@/lib/geometryOutcome";
 import type { TelemetryPacket } from "@/types/zethus";
 import { readGuardStop, type GuardStop } from "@/lib/guardStop";
+import { studioStatusOf } from "@/lib/telemetryPhase";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
 // React tree subscribed to a stale store instance (see useLayoutStore.ts).
@@ -173,10 +174,12 @@ const optNum = (v: unknown): number | undefined =>
  */
 export function normalizeTelemetryPacket(raw: Record<string, unknown>): TelemetryPacket {
   const event = typeof raw.event === "string" ? raw.event : "";
-  const status = raw.status ?? (event === "step_progress" ? "denoising" : "idle");
+  // The engine's phase word is not the Studio's (the core stamps `denoise`, `cold_load`, `vae_decode`):
+  // `studioStatusOf` is the one place that turns one into the other, so a core job reads as running here.
+  const status = studioStatusOf(raw.status, event);
   const packet: TelemetryPacket = {
     job_id: typeof raw.job_id === "string" ? raw.job_id : "",
-    status: status as TelemetryPacket["status"],
+    status,
     step: num(raw.step),
     total_steps: num(raw.total_steps),
     step_time_s: num(raw.step_time_s),

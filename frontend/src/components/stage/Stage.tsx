@@ -87,10 +87,10 @@ import {
 import { useZethusStore } from "@/store/useZethusStore";
 import { CAMERA_MOTION_LABELS } from "@/types/canvas";
 import { cn } from "@/lib/utils";
+import { isRunningStatus } from "@/lib/telemetryPhase";
 import { dragHasFiles, ingestImageBatch, isAcceptedImageFile } from "./ingest";
 
-/** Phases during which the running job owns the hero stage. */
-const RUNNING_PHASES = new Set(["loading", "enhancing", "denoising", "decoding_vae"]);
+/** Phases during which the running job owns the hero stage (one list, in `lib/telemetryPhase`). */
 
 /** Pixel shape of an item: the exact one a still was rendered at, else its aspect preset's. */
 function shapeOfItem(item: StudioItem): { width: number; height: number } {
@@ -434,7 +434,7 @@ export function Stage({ className }: { className?: string }) {
   // pressed twice and the panel can say it is asking rather than look inert.
   const [asking, setAsking] = useState(false);
 
-  const live = telemetry !== null && RUNNING_PHASES.has(telemetry.status);
+  const live = telemetry !== null && isRunningStatus(telemetry.status);
   const generating = activeItem?.status === "generating";
 
   // The frame geometry of the active media: the image-box hugs it exactly. One box carries the

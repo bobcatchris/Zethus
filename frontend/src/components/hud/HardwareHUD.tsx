@@ -44,12 +44,31 @@ const STATUS_META: Record<TelemetryPacket["status"], { label: string; cls: strin
     label: "WRITING PROMPT",
     cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)] animate-pulse-subtle",
   },
+  // the native core's own phases (lib/telemetryPhase): each is named for what it does, never folded into
+  // "DENOISING" - the text encode and the mux are not denoising, and the owner reads this badge to know
+  // where a long job is
+  encoding: {
+    label: "ENCODING PROMPT",
+    cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)] animate-pulse-subtle",
+  },
   denoising: {
     label: "DENOISING",
     cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)] animate-pulse-subtle",
   },
   decoding_vae: {
     label: "VAE DECODE",
+    cls: "bg-telemetry-violet/15 text-telemetry-violet border-telemetry-violet/40",
+  },
+  audio_decode: {
+    label: "AUDIO DECODE",
+    cls: "bg-telemetry-violet/15 text-telemetry-violet border-telemetry-violet/40",
+  },
+  exporting: {
+    label: "WRITING THE FILE",
+    cls: "bg-telemetry-violet/15 text-telemetry-violet border-telemetry-violet/40",
+  },
+  finalising: {
+    label: "FINISHING",
     cls: "bg-telemetry-violet/15 text-telemetry-violet border-telemetry-violet/40",
   },
   complete: {

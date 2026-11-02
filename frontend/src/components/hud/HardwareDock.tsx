@@ -3,6 +3,7 @@ import { PowerOff } from "lucide-react";
 import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
 import { dispatchUnloadGpu } from "@/lib/gateway";
 import { unloadOutcome, type UnloadOutcome } from "@/lib/unloadOutcome";
+import { isRunningStatus } from "@/lib/telemetryPhase";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useZethusStore } from "@/store/useZethusStore";
 
@@ -15,11 +16,10 @@ export function HardwareDock() {
   const telemetry = useZethusStore((s) => s.telemetry);
   const metrics = useEngineStore((s) => s.metrics);
   const model = useEngineStore((s) => s.model);
-  const isGenerating =
-    telemetry?.status === "loading" ||
-    telemetry?.status === "enhancing" ||
-    telemetry?.status === "denoising" ||
-    telemetry?.status === "decoding_vae";
+  // One list for every surface (lib/telemetryPhase): a job on the native core runs in phases this dock does
+  // not name, and while one runs the Unload button must not be offered - it would release the pipeline the
+  // job is using.
+  const isGenerating = isRunningStatus(telemetry?.status);
 
   const [isUnloading, setIsUnloading] = useState(false);
   const [unload, setUnload] = useState<UnloadOutcome | null>(null);

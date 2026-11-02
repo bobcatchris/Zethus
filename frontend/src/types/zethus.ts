@@ -21,7 +21,23 @@ export interface GenerationParams {
 
 export interface TelemetryPacket {
   job_id: string;
-  status: "idle" | "loading" | "enhancing" | "denoising" | "decoding_vae" | "complete" | "error";
+  /**
+   * The render phase. `encoding` / `audio_decode` / `exporting` / `finalising` are the native core's own
+   * phases (text encode, the audio vocoder, the mux, the receipt) — see `lib/telemetryPhase.ts`, which maps
+   * the engine's words onto these.
+   */
+  status:
+    | "idle"
+    | "loading"
+    | "enhancing"
+    | "encoding"
+    | "denoising"
+    | "decoding_vae"
+    | "audio_decode"
+    | "exporting"
+    | "finalising"
+    | "complete"
+    | "error";
   step: number;
   total_steps: number;
   step_time_s: number;
