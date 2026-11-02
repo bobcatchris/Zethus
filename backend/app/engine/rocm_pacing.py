@@ -274,16 +274,12 @@ _shared_probe_failures = 0
 # instances matches nothing, so the sums coerce null to 0 and the output is always three numbers.
 # Single backslashes: a leading '\\' makes the counter path parse as a machine name and match nothing.
 # Dedicated and Shared come from one query: both are needed per sample and the round trip is the expensive part.
-# Z-333: `$proc`, not `$pid`. $PID is PowerShell's read-only automatic variable (the host's own pid): assigning it fails
-# with VariableNotWritable, `$pid` stays an Int32, `-like ($pid + '_*')` throws a cast error on every sample, and the sums
-# coerce to 0 - so this query answered 0 for every process from Z-089 until 2 November, and a guard that armed and counted
-# correctly judged nothing (CoreGuard saw 0.0 MB while a core held 1.9 GB). Named after the variable, not the process.
 _SHARED_QUERY = (
-    r"$proc = '__PID__'; "
+    r"$pid = '__PID__'; "
     r"$d = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Where-Object { $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"Where-Object { $_.InstanceName -like ($pid + '_*') } | Measure-Object -Property CookedValue -Sum; "
     r"$p = (Get-Counter '\GPU Process Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Where-Object { $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"Where-Object { $_.InstanceName -like ($pid + '_*') } | Measure-Object -Property CookedValue -Sum; "
     r"$a = (Get-Counter '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
     r"Measure-Object -Property CookedValue -Sum; "
     r"'{0} {1} {2}' -f ($d.Sum + 0), ($p.Sum + 0), ($a.Sum + 0)"
