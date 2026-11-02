@@ -39,6 +39,7 @@ param(
     [int]$TimeoutSec = 2400,
     [double]$MinFreeRamGb = 30,
     [double]$MaxWorkerMb = 400,       # a judged leg starts only if the gateway's Python worker holds no more than this dedicated (195.8 MB on a clean worker; one cold text encode leaves 3,543 MB held in it, Z-330 window 2)
+    [switch]$NoPollGauge,             # leave the core's poll gauge off (on by default: ZETHUS_POLL_GAUGE names a folder of the core's own, the core writes one file per job into it, each job's record names its file and the judge prints it as a reading, never judges it; cell_session.ps1 does the same, Z-267 F1)
     [double]$MinFreeSGb = 8,
     [string]$CkptsDir = "",
     [int]$GapSec = 5,
@@ -55,6 +56,11 @@ param(
     [switch]$PreflightOnly
 )
 $ErrorActionPreference = 'Continue'
+# `pwsh -File` binds a comma list as ONE number ("17,481" reads as 17481, the comma taken for a thousands separator, and "17,241,601" as 17241601): the frame counts are lists only when the
+# script is called in-process (& <script> -Frames 17,481 -TakeFromPrior 17,241,601 ...). No frame count is 10,000 or more, so such a number is refused before anything starts.
+foreach ($listed in @(@('Frames', $Frames), @('TakeFromPrior', $TakeFromPrior))) {
+    if (@($listed[1] | Where-Object { [int]$_ -ge 10000 }).Count -gt 0) { "-$($listed[0]) reads as $(@($listed[1]) -join ' '): a comma list is one number when the script is started with pwsh -File. Call it in-process instead: & <script> -$($listed[0]) 17,481 ..."; exit 2 }
+}
 $root = 'S:\Zethus'                                    # the shared checkout: the lease, the checkpoints, the logs
 if (-not $Worktree) { $Worktree = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
 $Worktree = (Resolve-Path $Worktree).Path
@@ -111,6 +117,7 @@ function Get-RunnerArgs($job, [string]$jobTag) {
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "tag $Tag; lease ttl $LeaseTtlMin min; file-cache warm step: $(if ($NoWarm) { 'off' } else { 'on' }); desktop baseline line before and after every job (Temp\argon_gpu_baseline.ps1)"
+    "poll gauge: $(if ($NoPollGauge) { 'off (-NoPollGauge)' } else { 'on, the core writes one file per job into <log>\poll_gauge_<core> (ZETHUS_POLL_GAUGE); the judge prints it as a reading and never judges it' })"
     foreach ($g in $groups) {
         "core $($g.id) ($($g.arm) arm): gateway env $(if ($g.budget) { "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=$($g.budget)" } else { 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB unset (the product default: the rule)' })"
         foreach ($j in $g.jobs) { "    $($j.id) [$($j.kind)]: python $((Get-RunnerArgs $j "${Tag}_$($j.id)") -join ' ')" }
@@ -275,9 +282,20 @@ try {
         }
         $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
         New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+        # The core's poll gauge (Z-267 F1; cell_session.ps1 does the same): a folder of this core's own, emptied of an earlier run's files (a core numbers its files from 0001 when it starts), set
+        # here for the core alone and taken out of this session's environment right after it starts, so that the gateway and the worker never hold it.
+        $gaugeDir = ''
+        $gaugeSeen = @()
+        if (-not $NoPollGauge) {
+            $gaugeDir = Join-Path $log "poll_gauge_$($g.id)"
+            New-Item -ItemType Directory -Force -Path $gaugeDir | Out-Null
+            foreach ($stale in @(Get-ChildItem -LiteralPath $gaugeDir -Filter 'poll_gauge_*.json' -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $stale.FullName -Force -ErrorAction SilentlyContinue }
+            $env:ZETHUS_POLL_GAUGE = $gaugeDir
+        }
         $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
             -RedirectStandardOutput "$log\core_stdout_$($g.id).log" -RedirectStandardError "$log\core_stderr_$($g.id).log" -PassThru -WindowStyle Hidden
         $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+        Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
         "core pid $($core.Id) ($($g.id))"
         $coreRecords[$g.arm] = [ordered]@{ pid = $core.Id; stderr = "$log\core_stderr_$($g.id).log"; stdout = "$log\core_stdout_$($g.id).log" }
         $ready = $false
@@ -326,13 +344,21 @@ try {
             Start-Sleep -Seconds 3
             Get-GpuLedger "after_$($job.id)" $core.Id
             $baseAfter = Get-Baseline "after_$($job.id)" $core.Id
+            # the gauge file this job's end wrote: what the folder holds now that it did not before (the core numbers its files in the order it began its jobs)
+            $gaugeFiles = @()
+            if ($gaugeDir) {
+                $gaugeNow = @(Get-ChildItem -LiteralPath $gaugeDir -Filter 'poll_gauge_*.json' -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.Name })
+                $gaugeFiles = @($gaugeNow | Where-Object { $gaugeSeen -notcontains $_ })
+                $gaugeSeen = $gaugeNow
+            }
             [void]$ledgerLabels.Add("before_$($job.id)"); [void]$ledgerLabels.Add("after_$($job.id)")
             $receipt = ''
             $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
             if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim(); if (-not [IO.Path]::IsPathRooted($receipt)) { $receipt = Join-Path $Worktree $receipt } }
             [void]$jobRecords.Add([ordered]@{ group = $g.id; arm = $g.arm; job = $job.id; kind = $job.kind; frames = $job.frames; tag = $jobTag; core_pid = $core.Id; runner_exit = $legExit; receipt = $receipt
                                               runlog = $runLog; core_stderr = "$log\core_stderr_$($g.id).log"; job_started_ms = $t0; job_ended_ms = $t1; host_memory_before = $memBefore
-                                              desktop_baseline_before = $baseBefore; desktop_baseline_after = $baseAfter })
+                                              desktop_baseline_before = $baseBefore; desktop_baseline_after = $baseAfter
+                                              poll_gauge = @($gaugeFiles); poll_gauge_dir = $gaugeDir })
             if (-not $receipt) { "no receipt from the runner for $($job.id): stopping here (the readings so far are kept)"; $failed = $true; break }
             Start-Sleep -Seconds $GapSec
         }
@@ -346,7 +372,7 @@ try {
         $file = Join-Path $log "ledger_$label.json"
         if (Test-Path $file) { try { $ledgers += (Get-Content $file -Raw | ConvertFrom-Json) } catch { } }
     }
-    [ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; worktree = $Worktree; cap_mb = $CapMb; geometry = [ordered]@{ resolution = $size; steps = [int]$fz.steps; seed = [int]$fz.seed }
+    [ordered]@{ tag = $Tag; head = "$head"; main_head = "$mainHead"; worktree = $Worktree; cap_mb = $CapMb; poll_gauge_on = [bool](-not $NoPollGauge); geometry = [ordered]@{ resolution = $size; steps = [int]$fz.steps; seed = [int]$fz.seed }
                 cores = $coreRecords; jobs = @($jobRecords); ledgers = @($ledgers) } | ConvertTo-Json -Depth 12 | Out-File "$log\legs.json" -Encoding utf8
 
     # ---- the A/B verdict, read now: every timed job is over (the checker's CPU use is in no timing) and Z-197's cap group runs only if both groups read green
@@ -437,7 +463,7 @@ finally {
     foreach ($r in $jobRecords) { "receipt $($r.job): $($r.receipt)" }
     if ($KeepLease) { "lease kept for the window's next leg (-KeepLease); release it with: python $lease release --agent cursor"; python $lease status 2>&1 | Out-File "$log\lease_status_kept.txt" }
     else { python $lease release --agent cursor; python $lease status 2>&1 | Out-File "$log\lease_status_after.txt" }
-    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB -ErrorAction SilentlyContinue
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB, Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     "session done; failed=$failed; logs: $log"
 }
 # the A/B verdict was read inside the lease, after the last timed job; a session that stopped early still reads the legs it has (its exit stays 1)

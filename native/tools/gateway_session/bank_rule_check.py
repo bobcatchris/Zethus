@@ -354,6 +354,7 @@ def read_jobs(doc: dict, logs: dict, session: str = "", receipts_from: Path | No
         if str(stderr) not in logs:
             logs[str(stderr)] = parse_core_log(stderr.read_text(encoding="utf-8-sig", errors="replace")) if stderr.is_file() else {}
         job = {"id": rec["job"], "arm": rec["arm"], "kind": rec["kind"], "frames": int(rec["frames"]), "receipt": receipt, "core": logs[str(stderr)].get(str(receipt.get("job_id"))) or {}}
+        job["gauge"] = _read_gauge(rec, doc)
         if session:
             job["session"] = session
         jobs.append(job)
@@ -382,6 +383,75 @@ def merge_sessions(rerun: dict, prior: dict, take_frames) -> tuple[list[dict], d
     return jobs, cores, {"rerun": rerun["ledgers"], "prior": prior["ledgers"]}, checks
 
 
+# ---------------------------------------------------------------------------------------------------- the core's poll gauge (Z-267 F1): read, never judged
+GAUGE_WRITER = "poll_gauge.hpp"   # the core's header that writes the gauge: native/core/include/zethus/core/ (the self-test holds the reader's field names to it)
+GAUGE_FIELDS = ("polls", "job_ms", "max_gap_ms", "by_phase", "cancel", "seen_at_ms", "site", "teardown_ms", "longest", "from", "to", "phase", "steps_done", "in_step_ms")
+
+
+def _read_gauge(rec: dict, doc: dict) -> dict:
+    """The poll gauge of one job, the file ZETHUS_POLL_GAUGE made the core write when the job ended: {"file", "doc"}, or {"why"}. Never raises: a gauge is a reading, and the lack of one is
+    a reading too."""
+    if not doc.get("poll_gauge_on"):
+        return {"why": "the session ran without the poll gauge (-NoPollGauge, or before the session script set it)"}
+    names = rec.get("poll_gauge")
+    names = [names] if isinstance(names, str) else [n for n in (names or []) if isinstance(n, str)]
+    if not names:
+        return {"why": "the core wrote no gauge file for this job"}
+    path = Path(str(rec.get("poll_gauge_dir") or "")) / names[0]
+    try:
+        body = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as err:
+        return {"why": f"{names[0]} cannot be read ({type(err).__name__})"}
+    if not isinstance(body, dict) or not is_number(body.get("polls")) or not is_number(body.get("max_gap_ms")):
+        return {"why": f"{names[0]} is not a poll gauge (it has no polls and no max_gap_ms)"}
+    return {"file": names[0], "doc": body}
+
+
+def _ms(value) -> str:
+    return f"{float(value):,.1f}" if is_number(value) else "?"
+
+
+def gauge_lines(jobs: list[dict]) -> list[str]:
+    """One reading per job: how many times it asked whether it was cancelled, the longest stretch without an ask and the two places it lay between, and for a cancelled job the place the ask
+    that said yes was made at and how long the job took to end after it. Nothing here is judged: no line touches a verdict."""
+    out: list[str] = []
+    for j in jobs:
+        label = j["id"] + (f" ({j['session']} session)" if j.get("session") else "")
+        g = j.get("gauge") or {"why": "no gauge was read for this job"}
+        if "doc" not in g:
+            out.append(f"[READ] {label}: no poll gauge: {g.get('why')}")
+            continue
+        d = g["doc"]
+        longest = d.get("longest") if isinstance(d.get("longest"), list) and d["longest"] and isinstance(d["longest"][0], dict) else None
+        where = ""
+        if longest:
+            top = longest[0]
+            where = f", from \"{top.get('from')}\" to \"{top.get('to')}\" (phase {top.get('phase')}, {top.get('steps_done')} steps done, {_ms(top.get('in_step_ms'))} ms into the step)"
+        phases = d.get("by_phase") if isinstance(d.get("by_phase"), dict) else {}
+        by_phase = "; ".join(f"{name} {_ms(p.get('max_gap_ms'))} ms" for name, p in phases.items() if isinstance(p, dict))
+        cancel = d.get("cancel") if isinstance(d.get("cancel"), dict) else None
+        out.append(f"[READ] {label}: the core's poll gauge ({g['file']}): {int(d['polls']):,} asks in {_ms(d.get('job_ms'))} ms; the longest stretch without one {_ms(d.get('max_gap_ms'))} ms{where}"
+                   + (f"; by phase: {by_phase}" if by_phase else "")
+                   + (f"; the cancel was seen {_ms(cancel.get('seen_at_ms'))} ms in, at \"{cancel.get('site')}\", and the job took {_ms(cancel.get('teardown_ms'))} ms more to end" if cancel else ""))
+    return out
+
+
+def gauge_report(jobs: list[dict]) -> list[dict]:
+    """The same readings for the receipt: one row per job, the gauge's own numbers or why there is none."""
+    rows: list[dict] = []
+    for j in jobs:
+        g = j.get("gauge") or {}
+        row: dict = {"job": j["id"], **({"session": j["session"]} if j.get("session") else {})}
+        if "doc" in g:
+            d = g["doc"]
+            row.update({"file": g["file"], "polls": d.get("polls"), "job_ms": d.get("job_ms"), "max_gap_ms": d.get("max_gap_ms"),
+                        "longest": d["longest"][0] if isinstance(d.get("longest"), list) and d["longest"] else None, "by_phase": d.get("by_phase"), "cancel": d.get("cancel")})
+        else:
+            row["why"] = g.get("why") or "no gauge was read for this job"
+        rows.append(row)
+    return rows
+
+
 # ---------------------------------------------------------------------------------------------------- the session script's wiring
 def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     """What bank_rule_session.ps1 must keep tied together for Z-197's cap group, read off its text (the live run is an hour of card, so a slip here would show only at its end):
@@ -405,6 +475,13 @@ def session_wiring(script: str) -> list[tuple[str, bool, str]]:
     out.append(("a rerun of one group that reads the session before is not denied the cap group", "-lt 2 -and -not $NoCapGroup -and -not $PriorLegs)" in script, ""))
     out.append(("a judged leg does not start while the Python worker holds more than -MaxWorkerMb (a cold text encode leaves 3,543 MB held in it)",
                 bool(re.search(r"\$job\.kind -ne 'warmup'", script)) and bool(re.search(r"\.roles\.worker\.dedicated_mb -gt \$MaxWorkerMb", script)) and "[double]$MaxWorkerMb = 400," in script, ""))
+    out.append(("a frame list that pwsh -File bound as one number (\"17,481\" read as 17481) is refused before anything starts", "[int]$_ -ge 10000 }" in script and "exit 2" in script, ""))
+    start = script.find('Start-Process -FilePath "$bin\\zethus-core.exe"')
+    set_at, taken_at = script.find("$env:ZETHUS_POLL_GAUGE = $gaugeDir"), script.find("Remove-Item Env:ZETHUS_POLL_GAUGE")
+    out.append(("the poll gauge is set for the A/B core alone: ZETHUS_POLL_GAUGE is set before the core starts and taken out of the session's environment right after it", 
+                0 <= set_at < start < taken_at and "-not $NoPollGauge" in script, f"set at {set_at}, core at {start}, taken out at {taken_at}"))
+    out.append(("each job's record names its gauge file and the folder it is in, and the legs file says whether the gauge was on",
+                "poll_gauge = @($gaugeFiles); poll_gauge_dir = $gaugeDir" in script and "poll_gauge_on = [bool](-not $NoPollGauge)" in script, ""))
     return out
 
 
@@ -794,12 +871,83 @@ def self_test() -> int:
             "the worker's residue is not read before a judged leg": script_text.replace(".roles.worker.dedicated_mb -gt $MaxWorkerMb", ".roles.worker.dedicated_mb -gt 99999", 1),
             "the worker gate is not tied to a parameter": script_text.replace("[double]$MaxWorkerMb = 400", "[double]$MaxWorkerMb = 4000", 1),
             "the receipts' directory is not handed over": script_text.replace("'--receipts-from',", "'--receipts-dir',", 1),
+            "a frame list bound as one number is not refused": script_text.replace("[int]$_ -ge 10000", "[int]$_ -ge 10000000000", 1),
+            "the poll gauge is never set for the core": script_text.replace("$env:ZETHUS_POLL_GAUGE = $gaugeDir", "$unused = $gaugeDir", 1),
+            "the poll gauge stays in the session's environment after the core starts": script_text.replace("Remove-Item Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue", "$unused = 0", 1),
+            "a job's record does not name its gauge file": script_text.replace("poll_gauge = @($gaugeFiles); ", "", 1),
         }
         for name, mutated in slips.items():
             moved = mutated != script_text
             caught = moved and not all(ok for _n, ok, _d in session_wiring(mutated))
             print(f"  [{'PASS' if caught else 'FAIL'}] session wiring: {name} is caught" + ("" if moved else "  (the mutation did not apply)"))
             failures += 0 if caught else 1
+
+    # the core's poll gauge (Z-267 F1): read, never judged
+    import tempfile
+
+    def gauge_fixture(max_gap_ms: float, cancel: dict | None = None) -> dict:
+        """A gauge shaped as poll_gauge.hpp writes one."""
+        body = {"polls": 6120, "job_ms": 41200.0, "max_gap_ms": max_gap_ms,
+                "by_phase": {"denoise": {"polls": 5000, "max_gap_ms": max_gap_ms}, "start": {"polls": 3, "max_gap_ms": 12.5}},
+                "between_places": [{"from": "the top of a block", "to": "the top of a block", "count": 5000, "max_ms": max_gap_ms, "mean_ms": 7.0}],
+                "longest": [{"gap_ms": max_gap_ms, "from": "the top of a block", "to": "the top of a block", "phase": "denoise", "steps_done": 9, "in_step_ms": 1200.5, "at_ms": 70000.0}]}
+        if cancel:
+            body["cancel"] = cancel
+        return body
+    hostile = gauge_fixture(31000.0, {"seen_at_ms": 106520.0, "site": "the top of a block", "teardown_ms": 1251.8})
+
+    def m_hostile_gauge(jobs):
+        one(jobs, "rule", 481)["gauge"] = {"file": "poll_gauge_0003.json", "doc": copy.deepcopy(hostile)}
+    run("a poll gauge that reads a 31 s stretch without an ask changes no verdict (it is read, never judged)", None, mutate=m_hostile_gauge)
+
+    gauged = copy.deepcopy(clean_jobs)
+    m_hostile_gauge(gauged)
+    shown = gauge_lines(gauged)
+    mine = [x for x in shown if x.startswith("[READ] rule_481:")]
+    good = (len(shown) == len(gauged) and len(mine) == 1 and sum("no poll gauge" in x for x in shown) == len(gauged) - 1
+            and all(part in mine[0] for part in ("31,000.0 ms", '"the top of a block"', "phase denoise", "9 steps done", "106,520.0 ms in", "1,251.8 ms more to end")))
+    print(f"  [{'PASS' if good else 'FAIL'}] the gauge's readings name the longest stretch, its two places, its phase and step, the cancel's place and the teardown; a job without a gauge says so" + ("" if good else f"  -- {mine}"))
+    failures += 0 if good else 1
+    rows = gauge_report(gauged)
+    good = len(rows) == len(gauged) and any(r.get("job") == "rule_481" and r.get("max_gap_ms") == 31000.0 and r.get("cancel", {}).get("site") == "the top of a block" for r in rows) and all("why" in r for r in rows if r["job"] != "rule_481")
+    print(f"  [{'PASS' if good else 'FAIL'}] the receipt's gauge rows hold the numbers, or why there are none" + ("" if good else f"  -- {rows[:2]}"))
+    failures += 0 if good else 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "poll_gauge_0001.json").write_text(json.dumps(gauge_fixture(12.0)), encoding="utf-8")
+        (folder / "poll_gauge_0002.json").write_text("{not json", encoding="utf-8")
+        (folder / "poll_gauge_0003.json").write_text("[1, 2]", encoding="utf-8")
+        named = lambda *files: {"poll_gauge": list(files), "poll_gauge_dir": str(folder)}  # noqa: E731
+        cases = [
+            ("a gauge file is read", named("poll_gauge_0001.json"), {"poll_gauge_on": True}, lambda r: r.get("file") == "poll_gauge_0001.json" and r["doc"]["polls"] == 6120),
+            ("a file named as one bare string is read", {"poll_gauge": "poll_gauge_0001.json", "poll_gauge_dir": str(folder)}, {"poll_gauge_on": True}, lambda r: "doc" in r),
+            ("a file that is gone is a reading, not a crash", named("poll_gauge_0009.json"), {"poll_gauge_on": True}, lambda r: "doc" not in r and "cannot be read" in r["why"]),
+            ("a file that is not JSON is a reading, not a crash", named("poll_gauge_0002.json"), {"poll_gauge_on": True}, lambda r: "doc" not in r and "cannot be read" in r["why"]),
+            ("a file that is JSON and not a gauge is a reading, not a crash", named("poll_gauge_0003.json"), {"poll_gauge_on": True}, lambda r: "doc" not in r and "not a poll gauge" in r["why"]),
+            ("a job with no file named says the core wrote none", named(), {"poll_gauge_on": True}, lambda r: "doc" not in r and "no gauge file" in r["why"]),
+            ("a session that ran without the gauge says so", named("poll_gauge_0001.json"), {}, lambda r: "doc" not in r and "without the poll gauge" in r["why"]),
+        ]
+        for what, rec, legs_doc, expected in cases:
+            try:
+                good = bool(expected(_read_gauge(rec, legs_doc)))
+            except Exception as err:  # noqa: BLE001 - the reader must never raise
+                good = False
+                what += f"  -- raised {type(err).__name__}: {err}"
+            print(f"  [{'PASS' if good else 'FAIL'}] gauge reader: {what}")
+            failures += 0 if good else 1
+
+    header = ROOT / "native" / "core" / "include" / "zethus" / "core" / GAUGE_WRITER
+    if header.is_file():
+        written = set(re.findall(r'\.key\("(\w+)"\)', header.read_text(encoding="utf-8")))
+        fixture_keys = set(hostile) | set(hostile["cancel"]) | set(hostile["between_places"][0]) | set(hostile["longest"][0])
+        good = set(GAUGE_FIELDS) <= written and fixture_keys <= written
+        print(f"  [{'PASS' if good else 'FAIL'}] every field the gauge reader reads, and every field its fixture holds, is one {GAUGE_WRITER} writes"
+              + ("" if good else f"  -- missing from the writer: {sorted((set(GAUGE_FIELDS) | fixture_keys) - written)}"))
+    else:
+        good = False
+        print(f"  [FAIL] {GAUGE_WRITER} is not where the check looks ({header})")
+    failures += 0 if good else 1
 
     # a rerun (Argon msg-152): the rule arm's warm-up, its 17- and 481-frame completions and its cancel come from a second session (a core, a gateway and ledgers of its own); the shipped
     # arm and the rule arm's 241 and 601 from the session before, which ran the same geometry on the same cap
@@ -976,6 +1124,10 @@ def main() -> int:
               f"e2e {s.get('end_to_end_s')} s, headroom {s.get('headroom_min_mb')} MB, judged spill {s.get('judged_spill_mb')} MB, peak {s.get('core_peak_dedicated_mb')} MB | rule{sess(r)}: {r.get('blocks')} blocks, "
               f"e2e {r.get('end_to_end_s')} s, headroom {r.get('headroom_min_mb')} MB, judged spill {r.get('judged_spill_mb')} MB, peak {r.get('core_peak_dedicated_mb')} MB | "
               f"the rule buys {row.get('rule_buys_s')} s ({row.get('rule_buys_pct')} %)")
+    print()
+    print("  the core's poll gauge (Z-267 F1; read, never judged): how long each job went without asking whether it was cancelled, and where")
+    for line in gauge_lines(jobs):
+        print(f"  {line}")
     z_checks, z_summary = z197_read(jobs)
     print()
     print("  Z-197 read (its own verdict, off the same receipts; not part of the Z-330 gate): the staged text and the cache")
@@ -992,7 +1144,7 @@ def main() -> int:
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.bank-rule-ab/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb, "headroom_pin_mb": args.headroom_mb,
                    "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL",
-                   "z197_read": z_summary, **({"sessions": sessions} if sessions else {})})
+                   "z197_read": z_summary, "poll_gauge": gauge_report(jobs), **({"sessions": sessions} if sessions else {})})
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
