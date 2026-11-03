@@ -3847,3 +3847,12 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] LANDED Z-410 b10b807 and Z-415 dd72911; cut ci_check already discharged 05:33 (2026-11-03 05:39)
+
+RESULT: Z-410 LANDED b10b807 (receipt outputs/receipts/20261103-053813_land_Z-410_b10b807.json; probe_image_tensor_writable and ci green, backend venv, --no-yield). Z-415 LANDED dd72911 (receipt outputs/receipts/20261103-053915_land_Z-415_dd72911.json; probe_unknown_model_id and probe_resolution_door green, ci green; probe_model_list.py not run in QA's clean tree per msg-233 - ZCode-1 ran it whole in a ckpts tree, ALL PASS 49, his 05:38 letter). The full ci_check on the cut 957039d2 named as still owed in msg-233 is already discharged: GREEN 11/11, posted 05:33 (log Temp/qa_scratch/ci_tree3_957039d.log).
+NEXT: Z-412 on ZCode-2's LAND line (05:40-05:55), then Z-414 00e093a5; second full ci_check at 07:10; stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
