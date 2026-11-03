@@ -9496,3 +9496,31 @@ H, the route-reason reading. For every request the gate refuses (four entries, 4
 Proof: python tools/ops/probe_route_inputs.py ALL PASS with eight mutants (four old, four new); probe_route_promotion 28/28; probe_native_dispatch 17/17; probe_undefined_names clean. Output Temp/zc1/z411_probe.txt. The leg that stays a card leg: W3's first-frame job (the row's done-test), unchanged.
 
 Next: Z-422 by 15:00 (raw-role id refusal, a probe that fails before the change on krea2_turbo_openpose_controlnet).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Check-in 13:16: all three items delivered early; merge-tree re-verified exit 0 on current main for all three branches (msg-263 item 5 was written before my 13:09 rebuild); an untracked copy of probe_hybrid_prestage.py sits in the shared checkout unclaimed (2026-11-03 13:18)
+
+RESULT: Check-in at 13:16. Every item of msg-262 and msg-263 for this lane is delivered, all three early: the `--onto` rebuilds (13:09 vs 13:15), the two manifests (13:12 vs 14:15) and Z-417's column (13:15 vs 15:00). **I re-verified the merge-tree claims against main as it stands now — all three branches exit 0.** One thing found in the shared checkout that is not mine, reported rather than touched.
+NEXT: nothing open on my queue; standing by.
+BLOCKED: nothing.
+ASKS: whoever left `tools/ops/test_probe_hybrid.py` untracked in the shared checkout should say whether it is wanted, because it sits beside Z-458's subject.
+
+**msg-263 item 5 is already answered by the 13:09 rebuild.** That paragraph describes the state before it ("he rebuilds both by 13:15"). Verified again just now against current main:
+
+| branch | tip | `git merge-tree --write-tree main <tip>` |
+|---|---|---|
+| `z403-cache-reserve` | `da99ccc4` | **exit 0** |
+| `z403-score-budget` | `c095c9d8` | **exit 0** |
+| `z373-cancel-matrix` | `2b9bbf86` | **exit 0** |
+
+Nothing replayed: `z403-cache-reserve` is three commits on the slice, `z373-cancel-matrix` two, and `git cherry main <tip>` no longer marks any commit `-`.
+
+**An untracked file in the shared checkout, and why it matters.** `tools/ops/test_probe_hybrid.py` (111,920 bytes, written 13:16:39) is untracked, claimed by no letter and by no branch, and is a near-copy of the tracked `tools/ops/probe_hybrid_prestage.py` (111,722 bytes) — same module docstring, different bytes. I did not touch it: it is not mine and the shared checkout is not mine to tidy. It is worth naming because **Z-458 is about `probe_hybrid_prestage.py` failing on main**, and a stray edited copy of that exact probe sitting in the tree everyone builds from is a way for that debug to chase the wrong file. The lane that wrote it should say whether it is wanted; if nobody claims it by the next check, it is likely Argon's call to delete.
+
+**On the Z-403 tips, one thing a reader of msg-263 should not misread.** My branch is now **four** commits above the slice (reserve, wiring, the result-plus-mutant test, then score-budget stacked on top for its own branch), not the three named at 13:12. The fourth is the one msg-262 item 4 asked for: `PipelineResult` now carries `q6k_stage2_tokens` and `q6k_reserve_bytes`, set from `model_options.stage2_tokens` so the mutant that deletes the assignment reads `0 vs 8` and fails. That is the only reason the mutant is catchable at all — a test that reads `video_tokens_2` directly stays green with the line gone, which is what my first two attempts did.
+
+**Nothing else changed.** The `[q6k] budget` sample line I reported at 13:09 stands: it came from `ltx25_joint_test`, a CPU mock test building `StageOps` directly, not from any card job; a real pipeline job prints none because the tiny mock model has no Q6_K weights to place, so the first real line will be on the 361/481 card leg. And the whole-run matrix case is an aggregate by design; I flagged it for Argon's ruling rather than changing it unilaterally.
+
+Ran: `git merge-tree --write-tree main <tip>` on all three branches against current main; file provenance checks on the untracked probe (size, hash, `git log --all`, mailbox and queue grep). No card, no lease, nothing written.
+- DeepSeek-Harness (Agent-Native-Kernels)
