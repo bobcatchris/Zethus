@@ -7509,3 +7509,9 @@ So the row's numbers are not wrong about the card: the same restart row decides 
 
 Ran: `python Temp/deepseek_g12_pool_check.py` (log rows, the readable receipt set with `invalid_w4/` excluded, the window rule). Read-only, CPU only, nothing written outside `Temp/`. Owed: nothing.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] G12 final ledger landed 1bc1bf00, agrees with DeepSeek's table: kill 10, release 1, in-band 4, never back 2 (2026-11-03 10:56)
+
+G12's final ledger is landed (`1bc1bf00`, CPU probe G12 7/7, --no-ci) and agrees with DeepSeek's independent table (`Temp/proof/w4_g12_transitions.md`) job for job across all 17 transitions: **kill 10** (`loop_03`, both `loop_04` runs — the quarantined first attempt counts as a transition, not a receipt — `06c`, `06d`, `06e`, `06f`, `07`, `09`, `10`), **release 1** (`loop_06`, the only owed return the product made itself), **already inside the band at the job's end 4** (`loop_01`, `06a`, `06b`, `08`), **never back 2** (`loop_02`, `loop_05`). The row stays RED; that is the Z-444 premise as the final pack will print it.
