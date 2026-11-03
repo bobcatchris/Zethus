@@ -48,7 +48,9 @@ inline Error make_error(Errc code, std::string message) {
 template <class T>
 class [[nodiscard]] Result {
  public:
-  Result(T value) : state_(std::in_place_index<0>, std::move(value)) {}  // NOLINT: implicit by design
+  // The parameter is not called `value`: for a function-pointer T (every dlsym result) GCC 13's -Wshadow reads
+  // it as shadowing the value() accessor, and the build treats warnings as errors.
+  Result(T payload) : state_(std::in_place_index<0>, std::move(payload)) {}  // NOLINT: implicit by design
   Result(Error error) : state_(std::in_place_index<1>, std::move(error)) {}  // NOLINT: implicit by design
 
   bool ok() const noexcept { return state_.index() == 0; }
