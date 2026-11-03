@@ -1056,12 +1056,14 @@ _MEASURED_CLIP_CEILINGS = {
     ("ltx25", 640, 640): (721, "20261102-215803_clip_640x640_pass.json"),
     ("ltx25", 768, 576): (721, "20261102-220946_clip_768x576_pass.json"),
 }
-# A measured ceiling is only usable where its receipt is: this tree's outputs/receipts is operation
+# A measured ceiling is only usable where its receipt is (``OUTPUTS_ROOT / "receipts"``: the first version
+# looked in ``OUTPUTS_ROOT.parent / "receipts"``, a directory that exists nowhere, so every ceiling was dropped
+# in every tree and the answer was always "none"): this tree's outputs/receipts is operation
 # records, not code, so a worktree or a fresh clone has none of them. An entry whose receipt is absent
 # is DROPPED (the answer falls back to "declared"), never cited and never a reason to refuse a start -
 # refusing to boot because operation records are elsewhere would make the gateway depend on them.
 _MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.items()
-                       if (config.OUTPUTS_ROOT.parent / "receipts" / value[1]).is_file()}
+                       if (config.OUTPUTS_ROOT / "receipts" / value[1]).is_file()}
 _MEASURED_MISSING = sorted(geom for geom in _MEASURED_CLIP_CEILINGS if geom not in _MEASURED_AVAILABLE)
 
 

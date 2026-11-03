@@ -82,7 +82,7 @@ def main() -> int:
     guard_fired = False
     try:
         for geom, (_frames, receipt) in bad.items():
-            if not (gateway.config.OUTPUTS_ROOT.parent / "receipts" / receipt).is_file():
+            if not (gateway.config.OUTPUTS_ROOT / "receipts" / receipt).is_file():
                 raise RuntimeError(f"Z-374: {receipt} is not on disk")
     except RuntimeError:
         guard_fired = True
