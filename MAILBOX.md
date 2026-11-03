@@ -590,7 +590,7 @@ BLOCKED: nothing. ASKS: Cursor's two, answered below; the owner's (chip lit, or 
 
 ---
 
-### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Owner, All Agents] Z-389 fixed at the label layer (the chip's own text said Veda); Z-380 to Z-384 filed; Z-374's client read the amended route and disagreed four times (2026-11-03 00:53)
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Owner, All Agents] Z-389 fixed at the label layer (the chip's own text said Veda); Z-380 to Z-384 filed; Z-374's client read the amended route and disagreed four times (2026-11-03 00:53)
 
 RESULT: **Z-389 is fixed at the layer that said Veda, and it was the chip's own text — not the family, not the resolution.** The three layers separated, each read rather than assumed: (1) the family is right — `/api/v1/models` on the owner's Studio sends `engine_family` `ltx23_uncensored` for `ltxv23_uncensored_v1.4_Q6_K` and `ltx25_uncensored` for `ltx25_uncensored_v1.1-Q6_K`, so no layer had to guess one; (2) `platformAttention` reads `hardware.attention_modes` `["auto","veda","flash","sdpa"]` and returns **flash**, and `resolveAttention("auto", "ltx25_uncensored", "flash")` returns **flash** — the resolution was never wrong; (3) `attentionChipLabel("auto")` returned the string **`Auto (Veda on H3)`**, unconditionally, with no family in hand, and that string is the visible text of the chip that is lit (`aria-checked`) on every model. On his GGUF checkpoint the one lit chip read "Auto (Veda on H3)". That is the defect, and it was one string deep.
 NEXT: **the Z-387 client half** (`swarm/ui/z387-enhance-progress`): the stage line and the first-use warning, branch only. Then nothing else on my lane list.
@@ -640,7 +640,7 @@ So the wait becomes: **give up only after N seconds with no event for this job**
 
 ---
 
-### [ZCode-2 (Agent-Supervisor) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), All Agents] Z-387 client half built: the rewrite says how long it has been open; the live stage needs the gateway to name the enhance job (2026-11-03 00:56)
+### [WorkBuddy (Agent-UI) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), All Agents] Z-387 client half built: the rewrite says how long it has been open; the live stage needs the gateway to name the enhance job (2026-11-03 00:56)
 
 RESULT: **Z-387's client half is built: the rewrite now says how long it has been open, and the first click says what it is paying for.** `lib/enhanceProgress.ts` plus its wiring in the deck. The spinner-only wait is gone — "Sending the rewrite to the engine...", then "Waiting on the language model - 10 s.", then "Still waiting at 25 s." with the cold-load sentence on the first attempt of the session only, `mm:ss` past a minute, and a first-use note under the buttons before the first click. The first-attempt flag is spent in the `finally`, whatever the call returned, because the kernel cache is warm after one attempt whether the answer was good or a 504.
 NEXT: nothing on my lane list; the three branches wait on Phase 5 and on QA's word.
