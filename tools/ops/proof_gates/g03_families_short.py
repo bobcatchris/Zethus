@@ -1,0 +1,157 @@
+"""G3. Every runnable family, short, text only (plan section 3; amended by B9, B12, B15).
+
+Reads: the census receipt (which families are runnable), the W4 manifest (the legs the runner was told to run for G3),
+and for each runnable family the counted generation receipt that matches the leg by its fields (model, frames, size,
+steps, conditioning); not by file name. For each receipt the plan's pass conditions: completed; duration equals frames
+over fps within 0.05 s; audio present for the LTX and H3 families; the file decodes and is not blank (the judge
+measures the clip); judged spill 0.0 MB; peak dedicated at or under the receipt's own cap; wall at or under three
+times the anchor (the first measurement of that family, shape and route when it has no other); the receipt names the
+family, execution mode, attention, memory profile and the tree's sha.
+
+A family the census does not call runnable leaves the sweep (named in the headline, not red). A runnable family with
+no planned G3 leg, or whose leg has no counted receipt, is NO RECEIPT with the family named. A FAIL receipt is RED.
+"""
+from __future__ import annotations
+
+import re
+
+from .bridge_support import (NR, RED, GREEN, check_generation, crit, latest_census, load_manifest, match_leg, missing,
+                             receipt_family, result, runnable_families)
+from . import bridge_fixtures as bf
+
+GATE = "G03"
+NAME = "Every runnable family, short, text only"
+PRIORITY = "P0"
+
+
+def _has_gate(job: dict, gate: str) -> bool:
+    return gate in re.split(r"[/, ]+", str(job.get("gate", "")))
+
+
+def judge(ctx):
+    criteria = []
+    manifest = load_manifest(ctx)
+    census = latest_census(ctx)
+    if census is None:
+        criteria.append(missing("census: the runnable families", "a census receipt written at or after the freeze",
+                                "no counted census receipt (G2's receipt); G3 cannot know which families must have a short"))
+    if manifest is None:
+        criteria.append(missing("manifest: the planned G3 legs", "the W4 manifest (Temp/gpu_manifests/proof_w4.json)",
+                                "the manifest is not readable"))
+    fams = runnable_families(census) if census is not None else None
+    if census is not None and fams is None:
+        criteria.append(missing("census: the runnable families", "responses['/api/v1/models'].body.models in the census receipt",
+                                f"{census.filename} has no model list"))
+    left, done = [], []
+    if fams is not None and manifest is not None:
+        jobs = [j for j in manifest.get("jobs", []) if _has_gate(j, "G3")]
+        planned = {j["family"] for j in jobs}
+        left = sorted(planned - fams)
+        for fam in sorted(fams):
+            fjobs = [j for j in jobs if j["family"] == fam]
+            if not fjobs:
+                criteria.append(missing(f"{fam}: a planned G3 leg", "the manifest plans a G3 job for every runnable family",
+                                        f"the census calls {fam} runnable and the manifest has no G3 job for it"))
+                continue
+            for j in sorted(fjobs, key=lambda x: x.get("tier", 1)):
+                rs = match_leg(ctx, j["request"])
+                if not rs:
+                    criteria.append(missing(f"{fam} ({j['id']}): W4 receipt", "a generation receipt at or after the freeze for this leg",
+                                            f"no counted receipt matches model {j['request'].get('model_id')}, {j['request'].get('frames')} frames, "
+                                            f"{j['request'].get('resolution')} (tier {j.get('tier', 1)})"))
+                    continue
+                r = rs[-1]
+                is_still = j["request"].get("frames") == 1
+                criteria.extend(check_generation(ctx, r, f"{fam} ({j['id']})", receipt_family(r.data, j), is_still=is_still))
+                done.append(fam)
+    head = (f"{len(set(done))} of {len(fams)} runnable families have a counted receipt" if fams is not None else "families unknown")
+    if left:
+        head += f"; left the sweep (not runnable in the census): {', '.join(left)}"
+    return result(GATE, NAME, PRIORITY, criteria or [missing("G3", "receipts", "nothing to judge")], head)
+
+
+# ---------------------------------------------------------------------------------------------------- fixtures
+def _world(clips, mutate=None):
+    jobs = [bf.job("w4_ltx_text", "ltx25_distilled", "G3/G5", frames=12, res="64x48"),
+            bf.job("w4_h3_text", "h3_fl2va", "G3/G5", frames=12, res="64x48"),
+            bf.job("w4_qwen", "qwen21_turbo", "G3", frames=1, res="64x48")]
+    rc = {"ltx": bf.gen(jobs[0], clips), "h3": bf.gen(jobs[1], clips), "qwen": bf.gen(jobs[2], clips, mode="legacy", audio=False)}
+    if mutate:
+        mutate(jobs, rc, clips)
+    items = [bf.manifest(jobs), bf.census(["ltx25_distilled", "h3_fl2va", "qwen21_turbo"])]
+    items += [v for v in rc.values() if v is not None]
+    return items
+
+
+def _build():
+    try:
+        clips = bf._clips()
+    except Exception as exc:                       # no av or numpy: the probe reports the module as failing, loudly
+        raise RuntimeError(f"G3 fixtures need av, numpy and PIL: {exc}")
+
+    def stale(jobs, rc, c):
+        for k, v in rc.items():
+            v["data"]["created"] = bf.BEFORE
+            v["filename"] = v["filename"].replace("20261103-0801", "20261103-0500")
+
+    def red_spill(jobs, rc, c):
+        rc["ltx"]["data"]["vram"]["peak_shared_spill_mb"] = 12.0
+
+    def absent(jobs, rc, c):
+        rc["h3"] = None
+
+    def failed(jobs, rc, c):
+        d = rc["h3"]["data"]
+        d["outcome"], d["verdict"], d["error"] = "job_failed", "FAIL", "HybridStagingRefused: judged spill 45.6 MB"
+
+    def blank(jobs, rc, c):
+        rc["ltx"]["data"]["result"]["output_file"] = str(c["blank"])
+
+    def no_audio(jobs, rc, c):
+        rc["h3"]["data"]["media"]["audio"] = None
+
+    def short_duration(jobs, rc, c):
+        rc["ltx"]["data"]["media"]["duration_s"] = 2.0
+
+    def slow(jobs, rc, c):
+        # an earlier measurement ten times faster makes this wall more than three times the anchor
+        old = bf.gen(jobs[0], c, stamp=bf.BEFORE, wall=3.0, name="20261103-050000_w3_ltx_pass.json")
+        rc["old"] = old
+        rc["ltx"]["data"]["timing"]["end_to_end_s"] = 40.0
+
+    def no_tree(jobs, rc, c):
+        rc["qwen"]["data"].pop("tree_sha")
+
+    def not_runnable(jobs, rc, c):
+        pass
+
+    base = lambda **kw: dict(since=bf.FREEZE, **kw)
+    return [
+        base(name="green_every_family", receipts=_world(clips), expected_verdict="GREEN",
+             description="three runnable families, each with a counted receipt inside every bar"),
+        base(name="red_spill_flipped", receipts=_world(clips, red_spill), expected_verdict="RED",
+             description="one receipt reads judged spill 12.0 MB"),
+        base(name="no_receipt_family_absent", receipts=_world(clips, absent), expected_verdict="NO RECEIPT",
+             description="the h3_fl2va leg has no receipt"),
+        base(name="no_receipt_older_than_freeze", receipts=_world(clips, stale), expected_verdict="NO RECEIPT",
+             description="every receipt was written before the freeze"),
+        base(name="red_fail_receipt_with_passing_name", receipts=_world(clips, failed), expected_verdict="RED",
+             description="outcome job_failed, verdict FAIL, file name says pass"),
+        base(name="red_blank_clip", receipts=_world(clips, blank), expected_verdict="RED",
+             description="the clip decodes and is flat"),
+        base(name="red_no_audio_on_h3", receipts=_world(clips, no_audio), expected_verdict="RED",
+             description="an H3 clip with no audio stream"),
+        base(name="red_duration_not_frames_over_fps", receipts=_world(clips, short_duration), expected_verdict="RED",
+             description="duration 2.0 s for 12 frames at 24 fps"),
+        base(name="red_wall_over_three_times_first_measurement", receipts=_world(clips, slow), expected_verdict="RED",
+             description="40 s against a first measurement of 3 s"),
+        base(name="no_receipt_tree_sha_not_carried", receipts=_world(clips, no_tree), expected_verdict="NO RECEIPT",
+             description="a receipt with no tree sha and no session receipt naming it"),
+    ]
+
+
+try:
+    FIXTURES = _build()
+except Exception as _exc:                          # the probe prints this as a failing module
+    FIXTURES = []
+    FIXTURE_ERROR = str(_exc)

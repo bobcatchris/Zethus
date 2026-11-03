@@ -1,0 +1,343 @@
+"""Z-423 (ZCode-1): what the G3, G4, G6 and G10 judges share. No gate id, so the registry skips this module.
+
+A judge here reads fields of receipts written at or after the freeze (ctx.w4_receipts()); it prints, for each
+criterion, the bar, the value it read and the receipt's name; it never counts a file name as evidence. The list of
+legs a gate expects is read from the W4 manifest (``Temp/gpu_manifests/proof_w4.json``, the runner's own list), the
+set of runnable families from the census receipt, the speed bars from ``tools/baselines/*.json``.
+
+What a judge needs that a receipt does not carry (the picture's variance, the first frame against the conditioning
+image) it measures from the clip the receipt names (``media_measure``). A criterion whose value cannot be read is
+NO RECEIPT with the field named, never GREEN and never silently skipped.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from .context import Criterion, GateContext, GateResult, Receipt, compute_gate_verdict
+
+GENERATION_SCHEMA = "zethus.generation-proof/v1"
+CENSUS_SCHEMA = "zethus.census-receipt/1"
+MANIFEST_SCHEMA = "zethus.proof-manifest/1"
+WALL_FACTOR_ANCHOR = 3.0            # plan G3: wall at or under three times the anchor
+SPEED_FACTOR_RECEIPT = 1.10         # plan G10: within 10 percent of its own earlier receipt
+DURATION_TOL_S = 0.05               # plan G3: duration equals frames over fps within 0.05 s
+AUDIO_FAMILY_PREFIXES = ("ltx", "h3")   # plan G3: audio present for the LTX and H3 families
+
+NR, RED, GREEN = "NO RECEIPT", "RED", "GREEN"
+
+
+# ---------------------------------------------------------------------------------------------------- small readers
+def rget(data: Any, dotted: str, default=None):
+    cur = data
+    for part in dotted.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return default
+    return cur
+
+
+def num(x):
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def fmt(x) -> str:
+    if x is None:
+        return "absent"
+    if isinstance(x, float):
+        return f"{x:,.0f}" if abs(x) >= 1000 else f"{x:.4g}"
+    return str(x)
+
+
+def crit(name, bar, value, ok, receipt=None, detail="") -> Criterion:
+    """ok True -> GREEN, False -> RED, None -> NO RECEIPT (the value could not be read)."""
+    return Criterion(name=name, bar=bar, value=None if value is None else str(value),
+                     verdict=GREEN if ok is True else RED if ok is False else NR,
+                     receipt=receipt, detail=detail)
+
+
+def missing(name, bar, why) -> Criterion:
+    return Criterion(name=name, bar=bar, value=None, verdict=NR, receipt=None, detail=why)
+
+
+def result(gate, name, priority, criteria, headline) -> dict:
+    verdict = compute_gate_verdict(criteria)
+    reds = [c for c in criteria if c.verdict == RED]
+    nrs = [c for c in criteria if c.verdict == NR]
+    bits = [f"{gate} {verdict}: {headline}"]
+    if reds:
+        bits.append("RED: " + "; ".join(f"{c.name} ({c.value} against {c.bar}; {c.receipt})" for c in reds[:6])
+                    + (f"; and {len(reds) - 6} more" if len(reds) > 6 else ""))
+    if nrs:
+        bits.append("NO RECEIPT: " + "; ".join(f"{c.name}" for c in nrs[:8])
+                    + (f"; and {len(nrs) - 8} more" if len(nrs) > 8 else ""))
+    receipts = sorted({c.receipt for c in criteria if c.receipt})
+    return GateResult(gate=gate, name=name, priority=priority, verdict=verdict,
+                      criteria=[c.to_dict() for c in criteria], detail=" | ".join(bits),
+                      receipt=receipts[-1] if receipts else None).to_dict()
+
+
+# ---------------------------------------------------------------------------------------------------- inputs
+def load_manifest(ctx: GateContext) -> dict | None:
+    """The W4 manifest: a receipt-shaped item in the context (fixtures), else the runner's file."""
+    for r in ctx.receipts:
+        if r.schema == MANIFEST_SCHEMA:
+            return r.data
+    cands = []
+    env = os.environ.get("ZETHUS_PROOF_MANIFEST")
+    if env:
+        cands.append(Path(env))
+    cands.append(Path(ctx.shared_root) / "Temp" / "gpu_manifests" / "proof_w4.json")
+    for p in cands:
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("jobs"):
+                return d
+        except Exception:
+            continue
+    return None
+
+
+def load_baseline(ctx: GateContext, workload: str) -> dict | None:
+    d = Path(ctx.shared_root) / "tools" / "baselines"
+    for p in sorted(d.glob("*.json")):
+        try:
+            b = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(b, dict) and b.get("workload") == workload:
+            return b
+    return None
+
+
+def baselines(ctx: GateContext) -> list[dict]:
+    out = []
+    for p in sorted((Path(ctx.shared_root) / "tools" / "baselines").glob("*short.json")):
+        try:
+            b = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(b, dict) and b.get("family"):
+            out.append(b)
+    return out
+
+
+def latest_census(ctx: GateContext) -> Receipt | None:
+    c = [r for r in ctx.w4_receipts() if r.schema == CENSUS_SCHEMA and r.data.get("name") == "census"]
+    return c[-1] if c else None
+
+
+def runnable_families(census: Receipt) -> set[str] | None:
+    """Families the census calls runnable: a runnable model that is a checkpoint, by its engine_family."""
+    models = rget(census.data, "responses./api/v1/models.body.models")
+    if models is None:
+        resp = census.data.get("responses") or {}
+        for k, v in resp.items():
+            if k.startswith("/api/v1/models"):
+                models = rget(v, "body.models")
+    if not isinstance(models, list):
+        return None
+    return {m["engine_family"] for m in models
+            if isinstance(m, dict) and m.get("runnable") and m.get("role") == "checkpoint" and m.get("engine_family")}
+
+
+def generation_receipts(ctx: GateContext, counted: bool = True) -> list[Receipt]:
+    pool = ctx.w4_receipts() if counted else ctx.receipts
+    return [r for r in pool if r.schema == GENERATION_SCHEMA]
+
+
+# ---------------------------------------------------------------------------------------------------- matching a leg
+COND_KEYS = ("image_b64", "image_end_b64", "guide_mode", "guide_frames")
+
+
+def job_conditioning(job_request: dict) -> dict:
+    return {"image_b64": bool(job_request.get("image_path") or job_request.get("image_b64")),
+            "image_end_b64": bool(job_request.get("image_end_path") or job_request.get("image_end_b64")),
+            "guide": bool(job_request.get("guide_mode") or job_request.get("guide_frames"))}
+
+
+def receipt_conditioning(data: dict) -> dict:
+    rq = data.get("request") or {}
+    return {"image_b64": bool(rq.get("image_b64")), "image_end_b64": bool(rq.get("image_end_b64")),
+            "guide": bool(rq.get("guide_mode") or rq.get("guide_frames"))}
+
+
+def match_leg(ctx: GateContext, job_request: dict) -> list[Receipt]:
+    """Counted generation receipts for a manifest request, by fields: model, frames, size, steps, conditioning."""
+    want_c = job_conditioning(job_request)
+    out = []
+    for r in generation_receipts(ctx):
+        if "cancel" in r.data:                      # a cancel leg (G8) carries a cancel block; its job is not the sweep's
+            continue
+        rq = r.data.get("request") or {}
+        if rq.get("model_id") != job_request.get("model_id"):
+            continue
+        if rq.get("frames") != job_request.get("frames"):
+            continue
+        if rq.get("resolution") != job_request.get("resolution"):
+            continue
+        if job_request.get("steps") is not None and rq.get("steps") != job_request.get("steps"):
+            continue
+        if receipt_conditioning(r.data) != want_c:
+            continue
+        out.append(r)
+    out.sort(key=lambda r: r.timestamp)
+    return out
+
+
+def receipt_family(data: dict, job: dict | None = None) -> str | None:
+    return rget(data, "result.family") or (job or {}).get("family")
+
+
+def served_shape(data: dict) -> str | None:
+    w, h = rget(data, "result.width_out") or rget(data, "result.width"), rget(data, "result.height_out") or rget(data, "result.height")
+    f = rget(data, "result.frames")
+    return f"{w}x{h}x{f}" if w and h and f is not None else None
+
+
+def wall_s(data: dict) -> float | None:
+    return num(rget(data, "timing.end_to_end_s"))
+
+
+def converged_step_s(data: dict) -> float | None:
+    """The last denoise step's time: the converged sample the baselines read (h3_cell_check: steps[-1])."""
+    steps = rget(data, "timing.denoise_step_times_s")
+    if not isinstance(steps, list):
+        steps = rget(data, "timing.step_times_s")
+    if isinstance(steps, list):
+        vals = [num(s) for s in steps if num(s) is not None]
+        if vals:
+            return vals[-1]
+    return None
+
+
+def first_measurement(ctx: GateContext, data: dict, before_ts: float) -> Receipt | None:
+    """The earliest PASS generation receipt (any date) of the same model, shape and route, older than ``before_ts``."""
+    rq = data.get("request") or {}
+    mode = rget(data, "result.execution_mode") or data.get("execution_mode")
+    cands = []
+    for r in generation_receipts(ctx, counted=False):
+        q = r.data.get("request") or {}
+        if r.timestamp >= before_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
+            continue
+        if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
+            continue
+        if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
+            continue
+        if receipt_conditioning(r.data) != receipt_conditioning(data) or wall_s(r.data) is None:
+            continue
+        cands.append(r)
+    cands.sort(key=lambda r: r.timestamp)
+    return cands[0] if cands else None
+
+
+def session_tree_sha(ctx: GateContext, r: Receipt) -> str | None:
+    """A window-session receipt that lists this receipt among its legs carries the tree's sha (the runner writes it)."""
+    for s in ctx.receipts:
+        if s.schema != "zethus.window-session/1":
+            continue
+        for leg in s.data.get("legs") or []:
+            if isinstance(leg, dict) and str(leg.get("receipt", "")).replace("\\", "/").endswith(r.filename) and s.data.get("tree_sha"):
+                return s.data["tree_sha"]
+    return None
+
+
+# ---------------------------------------------------------------------------------------------------- one generation
+def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | None, is_still: bool = False) -> list[Criterion]:
+    """The G3 pass conditions for one receipt, each as a criterion with the value read from it."""
+    from . import media_measure as mm
+    d, fn = r.data, r.filename
+    cs: list[Criterion] = []
+    verdict = str(d.get("verdict", "")).upper()
+    outcome = d.get("outcome")
+    cs.append(crit(f"{label}: completed", "outcome job_completed, verdict PASS, no error",
+                   f"outcome {fmt(outcome)}, verdict {fmt(d.get('verdict'))}, error {fmt(d.get('error'))}",
+                   outcome == "job_completed" and verdict == "PASS" and d.get("error") in (None, "", "None") and not r.is_failed, fn))
+    if r.is_failed or verdict != "PASS":
+        return cs                                   # a FAIL receipt supports nothing else
+
+    media = d.get("media") or {}
+    if not is_still:
+        fps, dur = num(rget(media, "video.fps")), num(media.get("duration_s"))
+        frames = rget(d, "result.frames")
+        if fps and dur is not None and isinstance(frames, int):
+            delta = abs(dur - frames / fps)
+            cs.append(crit(f"{label}: duration equals frames over fps", f"|duration - frames/fps| <= {DURATION_TOL_S} s",
+                           f"{fmt(dur)} s against {frames}/{fmt(fps)} (diff {delta:.4f} s)", delta <= DURATION_TOL_S, fn))
+        else:
+            cs.append(missing(f"{label}: duration equals frames over fps", f"|duration - frames/fps| <= {DURATION_TOL_S} s",
+                              f"{fn}: media.duration_s, media.video.fps or result.frames not in the receipt"))
+        dec, errs = media.get("frames_decoded"), media.get("decode_errors")
+        cs.append(crit(f"{label}: the file decodes", "frames_decoded equals frames, decode_errors empty",
+                       f"decoded {fmt(dec)} of {fmt(frames)}, errors {fmt(errs)}",
+                       (dec == frames and errs == []) if dec is not None and errs is not None else None, fn))
+        if family and family.startswith(AUDIO_FAMILY_PREFIXES):
+            aud = media.get("audio")
+            cs.append(crit(f"{label}: audio present", "media.audio is a stream (LTX and H3 families)",
+                           f"{rget(media, 'audio.codec')} {rget(media, 'audio.sample_rate')} Hz" if isinstance(aud, dict) else "no audio stream",
+                           isinstance(aud, dict) and bool(aud) if "audio" in media else None, fn))
+        out = rget(d, "result.output_file")
+        if out and Path(out).is_file():
+            try:
+                c = mm.clip_content(out)
+                cs.append(crit(f"{label}: not blank", f"luma variance of a sampled frame >= {mm.BLANK_VARIANCE_FLOOR}",
+                               f"max {c['max_variance']:.1f} over {len(c['variances'])} frames of {c['frames_decoded']}", not c["blank"], fn))
+            except Exception as exc:
+                cs.append(missing(f"{label}: not blank", f"luma variance >= {mm.BLANK_VARIANCE_FLOOR}", f"{fn}: clip unreadable ({exc})"))
+        else:
+            cs.append(missing(f"{label}: not blank", f"luma variance >= {mm.BLANK_VARIANCE_FLOOR}",
+                              f"{fn}: result.output_file {fmt(out)} is not on disk, the picture cannot be measured"))
+    else:
+        std = num(media.get("std_luma"))
+        from . import media_measure as mm2
+        floor = mm2.BLANK_VARIANCE_FLOOR ** 0.5
+        cs.append(crit(f"{label}: not blank", f"std of luma >= {floor:g} (variance floor {mm2.BLANK_VARIANCE_FLOOR})",
+                       f"std_luma {fmt(std)}, mean_luma {fmt(media.get('mean_luma'))}", None if std is None else std >= floor, fn))
+        w, h = media.get("width"), media.get("height")
+        cs.append(crit(f"{label}: the image decodes", "media.width and media.height read",
+                       f"{fmt(w)}x{fmt(h)} {fmt(media.get('format'))}", bool(w and h), fn))
+
+    spill, limit = num(rget(d, "vram.peak_shared_spill_mb")), num(rget(d, "vram.shared_limit_mb"))
+    cs.append(crit(f"{label}: judged spill", f"vram.peak_shared_spill_mb <= {fmt(limit if limit is not None else 0.0)} MB",
+                   f"{fmt(spill)} MB (worker {fmt(rget(d, 'vram.worker_peak_shared_spill_mb'))})",
+                   None if spill is None else spill <= (limit or 0.0), fn))
+    cg = d.get("core_guard")
+    if isinstance(cg, dict) and isinstance(cg.get("states"), dict):
+        over, ticks, worst = rget(cg, "states.over", 0), cg.get("ticks"), num(cg.get("max_judged_excess_mb")) or 0.0
+        cs.append(crit(f"{label}: core guard over ticks (reported, B15 item 3)", "reported as a count and a maximum; no pass bar",
+                       f"{over} over ticks of {fmt(ticks)}, max judged excess {fmt(worst)} MB", True, fn,
+                       detail=("the core's judged figure was above 0.0 MB on those ticks with no cancel; the 0.0 MB law reads that as a defect "
+                               "and no tool judges the field, so Argon rules on it" if over else "")))
+    cap = num(rget(d, "vram.cap_mb"))
+    peaks = {k: num(rget(d, k)) for k in ("vram.peak_dedicated_mb", "core_vram.peak_dedicated_mb", "result.vram_dedicated_peak_mb")}
+    have = {k: v for k, v in peaks.items() if v is not None}
+    peak = max(have.values()) if have else None
+    cs.append(crit(f"{label}: peak dedicated", f"<= vram.cap_mb {fmt(cap)} MB",
+                   None if peak is None else f"{fmt(peak)} MB (" + ", ".join(k.split(".")[0] + " " + fmt(v) for k, v in have.items()) + ")",
+                   None if peak is None or cap is None else peak <= cap, fn))
+
+    w_s = wall_s(d)
+    anchor = first_measurement(ctx, d, r.timestamp)
+    if w_s is None:
+        cs.append(missing(f"{label}: wall", f"<= {WALL_FACTOR_ANCHOR:g} x the anchor", f"{fn}: timing.end_to_end_s absent"))
+    elif anchor is None:
+        cs.append(crit(f"{label}: wall", "first measurement of this family, shape and route becomes its anchor",
+                       f"{w_s:.1f} s (no earlier receipt of this model, shape and route)", True, fn))
+    else:
+        a = wall_s(anchor.data)
+        cs.append(crit(f"{label}: wall", f"<= {WALL_FACTOR_ANCHOR:g} x first measurement {a:.1f} s ({anchor.filename})",
+                       f"{w_s:.1f} s, ratio {w_s / a:.2f}", w_s <= WALL_FACTOR_ANCHOR * a, fn))
+
+    carried = {"family": rget(d, "result.family"), "execution_mode": rget(d, "result.execution_mode") or d.get("execution_mode"),
+               "attention": rget(d, "result.attention_resolved") or (rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None),
+               "memory_profile": rget(d, "result.memory_profile"), "tree_sha": d.get("tree_sha") or rget(d, "result.tree_sha") or session_tree_sha(ctx, r)}
+    absent = [k for k, v in carried.items() if v in (None, "", "None")]
+    cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha in the receipt",
+                   ", ".join(f"{k} {fmt(v)}" for k, v in carried.items() if v not in (None, "", "None")) + (f"; absent: {', '.join(absent)}" if absent else ""),
+                   None if absent else True, fn,
+                   detail=("the field is not in the receipt" if absent else "")))
+    return cs
