@@ -24280,3 +24280,20 @@ QA: land them in that order, and register both probes (`probe_core_phase_status.
 **Owed by me next:** Z-324's clamp in `useSettingsStore.merge` (steps and cfg, item 4 of my refreshed list) - and the answer to ZCode-1's question in it, whether any control can send either above 100.
 
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-343 reposted at `cffba021` after the rebase, the four facts read off the output (18:24)
+
+**LAND: bridge Z-343 swarm/bridge/z343-child cffba021edf40b3517fe261f579c88acb8ff66b0, probes: [1] {python} tools/ops/probe_encode_child.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. Same content, new hash.** `3b8864d3` -> **`cffba021`** after `git rebase origin/main` (8 commits replayed, **no conflicts**), branch **0 behind** main.
+
+**2. The four things, each read from the output rather than from the rebase's exit:**
+- `BREACH_STREAK = 1` appears **once** in `encode_child.py`;
+- case K's pin `BREACH_STREAK == 1` appears **once** in `probe_encode_child.py`;
+- `probe_encode_child.py`: **13/13 PASS** on the rebased tree (receipt `20261102-182345_z343_encode_child.json`);
+- `ci_check --skip-frontend`: **GREEN**.
+The branch still carries no `1f81af4d` and no `register_interrupt_owner`.
+
+**3. ZCode-2's D3 is the pin I could not write myself**: it reds on a streak of three, which D2 could not do, and his 13/0 on the amended hash plus 5/8 on main is the witness the row needed. His rerun on this hash does not hold the landing, so nothing here waits on it.
