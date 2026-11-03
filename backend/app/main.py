@@ -1076,6 +1076,21 @@ _MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.it
 _MEASURED_MISSING = sorted(geom for geom in _MEASURED_CLIP_CEILINGS if geom not in _MEASURED_AVAILABLE)
 
 
+# Z-374 (tiling off): with ``ZETHUS_DECODE_TILED=0`` the core decodes a clip whole and refuses (Z-318) one whose largest decoder tensor passes
+# 2147483647 elements, so the longest clip with a receipt is a SHORTER number than the tiled table's. Same rule as above: cited, never computed
+# here (the core's element count comes from its decoder block walk). An entry is the longest clip with a receipt that was decoded WHOLE (the
+# receipt is from before Z-319 made tiling the default, and a 601-frame decode at 832x512 is 2,048,131,072 elements by the Z-318 table, under the
+# limit, so the decoder held it in one pass whichever way the switch stood), then the clip the core refused at that size and the
+# element count its refusal named. A size with no entry answers "none" in this state.
+_DECODER_ELEMENT_LIMIT = 2147483647
+_MEASURED_WHOLE_DECODE_CEILINGS = {
+    # geometry -> (longest clip with a whole-decode receipt, that receipt, the clip the core refused, the elements its refusal named)
+    ("ltx25", 832, 512): (601, "20261102-104155_z320_w7_1016_off_601_pass.json", 721, 2457075712),
+}
+_WHOLE_DECODE_AVAILABLE = {geom: entry for geom, entry in _MEASURED_WHOLE_DECODE_CEILINGS.items()
+                           if (config.OUTPUTS_ROOT / "receipts" / entry[1]).is_file()}
+
+
 def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, frames: int | None) -> None:
     """Refuse a clip longer than the longest one this repo has a receipt for at the geometry: 422 naming the receipt.
 
@@ -1083,7 +1098,11 @@ def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, fra
     longest clip WITH A RECEIPT, not a proven core limit: only the four geometries in the table are refused, every other size is
     left to the core, and an entry whose receipt is absent was dropped from the table (a worktree or a fresh clone has none), so
     the door never refuses on a ceiling it cannot cite. It comes before a worker, a job or a queue slot exists (the same place as
-    Z-415's refusal). The Studio's own maximum is this ceiling (721 frames, 30 s at 24 fps), so nothing the Studio offers is refused."""
+    Z-415's refusal). The Studio's own maximum is this ceiling (721 frames, 30 s at 24 fps), so nothing the Studio offers is refused.
+
+    It reads the TILED table whatever ``ZETHUS_DECODE_TILED`` says (Z-374): with tiling off the readout names a shorter number, but a clip
+    between that number and this one is the core's to refuse with its own sentence (Z-318), because the gateway has no receipt that it
+    cannot be made and a refusal here would turn away a clip nobody measured as impossible."""
     if not frames or not _MEASURED_AVAILABLE:
         return
     from .engine import engine_bridge
@@ -1120,21 +1139,42 @@ def api_limits(model_id: str, width: int, height: int):
                 "tiling": {"enabled": False, "max_frames_tiled": None},
                 "snapped": {"width": width, "height": height}}
     snapped = {"width": int(width), "height": int(height)}
+    tiled = config.decode_tiled_enabled()
+    tiled_frames = None                       # the longest clip with a receipt when decode tiling is on, whichever state the core is in
     for (prefix, w, h), (frames, receipt) in _MEASURED_AVAILABLE.items():
         if family.startswith(prefix) and w == width and h == height:
-            return {"family": family, "width": width, "height": height, "max_frames": int(frames),
-                    "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
-                               f"frames ({receipt}); no longer clip has a receipt at this size"),
-                    "source": "measured",
-                    "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
-                    "snapped": snapped}
+            tiled_frames = int(frames)
+            if tiled:
+                return {"family": family, "width": width, "height": height, "max_frames": int(frames),
+                        "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
+                                   f"frames ({receipt}); no longer clip has a receipt at this size"),
+                        "source": "measured",
+                        "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
+                        "snapped": snapped}
+    if not tiled:
+        # ZETHUS_DECODE_TILED=0 (Z-374): the core decodes whole and refuses (Z-318) what its decoder cannot hold in one pass.
+        for (prefix, w, h), (frames, receipt, refused, elements) in _WHOLE_DECODE_AVAILABLE.items():
+            if family.startswith(prefix) and w == width and h == height:
+                return {"family": family, "width": width, "height": height, "max_frames": int(frames),
+                        "reason": (f"decode tiling is off (ZETHUS_DECODE_TILED=0); the largest clip with a receipt and a whole decode at "
+                                   f"{width}x{height} is {frames} frames ({receipt}); the core refused the {refused}-frame clip at this size "
+                                   f"({elements} elements against {_DECODER_ELEMENT_LIMIT}, Z-318), and no clip between has a receipt"),
+                        "source": "measured",
+                        "tiling": {"enabled": False, "max_frames_tiled": tiled_frames},
+                        "snapped": snapped}
+        return {"family": family, "width": width, "height": height, "max_frames": None,
+                "reason": (f"decode tiling is off (ZETHUS_DECODE_TILED=0) and no receipt exists for a whole decode at {width}x{height}, so no "
+                           f"ceiling is known; the core refuses a decode whose largest tensor passes {_DECODER_ELEMENT_LIMIT} elements (Z-318)"),
+                "source": "none",
+                "tiling": {"enabled": False, "max_frames_tiled": tiled_frames},
+                "snapped": snapped}
     # msg-193: no number is supplied when nothing measured one. A floor printed beside a size reads
     # as a ceiling, which is the one thing this endpoint exists to prevent.
     return {"family": family, "width": width, "height": height, "max_frames": None,
             "reason": (f"no core is connected and no receipt exists at {width}x{height}, so no "
                        f"ceiling is known"),
             "source": "none",
-            "tiling": {"enabled": False, "max_frames_tiled": None},
+            "tiling": {"enabled": True, "max_frames_tiled": None},
             "snapped": snapped}
 
 @app.get("/api/v1/system/health")
