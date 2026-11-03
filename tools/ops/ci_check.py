@@ -368,6 +368,8 @@ NODE_PROBES = (
     "probe_refusal_text.mjs",
     # Z-341: a long job's bar, counter, ETA and the stall sentence on a silent wire
     "probe_long_job.mjs",
+    # Z-345: the core's phase line (what the stage says while the native core runs)
+    "probe_core_phase_status.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
