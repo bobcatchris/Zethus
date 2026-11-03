@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -699,15 +700,33 @@ ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_
            std::find(names.begin(), names.end(), "job_failed") != names.end();
   };
 
-  // 1024x576 at 481 frames: a decoder tensor of 2,269,642,752 elements against the 2,147,483,647 the operations index. Refused whole, at the door,
-  // with the figures that say why, and not after a denoise that would have taken most of an hour.
-  {
+  // Z-454 (stale since Z-319, 8b8c7c72): the door admits a pair the whole decode cannot hold when a tiling of it can (check_decode_fits, the answer the decode call
+  // acts on), so the pairs Z-318 refused here (1024x576 at 481 frames, 512x512 at 1025) now go through, and what this test keeps refusing is a pair no tiling holds.
+  // ZETHUS_DECODE_TILED=0 turns the gate the other way, which is Z-318's refusal at those pairs again; the pipeline reads the gate once per process and so does this.
+  const char* const gate = std::getenv("ZETHUS_DECODE_TILED");
+  const bool tiled_on = gate == nullptr || *gate == '\0' || std::strcmp(gate, "0") != 0;
+
+  // 1024x576 at 481 frames: a decoder tensor of 2,269,642,752 elements against the 2,147,483,647 the operations index. With the gate on, a tiling holds it and the
+  // door lets it in. With the gate off it is Z-318's case: refused whole, at the door, with the figures that say why, and not after a denoise that would have taken
+  // most of an hour.
+  if (tiled_on) {
+    ZT_CHECK(let_in(run(1024, 576, 481).second));
+  } else {
     const auto [id, names] = run(1024, 576, 481);
     ZT_CHECK_EQ(names, refused);
     const std::optional<Event> rejected = f.sink.find("job_rejected", id);
     ZT_REQUIRE(rejected.has_value());
     ZT_CHECK(contains(rejected->reason, "a 1024x576 video of 481 frames does not fit one decode"));
     ZT_CHECK(contains(rejected->reason, "2269642752") && contains(rejected->reason, "2147483647"));
+  }
+  // 1024x1024 at 481 frames: 4,034,920,448 elements, and no tiling the chooser makes holds it either, so it is refused whole at the door with the gate on or off.
+  {
+    const auto [id, names] = run(1024, 1024, 481);
+    ZT_CHECK_EQ(names, refused);
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "a 1024x1024 video of 481 frames does not fit one decode"));
+    ZT_CHECK(contains(rejected->reason, "4034920448") && contains(rejected->reason, "2147483647"));
   }
   // A job that names no frame count runs with the family's minimum, 17; at the largest side a request may take, that is still too much.
   {
@@ -717,10 +736,15 @@ ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_
     ZT_REQUIRE(rejected.has_value());
     ZT_CHECK(contains(rejected->reason, "a 16384x16384 video of 17 frames does not fit one decode"));
   }
-  // What the decoder holds goes through: 832x512 at 481 frames (76.3% of the limit) and the longest 512x512 job (1017 frames); one length more is refused.
+  // What the decoder holds goes through: 832x512 at 481 frames (76.3% of the limit) and the longest 512x512 job (1017 frames); one length more (1025) is Z-318's
+  // refusal with the gate off, and with it on a tiling holds it and the door lets it in.
   ZT_CHECK(let_in(run(832, 512, 481).second));
   ZT_CHECK(let_in(run(512, 512, 1017).second));
-  ZT_CHECK_EQ(run(512, 512, 1025).second, refused);
+  if (tiled_on) {
+    ZT_CHECK(let_in(run(512, 512, 1025).second));
+  } else {
+    ZT_CHECK_EQ(run(512, 512, 1025).second, refused);
+  }
   // The size of every job the rig runs elsewhere (640x384 at 17 frames) is a small fraction of it.
   ZT_CHECK(let_in(run(640, 384, 17).second));
 }
