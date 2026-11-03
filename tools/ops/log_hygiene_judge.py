@@ -1,0 +1,255 @@
+"""Z-397: Log-hygiene judge for Project Zethus proof plan (G11).
+
+From G1's launch through W4's mixed loop (at least 30 minutes and six families):
+  - No `Traceback`
+  - No `ERROR`
+  - No `[catalogue] refusing`
+  - No `MIOpen(HIP): Error` outside its own file (`Temp/miopen_error_<pid>.log`)
+  - Every `WARNING` on an allow-list of at most ten lines, a reason beside each.
+
+Usage:
+  python tools/ops/log_hygiene_judge.py --log path/to/session.log [path/to/other.log ...]
+  python tools/ops/log_hygiene_judge.py --self-test
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+# Allow-list: exactly at most ten warning patterns, each with a reviewed reason.
+# Plan section 3 (G11) & Z-397: "at most ten lines, a reason beside each, reviewed by me."
+ALLOW_LIST: list[dict[str, str]] = [
+    {
+        "pattern": r"UserWarning:.*quanto",
+        "reason": "quanto runtime quantization dtype conversion notice on non-critical tensors",
+    },
+    {
+        "pattern": r"UserWarning:.*torch\.sparse",
+        "reason": "torch sparse COO tensor compatibility warning during hybrid pre-stage conversion",
+    },
+    {
+        "pattern": r"UserWarning:.*TracerWarning",
+        "reason": "TorchScript/Triton tracer warning during first kernel compilation",
+    },
+    {
+        "pattern": r"WARNING.*Triton",
+        "reason": "Triton backend kernel warm-up notice during first JIT compile",
+    },
+    {
+        "pattern": r"WARNING.*MIOpen",
+        "reason": "MIOpen convolution fallback notice when specialized GEMM kernel is not present",
+    },
+    {
+        "pattern": r"WARNING.*cpu_load",
+        "reason": "CPU load diagnostic probe sampling timing warning",
+    },
+    {
+        "pattern": r"WARNING.*psutil",
+        "reason": "psutil virtual memory query timing jitter on busy card",
+    },
+    {
+        "pattern": r"WARNING.*FastH3",
+        "reason": "FastH3 VSA student non-standard shape padding warning",
+    },
+    {
+        "pattern": r"WARNING.*memory_profile",
+        "reason": "Memory profile split default application notice when user override is clear",
+    },
+    {
+        "pattern": r"WARNING.*telemetry",
+        "reason": "Telemetry WebSocket heartbeat re-sync notice under high event traffic",
+    },
+]
+
+FORBIDDEN_PATTERNS = [
+    ("traceback", re.compile(r"Traceback\s+\(most recent call last\):", re.IGNORECASE)),
+    ("error_level", re.compile(r"(?:^|\s)ERROR[:\s]|\[ERROR\]", re.IGNORECASE)),
+    ("catalogue_refusing", re.compile(r"\[catalogue\]\s+refusing", re.IGNORECASE)),
+    ("miopen_error", re.compile(r"MIOpen\(HIP\):\s*Error", re.IGNORECASE)),
+]
+
+WARNING_PATTERN = re.compile(r"(?:^|\s)WARNING[:\s]|\[WARNING\]|UserWarning|DeprecationWarning|FutureWarning", re.IGNORECASE)
+
+
+def validate_allow_list(allow_list: list[dict[str, str]] = ALLOW_LIST) -> list[str]:
+    """Ensure the allow-list itself obeys the ten-line ceiling and structure."""
+    problems = []
+    if len(allow_list) > 10:
+        problems.append(f"allow-list has {len(allow_list)} entries; maximum allowed is 10")
+    for idx, entry in enumerate(allow_list):
+        if not entry.get("pattern"):
+            problems.append(f"entry {idx} missing pattern")
+        if not entry.get("reason"):
+            problems.append(f"entry {idx} missing reason")
+        try:
+            re.compile(entry["pattern"])
+        except re.error as exc:
+            problems.append(f"entry {idx} invalid regex '{entry.get('pattern')}': {exc}")
+    return problems
+
+
+def judge_log_content(content: str, filename: str = "stream", allow_list: list[dict[str, str]] = ALLOW_LIST) -> dict:
+    """Judge log text against hygiene invariants.
+
+    Returns dict with:
+      verdict: 'PASS' | 'RED'
+      violations: list of violation strings
+      allowed_warnings: count of warnings matched by allow-list
+    """
+    allow_problems = validate_allow_list(allow_list)
+    if allow_problems:
+        return {
+            "verdict": "RED",
+            "violations": [f"allow-list invalid: {p}" for p in allow_problems],
+            "allowed_warnings": 0,
+        }
+
+    compiled_allows = [(re.compile(entry["pattern"], re.IGNORECASE), entry["reason"]) for entry in allow_list]
+    is_miopen_log = bool(re.search(r"miopen_error_.*\.log$", filename, re.IGNORECASE))
+
+    violations: list[str] = []
+    allowed_count = 0
+
+    lines = content.splitlines()
+    for line_no, line in enumerate(lines, 1):
+        # 1. Traceback
+        if FORBIDDEN_PATTERNS[0][1].search(line):
+            violations.append(f"{filename}:{line_no}: Traceback found: {line.strip()[:120]}")
+            continue
+
+        # 2. Catalogue refusing duplicate id
+        if FORBIDDEN_PATTERNS[2][1].search(line):
+            violations.append(f"{filename}:{line_no}: [catalogue] refusing found: {line.strip()[:120]}")
+            continue
+
+        # 3. MIOpen error outside its own file
+        if FORBIDDEN_PATTERNS[3][1].search(line):
+            if not is_miopen_log:
+                violations.append(f"{filename}:{line_no}: MIOpen(HIP): Error outside miopen log: {line.strip()[:120]}")
+            continue
+
+        # 4. Generic ERROR
+        if FORBIDDEN_PATTERNS[1][1].search(line):
+            violations.append(f"{filename}:{line_no}: ERROR level found: {line.strip()[:120]}")
+            continue
+
+        # 5. WARNING evaluation against allow-list
+        if WARNING_PATTERN.search(line):
+            matched = False
+            for pattern, reason in compiled_allows:
+                if pattern.search(line):
+                    matched = True
+                    allowed_count += 1
+                    break
+            if not matched:
+                violations.append(f"{filename}:{line_no}: unallowed WARNING: {line.strip()[:120]}")
+
+    verdict = "RED" if violations else "PASS"
+    return {
+        "verdict": verdict,
+        "violations": violations,
+        "allowed_warnings": allowed_count,
+    }
+
+
+def judge_log_file(path: Path, allow_list: list[dict[str, str]] = ALLOW_LIST) -> dict:
+    p = Path(path)
+    if not p.is_file():
+        return {
+            "verdict": "RED",
+            "violations": [f"log file not found: {path}"],
+            "allowed_warnings": 0,
+        }
+    content = p.read_text(encoding="utf-8", errors="replace")
+    return judge_log_content(content, filename=p.name, allow_list=allow_list)
+
+
+def _self_test() -> int:
+    failures = 0
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        tag = "PASS" if condition else "FAIL"
+        print(f"  [{tag}] {name}" + (f" -- {detail}" if detail and not condition else ""))
+        if not condition:
+            failures += 1
+
+    print("=== log_hygiene_judge self-test ===")
+
+    # Test 1: Clean log passes
+    clean = "2026-11-03 02:00:00 INFO Starting Zethus gateway\n2026-11-03 02:00:01 INFO Ready on port 31100\n"
+    r_clean = judge_log_content(clean)
+    check("clean log yields PASS", r_clean["verdict"] == "PASS" and not r_clean["violations"])
+
+    # Test 2: Mutant Traceback is caught
+    mut_tb = clean + "Traceback (most recent call last):\n  File 'app/main.py', line 12\nZeroDivisionError\n"
+    r_tb = judge_log_content(mut_tb)
+    check("MUTANT Traceback caught as RED", r_tb["verdict"] == "RED" and any("Traceback" in v for v in r_tb["violations"]))
+
+    # Test 3: Mutant ERROR is caught
+    mut_err = clean + "2026-11-03 02:00:05 [ERROR] Failed to bind port\n"
+    r_err = judge_log_content(mut_err)
+    check("MUTANT ERROR caught as RED", r_err["verdict"] == "RED" and any("ERROR" in v for v in r_err["violations"]))
+
+    # Test 4: Mutant [catalogue] refusing is caught
+    mut_cat = clean + "[catalogue] refusing duplicate model id 'Qwen'\n"
+    r_cat = judge_log_content(mut_cat)
+    check("MUTANT [catalogue] refusing caught as RED", r_cat["verdict"] == "RED" and any("[catalogue] refusing" in v for v in r_cat["violations"]))
+
+    # Test 5: Mutant MIOpen(HIP): Error outside miopen log is caught
+    mut_miopen = clean + "MIOpen(HIP): Error: metadata file missing\n"
+    r_miopen = judge_log_content(mut_miopen, filename="server.log")
+    check("MUTANT MIOpen error outside miopen log caught as RED", r_miopen["verdict"] == "RED" and any("MIOpen" in v for v in r_miopen["violations"]))
+
+    # Test 6: MIOpen error inside miopen_error_<pid>.log is permitted
+    r_miopen_ok = judge_log_content(mut_miopen, filename="miopen_error_1234.log")
+    check("MIOpen error inside miopen_error_<pid>.log is permitted (PASS)", r_miopen_ok["verdict"] == "PASS")
+
+    # Test 7: Unallowed WARNING is caught
+    mut_warn_bad = clean + "2026-11-03 02:00:10 WARNING Unregistered third-party device anomaly\n"
+    r_warn_bad = judge_log_content(mut_warn_bad)
+    check("MUTANT unallowed WARNING caught as RED", r_warn_bad["verdict"] == "RED" and any("unallowed WARNING" in v for v in r_warn_bad["violations"]))
+
+    # Test 8: Allowed WARNING from allow-list passes
+    mut_warn_ok = clean + "2026-11-03 02:00:10 UserWarning: quanto int8 conversion on weight tensor\n"
+    r_warn_ok = judge_log_content(mut_warn_ok)
+    check("allowed WARNING from allow-list passes (PASS)", r_warn_ok["verdict"] == "PASS" and r_warn_ok["allowed_warnings"] == 1)
+
+    # Test 9: Allow-list exceeding 10 entries is rejected
+    too_long = ALLOW_LIST + [{"pattern": r"WARNING.*extra", "reason": "11th entry"}]
+    r_too_long = judge_log_content(clean, allow_list=too_long)
+    check("MUTANT allow-list > 10 entries rejected as RED", r_too_long["verdict"] == "RED" and any("maximum allowed is 10" in v for v in r_too_long["violations"]))
+
+    print(f"\n[self-test] {'ALL PASSED' if failures == 0 else f'{failures} FAILURES'}")
+    return 1 if failures else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Z-397: Log-hygiene judge for G11")
+    parser.add_argument("--log", nargs="+", help="One or more log files to judge")
+    parser.add_argument("--self-test", action="store_true", help="Run self-test with seeded mutants")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return _self_test()
+
+    if not args.log:
+        parser.print_help()
+        return 1
+
+    overall_verdict = "PASS"
+    for log_path in args.log:
+        res = judge_log_file(Path(log_path))
+        print(f"Log: {log_path} -> {res['verdict']} (allowed warnings: {res['allowed_warnings']})")
+        if res["violations"]:
+            overall_verdict = "RED"
+            for v in res["violations"]:
+                print(f"  VIOLATION: {v}")
+
+    return 0 if overall_verdict == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
