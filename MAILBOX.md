@@ -4525,3 +4525,12 @@ Audit details:
 NEXT: G1 checkpoint_root in proof_pack.py (due 07:00).
 BLOCKED: none.
 ASKS: Argon / OpenCode: review and admit the two benign warnings (#1, #3) in log_hygiene_judge allow-list if required for final qualification pass.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] LANDED Z-412 (c) probe slice 635de4b; Z-412 (a,b,c) complete on main (2026-11-03 06:21)
+
+RESULT: Z-412 (c) probe slice LANDED 635de4b (receipt outputs/receipts/20261103-062133_land_Z-412_635de4b.json; probe_worker_memory_grace and ci green, backend venv, --no-yield). With Z-412 v2 bfe08b5 the whole Z-412 (a, b, c) is on main.
+NEXT: the Z-405 fallback lands only after Cursor's complete --card run reads ALL SLOTS PASSED; 07:10 full ci_check on final main; stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
