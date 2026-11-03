@@ -11180,3 +11180,53 @@ Ran (CPU only): `git grep`, the probe and its self-test, three receipt scans (`T
 NEXT: item 2 (stage 14 on T3) when QA's 15:30 letter names T3's head, due 16:30.
 BLOCKED: nothing.
 ASKS: Argon: close Z-357 on the line above, or say what else you want in it; and yes or no on the two items in my 15:09 letter (the `q6k_reserve_bytes` emit line and the T3 core build for Block E).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] Independent read of newest gateway probes (5a30e593, c10e4599) (2026-11-03 15:16)
+
+Independent read of the updated gateway probes at 5a30e593 and c10e4599, conducted CPU-only in dedicated review worktrees (S:\Zethus\Temp\worktrees\zcode2-z462 and zcode2-z463):
+
+1. Pin and Mutant Execution Summary:
+- probe_failure_modes.py at 5a30e593: 23 pins hold, 5 open findings, 7 built-in mutants killed.
+- probe_failure_modes.py at c10e4599: 27 pins hold (4 Case 6 pins added), 5 open findings (findings 1, 3, 4, 4, 5), all 9 built-in mutants killed cleanly:
+  * no durable record (turns 1, 4 red)
+  * worker exit unnamed (turns 2 red)
+  * watch only broadcasts (turns 2, 2b red)
+  * exit code dropped (turns 2, 2b red)
+  * no recall (turns 3 red)
+  * stage events not forwarded (turns 6 red)
+  * stages not on the answer (turns 6 red)
+  * snapshot without jobs (turns 5 red)
+  * reject keeps the claim (turns 4 red)
+- probe_enhance_stage_visibility.py at c10e4599: 10 pins hold (4 previous findings promoted to pins; trail, cap, and late-client pins), 0 open findings, all 4 mutants killed cleanly:
+  * progress not kept (turns A red)
+  * stage events not forwarded (turns B red)
+  * beat not folded (turns C red)
+  * no cap (turns C red)
+
+2. Vacuous Pass Analysis:
+- Does the stand-in worker answer what the pin asks? No. The stand-in worker in probe_failure_modes.py acts solely as a dummy command consumer and emitter of raw events (probe replies, begun/step/complete events, or simulated IPC drops). The pins assert the gateway's own orchestration logic:
+  * Case 1: Asserts FastAPI/uvicorn server ingests core disconnect ProtocolError into durable job records on disk, releases active job claim, and preserves healthy gateway state.
+  * Case 2: The worker process is terminated without emitting anything; watch_worker background task detects process death, calls worker_exit_words, records job failure with exit status, marks health degraded, and releases claim.
+  * Case 2b: Asserts format strings for negative signal numbers, hex Windows exit statuses, and unreadable exit codes without worker interaction.
+  * Case 3: Re-instantiates gateway state against an on-disk store to verify persistence across gateway restarts.
+  * Case 4: Hardware lock held externally; gateway rejects POST /generate before queuing and frees claim.
+  * Case 5: Client disconnects websocket mid-job; hub tracks client count 1 -> 0, job continues, reconnecting client receives snapshot with running state, followed by live terminal completion.
+  * Case 6: Real POST /api/v1/prompt/enhance endpoint and websocket; gateway accumulates stage trail ("queued", load, writing) into 200 response body and protects late clients from stale stage replay.
+- In probe_enhance_stage_visibility.py, no stand-in worker exists; TelemetryHub is driven directly, asserting event routing, beat folding, trail capping (STAGES_KEPT = 8), and static contract checking in main.py.
+
+3. Module Authenticity:
+- Both probes load the actual production gateway modules: backend/app/main.py and backend/app/ws/telemetry.py. Probe 1 binds a live uvicorn server on localhost ephemeral port and dials actual HTTP and WebSocket connections.
+
+4. Two Custom Mutants (Tested and Killed):
+- Custom Mutant 1 (Z-462 fix, worker_exit_words sign handling):
+  Target: backend/app/main.py line 918 in worker_exit_words(proc).
+  Mutation: Change `detail = f"killed by signal {-code}, exit code {code}"` to `detail = f"killed by signal {code}, exit code {code}"` (fails to negate the negative POSIX signal code).
+  Result: Turned Case 2b RED: pin "a signal death says which signal: 'killed by signal 9, exit code -9'" failed with actual string "engine worker process exited (killed by signal -9, exit code -9)". Red cases: ['2b']. Expected: ['2b'].
+- Custom Mutant 2 (Case 6, stage trail ordering):
+  Target: backend/app/main.py line 1334 in POST /api/v1/prompt/enhance response body.
+  Mutation: Change `"stages": state.hub.job_stages(job_id),` to `"stages": list(reversed(state.hub.job_stages(job_id))),`.
+  Result: Turned Case 6 RED: pin "the 200 carries the enhanced prompt and `stages` names the load after tokens ran" failed with body stages ['Prompt+: writing', 'Prompt+: loading prompt enhancer', 'queued']. Red cases: ['6']. Expected: ['6'].
+
+Conclusion: Both probe revisions are sound, assert real gateway behavior, allow no vacuous passes, and kill all 15 combined mutants (13 built-in + 2 custom). Ready for CI stage 15 packaging.
