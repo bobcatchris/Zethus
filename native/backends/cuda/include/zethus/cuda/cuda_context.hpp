@@ -37,6 +37,13 @@ class CudaContext final : public backend::DeviceContext {
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override;
   Status download(void* host_dst, const void* device_src, std::uint64_t bytes) override;
 
+  // ABI 1.16: the plugin's own count of the device memory it holds for this context (what CudaBackend::counts_device_memory() promises the
+  // host). Every device byte the plugin asks the runtime for goes through allocate() and every byte it gives back through release(): there
+  // is no other cudaMalloc in the plugin (vendor.cpp only resolves the symbol, and the operation kernels take no scratch). Not counted, and
+  // the ABI header says so: workspaces cuBLAS takes inside a GEMM call, the driver's own per-context memory (about 294 MiB on the 5070 Ti, the
+  // difference between this count and what nvidia-smi shows), and any pinned host memory.
+  Result<backend::DeviceMemoryStats> memory_stats() override;
+
   // For the GEMM runner.
   const CudaRuntime& runtime() const noexcept { return cuda_; }
   cudaStream_t stream() const noexcept { return stream_; }
@@ -73,6 +80,16 @@ class CudaContext final : public backend::DeviceContext {
   // "sm_120", from the device's compute capability; read the first time device code is needed.
   Result<std::string> architecture();
   Result<CUmodule> load_device_image(std::span<const DeviceImage> images);
+
+  // ABI 1.16's counter, incremented where the memory is obtained and given back (allocate / release).
+  void count_allocated(std::uint64_t bytes);
+  void count_released(std::uint64_t bytes);
+  std::uint64_t live_bytes_{0};
+  std::uint64_t peak_bytes_{0};
+  std::uint64_t allocations_{0};
+  std::uint64_t frees_{0};
+  // The size of each live allocation, so a release brings the live total down by exactly what went up and needs no size from the caller.
+  std::unordered_map<void*, std::uint64_t> allocated_sizes_;
 
   const CudaRuntime& cuda_;
   std::int32_t ordinal_;

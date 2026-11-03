@@ -1,5 +1,6 @@
 #include "zethus/cuda/cuda_context.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -261,13 +262,46 @@ Result<void*> CudaContext::allocate(std::uint64_t bytes) {
     e.vendor_api = "cudaMalloc";
     return e;
   }
+  count_allocated(bytes);  // ABI 1.16: a successful allocation counts; a failed one above counts nothing
+  allocated_sizes_[ptr] = bytes;
   return ptr;
 }
 
 Status CudaContext::release(void* device_ptr) {
   if (Status current = make_current(); !current.ok()) return current;
+  // The size is remembered next to the pointer, so the live total comes down by what went up: a caller's release needs no size, and the
+  // bookkeeping cannot drift on a mismatch between the two.
+  const auto size = allocated_sizes_.find(device_ptr);
   if (const cudaError_t e = cuda_.free(device_ptr); e != cudaSuccess) return cuda_failure(cuda_, e, "cudaFree");
+  if (size != allocated_sizes_.end()) {
+    count_released(size->second);
+    allocated_sizes_.erase(size);
+  } else {
+    count_released(0);  // a pointer this context did not hand out: the release is counted, the bytes cannot be
+  }
   return {};
+}
+
+void CudaContext::count_allocated(std::uint64_t bytes) {
+  live_bytes_ += bytes;
+  peak_bytes_ = std::max(peak_bytes_, live_bytes_);
+  ++allocations_;
+}
+
+void CudaContext::count_released(std::uint64_t bytes) {
+  // A release the runtime accepted whose bytes were never counted would drive the total below zero; clamping is the honest answer to a
+  // bookkeeping slip (and the kit refuses a live total below its own count, so a clamp cannot hide a leak).
+  live_bytes_ = live_bytes_ >= bytes ? live_bytes_ - bytes : 0;
+  ++frees_;
+}
+
+Result<backend::DeviceMemoryStats> CudaContext::memory_stats() {
+  backend::DeviceMemoryStats stats;
+  stats.live_bytes = live_bytes_;
+  stats.peak_bytes = peak_bytes_;
+  stats.allocations = allocations_;
+  stats.frees = frees_;
+  return stats;
 }
 
 Status CudaContext::upload(void* device_dst, const void* host_src, std::uint64_t bytes) {

@@ -781,6 +781,16 @@ if(ZETHUS_ENABLE_CUDA)
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)
+
+  # ABI 1.16 on the card: the plugin's own count of the device memory it holds, held to the shared conformance cases (the ones the mock runs) and
+  # to the property that a chain of operation runs leaves the live total where it started with the peak settling. Port of
+  # hip_memory_counter_test.cpp, the chain made of the operations the CUDA plugin has. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_memory_counter_test
+      SOURCES backends/cuda_memory_counter_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_backend_kit
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 300)
 endif()
 
 # ---- the LTX 2.5 block ---------------------------------------------------------------------------

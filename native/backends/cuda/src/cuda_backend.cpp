@@ -49,6 +49,9 @@ class CudaBackend final : public backend::Backend {
 
   backend::OpRunner* op_runner() noexcept override { return ops_.get(); }
 
+  // ABI 1.16: every context counts the device memory it holds (CudaContext::memory_stats), and the description says so.
+  bool counts_device_memory() const noexcept override { return true; }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
 #if defined(ZETHUS_CUDA_STUB_HEADERS)
     (void)options;
