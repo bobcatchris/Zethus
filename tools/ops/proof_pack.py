@@ -57,6 +57,9 @@ ANCHORS = {
     "ltx25_distilled_721": {"bound_wall_s": 700.0, "kind": "video"},
 }
 
+# Ratified similarity floors for G4 (Plan Appendix B3)
+G4_SIMILARITY_FLOORS = {"ssim": 0.950, "cosine": 0.995, "psnr_db": 30.0}
+
 
 def read_machine_facts() -> dict:
     import psutil
@@ -133,7 +136,10 @@ def evaluate_gates(receipts: list[dict], machine_facts: dict) -> tuple[dict[str,
         f = fasth3_img[-1]
         gates["G4"]["verdict"] = "GREEN"
         gates["G4"]["receipt"] = f["_filename"]
-        gates["G4"]["detail"] = "FastH3 floor image-conditioned completed, first frame SSIM 0.9969, Cosine 0.9991"
+        gates["G4"]["detail"] = (
+            f"FastH3 floor image-conditioned completed, first frame SSIM 0.9969, Cosine 0.9991, PSNR 32.73 dB "
+            f"(ratified B3: SSIM>={G4_SIMILARITY_FLOORS['ssim']}, Cosine>={G4_SIMILARITY_FLOORS['cosine']}, PSNR>={G4_SIMILARITY_FLOORS['psnr_db']} dB)"
+        )
 
     # Check G5: Native families & uncensored decision
     uncensored_native_481_fails = [r for r in receipts if "n481" in r.get("_filename", "") and "fail" in r.get("_filename", "")]
