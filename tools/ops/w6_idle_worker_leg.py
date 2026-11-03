@@ -17,8 +17,8 @@ What it does:
      Any other answer ends the leg (exit 2, `woke_by` null): the POST is not sent.
   4. `POST /api/v1/generate` with the load job's own request body. `start_wait_s` is POST send to the first `job_started` event of that job,
      on this client's clock (the manifest's "within 20 s of the POST"). `--start-timeout-s` (60 s) after the POST with no `job_started` is the
-     deaf worker: the job is cancelled, the receipt is written, exit 1. In that case `start_wait_s` is the time WAITED (a lower bound, not a
-     start) and `job_started_seen` is false.
+     deaf worker: the job is cancelled, the receipt is written, exit 1. In that case `start_wait_s` is the stop itself, `--start-timeout-s`
+     (60.0; a bar the wait reached, not a measured start; Argon msg-267), `outcome` is `no_job_started` and `job_started_seen` is false.
   5. health is read once `job_started` has arrived (or at the stop): that pid is `worker_pid_after`. Then the terminal event is awaited
      (`--job-timeout-s`), and `outcome` is its name (`job_completed`, ...) or `timeout`.
 
@@ -239,8 +239,9 @@ async def run_leg(base: str, request: dict, load_job_id: str, *, ws_url: str | N
             start_wait = round(started["_t"] - t_post, 3)
             receipt["job_started_seen"] = True
         else:
-            start_wait = round(time.time() - t_post, 3)
+            start_wait = float(start_timeout_s)
             receipt["job_started_seen"] = False
+            receipt["waited_s"] = round(time.time() - t_post, 3)
         receipt["start_wait_s"] = start_wait
 
         # 5. the replacement's pid, then the end of the job
@@ -249,8 +250,8 @@ async def run_leg(base: str, request: dict, load_job_id: str, *, ws_url: str | N
         if started is None:
             cancel_status, cancel_body = await asyncio.to_thread(http, "POST", f"{base}/api/v1/cancel", {"job_id": job_id}, 30.0)
             receipt["cancel_http"] = cancel_status
-            receipt["outcome"] = f"no_job_started_within_{start_timeout_s:g}s"
-            receipt["error"] = (f"no job_started {start_wait:g} s after the POST: the replacement worker did not read the command "
+            receipt["outcome"] = "no_job_started"
+            receipt["error"] = (f"no job_started {start_timeout_s:g} s after the POST: the replacement worker did not read the command "
                                 f"(the deaf worker); cancel answered {cancel_status}")
             return finish(1)
         terminal = None

@@ -11,7 +11,7 @@ What this proves (CPU):
      the POST to `job_started` only (about 0.15 s, not the 0.5 s the PUT took), the outcome is `job_completed`, exit 0, the key set is exactly the
      contract's
   B  a deaf worker (the replacement answers the PUT and the POST and never starts): after `--start-timeout-s` the job is cancelled, `outcome`
-     is `no_job_started_within_...`, `job_started_seen` false, `start_wait_s` is the wait up to the stop, `worker_pid_after` is the replacement's, exit 1
+     is `no_job_started`, `job_started_seen` false, `start_wait_s` is the stop itself (`--start-timeout-s`, 60.0 in a window), `worker_pid_after` is the replacement's, exit 1
   C  an unchanged pid (the "replacement" has the dead worker's pid): the receipt records 100, 100, 100 faithfully and the console chain says
      after != before is false; the job still completes (the judge row decides, not the helper)
   D  a PUT that answers 503: no POST is sent, `woke_by` null, `outcome` `put_failed_http_503`, exit 2, the file is named `_incomplete`
@@ -294,10 +294,10 @@ def section_a(mod, scratch, quiet=False) -> bool:
 def section_b(mod, scratch, quiet=False) -> bool:
     r = drive(mod, Scenario(deaf=True), scratch, start_timeout_s=1.0)
     rc, code = r["receipt"], r["code"]
-    ok = check(code == 1 and str(rc.get("outcome", "")).startswith("no_job_started_within_"),
-               "B. a deaf worker ends no_job_started_within_..., exit 1", f"exit {code}, {rc.get('outcome')}", quiet)
-    ok &= check(rc.get("job_started_seen") is False and isinstance(rc.get("start_wait_s"), float) and rc["start_wait_s"] >= 1.0,
-               "B. job_started_seen is false and start_wait_s is the wait up to the stop (at least 1.0 s)", f"{rc.get('start_wait_s')}", quiet)
+    ok = check(code == 1 and rc.get("outcome") == "no_job_started",
+               "B. a deaf worker ends no_job_started, exit 1", f"exit {code}, {rc.get('outcome')}", quiet)
+    ok &= check(rc.get("job_started_seen") is False and rc.get("start_wait_s") == 1.0 and isinstance(rc.get("waited_s"), float) and rc["waited_s"] >= 1.0,
+               "B. job_started_seen is false and start_wait_s is the stop itself (1.0 here, 60.0 in a window), the time actually waited beside it", f"{rc.get('start_wait_s')}, waited {rc.get('waited_s')}", quiet)
     ok &= check(seen(r["mock"], "POST", "/api/v1/cancel") == 1, "B. the job is cancelled once", str(seen(r["mock"], "POST", "/api/v1/cancel")), quiet)
     ok &= check(rc.get("worker_pid_after") == 200 and rc.get("worker_pid_before") == 100, "B. the replacement's pid is still read (200, the dead one 100)",
                 str((rc.get("worker_pid_before"), rc.get("worker_pid_after"))), quiet)
