@@ -403,7 +403,12 @@ def finalize(job_id: str, frames, fps: float, codec: str, audio=None, sample_rat
     the file (PNG text chunk, video comment tag)."""
     if fps and float(fps) > 0.0:
         name = output_name(job_id, "mov" if codec == "prores" else "mp4")
+        # Z-347: how long the encoder/muxer took, on the job's finished event. The waits around the
+        # ffmpeg calls are 30 s and 120 s; nobody has measured a 721-frame mux against them, and a
+        # number only exists if the export reports one.
+        _t_mux = time.perf_counter()
         info = encode_video(frames, config.OUTPUTS_DIR / name, float(fps), codec, comment=note)
+        info["encode_s"] = round(time.perf_counter() - _t_mux, 3)
     else:
         first = next(iter(frames), None)
         if first is None:
@@ -414,7 +419,9 @@ def finalize(job_id: str, frames, fps: float, codec: str, audio=None, sample_rat
         wav = config.OUTPUTS_DIR / (Path(info["file"]).stem + ".wav")
         write_wav(audio, sample_rate or 48000, wav)
         muxed = config.OUTPUTS_DIR / (Path(info["file"]).stem + "_audio" + Path(info["file"]).suffix)
+        _t_audio = time.perf_counter()
         mux_audio(Path(info["file"]), wav, muxed)
+        info["audio_mux_s"] = round(time.perf_counter() - _t_audio, 3)
         wav.unlink(missing_ok=True)
         Path(info["file"]).unlink(missing_ok=True)
         info["file"] = str(muxed)
