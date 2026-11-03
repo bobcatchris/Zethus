@@ -1151,6 +1151,18 @@ zethus_add_test(ltx25_video_vae_golden_test
     SKIPPABLE
     TIMEOUT 7200)
 
+# Z-319's halo on the card: the video decoder with the real checkpoint, the tiled decode against the whole decode on the same latents (float32 on a small
+# picture, bfloat16 at 481 frames at the four pairs' sizes) and 721 frames decoded in tiles only. It loads the HIP plugin at run time from
+# ZETHUS_HIP_PLUGIN_DIR (default: this build's bin), so it builds in any preset and needs no plugin built beside it; with no lease it exits 77 (skipped,
+# never passed). Run it through the lease-holding session script, not by hand.
+zethus_add_test(ltx25_video_vae_card_probe
+    SOURCES models/ltx25_video_vae_card_probe.cpp
+    LIBS zethus_ltx25 zethus_models
+    GPU
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 14400)
+
 # The audio decoder (Z-092) with the real checkpoint on the host reference, against the golden tensors of the engine's own decoder:
 # the 16 steps float32 teacher-forced, the float32 decode, the bfloat16 decode. About 7 billion multiply-adds per pass: the three
 # cases take about two seconds together. Skipped without the file or the golden.
