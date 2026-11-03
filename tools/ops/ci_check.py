@@ -36,6 +36,8 @@ Verifies:
     clean one, and requires that the next worker the real GatewayState.ensure_worker spawns reads a command, is re-sent
     unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
+14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
+15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -86,7 +88,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/14] Frontend Build & Typecheck ---")
+    print("\n--- [1/15] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -111,7 +113,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/14] Backend Syntax & Compilation ---")
+    print("\n--- [2/15] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -127,7 +129,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/14] Brand Purity Scan ---")
+    print("\n--- [3/15] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -174,7 +176,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/14] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/15] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -311,7 +313,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/14] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/15] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -418,7 +420,7 @@ def find_node():
 
 
 def check_node_probes():
-    print("\n--- [6/14] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/15] Frontend Behaviour Probes (node, Z-300) ---")
     node = find_node()
     if not node:
         log("no runnable node executable found (PATH was searched for node.exe, then node, and "
@@ -462,7 +464,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/14] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/15] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -496,7 +498,7 @@ RUNNER_LIVE_DRIVE_TIMEOUT_S = 900
 
 
 def check_runner_live_drive():
-    print("\n--- [8/14] Runner Live Drive (Z-339) ---")
+    print("\n--- [8/15] Runner Live Drive (Z-339) ---")
     probe = ROOT / "tools" / "ops" / "probe_runner_live_drive.py"
     if not probe.is_file():
         log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
@@ -539,7 +541,7 @@ def check_powershell_automatic_vars():
     text embedded in .py files and names file and line; it carries one self-retiring exemption while
     Z-333's fix is off main.
     """
-    print("\n--- [9/14] PowerShell Automatic Variables (Z-338) ---")
+    print("\n--- [9/15] PowerShell Automatic Variables (Z-338) ---")
     probe = ROOT / "tools" / "ops" / "probe_powershell_automatic_vars.py"
     if not probe.is_file():
         log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -573,7 +575,7 @@ def check_thread_internal_names():
     the first 30 s clip died 22 s in on exactly that (Z-343's `_SpillSampler`). The probe is an AST read of
     backend/, tools/ and native/tools/ with the venv excluded, and its --self-test proves the gate bites.
     """
-    print("\n--- [11/14] Thread Internal Names (Z-360) ---")
+    print("\n--- [11/15] Thread Internal Names (Z-360) ---")
     probe = ROOT / "tools" / "ops" / "probe_thread_internal_names.py"
     if not probe.is_file():
         log("probe_thread_internal_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -605,7 +607,7 @@ CMDQ_TIMEOUT_S = 300
 def check_cmdq_reader_exit():
     """Z-425: a worker that ends inside a command-queue read must not deafen its replacement (fresh queues per spawn,
     serve() joins its listener, cancel fails an unstarted claim locally). Real processes, stand-in workers, no engine."""
-    print("\n--- [12/14] Command Queue Reader Exit (Z-425) ---")
+    print("\n--- [12/15] Command Queue Reader Exit (Z-425) ---")
     probe = ROOT / "tools" / "ops" / "probe_cmdq_reader_exit.py"
     if not probe.is_file():
         log("probe_cmdq_reader_exit.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -627,7 +629,7 @@ def check_cmdq_reader_exit():
 
 def check_hybrid_prestage():
     """Z-458: probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing."""
-    print("\n--- [13/14] Hybrid Pre-stage (Z-458) ---")
+    print("\n--- [13/15] Hybrid Pre-stage (Z-458) ---")
     probe = ROOT / "tools" / "ops" / "probe_hybrid_prestage.py"
     if not probe.is_file():
         log("probe_hybrid_prestage.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -712,7 +714,7 @@ def _machine_paths_in(path: Path) -> list[str]:
 
 
 def check_launcher_machine_paths():
-    print("\n--- [10/14] Launcher Machine Paths (Z-264) ---")
+    print("\n--- [10/15] Launcher Machine Paths (Z-264) ---")
     files: set[Path] = set()
     for rel in LAUNCHER_PATH_FILES:
         f = ROOT / rel
@@ -769,7 +771,7 @@ def check_native_suite():
     on main (stale since Z-319's tiled decode; Z-455 measured it red on the slice 24b9e6c4 and green
     with 1007768c in tree T, 95/95). The suite lives on Cursor's branch until it lands; a checkout
     without it fails here by name, not silently."""
-    print("\n--- [14/14] Native Suite (Z-454) ---")
+    print("\n--- [14/15] Native Suite (Z-454) ---")
     changed = _changed_paths_vs_main()
     if changed is None:
         log("native suite: git diff main...HEAD failed, so whether native/ moved is unknown "
@@ -811,17 +813,79 @@ def check_native_suite():
     return True
 
 
+GATEWAY_PINS_TIMEOUT_S = 180
+
+
+def check_gateway_pins():
+    """Z-463: gateway failure modes and enhance stage visibility pins.
+
+    Runs probe_failure_modes.py --no-mutants and probe_enhance_stage_visibility.py --no-mutants,
+    requiring pins to hold (findings stay informational). Also runs a self-test mutant to verify
+    the gate turns red on failure.
+    """
+    print("\n--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) ---")
+    p1 = ROOT / "tools" / "ops" / "probe_failure_modes.py"
+    p2 = ROOT / "tools" / "ops" / "probe_enhance_stage_visibility.py"
+    for p in (p1, p2):
+        if not p.is_file():
+            log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+            return False
+
+    # 1. probe_enhance_stage_visibility.py --no-mutants
+    try:
+        res2 = subprocess.run([sys.executable, str(p2), "--no-mutants"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_enhance_stage_visibility.py: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail2 = [line for line in ((res2.stdout or "") + (res2.stderr or "")).splitlines() if line.strip()]
+    if res2.returncode != 0:
+        log(f"probe_enhance_stage_visibility.py: exit {res2.returncode}", ok=False)
+        for line in tail2[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_enhance_stage_visibility.py: {tail2[-1] if tail2 else 'exit 0'}")
+
+    # 2. probe_failure_modes.py --no-mutants
+    try:
+        res1 = subprocess.run([sys.executable, str(p1), "--no-mutants"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_failure_modes.py: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail1 = [line for line in ((res1.stdout or "") + (res1.stderr or "")).splitlines() if line.strip()]
+    if res1.returncode != 0:
+        log(f"probe_failure_modes.py: exit {res1.returncode}", ok=False)
+        for line in tail1[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_failure_modes.py: {tail1[-1] if tail1 else 'exit 0'}")
+
+    # 3. Self-test mutant: verify that a mutant turns a pin red (exit code 1)
+    try:
+        res_mut = subprocess.run([sys.executable, str(p1), "--mutant", "worker exit unnamed"], cwd=str(ROOT),
+                                 capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"gateway pins self-test: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    if res_mut.returncode == 0:
+        log("gateway pins self-test: mutant did not turn pin red (expected exit 1, got 0)", ok=False)
+        return False
+    log("gateway pins self-test: mutant turned pin red as expected (exit 1)")
+    return True
+
+
 def main():
     args = sys.argv[1:]
     skip_frontend = "--skip-frontend" in args
     if [a for a in args if a != "--skip-frontend"]:
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
-              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all fourteen stages)")
+              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all fifteen stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/14] Frontend Build & Typecheck ---")
-        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other eleven stages run)")
+        print("\n--- [1/15] Frontend Build & Typecheck ---")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other thirteen stages run)")
         f_ok = True
     else:
         f_ok = check_frontend()
@@ -830,7 +894,7 @@ def main():
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     if skip_frontend:
-        print("\n--- [6/14] Frontend Behaviour Probes (node, Z-300) ---")
+        print("\n--- [6/15] Frontend Behaviour Probes (node, Z-300) ---")
         log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
         n_ok = True
     else:
@@ -843,8 +907,9 @@ def main():
     cq_ok = check_cmdq_reader_exit()
     hp_ok = check_hybrid_prestage()
     nv_ok = check_native_suite()
+    gw_ok = check_gateway_pins()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok and gw_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
