@@ -1,0 +1,106 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-134220",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_h3_veda_cuda_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "h3_veda_cuda_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/h3_veda_cuda_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 2,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 5.952,
+    "started": "2026-11-03T13:42:21-05:00"
+  },
+  "code": {
+    "commit": "9ef563e80b0da5d4cbc0ed12577840b3ec470d67",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "fbacd39328982be888912c8d256c9024c0985d6a86ca5bdc2b3713300ea94347",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15574,
+    "used_mib_before": 260,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 260,
+    "board_used_peak_mib": 502,
+    "board_peak_over_baseline_mib": 242,
+    "board_free_min_mib": 15332,
+    "peak_at_s_after_start": 5.757,
+    "board_samples_during_run": 62,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 232,
+    "child_samples": 29,
+    "board_used_after_mib": 260,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-134220/h3_veda_cuda_test.log",
+    "timeline": "Temp/gpu_check/20261103-134220/gpu_memory_timeline.csv",
+    "tail": [
+      "[ RUN    ] h3_veda_cuda.the_card_runs_the_attention_the_host_reference_runs",
+      "    [veda cuda] 2 layers, 1568 rows: card 0.013 s, host reference 2.776 s; device scores yes",
+      "    [veda cuda] layer 0: rel L2 1.014e-04 to the host reference's layer, 2.246e-03 to the float64 oracle",
+      "    [veda cuda] layer 1: rel L2 9.291e-05 to the host reference's layer, 2.253e-03 to the float64 oracle",
+      "[     OK ] h3_veda_cuda.the_card_runs_the_attention_the_host_reference_runs",
+      "[ RUN    ] h3_veda_cuda.one_head_per_launch_and_the_scores_on_the_host_leave_the_answer_where_it_was",
+      "    [veda cuda] layer 0: host-scored selection against the card-scored one: rel L2 0.000e+00",
+      "    [veda cuda] layer 1: host-scored selection against the card-scored one: rel L2 0.000e+00",
+      "[     OK ] h3_veda_cuda.one_head_per_launch_and_the_scores_on_the_host_leave_the_answer_where_it_was",
+      "2 tests run, 0 failed, 0 skipped (5.78 s)"
+    ]
+  }
+}
