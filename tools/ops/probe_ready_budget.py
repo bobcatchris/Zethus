@@ -196,6 +196,27 @@ def section_d(r: dict, quiet=False) -> bool:
     return bool(ok)
 
 
+def fresh_default_budget() -> float:
+    """The default as a new interpreter reads it with the knob unset (the cases above set the live attribute)."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if k != "ZETHUS_WORKER_READY_BUDGET_S"}
+    out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); from app import config; print(config.WORKER_READY_BUDGET_S)", str(BACKEND)],
+                         capture_output=True, text=True, env=env, timeout=60)
+    return float(out.stdout.strip().splitlines()[-1])
+
+
+def section_g(derive, default_budget: float, slowest: float, quiet=False) -> bool:
+    """The default is the slowest measured start, doubled, rounded up to 30 s, never below 120 (Argon msg-262)."""
+    ok = check("G. the measured slowest start (42 s) gives 120 s: 42 -> 84 -> 90 -> floor 120", derive(42.0) == 120.0 and slowest == 42.0,
+               f"derive(42)={derive(42.0)} slowest={slowest}", quiet)
+    ok &= check("G. a slower start moves it: 61 s -> 122 -> 150, 75 s -> 150, 76 s -> 180",
+                [derive(61.0), derive(75.0), derive(76.0)] == [150.0, 150.0, 180.0], str([derive(61.0), derive(75.0), derive(76.0)]), quiet)
+    ok &= check("G. a faster start never goes under the floor: 10 s -> 120", derive(10.0) == 120.0, str(derive(10.0)), quiet)
+    ok &= check("G. the shipped default is that derivation (unless the knob is set)",
+                os.environ.get("ZETHUS_WORKER_READY_BUDGET_S") is not None or default_budget == derive(slowest), f"default={default_budget}", quiet)
+    return bool(ok)
+
+
 async def main_async() -> None:
     main = load_gateway()
     print("== Z-418: a worker alive but never ready is replaced once inside its budget ==")
@@ -212,6 +233,9 @@ async def main_async() -> None:
     r = await run_case(main, "never,ready", budget=0.0, timeout=3.0)
     check("E. budget 0 turns it off: nothing is replaced, the answer is False", r["answer"] is False and len(r["pids"]) == 1 and not r["events"],
           f"answer={r['answer']} spawned={len(r['pids'])}")
+    from app import config as _cfg
+    shipped = fresh_default_budget()
+    section_g(_cfg.derive_worker_ready_budget_s, shipped, _cfg.WORKER_READY_SLOWEST_MEASURED_S)
     print("-- mutants: each must turn its section red --")
     r = await run_case(main, "never,ready", mutant=mutant_skip_kill)
     check("F. MUTANT [the kill skipped] turns A red", not section_a(r, quiet=True))
@@ -221,6 +245,13 @@ async def main_async() -> None:
     check("F. MUTANT [no replacement at all] turns D red", not section_d(r, quiet=True))
     r = await run_case(main, "never,never", timeout=6.5, mutant=mutant_unlimited)
     check("F. MUTANT [the once-limit removed] turns B red", not section_b(r, quiet=True))
+    import math
+    check("F. MUTANT [not doubled] turns G red",
+          not section_g(lambda x: max(120.0, math.ceil(float(x) / 30.0) * 30.0), shipped, 42.0, quiet=True))
+    check("F. MUTANT [no floor] turns G red",
+          not section_g(lambda x: math.ceil(2.0 * float(x) / 30.0) * 30.0, shipped, 42.0, quiet=True))
+    check("F. MUTANT [not rounded up to 30 s] turns G red",
+          not section_g(lambda x: max(120.0, 2.0 * float(x)), shipped, 42.0, quiet=True))
 
 
 def main() -> int:

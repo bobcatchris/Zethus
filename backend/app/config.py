@@ -225,9 +225,22 @@ PREJOB_PROBE_TIMEOUT_S = float(os.environ.get("ZETHUS_PREJOB_PROBE_TIMEOUT_S", "
 POST_UNLOAD_WORKER_EXIT_GRACE_S = float(os.environ.get("ZETHUS_POST_UNLOAD_WORKER_EXIT_GRACE_S", "30.0"))
 # Z-418: how long a worker process may be alive without reporting ready before the gateway stops it and starts one more (once per start; a
 # second one that does not report either is left alone and every request says so by name). The budget counts from the process start, so a
-# cold start that imports the ROCm runtime on a cold file cache is inside it; no measurement of the slowest real start is behind the default
-# yet, so it is a knob. 0 disables the replacement (the old behaviour: wait for the process to die).
-WORKER_READY_BUDGET_S = float(os.environ.get("ZETHUS_WORKER_READY_BUDGET_S", "120.0"))
+# cold start that imports the ROCm runtime on a cold file cache is inside it. 0 disables the replacement (the old behaviour: wait for the
+# process to die).
+# The default comes from the measured starts: the slowest fresh stack (launcher to READY, which contains the worker's own spawn to ready) on
+# the receipts and the mailbox is 42 s (W5's eight launches read 32 to 42 s, W4's G1 read 40.7 s, the 23:56 launch 40.2 s). The rule is the
+# slowest, doubled, rounded up to 30 s, never below 120: 42 -> 84 -> 90 -> 120. So the measurement agrees with the 120 it replaces and the
+# floor decides it; a slower measured start moves the figure only when twice it passes 120.
+WORKER_READY_SLOWEST_MEASURED_S = 42.0
+
+
+def derive_worker_ready_budget_s(slowest_s: float, floor_s: float = 120.0, step_s: float = 30.0) -> float:
+    """The ready budget from the slowest measured spawn-to-ready: doubled, rounded up to ``step_s``, never below ``floor_s``."""
+    import math
+    return max(floor_s, math.ceil(2.0 * float(slowest_s) / step_s) * step_s)
+
+
+WORKER_READY_BUDGET_S = float(os.environ.get("ZETHUS_WORKER_READY_BUDGET_S", str(derive_worker_ready_budget_s(WORKER_READY_SLOWEST_MEASURED_S))))
 
 
 
