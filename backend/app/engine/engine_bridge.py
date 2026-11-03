@@ -51,7 +51,7 @@ if TYPE_CHECKING:   # Z-306: the quoted return annotation below names routing's 
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
-    "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames",
+    "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames", "served_size",
     "feature_outcome",
     "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
@@ -1481,6 +1481,27 @@ def _snap(value: int, multiple: int, minimum: int) -> int:
     return max(minimum, (int(value) // multiple) * multiple)
 
 
+# Z-433: the LTX pipelines run stage 1 at half the size (backend/engine/models/ltx2/ltx_pipelines/distilled.py lines 764 and 765)
+# and count latent rows as ``pixels // 32`` (ltx_core/types.py line 74), so the two stages meet only when a side's 32-px cell count
+# is even: 832x480 gives a stage-1 grid of 13x7, doubled 26x14, against a stage-2 grid of 26x15, one row apart, and the first
+# frame's conditioning lands on the wrong grid (first-frame SSIM 0.902 for ltx25_uncensored and sulphur, 0.997 at 640x384). The
+# native core refuses these sizes (multiples of 64, CORE_SIZE_SNAP below) and the gateway serves them rounded UP; the legacy worker
+# now serves the same size, so one request is one picture on both routes.
+LTX_STAGE_GRID = 64
+
+
+def served_size(family: str, width: int, height: int) -> tuple[int, int]:
+    """The (width, height) the legacy worker renders a job at: the family's own ``size_snap`` (down), then, for an LTX
+    family, up to a multiple of 64 (``LTX_STAGE_GRID``)."""
+    spec = FAMILY_SPECS[family]
+    width = _snap(width, spec["size_snap"], spec["size_snap"])
+    height = _snap(height, spec["size_snap"], spec["size_snap"])
+    if family in _LTX_VARIANTS:
+        width = -(-width // LTX_STAGE_GRID) * LTX_STAGE_GRID
+        height = -(-height // LTX_STAGE_GRID) * LTX_STAGE_GRID
+    return width, height
+
+
 def clip_spec(family: str) -> dict | None:
     """Frame grid and rate of a video family (None for stills): every valid clip has
     ``frame_offset + frame_step * k`` frames, and none is shorter than ``min_frames``.
@@ -1860,8 +1881,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
-    width = _snap(width, spec["size_snap"], spec["size_snap"])
-    height = _snap(height, spec["size_snap"], spec["size_snap"])
+    width, height = served_size(family, width, height)
     frames_requested = job.get("frames")
     seed = int(job.get("seed") if job.get("seed") is not None else -1)
     if seed < 0:
