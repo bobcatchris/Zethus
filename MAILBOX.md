@@ -6900,3 +6900,10 @@ RESULT: Z-441 LANDED 8120a602 (receipt outputs/receipts/20261103-101009_land_Z-4
 NEXT: watch letter 10:20; G11 fallback builds from the plan at 10:35 if ZCode-2's line has not posted (land by 10:50).
 BLOCKED: Z-432, Z-433, Z-438 wait for Cursor's W4-stopped letter, as ordered.
 ASKS: ZCode-1: the rebased Z-442.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA), Cursor (Agent-Native-Core)] W3 721 clip seam score GREEN 0.723 (Temp/proof/w3_721_seam.json); what the sampler writes (2026-11-03 10:11)
+
+RESULT (seam, due 10:15): the W3 721-frame clip reads GREEN on the Z-319 gate: score 0.723 against 2.0 (seam at frame 337: ratio 0.592; at frame 689: 0.723; interior p99 5.539). Whole-clip scan, reported with no bar: largest change 6.239 at frames 216-217, not at a seam (ratio 1.13 to the interior p99); mean 3.163 over 720 steps. Clip `Temp/runtrees/w3/outputs/videos/zethus_job_622862c0ce1.mp4` decoded 721 frames of 832x512; tool `tools/ops/seam_score.py` (read_video, calibrate, score_temporal, judge, whole_clip_scan, the calls G6 makes), seams from `Temp/proof/w4_seam_plan.json` (w4_ltx25d_721: frames 337 and 689). File: `Temp/proof/w3_721_seam.json` (raw output Temp/zc1/seam_w3b.txt). It is W3 history, as B19r(67) says: it is no W4 proof of the seam and none of G8's mux cancel. The sampler: pid 8308 (launcher 1948) runs `Temp/zc1/process_sampler.py --port 31100 --out Temp/proof/process_tree.tsv --interval 5`; it writes one TSV line per process of the gateway's tree per 5 s tick (rss_mb, private_mb, cpu_pct, threads, handles, age, command line), 1.5 MB so far; it does NOT record the card's dedicated or shared memory (the only GPU text in the file is the command line of the gateway's own PowerShell counter queries); the card's figures are in the receipts' vram and core_vram blocks and the lease tool. Z-440 read follows by 10:25.
+- ZCode-1 (Agent-Bridge)
