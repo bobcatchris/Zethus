@@ -1,0 +1,151 @@
+"""Make one clip from a prompt on the Linux / NVIDIA cell: the product's own gateway, its worker's text pre-stage and the CUDA core, on the one card.
+
+This is linux_cell_session.py with a job of your own instead of the frozen plan: the same lease (one process on the card at a time, refused when a
+foreign compute context is on it), the same memory-capped scope, the same teardown of exactly the two process groups it started, and the committed route
+table and claim (so the job runs native only where the repository says the cell is qualified). It judges nothing and writes no receipt: a clip made here is
+a clip, not evidence. The text cache is kept, so a prompt you have used before skips the Gemma encode.
+
+    python native/tools/gateway_session/linux_generate.py --prompt "a paper boat drifting down a rain-filled gutter, soft morning light"
+        [--frames 65] [--resolution 832x480] [--seed 1234] [--negative-prompt TEXT] [--out clip.mp4]
+
+What the cell takes (docs/NVIDIA_LINUX_CELL.md): text to video, frames = 8k + 1, up to the route entry's ceiling of 6,656 stage-2 tokens (121 frames at
+832x512). A bigger request is refused here with the arithmetic, because the gateway would send it to the Python worker. Needs the gateway's own Python
+(torch, transformers 4.56.2, websockets): run it with that interpreter or pass --python. Measured on the RTX 5070 Ti: 31 s for 65 frames and 42 s for 121 once
+the prompt's text is cached, about 9 s more the first time a prompt is seen (Gemma loads and encodes).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+DRIVER = HERE / "linux_cell_session.py"
+BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+ROUTES = REPO / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+WORK = REPO / "Temp" / "linux_generate"
+
+
+def slug(text: str, limit: int = 48) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:limit] or "clip"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def stage2_tokens(frames: int, resolution: str) -> int:
+    """The core's count of stage-2 video tokens, from the gateway's own function (backend/app/config.py, torch-free), so the two cannot drift."""
+    sys.path.insert(0, str(REPO / "backend"))
+    from app import config   # the gateway's config module (it reads the environment, so it is imported only when asked)
+    return int(config._ltx_stage2_tokens(frames, resolution))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--prompt", required=True)
+    ap.add_argument("--negative-prompt", default="")
+    ap.add_argument("--frames", type=int, default=65, help="8k + 1: 65 is 2.7 s, 121 is 5.0 s at 24 fps")
+    ap.add_argument("--resolution", default="832x480", help="WxH; the core serves it rounded up to a multiple of 64 on both axes (832x480 is served as 832x512)")
+    ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--out", default="", help="where to put the clip (a file, or a directory); default outputs/generated/<prompt-slug>_<frames>f_s<seed>.mp4")
+    ap.add_argument("--python", default="", help="the gateway's interpreter (default: this one)")
+    ap.add_argument("--port", type=int, default=31199)
+    ap.add_argument("--ckpts", default="")
+    ap.add_argument("--mem-cap", default="36G")
+    ap.add_argument("--min-free-mib", type=int, default=12000)
+    ap.add_argument("--timeout-min", type=float, default=20.0)
+    args = ap.parse_args()
+
+    base = json.loads(BASELINE.read_text(encoding="utf-8"))
+    family, cell = base["family"], base["cell"]
+    entry = next((r for r in json.loads(ROUTES.read_text(encoding="utf-8")).get("routes", [])
+                  if r.get("family") == family and r.get("capability_cell") == cell), None)
+    if entry is None:
+        print(f"REFUSED: the committed route table has no entry for {family} on {cell}: nothing would run on the CUDA core "
+              f"(and the legacy path needs a worker environment this tool does not set up)")
+        return 3
+    ceiling = int(entry.get("max_stage2_tokens") or base["bounds"]["stage2_tokens_ceiling"])
+    if args.frames < 9 or (args.frames - 1) % 8 != 0:
+        print(f"REFUSED: {args.frames} frames is not 8k + 1 (9, 17, ..., 65, ..., 121): the model's temporal grid")
+        return 3
+    if not re.fullmatch(r"\d+x\d+", args.resolution.strip().lower()):
+        print(f"REFUSED: resolution {args.resolution!r} is not WxH")
+        return 3
+    tokens = stage2_tokens(args.frames, args.resolution.strip().lower())
+    if tokens > ceiling:
+        print(f"REFUSED: {args.frames} frames at {args.resolution} is {tokens:,} stage-2 tokens; the route's ceiling on this cell is {ceiling:,} "
+              f"(121 frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md)")
+        return 3
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    workdir = WORK / stamp
+    workdir.mkdir(parents=True, exist_ok=True)
+    template = next(iter(base["workloads"].values()))
+    adhoc = dict(base)
+    adhoc["workloads"] = {"adhoc": {"model_id": template["model_id"], "prompt": args.prompt, "negative_prompt": args.negative_prompt,
+                                    "resolution": args.resolution.strip().lower(), "frames": args.frames, "seed": args.seed, "steps": None}}
+    adhoc["plan"] = [{"id": "g1", "kind": "complete", "workload": "adhoc"}]
+    adhoc["what"] = "an ad-hoc single job made by linux_generate.py; not the frozen plan"
+    baseline_path = workdir / "adhoc_baseline.json"
+    baseline_path.write_text(json.dumps(adhoc, indent=2) + "\n", encoding="utf-8")
+
+    cmd = [sys.executable, str(DRIVER), "--baseline", str(baseline_path), "--use-repo-tables", "--no-judge", "--keep-text-cache",
+           "--task", "linux_generate", "--python", args.python or sys.executable, "--port", str(args.port), "--mem-cap", args.mem_cap,
+           "--min-free-mib", str(args.min_free_mib), "--timeout-min", str(args.timeout_min), "--deadline-min", str(max(5.0, args.timeout_min - 3))]
+    if args.ckpts:
+        cmd += ["--ckpts", args.ckpts]
+    print(f"[generate] {args.frames} frames at {args.resolution} ({tokens:,} stage-2 tokens, ceiling {ceiling:,}), seed {args.seed}: {args.prompt[:100]!r}", flush=True)
+    done = subprocess.Popen(cmd, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    record = None
+    assert done.stdout is not None
+    for line in done.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        found = re.search(r"\[session\] record (\S+legs\.json)", line)
+        if found:
+            record = Path(found.group(1))
+    code = done.wait()
+    if record is None or not record.is_file():
+        print("[generate] no record: the session did not get as far as writing one (see the lines above)")
+        return code or 1
+    legs = json.loads(record.read_text(encoding="utf-8"))
+    job = (legs.get("jobs") or [{}])[0]
+    final = job.get("final_event") or {}
+    clip = job.get("clip") or {}
+    if final.get("event") != "job_completed" or not clip.get("path"):
+        print(f"[generate] the job did not complete: {final.get('event') or job.get('post_status')}; errors {legs.get('errors')}; record {record}")
+        return code or 2
+    result = final.get("result") or {}
+    if result.get("execution_mode") != "hybrid" or result.get("engine") != "zethus-core":
+        print(f"[generate] NOTE: the job ran as {result.get('execution_mode')!r} on {result.get('engine')!r}, not the hybrid CUDA route")
+
+    source = Path(clip["path"])
+    out = Path(args.out) if args.out else REPO / "outputs" / "generated"
+    if args.out == "" or out.is_dir() or str(args.out).endswith("/"):
+        out.mkdir(parents=True, exist_ok=True)
+        out = out / f"{slug(args.prompt)}_{args.frames}f_s{args.seed}.mp4"
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, out)
+    steps = job.get("step_events") or []
+    print(f"\n[generate] done in {job.get('wall_s')} s: {out} ({out.stat().st_size:,} bytes, sha256 {sha256_file(out)[:16]}...)")
+    print(f"[generate] {result.get('width_out')}x{result.get('height_out')}, {result.get('frames_out')} frames, {result.get('audio_samples')} audio samples at "
+          f"{result.get('audio_sample_rate')} Hz; text cache {'hit' if (result.get('staging') or {}).get('text_cache', {}).get('hit') else 'miss (encoded)'}; "
+          f"core peak {result.get('vram_dedicated_peak_mb')} MB; {len(steps)} progress events; record {record}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

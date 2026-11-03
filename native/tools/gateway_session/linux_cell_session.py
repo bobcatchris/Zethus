@@ -415,7 +415,10 @@ def inner(args: argparse.Namespace) -> int:
         sock_dir = Path(tempfile.mkdtemp(prefix="zcs-", dir=os.environ.get("XDG_RUNTIME_DIR") or str(REPO / "Temp")))
     shutil.rmtree(sock_dir, ignore_errors=True)
     sock_dir.mkdir(parents=True)
-    text_cache = purge_text_cache(baseline["family"])
+    if args.keep_text_cache:   # linux_generate.py: a clip for a person keeps the encodes of earlier prompts; a qualification session never does
+        text_cache = {"family_dir": f"Temp/ipc_text_cache/{baseline['family']}", "purged": None, "kept": text_cache_keys(baseline["family"])}
+    else:
+        text_cache = purge_text_cache(baseline["family"])
 
     legs: dict = {"schema": LEGS_SCHEMA, "platform": sys.platform, "sock_dir": str(sock_dir), "started": datetime.now().astimezone().isoformat(timespec="seconds"),
                   "baseline": {"path": str(Path(args.baseline).relative_to(REPO)), "sha256": sha256_file(Path(args.baseline)),
@@ -602,6 +605,8 @@ def outer(args: argparse.Namespace) -> int:
         cmd += ["--plan", args.plan]
     if args.use_repo_tables:
         cmd.append("--use-repo-tables")
+    if args.keep_text_cache:
+        cmd.append("--keep-text-cache")
     for cite in args.cite or []:
         cmd += ["--cite", cite]
     R.say(f"session {stamp}: running the plan under the lease (cap {args.mem_cap}, timeout {args.timeout_min:g} min); record in {session_dir.relative_to(REPO)}")
@@ -675,6 +680,8 @@ def main() -> int:
     ap.add_argument("--cite", action="append", help="a receipt the session-local claim cites (outputs/receipts/<name>.json), repeatable")
     ap.add_argument("--reference", action="append", help="WORKLOAD=RECEIPT: the direct-drive run receipt whose digests the jobs of that workload are held to")
     ap.add_argument("--no-judge", action="store_true")
+    ap.add_argument("--keep-text-cache", action="store_true",
+                    help="leave the worker's text-cache entries alone (the default empties the family's directory so that c1 is a true miss; the judge expects that)")
     ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--session-dir", default="", help=argparse.SUPPRESS)
     ap.add_argument("--bin-dir", default="", help=argparse.SUPPRESS)

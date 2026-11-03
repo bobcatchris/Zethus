@@ -71,6 +71,22 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 | Memory | core-counted peak 8,960 MB (65 frames) and 9,388 MB (121 frames), board peak 9,016 and 9,388 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
 | Speed | 65 frames: 31 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s |
 
+### 2.1 Make a clip of your own
+
+`native/tools/gateway_session/linux_generate.py` is the same session with a job of your own instead of the frozen plan: the lease (one process on the card at a
+time, refused when a foreign compute context is on it), the memory cap, the committed route table and claim, and the teardown of exactly the two process groups
+it started. It judges nothing and writes no receipt (a clip made this way is a clip, not evidence), and it keeps the text cache, so a prompt used before skips the
+Gemma encode.
+
+```bash
+python native/tools/gateway_session/linux_generate.py --prompt "A paper boat drifts down a rain-filled gutter, ripples spreading around it, soft grey morning light" \
+  --frames 65 --resolution 832x480 --seed 11 [--negative-prompt TEXT] [--out clip.mp4]   # default: outputs/generated/<prompt-slug>_<frames>f_s<seed>.mp4
+```
+
+Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 6,656 stage-2 tokens (121 frames at 832x512); a request outside that is refused with the
+arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card: 38.6 s wall for
+65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs.
+
 ## 3. How a job reaches the core on this cell
 
 `capability_cell(hardware)` returns `linux+sm120+single` for a CUDA worker on Linux. A job runs native only when a route entry names that cell **and** the
