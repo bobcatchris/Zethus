@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.engine import encode_child  # noqa: E402
 
 results: list[dict] = []
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)     # a fresh worktree has no Temp yet
 TMP = Path(tempfile.mkdtemp(prefix="z343_probe_", dir=str(ROOT / "Temp")))
 
 
@@ -370,6 +371,38 @@ def main() -> int:
                     delattr(engine_pkg, name)
             else:
                 setattr(engine_pkg, name, attribute)
+
+    # L. Z-362: a non-zero exit is classified by the child's OWN last line
+    raising = fake("raising", "print('loading encoder', flush=True)\n"
+                  "raise RuntimeError('the encoder could not be built: no weights at the path')\n")
+    try:
+        run(raising)
+        check("L. a child that raises ends the job", False, "no exception")
+    except encode_child.EncodeChildFailed as exc:
+        message = str(exc)
+        check("L. the sentence carries the child's own exception line, not just a log tail",
+              "RuntimeError" in message and "could not be built" in message and "exited 1" in message,
+              message[:170])
+
+    quiet = fake("quiet", "print('working', flush=True)\nsys.exit(4)\n")
+    try:
+        run(quiet)
+    except encode_child.EncodeChildFailed as exc:
+        check("L2. a bare exit with no exception line still names the code and the tail",
+              "exited 4" in str(exc) and "log:" in str(exc), str(exc)[:150])
+
+    # M. the classifier itself, without a process
+    log = TMP / "classify.log"
+    log.write_text("line one\nValueError: the staged directory is gone\n", encoding="utf-8")
+    check("M. an exception line is promoted to the front of the sentence",
+          "ValueError: the staged directory is gone" in encode_child.child_failure_sentence(2, log))
+    log.write_text("just a print\n", encoding="utf-8")
+    check("M2. a non-exception last line is not promoted, and the tail still rides along",
+          "log:" in encode_child.child_failure_sentence(2, log))
+    long_log = TMP / "long.log"
+    long_log.write_text("E" * 900 + ": x\n", encoding="utf-8")
+    check("M3. an absurdly long last line is not promoted into the sentence",
+          "log:" in encode_child.child_failure_sentence(2, long_log))
 
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

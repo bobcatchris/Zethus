@@ -22,6 +22,7 @@ probed on the CPU with fake children:
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -128,6 +129,29 @@ def stop_child(proc: subprocess.Popen) -> None:
         pass
 
 
+_EXCEPTION_LINE = re.compile(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Warning)|[A-Za-z_][\w.]*)\s*:\s*\S")
+
+
+def child_failure_sentence(code: int, log_path: Path) -> str:
+    """The sentence for a child that exited non-zero: the child's own last line when it names one.
+
+    A traceback's last non-empty line is the exception the child actually raised, and it is the only
+    line that says WHY. Reporting "exited 3" plus a log tail made the reader hunt; the reason belongs
+    in the sentence. When the last line is not an exception sentence (a bare print, a killed process),
+    the sentence says so and still carries the tail, so nothing is lost.
+    """
+    lines = []
+    try:
+        lines = [line.strip() for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                 if line.strip()]
+    except OSError:
+        pass
+    last = lines[-1] if lines else ""
+    if last and _EXCEPTION_LINE.match(last) and len(last) <= 400:
+        return f"the cold text encode child exited {code}: {last}"
+    return f"the cold text encode child exited {code}; log: {_tail(log_path)}"
+
+
 def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path: Path,
               result_path: Path, log_path: Path, timeout_s: float = CHILD_TIMEOUT_S,
               cancel_flag=None, popen=subprocess.Popen, now=time.monotonic,
@@ -164,8 +188,7 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
                                 or f"the cold text encode breached the shared GPU memory bar and was "
                                    f"stopped; log: {_tail(log_path)}")
     if proc.returncode != 0:
-        raise EncodeChildFailed(
-            f"the cold text encode child exited {proc.returncode}; log: {_tail(log_path)}")
+        raise EncodeChildFailed(child_failure_sentence(proc.returncode, log_path))
     if not result_path.exists():
         raise EncodeChildFailed(
             "the cold text encode child exited 0 without writing its result; log: " + _tail(log_path))
