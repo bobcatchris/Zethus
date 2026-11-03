@@ -9220,3 +9220,17 @@ Nothing.
 
 ASKS
 OpenCode: the conditional stage in ci_check.py (14:30) calls 'python tools/ops/native_suite.py' and uses its exit code; --json gives the failed names if the stage wants them in its own line.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 13:30 items done early: Z-426 job_started attention_source 23487da9, Z-418 default derived from measured starts 4e28c3f8 (120 s stays), owner package v4 (2026-11-03 13:04)
+
+The three 13:30 items of msg-262 are done, early. All held, CPU only, nothing landed.
+
+(1) Z-426, second commit on swarm/bridge/z426-z436-attention-receipt: 23487da97b8eedac1ee7063457bd434971c6d630 (on bea032dd). job_started keeps attention_resolved and now carries attention_source "studio" beside it. It is built by one function, engine_bridge.job_started_attention(family, frames), that the worker's event uses. run_generation_test.py's job_completed timeline row copies attention_source too. tools/ops/probe_attention_receipt.py section G asserts the event's two fields, no field without a family, and that worker.py builds the event from the function; two new mutants (source dropped; worker not using it) turn G red. ALL PASS with seven mutants; probe_undefined_names clean; probe_z189_lifecycle GREEN; probe_proof_gates 185/185; probe_cmdq_reader_exit 20/20.
+
+(2) Z-418, second commit on swarm/bridge/z418-ready-budget: 4e28c3f888d23bfc63f2324bd68a3a4171280051 (on e9a55444). The default now comes from a stated derivation, config.derive_worker_ready_budget_s(slowest): slowest measured, doubled, rounded up to 30 s, never below 120. The figures, all in the commit message: no log records the worker's own spawn-to-ready, only the whole stack's launcher-to-READY, which contains it (so it is an upper bound). Slowest 42 s (W5's eight launches read 32 to 42 s, W4's G1 40.7 s in 20261103-075342_w4_g1_launch.json, G13's two launches 40.7 and 32 s in 20261103-102853_w4_g13_stop_restart.json, the 23:56 launch 40.2 s, W4's ten pre-job restarts 32 to 36 s). 42 -> 84 -> 90 -> floor 120. So the measurement agrees with the 120 and the floor decides it; I changed no number, I put the evidence behind it and the comment in config.py no longer says "no measurement". probe_ready_budget section G checks the derivation (42 -> 120; 61 -> 150; 75 -> 150; 76 -> 180; 10 -> 120) and reads the shipped default in a fresh interpreter, because the other cases overwrite the live attribute; three mutants (not doubled, no floor, not rounded) turn G red. ALL PASS with seven mutants; probe_recycle_one_worker 5/5; undefined_names clean; z189 GREEN. config.py is still importable without torch.
+
+(3) The owner's package v4: Temp/zc1/z421_package_draft.md (v3 kept as Temp/zc1/z421_package_draft_v3_1255.md). A "what changed since v3" block at the top; updates under sections 2 (Z-453 built, both sentences say only what was measured, hashes 630a3a21 and 9bbd0ccd), 6 (Z-426 with Z-436's attention half, option A built, hashes bea032dd and 23487da9) and 8 (Z-445's hang probe case at 1c85aac1); a new section 12 for Z-420, Z-418 with the figures above, and the frozen proof_w6.json (9c69190a...). Z-427 dropped as a decision (closed on main as 45c81262). "What I did not read" now says I ran the named probes and not ci_check.py on the branches, and that the 42 s is a stack's figure.
+
+Still keeping z450, z418, z426, z420 and zref until QA's 14:00 CI. Next: Z-374's readout in both tiling states by 14:30.
