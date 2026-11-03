@@ -112,14 +112,18 @@ inline void typical_scalars(Spec& s) {
   }
 }
 
-// Vendor int8 GEMMs are picky about alignment; the suite keeps its int8 shapes and offsets to multiples
-// of four so a failure means a wrong result rather than a vendor alignment rule.
+// Vendor int8 GEMMs are picky about alignment; the suite keeps its int8 shapes, offsets and batch-stride padding to
+// multiples of four so a failure means a wrong result rather than a vendor alignment rule. (The stride padding was
+// the one missing: cuBLAS 13.2 on sm_120 refuses an int8 strided batch whose strides are not multiples of four,
+// CUBLAS_STATUS_NOT_SUPPORTED at padding 1, 2 and 3 and ok at 0, 4, 8 and 16 - measured with a probe on an RTX 5070 Ti.
+// Padding of 4 still makes the strides non-tight, which is what the padded cases are for.)
 inline void int8_friendly(Spec& s) {
   if (s.a != DType::I8 && s.b != DType::I8) return;
   s.m = 20;
   s.n = 24;
   s.k = 28;
   s.pad_ld = s.pad_ld != 0 ? 4 : 0;
+  s.pad_stride = s.pad_stride != 0 ? 4 : 0;
   s.a_off = s.a_off != 0 ? 4 : 0;
   s.b_off = s.b_off != 0 ? 8 : 0;
 }
