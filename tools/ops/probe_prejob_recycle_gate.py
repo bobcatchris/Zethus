@@ -25,6 +25,8 @@ that answers the command queue the way `EngineWorker` does, and reads what the g
  11  a worker that ignores the shutdown is terminated, and the join does not run on the event loop
  12  mutants (the gateway's source edited, run in a child each) turn the named cases red
  13  the gateway stays torch-free
+ 14  the claim is released on every exit: an exception inside the recycle, and the caller going away
+     mid-recycle, leave no active job behind and queue nothing
 
 Hygiene only: the gateway's decisions against a stand-in worker; no engine, no card. Run with
 backend\\.venv\\Scripts\\python.exe.
@@ -102,6 +104,10 @@ MUTANTS: dict[str, tuple[list[tuple[str, str]], list[str], str]] = {
         [('        self.hub.state["worker"] = None\n        self.hub.state["last_vram"] = None\n        return await self.ensure_worker()',
           '        self.hub.state["worker"] = None\n        return await self.ensure_worker()')],
         ["1"], "the old process's figure kept after a recycle"),
+    "claim kept on error": (
+        [("        if state.active_job_id == job_id:\n            state.active_job_id = None\n        raise\n",
+          "        raise\n")],
+        ["6", "14"], "the claim left behind when the gate raises or the recycle fails"),
     "join on the loop": (
         [("await asyncio.to_thread(self.proc.join, 2)", "self.proc.join(timeout=2)")],
         ["11"], "the join run on the event loop"),
@@ -438,8 +444,30 @@ def case_11(h: Harness, client) -> None:
           f"join threads={first.join_threads} loop threads={sorted(loop_ids)}")
 
 
+def case_14(h: Harness, client) -> None:
+    from fastapi.testclient import TestClient
+    h.reset(os_mb=2500.0)
+
+    async def exploding(reason: str = "") -> bool:
+        raise RuntimeError("recycle exploded")
+    h.state.recycle_worker = exploding
+    raised = None
+    try:
+        TestClient(h.gateway.app, raise_server_exceptions=True).post("/api/v1/generate", json=body())
+    except RuntimeError as exc:
+        raised = str(exc)
+    h.settle()
+    check("14. an exception inside recycle_worker() reaches the caller as an error, queues nothing and leaves no claim",
+          raised == "recycle exploded" and not h.jobs() and h.state.active_job_id is None,
+          f"raised={raised!r} jobs={len(h.jobs())} active={h.state.active_job_id!r}")
+    del h.state.recycle_worker                          # back to the class's method
+    r = client.post("/api/v1/generate", json=body())
+    h.settle()
+    check("14. ...and the next request is not refused 409", r.status_code == 200 and len(h.jobs()) == 1, f"{r.status_code}")
+
+
 CASES = {"1": case_1, "2": case_2, "3": case_3, "4": case_4, "5": case_5, "6": case_6, "7": case_7,
-         "8": case_8, "9": case_9, "10": case_10, "11": case_11}
+         "8": case_8, "9": case_9, "10": case_10, "11": case_11, "14": case_14}
 
 
 def run_cases(mutant: str | None) -> Harness:
