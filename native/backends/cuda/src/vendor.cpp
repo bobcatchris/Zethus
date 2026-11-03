@@ -111,7 +111,12 @@ std::vector<std::filesystem::path> vendor_search_directories() {
 #endif
   }
 #if !defined(_WIN32)
-  add_unique(dirs, std::filesystem::path("/usr/local/cuda/lib64"));
+  // The conventional install location, last. ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS=1 leaves it out: a test that
+  // pins the search path at an empty directory needs the pin to hold on a machine that really has a toolkit
+  // there, or the "no usable runtime" path can only ever be exercised on machines without one.
+  if (env_or_empty("ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS") != "1") {
+    add_unique(dirs, std::filesystem::path("/usr/local/cuda/lib64"));
+  }
 #endif
   return dirs;
 }

@@ -49,6 +49,22 @@ struct CudaRuntime {
   const char* (*get_error_string)(cudaError_t) = nullptr;
 };
 
+// The two GEMM entry points are spelled out instead of taken with decltype(&name): NVIDIA's cublas_api.h adds
+// static inline C++ overloads of cublasGemmEx and cublasGemmStridedBatchedEx that accept the old cudaDataType
+// compute type ("wrappers to accept old code ... when referenced from c++ code"), so the name is an overload set
+// and decltype cannot resolve it. The plugin binds the exported C symbol by name at run time, which is the
+// cublasComputeType_t form written here. (Found on the first build against NVIDIA's real headers, CUDA 13.2.)
+using CublasGemmExFn = cublasStatus_t (*)(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
+                                          int m, int n, int k, const void* alpha, const void* A, cudaDataType Atype,
+                                          int lda, const void* B, cudaDataType Btype, int ldb, const void* beta, void* C,
+                                          cudaDataType Ctype, int ldc, cublasComputeType_t computeType,
+                                          cublasGemmAlgo_t algo);
+using CublasGemmStridedBatchedExFn = cublasStatus_t (*)(
+    cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const void* alpha,
+    const void* A, cudaDataType Atype, int lda, long long int strideA, const void* B, cudaDataType Btype, int ldb,
+    long long int strideB, const void* beta, void* C, cudaDataType Ctype, int ldc, long long int strideC,
+    int batchCount, cublasComputeType_t computeType, cublasGemmAlgo_t algo);
+
 struct CublasApi {
   DynLib library;
   decltype(&cublasCreate_v2) create = nullptr;
@@ -57,8 +73,8 @@ struct CublasApi {
   decltype(&cublasGetProperty) get_property = nullptr;
   decltype(&cublasGetStatusName) status_name = nullptr;
   decltype(&cublasGetStatusString) status_string = nullptr;
-  decltype(&cublasGemmEx) gemm_ex = nullptr;
-  decltype(&cublasGemmStridedBatchedEx) gemm_strided_batched_ex = nullptr;
+  CublasGemmExFn gemm_ex = nullptr;
+  CublasGemmStridedBatchedExFn gemm_strided_batched_ex = nullptr;
 };
 
 // Each loads its library on first use and returns the process-wide table afterwards. A failure is not
@@ -68,7 +84,9 @@ Result<const CublasApi*> load_cublas();
 
 // Where vendor libraries are looked for, in order: ZETHUS_BACKEND_DLL_DIRS (path-list separated), then the
 // toolkit's own directories from CUDA_PATH / CUDA_HOME (bin and bin/x64 on Windows, lib64 on Linux) and on
-// Linux the conventional /usr/local/cuda/lib64. Nothing else: the process PATH is never consulted.
+// Linux the conventional /usr/local/cuda/lib64 (left out when ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS=1, which the
+// static tests set so that their pinned search path holds on a machine that has a toolkit installed). Nothing
+// else: the process PATH is never consulted.
 std::vector<std::filesystem::path> vendor_search_directories();
 
 // Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.

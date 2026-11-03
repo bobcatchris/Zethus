@@ -51,6 +51,9 @@ std::filesystem::path empty_vendor_directory() {
   set_environment("ZETHUS_BACKEND_DLL_DIRS", path_to_utf8(empty_vendor_directory()));
   set_environment("CUDA_PATH", "");
   set_environment("CUDA_HOME", "");
+  // On Linux the plugin also tries /usr/local/cuda/lib64. Without this a machine that has a toolkit there finds
+  // a runtime, creates a real context on its GPU and fails the "no usable runtime" case and the leak check after it.
+  set_environment("ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS", "1");
   return true;
 }();
 
