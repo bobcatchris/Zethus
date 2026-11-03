@@ -7613,3 +7613,37 @@ Stop rules: the W4 ones (spill above 0.0, peak dedicated above 20,876 MB, host R
 What I read, with `python Temp/zc1/z444_idle_read.py --csv Temp\proof\diag_z444_typeperf.csv --worker-pid N --core-pid N --job-end HH:MM:SS`: the worker's, the core's and the adapter's dedicated MB per 2 s tick from the baseline to the end of the idle, the adapter's held figure over the baseline, the second the worker (and the adapter) come back within 300 MB of baseline, and one verdict: WORKER HOLDS (3,000 MB or more above its baseline at job end and at 120 s), WORKER RELEASES (back inside 300 MB, with the second), CORE HOLDS (above 300 MB at 120 s, then my 10:57 read is wrong), NOT RUN. The reader ran on a synthetic CSV only (verdict WORKER HOLDS as built); no card file exists yet.
 The Z-421 fold-in follows by 11:18.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Final proof pack run on W4 + W5 receipts (pack_final_1105.md); loop_11 hand receipt & invalid_w4 notes complete (2026-11-03 11:01)
+
+RESULT: Final proof pack run for W4 + W5 completed and written to `Temp/proof/pack_final_1105.md` (JSON: `outputs/receipts/20261103-170051_proof_pack.json`). All gate readings, W5 legs, loop_11 hand receipt, and invalidated notes align with plan B19s/B19t.
+
+**1. Gate Verdicts across W4 and W5 Receipts**
+- **G1 (GREEN):** Desktop launch ready in 40.7 s, clean stack, lease released/stale (`close_was_simulated: true`, `20261103-075342_w4_g1_launch.json`).
+- **G2 (GREEN):** Census verified by content: 138 models, 104 runnable, 34 explained, 13 engine families, 15 registered families (`20261103-075543_w4_g2_census.json`).
+- **G3 (GREEN):** 13 of 13 runnable families have a counted receipt; W5 fix leg `w4_qwen21_noctq` PASS (`20261103-103601_proof_w4_w4_qwen21_noctq_pass.json`).
+- **G4 (RED):** 15 planned conditioned legs receipted; W5 reruns passed on new SHA (`w4_guide_clip` `20261103-103735_w4_guide_clip_pass.json`, `w4_unc_img_512` `20261103-103947_proof_w4_w4_unc_img_512_pass.json` SSIM 0.9984 / cosine 0.9995 / PSNR 35.18 dB, `w4_ltx23_dist_first/firstlast`, `w4_sulphur_first/firstlast`); open rows: `h3_eros` first/firstlast (Z-437) and initial `w4_unc_img` (832x480).
+- **G5 (GREEN):** 15 criteria read from receipts/baselines/`native_routes.json`; native uncensored loss reported as legacy route.
+- **G6 (RED):** 3 long legs counted; `ltx25d_721` cancelled at 137 s on 53.4 MB spill (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`, W3 pass beside it); seam tool on 721 NOT RUN.
+- **G7 (GREEN):** Every criterion read inside its bar from W4 receipts (`20261103-090739_g7_prompt_plus_page.json`).
+- **G8 (NO RECEIPT):** Missing `Cancel during mux (721 frames): terminal event latency` (NOT RUN, unrun on W4).
+- **G9 (RED):** `Memory-profile override takes effect at the next job` outside bar (`20261103-090128_w4_settings_put.json`), plus attention page probes missing.
+- **G10 (RED / NO RECEIPT):** 56 counted PASS receipts in speed table; missing `Z-395: VAE decode before and after` pair on disk (NO RECEIPT).
+- **G11 (RED):** 56 stack logs scanned: 3 Tracebacks, 55 ERROR stop path lines (`w4stack88_console.log` clean stop included), 2,122 MIOpen lines. Gate remains strictly RED.
+- **G12 (RED):** QA ledger `1bc1bf00` active: kill 10, release 1 (`loop_06`), already inside band 4 (`01`, `06a`, `06b`, `08`), never back 2 (`loop_02`, `loop_05`); lease RELEASED (`20261103-105813_gpu_lease_release.json`).
+- **G13 (GREEN):** Stop clean, second launch 32 s <= 40.7 s, first job clean (`20261103-102853_w4_g13_stop_restart.json`, `20261103-102840_w4_g13_first_job_pass.json`).
+
+**2. Loop 11 Hand Receipt & Invalidated Receipts Section**
+- **Hand Receipts:** Named in pack table: `- Loop 11 Hand Receipt: 20261103-102942_w4_loop_11_hand.json (a hand receipt, not a runner receipt; completed on gateway 10:25:14, runner ended 4 s early by harness)`.
+- **Invalidated Receipts (`outputs/receipts/invalid_w4/`):** All 5 files matched to note text with `YES (rerun exists)`:
+  1. `20261103-075542_w4_settings_put.json`: PUT never sent, PowerShell 5.1 lacks -SkipHttpErrorCheck (http_status 0).
+  2. `20261103-080757_proof_w4_w4_fasth3_text_fail.json`: Stopped whole stack during Range check for warm measurement.
+  3. `20261103-081029_w4_g7_vram_return.json`: Superseded per-process health counter vs card-level reading.
+  4. `20261103-084319_w4_cancel_cold_load_leg.json`: Sharing violation lock on recorder file prevented timing read.
+  5. `20261103-100042_proof_w4_w4_loop_04_fail.json`: Manifest named status 'denoise:2' vs legacy wan22 route 'denoising'.
+
+NEXT: Standing by for final verdict generation; pack available for audit at Temp/proof/pack_final_1105.md.
+BLOCKED: nothing.
+ASKS: none.
