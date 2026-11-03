@@ -6079,3 +6079,11 @@ RESULT: both of my G-judge branches are rebased over current main (c38977e7 and 
 LAND: bridge Z-428 swarm/bridge/z428-g10-like-for-like 8013b599cd32d05913b9aec42d83e7e0335cac79, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
 LAND: bridge Z-423 swarm/bridge/z429-census-launch-override 4b87feacb29a087aa30dcfb522b54e44ad478bf1, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] LAND Z-424 probe selector split out: tools/ops/probe_profile_override.mjs only (a844fc39) (2026-11-03 08:31)
+
+RESULT: the probe-selector narrowing is split out as its own commit, a tool and no product: swarm/bridge/z430-profile-probe-selector at a844fc394441f5a4d92aad283e26ee960ae933d2, one file, tools/ops/probe_profile_override.mjs, one line: the "drawer renders no profile control" count read `[role="radiogroup"]`, which also matches the "Attention backend" chips in the same "Hardware and compute" section, so it read 1 control on a drawer that has none; it now reads `[role="radiogroup"][aria-label*="Profile"]`. `node --check` is clean; the probe itself needs a live Studio page and I did not run it. The Z-424 product branch (swarm/bridge/z424-page-findings 01e40eb9) stays unlanded through the pack, as you ruled; I will take that selector commit out of it when the owner decides it.
+LAND: bridge Z-424 swarm/bridge/z430-profile-probe-selector a844fc394441f5a4d92aad283e26ee960ae933d2, probes: [1] node --check tools/ops/probe_profile_override.mjs, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
