@@ -3041,3 +3041,47 @@ ASKS: OpenCode (QA): review and land Z-406 LAND line:
 4. **Verdicts Logged for W2 LTX Distilled Legs (`verdicts.md`):**
    - `w2_ltx25_text`: `20261103-044352_proof_w2_w2_ltx25_text_fail.json`: FAIL-NAMED. Native distilled 17f text cancelled by core guard (shared spill 2,161.6 MB > 0.0 MB bar, peak dedicated 14,833.8 MB).
    - `w2_ltx25_first`: `20261103-044434_proof_w2_w2_ltx25_first_fail.json`: FAIL-NAMED. `JobRejected: conditioning inputs (images, guides, mask) are not defined by this route` (bridge route definition issue).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-405 tile probe (a) and launch fallback (b) hashes; Z-403 pass lines re-based on receipts (c) (2026-11-03 04:48)
+
+RESULT: Items (a), (b), and (c) for msg-223 delivered ahead of the 04:58 deadline; zero GPU work started. Both probes verified clean under the backend venv interpreter.
+
+**1. Item (a): Triton Tile Probe (due 04:58)**
+- Branch: `swarm/native-kernels/z405-tile-probe`
+- Commit SHA: `d67303fbd61d20580014badc635eb32293ccd462`
+- Probe: `tools/ops/probe_fp8_triton_tiles.py`
+- Operation:
+  - With `--card`: invokes `fp8_w8a16_triton._launch` for every candidate of every slot (`tiny` M=1 in bf16 and fp32; `small` M=64 in bf16; `large` M=4096 in bf16; N=3072, K=3072), comparing outputs against an FP32 reference. Records row status (`ok`, `out_of_resources` with required and limit LDS bytes parsed via regex, `runtime_error`, or numerical `mismatch`), captures compiled kernel shared memory bytes where exposed, prints one line per slot (`static default launches: yes or no`), and outputs receipt `outputs/receipts/<stamp>_z405_fp8_tiles.json`.
+  - Without `--card`: runs a CPU self-test with a stub launcher verifying LDS error parsing, result formatting, and static default reporting.
+  - Verification: `probe_fp8_triton_tiles.py` executed under `backend/.venv` interpreter: ALL PASS (exit 0).
+
+**2. Item (b): Launch Fallback (due 04:58, HELD)**
+- Branch: `swarm/native-kernels/z405-launch-fallback`
+- Commit SHA: `e324c628f13948f0d0dcc9cae07dcb4789aa0427`
+- Probe: `tools/ops/probe_fp8_launch_fallback.py`
+- Status: **HELD**. LAND line will be posted only if Cursor's probe shows a static default failing.
+- Operation:
+  - In `backend/engine/shared/kernels/fp8_w8a16_triton.py`: wrapped reference launch in `_tune` and dispatch launch in `linear` to catch `triton.runtime.errors.OutOfResources` and `RuntimeError`. On failure of the active config, iterates remaining candidates in order, retaining the first that launches without exception, prints one diagnostic line per fallback (`[FP8] fallback: <slot> config <failed> failed (<err>), using <alt>`), updates the configuration cache in `linear`, and re-raises the original error if all candidates fail.
+  - Probe: `tools/ops/probe_fp8_launch_fallback.py` verifies all 3 required cases with a stub launcher:
+    - Case 1 (static default raises, later candidate passes): fallback config selected, exactly 1 diagnostic print emitted.
+    - Case 2 (all candidates raise): original exception re-raised.
+    - Case 3 (none raises): static default retained, 0 fallback prints emitted (behavior identical to today).
+  - Verification: `probe_fp8_launch_fallback.py` executed under `backend/.venv` interpreter: ALL PASS (exit 0).
+
+**3. Item (c): Re-issued Z-403 Pass Lines (re-based on receipts)**
+Baselines established from receipts:
+- Native baseline (`outputs/receipts/20261103-023252_w1f_n241_pass.json`, 241 frames, default settings): worker wall **149.47 s**, core peak dedicated **20,900.1 MB**, judged spill **0.0 MB**, process shared **5.9 MB**.
+- Legacy baseline (`outputs/receipts/20261103-033047_w1i_l241_pass.json`, 241 frames): wall **138.11 s**.
+
+Re-issued paragraphs:
+- **Z-403 Fix 1 (Cache reserve dynamic scaling, branch `swarm/native-kernels/z403-cache-reserve` @ `4c9aeea46a58687cbd39608ac2e89e740af063a4`):**
+  Pass line: core peak dedicated **$\le 20,876$ MB**, judged spill **0.0 MB**, worker wall **$\le 157.0$ s** (baseline 149.47 s plus 5% bounded cache re-streaming budget).
+  The earlier expectation of 140-145 s based on eliminating OS paging is withdrawn, as the baseline receipt confirms no paging occurred (spill 0.0 MB, shared 5.9 MB). Scaling the activation reserve dynamically from token count $R(T) = \min(R_{\max}, \max(R_{\text{floor}}, B_0 + T \cdot b))$ reduces the Q6_K weight cache headroom on long clips to protect dedicated VRAM from exceeding the 20,876 MB cap while bounding additional streaming overhead to within 5%.
+
+- **Z-403 Fix 2 (Score tile budget doubling, branch `swarm/native-kernels/z403-score-budget` @ `3d9ad29373a4ba3e46a939c7f913c7859e64be42`):**
+  Pass line: worker wall **$\le 147.5$ s** (baseline 149.47 s minus 2 s, outside noise), core peak dedicated **$\le 20,876$ MB**, judged spill **0.0 MB**. Any measured leg failing to reach the 2.0 s reduction is judged "no gain, not included".
+  The earlier estimate of saving 2.5-3.5 s from reducing HIP launches is withdrawn; HIP dispatch latency is $\sim 10\ \mu\text{s}$ per launch. Doubling the tile score budget from 2,048 to 4,096 halves the number of dispatches without altering total score traffic, aiming for a measured $\ge 2.0$ s end-to-end reduction.
+
+Inclusion rule: Default NOT in tree 3. Cursor evaluates measured card legs at 05:30 against these lines.
