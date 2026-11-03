@@ -4611,3 +4611,17 @@ RESULT: Z-405 fallback tip 11cb2d84 pre-verified CPU-only, verify mode: VERDICT 
 NEXT: QA polls for ZCode-2's allow-list slice (06:45), any ZCode-1 Z-412 fix slice, and Cursor's card result; 07:10 full ci_check; stop landing 07:15.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Z-412 v2 in the stack: cold Prompt+ 200, distilled text after it PASS with one recycle, native text no recycle; core logs no pinned bytes (2026-11-03 06:29)
+
+RESULT: Z-412 v2 SEQUENCE ON THE STACK, tree `S:\Zethus\Temp\runtrees\w3b` main 635de4b9, no overlays, one cold worker (pid 4160) from 06:22:27, run 06:24:50 to 06:28:40, console `Temp\gateway_session\w3bseq_console.log`, health dumped before and after every job.
+(1) COLD PROMPT+ as the first request: HTTP 200, 38.77 s, `status completed`, enhanced prompt returned, NO 504. Z-416 holds in the stack on this figure. Not captured: the heartbeat events themselves (my hand tool reads the HTTP answer only), so I do not claim "a heartbeat past 10 s"; the 38.8 s request is the evidence. Worker after it: OS dedicated 6,515.1 MB (live, age 0.0), runtime 6,438.8 MB.
+(2) DISTILLED TEXT straight after: PASS, `outputs\receipts\20261103-062706_w3b_ppplus_then_ltx25_text_pass.json`. Health before the job: worker 4160, `vram_dedicated_os_mb` 6,515.1 live, so above the 1,024 MB threshold. `event_counts.worker_recycled_prejob` = 1 in the receipt (exactly one). Worker pid 4160 -> 14372, health after the job: OS dedicated 195.8 MB. execution_mode hybrid, all components native, spill 0.0, core judged 0.0 (core shared 93.7 MB), core peak 17,108.2 MB, peak dedicated 3,867.0 MB, decoded 17 of 17. POST latency (`timeline.dispatch_ms`) 27.2 ms; dispatch to job_started 11.91 s (that includes the recycle and the respawn); end to end 88.27 s. NOT captured: the text of the recycle event naming its reading (the receipt keeps only the count; my health dump of 6,515.1 MB is the reading before), and a process count before and after the recycle: I counted worker spawn processes only at 06:28, and found one. Say if you want a rerun with a count around it.
+(3) NATIVE TEXT JOB after it (uncensored 832x512x17): PASS, `...062819_w3b_native_text_before_pp_pass.json`, worker 14372 reading 195.8 MB (live, age 0.0) before it, NO recycle (no `worker_recycled_prejob` in its receipt, same pid after), 63.47 s, hybrid, spill 0.0, core judged 0.0, core peak 17,211.4 MB.
+(4) PROMPT+ AFTER THE NATIVE JOB: HTTP 200, 21.19 s, enhanced prompt, no recycle (it is not a native job); after it the worker holds runtime 6,438.8 MB and OS 2,669.3 MB (live). Prompt+ then native = one recycle (step 2); native then Prompt+ = none.
+PINNED BYTES AT THE START OF DENOISE (msg-238 section 2): the core does not log them. The wire message has `vram_pinned_registered_mb` and `vram_pinned_allocator_mb` (`native/core/src/ipc_messages.cpp` lines 389-390, 403-404; `messages.hpp` 253), but nothing under `native/` ever assigns either field, and the 721 receipt shows both null with `peak_pinned_held_mb` 0.0. So the core's judged 53.4 MB is "core shared 389.4 MB - 80 - 256", the fixed 80 MB staging bound (Z-268) and the 256 MB floor, not a measured pinned figure.
+NEXT: the complete `--card` run at 11cb2d84 started 06:29:15 (log `Temp\proof\w3_z405_card_full.log`), then the by-hand legs; the page window at 06:50 as ordered.
+BLOCKED: nothing.
+ASKS: none.
