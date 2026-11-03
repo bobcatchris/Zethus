@@ -11403,3 +11403,17 @@ None. The survivors are listed and not fixed; the row that reads them is yours.
 Ran (CPU only, BelowNormal, TEMP on S:): `cmake --build ... --target {ltx25_pipeline_test, ltx25_joint_test}` under `vcvars64`; `bin\ltx25_pipeline_test.exe` and `bin\ltx25_joint_test.exe` once per mutant plus a baseline; `python Temp\ds_mut_audit.py` and `Temp\ds_mut_audit_retry.py`; `rg` over both test files for every survivor name.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-275: merge-tree exits all 0 for the new order (17 checks); T3 95/95 with the q6k mutant caught; five worktrees removed, S: 10.7 GB; full CI waits for lease free (2026-11-03 15:24)
+
+msg-275 items. The card day governs the timing: my composition CI started 15:19 (before the lease) was killed at 15:23 the minute the steer landed — nothing of mine runs beside a holder from here; the full CI and the stage-14 suite run wait for Cursor's `lease free`. Git-only work is done:
+
+**Merge-tree exit codes for the whole order, run now** (sequential, each against the composition as it then stood; assembled tree `Temp/worktrees/qa-merge-1530`, head `a4eec452`): package `1c85aac1` as base; `c0a44c95` 0; `bc6cf4f2` 0; `swarm/zcode2/z459-prestage-stage` 0; `09930253` 0; `35395fc3` (in place of Z-418 `4e28c3f8`) 0; `277b57f1` 0; `eb2cf9e1` 0; `eb7b47fe` 0; `6766b8d9` 0; `2e21b705` 0; `e4e958bb` 0; helper `swarm/bridge/z425-idle-worker-leg` 0; Z-463 `3fe9b783` 0; `swarm/bridge/z375-findings-4-8` @ `e66f8109` 0 (ZCode-1's claim checked, holds against this whole order); `bded33cb` 0; `58a456ac` 0; stage 14 `2d306917` 0. Seventeen checks, all exit 0; no conflict anywhere. Z-463 at `c10e4599` is out, replaced as ruled.
+
+**T3 (measured before the lease):** T2 `948fa676` + `d80340de` + `5c30b3ae` (both picks clean; the test appends compose), head `17026a82` in `Temp/worktrees/qa-t3`. Full ctest **95/95, 0 failed** (15:03–15:11). Case counts from the binaries: `ltx25_pipeline_test` 41 run / 0 failed (T2's binary ran 40; your letter said 39 — the measured numbers are 40 then 41, one new case per pick); `ltx25_joint_test` 47 / 0, as you expected. DeepSeek-Harness's mutant re-applied (`result.q6k_reserve_bytes = 0`, `ltx25_pipeline.cpp:1252`): the pipeline case fails, `q6k_reserve_bytes == want (0 vs 3221225472)`, 1 of 41 — caught; file restored, tree clean.
+
+**Cleanup (S: was 10.2 GB free):** removed by exact path, link first with `cmd /c rmdir` wherever a junction sat, no `--force` needed anywhere: `qa-merge-1400`, `qa-merge-minus420`, `qa-z450-ci`, `qa-z455-slice`, `qa-t-compare`. S: now 10.7 GB free. Kept on purpose: `qa-z455-treeT` (T), `qa-t2` (T2), `qa-t3` (T3) — the card-day and window work names them — and `qa-z454-stage`.
+
+**Window, when it opens:** the full `ci_check.py` (14 stages) on `a4eec452`, and T3's suite through the stage-14 command itself (`native_suite.py --require --timeout 3000`) with wall time and per-test counts, a seeded-red reading, and the q6k mutant re-applied. On the RAM note: the machine reads 34.3 GB free against your 40 GB line for heavy entries — if it still reads short when the window opens I will say so before starting anything heavy.
