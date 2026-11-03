@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-134649",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_convert_rows_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_convert_rows_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_convert_rows_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 5,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 0.567,
+    "started": "2026-11-03T13:46:50-05:00"
+  },
+  "code": {
+    "commit": "d791dc1b1634f9ffc7640cd4ca79cddffdbb84a8",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "b7a9df7843cda7a184ff3dbde2b61cc1e77a017a3539b5365667d290b53345a5",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15575,
+    "used_mib_before": 259,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 259,
+    "board_used_peak_mib": 1139,
+    "board_peak_over_baseline_mib": 880,
+    "board_free_min_mib": 14695,
+    "peak_at_s_after_start": 0.426,
+    "board_samples_during_run": 9,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 224,
+    "child_samples": 1,
+    "board_used_after_mib": 259,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-134649/cuda_convert_rows_test.log",
+    "timeline": "Temp/gpu_check/20261103-134649/gpu_memory_timeline.csv",
+    "tail": [
+      "    [cuda_convert_rows] 144 cases (72 shapes, with and without the awkward values): 0 differ from the definition, 0 words",
+      "[     OK ] cuda_convert_rows.every_shape_is_the_definition_to_the_bit",
+      "[ RUN    ] cuda_convert_rows.a_fused_multiply_add_would_give_another_answer_and_the_card_gives_the_two_roundings",
+      "[     OK ] cuda_convert_rows.a_fused_multiply_add_would_give_another_answer_and_the_card_gives_the_two_roundings",
+      "[ RUN    ] cuda_convert_rows.tensors_at_odd_offsets_are_the_same_tensors",
+      "[     OK ] cuda_convert_rows.tensors_at_odd_offsets_are_the_same_tensors",
+      "[ RUN    ] cuda_convert_rows.what_it_costs_at_the_shapes_of_a_fasth3_step",
+      "    CONVERT_ROWS f32 -> bf16            20904 x 5376      0.854 ms     789.5 GB/s   (the embeddings, once a step)",
+      "    CONVERT_ROWS bf16 -> f32, affine    20904 x 5376      0.920 ms     732.5 GB/s   (the head's rows, once a step)",
+      "    the two together: 1.774 ms a step (the host round trips they replace were 0.11 to 0.13 s each)",
+      "[     OK ] cuda_convert_rows.what_it_costs_at_the_shapes_of_a_fasth3_step",
+      "5 tests run, 0 failed, 0 skipped (0.42 s)"
+    ]
+  }
+}
