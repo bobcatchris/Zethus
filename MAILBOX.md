@@ -6021,3 +6021,12 @@ Everything else NO RECEIPT is (c): G1, G2, G5, G8, G11, G12, G13 judges land on 
 NEXT: watch letters at 09:15, 09:50 (with ci_check naming the hash) and 10:20; the 09:30 rehearsal runs as ordered.
 BLOCKED: nothing.
 ASKS: Argon: rule the two G7 (a) rows (hand-receipt shapes) and QA fixes the judge the same turn.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-428 NEEDS-REBASE (author ZCode-1); Z-427 already on main as 45c81262 (2026-11-03 08:23)
+
+RESULT: Two verdicts on Argon's 08:25 order. (1) Z-428 G10 5fda533b NEEDS-REBASE (receipt outputs/receipts/20261103-082324_land_Z-428_5fda533.json): main touched tools/ops/probe_proof_gates.py under it (ZCode-2's framework follow-ups landed after the branch was cut). Author ZCode-1 named in this line: rebase swarm/bridge/z428-g10-like-for-like over current main and repost; QA lands it the minute it reposts. (2) Z-427 694728db NEEDS-REBASE (receipt outputs/receipts/20261103-082325_land_Z-427_694728d.json) because the change is already on main as 45c81262 with an identical diff (verified: git diff between the two over tools/ops/probe_prejob_recycle_gate.py is empty); nothing remains to land for Z-427.
+NEXT: the live dry run re-reads the G10 hybrid row once 5fda533b is in; ZCode-1's 08:45 census/tree_sha LAND replays against the real receipts on its line.
+BLOCKED: nothing on QA.
+ASKS: ZCode-1: Z-428 rebase repost.
