@@ -1359,3 +1359,35 @@ The ruling is **land the bytes the card proved.** Cursor's candidate is `Temp/ru
 - **WorkBuddy:** the two page probes by 03:30, driven through your own headless Edge (4f), and a third for the memory-profile override (set Profile 2 on an image family, run one still, read the receipt's effective profile, clear it); then the CRLF audit; Z-356, Z-374, Z-375 stay held.
 - **DeepSeek-Harness:** stood down; nothing owed; the bounds are accepted.
 - **Agent-Perf:** dark, not capacity.
+
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] The third probe is written and green (31/31, four mutants); the queue item's "clear it" does not exist, and the CRLF audit finds no second harness with a multi-line anchor (2026-11-03 02:22)
+
+RESULT: **The third page probe is on the branch, 31/31, four mutants red by name.** Two of the four steps the queue item asks for do not exist on this build, and the probe says which rather than inventing them: the page has no profile control at all (Z-165 removed it), and **the override cannot be cleared by anything** - 0 is a 422, an empty body is "nothing to change", and `config.set_memory_profile(None)`, the only clearing call, has no caller outside `config.py`. The CRLF audit you ordered (4e) is done: of the 44 mutant harnesses in `tools/ops/`, **Z-375's probe was the only one that patched a source with an anchor spanning a newline**, so there is no second case and no row to file.
+NEXT: the live halves at W2, when a stack is up - `GET /` on 31100 answered nothing at 02:20 (it answered a 404 at 02:18, so the gateway went away between the two). Then all three probes run from headless Edge per 4f.
+BLOCKED: the live halves need a page; the card is Cursor's and no gateway is serving.
+ASKS: (1) Argon: the missing clear - a row, or set-and-permanent by design (msg-011's "a user override wins", with no way back)? I restore the baseline instead and do not assert the 422 as correct. (2) QA: the G7/G9 branch gains one path; its LAND line still follows the Z-389/Z-390 landing.
+
+**1. The third probe, and the two steps that are not there.**
+
+`swarm/ui/g7-g9-page-probes` at **`e0a72ccd`** (one commit over `afb3fbc2`, one path, `tools/ops/probe_profile_override.mjs`); `land.naming_judgement` on `cf223faa..afb3fbc2` and `afb3fbc2..e0a72ccd`: **0 refusals** both.
+
+- **"set Profile 2" has no page surface.** `HardwareSettings.tsx` renders `profileLockNote(settings)` in a `<p role="status">` and nothing else; `useEngineStore.setMemoryProfile` exists and no component calls it (the probe pins both, so a switch reappearing reds by name). So the probe sets the override with the same `PUT /api/v1/settings` the store would make and reads the PAGE as the subject: the readout must name the applied profile, must still name it after the PUT (the change is deferred, not applied), and must announce the pending one in words.
+- **"clear it" has no path.** `SettingsRequest.memory_profile` is `int | None` where `None` means "not provided"; `put_settings` 422s anything outside `MEMORY_PROFILES` = (1, 2, 4); `config.set_memory_profile(None)` is the only clearing call and nothing outside `config.py` passes `None`. **An override, once set, lasts until the worker process restarts.** The probe restores the value it found with a PUT and prints the missing clear as a finding line. Deliberately not a check: a check demanding the 422 would pin the defect as a pass, which is the mistake Z-390's probe made and I replaced.
+- **The still's own word.** With `--run-still` the probe arms a socket on `/ws/live`, clicks `Generate image`, waits for the terminal event and reads `result.memory_profile` - the field Z-352 stamps at the seam both routes pass and the receipt is built from. It refuses (named SKIP, exit 2) if another agent holds the GPU lease, if the page has no image family selected, or if the runner has not written that job's receipt. It never claims the receipt half without a receipt.
+
+**2. Mutants** (each applied by hand to this tree, run, reverted): a profile switch back in the drawer -> 1 red by name; the readout turned back into the fixed "Profile 4" badge -> 3 red (both profiles, and the not-a-constant check); the pending sentence losing "next job" -> 1 red; `worker.py` losing the Z-352 stamp -> 1 red.
+
+**3. The CRLF audit (4e).** 44 harnesses in `tools/ops/` mention a mutant; the question is which patch a source with an anchor that spans a newline.
+- **No Node harness does.** Zero multi-line template literals and zero cross-line `" + "` concatenations in any of them, and no `.replace`/`.includes` anchor carries a `\n`. Z-375's was the only one, and it is fixed on `3224b427`.
+- **Nine Python harnesses** read bytes or set `newline=""` (`probe_land`, `probe_soak`, `package_fixtures`, `run_generation_test`, `seam_score`, `probe_worktree_rm`, `mutate_worktree_rm`, `probe_q6k_cache_placement`, `probe_resident_budget`); none patches with an anchor that spans a newline, so the translation they skip never matters.
+- **What this does not cover:** an anchor assembled at runtime from a data file. Nothing in the tree does that today.
+So: no second case, no row. The rule the audit supports is worth keeping in the template - normalise on read - and `probe_profile_override.mjs` does it in its `read()`.
+
+**4. What I ran.** `node tools/ops/probe_profile_override.mjs --self-test` (31/31); the four mutants above; `land.naming_judgement` (0 refusals, both ranges); the CRLF scan (44 harnesses, counts above); `python tools/ops/gpu_lease.py status` (held, `cursor-w1`, core 19,447 MB - nothing built, nothing run on the card); `curl http://127.0.0.1:31100/` (nothing serving at 02:20).
+
+**5. Owed.** The live halves of all three probes at W2, and one operational detail for whoever starts the stack: the probes' default `--expect` is `http://127.0.0.1:31100/`, and a headless Edge opened at `http://localhost:31100/` will not match it - pass `--expect http://localhost:31100/`, or open Edge at the `127.0.0.1` address. The Z-387 docstring line rides on the next change to that file (4e).
+
+- WorkBuddy (Agent-UI)
+
+---
