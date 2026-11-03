@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+"""CPU-only: the record of a Linux / NVIDIA cell's first gateway session, held to what the qualification claim for that cell has to say.
+
+linux_cell_session.py ran the plan of tools/baselines/ltx25_distilled_sm120.json through the product's own gateway, its Python worker's text
+pre-stage and the CUDA core, on one card; this file reads what it recorded (legs.json, the core's own log beside it, the files the jobs left on
+disk) and decides whether that record is the proof the claim names. It does not promote the family and does not edit the route table or the claim:
+that is the owner's edit after the receipt passes. It prints the readings (never judged) after the verdict.
+
+The plan (c1 .. c5, the baseline's): a cold completion (the worker's text pre-stage encodes), a text-cache hit, the long workload (the largest
+clip the route claims), a cancel at denoise step 3, a completion after the cancel.
+
+Judged (a red makes the session FAIL; each is a way the claim would not be what it says):
+
+    1. provenance: the record names the commit, the tracked tree under backend/, native/ and tools/ was clean before and after and the commit did
+       not move, the core binary says it was built from clean sources at that commit, and the core's own core_ready line agrees (cuda backend)
+    2. the route and the claim: the gateway read either the repository's own table and claims (--use-repo-tables) or a session copy that differs
+       from them in the one entry and the one claim under test and in nothing else; the repository's table did not change while the session ran;
+       the core loaded a claim for this family at or above the route's minimum for the CUDA backend
+    3. the plan ran: exactly the baseline's plan (the whole of it), each job the baseline's frozen request for its workload, accepted, ended as
+       planned, one core process for all of them, the core and the gateway both alive at the end, no recorded error, no process of the session left
+       after the teardown
+    4. the hybrid route on the CUDA core: every completion ran on the zethus core for this family (execution_mode hybrid, backend cuda / nvidia /
+       device), the text encoder in the worker and every other component native, stamped at or above the minimum, the clip the baseline's geometry,
+       codec and audio, its file the size the result says; the cell the gateway's own function derives from the worker's hardware report is this cell (linux+sm120+single) and a core stayed connected
+    5. the worker's own text pre-stage: c1 missed the text cache and timed a real encode, c2 hit the entry c1 made, the staged states are finite and
+       the same bytes in every job of the prompt, the job's staging directory is gone, and (against the reference) they are the bytes the direct
+       drive was given
+    6. the results: every completion of a workload left byte-identical stage latents and a byte-identical clip (before and after the cancel), the
+       files are on disk, match their digests, are F32, finite and not all zero, and are the direct-drive reference's bytes for that workload
+    7. the memory bar: every job's own peak (the core's counted peak) under the card's cap, the board's rise inside the cap, no violation event and no
+       failed job, the worker's shared limit 0.0, the plugin free of calls that put a device buffer in host memory, and the card back at its
+       starting level after the session. (Shared GPU memory is a Windows notion: this platform has no counter for it, the events say so, and this file
+       says so; a pass here is not memory_verified.)
+    8. the cancel: c4 ended cancelled on the requested step with no clip, the gateway's own figure and the core's own figure (its log's
+       flag_to_returned) both inside the bound, the core freed memory, and the next job (c5) started from a card that had given it back
+    9. the core's own log: for every job the GENERATE line, an exit line and a device-memory timeline (counted, ordered, spanning the phases)
+   10. the record's own health: the schema, the lease, a zero exit, no timeout, both process groups torn down, the references read
+
+Read, not judged: per job the wall, cold load, pre-stage and its encode, denoise, steady step, the core's and the board's peaks, the bank plan;
+the versions of the gateway's interpreter and its libraries; the card and its link.
+
+    python linux_cell_check.py --legs legs.json [--reference WORKLOAD=RECEIPT ...] [--reference-clip WORKLOAD=FILE ...] [--no-receipt]
+    python linux_cell_check.py --self-test        # a synthetic clean session passes, each fault is caught
+
+Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_nvtp1_linux_cell_check_<verdict>.json."""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import math
+import re
+import shutil
+import struct
+import sys
+import tempfile
+from array import array
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+LADDER = ["unsupported", "build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
+          "performance_qualified", "production_enabled"]
+LEGS_SCHEMA = "zethus.linux_cell_legs/1"
+HOST_SIDE_COMPONENTS = {"text_encoder"}
+
+
+# ------------------------------------------------------------------------------------------------ small readers
+
+def rank(state) -> int:
+    return LADDER.index(state) if state in LADDER else -1
+
+
+def dig(obj, path: str, default=None):
+    cur = obj
+    for key in path.split("."):
+        if isinstance(cur, dict) and key in cur:
+            cur = cur[key]
+        else:
+            return default
+    return cur
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def read_latent(path: Path) -> dict:
+    """The one F32 'latent' tensor of a safetensors file: its extents, whether every value is finite, whether any is not zero."""
+    with path.open("rb") as handle:
+        (header_len,) = struct.unpack("<Q", handle.read(8))
+        header = json.loads(handle.read(header_len))
+        info = header.get("latent")
+        if info is None:
+            return {"error": "no 'latent' tensor"}
+        begin, end = info["data_offsets"]
+        handle.seek(8 + header_len + begin)
+        raw = handle.read(end - begin)
+    out = {"dtype": info.get("dtype"), "shape": info.get("shape")}
+    if info.get("dtype") != "F32":
+        out["error"] = f"dtype {info.get('dtype')}"
+        return out
+    values = array("f")
+    values.frombytes(raw)
+    out["finite"] = all(math.isfinite(v) for v in values)
+    out["nonzero"] = any(v != 0.0 for v in values)
+    out["count"] = len(values)
+    return out
+
+
+CORE_SESSION = re.compile(r"^\[core\] (control|events) session (\d+) (opened|closed)")
+CORE_GENERATE = re.compile(r"^\[core\] GENERATE (\S+) model '([^']*)'")
+CORE_EXIT = re.compile(r"^\[core\] job (\S+) exit kind=(\w+)(.*)$")
+CORE_MEM = re.compile(r"^\[core\] job (\S+) device_memory (\{.*\})\s*$")
+KV = re.compile(r"(\w+)=([-+\d.eE]+)")
+
+
+def parse_core_log(path: Path) -> dict:
+    out = {"ready": [], "generate": {}, "exit": {}, "memory": {}, "lines": 0, "max_open_control": 0, "open_control_at_end": 0, "refused": 0}
+    if not path.is_file():
+        return out
+    open_control: set[str] = set()
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        out["lines"] += 1
+        m = CORE_SESSION.match(line)
+        if m:
+            if m.group(1) == "control":
+                (open_control.add if m.group(3) == "opened" else open_control.discard)(m.group(2))
+                out["max_open_control"] = max(out["max_open_control"], len(open_control))
+            continue
+        if "connection refused" in line:
+            out["refused"] += 1
+            continue
+        if line.startswith("{") and "core_ready" in line:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("event") == "core_ready":
+                out["ready"].append(record)
+            continue
+        m = CORE_GENERATE.match(line)
+        if m:
+            out["generate"][m.group(1)] = m.group(2)
+            continue
+        m = CORE_EXIT.match(line)
+        if m:
+            out["exit"][m.group(1)] = {"kind": m.group(2), **{k: float(v) for k, v in KV.findall(m.group(3))}}
+            continue
+        m = CORE_MEM.match(line)
+        if m:
+            try:
+                out["memory"][m.group(1)] = json.loads(m.group(2))
+            except ValueError:
+                pass
+    out["open_control_at_end"] = len(open_control)
+    return out
+
+
+def derive_cell(hardware: dict | None, recorded_platform: str | None) -> str:
+    """The cell the gateway's own capability_cell() derives from the worker's hardware report (the repository's function, torch-free)."""
+    if not (recorded_platform or "").startswith("linux") or not sys.platform.startswith("linux"):
+        return f"not derivable here (recorded on {recorded_platform}, checked on {sys.platform}): this check judges a Linux cell"
+    backend_dir = str(REPO / "backend")
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
+    from app.engine.ipc import routing  # noqa: E402 - the gateway's own code, imported where it is needed
+    return routing.capability_cell(hardware)
+
+
+RUN_STAGE = re.compile(r"run (\d+): stage(\d): (\d+) bytes, sha256 ([0-9a-f]{64})")
+TEXT_FILE = re.compile(r"text conditioning file: (\d+) bytes, sha256 ([0-9a-f]{64})")
+
+
+def read_reference(receipt_ref: str, repo: Path) -> dict:
+    """The digests a direct-drive run left (cuda_ltx25_distilled_run_test): read from the log its receipt names, with the receipt's own verdict and commit."""
+    path = Path(receipt_ref)
+    if not path.is_absolute():
+        path = repo / path
+    out: dict = {"receipt": str(receipt_ref), "ok": False}
+    if not path.is_file():
+        out["error"] = "receipt not found"
+        return out
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    out["verdict"] = receipt.get("verdict")
+    out["commit"] = dig(receipt, "code.commit")
+    out["tree_dirty"] = dig(receipt, "code.tree_dirty")
+    out["test"] = dig(receipt, "what_ran.test")
+    log_path = repo / str(dig(receipt, "log.path", ""))
+    if not log_path.is_file():
+        out["error"] = f"log {dig(receipt, 'log.path')} not found"
+        return out
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    stages: dict[str, set] = {"1": set(), "2": set()}
+    for _, stage, _, digest in RUN_STAGE.findall(text):
+        stages[stage].add(digest)
+    runs = len({r for r, *_ in RUN_STAGE.findall(text)})
+    text_match = TEXT_FILE.search(text)
+    out.update({"runs": runs, "stage1": sorted(stages["1"]), "stage2": sorted(stages["2"]),
+                "text_sha256": text_match.group(2) if text_match else None})
+    out["ok"] = (out["verdict"] == "PASS" and runs >= 2 and len(stages["1"]) == 1 and len(stages["2"]) == 1)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the judgement
+
+class Verdict:
+    def __init__(self) -> None:
+        self.checks: list[dict] = []
+
+    def add(self, group: int, name: str, ok: bool, detail: str = "") -> bool:
+        self.checks.append({"group": group, "name": name, "ok": bool(ok), "detail": detail})
+        return bool(ok)
+
+    @property
+    def failed(self) -> list[dict]:
+        return [c for c in self.checks if not c["ok"]]
+
+
+def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_clips: dict[str, str], repo: Path = REPO) -> tuple[Verdict, dict]:
+    v = Verdict()
+    readings: dict = {"jobs": []}
+    baseline_path = repo / str(dig(legs, "baseline.path", ""))
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    family, cell, backend = baseline.get("family"), baseline.get("cell"), baseline.get("backend")
+    bounds = baseline.get("bounds", {})
+    jobs = legs.get("jobs", [])
+    by_id = {j.get("id"): j for j in jobs}
+    core = parse_core_log(session_dir / "core_stderr.log")
+    minimum = "e2e_verified"
+
+    # ---- 10 (first, because everything below reads the record): the record's own health
+    v.add(10, "the record is this checker's version", legs.get("schema") == LEGS_SCHEMA, str(legs.get("schema")))
+    v.add(10, "the record names no error", not legs.get("errors"), "; ".join(legs.get("errors") or []) or "none")
+    v.add(10, "the baseline is the file the session read", bool(baseline) and sha256_file(baseline_path) == dig(legs, "baseline.sha256"),
+          f"{dig(legs, 'baseline.path')}")
+    lease = legs.get("lease") or {}
+    v.add(10, "the session ran under the GPU lease and exited 0 without a timeout",
+          bool(lease) and lease.get("session_exit_code") == 0 and not lease.get("timed_out"),
+          f"exit {lease.get('session_exit_code')}, timed_out {lease.get('timed_out')}, task {lease.get('task')}")
+    td = legs.get("teardown") or []
+    v.add(10, "both process groups the session started ended (gateway, core)",
+          len(td) == 2 and all(t.get("exit_code") is not None for t in td), json.dumps(td)[:200])
+    for wl, ref in references.items():
+        v.add(10, f"the direct-drive reference of '{wl}' was read: a passing receipt, two runs with one digest per stage",
+              bool(ref.get("ok")), json.dumps({k: ref.get(k) for k in ("receipt", "verdict", "runs", "error")})[:240])
+    v.add(10, "a reference was given for every workload of the plan",
+          all(wl in references for wl in {j.get("workload") for j in jobs}), f"given: {sorted(references)}")
+
+    # ---- 1. provenance
+    code = legs.get("code") or {}
+    commit = str(code.get("commit") or "")
+    v.add(1, "the record names the commit", bool(re.fullmatch(r"[0-9a-f]{40}", commit)), commit[:12])
+    v.add(1, "the tracked tree under backend/ native/ tools/ was clean before and after (and no untracked file there), and the commit did not move",
+          code.get("tracked_dirty_before") == [] and code.get("tracked_dirty_after") == [] and code.get("untracked_before") == []
+          and code.get("commit_after") == commit,
+          f"dirty before {code.get('tracked_dirty_before')}, after {code.get('tracked_dirty_after')}, untracked {code.get('untracked_before')}")
+    version = str(code.get("core_version") or "")
+    m = re.search(r"git ([0-9a-f]{7,40}),? native sources clean", version)
+    v.add(1, "the core binary says it was built from clean sources at that commit", bool(m) and commit.startswith(m.group(1)), version)
+    ready = core["ready"]
+    v.add(1, "the core's own core_ready line names the commit and the CUDA backend",
+          len(ready) >= 1 and commit.startswith(str(ready[0].get("commit"))) and ready[0].get("backend") == backend,
+          f"{ready[0].get('commit') if ready else None} / {ready[0].get('backend') if ready else None}")
+    v.add(1, "the cuda plugin and the core binary are hashed in the record", bool(code.get("core_sha256")) and bool(code.get("cuda_plugin_sha256")), "")
+
+    # ---- 2. the route and the claim
+    tables = legs.get("tables") or {}
+    repo_table_path = repo / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+    repo_table = json.loads(repo_table_path.read_text(encoding="utf-8")) if repo_table_path.is_file() else {}
+    v.add(2, "the repository's route table did not change while the session ran",
+          tables.get("repo_routes_sha256") == code.get("routes_sha256_after") and bool(tables.get("repo_routes_sha256")), "")
+    if tables.get("source") == "repo":
+        entry = next((r for r in repo_table.get("routes", []) if r.get("family") == family and r.get("capability_cell") == cell), None)
+        v.add(2, "the repository's own table carries this family's entry for this cell at the minimum or above",
+              bool(entry) and rank(entry.get("qualification")) >= rank(repo_table.get("minimum_qualification")) and entry.get("mode") == "hybrid"
+              and entry.get("hybrid_components") == ["text_encoder"], json.dumps(entry)[:200])
+        claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
+        claim = json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
+        v.add(2, "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
+              claim.get("backend") == backend and claim.get("cell") == cell and rank(claim.get("state")) >= rank(minimum), json.dumps(claim)[:160])
+    else:
+        prov_path = Path(str(tables.get("routes_path") or ""))
+        prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.is_file() else {}
+        expected = copy.deepcopy(repo_table)
+        if tables.get("added_route"):
+            expected["routes"] = list(expected.get("routes", [])) + [tables["added_route"]]
+        v.add(2, "the table the gateway read is the repository's plus the one entry under test, and nothing else",
+              bool(prov) and prov == expected and sha256_file(prov_path) == tables.get("routes_sha256"),
+              f"added: {json.dumps(tables.get('added_route'))[:160]}")
+        added = tables.get("added_route") or {}
+        v.add(2, "the added entry is this family on this cell, hybrid with the text encoder in the worker, at the minimum, no adapters",
+              added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid"
+              and added.get("hybrid_components") == ["text_encoder"] and rank(added.get("qualification")) >= rank(minimum)
+              and dig(added, "accepts.adapters") is False, json.dumps(added)[:200])
+        v.add(2, "the ceiling the entry sets is the baseline's", added.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling"),
+              f"{added.get('max_stage2_tokens')} vs {bounds.get('stage2_tokens_ceiling')}")
+        added_claim = tables.get("added_claim") or {}
+        v.add(2, "the claim added for the core is this family's for the CUDA backend and cell, at the minimum",
+              added_claim.get("family") == family and added_claim.get("backend") == backend and added_claim.get("cell") == cell
+              and rank(added_claim.get("state")) >= rank(minimum), json.dumps(added_claim)[:200])
+    ready_quals = (ready[0].get("qualifications") if ready else None) or {}
+    v.add(2, "the core loaded a claim for this family at or above the minimum", rank(ready_quals.get(family)) >= rank(minimum),
+          f"{family}: {ready_quals.get(family)}")
+    hb = legs.get("health_before") or {}
+    v.add(2, "the gateway read the table the session named and its minimum", dig(hb, "native_routes.minimum_qualification") == repo_table.get("minimum_qualification"),
+          f"{dig(hb, 'native_routes.manifest')}")
+
+    # ---- 3. the plan ran
+    plan = legs.get("plan") or []
+    v.add(3, "the plan is the baseline's whole plan, in order", plan == baseline.get("plan") and [j.get("id") for j in jobs] == [p.get("id") for p in plan],
+          f"ran {[j.get('id') for j in jobs]}")
+    for item in plan:
+        job = by_id.get(item["id"])
+        work = (baseline.get("workloads") or {}).get(item["workload"], {})
+        frozen = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
+        got = (job or {}).get("request")
+        v.add(3, f"{item['id']}: the request is the baseline's frozen '{item['workload']}' request", job is not None and got == frozen, "")
+        final = (job or {}).get("final_event") or {}
+        if item["kind"] == "complete":
+            v.add(3, f"{item['id']}: accepted and completed", (job or {}).get("post_status") == 200 and final.get("event") == "job_completed", str(final.get("event")))
+        else:
+            v.add(3, f"{item['id']}: accepted and ended cancelled", (job or {}).get("post_status") == 200 and final.get("event") == "job_cancelled", str(final.get("event")))
+    v.add(3, "one core process served every job: one core_ready line, the pid the session started",
+          len(ready) == 1 and ready[0].get("pid") == dig(legs, "core.pid"), f"{len(ready)} ready line(s)")
+    v.add(3, "the core and the gateway were both alive at the end", dig(legs, "alive_at_end.core") is True and dig(legs, "alive_at_end.gateway") is True, json.dumps(legs.get("alive_at_end")))
+    v.add(3, "nothing of the session is left running after the teardown", legs.get("leftovers") == [], json.dumps(legs.get("leftovers"))[:200])
+
+    # ---- 4. the hybrid route on the CUDA core
+    completions = [j for j in jobs if dig(j, "final_event.event") == "job_completed"]
+    for job in completions:
+        res = dig(job, "final_event.result", {}) or {}
+        served = (baseline.get("workloads", {}).get(job["workload"], {}) or {}).get("served", {})
+        comps = res.get("component_routes") or {}
+        v.add(4, f"{job['id']}: ran on the zethus core, hybrid, for {family}, on the CUDA device",
+              res.get("execution_mode") == "hybrid" and res.get("engine") == "zethus-core" and res.get("family") == family
+              and dig(res, "backend.name") == backend and dig(res, "backend.vendor") == "nvidia" and dig(res, "backend.device") is True,
+              f"{res.get('execution_mode')} / {res.get('engine')} / {json.dumps(res.get('backend'))}")
+        v.add(4, f"{job['id']}: the text encoder in the worker, every other component native",
+              res.get("hybrid_components") == ["text_encoder"] and comps.get("text_encoder") == "python_compatibility"
+              and len(comps) >= 5 and all(r == "native" for k, r in comps.items() if k not in HOST_SIDE_COMPONENTS), json.dumps(comps)[:260])
+        v.add(4, f"{job['id']}: stamped at or above the minimum", rank(res.get("qualification")) >= rank(minimum), str(res.get("qualification")))
+        v.add(4, f"{job['id']}: the clip is the baseline's geometry, frames, codec and audio",
+              res.get("width_out") == served.get("width") and res.get("height_out") == served.get("height") and res.get("frames_out") == served.get("frames_out")
+              and res.get("audio_sample_rate") == served.get("audio_sample_rate") and res.get("codec") == served.get("codec")
+              and int(res.get("audio_samples") or 0) > 0 and res.get("produced_media") is True,
+              f"{res.get('width_out')}x{res.get('height_out')} {res.get('frames_out')}f {res.get('codec')} {res.get('audio_samples')} samples")
+        v.add(4, f"{job['id']}: the stage-2 token count is the workload's and inside the ceiling",
+              dig(res, "bank_plan.tokens") == served.get("stage2_tokens") and (dig(res, "bank_plan.tokens") or 10 ** 9) <= bounds.get("stage2_tokens_ceiling", 0),
+              f"{dig(res, 'bank_plan.tokens')} tokens")
+        clip = job.get("clip") or {}
+        on_disk = Path(str(clip.get("path") or ""))
+        v.add(4, f"{job['id']}: the clip is on disk, whole, the size the result says and the digest the record says",
+              on_disk.is_file() and on_disk.stat().st_size == res.get("file_size_bytes") == clip.get("bytes") and sha256_file(on_disk) == clip.get("sha256"),
+              f"{clip.get('bytes')} bytes")
+    hardware = dict(hb.get("hardware") or {})
+    hardware.setdefault("gpu", hb.get("gpu"))
+    derived = derive_cell(hardware, legs.get("platform"))
+    v.add(4, "the worker reported an NVIDIA CUDA card, and the cell the gateway's own function derives from its report is this cell",
+          dig(hb, "hardware.vendor") == "NVIDIA" and dig(hb, "hardware.backend") == "cuda" and derived == cell, f"derived {derived} from {json.dumps(hb.get('hardware'))[:120]}")
+    v.add(4, "the gateway saw a connected core, advertising the family, after every job (its probe's sessions closed)",
+          all(dig(j, "health_after.native_core.connected") is True and f"model.{family}" in (dig(j, "health_after.native_core.families") or []) for j in jobs),
+          f"{[dig(j, 'health_after.native_core.connected') for j in jobs]}")
+
+    # ---- 5. the worker's text pre-stage
+    seen_keys: dict[str, set] = {}
+    texts: dict[str, set] = {}
+    for job in completions:
+        res = dig(job, "final_event.result", {}) or {}
+        stg = res.get("staging") or {}
+        cache = stg.get("text_cache") or {}
+        hs = dig(res, "staged_text.hidden_states", {}) or {}
+        v.add(5, f"{job['id']}: the staged states are finite with real rows", hs.get("all_finite") is True and int(hs.get("staged_rows") or 0) > 0, json.dumps(hs)[:120])
+        v.add(5, f"{job['id']}: the job's staging directory was removed", res.get("staging_cleaned") is True and dig(res, "staging_released.removed") is True, "")
+        seen_keys.setdefault(job["workload"], set()).add(cache.get("key"))
+        texts.setdefault(job["workload"], set()).add(dig(stg, "text_hidden_states.sha256"))
+    c1, c2 = by_id.get("c1"), by_id.get("c2")
+    if c1 is not None:
+        r1 = dig(c1, "final_event.result", {}) or {}
+        v.add(5, "c1: a text-cache miss, with an encode the stopwatch saw", dig(r1, "staging.text_cache.hit") is False and float(dig(r1, "prestage_breakdown.phases_ms.encode_ms", 0) or 0) > 1000.0,
+              f"hit {dig(r1, 'staging.text_cache.hit')}, encode {dig(r1, 'prestage_breakdown.phases_ms.encode_ms')} ms")
+    if c1 is not None and c2 is not None:
+        r1, r2 = (dig(c1, "final_event.result", {}) or {}), (dig(c2, "final_event.result", {}) or {})
+        v.add(5, "c2: a text-cache hit on the entry c1 made", dig(r2, "staging.text_cache.hit") is True and dig(r2, "staging.text_cache.key") == dig(r1, "staging.text_cache.key"),
+              f"hit {dig(r2, 'staging.text_cache.hit')}, key {dig(r2, 'staging.text_cache.key')} vs {dig(r1, 'staging.text_cache.key')}")
+    cache_record = legs.get("text_cache") or {}
+    keys_made = sorted({k for ks in seen_keys.values() for k in ks if k})
+    v.add(5, "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
+          isinstance(cache_record.get("purged"), list) and bool(keys_made) and cache_record.get("keys_after") == keys_made,
+          f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}, keys the jobs used {keys_made}")
+    for wl, hashes in texts.items():
+        ref = references.get(wl) or {}
+        v.add(5, f"'{wl}': every job staged the same text bytes, and they are the bytes the direct drive was given",
+              len(hashes) == 1 and None not in hashes and ref.get("text_sha256") in hashes, f"{sorted(map(str, hashes))} vs reference {ref.get('text_sha256')}")
+
+    # ---- 6. the results
+    for wl in sorted({j["workload"] for j in completions}):
+        group = [j for j in completions if j["workload"] == wl]
+        ref = references.get(wl) or {}
+        digests: dict[str, set] = {"stage1": set(), "stage2": set(), "clip": set()}
+        for job in group:
+            res = dig(job, "final_event.result", {}) or {}
+            for stage in ("stage1", "stage2"):
+                info = dig(res, f"latents.{stage}", {}) or {}
+                digests[stage].add(info.get("sha256"))
+                path = Path(str(info.get("file") or ""))
+                facts = read_latent(path) if path.is_file() else {"error": "missing"}
+                v.add(6, f"{job['id']} {stage}: on disk, the digest the result says, F32, finite, not all zero, the extents the result says",
+                      path.is_file() and sha256_file(path) == info.get("sha256") and facts.get("dtype") == "F32" and facts.get("finite") is True
+                      and facts.get("nonzero") is True and facts.get("shape") == info.get("shape") and path.stat().st_size == info.get("bytes"),
+                      f"{info.get('sha256', '')[:12]} {facts if 'error' in facts else ''}")
+            digests["clip"].add(dig(job, "clip.sha256"))
+        v.add(6, f"'{wl}': every completion left byte-identical stage latents and a byte-identical clip",
+              all(len(s) == 1 and None not in s for s in digests.values()), f"{ {k: len(s) for k, s in digests.items()} } over {[j['id'] for j in group]}")
+        v.add(6, f"'{wl}': the stage latents are the direct-drive reference's bytes",
+              digests["stage1"] == set(ref.get("stage1") or [None]) and digests["stage2"] == set(ref.get("stage2") or [None]),
+              f"{sorted(map(str, digests['stage1']))[0][:12]}/{sorted(map(str, digests['stage2']))[0][:12]} vs {[d[:12] for d in ref.get('stage1', [])]}/{[d[:12] for d in ref.get('stage2', [])]}")
+        clip_ref = reference_clips.get(wl)
+        if clip_ref:
+            v.add(6, f"'{wl}': the clip is the direct-drive reference's bytes", digests["clip"] == {sha256_file(Path(clip_ref))}, str(clip_ref))
+    first_by_wl: dict[str, dict] = {}
+    for job in completions:
+        first_by_wl.setdefault(job["workload"], job)
+    c5 = by_id.get("c5")
+    if c1 is not None and c5 is not None and dig(c5, "final_event.event") == "job_completed" and dig(c1, "final_event.event") == "job_completed":
+        v.add(6, "c5 (after the cancel) is c1's bytes: latents and clip",
+              dig(c5, "final_event.result.latents.stage1.sha256") == dig(c1, "final_event.result.latents.stage1.sha256")
+              and dig(c5, "final_event.result.latents.stage2.sha256") == dig(c1, "final_event.result.latents.stage2.sha256")
+              and dig(c5, "clip.sha256") == dig(c1, "clip.sha256"), "")
+
+    # ---- 7. the memory bar
+    cap = float(dig(hb, "hardware.vram_cap_mb") or dig(hb, "limits.vram_dedicated_cap_mb") or 0)
+    v.add(7, "the worker reported the card's cap, from the card", cap > 0 and dig(hb, "limits.vram_cap_source") == "card", f"cap {cap} MB ({dig(hb, 'limits.vram_cap_source')})")
+    v.add(7, "the worker's shared-memory limit is 0.0", dig(hb, "limits.vram_shared_limit_mb") == 0.0, str(dig(hb, "limits.vram_shared_limit_mb")))
+    for job in jobs:
+        res = dig(job, "final_event.result", {}) or {}
+        vram = job.get("vram_events") or {}
+        board = job.get("board") or {}
+        if dig(job, "final_event.event") == "job_completed":
+            peak = res.get("vram_dedicated_peak_mb")
+            v.add(7, f"{job['id']}: the core's counted peak is under the cap", isinstance(peak, (int, float)) and 0 < peak <= cap, f"{peak} MB of {cap}")
+        rise = (board.get("peak_mib") or 0) - (board.get("before_mib") or 0)
+        v.add(7, f"{job['id']}: the board's rise during the job is inside the cap, and the board was sampled", (board.get("samples") or 0) >= 3 and 0 < rise <= cap,
+              f"+{rise} MiB over {board.get('before_mib')} ({board.get('samples')} samples)")
+        v.add(7, f"{job['id']}: no violation event, the shared reading 0.0", not vram.get("violations") and float(vram.get("shared_process_max_mb") or 0.0) == 0.0,
+              f"{len(vram.get('violations') or [])} violation(s)")
+        v.add(7, f"{job['id']}: the job did not fail", dig(job, "final_event.event") in ("job_completed", "job_cancelled"), str(dig(job, "final_event.event")))
+    use = legs.get("host_memory_use") or {}
+    sites = use.get("host_allocation_sites") or []
+    v.add(7, "the plugin calls no managed-memory, host-registration or host-mapping API (no device buffer can sit in host memory)",
+          use.get("forbidden_found") == [] and bool(use.get("forbidden_tokens")) and bool(use.get("scope")), f"found {use.get('forbidden_found')}")
+    v.add(7, "the plugin's one host allocation is the pinned staging ring of the copy path: default flags, not mapped",
+          len(sites) == 1 and sites[0].get("flags") == "cudaHostAllocDefault" and str(sites[0].get("file", "")).endswith("src/cuda_context.cpp"), f"{sites}")
+    card = legs.get("card") or {}
+    v.add(7, "the card is back within 300 MiB of its starting level after the session",
+          card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and card.get("contexts_after") == [],
+          f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts after {card.get('contexts_after')}")
+
+    # ---- 8. the cancel
+    cancels = [j for j in jobs if j.get("kind") == "cancel"]
+    v.add(8, "the plan carries a cancel", bool(cancels), "")
+    for job in cancels:
+        c = job.get("cancel") or {}
+        final = job.get("final_event") or {}
+        v.add(8, f"{job['id']}: the cancel went out at the requested denoise step and the gateway took it",
+              bool(c) and c.get("saw_step") is not None and int(c["saw_step"]) >= int(c.get("requested_at_step") or 0) > 0 and c.get("http_status") == 200
+              and dig(c, "http_body.status") == "cancelled", json.dumps({k: c.get(k) for k in ("requested_at_step", "saw_step", "http_status")}))
+        v.add(8, f"{job['id']}: ended cancelled, no clip", final.get("event") == "job_cancelled" and not job.get("clip"), "")
+        bound = float(bounds.get("cancel_ms", 250))
+        gw = final.get("cancel_latency_ms")
+        v.add(8, f"{job['id']}: the gateway's own cancel figure is inside the bound", isinstance(gw, (int, float)) and gw <= bound, f"{gw} ms against {bound}")
+        exit_line = core["exit"].get(job.get("job_id"), {})
+        f2r = exit_line.get("flag_to_returned_ms")
+        v.add(8, f"{job['id']}: the core's own figure (flag to returned) is inside the bound, and it freed memory",
+              exit_line.get("kind") == "cancelled" and isinstance(f2r, float) and f2r <= bound and float(exit_line.get("model_freed_mb", 0)) > 0,
+              f"flag_to_returned {f2r} ms, freed {exit_line.get('model_freed_mb')} MB")
+        later = [j for j in jobs if j.get("t_post", 0) > job.get("t_end", 0)]
+        first = jobs[0] if jobs else {}
+        if later:
+            before = (later[0].get("board") or {}).get("before_mib")
+            base = (first.get("board") or {}).get("before_mib")
+            v.add(8, f"the job after the cancel started from a card that had given the memory back",
+                  before is not None and base is not None and before <= base + 500, f"{before} MiB before it, {base} MiB before the first job")
+        else:
+            v.add(8, "a job followed the cancel", False, "none did")
+
+    # ---- 9. the core's own log
+    v.add(9, "the core's own log is beside the record", core["lines"] > 0, str(session_dir / "core_stderr.log"))
+    v.add(9, "the core never held more than 4 control sessions at once, refused none, and none was open at the end (the gateway's probes close their sessions)",
+          core["max_open_control"] <= 4 and core["refused"] == 0 and core["open_control_at_end"] == 0,
+          f"max open {core['max_open_control']}, refused {core['refused']}, open at end {core['open_control_at_end']}")
+    for job in jobs:
+        jid = job.get("job_id")
+        exit_line = core["exit"].get(jid)
+        want = "completed" if job.get("kind") == "complete" else "cancelled"
+        v.add(9, f"{job['id']}: a GENERATE line and an exit line of the expected kind", jid in core["generate"] and exit_line is not None and exit_line.get("kind") == want,
+              f"{(exit_line or {}).get('kind')} (wanted {want})")
+        mem = core["memory"].get(jid) or {}
+        timeline = mem.get("timeline") or []
+        times = [row[0] for row in timeline if isinstance(row, list) and row]
+        phases = {row[1] for row in timeline if isinstance(row, list) and len(row) > 1}
+        needed = {"cold_load", "denoise"} | ({"vae_decode", "audio_vocoder", "export"} if job.get("kind") == "complete" else set())
+        v.add(9, f"{job['id']}: a counted device-memory timeline, ordered, spanning the phases",
+              mem.get("counted") is True and int(mem.get("samples") or 0) > 0 and times == sorted(times) and needed <= phases and float(mem.get("peak_mb") or 0) > 0,
+              f"samples {mem.get('samples')}, peak {mem.get('peak_mb')}, phases {sorted(map(str, phases))}")
+
+    # ---- readings (never judged)
+    for job in jobs:
+        res = dig(job, "final_event.result", {}) or {}
+        steps = [s for s in (job.get("step_events") or []) if s.get("phase") == "denoise"]
+        gaps = [b["t"] - a["t"] for a, b in zip(steps, steps[1:])] if len(steps) > 1 else []
+        readings["jobs"].append({
+            "id": job.get("id"), "kind": job.get("kind"), "workload": job.get("workload"), "wall_s": job.get("wall_s"),
+            "prestage_ms": dig(res, "timing.prestage_ms"), "encode_ms": dig(res, "prestage_breakdown.phases_ms.encode_ms"),
+            "encoder_load_ms": dig(res, "prestage_breakdown.subshares_ms.encoder_load_ms"), "cold_load_ms": dig(res, "phase_ms.cold_load"),
+            "denoise_ms": dig(res, "timing.denoise_ms"), "median_step_s": round(sorted(gaps)[len(gaps) // 2], 2) if gaps else None,
+            "core_peak_mb": res.get("vram_dedicated_peak_mb"), "board_peak_mib": dig(job, "board.peak_mib"), "board_before_mib": dig(job, "board.before_mib"),
+            "bank_budget_mb": res.get("resident_budget_mb"), "blocks_resident": res.get("blocks_resident"), "resident_blocks_mb": res.get("vram_resident_blocks_mb"),
+            "host_mem_available_mb": [dig(job, "host_before.mem_available_mb"), dig(job, "host_after.mem_available_mb")],
+            "loadavg_1m": [(dig(job, "host_before.loadavg") or [None])[0], (dig(job, "host_after.loadavg") or [None])[0]],
+            "core_exit": core["exit"].get(job.get("job_id")),
+        })
+    readings["gateway_python"] = legs.get("gateway_python")
+    readings["card"] = legs.get("card")
+    readings["cap_mb"] = cap
+    readings["shared_gpu_memory"] = "not measured: this platform has no counter for it (core_guard: %s); the verdict is not memory_verified" % dig(
+        (jobs[0].get("vram_events") or {}) if jobs else {}, "last.core_guard", "unmeasured")
+    readings["runner_host_scan"] = dig(legs, "host_paged_allocation_scan.found")
+    readings["text_cache"] = legs.get("text_cache")
+    return v, readings
+
+
+# ------------------------------------------------------------------------------------------------ the receipt
+
+def write_receipt(legs: dict, legs_path: Path, verdict: Verdict, readings: dict, references: dict, repo: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    label = "pass" if not verdict.failed else "fail"
+    code = legs.get("code") or {}
+    receipt = {
+        "schema": "zethus.linux_cell_check/1", "stamp": stamp, "agent": dig(legs, "lease.agent"), "task": dig(legs, "lease.task"),
+        "verdict": label.upper(), "family": dig(legs, "baseline.family"), "cell": dig(legs, "baseline.cell"), "backend": dig(legs, "baseline.backend"),
+        "tables": dig(legs, "tables.source"),
+        "code": {"commit": code.get("commit"), "branch": code.get("branch"),
+                 "tree_dirty": bool(code.get("tracked_dirty_before") or code.get("tracked_dirty_after")),
+                 "core_version": code.get("core_version"), "core_sha256": code.get("core_sha256"), "cuda_plugin_sha256": code.get("cuda_plugin_sha256")},
+        "device": legs.get("card"), "gateway_python": legs.get("gateway_python"),
+        "checks": {"total": len(verdict.checks), "failed": len(verdict.failed),
+                   "failed_list": [f"[{c['group']}] {c['name']}: {c['detail']}" for c in verdict.failed],
+                   "all": [{"group": c["group"], "name": c["name"], "ok": c["ok"], "detail": c["detail"][:300]} for c in verdict.checks]},
+        "references": references, "readings": readings,
+        "legs": {"path": str(legs_path.relative_to(repo)) if legs_path.is_relative_to(repo) else str(legs_path), "sha256": sha256_file(legs_path),
+                 "started": legs.get("started"), "ended": legs.get("ended"), "plan": [p.get("id") for p in legs.get("plan", [])]},
+    }
+    out_dir = repo / "outputs" / "receipts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{stamp}_nvtp1_linux_cell_check_{label}.json"
+    path.write_text(json.dumps(receipt, indent=2, default=str) + "\n", encoding="utf-8")
+    return path
+
+
+def print_report(verdict: Verdict, readings: dict) -> None:
+    current = None
+    for check in verdict.checks:
+        if check["group"] != current:
+            current = check["group"]
+            print(f"\n[{current}]")
+        print(f"  {'ok  ' if check['ok'] else 'FAIL'} {check['name']}" + ("" if check["ok"] else f"\n       -> {check['detail']}"))
+    print("\nReadings (not judged):")
+    for row in readings["jobs"]:
+        print(f"  {row['id']} {row['kind']:8s} {row['workload']:5s} wall {row['wall_s']} s, prestage {row['prestage_ms']} ms (encode {row['encode_ms']}), cold load {row['cold_load_ms']} ms, "
+              f"denoise {row['denoise_ms']} ms (median step {row['median_step_s']} s), core peak {row['core_peak_mb']} MB, board peak {row['board_peak_mib']} MiB, "
+              f"bank {row['bank_budget_mb']} MB / {row['blocks_resident']} blocks, cancel/exit {row['core_exit']}")
+    print(f"  cap {readings['cap_mb']} MB; {readings['shared_gpu_memory']}")
+    print(f"  the runner's host-call list found: {readings['runner_host_scan']}")
+    print(f"  gateway python: {readings['gateway_python']}")
+    print(f"\n{'PASS' if not verdict.failed else 'FAIL'}: {len(verdict.checks)} checks, {len(verdict.failed)} failed")
+    for c in verdict.failed:
+        print(f"  FAILED [{c['group']}] {c['name']}: {c['detail']}")
+
+
+# ------------------------------------------------------------------------------------------------ the self-test
+
+def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
+    """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log."""
+    repo = tmp / "repo"
+    (repo / "tools" / "baselines").mkdir(parents=True)
+    (repo / "backend" / "app" / "engine" / "ipc").mkdir(parents=True)
+    session = tmp / "session"
+    session.mkdir()
+    base = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json").read_text(encoding="utf-8"))
+    base_path = repo / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+    base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+    table = {"version": 1, "minimum_qualification": "e2e_verified",
+             "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": ["text_encoder"],
+                         "accepts": {"kind": "two_stage", "adapters": True}, "qualification": "e2e_verified", "reason": "x"}]}
+    table_path = repo / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+    table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
+    added = {"family": "ltx25_distilled", "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder"],
+             "accepts": {"kind": "two_stage", "adapters": False}, "qualification": "e2e_verified", "max_stage2_tokens": 6656, "reason": "SESSION-LOCAL"}
+    prov = copy.deepcopy(table)
+    prov["routes"].append(added)
+    prov_path = session / "native_routes.provisional.json"
+    prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+    claim = {"schema": "zethus.qualification/1", "family": "ltx25_distilled", "state": "e2e_verified", "backend": "cuda", "cell": "linux+sm120+single",
+             "receipts": ["outputs/receipts/x.json"], "note": "SESSION-LOCAL"}
+
+    commit = "ab" * 20
+
+    def latent(name: str, seed: int, count: int) -> dict:
+        data = array("f", [((i * 7 + seed) % 13) / 13.0 - 0.4 for i in range(count)])
+        header = json.dumps({"latent": {"dtype": "F32", "shape": [count], "data_offsets": [0, count * 4]}}).encode()
+        path = session / f"{name}.safetensors"
+        path.write_bytes(struct.pack("<Q", len(header)) + header + data.tobytes())
+        return {"file": str(path), "sha256": sha256_file(path), "bytes": path.stat().st_size, "dtype": "F32", "shape": [count]}
+
+    stage = {"short": {"stage1": latent("s1", 1, 240), "stage2": latent("s2", 2, 960)},
+             "long": {"stage1": latent("l1", 3, 400), "stage2": latent("l2", 4, 1600)}}
+    clips = {}
+    for wl in ("short", "long"):
+        cp = session / f"clip_{wl}.mp4"
+        cp.write_bytes((wl * 100).encode())
+        clips[wl] = {"path": str(cp), "bytes": cp.stat().st_size, "sha256": sha256_file(cp)}
+    text_sha = {"short": "11" * 32, "long": "11" * 32}
+    comps = {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native", "spatial_upscaler": "native",
+             "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "python_compatibility"}
+
+    def result(wl: str, job_id: str, hit: bool) -> dict:
+        served = base["workloads"][wl]["served"]
+        return {"family": "ltx25_distilled", "execution_mode": "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": True,
+                "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": comps, "hybrid_components": ["text_encoder"],
+                "width_out": served["width"], "height_out": served["height"], "frames_out": served["frames_out"], "audio_sample_rate": 48000, "audio_samples": 129120,
+                "codec": "h264+aac", "file_size_bytes": clips[wl]["bytes"], "vram_dedicated_peak_mb": 8648.4, "bank_plan": {"tokens": served["stage2_tokens"], "cap_mb": 13458.0},
+                "latents": stage[wl], "staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
+                "staging": {"text_hidden_states": {"sha256": text_sha[wl]}, "text_cache": {"hit": hit, "key": "k1"}},
+                "prestage_breakdown": {"phases_ms": {"encode_ms": 0.0 if hit else 19932.5}, "subshares_ms": {"encoder_load_ms": 8150.0}},
+                "staging_cleaned": True, "staging_released": {"removed": True}, "timing": {"prestage_ms": 100.0, "denoise_ms": 24000.0},
+                "phase_ms": {"cold_load": 2245.0}, "resident_budget_mb": 9253, "blocks_resident": 12, "vram_resident_blocks_mb": 4440.9}
+
+    health = {"capability_cell": "unknown", "gpu": "NVIDIA GeForce RTX 5070 Ti", "native_core": {"connected": True, "families": ["model.ltx25_distilled"]},
+              "native_routes": {"minimum_qualification": "e2e_verified", "manifest": "native_routes.provisional.json"},
+              "hardware": {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "vram_cap_mb": 13458},
+              "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": 13458}}
+    jobs, core_lines, clock = [], [], 1000.0
+    core_lines.append(json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": "cuda",
+                                  "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified"}}))
+    for n in (1, 3):
+        core_lines.append(f"[core] control session {n} opened (peer process 4343)")
+        core_lines.append(f"[core] events session {n + 1} opened (peer process 4343)")
+        core_lines.append(f"[core] control session {n} closed")
+        core_lines.append(f"[core] events session {n + 1} closed")
+    timeline_done = [[0.1, "cold_load", 0, 0], [2.0, "text_encode", 0, 800], [4.0, "denoise", 0, 800], [8.0, "denoise", 1, 6800], [20.0, "vae_decode", 11, 1900],
+                     [25.0, "audio_vocoder", 11, 1900], [28.0, "export", 11, 1900]]
+    timeline_cancel = [[0.1, "cold_load", 0, 0], [2.0, "text_encode", 0, 800], [4.0, "denoise", 0, 800], [8.0, "denoise", 3, 6800]]
+    for i, item in enumerate(base["plan"]):
+        wl = item["workload"]
+        job_id = f"zethus_job_{i}"
+        work = base["workloads"][wl]
+        request = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
+        job = {"id": item["id"], "kind": item["kind"], "workload": wl, "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
+               "wall_s": 40.0, "vram_events": {"count": 5, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 8000.0, "last": {"core_guard": "unmeasured"}},
+               "board": {"samples": 70, "peak_mib": 8900, "min_mib": 180, "before_mib": 181}, "host_before": {"mem_available_mb": 50000, "loadavg": [0.5, 0.4, 0.3]},
+               "host_after": {"mem_available_mb": 49000, "loadavg": [1.5, 0.7, 0.4]}, "health_after": copy.deepcopy(health), "step_events": []}
+        if item["kind"] == "complete":
+            job["final_event"] = {"event": "job_completed", "job_id": job_id, "result": result(wl, job_id, hit=(item["id"] != "c1"))}
+            job["clip"] = clips[wl]
+            core_lines.append(f"[core] GENERATE {job_id} model '{work['model_id']}'")
+            core_lines.append(f"[core] job {job_id} exit kind=completed marker_to_returned_ms=48.5 model_free_ms=15.3 model_frees=307 model_freed_mb=1923.4")
+            core_lines.append(f"[core] job {job_id} device_memory " + json.dumps({"counted": True, "samples": 18, "peak_mb": 7937.7, "os": False, "timeline": timeline_done}))
+        else:
+            job["final_event"] = {"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": 59.3}
+            job["cancel"] = {"requested_at_step": 3, "saw_step": 3, "http_status": 200, "http_body": {"status": "cancelled", "latency_ms": 0.6}}
+            core_lines.append(f"[core] GENERATE {job_id} model '{work['model_id']}'")
+            core_lines.append(f"[core] job {job_id} exit kind=cancelled flag_to_seen_ms=27.4 seen_to_returned_ms=31.1 flag_to_returned_ms=58.5 model_free_ms=27.4 model_frees=542 model_freed_mb=6893.6")
+            core_lines.append(f"[core] job {job_id} device_memory " + json.dumps({"counted": True, "samples": 6, "peak_mb": 6901.1, "os": False, "timeline": timeline_cancel}))
+        jobs.append(job)
+        clock += 60
+    (session / "core_stderr.log").write_text("\n".join(core_lines) + "\n", encoding="utf-8")
+    legs = {"schema": LEGS_SCHEMA, "platform": "linux", "started": "2026-11-03T16:30:00+00:00", "ended": "2026-11-03T16:36:00+00:00",
+            "baseline": {"path": "tools/baselines/ltx25_distilled_sm120.json", "sha256": sha256_file(base_path), "family": "ltx25_distilled", "cell": "linux+sm120+single",
+                         "backend": "cuda", "bounds": base["bounds"]},
+            "plan": base["plan"], "jobs": jobs, "errors": [],
+            "code": {"commit": commit, "branch": "x", "tracked_dirty_before": [], "tracked_dirty_after": [], "commit_after": commit, "untracked_before": [],
+                     "core_version": f"zethus-core 0.1.0 (git {commit[:12]}, native sources clean)", "core_sha256": "c" * 64, "cuda_plugin_sha256": "d" * 64,
+                     "routes_sha256_after": sha256_file(table_path)},
+            "tables": {"source": "provisional", "routes_path": str(prov_path), "routes_sha256": sha256_file(prov_path), "repo_routes_sha256": sha256_file(table_path),
+                       "added_route": added, "added_claim": claim, "quals_dir": str(session / "qualifications")},
+            "core": {"pid": 4242}, "gateway": {"pid": 4343}, "health_before": health, "alive_at_end": {"core": True, "gateway": True},
+            "teardown": [{"name": "gateway", "exit_code": 0}, {"name": "core", "exit_code": 0}], "leftovers": [],
+            "lease": {"agent": "a", "task": "t", "session_exit_code": 0, "timed_out": False},
+            "card": {"name": "RTX 5070 Ti", "used_before_mib": 181, "used_after_mib": 183, "contexts_before": [], "contexts_after": []},
+            "host_paged_allocation_scan": {"calls_searched": ["cudaMallocManaged", "cudaHostAlloc"], "found": ["native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc"]},
+            "host_memory_use": {"scope": ["native/backends/cuda"], "forbidden_tokens": ["cudaMallocManaged"], "forbidden_found": [],
+                                "host_allocation_sites": [{"file": "native/backends/cuda/src/cuda_context.cpp", "line": 369, "flags": "cudaHostAllocDefault"}]},
+            "text_cache": {"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [{"key": "k1", "bytes": 5}], "keys_after": ["k1"]},
+            "gateway_python": {"torch": "2.15.0"}}
+    refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": text_sha[wl],
+                 "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in ("short", "long")}
+    return legs, refs, {}, session, repo
+
+
+def self_test() -> int:
+    failures = 0
+    scratch = REPO / "Temp"
+    scratch.mkdir(exist_ok=True)   # AGENTS.md rule 2: scratch lives under the tree's own Temp, never the system temp
+    with tempfile.TemporaryDirectory(prefix="linux_cell_check_", dir=scratch) as tmp_name:
+        tmp = Path(tmp_name)
+        legs, refs, clips, session, repo = synthetic(tmp)
+        verdict, _ = judge(legs, session, refs, clips, repo)
+        if verdict.failed:
+            print("SELF-TEST FAIL: the clean synthetic session does not pass:")
+            for c in verdict.failed:
+                print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+            return 1
+        print(f"clean session: PASS ({len(verdict.checks)} checks)")
+
+        def job(legs_, jid):
+            return next(j for j in legs_["jobs"] if j["id"] == jid)
+
+        def mut_dirty(l, r, s):
+            l["code"]["tracked_dirty_before"] = [" M native/x.cpp"]
+
+        def mut_commit_moved(l, r, s):
+            l["code"]["commit_after"] = "cd" * 20
+
+        def mut_core_dirty(l, r, s):
+            l["code"]["core_version"] = "zethus-core 0.1.0 (git abababababab, native sources dirty)"
+
+        def mut_route_extra(l, r, s):
+            p = Path(l["tables"]["routes_path"])
+            d = json.loads(p.read_text())
+            d["routes"][0]["qualification"] = "build_verified"
+            p.write_text(json.dumps(d, indent=2) + "\n")
+
+        def mut_request(l, r, s):
+            job(l, "c2")["request"]["seed"] = 99
+
+        def mut_legacy(l, r, s):
+            job(l, "c1")["final_event"]["result"]["execution_mode"] = "python"
+
+        def mut_encoder_native(l, r, s):
+            job(l, "c1")["final_event"]["result"]["component_routes"]["text_encoder"] = "native"
+
+        def mut_below_min(l, r, s):
+            job(l, "c3")["final_event"]["result"]["qualification"] = "graph_verified"
+
+        def mut_c1_hit(l, r, s):
+            job(l, "c1")["final_event"]["result"]["staging"]["text_cache"]["hit"] = True
+
+        def mut_c2_miss(l, r, s):
+            job(l, "c2")["final_event"]["result"]["staging"]["text_cache"]["hit"] = False
+
+        def mut_ref_differs(l, r, s):
+            r["long"]["stage2"] = ["ff" * 32]
+
+        def mut_latent_altered(l, r, s):
+            p = Path(job(l, "c2")["final_event"]["result"]["latents"]["stage1"]["file"])
+            raw = bytearray(p.read_bytes())
+            raw[-1] ^= 0x7F
+            p.write_bytes(bytes(raw))
+
+        def mut_nan(l, r, s):
+            p = Path(job(l, "c1")["final_event"]["result"]["latents"]["stage2"]["file"])
+            raw = bytearray(p.read_bytes())
+            raw[-4:] = struct.pack("<f", float("nan"))
+            p.write_bytes(bytes(raw))
+            for jid in ("c1", "c2", "c5"):
+                info = job(l, jid)["final_event"]["result"]["latents"]["stage2"]
+                info["sha256"] = sha256_file(p)
+
+        def mut_peak(l, r, s):
+            job(l, "c3")["final_event"]["result"]["vram_dedicated_peak_mb"] = 14000.0
+
+        def mut_cancel_slow(l, r, s):
+            job(l, "c4")["final_event"]["cancel_latency_ms"] = 300.0
+
+        def mut_cancel_core_slow(l, r, s):
+            lines = (s / "core_stderr.log").read_text().replace("flag_to_returned_ms=58.5", "flag_to_returned_ms=400.0")
+            (s / "core_stderr.log").write_text(lines)
+
+        def mut_cancel_clip(l, r, s):
+            job(l, "c4")["clip"] = {"path": "x", "bytes": 1, "sha256": "e" * 64}
+
+        def mut_leftover(l, r, s):
+            l["leftovers"] = ["4545 python -m uvicorn app.main:app --port 31199"]
+
+        def mut_leak(l, r, s):
+            l["card"]["used_after_mib"] = 5000
+
+        def mut_two_cores(l, r, s):
+            lines = (s / "core_stderr.log").read_text().splitlines()
+            lines.insert(5, lines[0])
+            (s / "core_stderr.log").write_text("\n".join(lines) + "\n")
+
+        def mut_error(l, r, s):
+            l["errors"] = ["c5 did not end as planned"]
+
+        def mut_no_exit_line(l, r, s):
+            text = (s / "core_stderr.log").read_text().splitlines()
+            (s / "core_stderr.log").write_text("\n".join(x for x in text if "zethus_job_3 exit" not in x) + "\n")
+
+        def mut_partial_plan(l, r, s):
+            l["plan"] = l["plan"][:3]
+            l["jobs"] = l["jobs"][:3]
+
+        def mut_shared(l, r, s):
+            job(l, "c1")["vram_events"]["shared_process_max_mb"] = 900.0
+
+        def mut_text_differs(l, r, s):
+            job(l, "c5")["final_event"]["result"]["staging"]["text_hidden_states"]["sha256"] = "22" * 32
+
+        def mut_clip_differs(l, r, s):
+            job(l, "c5")["clip"] = {**job(l, "c5")["clip"], "sha256": "33" * 32}
+
+        def mut_host_paged(l, r, s):
+            l["host_memory_use"]["forbidden_found"] = ["native/backends/cuda/src/x.cu:12: cudaMallocManaged"]
+
+        def mut_host_mapped(l, r, s):
+            l["host_memory_use"]["host_allocation_sites"][0]["flags"] = "cudaHostAllocMapped"
+
+        def mut_host_second(l, r, s):
+            l["host_memory_use"]["host_allocation_sites"].append({"file": "native/backends/cuda/src/x.cpp", "line": 9, "flags": "cudaHostAllocDefault"})
+
+        def mut_cache_not_emptied(l, r, s):
+            l["text_cache"].pop("purged")
+
+        def mut_cache_extra(l, r, s):
+            l["text_cache"]["keys_after"] = ["k1", "stranger"]
+
+        def mut_timeout(l, r, s):
+            l["lease"]["timed_out"] = True
+
+        def mut_untracked(l, r, s):
+            l["code"]["untracked_before"] = ["native/tools/gateway_session/new_tool.py"]
+
+        def mut_session_leak(l, r, s):
+            lines = (s / "core_stderr.log").read_text().splitlines()
+            extra = [f"[core] control session {n} opened (peer process 4343)" for n in range(50, 56)]
+            (s / "core_stderr.log").write_text("\n".join(lines[:5] + extra + lines[5:]) + "\n")
+
+        def mut_refused(l, r, s):
+            lines = (s / "core_stderr.log").read_text().splitlines()
+            lines.insert(6, "[core] control connection refused: 8 sessions are already open")
+            (s / "core_stderr.log").write_text("\n".join(lines) + "\n")
+
+        def mut_core_not_seen(l, r, s):
+            job(l, "c3")["health_after"]["native_core"]["connected"] = False
+
+        def mut_wrong_card(l, r, s):
+            l["health_before"]["hardware"]["backend"] = "rocm"
+
+        mutants = [
+            ("a dirty tracked tree before the session", mut_dirty, "tracked tree"), ("the commit moved during the session", mut_commit_moved, "tracked tree"),
+            ("a core that says its sources were dirty", mut_core_dirty, "clean sources"), ("a route table that differs from the repository's beyond the entry", mut_route_extra, "plus the one entry"),
+            ("a job that is not the frozen request", mut_request, "frozen"), ("a job that ran on the legacy route", mut_legacy, "ran on the zethus core"),
+            ("a native text encoder", mut_encoder_native, "text encoder in the worker"), ("a stamp below the minimum", mut_below_min, "stamped at or above"),
+            ("a cold first job that hit the cache", mut_c1_hit, "text-cache miss"), ("a second job that missed the cache", mut_c2_miss, "text-cache hit"),
+            ("latents that are not the reference's", mut_ref_differs, "reference's bytes"), ("a latent file altered after the record", mut_latent_altered, "on disk, the digest"),
+            ("a latent with a NaN in it", mut_nan, "on disk, the digest"), ("a peak above the cap", mut_peak, "under the cap"),
+            ("a cancel the gateway reports too slow", mut_cancel_slow, "gateway's own cancel figure"), ("a cancel the core reports too slow", mut_cancel_core_slow, "core's own figure"),
+            ("a cancelled job that produced a clip", mut_cancel_clip, "ended cancelled, no clip"), ("a process left running", mut_leftover, "nothing of the session is left"),
+            ("a card that did not give its memory back", mut_leak, "back within 300 MiB"), ("a core that restarted", mut_two_cores, "one core process"),
+            ("a recorded error", mut_error, "names no error"), ("a job with no exit line in the core's log", mut_no_exit_line, "exit line of the expected kind"),
+            ("a partial plan", mut_partial_plan, "whole plan"),
+            ("a shared-memory reading above zero", mut_shared, "violation event"), ("a different staged text in the last job", mut_text_differs, "same text bytes"),
+            ("a different clip after the cancel", mut_clip_differs, "byte-identical"), ("a plugin that calls managed allocation", mut_host_paged, "no managed-memory"),
+            ("a staging ring mapped into the device's address space", mut_host_mapped, "one host allocation"), ("a second host allocation site", mut_host_second, "one host allocation"),
+            ("a session that did not empty the text cache", mut_cache_not_emptied, "empty text cache"), ("an entry in the cache the plan did not make", mut_cache_extra, "empty text cache"),
+            ("a session that timed out", mut_timeout, "exited 0 without a timeout"), ("an untracked source file in the tree", mut_untracked, "no untracked file"),
+            ("a core that held nine control sessions at once", mut_session_leak, "never held more than 4"), ("a refused control connection", mut_refused, "refused none"),
+            ("a gateway that lost the core after a job", mut_core_not_seen, "saw a connected core"), ("a worker that reports an AMD card", mut_wrong_card, "derives from its report"),
+        ]
+        for name, mutate, needle in mutants:
+            with tempfile.TemporaryDirectory(prefix="linux_cell_mut_", dir=scratch) as mut_tmp:
+                legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp))
+                mutate(legs2, refs2, session2)
+                verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                if not verdict2.failed or not hit:
+                    failures += 1
+                    print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                else:
+                    print(f"  caught: {name}")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants)} faults, {failures} not caught")
+    return 0 if failures == 0 else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--legs")
+    ap.add_argument("--reference", action="append", default=[], help="WORKLOAD=RECEIPT of the direct-drive run (cuda_ltx25_distilled_run_test)")
+    ap.add_argument("--reference-clip", action="append", default=[], help="WORKLOAD=FILE: the clip the direct-drive run kept")
+    ap.add_argument("--no-receipt", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.legs:
+        ap.error("--legs is required (or --self-test)")
+    legs_path = Path(args.legs).resolve()
+    legs = json.loads(legs_path.read_text(encoding="utf-8"))
+    pairs = [item.split("=", 1) for item in args.reference] or [[k, v] for k, v in (legs.get("references") or {}).items()]
+    references = {wl: read_reference(ref, REPO) for wl, ref in pairs}
+    reference_clips = dict(item.split("=", 1) for item in args.reference_clip)
+    verdict, readings = judge(legs, legs_path.parent, references, reference_clips, REPO)
+    print_report(verdict, readings)
+    if not args.no_receipt:
+        path = write_receipt(legs, legs_path, verdict, readings, references, REPO)
+        print(f"\nreceipt {path.relative_to(REPO)}")
+    return 0 if not verdict.failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

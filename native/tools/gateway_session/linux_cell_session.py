@@ -1,0 +1,674 @@
+#!/usr/bin/env python3
+"""The first gateway session of a Linux / NVIDIA cell: the product's own gateway, its worker's text pre-stage and the CUDA core, on the one card.
+
+This is the POSIX counterpart of cell_session.ps1 for the cell the native plan calls linux+sm120+single (an NVIDIA Blackwell consumer card,
+compute capability 12.0: the RTX 5070 Ti is the one this was written on). It does what the qualification ladder asks of a hybrid route before
+the route may be switched on: the same jobs the core's own harness runs, through the gateway, with the product's text pre-stage, held against
+the direct-drive reference and against each other. linux_cell_check.py judges what this records; this file judges nothing and promotes nothing.
+
+What it runs (the plan is the baseline's, tools/baselines/ltx25_distilled_sm120.json; every job is the frozen request of its workload):
+
+    c1  to completion          the first job of a cold gateway: the worker's own text pre-stage encodes (a text-cache miss)
+    c2  to completion          the text-cache hit: it stages the bytes an encode made
+    c3  to completion          the long workload: the largest clip the route will claim
+    c4  cancelled at denoise:3 the sub-250 ms cancel, on the core
+    c5  to completion          the core still serves after a cancel
+
+What it starts: zethus-core serve --backend cuda, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
+group, under the lane's GPU lease (the same flock as native/tools/run_gpu_check.py: one process on the card at a time, refused when a foreign
+compute context is on it or too little device memory is free), inside a memory-capped systemd scope, with the AMD card invisible. Only those two
+groups are ever signalled, and only at the end of the session.
+
+The route and the claim are SESSION-LOCAL unless --use-repo-tables is given: the gateway reads a copy of backend/app/engine/ipc/native_routes.json that
+differs from the repository's in the (family, cell) entry and in nothing else, and the core reads a copy of native/qualification/ that adds the
+family's claim for this backend. Nothing under the repository changes; the copies live in the session directory. After the promotion the
+same session is run with --use-repo-tables, which proves the committed entry and the committed claim.
+
+    python native/tools/gateway_session/linux_cell_session.py [--plan ...] [--reference short=RECEIPT long=RECEIPT] [--cite RECEIPT ...]
+
+Needs the gateway's own Python (the one with torch, transformers 4.56.2 and websockets): run it with that interpreter, or pass --python.
+The record is Temp/linux_cell/<stamp>/legs.json; the verdict is linux_cell_check.py's, which this runs last unless --no-judge is given.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+LEGS_SCHEMA = "zethus.linux_cell_legs/1"
+DEFAULT_BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+ROUTES_FILE = REPO / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+CLAIMS_DIR = REPO / "native" / "qualification"
+SESSIONS = REPO / "Temp" / "linux_cell"
+FINAL_EVENTS = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
+
+
+def load_runner():
+    """native/tools/run_gpu_check.py as a module: the lease, the card checks, the memory cap and the sampler are that script's, not copies."""
+    spec = importlib.util.spec_from_file_location("run_gpu_check", REPO / "native" / "tools" / "run_gpu_check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run_text(cmd: list[str], timeout: float = 60.0, cwd: Path | None = None) -> tuple[int, str]:
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(cwd) if cwd else None)
+        return done.returncode, (done.stdout or "") + (done.stderr or "")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 127, f"{type(exc).__name__}: {exc}"
+
+
+def git(*args: str) -> str:
+    code, out = run_text(["git", "-C", str(REPO), *args])
+    return out.strip() if code == 0 else ""
+
+
+def purge_text_cache(family: str) -> dict:
+    """The worker's text pre-stage keeps its encodes on disk, under Temp/ipc_text_cache/<family>/<key>/, and they outlive the worker: a first
+    job only encodes when that family's directory is empty. The session starts from an empty one so that c1 is the miss it is planned as, and
+    records what it removed. Only this tree's own cache and only the plan's family; the entries are derived data, the next miss writes them again."""
+    base = REPO / "Temp" / "ipc_text_cache" / family
+    removed = []
+    if base.is_dir():
+        for entry in sorted(base.iterdir()):
+            size = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file()) if entry.is_dir() else entry.stat().st_size
+            removed.append({"key": entry.name, "bytes": size})
+        shutil.rmtree(base)
+    return {"family_dir": base.relative_to(REPO).as_posix(), "purged": removed}
+
+
+def text_cache_keys(family: str) -> list[str]:
+    base = REPO / "Temp" / "ipc_text_cache" / family
+    return sorted(entry.name for entry in base.iterdir()) if base.is_dir() else []
+
+
+# What the CUDA plugin may do with host memory. On Linux a cudaMalloc that does not fit fails; nothing pages device memory into host RAM unless
+# the plugin asks for managed memory. So the static claim worth judging is: no managed memory, no host memory the device can address in place
+# (registered, mapped), and the one host allocation there is is a pinned staging ring that only cudaMemcpyAsync reads and writes.
+HOST_MEMORY_FORBIDDEN = ("cudaMallocManaged", "cuMemAllocManaged", "cudaMemAdvise", "cuMemAdvise", "cudaMemPrefetchAsync", "cuMemPrefetchAsync",
+                         "cudaHostRegister", "cuMemHostRegister", "cudaHostGetDevicePointer", "cuMemHostGetDevicePointer", "cudaHostAllocMapped",
+                         "CU_MEMHOSTALLOC_DEVICEMAP", "cudaMallocHost", "cuMemHostAlloc", "cuMemAllocHost", "cudaHostAllocWriteCombined")
+HOST_MEMORY_SCOPE = ("native/backends/cuda", "backend/app/kernels/src")
+
+
+def call_arguments(text: str, start: int) -> list[str]:
+    """The top-level arguments of the call whose opening parenthesis ends just before `start`."""
+    depth, args, current = 1, [], []
+    for ch in text[start:]:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append("".join(current).strip())
+                return args
+        if ch == "," and depth == 1:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    return args
+
+
+def scan_host_memory_use() -> dict:
+    """Every call site of the plugin's host allocation (the vendor table's host_alloc, which resolves to cudaHostAlloc) with its flags argument,
+    and every use of an API in HOST_MEMORY_FORBIDDEN. Same files and filters as run_gpu_check.scan_host_paged_calls, whose cruder list stays
+    in the record as a reading."""
+    forbidden, sites = [], []
+    for rel in HOST_MEMORY_SCOPE:
+        base = REPO / rel
+        files = [base] if base.is_file() else sorted(base.rglob("*")) if base.exists() else []
+        for path in files:
+            if not path.is_file() or path.suffix not in {".cpp", ".cu", ".cuh", ".hpp", ".h", ".c"}:
+                continue
+            if "stub" in path.parts or "hip" in path.name.lower() or "rocblas" in path.name.lower():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            where = path.relative_to(REPO).as_posix()
+            for token in HOST_MEMORY_FORBIDDEN:
+                for hit in re.finditer(rf"\b{token}\b", text):
+                    forbidden.append(f"{where}:{text.count(chr(10), 0, hit.start()) + 1}: {token}")
+            for hit in re.finditer(r"\bhost_alloc\s*\(", text):
+                args = call_arguments(text, hit.end())
+                sites.append({"file": where, "line": text.count("\n", 0, hit.start()) + 1, "flags": args[2] if len(args) > 2 else None})
+    return {"scope": list(HOST_MEMORY_SCOPE), "forbidden_tokens": list(HOST_MEMORY_FORBIDDEN), "forbidden_found": forbidden,
+            "host_allocation_sites": sites}
+
+
+def http(method: str, url: str, body: dict | None = None, timeout: float = 30.0):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return reply.status, json.loads(reply.read().decode() or "null")
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, json.loads(error.read().decode() or "null")
+        except Exception:  # noqa: BLE001 - an error body that is not JSON is still an answer
+            return error.code, None
+
+
+def stop_group(proc: subprocess.Popen | None, name: str, grace_s: float = 25.0) -> dict:
+    """Stops the process group this session started, never another one. Returns what happened, for the record."""
+    note = {"name": name, "was_alive": False, "signalled": None, "exit_code": None}
+    if proc is None:
+        return note
+    note["was_alive"] = proc.poll() is None
+    if proc.poll() is not None:
+        note["exit_code"] = proc.returncode
+        return note
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        note["signalled"] = "SIGTERM"
+    except ProcessLookupError:
+        return note
+    began = time.time()
+    while proc.poll() is None and time.time() - began < grace_s:
+        time.sleep(0.2)
+    if proc.poll() is None:
+        note["signalled"] = "SIGKILL after %.0f s" % grace_s
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait(timeout=15)
+    note["exit_code"] = proc.returncode
+    return note
+
+
+# ------------------------------------------------------------------------------------------------ the host, read around a job
+
+def meminfo_kb() -> dict:
+    out: dict[str, int] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, rest = line.split(":", 1)
+            out[key] = int(rest.split()[0])
+    except OSError:
+        pass
+    return out
+
+
+def host_reading() -> dict:
+    mem = meminfo_kb()
+    try:
+        load = [float(x) for x in Path("/proc/loadavg").read_text().split()[:3]]
+    except OSError:
+        load = []
+    return {"t": time.time(), "mem_available_mb": round(mem.get("MemAvailable", 0) / 1024, 1),
+            "mem_total_mb": round(mem.get("MemTotal", 0) / 1024, 1), "loadavg": load, "threads": os.cpu_count()}
+
+
+class BoardPoll:
+    """The card's used memory every half second (nvidia-smi, one query at a time), so each job can be given its own board peak."""
+
+    def __init__(self, index: str = "0", interval_s: float = 0.5):
+        self.index, self.interval_s = index, interval_s
+        self.samples: list[tuple[float, int]] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            code, out = run_text(["nvidia-smi", "-i", self.index, "--query-gpu=memory.used", "--format=csv,noheader,nounits"], timeout=10)
+            if code == 0 and out.strip().isdigit():
+                self.samples.append((time.time(), int(out.strip())))
+            self._stop.wait(self.interval_s)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def window(self, t0: float, t1: float) -> dict:
+        inside = [used for t, used in self.samples if t0 <= t <= t1]
+        before = [used for t, used in self.samples if t < t0]
+        return {"samples": len(inside), "peak_mib": max(inside) if inside else None, "min_mib": min(inside) if inside else None,
+                "before_mib": before[-1] if before else None}
+
+
+# ------------------------------------------------------------------------------------------------ the route and the claim of this session
+
+def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> dict:
+    """The session-local route table and claim directory: the repository's, plus the one entry and the one claim this session tests."""
+    family, cell, backend = baseline["family"], baseline["cell"], baseline["backend"]
+    table = json.loads(ROUTES_FILE.read_text(encoding="utf-8"))
+    added_route = None
+    has_entry = any(r.get("family") == family and r.get("capability_cell") == cell for r in table.get("routes", []))
+    if not has_entry:
+        added_route = {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder"],
+                       "accepts": {"kind": "two_stage", "adapters": False}, "qualification": table.get("minimum_qualification", "e2e_verified"),
+                       "max_stage2_tokens": int(baseline["bounds"]["stage2_tokens_ceiling"]),
+                       "reason": "SESSION-LOCAL grant for one linux_cell_session.py run; the committed table does not carry this entry"}
+        table["routes"] = list(table.get("routes", [])) + [added_route]
+    routes_path = session_dir / "native_routes.provisional.json"
+    routes_path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
+
+    quals = session_dir / "qualifications"
+    shutil.rmtree(quals, ignore_errors=True)
+    quals.mkdir(parents=True)
+    for claim in sorted(CLAIMS_DIR.glob("*.json")):
+        shutil.copy2(claim, quals / claim.name)
+    added_claim = None
+    committed = [json.loads(p.read_text(encoding="utf-8")) for p in CLAIMS_DIR.glob("*.json")]
+    if not any(c.get("family") == family and c.get("backend") == backend for c in committed):
+        added_claim = {"schema": "zethus.qualification/1", "family": family, "state": table.get("minimum_qualification", "e2e_verified"),
+                       "backend": backend, "cell": cell, "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
+                       "note": "SESSION-LOCAL claim for one linux_cell_session.py run; the repository carries no claim for this backend"}
+        (quals / f"{family}_{backend}.json").write_text(json.dumps(added_claim, indent=2) + "\n", encoding="utf-8")
+    return {"routes_path": str(routes_path), "quals_dir": str(quals), "added_route": added_route, "added_claim": added_claim,
+            "routes_sha256": sha256_file(routes_path), "repo_routes_sha256": sha256_file(ROUTES_FILE)}
+
+
+# ------------------------------------------------------------------------------------------------ one job
+
+async def follow_job(ws_url: str, job_id: str, deadline: float, events: list[dict], on_event) -> dict | None:
+    from websockets.asyncio.client import connect
+    final = None
+    async with connect(ws_url, max_size=None, open_timeout=20) as ws:
+        while time.time() < deadline:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=5)
+            except asyncio.TimeoutError:
+                continue
+            evt = json.loads(raw) if isinstance(raw, str) else {}
+            kind = evt.get("event")
+            if evt.get("job_id") not in (None, job_id) and kind not in ("vram", "system", "worker"):
+                continue
+            evt["_rx"] = time.time()
+            events.append(evt)
+            on_event(evt)
+            if kind in FINAL_EVENTS and evt.get("job_id") == job_id:
+                final = evt
+                break
+    return final
+
+
+def run_job(base: str, port: int, item: dict, request: dict, deadline: float, board: BoardPoll, session_dir: Path) -> dict:
+    record: dict = {"id": item["id"], "kind": item["kind"], "workload": item["workload"], "request": request}
+    host_before = host_reading()
+    record["host_before"] = host_before
+    t_post = time.time()
+    status, reply = http("POST", base + "/api/v1/generate", request, timeout=120)
+    record.update({"post_status": status, "post_reply": reply, "t_post": t_post})
+    print(f"[session] {item['id']} ({item['kind']}, {item['workload']}): POST /generate -> {status} {json.dumps(reply)[:200]}", flush=True)
+    if status != 200 or not isinstance(reply, dict) or "job_id" not in reply:
+        return record
+    job_id = reply["job_id"]
+    record["job_id"] = job_id
+    events: list[dict] = []
+    cancel: dict = {}
+    want_cancel = item["kind"] == "cancel"
+    at_step = int(item.get("cancel_at_step") or 0)
+
+    def on_event(evt: dict) -> None:
+        if (want_cancel and not cancel and evt.get("event") == "step_progress" and evt.get("phase") == "denoise"
+                and int(evt.get("step") or 0) >= at_step):
+            cancel["requested_at_step"] = at_step
+            cancel["saw_step"] = evt.get("step")
+            cancel["sent_at"] = time.time()
+            c_status, c_body = http("POST", base + "/api/v1/cancel", {"job_id": job_id}, timeout=30)
+            cancel["http_status"] = c_status
+            cancel["http_body"] = c_body
+            cancel["http_s"] = round(time.time() - cancel["sent_at"], 4)
+            print(f"[session] {item['id']}: CANCEL sent at denoise step {cancel['saw_step']}: {c_status} {json.dumps(c_body)[:200]}", flush=True)
+
+    final = asyncio.run(follow_job(f"ws://127.0.0.1:{port}/ws/live", job_id, deadline, events, on_event))
+    t_end = time.time()
+    record.update({"t_end": t_end, "wall_s": round(t_end - t_post, 2), "final_event": final})
+    if cancel and final is not None:
+        cancel["final_event"] = final.get("event")
+        cancel["event_after_cancel_s"] = round(float(final.get("_rx", t_end)) - cancel["sent_at"], 4)
+    record["cancel"] = cancel or None
+    j_status, job = http("GET", base + f"/api/v1/jobs/{job_id}", timeout=30)
+    record["job_record"] = {"status": j_status, "body": job}
+    (session_dir / f"events_{item['id']}.jsonl").write_text("\n".join(json.dumps(e, default=str) for e in events), encoding="utf-8")
+    steps = [{"phase": e.get("phase"), "step": e.get("step"), "steps": e.get("steps"), "t": round(e["_rx"] - t_post, 3)}
+             for e in events if e.get("event") == "step_progress"]
+    record["step_events"] = steps
+    vram = [e for e in events if e.get("event") == "vram"]
+    record["vram_events"] = {"count": len(vram), "last": vram[-1] if vram else None,
+                             "dedicated_peak_mb": max((float(e.get("vram_dedicated_mb") or 0.0) for e in vram), default=None),
+                             "shared_process_max_mb": max((float(e.get("vram_shared_process_mb") or 0.0) for e in vram), default=None),
+                             "violations": [e for e in events if "violation" in str(e.get("event"))]}
+    record["event_kinds"] = sorted({str(e.get("event")) for e in events})
+    record["board"] = board.window(t_post, t_end)
+    record["host_after"] = host_reading()
+
+    result = (final or {}).get("result") or {}
+    if final and final.get("event") == "job_completed":
+        url = final.get("video_url") or result.get("video_url")
+        clip = None
+        output_file = result.get("output_file")
+        if output_file and Path(output_file).is_file():
+            clip = Path(output_file)
+        elif url:
+            guess = REPO / url.lstrip("/")
+            clip = guess if guess.is_file() else REPO / "outputs" / url.removeprefix("/outputs/").lstrip("/")
+        if clip is not None and clip.is_file():
+            record["clip"] = {"path": str(clip), "bytes": clip.stat().st_size, "sha256": sha256_file(clip)}
+    return record
+
+
+# ------------------------------------------------------------------------------------------------ the session
+
+def inner(args: argparse.Namespace) -> int:
+    session_dir = Path(args.session_dir)
+    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    plan = baseline["plan"]
+    if args.plan:
+        wanted = [p.strip() for p in args.plan.split(",") if p.strip()]
+        plan = [item for item in baseline["plan"] if item["id"] in wanted]
+    deadline = time.time() + args.deadline_min * 60
+    # an AF_UNIX path holds at most 107 bytes: the socket directory is the session's own when that fits, a short directory otherwise
+    sock_dir = session_dir / "sock"
+    if len(str(sock_dir / f"{args.pipe_base}-control.sock")) > 100:
+        sock_dir = Path(tempfile.mkdtemp(prefix="zcs-", dir=os.environ.get("XDG_RUNTIME_DIR") or str(REPO / "Temp")))
+    shutil.rmtree(sock_dir, ignore_errors=True)
+    sock_dir.mkdir(parents=True)
+    text_cache = purge_text_cache(baseline["family"])
+
+    legs: dict = {"schema": LEGS_SCHEMA, "platform": sys.platform, "sock_dir": str(sock_dir), "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+                  "baseline": {"path": str(Path(args.baseline).relative_to(REPO)), "sha256": sha256_file(Path(args.baseline)),
+                               "family": baseline["family"], "cell": baseline["cell"], "backend": baseline["backend"],
+                               "bounds": baseline["bounds"]},
+                  "plan": plan, "jobs": [], "errors": [], "text_cache": text_cache}
+    bin_dir = Path(args.bin_dir)
+    core_exe = bin_dir / "zethus-core"
+    code, version_text = run_text([str(core_exe), "--version"], timeout=20)
+    legs["code"] = {
+        "commit": git("rev-parse", "HEAD"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
+        "tracked_dirty_before": git("status", "--porcelain", "--untracked-files=no", "--", "backend", "native", "tools").splitlines(),
+        "untracked_before": git("ls-files", "--others", "--exclude-standard", "--", "backend", "native", "tools").splitlines(),
+        "core_version": version_text.strip().splitlines()[0] if version_text.strip() else None,
+        "core_sha256": sha256_file(core_exe), "cuda_plugin_sha256": sha256_file(bin_dir / "libzethus_backend_cuda.so")}
+    code, versions = run_text([args.python, "-c",
+                               "import importlib.metadata as m, json, sys\n"
+                               "names = ('torch', 'transformers', 'triton', 'websockets', 'fastapi', 'uvicorn')\n"
+                               "out = {'python': sys.version.split()[0]}\n"
+                               "for n in names:\n"
+                               "    try: out[n] = m.version(n)\n"
+                               "    except Exception: out[n] = None\n"
+                               "print(json.dumps(out))"], timeout=60)
+    try:
+        legs["gateway_python"] = {"executable": args.python, **json.loads(versions.strip().splitlines()[-1])}
+    except (ValueError, IndexError):
+        legs["gateway_python"] = {"executable": args.python, "error": versions.strip()[:300]}
+
+    if args.use_repo_tables:
+        routes_path, quals_dir = None, str(CLAIMS_DIR)
+        legs["tables"] = {"source": "repo", "routes_sha256": sha256_file(ROUTES_FILE), "repo_routes_sha256": sha256_file(ROUTES_FILE),
+                          "added_route": None, "added_claim": None, "quals_dir": quals_dir}
+    else:
+        tables = provisional_tables(baseline, session_dir, list(args.cite or []))
+        routes_path, quals_dir = tables["routes_path"], tables["quals_dir"]
+        legs["tables"] = {"source": "provisional", **tables}
+
+    env = dict(os.environ)
+    env.update({"ZETHUS_CKPTS_DIR": args.ckpts, "ZETHUS_CORE_SOCK_DIR": str(sock_dir), "ZETHUS_CORE_PIPE_BASE": args.pipe_base,
+                "ZETHUS_GPU_LEASE_HELD": "1", "ZETHUS_PORT": str(args.port), "ZETHUS_HOST": "127.0.0.1",
+                "TMPDIR": str(REPO / "Temp"), "HF_HUB_OFFLINE": "1", "PYTHONUNBUFFERED": "1"})
+    if routes_path:
+        env["ZETHUS_NATIVE_ROUTES"] = routes_path
+    else:
+        env.pop("ZETHUS_NATIVE_ROUTES", None)
+    env.pop("ZETHUS_QUALIFICATIONS_DIR", None)   # the core is handed its claims by --qualifications, nothing else
+
+    core = gateway = None
+    board = BoardPoll()
+    board.start()
+
+    def on_term(signum, frame):  # noqa: ARG001 - the outer asks politely first; the finally below stops the two groups this session started
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    signal.signal(signal.SIGTERM, on_term)
+    try:
+        core_log = open(session_dir / "core_stderr.log", "wb")
+        core = subprocess.Popen(
+            [str(core_exe), "serve", "--backend", baseline["backend"], "--plugin-dir", str(bin_dir), "--manifests", str(REPO / "native" / "manifests"),
+             "--qualifications", quals_dir, "--ckpts", args.ckpts, "--outputs", str(REPO / "outputs")],
+            env=env, cwd=str(REPO), stdout=core_log, stderr=subprocess.STDOUT, start_new_session=True)
+        control = sock_dir / f"{args.pipe_base}-control.sock"
+        began = time.time()
+        while not control.exists():
+            if core.poll() is not None:
+                raise RuntimeError(f"the core exited with {core.returncode} before it listened (core_stderr.log)")
+            if time.time() - began > 90:
+                raise RuntimeError("the core did not listen within 90 s")
+            time.sleep(0.2)
+        legs["core"] = {"pid": core.pid, "argv": core.args, "log": "core_stderr.log"}
+        print(f"[session] core pid {core.pid} listening on {control}", flush=True)
+
+        gateway_log = open(session_dir / "gateway.log", "wb")
+        gateway = subprocess.Popen(
+            [args.python, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(args.port), "--log-level", "info"],
+            env=env, cwd=str(REPO / "backend"), stdout=gateway_log, stderr=subprocess.STDOUT, start_new_session=True)
+        base = f"http://127.0.0.1:{args.port}"
+        began = time.time()
+        while True:
+            if gateway.poll() is not None:
+                raise RuntimeError(f"the gateway exited with {gateway.returncode} (gateway.log)")
+            try:
+                status, health = http("GET", base + "/api/v1/system/health", timeout=5)
+                if status == 200:
+                    break
+            except Exception:  # noqa: BLE001 - not listening yet
+                pass
+            if time.time() - began > 120:
+                raise RuntimeError("the gateway did not answer health within 120 s")
+            time.sleep(0.5)
+        legs["gateway"] = {"pid": gateway.pid, "port": args.port, "log": "gateway.log"}
+        print(f"[session] gateway pid {gateway.pid} answers on {base}", flush=True)
+
+        # the worker reports its hardware a little after the gateway answers (worker_ready); the cell is derived from that report
+        health_wait = time.time()
+        while time.time() - health_wait < 90:
+            status, health = http("GET", base + "/api/v1/system/health", timeout=10)
+            if status == 200 and isinstance(health, dict) and health.get("hardware") and health.get("worker_pid"):
+                break
+            time.sleep(2.0)
+        legs["health_before"] = health
+
+        status, models = http("GET", base + "/api/v1/models", timeout=60)
+        entries = models if isinstance(models, list) else (models or {}).get("models", [])
+        wanted_model = baseline["workloads"][plan[0]["workload"]]["model_id"] if plan else None
+        legs["catalogue"] = {"entries": len(entries), "model": next((m for m in entries if m.get("model_id") == wanted_model), None)}
+
+        for item in plan:
+            work = baseline["workloads"][item["workload"]]
+            request = {"model_id": work["model_id"], "prompt": work["prompt"], "negative_prompt": work.get("negative_prompt", ""),
+                       "resolution": work["resolution"], "frames": work["frames"], "seed": work["seed"], "steps": work.get("steps")}
+            record = run_job(base, args.port, item, request, deadline, board, session_dir)
+            status, health = http("GET", base + "/api/v1/system/health", timeout=10)
+            record["health_after"] = health
+            legs["jobs"].append(record)
+            final = record.get("final_event") or {}
+            ok = (final.get("event") == "job_completed" and bool(record.get("clip"))) if item["kind"] == "complete" else final.get("event") == "job_cancelled"
+            print(f"[session] {item['id']}: {'as planned' if ok else 'NOT AS PLANNED'} in {record.get('wall_s')} s; final {final.get('event')}", flush=True)
+            if not ok:
+                legs["errors"].append(f"{item['id']} did not end as planned: {final.get('event') or record.get('post_status')}")
+                break
+        alive_core, alive_gateway = core.poll() is None, gateway.poll() is None
+        legs["alive_at_end"] = {"core": alive_core, "gateway": alive_gateway}
+    except Exception as exc:  # noqa: BLE001 - the session records the failure and tears down
+        print(f"[session] ERROR: {type(exc).__name__}: {exc}", flush=True)
+        legs["errors"].append(f"{type(exc).__name__}: {exc}")
+    finally:
+        legs["teardown"] = [stop_group(gateway, "gateway"), stop_group(core, "core")]
+        board.stop()
+        time.sleep(1.0)
+        _, listing = run_text(["ps", "-eo", "pid,args"], timeout=20)
+        needles = (str(session_dir), f"--port {args.port}", f"{args.pipe_base}-control.sock")
+        legs["leftovers"] = [line.strip()[:200] for line in listing.splitlines()[1:]
+                             if any(n in line for n in needles) and "linux_cell_session.py" not in line and " ps -eo " not in line]
+        legs["text_cache"]["keys_after"] = text_cache_keys(baseline["family"])
+        legs["ended"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        legs["code"]["tracked_dirty_after"] = git("status", "--porcelain", "--untracked-files=no", "--", "backend", "native", "tools").splitlines()
+        legs["code"]["commit_after"] = git("rev-parse", "HEAD")
+        legs["code"]["routes_sha256_after"] = sha256_file(ROUTES_FILE)
+        (session_dir / "legs.json").write_text(json.dumps(legs, indent=2, default=str) + "\n", encoding="utf-8")
+        print(f"[session] record {session_dir / 'legs.json'}", flush=True)
+    return 0 if not legs["errors"] else 2
+
+
+def outer(args: argparse.Namespace) -> int:
+    R = load_runner()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    session_dir = SESSIONS / stamp
+    session_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = REPO / "Temp" / "build" / args.preset / "bin"
+    if not (bin_dir / "zethus-core").is_file() or not (bin_dir / "libzethus_backend_cuda.so").is_file():
+        R.say(f"SETUP: {bin_dir} lacks zethus-core or libzethus_backend_cuda.so (cmake --build --preset {args.preset} --target zethus-core zethus_backend_cuda)")
+        return R.EXIT_SETUP
+    card = next((g for g in R.query_gpus() if g["index"] == "0"), None)
+    if card is None:
+        R.say("SETUP: no card with index 0")
+        return R.EXIT_SETUP
+    apps = R.query_compute_apps("0")
+    foreign = [a for a in apps if R.basename_of(a["name"]) not in set(args.allow_proc)]
+    free_mib = int(card["memory.free"])
+    R.say(f"card 0: {card['name']} cc {card['compute_cap']} driver {card['driver_version']}, {card['memory.used']} MiB used, {free_mib} of {card['memory.total']} MiB free; "
+          f"contexts: {', '.join(R.basename_of(a['name']) for a in apps) or 'none'}")
+    if foreign or free_mib < args.min_free_mib:
+        R.say("REFUSED, nothing ran: " + ("a foreign compute process holds a context; " if foreign else "")
+              + (f"{free_mib} MiB free is below the {args.min_free_mib} MiB required" if free_mib < args.min_free_mib else ""))
+        return R.EXIT_NOT_FREE
+    lock, holder = R.take_lock(args.agent, args.task)
+    if lock is None:
+        R.say(f"REFUSED, nothing ran: the lane lock is held: {holder}")
+        return R.EXIT_NOT_FREE
+    try:
+        prefix = R.memory_cap_prefix(args.mem_cap, False)
+    except RuntimeError as exc:
+        R.say(f"SETUP: {exc}")
+        return R.EXIT_SETUP
+
+    env = dict(os.environ)
+    env.update({"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1",
+                "ZETHUS_GPU_LEASE_HELD": "1"})
+    cmd = prefix + [sys.executable, str(Path(__file__).resolve()), "--inner", "--session-dir", str(session_dir), "--baseline", str(args.baseline),
+                    "--bin-dir", str(bin_dir), "--python", args.python or sys.executable, "--port", str(args.port), "--pipe-base", args.pipe_base,
+                    "--ckpts", args.ckpts, "--deadline-min", str(args.deadline_min)]
+    if args.plan:
+        cmd += ["--plan", args.plan]
+    if args.use_repo_tables:
+        cmd.append("--use-repo-tables")
+    for cite in args.cite or []:
+        cmd += ["--cite", cite]
+    R.say(f"session {stamp}: running the plan under the lease (cap {args.mem_cap}, timeout {args.timeout_min:g} min); record in {session_dir.relative_to(REPO)}")
+    started = time.monotonic()
+    timed_out = False
+    child = subprocess.Popen(cmd, env=env, cwd=str(REPO), start_new_session=True)
+    try:
+        exit_code = child.wait(timeout=args.timeout_min * 60)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(child.pid, signal.SIGTERM)    # the driver's handler stops its own core and gateway groups
+            exit_code = child.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            exit_code = child.wait()
+        except ProcessLookupError:
+            exit_code = child.wait()
+    duration = time.monotonic() - started
+    after_apps = R.query_compute_apps("0")
+    after_card = next((g for g in R.query_gpus() if g["index"] == "0"), card)
+    fcntl_unlock(lock)
+    R.say(f"session ended (exit {exit_code}{', TIMEOUT' if timed_out else ''}) after {duration:.1f} s")
+
+    legs_path = session_dir / "legs.json"
+    if not legs_path.is_file():
+        R.say("no legs.json: the session died before it wrote its record")
+        return 1
+    legs = json.loads(legs_path.read_text(encoding="utf-8"))
+    legs["lease"] = {"agent": args.agent, "task": args.task, "memory_cap": args.mem_cap, "timeout_min": args.timeout_min, "timed_out": timed_out,
+                     "session_exit_code": exit_code, "duration_s": round(duration, 1)}
+    legs["card"] = {"name": card["name"], "uuid": card["uuid"], "compute_capability": card["compute_cap"], "driver": card["driver_version"],
+                    "memory_total_mib": int(card["memory.total"]), "used_before_mib": int(card["memory.used"]),
+                    "used_after_mib": int(after_card["memory.used"]), "contexts_before": apps, "contexts_after": after_apps,
+                    "pcie": f"gen{card['pcie.link.gen.current']} x{card['pcie.link.width.current']}"}
+    legs["host_paged_allocation_scan"] = R.scan_host_paged_calls()
+    legs["host_memory_use"] = scan_host_memory_use()
+    legs["references"] = dict(item.split("=", 1) for item in (args.reference or []))
+    legs_path.write_text(json.dumps(legs, indent=2, default=str) + "\n", encoding="utf-8")
+    if args.no_judge:
+        return 0 if exit_code == 0 else 1
+    judge = [sys.executable, str(HERE / "linux_cell_check.py"), "--legs", str(legs_path)]
+    for item in args.reference or []:
+        judge += ["--reference", item]
+    return subprocess.run(judge, cwd=str(REPO)).returncode
+
+
+def fcntl_unlock(handle) -> None:
+    import fcntl
+    fcntl.flock(handle, fcntl.LOCK_UN)
+    handle.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--baseline", default=str(DEFAULT_BASELINE))
+    ap.add_argument("--preset", default="linux-gcc-cuda-release")
+    ap.add_argument("--plan", default="", help="comma-separated plan ids to run (default: the baseline's whole plan)")
+    ap.add_argument("--python", default="", help="the gateway's interpreter (default: this one)")
+    ap.add_argument("--port", type=int, default=31199)
+    ap.add_argument("--pipe-base", default="zethus-core-linux-cell")
+    ap.add_argument("--ckpts", default=os.environ.get("ZETHUS_CKPTS_DIR", str(Path.home() / "zethus-ckpts")))
+    ap.add_argument("--agent", default="Agent-Nvidia-TP1")
+    ap.add_argument("--task", default="linux-cell-session")
+    ap.add_argument("--mem-cap", default="36G", help="host memory cap of the whole session (gateway, worker and core), systemd MemoryMax")
+    ap.add_argument("--min-free-mib", type=int, default=12000)
+    ap.add_argument("--timeout-min", type=float, default=45.0)
+    ap.add_argument("--deadline-min", type=float, default=40.0)
+    ap.add_argument("--allow-proc", action="append", default=["moonlight"])
+    ap.add_argument("--use-repo-tables", action="store_true", help="read the committed route table and claims (the post-promotion proof)")
+    ap.add_argument("--cite", action="append", help="a receipt the session-local claim cites (outputs/receipts/<name>.json), repeatable")
+    ap.add_argument("--reference", action="append", help="WORKLOAD=RECEIPT: the direct-drive run receipt whose digests the jobs of that workload are held to")
+    ap.add_argument("--no-judge", action="store_true")
+    ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--session-dir", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--bin-dir", default="", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    if args.inner:
+        return inner(args)
+    if not args.python:
+        args.python = sys.executable
+    return outer(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
