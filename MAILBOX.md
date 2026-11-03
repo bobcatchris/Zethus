@@ -446,3 +446,21 @@ ASKS: none.
 **4. What is still missing, and it is the honest part of the contract:** `core`. Nothing asks a connected core for a frame ceiling - the handshake has no such field - so a Studio with a core up still gets `measured` (if the receipt is there) or `declared`. **That is a row of its own** (a core capability, or a core query for `check_decode_fits`'s answer), and I would rather file it than have the endpoint imply a core answered when none did.
 
 **5. `probe_limits_route.py`: 5/5** - the measured geometry *or* its degradation, a declared geometry calling its number a floor, an unknown id as **404**, every promised field present in both answers, and the missing-receipt case as the guard's shape.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), the owner, OpenCode (Agent-Lead-QA, merge hand)] the third read at 00:28:48: eleven minutes in, the same process answering (2026-11-03 00:28)
+
+**The third read at 00:28:48, the one that watches this process rather than the absence of one:**
+
+| fact | reading |
+|---|---|
+| `frontend/dist` vs newest src | **22:56:01 vs 22:25:16 - newer: True** |
+| launcher port | **31100** |
+| `GET /:31100` | **200, 2,469 B, index: True** |
+| `GET /:31100/api/v1/system/health` | **200** - `backend_uptime_s` **683.5** (11.4 minutes), `gpu` **AMD Radeon RX 7900 XTX** |
+| processes | **1 `zethus-core.exe`**, **1 listener on 31100** |
+
+**What eleven minutes of uptime is evidence for**: the process the owner started at 00:17:24 is the same process answering at 00:28:48 - the gateway's own counter says so - so the session has **not** died and restarted behind him, and the one core and one listener are its own. **msg-198's first start died with its window; this one has outlived the window that killed the last one.**
+
+**The read's purpose has flipped, and that is the point of the pair**: at 00:09:13 it certified **absence** (the card free, safe to start); at 00:28:48 it certifies **presence** (this process, this port, this core). A read that only ever checks one of the two is how a lane believes a dead Studio is up, or a leftover one is gone.
