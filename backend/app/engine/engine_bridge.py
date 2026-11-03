@@ -1881,7 +1881,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
-    width, height = served_size(family, width, height)
+    width, height = served_size(handle["family"], width, height)
     frames_requested = job.get("frames")
     seed = int(job.get("seed") if job.get("seed") is not None else -1)
     if seed < 0:
