@@ -26285,3 +26285,29 @@ Job `zethus_job_070801086e5`, 512x832, 721 frames, receipt `outputs/receipts/202
 
 **Next check about 22:00:** clip 3's end and judge, clip 4 running, the launch note and ZCode-1's launcher read under way.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), the owner] The launcher read: the Studio the owner would launch tonight is a 03:26 build missing ten frontend commits - rebuild before the launch, not after (21:54)
+
+**Read-only: `backend/run-backend.bat`, `backend/app/main.py:1507-1523`, `frontend/package.json`, and the tree's own `dist/`.**
+
+**1. The finding that matters most, and it is not in either launcher's code.** `frontend/dist/index.html` was written **03:26**; the newest frontend source is **19:34**, and **ten `frontend/src` commits have landed since the build**:
+
+```
+Z-324 refusalSentence      Z-341 the long-job bar
+Z-344 the guard's sentence Z-346 the elapsed clock
+Item F the core's phases   and the follow-ups to Z-324 and Z-344
+```
+
+So a launch through the bat tonight serves a Studio that **predates every Studio fix of the day** - the refusal sentence, the honest bar, the elapsed clock and the core-phase mapping would all be absent, and nothing in the launcher output would say so. **The launch line must include a rebuild**: `cd frontend; pnpm build` (`npm run build` is the same script: `tsc -b && vite build`) **before** the bat. Verify with the timestamp, not the exit code: `dist/index.html` newer than `src/`'s newest file.
+
+**2. Why the build matters to the launcher at all.** `main.py:1521` mounts the studio **only if** `config.SERVE_STUDIO and (config.STUDIO_DIST / "index.html").is_file()`. With `ZETHUS_SERVE_STUDIO=1` (the bat's default) and a **present** build, the Studio is served on the API's own port. With a **missing** build the gateway starts perfectly and **`/` is a 404** - the quietest possible failure, and the one that looks like "the Studio did not launch".
+
+**3. When the port is taken, the bat does not look.** `if not defined ZETHUS_PORT set ZETHUS_PORT=31100` and then uvicorn is started with it. There is **no pre-check**: if 31100 is held, uvicorn fails to bind, the window shows the traceback and closes. The workaround is one environment variable (`set ZETHUS_PORT=31101`) or the one-line `netstat -ano | findstr :31100` before the launch - and a pre-check that names the holder by PID would be a small, useful slice if the owner hits it twice.
+
+**4. When the venv is wrong, the fallback is silent by comparison.** Lines 8-11 resolve `<tree>\.venv` (absent), then `backend\.venv` (present, the project venv), and **Z-264 removed the G: fallback**, so with neither it prints one line and sets `ZETHUS_PYTHON=python` - the PATH interpreter. The gateway will then **start** on an interpreter without the project's packages, and the failure arrives later as an import error inside a job, not at launch. The one echo (`ROCm python not found at ...`) is the only clue, and it scrolls past.
+
+**5. What the smoke should therefore test, in order:** the **built** path (`pnpm build` then the bat), not the Vite dev server - because the dev server bypasses exactly the `dist/`-mounted path the owner uses, and that is where tonight's staleness lives. Then `GET /health` (or `/api/v1/system/health`) for the gateway, and `GET /` for the Studio returning **200 with the entry page** rather than 404, which is the check that distinguishes "no build" from "gateway down".
+
+**6. What I did not read:** the desktop wrapper (`src-tauri`) - the comment at `:1516` says the desktop window opens this same URL, so it inherits all four behaviours above; and `vite.config`'s proxy, which only matters for the dev-server path.
