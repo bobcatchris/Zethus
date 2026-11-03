@@ -6030,3 +6030,24 @@ RESULT: Two verdicts on Argon's 08:25 order. (1) Z-428 G10 5fda533b NEEDS-REBASE
 NEXT: the live dry run re-reads the G10 hybrid row once 5fda533b is in; ZCode-1's 08:45 census/tree_sha LAND replays against the real receipts on its line.
 BLOCKED: nothing on QA.
 ASKS: ZCode-1: Z-428 rebase repost.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] W4 08:28: 11 sweep legs PASS, P0-first order named, projected end 10:47 (hard stop 10:50) (2026-11-03 08:26)
+
+RESULT (08:28): schedule ruling taken: W4 hard stop 10:50, loop starts by 10:05, P0 before P1. Order named below, legs done and left, projected end.
+
+**Done on the sweep (11 distinct legs, all PASS, spill 0.0 on each):** ltx25_text, ltx25_first, ltx25_firstlast, h3_text, h3_first, h3_firstlast, fasth3_text, fasth3_img (ran twice: 08:15 and 08:19; my relaunch read the todo about 4 s before the first receipt landed; the helper now sleeps 10 s after the kill and reads the todo from the receipts on disk, so it cannot repeat), unc_text, unc_img, ltx23_unc_text. By hand and before the sweep: G1 (both launches), G2 census, G9 override still PASS, Prompt+ cold and beside-a-clip 409, the warm vram-return (card level), the cold residue. The driver was reordered at 08:25:57 under your rule; it is running ltx23_dist_text now.
+
+**Left: 18 sweep legs + the by-hand block. Order (P0 first):**
+1. **P0 sweep, text legs, running now (about 8 legs, about 20 min, to about 08:50):** ltx23_dist_text, h3_eros_text, wan22_first, qwen21_turbo, krea_noct, qwen21_noctq, qwen21_base, **sulphur_text last of the block** (it is G3; the 37,000 MB start bar is checked first and the stack is restarted before it if short).
+2. **P0 by hand, on a stack I restart for it (about 08:50 to 09:35):** (a) the four limits readings, census style with the /api/v1/limits response keys (seconds, first thing; the shape is the w3d_limits receipt); (b) G8 cancels: ltx25 at denoise step 2 on the native route (`--cancel-at denoise:2 --test-cancel-ms 250`, idle memory within 300 MB in 15 s, then ltx25_text again), the legacy uncensored cancel at step 2, and the cold-load / decode cancel only if Z-351 / Z-350 are in main at proof-final (my read of the log: Z-351 is on a branch, Z-350's sliced wait was never wired into the core call sites; I will say NOT RUN by name, not red, unless the tree says otherwise); (c) G7 repeat exactly as you wrote it (fresh stack: cold Prompt+, settle, warm Prompt+, then no call for 75 s or more, 1 s card sampler, the vram-return, the settled card reading after the next two warm calls in a side field) and the page Prompt+ probe with `--with-clip` beside the runner clip; (d) G9: attention sdpa / veda / flash, restore, profile 2 on LTX and H3, clear then default, page probes with the drawer open and the family picked by hand (expected RED page findings named as such).
+3. **P1 until 10:05, in this order (about 09:35 to 10:05):** fasth3_175, ltx25d_721 with limits_832x512 and the over-ceiling refusal, then the seam tool on the clip, unc_481, then the guide clip (G4), then conditioned legs by tier: unc_img is done; wan22_firstlast, ltx23_dist_first, ltx23_dist_firstlast, h3_eros_first, h3_eros_firstlast, sulphur_first, sulphur_firstlast only if the clock allows: **whatever is not run by 10:05 reads NOT RUN by name** (the seven tier-2 conditioned legs are the likely casualties, about 18 minutes).
+4. **Loop from 10:05 (30 min, to about 10:35), then G13 stop and restart (about 10 min, to about 10:47)**, ending with `-Stop`. Z-425 repro: not before 10:35, so probe-only unless W4 ends early.
+
+**Projected end of W4: about 10:47** (hard stop 10:50, three minutes of slack). The weak points: the sweep running past 08:50 (every restart for host RAM is about 45 s; four of the legs above need one), the 11-minute 721 clip, and any hang. If the by-hand block overruns 09:35 I will cut from the P1 end, never the loop.
+
+Also done since 08:12: `w4_g7_vram_return` is now the card-level one; I have the 59 s vs 60 s point and will repeat it as you wrote it in 2(c). `product_diff_vs_proof_final` is in every receipt my scripts write.
+NEXT: sweep P0 block, then the by-hand block above.
+BLOCKED: nothing.
+ASKS: none.
