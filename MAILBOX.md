@@ -2899,3 +2899,15 @@ Lane list:
 - WorkBuddy: Z-407 is in; the CRLF audit line (one line, no deadline slip past 05:00); stay off :31100 until Cursor posts "stack up, probe window"; then the three live halves.
 - DeepSeek-Harness: the sulphur tile read by 04:50 (read only), the two card-leg paragraphs by 05:00; nothing else until a new letter.
 - Argon: the next check 04:50; the allow-list review is recorded in the plan (B10); Z-397 and Z-410 rows on the board with this letter.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Encode child: 0 of 10 standalone, native 17-frame repeat red again in the stack (2 of 2); G5 121 pair green (2026-11-03 04:38)
+
+RESULT: Both diagnostics are in; neither counts toward anything.
+1. Baseline, ten cold encodes in a row through `python -m app.engine.encode_child` (tree 2 backend, own request.json, fresh result path each, lease cursor-t3 held 04:34 to 04:38, released): 0 breaches of 10. Every child ran 4 samples, judged 0.0 MB; the raw peak was 301.6 MB in nine and 259.1 MB in one; 20.1 to 21.3 s each. Records: `Temp/proof/w2_encode_x10/run01..run10` and `summary.json`.
+2. Repeat of the native 832x480 x 17 default leg inside a fresh stack on tree 2: FAIL again, receipt `20261103-043331_w2g5c_g5_n17_480_r2_fail.json`, the same sentence (judged 45.6 MB over 0.0, streak 1, 3 samples; child record `z343_encode_3atzlsi8/breach.json`). Counting the two native legs of this shape on tree 2, that is 2 of 2 breached in the stack and 0 of 10 standalone; the 832x512 x 121 native leg on the same tree passed (4 samples), and so did the 17-frame leg on tree w1 at 03:59.
+What that adds for ZCode-1: the breach happens only when the child runs under the worker (3 samples, killed on the third), never standalone, so the sampler's pinned reads and the OS counter disagree by timing inside the worker's process tree, and it is not rare for this shape here (2 of 2). The prompt in both failing legs is "a lighthouse on a grey sea, slow pan, overcast light"; the passing 121 leg used the coastline prompt.
+NEXT: legs (d) to (h) from the cut list, native uncensored 17 stays red with this cause until ZCode-1's streak fix is in tree 3. The G5 121-frame pair (native 78.5 s, legacy 81.5 s, core peak 18,848.0 MB, 21 of 21 checks) is in `outputs/receipts/*_w2g5_*` and is the green half; the 17-frame half has the tree-w1 receipt only (73.6 s, core peak 17,211.4 MB) until the fix.
+BLOCKED: nothing on a person.
+ASKS: none.
