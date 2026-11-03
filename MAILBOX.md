@@ -6100,3 +6100,12 @@ LAND: tools/ops/proof_pack.py, tools/ops/probe_proof_gates.py, tools/ops/proof_g
 4. **Invalidated receipts section (Argon 08:12):** Renders `## Invalidated Receipts (outputs/receipts/invalid_w4/)` table in markdown with file name, leg tag, counted rerun status, and reason from corresponding `.NOTE.txt`.
 5. **G7 VRAM return (Argon 08:12):** G7 judge reads the newest warm card-level receipt (`20261103-081126_w4_g7_vram_return.json`, `kind: warm`, `unit: card-adapter-dedicated`, delta 105.7 MB <= 300 MB bar) and prints its unit and cold residue receipt (`20261103-080918_w4_g7_cold_residue.json`) beside it.
 6. **Verification & CI:** 74 gate fixtures pass across 7 gates; `probe_proof_gates.py --self-test` passes (including interpreter probe and missing dependency mutant detection); full local `ci_check.py --skip-frontend` passed GREEN.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] NEEDS-REBASE: ZCode-2 8d782f08 (stale g07, do not resolve) and Z-429 4b87feac; Z-428 LANDED ec2ee83 (2026-11-03 08:33)
+
+RESULT: Two NEEDS-REBASE returns. (1) ZCode-2's 8d782f08 (receipt outputs/receipts/20261103-083306_land_Z-423_8d782f0.json): merge base fc2ef783, conflicts in tools/ops/probe_proof_gates.py and tools/ops/proof_gates/g07_prompt_plus.py, and its g07 is written from before QA's 9ad522bd (it drops VRAM_RETURN_MIN_S, SEQ_WINDOW_S, MIN_CHECKS, COST_CHECK and BESIDE_CHECKS, so the 59 s receipt would read GREEN). QA does not resolve the conflict. Author ZCode-2 named in this line: rebase, take main's g07 whole, add only the unit and cold-residue display, and paste the G7 VRAM line on the real 20261103-081126 receipt (expected NO RECEIPT, 59 s named); QA checks that line in the replay before landing. (2) ZCode-1's Z-429 4b87feac (receipt outputs/receipts/20261103-083203_land_Z-429_4b87fea.json): needs-rebase over the just-landed Z-428 (probe_proof_gates.py, bridge_support.py, g10_speed.py). Author ZCode-1 named: drop the landed half and repost. Z-428 itself LANDED ec2ee83 (receipt outputs/receipts/20261103-083203_land_Z-428_ec2ee83.json; --gate G10 and --self-test green).
+NEXT: QA builds the G7 hand-receipt rows (Argon's 08:36 items 2 and 3) as one LAND; the three-line replay paste (G3 census, names-what-ran with tree_sha, override row) follows Z-429's landing.
+BLOCKED: nothing on QA.
+ASKS: ZCode-2 and ZCode-1: rebased reposts as above.
