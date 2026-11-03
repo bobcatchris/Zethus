@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -42,6 +43,7 @@
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/runtime/paths.hpp"
+#include "zethus/runtime/sha256.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -118,6 +120,24 @@ std::vector<float> as_floats(const std::vector<double>& in) {
   return out;
 }
 
+// Size and SHA-256 of a whole file as it lies on disk, so a run that conditions on a staged-text file records WHICH states it was given.
+bool file_digest(const std::filesystem::path& path, std::uint64_t& bytes, std::string& hex) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  Sha256 hash;
+  bytes = 0;
+  std::array<char, 1 << 16> buffer;
+  while (in) {
+    in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) break;
+    hash.update(buffer.data(), static_cast<std::size_t>(got));
+    bytes += static_cast<std::uint64_t>(got);
+  }
+  hex = digest_hex(hash.finish());
+  return !in.bad();
+}
+
 }  // namespace
 
 ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit) {
@@ -134,7 +154,14 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
               info.value().architecture.c_str(), static_cast<double>(info.value().total_memory_bytes) / (1 << 20),
               static_cast<double>(info.value().free_memory_bytes) / (1 << 20));
 
-  const Result<StagedText> text = read_staged_text(staged_text_file());
+  const std::filesystem::path text_path = staged_text_file();
+  {
+    std::uint64_t text_bytes = 0;
+    std::string text_sha;
+    ZT_REQUIRE(file_digest(text_path, text_bytes, text_sha));
+    std::printf("  text conditioning file: %llu bytes, sha256 %s\n", static_cast<unsigned long long>(text_bytes), text_sha.c_str());
+  }
+  const Result<StagedText> text = read_staged_text(text_path);
   ZT_REQUIRE_OK(text);
 
   const auto load_began = std::chrono::steady_clock::now();
