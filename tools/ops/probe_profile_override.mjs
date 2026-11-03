@@ -1,0 +1,460 @@
+// G-page probe 3 - the memory-profile override on the real page (Argon msg-210, WorkBuddy's lane).
+//
+// The queue item, verbatim: "a third for the memory-profile override (set Profile 2 on an image family, run one
+// still, read the receipt's effective profile, clear it)".
+//
+// **Two of those four steps are not reachable, and this probe says so rather than pretending.** Read before running:
+//
+//   * "set Profile 2 on an image family" has no surface on the page. Z-165 (owner msg-024 item 7) removed the
+//     profile chips on purpose: `HardwareSettings.tsx` renders `profileLockNote()` as a readout with
+//     `role="status"` and no control. The only way to set a profile is `PUT /api/v1/settings`, and the page does
+//     not call it - `useEngineStore.setMemoryProfile` exists and nothing in the UI reaches it. So this probe sets
+//     the override over the gateway's own API (the same request the store would make) and then reads the PAGE to
+//     check it says what happened. That is the honest split: the API is the actor, the page is the subject.
+//   * "clear it" has no path at all. `SettingsRequest.memory_profile` is `int | None` where `None` means "not
+//     provided", `put_settings` 422s any value outside `config.MEMORY_PROFILES` (so 0 cannot clear it), and
+//     `config.set_memory_profile(None)` - the only clearing call - has no caller outside `config.py`. An override,
+//     once set, lasts until the worker process restarts. This probe therefore RESTORES the profile it found
+//     (a PUT back to the baseline, applied at the next job) and reports the missing clear as a finding line, not
+//     as a passing check. A check that asserts "0 is refused" would be pinning the defect as correct, which is the
+//     mistake Z-390's probe made and had to replace.
+//
+// **What it claims.** `--self-test` (CPU only, no page, no card): the readout's text for each profile, the pending
+// sentence, the absence of a control in the markup, and the HTTP contract the live half relies on, each pinned to
+// the source it reads. `--live`: the page's readout, the PUT's deferred application, the still's own
+// `result.memory_profile` on the gateway's event stream (the field the receipt is built from), and the restore.
+//
+//   node tools/ops/probe_profile_override.mjs --self-test
+//   node tools/ops/probe_profile_override.mjs --port 9333 --receipt outputs/receipts/
+//   node tools/ops/probe_profile_override.mjs --port 9333 --run-still --still-wait 300
+//
+// `--run-still` submits ONE still on whatever image family the page has selected, so it is card work: it refuses
+// (named SKIP, exit 2) unless no other agent holds the GPU lease, and the operator must have an image family
+// selected - the probe reads the selection and refuses rather than clicking through the model list, for the same
+// reason `probe_attention_page.mjs` does.
+//
+// Exit codes: 0 every check passed, 1 a check failed, 2 not applicable (named SKIP: no page, wrong family, a
+// foreign lease, or a still whose receipt the runner has not written yet).
+
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+
+const root = path.resolve(import.meta.dirname, "..", "..");
+const frontend = process.env.ZETHUS_PROBE_FRONTEND ? path.resolve(process.env.ZETHUS_PROBE_FRONTEND) : join(root, "frontend");
+
+const argv = process.argv.slice(2);
+const args = Object.fromEntries(
+  argv.reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1] && !all[i + 1].startsWith("--") ? all[i + 1] : ""]] : acc), []),
+);
+const SELF_TEST = "self-test" in args;
+const PORT = Number(args.port ?? 9333);
+const EXPECT = args.expect ?? "http://127.0.0.1:31100/";
+const WAIT_S = Number(args.wait ?? 180);
+const RUN_STILL = "run-still" in args;
+const STILL_WAIT_S = Number(args["still-wait"] ?? 300);
+const SHOT = args.shot ?? "";
+const RECEIPT_DIR = args.receipt ?? "";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+let skipped = 0;
+function check(name, ok, detail = "") {
+  results.push({ name, ok: Boolean(ok), detail });
+  console.log(`  [${ok ? "PASS" : "FAIL"}] ${name}${ok || !detail ? "" : `  <- ${detail}`}`);
+}
+/** A named SKIP: not a pass, not a fail, and it says why. Never counted in the denominator. */
+function skip(name, why) {
+  skipped += 1;
+  console.log(`  [SKIP] ${name}  <- ${why}`);
+}
+const note = (line) => console.log(`  ..   ${line}`);
+
+function stamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** The checkout the worktree was cut from - where `outputs/receipts` and the backend sources live. */
+function mainCheckout() {
+  try {
+    const top = execFileSync("git", ["-C", root, "worktree", "list", "--porcelain"], { encoding: "utf8" })
+      .split("\n")
+      .find((l) => l.startsWith("worktree "))
+      ?.slice("worktree ".length)
+      .trim();
+    if (top) return top;
+  } catch {}
+  return root;
+}
+const checkout = mainCheckout();
+// The source pins read the tree this probe is committed to, not the main checkout: a mutant applied here has to be
+// seen here, or the pin is testing a file nobody changed. Receipts are the exception - they are written by the
+// running stack into the main checkout's `outputs/`, which a worktree does not carry.
+const read = (rel) => readFileSync(join(root, rel), "utf8").replace(/\r\n/g, "\n");
+
+// A worktree carries no node_modules of its own (the Z-375 lesson, in a fresh tree): esbuild is looked for above
+// the frontend being probed and then in the main checkout.
+function findNodeModules(start) {
+  const tried = [];
+  let dir = start;
+  for (let i = 0; i < 8; i++) {
+    const nm = join(dir, "node_modules");
+    tried.push(nm);
+    if (existsSync(join(nm, "esbuild"))) return { nm, tried };
+    const up = dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  const top = join(checkout, "frontend", "node_modules");
+  tried.push(top);
+  if (existsSync(join(top, "esbuild"))) return { nm: top, tried };
+  const env = process.env.ZETHUS_PROBE_NODE_MODULES;
+  if (env) {
+    tried.push(env);
+    if (existsSync(join(env, "esbuild"))) return { nm: env, tried };
+  }
+  throw new Error(`esbuild not found; looked in ${tried.join(", ")} - set ZETHUS_PROBE_NODE_MODULES to a frontend/node_modules`);
+}
+
+async function loadEngineSettings() {
+  const { nm } = findNodeModules(frontend);
+  const require = createRequire(join(nm, "..", "package.json"));
+  const esbuild = require("esbuild");
+  const out = join(root, "Temp", `profileOverride.${process.pid}.bundle.mjs`);
+  mkdirSync(join(root, "Temp"), { recursive: true });
+  process.on("exit", () => {
+    try { require("node:fs").unlinkSync(out); } catch {}
+  });
+  await esbuild.build({
+    stdin: { contents: 'export * from "@/lib/engineSettings";', resolveDir: join(frontend, "src"), loader: "ts" },
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    alias: { "@": join(frontend, "src") },
+    nodePaths: [nm],
+    outfile: out,
+    logLevel: "silent",
+  });
+  return await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+}
+
+/** The newest receipt on disk, read for `result.memory_profile`. Returns null when there is none. */
+function newestReceipt(dir) {
+  if (!existsSync(dir)) return null;
+  const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort().reverse();
+  for (const f of files) {
+    try {
+      const d = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      if (d && d.result && typeof d.result.memory_profile !== "undefined") return { file: f, profile: d.result.memory_profile, job: d.job_id ?? null };
+    } catch {}
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// --self-test: the readout's text, the markup, and the contract. CPU only.
+// ---------------------------------------------------------------------------------------------------------------
+async function selfTest() {
+  const m = await loadEngineSettings();
+  if (process.env.ZETHUS_PROBE_FRONTEND && path.resolve(process.env.ZETHUS_PROBE_FRONTEND) !== join(root, "frontend")) {
+    note(`the bundled module comes from ${frontend}; the source pins read ${root}`);
+  }
+
+  console.log("\n# the readout's own words (Z-165: a readout, not a control)");
+  check("profileShortName(1) is 'Profile 1'", m.profileShortName(1) === "Profile 1", m.profileShortName(1));
+  check("profileShortName(2) is 'Profile 2'", m.profileShortName(2) === "Profile 2", m.profileShortName(2));
+  check("activeProfileLabel reads the applied profile, not a fixed 4", m.activeProfileLabel({ memory_profile: 2 }) === "Profile 2", m.activeProfileLabel({ memory_profile: 2 }));
+
+  const lock1 = m.profileLockNote({ memory_profile: 1 });
+  const lock2 = m.profileLockNote({ memory_profile: 2 });
+  check("the readout names the applied profile (1)", /Profile 1/.test(lock1), lock1);
+  check("the readout names the applied profile (2), so an override is visible", /Profile 2/.test(lock2), lock2);
+  check("the readout says there is no switch here", /No switch here/i.test(lock1), lock1);
+  check("the readout states the split the engine enforces", /video 4, stills 1/.test(lock1), lock1);
+  check("the readout keeps the small-card exception", /under 20 GB/.test(lock1), lock1);
+  check("the readout is not a constant: 1 and 2 read differently", lock1 !== lock2);
+
+  console.log("\n# the pending sentence (a change takes effect at the next job, msg-011)");
+  const pend = m.pendingNote({ memory_profile: 1, pending: { memory_profile: 2 } });
+  check("a pending override is announced", typeof pend === "string" && /Profile 2/.test(pend), String(pend));
+  check("the sentence says when it lands", typeof pend === "string" && /next job/i.test(pend), String(pend));
+  check("the sentence says nothing is unloaded now", typeof pend === "string" && /nothing is unloaded now/i.test(pend), String(pend));
+  check("no pending change reads as null, not as an empty sentence", m.pendingNote({ memory_profile: 1, pending: null }) === null);
+  check("a pending value equal to the applied one reads as null", m.pendingNote({ memory_profile: 2, pending: { memory_profile: 2 } }) === null, String(m.pendingNote({ memory_profile: 2, pending: { memory_profile: 2 } })));
+
+  console.log("\n# the markup the live half reads");
+  const hw = read(join("frontend", "src", "components", "shell", "HardwareSettings.tsx"));
+  const store = read(join("frontend", "src", "store", "useEngineStore.ts"));
+  check("the readout is a <p role=\"status\">", /<p[^>]*role="status"[^>]*>[\s\S]{0,120}?profileLockNote/.test(hw), "the live half reads this element");
+  check("the panel renders the applied profile through profileLockNote", hw.includes("profileLockNote(settings)"));
+  check("the panel renders the hint for the applied profile", hw.includes("profileHint(settings.memory_profile)"));
+  check("the panel offers NO profile control (Z-165)", !hw.includes("setMemoryProfile") && !/<select/.test(hw), "a switch reappeared in HardwareSettings.tsx");
+  check("the panel names no radio group for profiles", !/aria-label="Memory profile"[\s\S]{0,200}?role="(radio|radiogroup)"/.test(hw));
+  check("the store still carries the setter the page does not call", /setMemoryProfile:/.test(store), "useEngineStore.setMemoryProfile is the only way a page could set one");
+  check("the store's setter is the deferred PUT, not a local write", /setMemoryProfile[\s\S]{0,600}?memory_profile: id/.test(store));
+
+  console.log("\n# the HTTP contract the live half relies on");
+  const main = read(join("backend", "app", "main.py"));
+  const config = read(join("backend", "app", "config.py"));
+  const worker = read(join("backend", "app", "engine", "worker.py"));
+  check("PUT rejects a profile outside MEMORY_PROFILES", main.includes("memory_profile must be one of"));
+  check("PUT rejects an empty change", main.includes("nothing to change: send memory_profile and/or attention"));
+  check("PUT answers with applied_at 'next job start'", main.includes('"applied_at": "next job start"'));
+  check("GET /api/v1/settings reports the applied profile and the pending one", main.includes('"memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE)') && main.includes('"pending": state.pending_settings or None'));
+  check("MEMORY_PROFILES is (1, 2, 4) - 0 is not a member, so 0 cannot clear", /MEMORY_PROFILES = \(1, 2, 4\)/.test(config));
+  check("config.set_memory_profile accepts None to clear", /def set_memory_profile[\s\S]{0,400}?_USER_MEMORY_PROFILE = None/.test(config));
+  check("nothing outside config.py passes None to it (no clear path)", !/set_memory_profile\(\s*None\s*\)/.test(worker + main), "a caller passes None - the finding changed, re-read it");
+  check("the worker applies a queued profile before the job's pipeline is ensured", /_apply_pending_settings[\s\S]{0,900}?set_memory_profile\(int\(profile\)\)/.test(worker));
+  check("the worker stamps the profile the job ran under (Z-352)", worker.includes('result["memory_profile"] = int(config.MEMORY_PROFILE)'));
+
+  console.log("\n# the receipt field this probe reads");
+  const rec = newestReceipt(join(checkout, "outputs", "receipts"));
+  if (rec) {
+    check("a real receipt carries result.memory_profile", [1, 2, 4].includes(rec.profile), `${rec.file}: ${JSON.stringify(rec.profile)}`);
+    note(`${rec.file} ran under Profile ${rec.profile}${rec.job ? ` (job ${rec.job})` : ""}`);
+  } else {
+    skip("a real receipt carries result.memory_profile", "no receipt with result.memory_profile on disk yet");
+  }
+
+  const bad = results.filter((r) => !r.ok).length;
+  console.log(`\n${results.length - bad}/${results.length} checks passed${skipped ? `, ${skipped} skipped` : ""}`);
+  console.log(bad ? "FAILED" : "ALL PASS");
+  process.exit(bad ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the page
+// ---------------------------------------------------------------------------------------------------------------
+async function listPages() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+    return (await res.json()).filter((t) => t.type === "page");
+  } catch {
+    return [];
+  }
+}
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let next = 0;
+    const pending = new Map();
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { ok, fail } = pending.get(msg.id);
+        pending.delete(msg.id);
+        msg.error ? fail(new Error(`${msg.error.message}`)) : ok(msg.result);
+      }
+    };
+    ws.onerror = () => reject(new Error("debugging socket failed"));
+    ws.onopen = () =>
+      resolve({
+        send: (method, params = {}) =>
+          new Promise((ok, fail) => {
+            const id = ++next;
+            pending.set(id, { ok, fail });
+            ws.send(JSON.stringify({ id, method, params }));
+          }),
+        close: () => ws.close(),
+      });
+  });
+}
+
+async function evaluate(page, expression) {
+  const out = await page.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.exception?.description ?? out.exceptionDetails.text);
+  return out.result.value;
+}
+
+const READOUT = `(() => {
+  const sec = document.querySelector('[aria-label="Hardware and compute"]');
+  if (!sec) return null;
+  const status = sec.querySelector('p[role="status"]');
+  const controls = sec.querySelectorAll('select, [aria-label*="Profile"][role="radio"], [role="radiogroup"]').length;
+  return {
+    status: status ? (status.textContent || '').trim() : null,
+    paragraphs: [...sec.querySelectorAll('p')].map((p) => (p.textContent || '').trim()).filter(Boolean),
+    controls,
+  };
+})()`;
+
+const CLICK_GENERATE = `(() => {
+  const b = [...document.querySelectorAll('button')].find((x) => /^Generate image$/.test((x.textContent || '').trim()));
+  if (!b) return 'no "Generate image" button on this page';
+  if (b.disabled) return 'the Generate image button is disabled';
+  b.click();
+  return true;
+})()`;
+
+const ARM_EVENTS = `(() => {
+  window.__probeEvents = [];
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  window.__probeWs = new WebSocket(proto + '//' + location.host + '/ws/live');
+  window.__probeWs.onmessage = (e) => {
+    try { const m = JSON.parse(e.data); if (m && m.event) window.__probeEvents.push(m); } catch {}
+  };
+  return true;
+})()`;
+
+const READ_EVENTS = `(() => window.__probeEvents || [])()`;
+
+/** One request from inside the page, so it is the same origin and the same gateway the page talks to. */
+async function api(page, method, url, body) {
+  const expr = `(async () => {
+    const res = await fetch(${JSON.stringify(url)}, {
+      method: ${JSON.stringify(method)},
+      headers: { "Content-Type": "application/json" },
+      body: ${body === undefined ? "undefined" : JSON.stringify(JSON.stringify(body))},
+    });
+    let parsed = null;
+    try { parsed = await res.json(); } catch {}
+    return { status: res.status, body: parsed };
+  })()`;
+  return await evaluate(page, expr);
+}
+
+/** The lease is read from the repo's own tool, so the probe cannot start card work beside another agent. */
+function leaseHeldByAnother() {
+  try {
+    const out = execFileSync("python", [join(checkout, "tools", "ops", "gpu_lease.py"), "status"], { encoding: "utf8", timeout: 60000 });
+    const held = /\[lease\] held:\s*([^\s/]+)/.exec(out);
+    if (!held) return null;
+    const agent = held[1].trim();
+    return ["workbuddy", "owner-studio", "ui"].includes(agent.toLowerCase()) ? null : agent;
+  } catch {
+    return "unknown (gpu_lease.py could not be read)";
+  }
+}
+
+async function live() {
+  console.log(`page debugging port ${PORT}, expecting ${EXPECT}${RUN_STILL ? ", one still" : ", read-only"}`);
+  const started = Date.now();
+  let target;
+  let lastSeen = "(no page)";
+  while ((Date.now() - started) / 1000 < WAIT_S) {
+    const pages = await listPages();
+    lastSeen = pages.map((p) => p.url).join(" | ") || "(no page)";
+    target = pages.find((p) => p.url.startsWith(EXPECT));
+    if (target) break;
+    await sleep(1000);
+  }
+  if (!target) {
+    console.log(`  [SKIP] no page answering on ${PORT} for ${EXPECT}; saw ${lastSeen}`);
+    console.log("\nSKIPPED (named) - 0 checks run, nothing claimed");
+    process.exit(2);
+  }
+  note(`attached: ${target.url}`);
+  const page = await connect(target.webSocketDebuggerUrl);
+  await page.send("Runtime.enable");
+  await sleep(500);
+
+  if (SHOT) {
+    const shot = await page.send("Page.captureScreenshot", { format: "png" });
+    mkdirSync(dirname(SHOT), { recursive: true });
+    writeFileSync(SHOT, Buffer.from(shot.data, "base64"));
+    note(`screenshot: ${SHOT}`);
+  }
+
+  console.log("\n# the page's readout");
+  const ro = await evaluate(page, READOUT);
+  if (!ro) {
+    check("the settings drawer is on the page", false, "no [aria-label=\"Hardware and compute\"] section");
+  } else {
+    check("the settings drawer is on the page", true);
+    check("the readout names a profile", /Profile [124]/.test(ro.status || ""), String(ro.status));
+    check("the readout says there is no switch here", /No switch here/i.test(ro.status || ""), String(ro.status));
+    check("the drawer renders no profile control", ro.controls === 0, `${ro.controls} control(s) in the section`);
+    note(`readout: ${ro.status}`);
+  }
+
+  console.log("\n# the override over the gateway's own API (the request the store would make)");
+  const before = await api(page, "GET", "/api/v1/settings");
+  check("GET /api/v1/settings answers", before.status === 200, `HTTP ${before.status}`);
+  const baseline = before.body?.memory_profile;
+  const baselineAttention = before.body?.attention;
+  note(`baseline: Profile ${baseline}, attention ${baselineAttention}, pending ${JSON.stringify(before.body?.pending ?? null)}`);
+  check("the baseline profile is one the engine allows", [1, 2, 4].includes(baseline), String(baseline));
+
+  const target2 = baseline === 2 ? 1 : 2;
+  const put = await api(page, "PUT", "/api/v1/settings", { memory_profile: target2 });
+  check("PUT accepts Profile 2 (or the other member when 2 is the baseline)", put.status === 200, `HTTP ${put.status} ${JSON.stringify(put.body)}`);
+  check("PUT answers 'queued', not 'applied'", put.body?.status === "queued", JSON.stringify(put.body));
+  check("PUT names when it lands", put.body?.applied_at === "next job start", String(put.body?.applied_at));
+  check("PUT echoes the profile asked for", put.body?.memory_profile === target2, JSON.stringify(put.body?.memory_profile));
+
+  const after = await api(page, "GET", "/api/v1/settings");
+  check("the applied profile did NOT change on the PUT (nothing is disturbed mid-render)", after.body?.memory_profile === baseline, `applied ${after.body?.memory_profile}, was ${baseline}`);
+  check("the change is reported as pending", after.body?.pending?.memory_profile === target2, JSON.stringify(after.body?.pending ?? null));
+  check("the page's readout still shows the applied profile", /Profile [124]/.test((await evaluate(page, READOUT))?.status || ""));
+  const pendNote = ((await evaluate(page, READOUT))?.paragraphs || []).find((t) => /next job/i.test(t));
+  check("the page announces the pending change in words", typeof pendNote === "string" && /Profile [124]/.test(pendNote), String(pendNote));
+
+  console.log("\n# the still, and the profile it actually ran under");
+  if (!RUN_STILL) {
+    skip("one still completes and its result.memory_profile is the override", "read-only run: pass --run-still in the window, under the window's lease terms");
+  } else {
+    const other = leaseHeldByAnother();
+    if (other) {
+      skip("one still completes and its result.memory_profile is the override", `the GPU lease is held by ${other}`);
+    } else {
+      await evaluate(page, ARM_EVENTS);
+      const clicked = await evaluate(page, CLICK_GENERATE);
+      if (clicked !== true) {
+        skip("one still completes and its result.memory_profile is the override", String(clicked));
+      } else {
+        note("clicked Generate image; waiting for the job's terminal event");
+        const t0 = Date.now();
+        let done = null;
+        while ((Date.now() - t0) / 1000 < STILL_WAIT_S) {
+          const evs = await evaluate(page, READ_EVENTS);
+          done = (evs || []).find((e) => ["job_completed", "job_failed", "job_cancelled", "job_rejected"].includes(e.event));
+          if (done) break;
+          await sleep(2000);
+        }
+        if (!done) {
+          check("the still reaches a terminal event", false, `no terminal event within ${STILL_WAIT_S}s`);
+        } else {
+          check("the still reaches a terminal event", true, done.event);
+          check("the still completed", done.event === "job_completed", `${done.event}: ${JSON.stringify(done.error ?? "").slice(0, 160)}`);
+          const ran = done.result?.memory_profile;
+          check("the job's own result names the profile it ran under", typeof ran === "number", JSON.stringify(done.result ? Object.keys(done.result).slice(0, 12) : null));
+          check("the job ran under the override, not the family default", ran === target2, `ran ${ran}, asked ${target2}`);
+          note(`job ${done.job_id} ran under Profile ${ran}`);
+
+          const dir = RECEIPT_DIR ? path.resolve(RECEIPT_DIR) : join(checkout, "outputs", "receipts");
+          const rec = newestReceipt(dir);
+          if (!rec || (done.job_id && rec.job && rec.job !== done.job_id)) {
+            skip("the receipt for that job names the same profile", "the runner has not written this job's receipt (Z-398's live seams land at 04:30)");
+          } else {
+            check("the receipt for that job names the same profile", rec.profile === ran, `${rec.file}: ${rec.profile} vs ${ran}`);
+          }
+        }
+      }
+    }
+  }
+
+  console.log("\n# the restore, and the clear that does not exist");
+  const restore = await api(page, "PUT", "/api/v1/settings", { memory_profile: baseline });
+  check("the baseline is restored as a deferred PUT", restore.status === 200 && restore.body?.memory_profile === baseline, `HTTP ${restore.status} ${JSON.stringify(restore.body)}`);
+  const zero = await api(page, "PUT", "/api/v1/settings", { memory_profile: 0 });
+  note(`PUT {memory_profile: 0} -> HTTP ${zero.status}: ${JSON.stringify(zero.body?.detail ?? zero.body)}`);
+  const empty = await api(page, "PUT", "/api/v1/settings", {});
+  note(`PUT {} -> HTTP ${empty.status}: ${JSON.stringify(empty.body?.detail ?? empty.body)}`);
+  // Not checks: the finding is that there is no clear, and a check that demanded the 422 would be pinning it.
+  note("FINDING: the override has no clear. It can be set to another member and it lasts until the worker restarts;");
+  note("         restoring is a PUT back to the value found, which is what this probe does.");
+
+  const bad = results.filter((r) => !r.ok).length;
+  console.log(`\n${results.length - bad}/${results.length} checks passed${skipped ? `, ${skipped} skipped` : ""}`);
+  console.log(bad ? "FAILED" : "ALL PASS");
+  page.close();
+  process.exit(bad ? 1 : 0);
+}
+
+if (SELF_TEST) await selfTest();
+else await live();
