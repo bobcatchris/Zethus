@@ -60,11 +60,26 @@ MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
 _USER_MEMORY_PROFILE: int | None = None
 
 
+def memory_profile_override() -> int | None:
+    """The profile a user chose (1, 2 or 4), or None while the split default decides (Z-401)."""
+    return _USER_MEMORY_PROFILE
+
+
+def memory_profile_automatic() -> dict:
+    """What 'automatic' means per family kind: still images 1, video 4 (``set_profile_for_kind``)."""
+    return {"image": MEMORY_PROFILE_IMAGE_DEFAULT, "video": MEMORY_PROFILE_VIDEO_DEFAULT}
+
+
 def set_memory_profile(profile: int | None) -> int:
-    """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`), or 0/None for auto."""
+    """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`), or 0/None/-1 for automatic.
+
+    Z-401: clearing also puts the active figure back on the boot default, so a reader that looks before
+    the next job starts (the settings event, GET /api/v1/settings) sees the split default and not the
+    cleared override; the next job's ``set_profile_for_kind`` then picks its own kind's figure."""
     global MEMORY_PROFILE, _USER_MEMORY_PROFILE
     if profile is None or int(profile) in (0, -1):
         _USER_MEMORY_PROFILE = None
+        MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
         return MEMORY_PROFILE
     profile = int(profile)
     if profile not in MEMORY_PROFILES:

@@ -353,7 +353,7 @@ class EngineWorker:
             "cuda": cuda,
             "cuda_available": torch.cuda.is_available(),
             "attention_modes": modes,
-            "settings": {"memory_profile": config.MEMORY_PROFILE, "attention": config.attention_mode()},
+            "settings": self._settings_view(),
         }
 
     # ---- VRAM guard monitor ----------------------------------------------
@@ -765,6 +765,15 @@ class EngineWorker:
                 "meets_103_tflops": dit_best >= 103.0, "zero_shared": shared_mb <= config.VRAM_SHARED_LIMIT_MB}
 
     # ---- job orchestration -------------------------------------------------
+    @staticmethod
+    def _settings_view() -> dict:
+        """The engine settings as the gateway reports them (Z-401): the active profile, the user's own
+        choice (None while the split default decides) and what 'automatic' means per family kind."""
+        return {"memory_profile": config.MEMORY_PROFILE,
+                "memory_profile_override": config.memory_profile_override(),
+                "memory_profile_automatic": config.memory_profile_automatic(),
+                "attention": config.attention_mode()}
+
     def _apply_pending_settings(self) -> dict:
         """Apply a settings change the gateway queued (Z-050): an engine-wide choice, so a pipeline that
         is already resident is released and the next job loads under the new one. Never touches a running
@@ -775,8 +784,15 @@ class EngineWorker:
         profile = self._pending_settings.pop("memory_profile", None)
         attention = self._pending_settings.pop("attention", None)
         try:
-            if profile is not None and int(profile) != config.MEMORY_PROFILE:
-                changed["memory_profile"] = config.set_memory_profile(int(profile))
+            if profile is not None:
+                # Z-401: the question is whether the USER'S choice changes, not whether the figure the last
+                # job happened to run under differs: MEMORY_PROFILE follows each job's kind, so comparing
+                # against it dropped a choice equal to the last job's profile, and 0 (automatic) clears.
+                wanted = None if int(profile) in (0, -1) else int(profile)
+                if wanted is not None and wanted not in config.MEMORY_PROFILES:
+                    raise ValueError(f"memory profile must be one of {config.MEMORY_PROFILES}, not {wanted}")
+                if wanted != config.memory_profile_override():
+                    changed["memory_profile"] = config.set_memory_profile(wanted)
             if attention is not None and attention != config.attention_mode():
                 changed["attention"] = config.set_attention_mode(attention)
         except ValueError as exc:
@@ -788,8 +804,7 @@ class EngineWorker:
         # pending flag key off this event, so it must arrive even when nothing changed
         # (asking for the value that is already active still ends the pending state)
         self.emit({"event": "settings_applied",
-                   "settings": {"memory_profile": config.MEMORY_PROFILE,
-                                "attention": config.attention_mode()},
+                   "settings": self._settings_view(),
                    "changed": dict(changed),
                    "applied_at": "job start"})
         return changed

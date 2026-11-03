@@ -749,7 +749,10 @@ class SettingsRequest(BaseModel):
     so a change never pulls the weights out from under a running render.
     """
 
-    memory_profile: int | None = Field(None, description="1, 2 or 4; 4 is the safe default")
+    # Z-401: 0 is the clearing value. null (absent) means "not provided", so it cannot also mean "clear".
+    memory_profile: int | None = Field(None, description="1, 2 or 4 sets your own choice for every later job; "
+                                                         "0 means automatic and clears it (still images run "
+                                                         "Profile 1, video Profile 4); absent leaves it as it is")
     attention: str | None = Field(None, description="auto (each family's own best), veda, flash, sage or sdpa")
 
 
@@ -1027,6 +1030,9 @@ async def get_settings():
     applied = (state.hub.state.get("worker") or {}).get("settings") or {}
     return {
         "memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE),
+        # Z-401: the user's own choice (null while automatic) and what automatic means per family kind
+        "memory_profile_override": applied.get("memory_profile_override"),
+        "memory_profile_automatic": applied.get("memory_profile_automatic") or config.memory_profile_automatic(),
         "memory_profiles": [{"id": n, "label": config.MEMORY_PROFILE_LABELS[n]} for n in config.MEMORY_PROFILES],
         "attention": applied.get("attention", config.attention_mode()),
         "attention_modes": [{"id": m, "label": config.ATTENTION_LABELS[m]} for m in config.ATTENTION_MODES],
@@ -1040,8 +1046,10 @@ async def put_settings(req: SettingsRequest):
     change never disturbs a render; the answer carries what was asked and the worker confirms in health."""
     changes: dict = {}
     if req.memory_profile is not None:
-        if req.memory_profile not in config.MEMORY_PROFILES:
-            raise HTTPException(status_code=422, detail=f"memory_profile must be one of {list(config.MEMORY_PROFILES)}")
+        # Z-401: 0 clears the user's choice (automatic = the split default per family kind)
+        if req.memory_profile != 0 and req.memory_profile not in config.MEMORY_PROFILES:
+            raise HTTPException(status_code=422, detail=f"memory_profile must be 0 (automatic) or one of "
+                                                        f"{list(config.MEMORY_PROFILES)}")
         changes["memory_profile"] = int(req.memory_profile)
     if req.attention is not None:
         mode = (req.attention or "auto").strip().lower()
@@ -1053,7 +1061,10 @@ async def put_settings(req: SettingsRequest):
     await state.ensure_worker()
     state.pending_settings = changes
     state.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **changes})
-    return {"status": "queued", **changes, "applied_at": "next job start"}
+    return {"status": "queued", **changes,
+            **({"memory_profile_mode": "automatic" if changes["memory_profile"] == 0 else "chosen"}
+               if "memory_profile" in changes else {}),
+            "applied_at": "next job start"}
 
 
 @app.get("/api/v1/models")
