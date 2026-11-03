@@ -5,26 +5,41 @@ After w6_b_z425_load_job, the worker unloads and exits after grace (ZETHUS_IDLE_
 ZETHUS_IDLE_DEMOTE_TIMEOUT_S=20). The gateway spawns a replacement worker on fresh command queues.
 The replacement worker must read the next generate command (w6_b_z425_idle_worker) and complete it.
 
-Bars (Plan B19w / proof_w6.json lines 371-372, 477):
-  - The replacement worker pid is different from the load job's worker pid.
-  - job_started within 20.0 s of POST (deaf worker fails to acknowledge within 60 s).
-  - outcome == 'job_completed' with no error.
+Bars (Plan B19w / proof_w6.json lines 371-372, 477 / UPDATE msg-265):
+Exact receipt keys read by the judge:
+  - load_job_id: str
+  - idle_job_id: str
+  - load_worker_pid: int
+  - worker_pid_before: int
+  - worker_pid_after: int
+  - woke_by: str (must equal "PUT /api/v1/settings")
+  - put_s: float | int
+  - start_wait_s: float | int (seconds from POST send to job_started)
+  - outcome: str (e.g. "job_completed")
+  - error: Any (None or empty string for clean pass)
 
-Contract for the by-hand receipt (exact keys, for the judge to read):
-  - worker_pid_before (health worker_pid before request, status 'degraded', dead worker)
-  - worker_pid_after  (health worker_pid once job_started arrived, status 'ok', new worker)
-  - woke_by           ("PUT /api/v1/settings" or "POST /api/v1/generate")
-  - start_wait_s      (seconds from woke_by's send to job_started, from client clock)
-  - outcome           (terminal event name, e.g. "job_completed")
-  - error             (null / empty string)
-  - job_id            (unique job id)
+Verdicts:
+  - GREEN only if:
+      * worker_pid_before == load_worker_pid
+      * worker_pid_after != worker_pid_before
+      * start_wait_s <= 20.0
+      * outcome == "job_completed" and not error
+      * woke_by == "PUT /api/v1/settings"
+  - RED if:
+      * pid did not change (worker_pid_after == worker_pid_before)
+      * start_wait_s > 20.0 (or > 60.0 timeout / no job_started within 60s)
+      * outcome != "job_completed" or error is present
+  - NO RECEIPT if:
+      * receipt is missing
+      * any required key is missing, None, non-numeric, or unparseable
+      * worker_pid_before != load_worker_pid (inconsistent worker before idle)
+      * woke_by != "PUT /api/v1/settings"
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,14 +55,32 @@ except ImportError:
 ROW_NAME = "Z-425 idle worker"
 BAR_TEXT = "new worker_pid != first worker_pid; job_started within 20 s; job_completed"
 START_WAIT_BAR_S = 20.0
+MANDATORY_KEYS = (
+    "load_job_id",
+    "idle_job_id",
+    "load_worker_pid",
+    "worker_pid_before",
+    "worker_pid_after",
+    "woke_by",
+    "put_s",
+    "start_wait_s",
+    "outcome",
+    "error",
+)
 
 
-def _find_job(receipts: list[Any], target_id: str) -> Any | None:
+def _find_receipt(receipts: list[Any]) -> Any | None:
     for r in receipts:
         d = getattr(r, "data", r) if not isinstance(r, dict) else r
         fn = getattr(r, "filename", "") if not isinstance(r, dict) else r.get("filename", "")
+        if "w6_b_z425_idle_worker" in fn or "z425_idle_worker" in fn:
+            return r
+        # Or if it carries the mandatory by-hand keys
+        if "idle_job_id" in d or "load_job_id" in d:
+            return r
+        # Legacy fallback if ticket/job_id matches
         job_id = d.get("job_id") or d.get("id") or d.get("ticket") or ""
-        if target_id in str(job_id) or target_id in fn:
+        if "w6_b_z425_idle_worker" in str(job_id):
             return r
     return None
 
@@ -58,14 +91,14 @@ def judge_z425_idle_row(
     override_bar_s: float | None = None,
     invert_pid_check: bool = False,
 ) -> Criterion:
-    """Judge the Z-425 idle-worker leg from candidate receipts.
+    """Judge the Z-425 idle-worker leg from candidate receipts against msg-265 contract.
 
     Supports override_bar_s and invert_pid_check for mutant testing.
     """
     bar_s = override_bar_s if override_bar_s is not None else START_WAIT_BAR_S
 
-    idle_r = _find_job(receipts, "w6_b_z425_idle_worker")
-    if idle_r is None:
+    r = _find_receipt(receipts)
+    if r is None:
         return Criterion(
             name=ROW_NAME,
             bar=BAR_TEXT,
@@ -75,129 +108,145 @@ def judge_z425_idle_row(
             detail="No receipt found for w6_b_z425_idle_worker",
         )
 
-    idle_d = getattr(idle_r, "data", idle_r) if not isinstance(idle_r, dict) else idle_r
-    idle_fn = getattr(idle_r, "filename", "") if not isinstance(idle_r, dict) else idle_r.get("filename", "")
+    d = getattr(r, "data", r) if not isinstance(r, dict) else r
+    fn = getattr(r, "filename", "") if not isinstance(r, dict) else r.get("filename", "")
 
-    load_r = _find_job(receipts, "w6_b_z425_load_job")
-    load_d = (getattr(load_r, "data", load_r) if not isinstance(load_r, dict) else load_r) if load_r else {}
-
-    # Worker PIDs: either from dedicated load receipt or from by-hand receipt fields
-    load_pid = load_d.get("worker_pid") if load_r else None
-    if load_pid is None:
-        load_pid = idle_d.get("worker_pid_before")
-
-    idle_pid = idle_d.get("worker_pid")
-    if idle_pid is None:
-        idle_pid = idle_d.get("worker_pid_after")
-
-    # A missing load receipt or missing worker_pid is NO RECEIPT
-    if load_r is None and idle_d.get("worker_pid_before") is None:
-        return Criterion(
-            name=ROW_NAME,
-            bar=BAR_TEXT,
-            value=None,
-            verdict="NO RECEIPT",
-            receipt=idle_fn,
-            detail="Load receipt and worker_pid_before are both missing",
-        )
-
-    if load_pid is None:
-        return Criterion(
-            name=ROW_NAME,
-            bar=BAR_TEXT,
-            value=None,
-            verdict="NO RECEIPT",
-            receipt=idle_fn,
-            detail="Load receipt carries no worker_pid and worker_pid_before is absent",
-        )
-
-    if idle_pid is None:
-        return Criterion(
-            name=ROW_NAME,
-            bar=BAR_TEXT,
-            value=None,
-            verdict="NO RECEIPT",
-            receipt=idle_fn,
-            detail="Idle worker receipt carries neither worker_pid nor worker_pid_after",
-        )
-
-    # Start wait calculation
-    start_wait_raw = idle_d.get("start_wait_s")
-    if start_wait_raw is None:
-        t = idle_d.get("timing") or {}
-        start_wait_raw = t.get("start_wait_s") or t.get("job_started_wait_s")
-
-    start_wait: float | None = None
-    if start_wait_raw is not None:
-        if isinstance(start_wait_raw, str) and start_wait_raw.strip().lower() == "n/a":
+    # Check for missing mandatory keys
+    for k in MANDATORY_KEYS:
+        if k not in d:
             return Criterion(
                 name=ROW_NAME,
                 bar=BAR_TEXT,
                 value=None,
                 verdict="NO RECEIPT",
-                receipt=idle_fn,
-                detail=f"start_wait_s is non-numeric string: {start_wait_raw!r}",
+                receipt=fn,
+                detail=f"Mandatory receipt field missing: {k!r}",
             )
+
+    load_job_id = d["load_job_id"]
+    idle_job_id = d["idle_job_id"]
+    load_worker_pid = d["load_worker_pid"]
+    worker_pid_before = d["worker_pid_before"]
+    worker_pid_after = d["worker_pid_after"]
+    woke_by = d["woke_by"]
+    put_s = d["put_s"]
+    start_wait_s_raw = d["start_wait_s"]
+    outcome = d["outcome"]
+    error = d["error"]
+
+    # Validate load_worker_pid, worker_pid_before, worker_pid_after are valid integers
+    if not isinstance(load_worker_pid, int) or isinstance(load_worker_pid, bool):
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"load_worker_pid is non-integer: {load_worker_pid!r}",
+        )
+
+    if not isinstance(worker_pid_before, int) or isinstance(worker_pid_before, bool):
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"worker_pid_before is non-integer: {worker_pid_before!r}",
+        )
+
+    if not isinstance(worker_pid_after, int) or isinstance(worker_pid_after, bool):
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"worker_pid_after is non-integer: {worker_pid_after!r}",
+        )
+
+    # Inconsistency check: worker_pid_before must equal load_worker_pid
+    if worker_pid_before != load_worker_pid:
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"Inconsistent PID: worker_pid_before ({worker_pid_before}) != load_worker_pid ({load_worker_pid})",
+        )
+
+    # Validate woke_by: must be the PUT
+    if woke_by != "PUT /api/v1/settings":
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"woke_by must be 'PUT /api/v1/settings', got {woke_by!r}",
+        )
+
+    # Validate put_s is numeric
+    if not isinstance(put_s, (int, float)) or isinstance(put_s, bool):
+        return Criterion(
+            name=ROW_NAME,
+            bar=BAR_TEXT,
+            value=None,
+            verdict="NO RECEIPT",
+            receipt=fn,
+            detail=f"put_s is non-numeric: {put_s!r}",
+        )
+
+    # Validate start_wait_s is numeric
+    if isinstance(start_wait_s_raw, str):
         try:
-            start_wait = float(start_wait_raw)
+            start_wait_s = float(start_wait_s_raw)
         except (ValueError, TypeError):
             return Criterion(
                 name=ROW_NAME,
                 bar=BAR_TEXT,
                 value=None,
                 verdict="NO RECEIPT",
-                receipt=idle_fn,
-                detail=f"start_wait_s is unparseable: {start_wait_raw!r}",
+                receipt=fn,
+                detail=f"start_wait_s is non-numeric string: {start_wait_s_raw!r}",
             )
-    elif "started_at" in idle_d and "created" in idle_d:
-        try:
-            t0 = datetime.fromisoformat(idle_d["created"].replace("Z", "+00:00")).timestamp()
-            t1 = datetime.fromisoformat(idle_d["started_at"].replace("Z", "+00:00")).timestamp()
-            start_wait = max(0.0, round(t1 - t0, 3))
-        except Exception as exc:
-            return Criterion(
-                name=ROW_NAME,
-                bar=BAR_TEXT,
-                value=None,
-                verdict="NO RECEIPT",
-                receipt=idle_fn,
-                detail=f"Timestamps created/started_at are unparseable: {exc}",
-            )
+    elif isinstance(start_wait_s_raw, (int, float)) and not isinstance(start_wait_s_raw, bool):
+        start_wait_s = float(start_wait_s_raw)
     else:
         return Criterion(
             name=ROW_NAME,
             bar=BAR_TEXT,
             value=None,
             verdict="NO RECEIPT",
-            receipt=idle_fn,
-            detail="Neither start_wait_s nor created/started_at timestamps found in idle receipt",
+            receipt=fn,
+            detail=f"start_wait_s is non-numeric: {start_wait_s_raw!r}",
         )
 
-    outcome = idle_d.get("outcome")
-    error = idle_d.get("error")
-
+    # Now evaluate RED vs GREEN
     reasons: list[str] = []
-    if outcome != "job_completed" or error not in (None, "", "None"):
-        reasons.append(f"outcome is {outcome!r} (error: {error!r})")
 
-    pid_same = (idle_pid == load_pid)
+    pid_same = (worker_pid_after == worker_pid_before)
     if invert_pid_check:
         pid_same = not pid_same
 
     if pid_same:
-        reasons.append(f"worker pid did not change ({idle_pid} == {load_pid}: worker was not replaced after idle)")
+        reasons.append(f"worker pid did not change ({worker_pid_after} == {worker_pid_before})")
 
-    if start_wait > bar_s:
-        reasons.append(f"job_started wait {start_wait:.1f} s > {bar_s} s (deaf worker)")
+    if start_wait_s > bar_s:
+        reasons.append(f"start_wait_s {start_wait_s:.1f} s > {bar_s} s")
+
+    if outcome != "job_completed" or error not in (None, "", "None"):
+        reasons.append(f"outcome is {outcome!r} (error: {error!r})")
 
     ok = len(reasons) == 0
     val_str = (
-        f"load_pid={load_pid}, idle_pid={idle_pid}, "
-        f"start_wait={start_wait:.1f}s, outcome={outcome}"
+        f"load_pid={load_worker_pid}, before={worker_pid_before}, after={worker_pid_after}, "
+        f"start_wait={start_wait_s:.1f}s, put={put_s:.1f}s, outcome={outcome}"
     )
 
     detail_str = (
-        "Replacement worker read command and completed job cleanly"
+        "Replacement worker read command within budget and completed job cleanly"
         if ok
         else "; ".join(reasons)
     )
@@ -207,192 +256,183 @@ def judge_z425_idle_row(
         bar=BAR_TEXT,
         value=val_str,
         verdict="GREEN" if ok else "RED",
-        receipt=idle_fn,
+        receipt=fn,
         detail=detail_str,
     )
 
 
 FIXTURES: list[dict[str, Any]] = [
-    # 1. Passing fixture
+    # 1. GREEN passing fixture
     {
         "name": "green_idle_worker_replaced",
-        "description": "Passing fixture: replacement worker (pid 2048 != 1024) reads command in 1.2s and completes job",
+        "description": "Passing fixture: before == load == 1024, after == 2048, start_wait_s == 1.2 <= 20s, outcome == job_completed, woke_by == PUT",
         "receipts": [
             {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-                "created": "2026-11-03T13:40:00Z",
-            },
-            {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
                 "start_wait_s": 1.2,
                 "outcome": "job_completed",
                 "error": None,
-                "created": "2026-11-03T13:42:15Z",
             },
         ],
         "expected_verdict": "GREEN",
     },
-    # 2. Failing fixture: start wait timeout
+    # 2. RED failing fixture: PID did not change (same PID)
     {
-        "name": "red_deaf_worker_start_timeout",
-        "description": "Failing fixture: deaf worker holds queue read lock; job_started waits 60s (> 20s bar)",
+        "name": "red_worker_not_replaced_same_pid",
+        "description": "Failing fixture: worker_pid_after == worker_pid_before (1024 == 1024)",
         "receipts": [
             {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
+                "filename": "20261103-134215_w6_b_z425_idle_worker.json",
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 1024,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
+                "start_wait_s": 1.2,
                 "outcome": "job_completed",
-                "created": "2026-11-03T13:40:00Z",
+                "error": None,
             },
+        ],
+        "expected_verdict": "RED",
+    },
+    # 3. RED failing fixture: start_wait_s > 20s (e.g. 60s deaf worker timeout)
+    {
+        "name": "red_deaf_worker_start_timeout",
+        "description": "Failing fixture: deaf worker; start_wait_s 60.0s > 20.0s bar",
+        "receipts": [
             {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
                 "start_wait_s": 60.0,
                 "outcome": "job_completed",
                 "error": None,
-                "created": "2026-11-03T13:42:15Z",
             },
         ],
         "expected_verdict": "RED",
     },
-    # 3. Failing fixture: worker pid did not change
+    # 4. RED failing fixture: outcome is not job_completed
     {
-        "name": "red_worker_not_replaced_same_pid",
-        "description": "Failing fixture: worker process was not replaced after idle exit (same PID 1024)",
+        "name": "red_outcome_failed",
+        "description": "Failing fixture: outcome is 'job_failed' with error",
         "receipts": [
             {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-                "created": "2026-11-03T13:40:00Z",
+                "filename": "20261103-134215_w6_b_z425_idle_worker.json",
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
+                "start_wait_s": 1.2,
+                "outcome": "job_failed",
+                "error": "worker crashed during generation",
             },
+        ],
+        "expected_verdict": "RED",
+    },
+    # 5. NO RECEIPT fixture: receipt entirely missing
+    {
+        "name": "no_receipt_file_missing",
+        "description": "NO RECEIPT fixture: receipts list is empty",
+        "receipts": [],
+        "expected_verdict": "NO RECEIPT",
+    },
+    # 6. NO RECEIPT fixture: mandatory field missing (e.g. put_s missing)
+    {
+        "name": "no_receipt_missing_mandatory_field",
+        "description": "NO RECEIPT fixture: mandatory field 'put_s' missing",
+        "receipts": [
             {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 1024,
-                "start_wait_s": 1.0,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                # put_s omitted
+                "start_wait_s": 1.2,
                 "outcome": "job_completed",
                 "error": None,
-                "created": "2026-11-03T13:42:15Z",
-            },
-        ],
-        "expected_verdict": "RED",
-    },
-    # 4. Missing fixture: idle worker receipt missing
-    {
-        "name": "no_receipt_idle_worker_missing",
-        "description": "Missing fixture: w6_b_z425_idle_worker receipt absent",
-        "receipts": [
-            {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-            }
-        ],
-        "expected_verdict": "NO RECEIPT",
-    },
-    # 5. NO RECEIPT fixture 1: start_wait_s missing completely (no timestamps)
-    {
-        "name": "no_receipt_start_wait_missing",
-        "description": "NO RECEIPT fixture: start_wait_s missing completely and no timestamps",
-        "receipts": [
-            {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-            },
-            {
-                "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
-                "outcome": "job_completed",
             },
         ],
         "expected_verdict": "NO RECEIPT",
     },
-    # 6. NO RECEIPT fixture 2: start_wait_s is 'n/a'
+    # 7. NO RECEIPT fixture: non-numeric field (e.g. start_wait_s is 'n/a')
     {
-        "name": "no_receipt_start_wait_na",
-        "description": "NO RECEIPT fixture: start_wait_s is string 'n/a'",
+        "name": "no_receipt_non_numeric_start_wait",
+        "description": "NO RECEIPT fixture: start_wait_s is 'n/a'",
         "receipts": [
             {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-            },
-            {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
                 "start_wait_s": "n/a",
                 "outcome": "job_completed",
+                "error": None,
             },
         ],
         "expected_verdict": "NO RECEIPT",
     },
-    # 7. NO RECEIPT fixture 3: unparseable timestamps
+    # 8. NO RECEIPT fixture: inconsistent field (worker_pid_before != load_worker_pid)
     {
-        "name": "no_receipt_unparseable_timestamps",
-        "description": "NO RECEIPT fixture: created and started_at timestamps are corrupted/unparseable",
-        "receipts": [
-            {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "worker_pid": 1024,
-                "outcome": "job_completed",
-            },
-            {
-                "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
-                "created": "corrupted-date-format",
-                "started_at": "invalid-time",
-                "outcome": "job_completed",
-            },
-        ],
-        "expected_verdict": "NO RECEIPT",
-    },
-    # 8. NO RECEIPT fixture 4: load receipt missing entirely
-    {
-        "name": "no_receipt_load_receipt_missing",
-        "description": "NO RECEIPT fixture: load receipt missing and idle receipt carries no worker_pid_before",
+        "name": "no_receipt_inconsistent_before_pid",
+        "description": "NO RECEIPT fixture: worker_pid_before (999) != load_worker_pid (1024)",
         "receipts": [
             {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 999,
+                "worker_pid_after": 2048,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.45,
                 "start_wait_s": 1.2,
                 "outcome": "job_completed",
+                "error": None,
             },
         ],
         "expected_verdict": "NO RECEIPT",
     },
-    # 9. NO RECEIPT fixture 5: load receipt exists but has no worker_pid
+    # 9. NO RECEIPT fixture: woke_by is not the PUT (e.g. POST /api/v1/generate)
     {
-        "name": "no_receipt_load_receipt_without_worker_pid",
-        "description": "NO RECEIPT fixture: load receipt present but lacks worker_pid",
+        "name": "no_receipt_woke_by_not_put",
+        "description": "NO RECEIPT fixture: woke_by is 'POST /api/v1/generate' instead of PUT",
         "receipts": [
             {
-                "filename": "20261103-134000_w6_b_z425_load_job.json",
-                "ticket": "Z-450/w6_b_z425_load_job",
-                "outcome": "job_completed",
-            },
-            {
                 "filename": "20261103-134215_w6_b_z425_idle_worker.json",
-                "ticket": "Z-450/w6_b_z425_idle_worker",
-                "worker_pid": 2048,
+                "load_job_id": "job_load_123",
+                "idle_job_id": "job_idle_456",
+                "load_worker_pid": 1024,
+                "worker_pid_before": 1024,
+                "worker_pid_after": 2048,
+                "woke_by": "POST /api/v1/generate",
+                "put_s": 0.45,
                 "start_wait_s": 1.2,
                 "outcome": "job_completed",
+                "error": None,
             },
         ],
         "expected_verdict": "NO RECEIPT",
@@ -401,7 +441,7 @@ FIXTURES: list[dict[str, Any]] = [
 
 
 def run_fixtures() -> int:
-    """Run all 9 fixtures and check verdicts."""
+    """Run all fixtures and verify expected verdicts."""
     failures = 0
     print(f"=== Z-425 Idle Worker Judge: Running {len(FIXTURES)} Fixtures ===")
     for fix in FIXTURES:
