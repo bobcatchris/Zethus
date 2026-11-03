@@ -1,0 +1,586 @@
+"""Z-375 (bridge half) probe: what the gateway says when the core, the worker or the socket fails, and when the lease is held.
+
+Z-375 asks for five scripted failures against a mock backend, with the Studio showing a named banner for each. This is the gateway's half:
+what the real gateway (`backend/app/main.py` and `backend/app/ws/telemetry.py`, run as a server on an ephemeral port, a real WebSocket client
+on `/ws/live`, real HTTP) puts on the wire and in its records when a stand-in worker fails in each of the five ways. Nothing in the Studio is
+touched. The stand-in worker is a thread that reads the gateway's command queue the way `EngineWorker` does and emits what the real worker
+emits in that failure (the event shapes are copied from `worker.py` and from the Z-100 core-death receipt). No engine, no card, no lease.
+
+What a case asserts is of two kinds, and the output says which:
+
+  [PIN]      what the gateway does today, asserted, so a change to it is a decision and not an accident; the mutants below turn these red
+  [FINDING]  what a banner that names its cause needs and the gateway does not give it yet; the line is printed, not failed. `--strict` fails on
+             every finding, which is the "fails before the change, passes after" the row asks for: it exits 1 today and 0 once the gateway says it
+
+  1  the core exits during denoise      (worker emits the Z-100 `job_failed` text)
+  2  the worker process dies mid-job    (the process stops answering `is_alive`; `watch_worker` runs)
+  3  the gateway restarts with a job running (the hub's in-memory state is dropped, named here as the stand-in for a process restart, the way
+     `probe_job_record_restart.py` does it; the durable records stay)
+  4  the hardware lock is held at start (worker answers `job_rejected` "hardware lock held by PID n", worker.py line 1439)
+  5  the socket drops mid-job and comes back (the job is not cancelled, the new socket's snapshot says where it stands)
+  6  mutants: the gateway's source edited, one child run each, turn the named cases red
+
+Run with `backend\\.venv\\Scripts\\python.exe tools/ops/probe_failure_modes.py [--strict] [--mutant NAME]`. CPU only.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.util
+import json
+import queue
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+try:
+    sys.stdout.reconfigure(errors="backslashreplace")
+except Exception:
+    pass
+
+NATIVE_ID = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
+FAMILY = "ltx25_distilled"
+CAPS = {"model.ltx25_distilled": "e2e_verified"}
+FLAT_BLOCK = {"event": "worker_ready", "gpu": "AMD Radeon RX 7900 XTX", "backend": "rocm", "vendor": "AMD", "total_vram_mb": 24560.0}
+CORE_DEATH = "ProtocolError: native core protocol: peer closed the channel mid-frame"   # the Z-100 receipt's text
+LOCK_PID = 4242
+PIN_RESULTS: list[tuple[str, bool]] = []
+FINDINGS: list[tuple[str, bool]] = []                         # (text, the gateway gives it today)
+CASE_OF: dict[str, str] = {}
+
+
+def pin(case: str, name: str, ok: bool, detail: str = "") -> bool:
+    label = f"{case}. {name}"
+    PIN_RESULTS.append((label, bool(ok)))
+    print(f"[{'PIN ' if ok else 'FAIL'}] {label}" + (f" - {detail}" if detail else ""), flush=True)
+    return ok
+
+
+def finding(case: str, name: str, given: bool, detail: str = "") -> bool:
+    label = f"{case}. {name}"
+    FINDINGS.append((label, bool(given)))
+    print(f"[{'OK  ' if given else 'FIND'}] {label}" + (f" - {detail}" if detail else ""), flush=True)
+    return given
+
+
+# ---------------------------------------------------------------------------------------- the gateway under test
+MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
+    "no durable record": (
+        "backend/app/ws/telemetry.py",
+        [("                    job_records.record_terminal(record)", "                    pass")],
+        ["1", "4"], "a terminal job is not written to the durable record"),
+    "worker exit unnamed": (
+        "backend/app/main.py",
+        [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
+        ["2", "2b"], "the worker-exit event with other words"),
+    "watch only broadcasts": (
+        "backend/app/main.py",
+        [("                    await self.hub.ingest(failed)\n", "                    await self.hub.broadcast_json(failed)\n")],
+        ["2", "2b"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect)"),
+    "exit code dropped": (
+        "backend/app/main.py",
+        [('    words = f"{base} ({detail})"\n', '    words = base\n')],
+        ["2", "2b"], "the words without the exit code"),
+    "dead worker keeps the claim": (
+        "backend/app/main.py",
+        [("                job_id, self.active_job_id = self.active_job_id, None\n", "                job_id = self.active_job_id\n")],
+        ["2"], "a dead worker leaves the active-job claim in place"),
+    "no recall": (
+        "backend/app/main.py",
+        [('    recorded = job_records.recall(job_id)\n    if recorded is None:', '    recorded = None\n    if recorded is None:')],
+        ["3"], "a finished job unknown after a restart (the durable record is not read)"),
+    "snapshot without jobs": (
+        "backend/app/ws/telemetry.py",
+        [('"jobs": list(self.job_status.values())[-8:]}', '"jobs": []}')],
+        ["5"], "a reconnecting socket gets no job records"),
+    "reject keeps the claim": (
+        "backend/app/main.py",
+        [('kind in ("job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"):',
+          'kind in ("job_completed", "job_failed", "job_cancelled", "job_released"):')],
+        ["4"], "a rejected job leaves the claim in place"),
+}
+
+
+def load_gateway(mutant: str | None):
+    """Import `app.main` (and `app.ws.telemetry`) from source, with a mutant's edit applied when one is named."""
+    import app  # noqa: F401
+    edits: dict[str, list[tuple[str, str]]] = {}
+    if mutant:
+        rel, pairs, _, _ = MUTANTS[mutant]
+        edits[rel] = pairs
+
+    def source(rel: str) -> str:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        for old, new in edits.get(rel, []):
+            assert text.count(old) == 1, f"mutant {mutant!r}: the text it edits is not in {rel} exactly once: {old[:60]!r}"
+            text = text.replace(old, new)
+        return text
+
+    if "backend/app/ws/telemetry.py" in edits:
+        import app.ws  # noqa: F401
+        path = BACKEND / "app" / "ws" / "telemetry.py"
+        spec = importlib.util.spec_from_loader("app.ws.telemetry", loader=None, origin=str(path))
+        telemetry = importlib.util.module_from_spec(spec)
+        telemetry.__file__ = str(path)
+        telemetry.__package__ = "app.ws"
+        sys.modules["app.ws.telemetry"] = telemetry
+        exec(compile(source("backend/app/ws/telemetry.py"), str(path), "exec"), telemetry.__dict__)
+    path = BACKEND / "app" / "main.py"
+    spec = importlib.util.spec_from_loader("app.main", loader=None, origin=str(path))
+    module = importlib.util.module_from_spec(spec)
+    module.__file__ = str(path)
+    module.__package__ = "app"
+    sys.modules["app.main"] = module
+    exec(compile(source("backend/app/main.py"), str(path), "exec"), module.__dict__)
+    return module
+
+
+# ---------------------------------------------------------------------------------------- the stand-in worker and the server
+class FakeProc:
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.alive = True
+        self.exitcode = None
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def terminate(self) -> None:
+        self.alive = False
+
+    def join(self, timeout=None) -> None:
+        pass
+
+
+class StubLock:
+    """Stands in for ZethusHardwareLock: the real one lives under %LOCALAPPDATA% on C:, which a probe must not touch."""
+
+    def __init__(self):
+        self.holder: int | None = None
+
+    def status(self) -> dict:
+        return {"held": self.holder is not None, "pid": self.holder}
+
+    def release(self) -> None:
+        pass
+
+
+class Harness:
+    def __init__(self, gateway, store: Path):
+        from app import job_records
+        self.gateway = gateway
+        self.state = gateway.state
+        self.store = store
+        job_records.STORE_DIR = store                           # durable records go under Temp/, never the repo's own folder
+        self.script = lambda h, cmd: None
+        self.cmds: list[dict] = []
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.proc_pid = 7001
+        self.state.lock = StubLock()
+        g = gateway
+        g._discover_models = lambda: [{"model_id": NATIVE_ID, "runnable": True, "kind": "video", "engine_family": FAMILY, "role": "checkpoint"}]
+        g._core_probe_now = lambda: CAPS
+        from app.engine.ipc import routing
+        routing.connected_core_capabilities = lambda *a, **k: CAPS
+        h = self
+
+        async def ensure(timeout: float = 25.0) -> bool:
+            return h.state.proc is not None and h.state.proc.is_alive()
+        self.state.ensure_worker = ensure
+        self.start_server()
+        self.worker = threading.Thread(target=self._serve, daemon=True)
+        self.worker.start()
+
+    # ---- server
+    def start_server(self) -> None:
+        import uvicorn
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        sock.close()
+        config = uvicorn.Config(self.gateway.app, host="127.0.0.1", port=self.port, lifespan="off", log_level="error")
+        self.server = uvicorn.Server(config)
+        ready = threading.Event()
+
+        def run() -> None:
+            async def main() -> None:
+                self.loop = asyncio.get_running_loop()
+                ready.set()
+                await self.server.serve()
+            asyncio.run(main())
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        ready.wait(10)
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.server.started:
+            time.sleep(0.05)
+        assert self.server.started, "the gateway did not start"
+
+    def close(self) -> None:
+        self.stop.set()
+        self.server.should_exit = True
+        if self.thread:
+            self.thread.join(timeout=5)
+
+    # ---- the stand-in worker
+    def _serve(self) -> None:
+        while not self.stop.is_set():
+            try:
+                cmd = self.state.cmd_q.get(timeout=0.02)
+            except queue.Empty:
+                continue
+            self.cmds.append(cmd)
+            if cmd.get("cmd") == "probe_vram":
+                self.emit({"event": "vram_probe_reply", "probe_id": cmd.get("probe_id"), "vram_dedicated_mb": 100.0,
+                           "vram_dedicated_os_mb": 300.0, "vram_dedicated_os_sampled": True})
+            elif cmd.get("cmd") == "generate":
+                self.script(self, cmd)
+
+    def emit(self, evt: dict) -> None:
+        """One worker event into the gateway, the way the pump delivers it (the hub's ingest runs on the server's loop)."""
+        evt.setdefault("ts", time.time())
+        asyncio.run_coroutine_threadsafe(self.state.hub.ingest(evt), self.loop).result(10)
+
+    def on_loop(self, factory):
+        """Run a coroutine function on the server's loop and return its result (or the task it made)."""
+        async def wrapper():
+            return factory()
+        return asyncio.run_coroutine_threadsafe(wrapper(), self.loop).result(10)
+
+    # ---- the gateway's state, reset between cases
+    def reset(self) -> None:
+        st = self.state
+        self.cmds.clear()
+        self.script = lambda h, cmd: None
+        st.cmd_q, st.evt_q = queue.Queue(), queue.Queue()
+        st.active_job_id = None
+        st.hub.job_status.clear()
+        st.hub.state["worker"] = dict(FLAT_BLOCK)
+        st.hub.state["last_vram"] = None
+        st.hub.state["last_job"] = None
+        st.lock.holder = None
+        time.sleep(0.3)                                     # let the gateway see the last case's sockets close
+        self.proc_pid += 1
+        st.proc = FakeProc(self.proc_pid)
+        for f in self.store.glob("*.json"):
+            f.unlink(missing_ok=True)
+
+    # ---- the client side
+    def url(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def http(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url(path), data=data, method=method, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            try:
+                return exc.code, json.loads(raw or b"{}")
+            except ValueError:
+                return exc.code, {"raw": raw[:200].decode("utf-8", "replace")}
+
+    def generate(self) -> tuple[int, dict]:
+        return self.http("POST", "/api/v1/generate", {"model_id": NATIVE_ID, "prompt": "p", "resolution": "640x384", "frames": 17})
+
+    def ws(self):
+        from websockets.sync.client import connect
+        return connect(f"ws://127.0.0.1:{self.port}/ws/live", open_timeout=10)
+
+    @staticmethod
+    def drain(sock, seconds: float) -> list[dict]:
+        out, end = [], time.time() + seconds
+        while time.time() < end:
+            try:
+                msg = sock.recv(timeout=max(0.05, end - time.time()))
+            except (TimeoutError, Exception):
+                break
+            if isinstance(msg, str):
+                try:
+                    out.append(json.loads(msg))
+                except ValueError:
+                    pass
+        return out
+
+    def durable(self, job_id: str) -> dict | None:
+        from app import job_records
+        return job_records.recall(job_id)
+
+
+def started(h: Harness, cmd: dict, steps: int = 3) -> str:
+    job_id = cmd.get("job_id") or "?"
+    h.emit({"event": "job_started", "job_id": job_id, "family": FAMILY})
+    for i in range(1, steps + 1):
+        h.emit({"event": "step_progress", "job_id": job_id, "step": i, "total_steps": 8, "stage": "denoise"})
+    return job_id
+
+
+def events_of(frames: list[dict], kind: str) -> list[dict]:
+    return [f for f in frames if f.get("event") == kind]
+
+
+def has_code(evt: dict | None) -> bool:
+    evt = evt or {}
+    return any(str(evt.get(k) or "").upper() == "NATIVE_CORE_DISCONNECTED" for k in ("code", "error_code", "kind"))
+
+
+# ---------------------------------------------------------------------------------------- the five failures
+def case_1(h: Harness) -> None:
+    """The core exits during denoise: the worker lands a terminal job_failed naming the disconnect (Z-100)."""
+    h.reset()
+    h.script = lambda hh, cmd: (started(hh, cmd), hh.emit({"event": "job_failed", "job_id": cmd["job_id"], "error": CORE_DEATH}))
+    sock = h.ws()
+    h.drain(sock, 0.3)
+    status, body = h.generate()
+    job_id = body.get("job_id")
+    frames = h.drain(sock, 1.5)
+    sock.close()
+    failed = (events_of(frames, "job_failed") or [None])[0]
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
+    pin("1", "POST /generate queued the job (200) and the socket carried its steps and then a job_failed with the worker's own words",
+        status == 200 and len(events_of(frames, "step_progress")) == 3 and failed is not None and failed.get("error") == CORE_DEATH,
+        f"{status} steps={len(events_of(frames, 'step_progress'))} failed={failed and failed.get('error')}")
+    pin("1", "the job record says failed with the same words and the durable record holds it (a reload and a restart can read it)",
+        code == 200 and record.get("status") == "failed" and record.get("error") == CORE_DEATH
+        and (h.durable(job_id) or {}).get("status") == "failed", f"{code} {record.get('status')}")
+    pin("1", "the claim is released and the gateway still reports ok (the worker lives; only the core went)",
+        h.state.active_job_id is None and h.http("GET", "/api/v1/system/health")[1].get("status") == "ok")
+    finding("1", "the failure carries a code a banner can name (NATIVE_CORE_DISCONNECTED) on the event and on the record: `coreDisconnect.ts` "
+            "says the gateway publishes none and the Studio matches the worker's words",
+            has_code(failed) and has_code(record), f"event keys {sorted(failed or {})}")
+
+
+def worker_dies(h: Harness, exitcode, seconds: float = 3.2) -> dict:
+    """One worker death mid-job under the real `watch_worker`: what the socket, the job record, the durable record and health say."""
+    h.reset()
+    pid = h.state.proc.pid
+
+    def script(hh: Harness, cmd: dict) -> None:
+        started(hh, cmd)
+        hh.state.proc.exitcode = exitcode
+        hh.state.proc.alive = False                         # the process is gone: no terminal event will ever come from it
+
+    h.script = script
+    watch = h.on_loop(lambda: asyncio.get_running_loop().create_task(h.state.watch_worker()))
+    sock = h.ws()
+    h.drain(sock, 0.3)
+    status, body = h.generate()
+    job_id = body.get("job_id")
+    frames = h.drain(sock, seconds)
+    sock.close()
+    h.loop.call_soon_threadsafe(watch.cancel)
+    failed = (events_of(frames, "job_failed") or [None])[0]
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
+    health = h.http("GET", "/api/v1/system/health")[1]
+    return {"pid": pid, "frames": frames, "failed": failed, "code": code, "record": record, "health": health, "job_id": job_id, "n_failed": len(events_of(frames, "job_failed"))}
+
+
+def case_2(h: Harness) -> None:
+    """The worker process dies mid-job: nobody emits a terminal event; `watch_worker` is the only witness."""
+    r = worker_dies(h, 3221225477)                          # 0xC0000005, a Windows access violation
+    pid, frames, failed, code, record, health, job_id = (r[k] for k in ("pid", "frames", "failed", "code", "record", "health", "job_id"))
+    pin("2", "watch_worker lands one job_failed 'engine worker process exited ...' on the socket and releases the claim within about 1 s",
+        r["n_failed"] == 1 and failed is not None and str(failed.get("error")).startswith("engine worker process exited") and h.state.active_job_id is None,
+        f"failed={failed and failed.get('error')} claim={h.state.active_job_id}")
+    pin("2", "health then reads degraded with the dead worker's pid (a banner can say the engine is down)",
+        health.get("status") == "degraded" and health.get("worker_pid") == pid, f"{health.get('status')} pid={health.get('worker_pid')}")
+    pin("2", "nothing respawns the worker without a request (the next POST /generate or PUT /settings does)",
+        not h.state.proc.is_alive() and not events_of(frames, "worker_ready"))
+    pin("2", "Z-462: the job record says failed with the same words, so `GET /api/v1/jobs/{id}` agrees with the socket (it read 'running' before)",
+        record.get("status") == "failed" and record.get("error") == (failed or {}).get("error"), f"GET job -> {code} status={record.get('status')!r}")
+    pin("2", "Z-462: the failure is durable: a gateway restart can still read 'failed' (it was a 404 before)",
+        (h.durable(job_id) or {}).get("status") == "failed", f"durable={h.durable(job_id) and h.durable(job_id).get('status')}")
+    pin("2", "Z-462: the words carry the exit code in decimal and hex (a Windows status), and the event carries it as a number and the worker's pid",
+        "exit code 3221225477 (0xC0000005)" in str((failed or {}).get("error")) and (failed or {}).get("exit_code") == 3221225477
+        and (failed or {}).get("worker_pid") == pid, f"error={failed and failed.get('error')!r}")
+
+
+def case_2b(h: Harness) -> None:
+    """The worker is killed by a signal (the code is negative on POSIX), and a worker whose code cannot be read."""
+    r = worker_dies(h, -9, seconds=2.6)
+    failed = r["failed"] or {}
+    pin("2b", "a signal death says which signal: 'killed by signal 9, exit code -9', in the event and in the job record",
+        "killed by signal 9, exit code -9" in str(failed.get("error")) and r["record"].get("error") == failed.get("error"), str(failed.get("error")))
+    r = worker_dies(h, None, seconds=2.6)
+    failed = r["failed"] or {}
+    pin("2b", "an exit code that cannot be read says so ('exit code not available') and `exit_code` is null: it does not guess",
+        "exit code not available" in str(failed.get("error")) and failed.get("exit_code") is None and r["record"].get("status") == "failed", str(failed.get("error")))
+    r = worker_dies(h, 1, seconds=2.6)
+    pin("2b", "a plain exit code 1 reads 'exit code 1' with no hex", "(exit code 1)" in str((r["failed"] or {}).get("error")), str((r["failed"] or {}).get("error")))
+
+
+def case_3(h: Harness) -> None:
+    """The gateway restarts with a job running: the hub's in-memory state is gone, the durable records stay."""
+    h.reset()
+    h.script = lambda hh, cmd: started(hh, cmd)             # running, never finishes
+    status, body = h.generate()
+    running = body.get("job_id")
+    early = h.ws()
+    h.drain(early, 0.2)
+    early.close()
+    h.emit({"event": "job_started", "job_id": "zethus_job_done_before", "family": FAMILY})
+    h.emit({"event": "job_completed", "job_id": "zethus_job_done_before", "result": {"video_url": "/outputs/videos/x.mp4", "frames": 17}})
+    time.sleep(0.3)
+    before = h.http("GET", f"/api/v1/jobs/{running}")[1].get("status")
+    h.state.hub.job_status.clear()                          # the restart, named: a fresh process starts with no in-memory job records
+    h.state.active_job_id = None
+    code_run, body_run = h.http("GET", f"/api/v1/jobs/{running}")
+    code_done, body_done = h.http("GET", "/api/v1/jobs/zethus_job_done_before")
+    code_none, body_none = h.http("GET", "/api/v1/jobs/zethus_job_never_existed")
+    sock = h.ws()
+    snap = h.drain(sock, 0.5)
+    sock.close()
+    snapshot = (events_of(snap, "snapshot") or [{}])[0]
+    pin("3", "before the restart the running job reads running (control)", before == "running", str(before))
+    pin("3", "a job that FINISHED before the restart answers from the durable record (Z-305)",
+        code_done == 200 and body_done.get("status") == "completed" and body_done.get("source") == "durable record", f"{code_done} {body_done.get('source')}")
+    pin("3", "a job that was RUNNING at the restart answers 404 'unknown job_id', the very answer an id that never existed gets",
+        code_run == 404 and code_none == 404 and str(body_run.get("detail")).startswith("unknown job_id")
+        and str(body_none.get("detail")).startswith("unknown job_id"), f"running {code_run} {body_run}, never-existed {code_none}")
+    pin("3", "the new socket's snapshot lists no job for it (nothing says a job was in flight)", snapshot.get("jobs") == [], f"jobs={snapshot.get('jobs')}")
+    finding("3", "an in-flight job reads differently from an id that never existed (a banner can say 'interrupted by a restart' only if the gateway "
+            "keeps a non-terminal marker: today `record_terminal` writes terminal states only)",
+            not (code_run == 404 and code_none == 404), f"running -> {code_run}, never existed -> {code_none}")
+
+
+def case_4(h: Harness) -> None:
+    """The hardware lock is held at start: the worker's own refusal (worker.py line 1437 to 1439), seen through the gateway."""
+    h.reset()
+    h.state.lock.holder = LOCK_PID
+    h.script = lambda hh, cmd: hh.emit({"event": "job_rejected", "job_id": cmd["job_id"], "reason": f"hardware lock held by PID {LOCK_PID}"})
+    health_before = h.http("GET", "/api/v1/system/health")[1]
+    sock = h.ws()
+    h.drain(sock, 0.3)
+    status, body = h.generate()
+    job_id = body.get("job_id")
+    frames = h.drain(sock, 1.2)
+    sock.close()
+    rejected = (events_of(frames, "job_rejected") or [None])[0]
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
+    pin("4", "health shows the lock and its holder before anything is sent (a banner can name the holder)",
+        (health_before.get("hardware_lock") or {}).get("pid") == LOCK_PID, f"hardware_lock={health_before.get('hardware_lock')}")
+    pin("4", "POST /generate answers 200 queued, and the socket then carries job_rejected naming the holder",
+        status == 200 and rejected is not None and f"PID {LOCK_PID}" in str(rejected.get("reason")), f"{status} rejected={rejected and rejected.get('reason')}")
+    pin("4", "the job record says rejected with the holder's words, durable, and the claim is released",
+        record.get("status") == "rejected" and f"PID {LOCK_PID}" in str(record.get("error")) and (h.durable(job_id) or {}).get("status") == "rejected"
+        and h.state.active_job_id is None, f"{code} {record.get('status')} claim={h.state.active_job_id}")
+    finding("4", "a refusal is given at the door, before the job is queued (the gateway reads the lock it already publishes: 409 or 423 naming the "
+            "holder), so the Studio need not queue a job to learn the card is taken",
+            status != 200, f"POST -> {status}")
+    finding("4", "the rejection carries a code (HARDWARE_LOCK_HELD) beside the words",
+            any(str((rejected or {}).get(k) or "").upper() == "HARDWARE_LOCK_HELD" for k in ("code", "error_code", "kind")),
+            f"event keys {sorted(rejected or {})}")
+
+
+def case_5(h: Harness) -> None:
+    """The socket drops mid-job and comes back: the job must not be cancelled, and the new socket must learn where the job stands."""
+    h.reset()
+    gate = threading.Event()
+    box: dict = {}
+
+    def script(hh: Harness, cmd: dict) -> None:
+        box["job"] = started(hh, cmd, steps=2)
+        gate.wait(10)                                        # the job runs on while the socket is away
+        hh.emit({"event": "step_progress", "job_id": cmd["job_id"], "step": 8, "total_steps": 8, "stage": "denoise"})
+        hh.emit({"event": "job_completed", "job_id": cmd["job_id"], "result": {"video_url": "/outputs/videos/y.mp4", "frames": 17, "family": FAMILY}})
+
+    h.script = script
+    a = h.ws()
+    h.drain(a, 0.3)
+    status, body = h.generate()
+    job_id = body.get("job_id")
+    h.drain(a, 0.8)
+    clients_before = len(h.state.hub._clients)
+    a.close()                                               # the drop
+    time.sleep(0.4)
+    clients_dropped = len(h.state.hub._clients)
+    b = h.ws()
+    snap_mid = (events_of(h.drain(b, 0.5), "snapshot") or [{}])[0]
+    gate.set()
+    got = h.drain(b, 1.0)
+    b.close()
+    c = h.ws()
+    snap_end = (events_of(h.drain(c, 0.5), "snapshot") or [{}])[0]
+    c.close()
+    mid = next((j for j in snap_mid.get("jobs", []) if j.get("job_id") == job_id), None)
+    end = next((j for j in snap_end.get("jobs", []) if j.get("job_id") == job_id), None)
+    pin("5", "the gateway noticed the drop (one client before, none after) and the job was not cancelled by it",
+        clients_before == 1 and clients_dropped == 0 and not any(c.get("cmd") == "cancel" for c in h.cmds),
+        f"clients {clients_before}->{clients_dropped} cmds={[c.get('cmd') for c in h.cmds]}")
+    pin("5", "a socket that comes back mid-job gets a snapshot that lists the job as running",
+        mid is not None and mid.get("status") == "running", f"{mid and mid.get('status')}")
+    pin("5", "the same socket then receives the job's completion live",
+        bool(events_of(got, "job_completed")), f"events={[g.get('event') for g in got]}")
+    pin("5", "a socket that comes back AFTER the job ended gets the terminal record with its output in the snapshot",
+        end is not None and end.get("status") == "completed" and end.get("video_url") == "/outputs/videos/y.mp4", f"{end and end.get('status')}")
+    finding("5", "the snapshot says how long the job has been running and at which step (so the banner can say 'reconnected, step n of 8' without "
+            "waiting for the next event)",
+            mid is not None and any(k in mid for k in ("step", "progress", "total_steps")), f"snapshot record keys {sorted(mid or {})}")
+
+
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5}
+
+
+def run_cases(mutant: str | None) -> int:
+    gateway = load_gateway(mutant)
+    store = ROOT / "Temp" / "proof" / f"z375_records_{int(time.time())}_{mutant is not None}"
+    store.mkdir(parents=True, exist_ok=True)
+    h = Harness(gateway, store)
+    try:
+        for key, fn in CASES.items():
+            print(f"\n== case {key}: {fn.__doc__.splitlines()[0]}", flush=True)
+            try:
+                fn(h)
+            except Exception as exc:                        # noqa: BLE001 - a crashed case is a red case, named
+                pin(key, "the case ran to its end", False, f"{type(exc).__name__}: {exc}"[:200])
+    finally:
+        h.close()
+        shutil.rmtree(store, ignore_errors=True)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--strict", action="store_true", help="fail on every finding (red today, green once the gateway says it)")
+    ap.add_argument("--mutant", default=None)
+    ap.add_argument("--no-mutants", action="store_true")
+    args = ap.parse_args()
+    run_cases(args.mutant)
+    red = [n for n, ok in PIN_RESULTS if not ok]
+    open_findings = [n for n, given in FINDINGS if not given]
+    print(f"\npins: {len(PIN_RESULTS) - len(red)} of {len(PIN_RESULTS)} hold; findings: {len(open_findings)} of {len(FINDINGS)} not yet given by the gateway")
+    if args.mutant:
+        print("RED CASES: " + ",".join(sorted({n.split('.')[0] for n in red})))
+        return 1 if red else 0
+    if not args.no_mutants:
+        print("\n-- mutants (the gateway's source edited, one child each; each must turn its named cases red)")
+        for name, (_, _, cases, why) in MUTANTS.items():
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--mutant", name], capture_output=True, text=True, timeout=180)
+            line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("RED CASES:")), "RED CASES: ")
+            reds = set(filter(None, line.split(":", 1)[1].strip().split(",")))
+            ok = proc.returncode == 1 and set(cases) <= reds
+            pin("M", f"MUTANT [{name}: {why}] turns case {','.join(cases)} red", ok, f"red cases {sorted(reds)}")
+        red = [n for n, ok in PIN_RESULTS if not ok]
+    print(("ALL PINS HOLD" if not red else f"{len(red)} PIN(S) RED") + (f"; strict: {len(open_findings)} finding(s) open" if args.strict else ""))
+    if red:
+        return 1
+    return 1 if (args.strict and open_findings) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

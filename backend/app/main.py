@@ -813,6 +813,24 @@ class SettingsRequest(BaseModel):
     attention: str | None = Field(None, description="auto (each family's own best), veda, flash, sage or sdpa")
 
 
+def worker_exit_words(proc) -> tuple[str, int | None]:
+    """Z-462: the words for a worker process that is gone, and its exit code. A negative code is a signal on POSIX
+    (``-9`` is SIGKILL); Windows gives the process's own status, shown in hex beside the decimal (``0xC0000005`` is an
+    access violation). A process whose code is not readable says so, it does not guess."""
+    base = "engine worker process exited"
+    code = getattr(proc, "exitcode", None)
+    if not isinstance(code, int):
+        return f"{base} (exit code not available)", None
+    if code < 0:
+        detail = f"killed by signal {-code}, exit code {code}"
+    elif code > 0xFFFF:
+        detail = f"exit code {code} (0x{code:08X})"
+    else:
+        detail = f"exit code {code}"
+    words = f"{base} ({detail})"
+    return words, code
+
+
 class GatewayState:
     """Everything the endpoints need: worker plumbing, hub, single-job bookkeeping."""
 
@@ -1034,8 +1052,16 @@ class GatewayState:
             await asyncio.sleep(1.0)
             if self.proc is not None and not self.proc.is_alive() and self.active_job_id and not self.recycling:
                 job_id, self.active_job_id = self.active_job_id, None
-                await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id,
-                                               "error": "engine worker process exited", "ts": time.time()})
+                words, code = worker_exit_words(self.proc)
+                # Z-462: through the hub's own ingest, as every worker event goes: the job is RECORDED failed (so
+                # `GET /api/v1/jobs/{id}` agrees with the socket), written to the durable record (a restart no longer
+                # turns it into a 404), the pending enhancement waiter is released, and the socket carries it.
+                failed = {"event": "job_failed", "job_id": job_id, "error": words, "exit_code": code,
+                          "worker_pid": getattr(self.proc, "pid", None), "ts": time.time()}
+                try:
+                    await self.hub.ingest(failed)
+                except Exception:                    # the watch must outlive a bookkeeping error, and the socket must still hear it
+                    await self.hub.broadcast_json(failed)
             if self.worker_ready_overdue() and not self.recycling:       # Z-418: no request needed to notice a worker that never starts
                 await self.replace_unready_worker()
 
