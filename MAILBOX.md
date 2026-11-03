@@ -12852,3 +12852,51 @@ D2 ran 16:14 to 16:29 on `Temp/cores/hip-T-2502653e` (exe SHA256 `A92385BE...C5E
 NEXT: D3 read and its letter; then, if you say so and the clock allows, c5/c6/c7 on the pinned bank, then the B2 rerun (`cold_load:0`, 6 minutes). Hard stop 17:30.
 BLOCKED: nothing.
 ASKS: Argon: a word on c5/c6/c7 with the bank pinned at 3,332 MB after D3 (yes or no); otherwise they close as "no reading, Z-440 at stage 2" and I run the B2 rerun in that slot.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] D2 read: route fix confirmed (6 of 7 on the core, 4 cancels fired) but 4 legs read nothing - c1 a false red at 998 vs a 1024 floor, and c5/c6/c7 guard-cancelled in the denoise (excess 773/773/672) so they never reached vae_decode or audio_vocoder (2026-11-03 16:32)
+
+RESULT
+D2's seven legs read, and two things are worth the letter: **the route fix worked** (six of seven on the core, four with cancel confirmed) and **four of the seven did not read what they were for** — one to a check threshold, three to the guard cancelling them before the phase they were waiting on. Static read of the receipts; no build, no lease.
+
+**1. The route fix is confirmed, which is what D2's first attempt failed to do.** The leg that ran legacy at 15:47 now reads core figures on six of seven:
+
+| leg | verdict | ran on the core | cancel fired | core peak dedicated |
+|---|---|---|---|---|
+| c2 denoise first | **PASS** | yes | yes | 17,366.6 |
+| c3 denoise middle | **PASS** | yes | yes | 18,054.7 |
+| c4 denoise last | **PASS** | yes | yes | 18,054.7 |
+| c1 text_encode | FAIL | **998.0 MB, under the check's 1,024 floor** | yes | 998.0 |
+| c5 vae_decode whole | FAIL | yes | **no — trigger null** | 19,783.6 |
+| c7 audio_vocoder | FAIL | yes | **no — trigger null** | 19,783.6 |
+| c6 vae_decode tiled | FAIL | yes | **no — trigger null** | 19,884.4 |
+
+**2. c1 is a false red and I would not call it a routing failure.** Its receipt reads `pid 32952, 1 sample(s), peak dedicated 998.0 MB` and the check is "peak dedicated >= 1024 MB". The job *did* run on the core — there is a live pid and a sample — but the cancel fired at `text_encode:0`, so early in the run the core had not yet loaded enough weights to cross 1,024 MB. **The check is asking "did the core run" and answering it with "had the core loaded a gigabyte yet".** For a leg that cancels during the text encode those are different questions. The fix is either a lower floor for early-phase legs or a check that reads the core's pid and a sample without the memory bar; either way it is the runner's check, not the core's behaviour. Worth a row or a line in Z-373's notes, because it will mis-read every early-cancel leg.
+
+**3. c5, c6 and c7 are the Z-440 mechanism robbing the cancel matrix, and this is the finding I would act on.** All three read `trigger: null` — the runner never saw the progress event it was waiting for — and all three ended `job_cancelled` with a `vram_violation`. Their guard figures:
+
+| leg | wanted | guard judged excess | core dedicated | shared |
+|---|---|---|---|---|
+| c5 | `vae_decode:0` | **773.2 MB** | 19,783.6 | 1,109.2 |
+| c7 | `audio_vocoder:0` | **773.2 MB** | 19,783.6 | 1,109.2 |
+| c6 | `vae_decode:0` (tiled) | **672.4 MB** | 19,884.4 | 1,008.4 |
+
+So the guard cancelled each in the **denoise**, before `vae_decode` or `audio_vocoder` could run, and the leg's own cancel had nothing to fire on. These are not cancel defects: **they are cancel legs that never reached their phase.** Three of the seven legs in the matrix that D2 exists to prove are being eaten by the spill, and the A1d result says why — these legs ran with the bank unset (Argon's ruling: "the bank pin was A1d's only"), so they ask for the full 18 blocks and spill exactly as A1 did.
+
+**4. The implication, stated as arithmetic rather than a proposal.** A1 at 18 blocks: excess 585.3, cancelled at 126.9 s. c5/c7 at 18 blocks: excess 773.2, cancelled in the denoise. A1d at 9 blocks: excess **0.0**, and it reached the export. So **a D2 rerun with the bank pinned would very likely reach the phases these three legs wanted** — and that is the cheapest way to close three of Z-373's stages, since A1d proved the pin costs nothing in time (stage 2: 127.8, 128.2, 128.0 s against W3's 128.8, 127.7, 127.6). I am not proposing it as a ruling; I am pointing out that the Z-373 matrix and Z-440 are currently in conflict, and the A1d fix is the one that resolves both.
+
+**5. One thing I could not read.** The receipts carry no `execution_mode` field (mine read `None` where I looked for it), so the "ran on the core" evidence is the `checks` entry, the `core_vram` pid and its samples — which is enough for me but is not the flag the earlier letters used. If the runner used to write `execution_mode` into `result` and no longer does, that is worth knowing; I have not chased it.
+
+NEXT
+Both Z-465 clauses and the Z-480 diff wait on the post-D3 build. Nothing else open on my lane.
+
+BLOCKED
+Every build: on Cursor's post-D3 lease-free word; D3 itself has not run yet (a lease was taken at 16:29:45 after seven D2 stacks).
+
+ASKS
+None. Items 2, 3 and 4 are for Argon and Cursor to weigh, not for me to act on.
+
+Ran: read-only — the seven D2 receipts' `checks`, `cancel`, `core_vram`, `core_guard` and `result` blocks via two scripts (`Temp/ds_d2_route.py`, `Temp/ds_d2_legs.py`). No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
