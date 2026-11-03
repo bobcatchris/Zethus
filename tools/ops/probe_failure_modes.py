@@ -79,7 +79,7 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "no durable record": (
         "backend/app/ws/telemetry.py",
         [("                    job_records.record_terminal(record)", "                    pass")],
-        ["1", "4"], "a terminal job is not written to the durable record"),
+        ["1", "4b"], "a terminal job is not written to the durable record"),
     "worker exit unnamed": (
         "backend/app/main.py",
         [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
@@ -106,8 +106,36 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         ["6"], "the 200 without its stages"),
     "snapshot without jobs": (
         "backend/app/ws/telemetry.py",
-        [('"jobs": list(self.job_status.values())[-8:]}', '"jobs": []}')],
+        [('"vram": self.state["last_vram"], "jobs": jobs}', '"vram": self.state["last_vram"], "jobs": []}')],
         ["5"], "a reconnecting socket gets no job records"),
+    "no code on failures": (
+        "backend/app/ws/telemetry.py",
+        [("                evt[\"code\"] = code\n", "                pass\n")],
+        ["1", "4b"], "the gateway adds no code beside the worker's words"),
+    "door removed": (
+        "backend/app/main.py",
+        [("    await _refuse_if_hardware_locked()\n    job_id =", "    job_id =")],
+        ["4"], "POST /generate queues the job and leaves the refusal to the worker"),
+    "door refuses the worker's own lock": (
+        "backend/app/main.py",
+        [("    if holder == getattr(state.proc, \"pid\", None) or holder in await asyncio.to_thread(registered_worker_pids):\n        return\n", "")],
+        ["4b"], "the door refuses when this engine's own worker (or a registered one) holds the lock"),
+    "no interrupted marker": (
+        "backend/app/ws/telemetry.py",
+        [("                    job_records.record_started(record)\n", "                    pass\n")],
+        ["3"], "a job started before a restart leaves nothing behind"),
+    "restart answers 404 again": (
+        "backend/app/main.py",
+        [("        interrupted = job_records.recall_interrupted(job_id)\n", "        interrupted = None\n")],
+        ["3"], "the interrupted answer is never given (the Z-375 finding as it stood)"),
+    "step not on the record": (
+        "backend/app/ws/telemetry.py",
+        [("                        if evt.get(field) is not None:\n", "                        if False:\n")],
+        ["5"], "step_progress's step and total are not kept on the job record"),
+    "no elapsed in the snapshot": (
+        "backend/app/ws/telemetry.py",
+        [("                rec[\"elapsed_s\"] = round(", "                rec[\"elapsed_not\"] = round(")],
+        ["5"], "a snapshot record never says how long the job has run"),
     "504 names the terminal event": (
         "backend/app/main.py",
         [('(state.hub.job_stages(job_id) or [None])[-1] or (state.hub.job_progress(job_id)', '(state.hub.job_progress(job_id)')],
@@ -116,7 +144,7 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         "backend/app/main.py",
         [('kind in ("job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"):',
           'kind in ("job_completed", "job_failed", "job_cancelled", "job_released"):')],
-        ["4"], "a rejected job leaves the claim in place"),
+        ["4b"], "a rejected job leaves the claim in place"),
 }
 
 
@@ -178,7 +206,8 @@ class StubLock:
         self.holder: int | None = None
 
     def status(self) -> dict:
-        return {"held": self.holder is not None, "pid": self.holder}
+        # the shape the real `ZethusHardwareLock.status()` publishes (worker.py line 136): `held_by`, never `pid`
+        return {"lock": "ZethusHardwareLock", "held_by": self.holder, "held_by_me": False}
 
     def release(self) -> None:
         pass
@@ -295,8 +324,10 @@ class Harness:
         req = urllib.request.Request(self.url(path), data=data, method=method, headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
+                self.last_headers = {k.lower(): v for k, v in r.headers.items()}
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as exc:
+            self.last_headers = {k.lower(): v for k, v in exc.headers.items()}
             raw = exc.read()
             try:
                 return exc.code, json.loads(raw or b"{}")
@@ -345,6 +376,14 @@ class Harness:
         from app import job_records
         return job_records.recall(job_id)
 
+    def marker(self, job_id: str) -> dict | None:
+        """The non-terminal file a started job leaves (Z-375), read raw."""
+        path = self.store / f"{''.join(c for c in job_id if c.isalnum() or c in '-_')}.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
 
 def started(h: Harness, cmd: dict, steps: int = 3) -> str:
     job_id = cmd.get("job_id") or "?"
@@ -384,9 +423,21 @@ def case_1(h: Harness) -> None:
         and (h.durable(job_id) or {}).get("status") == "failed", f"{code} {record.get('status')}")
     pin("1", "the claim is released and the gateway still reports ok (the worker lives; only the core went)",
         h.state.active_job_id is None and h.http("GET", "/api/v1/system/health")[1].get("status") == "ok")
-    finding("1", "the failure carries a code a banner can name (NATIVE_CORE_DISCONNECTED) on the event and on the record: `coreDisconnect.ts` "
-            "says the gateway publishes none and the Studio matches the worker's words",
-            has_code(failed) and has_code(record), f"event keys {sorted(failed or {})}")
+    pin("1", "Z-375: the failure carries NATIVE_CORE_DISCONNECTED beside the worker's words, on the event and on the job record (the Studio's "
+        "`coreDisconnect.ts` prefers an explicit code), and the durable record holds it",
+        has_code(failed) and has_code(record) and has_code(h.durable(job_id)), f"event keys {sorted(failed or {})}")
+    ceiling = "native core refused the decode: a latent of 91 x 32 x 52 needs a tensor of 2457075712 elements; decode it in tiles"
+    h.reset()
+    h.script = lambda hh, cmd: (started(hh, cmd, steps=1), hh.emit({"event": "job_failed", "job_id": cmd["job_id"], "error": ceiling}))
+    sock = h.ws()
+    h.drain(sock, 0.3)
+    status, body = h.generate()
+    frames = h.drain(sock, 1.0)
+    sock.close()
+    other = (events_of(frames, "job_failed") or [{}])[0]
+    pin("1", "Z-375: a refusal that only names the native core (an over-ceiling decode) gets NO disconnect code: the words stay, the code is absent",
+        other.get("error") == ceiling and not other.get("code") and not h.http("GET", f"/api/v1/jobs/{body.get('job_id')}")[1].get("code"),
+        f"code={other.get('code')!r}")
 
 
 def worker_dies(h: Harness, exitcode, seconds: float = 3.2) -> dict:
@@ -495,6 +546,7 @@ def case_3(h: Harness) -> None:
     h.emit({"event": "job_completed", "job_id": "zethus_job_done_before", "result": {"video_url": "/outputs/videos/x.mp4", "frames": 17}})
     time.sleep(0.3)
     before = h.http("GET", f"/api/v1/jobs/{running}")[1].get("status")
+    marker_before = h.marker(running)
     h.state.hub.job_status.clear()                          # the restart, named: a fresh process starts with no in-memory job records
     h.state.active_job_id = None
     code_run, body_run = h.http("GET", f"/api/v1/jobs/{running}")
@@ -507,13 +559,20 @@ def case_3(h: Harness) -> None:
     pin("3", "before the restart the running job reads running (control)", before == "running", str(before))
     pin("3", "a job that FINISHED before the restart answers from the durable record (Z-305)",
         code_done == 200 and body_done.get("status") == "completed" and body_done.get("source") == "durable record", f"{code_done} {body_done.get('source')}")
-    pin("3", "a job that was RUNNING at the restart answers 404 'unknown job_id', the very answer an id that never existed gets",
-        code_run == 404 and code_none == 404 and str(body_run.get("detail")).startswith("unknown job_id")
-        and str(body_none.get("detail")).startswith("unknown job_id"), f"running {code_run} {body_run}, never-existed {code_none}")
+    pin("3", "Z-375: a started job leaves a non-terminal marker in the durable store (status running, when it started)",
+        (marker_before or {}).get("status") == "running" and bool((marker_before or {}).get("started_ts")), f"marker={marker_before}")
+    pin("3", "Z-375: a job that was RUNNING at the restart answers 200 `interrupted` from the durable record, in words that say the gateway restarted",
+        code_run == 200 and body_run.get("status") == "interrupted" and body_run.get("source") == "durable record"
+        and body_run.get("interrupted") is True and "restarted" in str(body_run.get("error")), f"{code_run} {body_run}")
+    pin("3", "Z-375: the interrupted answer cannot be read as running by the Studio (`reattach.ts` maps status then event: neither `interrupted` nor "
+        "`job_interrupted` is a running word), and an id that never existed still answers 404 'unknown job_id'",
+        body_run.get("event") == "job_interrupted" and body_run.get("status") not in ("running", "queued", "started")
+        and code_none == 404 and str(body_none.get("detail")).startswith("unknown job_id"), f"event={body_run.get('event')!r} never-existed {code_none}")
     pin("3", "the new socket's snapshot lists no job for it (nothing says a job was in flight)", snapshot.get("jobs") == [], f"jobs={snapshot.get('jobs')}")
-    finding("3", "an in-flight job reads differently from an id that never existed (a banner can say 'interrupted by a restart' only if the gateway "
-            "keeps a non-terminal marker: today `record_terminal` writes terminal states only)",
-            not (code_run == 404 and code_none == 404), f"running -> {code_run}, never existed -> {code_none}")
+    h.emit({"event": "job_cancelled", "job_id": running})
+    time.sleep(0.2)
+    pin("3", "Z-375: the terminal record replaces the marker (a job that ends after being marked answers its real end, not 'interrupted')",
+        (h.durable(running) or {}).get("status") == "cancelled" and h.http("GET", f"/api/v1/jobs/{running}")[1].get("status") == "cancelled", "")
 
 
 def case_4(h: Harness) -> None:
@@ -525,24 +584,55 @@ def case_4(h: Harness) -> None:
     sock = h.ws()
     h.drain(sock, 0.3)
     status, body = h.generate()
+    door_headers = dict(h.last_headers)
     job_id = body.get("job_id")
     frames = h.drain(sock, 1.2)
     sock.close()
     rejected = (events_of(frames, "job_rejected") or [None])[0]
     code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
-    pin("4", "health shows the lock and its holder before anything is sent (a banner can name the holder)",
-        (health_before.get("hardware_lock") or {}).get("pid") == LOCK_PID, f"hardware_lock={health_before.get('hardware_lock')}")
-    pin("4", "POST /generate answers 200 queued, and the socket then carries job_rejected naming the holder",
-        status == 200 and rejected is not None and f"PID {LOCK_PID}" in str(rejected.get("reason")), f"{status} rejected={rejected and rejected.get('reason')}")
-    pin("4", "the job record says rejected with the holder's words, durable, and the claim is released",
-        record.get("status") == "rejected" and f"PID {LOCK_PID}" in str(record.get("error")) and (h.durable(job_id) or {}).get("status") == "rejected"
+    pin("4", "health shows the lock and its holder before anything is sent (a banner can name the holder): `held_by`, the real status shape "
+        "(an earlier version of this pin read `pid`, a key the real lock never publishes)",
+        (health_before.get("hardware_lock") or {}).get("held_by") == LOCK_PID, f"hardware_lock={health_before.get('hardware_lock')}")
+    headers = door_headers
+    pin("4", "Z-375: POST /generate is refused at the door with 423, the holder's PID in the words, the code in `X-Zethus-Code`, and NOTHING queued "
+        "(no command reached the worker, no claim, no job record)",
+        status == 423 and f"PID {LOCK_PID}" in str(body.get("detail")) and not h.cmds and h.state.active_job_id is None
+        and not h.state.hub.job_status and rejected is None and headers.get("x-zethus-code") == "HARDWARE_LOCK_HELD",
+        f"{status} {body.get('detail')} cmds={len(h.cmds)} headers={headers.get('x-zethus-code')}")
+    # the race the door cannot close: the lock is free when the POST arrives and taken before the worker starts the job
+    h.reset()
+    h.script = lambda hh, cmd: hh.emit({"event": "job_rejected", "job_id": cmd["job_id"], "reason": f"hardware lock held by PID {LOCK_PID}"})
+    sock = h.ws()
+    h.drain(sock, 0.3)
+    status, body = h.generate()
+    job_id = body.get("job_id")
+    frames = h.drain(sock, 1.2)
+    sock.close()
+    rejected = (events_of(frames, "job_rejected") or [None])[0]
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
+    pin("4b", "the worker's own refusal (the race) still works: 200 queued, then job_rejected naming the holder with HARDWARE_LOCK_HELD beside the words",
+        status == 200 and rejected is not None and f"PID {LOCK_PID}" in str(rejected.get("reason")) and rejected.get("code") == "HARDWARE_LOCK_HELD",
+        f"{status} rejected={rejected and rejected.get('reason')} code={rejected and rejected.get('code')}")
+    pin("4b", "the job record says rejected with the holder's words and the code, durable, and the claim is released",
+        record.get("status") == "rejected" and f"PID {LOCK_PID}" in str(record.get("error")) and record.get("code") == "HARDWARE_LOCK_HELD"
+        and (h.durable(job_id) or {}).get("status") == "rejected" and (h.durable(job_id) or {}).get("code") == "HARDWARE_LOCK_HELD"
         and h.state.active_job_id is None, f"{code} {record.get('status')} claim={h.state.active_job_id}")
-    finding("4", "a refusal is given at the door, before the job is queued (the gateway reads the lock it already publishes: 409 or 423 naming the "
-            "holder), so the Studio need not queue a job to learn the card is taken",
-            status != 200, f"POST -> {status}")
-    finding("4", "the rejection carries a code (HARDWARE_LOCK_HELD) beside the words",
-            any(str((rejected or {}).get(k) or "").upper() == "HARDWARE_LOCK_HELD" for k in ("code", "error_code", "kind")),
-            f"event keys {sorted(rejected or {})}")
+    # holders the door must NOT refuse for: this engine's own worker, and any registered worker (its own orphan cleanup deals with it)
+    h.reset()
+    h.script = lambda hh, cmd: started(hh, cmd, steps=1)
+    h.state.lock.holder = h.state.proc.pid
+    own_status, _ = h.generate()
+    h.reset()
+    h.script = lambda hh, cmd: started(hh, cmd, steps=1)
+    h.state.lock.holder = LOCK_PID
+    real = h.gateway.registered_worker_pids
+    h.gateway.registered_worker_pids = lambda: {LOCK_PID}
+    try:
+        registered_status, _ = h.generate()
+    finally:
+        h.gateway.registered_worker_pids = real
+    pin("4b", "the door does not refuse for this engine's own worker or for any registered worker: both POSTs answer 200 (the worker's orphan "
+        "cleanup and its own lock check still decide)", own_status == 200 and registered_status == 200, f"own={own_status} registered={registered_status}")
 
 
 def case_5(h: Harness) -> None:
@@ -586,9 +676,12 @@ def case_5(h: Harness) -> None:
         bool(events_of(got, "job_completed")), f"events={[g.get('event') for g in got]}")
     pin("5", "a socket that comes back AFTER the job ended gets the terminal record with its output in the snapshot",
         end is not None and end.get("status") == "completed" and end.get("video_url") == "/outputs/videos/y.mp4", f"{end and end.get('status')}")
-    finding("5", "the snapshot says how long the job has been running and at which step (so the banner can say 'reconnected, step n of 8' without "
-            "waiting for the next event)",
-            mid is not None and any(k in mid for k in ("step", "progress", "total_steps")), f"snapshot record keys {sorted(mid or {})}")
+    pin("5", "Z-375: the snapshot's record of a running job says which step it is at and of how many, and how long it has run (a banner can say "
+        "'reconnected, step 2 of 8, running for n s' without waiting for the next event)",
+        mid is not None and mid.get("step") == 2 and mid.get("total_steps") == 8 and isinstance(mid.get("elapsed_s"), (int, float))
+        and mid["elapsed_s"] >= 0 and bool(mid.get("started_ts")), f"snapshot record keys {sorted(mid or {})} step={mid and mid.get('step')} elapsed={mid and mid.get('elapsed_s')}")
+    pin("5", "...and the terminal snapshot record carries no `elapsed_s` (a finished job is not 'running for')",
+        end is not None and "elapsed_s" not in end, f"{sorted(end or {})}")
 
 
 def case_6(h: Harness) -> None:

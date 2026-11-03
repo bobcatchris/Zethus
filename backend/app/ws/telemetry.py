@@ -46,6 +46,26 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 # read before any manager exists: ``budgets_by_model = {}``), and it is the event the HUD's model
 # badge reads (frontend useEngineStore.readModelState). It was missing from this list since the
 # first commit, so neither ever saw it (Z-186 section 2.7, the 10:30 cold-worker receipt).
+# Z-375: the codes the gateway publishes beside the worker's words, so a banner need not match prose. The core-disconnect
+# patterns are the narrow ones (a lost channel, an unreachable core), not the Studio's wider `coreDisconnect.ts` list: a
+# refusal that merely names "native core" (an over-ceiling decode) is not a disconnect and must not be coded as one.
+CORE_DISCONNECT_CODE = "NATIVE_CORE_DISCONNECTED"
+HARDWARE_LOCK_CODE = "HARDWARE_LOCK_HELD"
+_CORE_DISCONNECT_WORDS = re.compile(
+    r"peer closed the channel|NativeCoreUnavailable|core (?:disconnected|unavailable|not connected|is down)", re.I)
+_LOCK_HELD_WORDS = re.compile(r"hardware lock held", re.I)
+
+
+def failure_code(evt: dict) -> str | None:
+    """The code for a terminal failure the gateway can name, or None. An event that already carries a code keeps it."""
+    kind = evt.get("event")
+    if kind == "job_failed" and _CORE_DISCONNECT_WORDS.search(str(evt.get("error") or "")):
+        return CORE_DISCONNECT_CODE
+    if kind == "job_rejected" and _LOCK_HELD_WORDS.search(str(evt.get("reason") or evt.get("error") or "")):
+        return HARDWARE_LOCK_CODE
+    return None
+
+
 STAGES_KEPT = 8                                         # Z-463: a Prompt+ call names three or four; a cap keeps a chatty job from growing it
 _BEAT_SUFFIX = re.compile(r"\s*\(still working, \d+ s\)\s*$")
 
@@ -138,8 +158,14 @@ class TelemetryHub:
         q: asyncio.Queue = asyncio.Queue(maxsize=self._max_queue)
         self._clients[ws] = q
         # bring the new client up to date with the cached snapshot
-        snapshot = {"event": "snapshot", "worker": self.state["worker"], "vram": self.state["last_vram"],
-                    "jobs": list(self.job_status.values())[-8:]}
+        now = time.time()
+        jobs = []
+        for rec in list(self.job_status.values())[-8:]:
+            rec = dict(rec)                               # Z-375: a running job says how long it has run (the step is on the record)
+            if rec.get("status") == "running" and rec.get("started_ts"):
+                rec["elapsed_s"] = round(max(0.0, now - float(rec["started_ts"])), 1)
+            jobs.append(rec)
+        snapshot = {"event": "snapshot", "worker": self.state["worker"], "vram": self.state["last_vram"], "jobs": jobs}
         await self._send_json(ws, snapshot)
         return q
 
@@ -241,6 +267,16 @@ class TelemetryHub:
                                           "job_completed": "completed", "job_cancelled": "cancelled",
                                           "job_failed": "failed", "job_rejected": "rejected"}[kind],
                                "event": kind, "ts": evt.get("ts")})
+                if kind == "job_started":                 # Z-375: when it began, and a marker a restart can read
+                    record["started_ts"] = evt.get("ts") or time.time()
+                    from .. import job_records
+                    job_records.record_started(record)
+                if kind == "step_progress":               # Z-375: where it stands, so a snapshot says 'step n of m'
+                    for field in ("step", "total_steps"):
+                        if evt.get(field) is not None:
+                            record[field] = evt[field]
+                    if evt.get("stage"):
+                        record["stage"] = evt["stage"]
                 if kind == "job_completed":
                     result = evt.get("result") or {}
                     record["result"] = result
@@ -250,6 +286,8 @@ class TelemetryHub:
                             record[field] = result[field]
                 if kind in ("job_failed", "job_rejected"):
                     record["error"] = evt.get("error") or evt.get("reason")
+                    if evt.get("code"):
+                        record["code"] = evt["code"]
                 if kind == "job_cancelled":
                     record["cancel_latency_ms"] = evt.get("cancel_latency_ms")
                 self.state["last_job"] = record
@@ -265,6 +303,10 @@ class TelemetryHub:
                     unload_fut.set_result(evt)
             self._pending_unload_acks.clear()
     async def ingest(self, evt: dict):
+        if not evt.get("code"):                               # Z-375: a code beside the words, on the event and so on the record
+            code = failure_code(evt)
+            if code:
+                evt["code"] = code
         self._note_progress(evt)
         """One worker event -> state cache + fan-out (JSON telemetry or binary latent frame)."""
         if self.event_tap is not None:

@@ -161,6 +161,16 @@ def _register_worker_pid(pid: int):
         pass
 
 
+def registered_worker_pids() -> set:
+    """The PIDs every `EngineWorker.serve` has registered (Z-375: the gateway's door check leaves a registered worker to the
+    worker's own orphan cleanup instead of refusing for it)."""
+    try:
+        with open(_worker_registry_path(), "r") as fh:
+            return {int(line.strip()) for line in fh if line.strip().isdigit()}
+    except OSError:
+        return set()
+
+
 def _unregister_worker_pid(pid: int):
     try:
         with open(_worker_registry_path(), "r") as fh:
