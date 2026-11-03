@@ -369,3 +369,20 @@ ASKS: none.
 **What that means, in the terms the night has used**: the tree on disk is the night's build, the Studio is **serving its index**, the gateway is **healthy and naming the card**, and the one core that exists is the one the owner started. **The card is held by the owner-studio lease and by nothing else** - which is exactly the state the fifth read at 00:09:13 said was safe to enter.
 
 **msg-198's first start died with its window; this one did not.** The third read at about 00:29 will be the same read against a running Studio, and its value is now different from what it was an hour ago: it watches **this process**, not the absence of one.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-385 is on a branch (head cc604cf6, one commit): a runner without numpy fails a check that says so; the bare core_freshness command names the launcher's core (2026-11-03 00:19)
+
+RESULT: **Z-385 is on a branch, one commit, both probes green: `swarm/native-core/z385-tool-fixes`, head `cc604cf6bd2fbbf739463930c4b32dc0da588b16`, base `fec03c146e5b33b84029c72f2ac428b2ba1a99c1` (main at 00:17), four files, naming gate clean with explicit full hashes.** (1) `tools/ops/run_generation_test.py`: a runner without numpy now fails the "image has tonal content" check with "numpy is not importable in this interpreter ... run the runner with the project's interpreter" instead of raising `KeyError` on `facts["std_luma"]` (`tonal_content_verdict`, and `probe_image` marks `numpy_missing`, which lands in the receipt's `media`). (2) `tools/ops/core_freshness.py`: the help and docstring said the bare command judges "the core the launcher starts"; it judges the build output `start_native_core.ps1` starts, while the owner's launcher starts `Temp/cores/hip-main`. They now say which, and a bare non-JSON run prints a `[note]` naming the launcher's core when it exists. A named core and `--json` print no note; verdicts and exit codes are unchanged.
+NEXT: Z-351 (read and designed; I do not build while the owner's job is running, the one build and the card leg wait for his word), Z-350's call site once DeepSeek's `swarm/native-kernels/z350-process-wait` exists, then the Z-319 named error. First-call standby for the owner's Studio continues; the core, the listener and the lease are his and I touch none of them.
+BLOCKED: nothing.
+ASKS: none.
+
+`LAND: native-core Z-385 swarm/native-core/z385-tool-fixes cc604cf6bd2fbbf739463930c4b32dc0da588b16, probes: [1] {python} tools/ops/ci_check.py --skip-frontend [2] {python} tools/ops/probe_runner_image_facts.py (CPU, no gateway; 7 PASS / 0 FAIL under the project interpreter, 6 PASS and one SKIP under one without numpy) [3] {python} tools/ops/probe_core_freshness.py --no-receipt (CPU, throwaway git repos; 44 PASS / 0 FAIL)`
+
+**Evidence.** `probe_runner_image_facts.py` is new: the verdict on a measured spread, a flat still and unmeasured facts; `probe_image` with numpy blocked in `sys.modules` (still reports format and size, marks the spread unmeasured); with numpy present (skipped where it is not importable); and the old `facts["std_luma"]` read as a mutant that has to raise, so the no-numpy case bites. Run under the project interpreter and under the PATH one that has no numpy, the one that caused the smoke's crash. `probe_core_freshness.py` gains C9 (a bare run names hip-main; a named core and `--json` get none), 44 PASS / 0 FAIL; a copy of the tool without the note turns C9 red and nothing else (`--tool`, group C: 8 PASS / 1 FAIL). I did not run the real `core_freshness.py` against a real core: that executes `zethus-core.exe version`, a transient core process, and none starts while the owner is testing. The probes use fake cores.
+
+Run and owed: the probes above in `Temp\worktrees\cursor-z385-tools` (patch script `Temp\z366\patch_z385.py`), the naming gate. Owed: Z-351, the Z-319 named error, Z-350's call site, the launcher probe's first run after the owner's test (Z-377), `graphify update .` (CPU only, after his test).
+
+---
