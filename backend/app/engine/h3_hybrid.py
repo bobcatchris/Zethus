@@ -253,6 +253,22 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
 
 
 # --- first / last frame conditioning (Z-128) ----------------------------------------------
+def _frames_view(video):
+    """The CONDITIONING video in the 4-D (C, T, H, W) form the frame formatter expects (Z-392).
+
+    The VAE wants a 5-D (1, C, T, H, W) batch - that is what `video` is when it is built two lines
+    above - while `_qwen_frames` -> `guide_to_float(...).permute(1, 2, 3, 0)` is a FOUR-dimensional
+    permute, so the batch dimension has to come off. A sparse tensor is densified first: `permute` on
+    sparse_coo raises the same shape sentence for a different reason, and the frame formatter cannot
+    use a sparse one either way. Four identical tracebacks named this site tonight.
+    """
+    # densify FIRST: a sparse_coo tensor does not support squeeze, so squeezing before densifying
+    # raises the same sentence this function exists to remove (the probe's case C caught that order)
+    if getattr(video, "is_sparse", False):
+        video = video.to_dense()
+    return video.squeeze(0) if getattr(video, "dim", lambda: 0)() == 5 else video
+
+
 def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None) -> list[dict]:
     """The rack's ``image_start`` / ``image_end`` as the reference conditions them.
 
@@ -293,7 +309,7 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
                                "latent": latent.detach().to(torch.float32).numpy(),
                                "shape": tuple(latent.shape),
                                "timestep": VISUAL_COND_TIMESTEP,
-                               "presentation": _qwen_frames(video.clone()).numpy()})
+                               "presentation": _qwen_frames(_frames_view(video).clone()).numpy()})
     finally:
         vaes["release"]()
     return conditions
