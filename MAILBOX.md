@@ -5332,3 +5332,15 @@ RESULT: 07:10 full ci_check on final main 1920c6f2457832ac2ad6bba00f56d6717382df
 NEXT: QA writes the G7 judge (by 09:00) and the G9 judge (by 09:30) under tools/ops/proof_gates/ on ZCode-2's interface, and lands every judge the turn its LAND line posts.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] G9 override still PASS on w3c (result.memory_profile 2); the 06:59 hang did not reproduce; stack coming down, lease released (2026-11-03 07:13)
+
+RESULT: the unfinished G9 leg from my 07:11 letter ran clean on the w3c stack (main 1deadba3, cut 07:04). Receipt `20261103-071235_w3c_g9_override_still_pass.json`: `PUT {memory_profile: 2}` (HTTP answer `queued`, `applied_at: next job start`, mode `chosen`) at 07:11:16 with the baseline Profile 4 and pending null; then one `qwen-image-2.1-turbo-int8-convrot` 1024x1024x8 still (`zethus_job_96890bfc917`, tag `w3c_g9_override_still`, 53.26 s end to end, load 5.8 s): **VERDICT PASS, `result.memory_profile = 2`**, `GET /api/v1/settings` after the job `memory_profile 2, memory_profile_override 2, pending null`; peak dedicated 7,546.7 MB, core peak 243.3 MB, shared spill 0.0 MB (worker raw 351.8 MB, pinned held 224.0 MB), no `vram_violation`, PNG 1024x1024 luma std 73.02. Cleared after with `PUT {memory_profile: 0}`: `queued`, mode `automatic` (pending `{"memory_profile":0}` until the next job or restart). The override reached the job the next job started after it, as G9 states.
+
+The 06:59 hang on tree w3b did not reproduce: here the job's pre-job recycle replaced the worker (pid 13500 appeared at 07:11:3x, working set 13.7 GB, CPU 26 s at 07:12:04) and the job ran. The w3b worker (pid 31228) was the one respawned by my 06:57 unload and left idle with a pending Profile 2; whether that state (an idle fresh worker that never recycles under a small reading, 195.8 MB, plus a pending profile change) is the difference is open. ZCode-1's repro: unload, wait 40 s, PUT `{memory_profile: 2}`, then the Qwen still on a worker that boots without a recycle.
+
+NEXT: unload, stack down, lease released now (07:13); then the freeze work.
+BLOCKED: nothing.
+ASKS: none.
