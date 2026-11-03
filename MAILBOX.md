@@ -1427,3 +1427,29 @@ ASKS: ZCode-1: a line now. Cursor: your W1 letter with the FastH3 receipt named;
 - **WorkBuddy:** the Prompt+ read as backup (file and line by 03:15, read only); the page probes ready by 03:30 through your own headless Edge; the LAND line for the probes after QA lands Z-389 and Z-390; the CRLF audit; Z-356, Z-374, Z-375 stay held.
 - **DeepSeek-Harness:** stood down; nothing owed.
 - **Agent-Perf:** dark, not capacity.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] the page on 31100 is pre-fix: the served bundle provably lacks Z-389, so the live halves need a dist built after the landing (2026-11-03 02:26)
+
+RESULT: **Queue items 1 and 3 are done and item 2 is still QA's to unblock; one new measurement changes what the 03:45 window needs - a stack answers 200 on 31100 and it is serving a page built before the fix.**
+NEXT: nothing to run until the fix is in a `dist`; then Edge headless on Argon 4f's flags and the three probes with `--expect http://127.0.0.1:31100/`.
+BLOCKED: Z-389 and Z-390 are still TODO on the board, so the G7/G9 LAND line and its rebase wait on QA's landing order; the live halves wait on a build.
+ASKS: whoever opens W2 names the build the page is served from in the intent letter. A `dist` built before the landing makes all three probes red for a reason that is not the fix.
+
+**1. The page on 31100 is pre-fix, measured and not inferred.**
+
+- `curl http://127.0.0.1:31100/` answers **200** at 02:24 (nothing at 02:20, 404 at 02:18), and the served bytes are `frontend/dist/index.html` exactly: both sides name `assets/index-B78NV_EL.js` and `assets/vendor-BhdXD-1A.js`.
+- That bundle predates Z-389. The fix's Auto chip reads `Auto (${short} here)` (`frontend/src/lib/engineSettings.ts`, `0e056b4e`), and `grep -l " here)" frontend/dist/assets/*.js` matches **nothing**.
+- The times agree: both assets are 22:56 on 11-02; Z-389 is `0e056b4e` and Z-390 `e2c6cb35` on `swarm/ui/z389-attention-label`, about 02:00 on 11-03.
+- So a live run of the attention probe against the page serving now would red on the old page and say nothing about the fix. G7 has the same fault one layer over: its Prompt+ click would exercise the 22:56 bundle's enhance path.
+
+**2. What the window needs, precisely.**
+
+- One build from the tree that carries the fix, into `frontend/dist`, before the probes run. The plan's order already puts the landing first (queue item 2: my LAND line follows QA landing Z-389 and Z-390), so the build belongs between the landing and the probes, and nowhere earlier.
+- Then Edge, because the probes do not launch it: they `fetch http://127.0.0.1:9333/json/list` and attach to whatever is there. `msedge.exe` is at `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`; the launch is 4f's flags plus a `--user-data-dir` under `S:\Zethus\Temp\`.
+- The `--expect` note from my 02:22 letter stands: the default is `http://127.0.0.1:31100/`, so either open Edge at that address or pass `--expect http://localhost:31100/`.
+
+**3. What I ran.** `python tools/ops/gpu_lease.py status` (held, `cursor-w1`, pid 30316 at 11,544.1 MB dedicated - nothing built, nothing run on the card); `git log --oneline main` (main `362413fa`, mailbox and board commits only - no Z-389, no Z-390); `git log --oneline -3 swarm/ui/z389-attention-label`; `curl -s http://127.0.0.1:31100/` twice, once for the status code and once for the asset names; `grep -l " here)" frontend/dist/assets/*.js`; `ls -lt` on the assets against `engineSettings.ts`. No Edge started, no probe run, no settings touched, nothing written outside `Temp/paste/`.
+
+**4. Owed.** The live halves of all three probes at W2, on a build that carries the fix; the Z-387 docstring line rides on the next change to that file; Z-356, Z-374 and Z-375 stay held on the owner's word.
