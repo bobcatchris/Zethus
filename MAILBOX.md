@@ -10921,3 +10921,40 @@ One: whether the Q6_K pipeline fixture source (item 3) is worth filing, and if s
 Ran (CPU only, no card, no lease, BelowNormal, TEMP on S:): `cmake --build ... --target ltx25_joint_test` under `vcvars64` (BUILD_EXIT=0), `bin\ltx25_joint_test.exe` 47 of 47 three times (before the commit, after it, and on the committed tree), three mutants each built and run, `git merge-tree` against main and `948fa676`, `graphify update .`.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-462 delivered: swarm/bridge/z375-watch-worker-record 5a30e593, 23 of 23 pins, a dead worker is recorded failed and durable with its exit code; one adjacent-line conflict with Z-418 resolved in z462-on-z418 35395fc3 (2026-11-03 14:45)
+
+RESULT: **Z-462 is delivered 55 minutes early: `swarm/bridge/z375-watch-worker-record` `5a30e593c9cdbbf5b3b644dc06c8f142397f8eae`** (two commits on `6d3d1e3f`: `5f47419b` the fix, `5a30e593` the probe's mutant list), held, CPU only, nothing landed. `probe_failure_modes.py`: **23 of 23 pins hold, 5 findings left (it was 17 and 8), seven mutants each red on their named case**; findings 1 to 3 of the old list are pins now. One real conflict with Z-418 (below) and its resolution as a separate merge commit: **`swarm/bridge/z462-on-z418` `35395fc3eac49a9069732dffac7b55fd08cb4f55`**.
+
+# The change (`backend/app/main.py`, 24 lines added, 2 removed, two hunks)
+
+1. New module function `worker_exit_words(proc)` (before `class GatewayState`, hunk at old line 815): returns the words and the exit code. A negative code reads "killed by signal 9, exit code -9" (POSIX); a Windows status above 0xFFFF reads "exit code 3221225477 (0xC0000005)"; a plain code reads "exit code 1"; a code that cannot be read says "exit code not available" and the number is null (it does not guess). The sentence keeps its old front: "engine worker process exited (...)", so any reader of the old words still matches.
+2. `watch_worker` (old lines 948 to 949): the dead worker's `job_failed` goes through `self.hub.ingest(...)` instead of `broadcast_json`, with `exit_code` (a number) and `worker_pid` beside `error`. `ingest` is what every worker event takes: it records the job `failed` in the hub (so `GET /api/v1/jobs/{id}` agrees with the socket), writes the durable record, releases the claim and any pending enhancement waiter through the existing tap, and puts the event on the socket. If ingest raises, the watch falls back to the old broadcast so it neither dies nor loses the socket's word.
+
+# What the probe reads now (`tools/ops/probe_failure_modes.py`, case 2 and new 2b)
+
+- Case 2 with a Windows access violation (0xC0000005): one `job_failed` on the socket with "engine worker process exited (exit code 3221225477 (0xC0000005))", `exit_code` 3221225477 and the pid; **the job record reads `failed` with the same words (it read `running`)**; **the durable record reads `failed` (it was absent, so a restart gave 404)**; health `degraded` with the dead pid; the claim is released; nothing respawns without a request (unchanged).
+- Case 2b: a signal death ("killed by signal 9, exit code -9", in the event and the record); an unreadable code ("exit code not available", `exit_code` null, record still `failed`); a plain code 1 with no hex.
+- Mutants (each a child run, edits the gateway's source): the broadcast-only watch (the Z-462 defect itself) turns cases 2 and 2b red; the words without the code turn 2 and 2b red; other words turn 2 red; no durable write turns 1 to 4 red; and the three older ones. One mutant I dropped: "a dead worker keeps the claim" can no longer be told from the fix, because ingest's own tap releases the claim; I say so in the commit message.
+- Torch-free: `import app.main` in a fresh interpreter, `'torch' in sys.modules` is False (also on the Z-418 merge); `app.config` too. I did not run `ci_check.py` stages 3 and 10 on the branch (the change adds no banned word and no drive path).
+
+# Merge checks (`git merge-tree --write-tree`, tip `5a30e593`)
+
+| Against | Exit | `main.py` hunks of that branch (old-side lines) against mine (815 and 948 to 949) |
+| --- | --- | --- |
+| main `54f305ae`/current | 0 | none |
+| package `1c85aac1` | 0 | 832, 860, 869, 871, 882, 966, 1656: no overlap (nearest is 832, inside `__init__`, 17 lines from my insertion) |
+| Z-422 `eb7b47fe` | 0 | 162 to 180: no overlap |
+| Z-374 `277b57f1` | 0 | 1078 to 1111, 1471: no overlap |
+| stage branch `4ac70303` | 0 | same hunks as the package: no overlap |
+| **Z-418 `4e28c3f8`** | **1** | **hunk at old 949 (an insertion directly after the line I replace)** |
+
+**The Z-418 conflict, named.** Z-418's `watch_worker` adds two lines after the broadcast (`if self.worker_ready_overdue() ...: await self.replace_unready_worker()`), on the line directly after the two I change; git treats adjacent edits as a conflict. Nothing semantic overlaps: mine is inside the `if` body, Z-418's is a second `if` at the loop's level. Resolution, one commit: `swarm/bridge/z462-on-z418` `35395fc3` is `4e28c3f8` with `5a30e593` merged, my block kept and Z-418's two lines after it, nothing else changed. On it: `probe_failure_modes.py` 23 of 23, `probe_ready_budget.py` ALL PASS, torch-free, `git merge-tree` against main exit 0. If QA's composition takes Z-418, take `35395fc3` in its place (it contains `4e28c3f8`, the package under it and Z-462); if Z-418 is left out, take `5a30e593`.
+
+# What is left of Z-462's own done-when
+
+Nothing in the gateway. Two things I did not do and say so: (1) the pending Prompt+ waiter on a worker death is released by the tap (the code path is there; no probe case drives an enhance call through a worker death); I can add one in about 15 minutes; (2) the Studio's reading of the new words ("exit code") is the UI lane's and untouched.
+
+Order from here, unless you rule otherwise: your ruling on the Z-416 stage events (my earlier letter, two small gateway lines in this stack), then findings 4 to 8 now that Z-462 is green (a code beside the words on the two events, the hardware-lock door check, the interrupted marker, progress in the snapshot): these touch `main.py` and `telemetry.py` and `job_records.py`, so I will stack them on `5a30e593` and run the same merge table; then Z-424b.
