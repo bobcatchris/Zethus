@@ -35,7 +35,8 @@ def compose(from_who: str, to: str, subject: str, body: str, stamp: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--from", dest="from_who", default="ZCode-2 (Agent-Supervisor)")
+    ap.add_argument("--from", dest="from_who", required=True,
+                    help="the signing lane, e.g. 'ZCode-2 (Agent-Supervisor)'; required, because a default would sign another lane's letter as its author (a header correction on 2026-11-03 00:55 was exactly that)")
     ap.add_argument("--to", required=True)
     ap.add_argument("--subject", required=True)
     ap.add_argument("--body", required=True, help="the letter body, without a header")
