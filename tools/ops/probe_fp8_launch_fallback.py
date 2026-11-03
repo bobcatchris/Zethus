@@ -66,7 +66,7 @@ def check_numerical_match(out, ref, dtype=None, atol: float = 1e-3):
     return "ok", f"max_diff={max_diff:.4f} within rtol={rtol:.5f}, atol={atol}"
 
 
-def run_card_probe() -> int:
+def run_card_probe(slots_filter: str = "") -> int:
     import torch
     import triton
     from shared.kernels import fp8_w8a16_triton as fp8
@@ -82,26 +82,19 @@ def run_card_probe() -> int:
     N, K = 3072, 3072
     torch.manual_seed(42)
     # Strictly avoid byte patterns 0x7F and 0xFF which decode as NaN under float8_e4m3fn
-    raw_weight = torch.randint(1, 126, (N, K), dtype=torch.uint8, device=device)
+    raw_bytes = torch.randint(1, 126, (N, K), dtype=torch.uint8, device=device)
+    fp8_weight = raw_bytes.view(torch.float8_e4m3fn)
     scale = torch.ones(N, dtype=torch.float32, device=device) * 0.125
 
-    # Compute exact float32 reference dequantization
-    w_bytes = raw_weight.cpu().numpy()
-    s_cpu = scale.cpu().numpy()
-    sign = (w_bytes >> 7) & 1
-    exp = (w_bytes >> 3) & 0xF
-    mant = w_bytes & 0x7
-    ref_w = np.where(
-        exp == 0,
-        mant.astype(float) * 0.001953125,
-        (1.0 + mant.astype(float) / 8.0) * (2.0 ** (exp.astype(float) - 7.0))
-    )
-    ref_w = np.where(sign == 1, -ref_w, ref_w)
-    ref_w_scaled = ref_w * s_cpu[:, None]
-    ref_w_torch = torch.from_numpy(ref_w_scaled).float().to(device)
-    assert torch.isfinite(ref_w_torch).all(), "reference weight must be strictly finite"
+    # Dual references built from the SAME fp8 weight tensor:
+    # 1. Ideal math reference: exact fp32 continuous
+    ref_w_ideal = (fp8_weight.float() * scale[:, None]).to(device)
+    assert torch.isfinite(ref_w_ideal).all(), "ideal reference weight must be strictly finite"
 
-    slots_to_test = [
+    # 2. Kernel precision reference: dequantized to activation dtype before matmul, matching tl.dot(a, (b * s).to(dtype))
+    # (Evaluated per slot dtype below)
+
+    all_slots = [
         ("tiny", 1, torch.bfloat16),
         ("tiny", 1, torch.float32),
         ("small", 64, torch.bfloat16),
@@ -110,6 +103,23 @@ def run_card_probe() -> int:
         ("large", 4096, torch.float32),
     ]
 
+    if slots_filter.strip():
+        allowed = {s.strip().lower() for s in slots_filter.split(",") if s.strip()}
+        if "bf16" in allowed or "bfloat16" in allowed:
+            slots_to_test = [s for s in all_slots if s[2] == torch.bfloat16]
+        elif "fp32" in allowed or "float32" in allowed:
+            slots_to_test = [s for s in all_slots if s[2] == torch.float32]
+        else:
+            slots_to_test = [
+                s for s in all_slots
+                if s[0].lower() in allowed or f"{s[0]}_{str(s[2]).replace('torch.', '')}".lower() in allowed
+            ]
+        if not slots_to_test:
+            print(f"ERROR: --slots filter '{slots_filter}' matched no slots (available: tiny, small, large, bf16, fp32)", file=sys.stderr)
+            return 1
+    else:
+        slots_to_test = all_slots
+
     all_passed = True
     fallbacks_taken = []
 
@@ -117,38 +127,48 @@ def run_card_probe() -> int:
     for slot, M, dtype in slots_to_test:
         dtype_name = str(dtype).replace("torch.", "")
         slot_label = f"{slot}_{dtype_name}"
+        print(f"\n  [{slot_label}] M={M}, N={N}, K={K}, activation_dtype={dtype_name}, weight_dtype={str(fp8_weight.dtype).replace('torch.', '')}", flush=True)
         x = torch.clamp(torch.randn((M, K), dtype=dtype, device=device), -2.0, 2.0)
         out = torch.zeros((M, N), dtype=dtype, device=device)
-        ref_out = torch.matmul(x.float(), ref_w_torch.T)
+
+        ref_out_ideal = torch.matmul(x.float(), ref_w_ideal.T)
+        ref_w_kernel = (fp8_weight.float() * scale[:, None]).to(dtype)
+        ref_out_kernel = torch.matmul(x, ref_w_kernel.T)
 
         captured_stdout = io.StringIO()
         try:
             with redirect_stdout(captured_stdout):
-                res = fp8.linear(x, raw_weight, scale, None, out)
+                res = fp8.linear(x, fp8_weight, scale, None, out)
             torch.cuda.synchronize()
 
             captured_text = captured_stdout.getvalue()
             if captured_text.strip():
-                print(f"  [{slot_label}] stdout: {captured_text.strip()}", flush=True)
+                print(f"    stdout: {captured_text.strip()}", flush=True)
 
-            status, detail = check_numerical_match(res, ref_out, dtype=dtype)
-            if status == "ok":
+            status_k, detail_k = check_numerical_match(res, ref_out_kernel, dtype=dtype)
+            status_i, detail_i = check_numerical_match(res, ref_out_ideal, dtype=dtype)
+            print(f"    vs kernel_precision: {status_k} ({detail_k})", flush=True)
+            print(f"    vs ideal_math:       {status_i} ({detail_i})", flush=True)
+
+            # Slot passes if it matches kernel precision (accounting for intermediate activation dtype rounding)
+            slot_ok = (status_k == "ok")
+            if slot_ok:
                 fallback_hit = "[FP8] fallback:" in captured_text
                 default_cand = fp8._CANDIDATES[slot][0]
                 if fallback_hit:
-                    print(f"  [{slot_label}] PASS (fallback used; {detail})", flush=True)
-                    fallbacks_taken.append((slot_label, "fallback", detail))
+                    print(f"    RESULT: PASS (fallback used; {detail_k})", flush=True)
+                    fallbacks_taken.append((slot_label, "fallback", detail_k))
                 else:
-                    print(f"  [{slot_label}] PASS (static default {default_cand} used; {detail})", flush=True)
-                    fallbacks_taken.append((slot_label, "static_default", detail))
+                    print(f"    RESULT: PASS (static default {default_cand} used; {detail_k})", flush=True)
+                    fallbacks_taken.append((slot_label, "static_default", detail_k))
             else:
-                print(f"  [{slot_label}] FAIL (mismatch: {detail})", file=sys.stderr, flush=True)
+                print(f"    RESULT: FAIL (mismatch vs kernel_precision: {detail_k})", file=sys.stderr, flush=True)
                 all_passed = False
         except (triton.runtime.errors.OutOfResources, RuntimeError) as e:
-            print(f"  [{slot_label}] FAIL: all candidates failed ({e})", file=sys.stderr, flush=True)
+            print(f"    RESULT: FAIL (all candidates failed: {e})", file=sys.stderr, flush=True)
             all_passed = False
         except Exception as e:
-            print(f"  [{slot_label}] ERROR: unexpected exception ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+            print(f"    RESULT: ERROR (unexpected exception {type(e).__name__}: {e})", file=sys.stderr, flush=True)
             all_passed = False
 
     print("\n=== Fallback Summary ===", flush=True)
@@ -295,10 +315,11 @@ def run_cpu_self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--card", action="store_true", help="Run real linear fallback probe on GPU")
+    parser.add_argument("--slots", type=str, default="", help="Comma-separated slots to test (e.g. 'tiny,small,large' or 'bf16' or 'fp32')")
     args = parser.parse_args()
 
     if args.card:
-        return run_card_probe()
+        return run_card_probe(args.slots)
     else:
         return run_cpu_self_test()
 
