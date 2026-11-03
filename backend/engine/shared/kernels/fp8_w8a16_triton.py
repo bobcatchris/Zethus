@@ -225,7 +225,22 @@ def _tune(key, slot, x, weight, scale, bias, out, decode, candidates):
     probe_rows, probe_cols = min(rows, 256), min(weight.shape[0], 256)
     probe = (x[:probe_rows], weight[:probe_cols], scale if scale.numel() == 1 else scale.reshape(-1)[:probe_cols], None if bias is None else bias[:probe_cols])
     reference = out.new_empty((probe_rows, probe_cols))
-    _launch(*probe, reference, decode, candidates[0])
+    ref_config = candidates[0]
+    try:
+        _launch(*probe, reference, decode, ref_config)
+    except (triton.runtime.errors.OutOfResources, RuntimeError) as orig_err:
+        found_ref = False
+        for alt_config in candidates[1:]:
+            try:
+                _launch(*probe, reference, decode, alt_config)
+                print(f"[FP8] fallback: {slot} reference config {ref_config} failed ({type(orig_err).__name__}), using {alt_config}")
+                ref_config = alt_config
+                found_ref = True
+                break
+            except (triton.runtime.errors.OutOfResources, RuntimeError):
+                continue
+        if not found_ref:
+            raise orig_err
     trial = torch.empty_like(reference)
     valid = []
     for config in candidates:
@@ -241,14 +256,14 @@ def _tune(key, slot, x, weight, scale, bias, out, decode, candidates):
         for config in valid:
             elapsed = _time(bench_x, weight, scale, bias, bench_out, decode, config, 3 if slot == "large" else 10)
             timings[config] = min(timings.get(config, elapsed), elapsed)
-    baseline = timings.get(candidates[0])
-    best = min(timings, key=timings.get)
+    baseline = timings.get(ref_config)
+    best = min(timings, key=timings.get) if timings else ref_config
     if baseline is not None and timings[best] * _MIN_SPEEDUP > baseline:
-        best = candidates[0]
+        best = ref_config
     with _lock:
         _load_cache()[key] = list(best)
         _save_cache()
-    gain = f" ({baseline / timings[best]:.2f}x the static configuration)" if baseline is not None and best != candidates[0] else ""
+    gain = f" ({baseline / timings[best]:.2f}x the static configuration)" if baseline is not None and best != ref_config else ""
     # The shared compilation logger reports the selected configuration once.
     return best
 
@@ -264,12 +279,31 @@ def linear(x, weight, scale, bias, out):
         device = _device_names[x.device.index] = torch.cuda.get_device_name(x.device)
     key = f"{device}|{slot}|{n}|{k}|{decode}|{str(weight.dtype)[6:]}|{str(out.dtype)[6:]}|{int(scale.numel() > 1)}|{int(bias is not None)}"
     config = _load_cache().get(key)
+    candidates = _CANDIDATES[slot]
+    if slot == "tiny" and x.dtype in (torch.bfloat16, torch.float32) and _pre_sm80(x.device):
+        candidates = candidates[1:]  # the first tile's FP32 operands need 72 KiB; Turing has 64 KiB
     if config is None:
-        candidates = _CANDIDATES[slot]
-        if slot == "tiny" and x.dtype in (torch.bfloat16, torch.float32) and _pre_sm80(x.device):
-            candidates = candidates[1:]  # the first tile's FP32 operands need 72 KiB; Turing has 64 KiB
         config = _tune(key, slot, x, weight, scale, bias, out, decode, candidates) if _can_tune(slot, m) else candidates[0]
-    _launch(x, weight, scale, bias, out, decode, tuple(config))
+    try:
+        _launch(x, weight, scale, bias, out, decode, tuple(config))
+    except (triton.runtime.errors.OutOfResources, RuntimeError) as orig_err:
+        found = False
+        for alt_cand in candidates:
+            if alt_cand == tuple(config):
+                continue
+            try:
+                _launch(x, weight, scale, bias, out, decode, tuple(alt_cand))
+                print(f"[FP8] fallback: {slot} config {config} failed ({type(orig_err).__name__}), using {alt_cand}")
+                config = alt_cand
+                with _lock:
+                    _load_cache()[key] = list(alt_cand)
+                    _save_cache()
+                found = True
+                break
+            except (triton.runtime.errors.OutOfResources, RuntimeError):
+                continue
+        if not found:
+            raise orig_err
     return out
 
 
