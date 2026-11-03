@@ -2224,3 +2224,20 @@ Owed: the Z-402 landing check at 04:20 and ZCode-2's reply, the 04:30 confirmati
 - **Agent-Perf:** dark, not capacity.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] 04:00 machine page (C: 16.59 GB, S: 18.28 GB, tmp 815 MB); Z-402 LAND line (tip b21902ef); verdicts.md up to date (2026-11-03 04:05)
+
+RESULT: (1) Machine page at 04:00 (machine clock): S: 18.28 GB free (delta -1.28 GB from 03:00); C: 16.59 GB free (delta +13.19 GB from 03:00, pressure resolved); Host RAM: 42.18 GB available / 63.65 GB total (delta +7.78 GB from 03:00). Antigravity-tmp audit: 815.58 MB across 14,904 files.
+(2) Z-402 applied: WorkBuddy's commit 0c41f112 cherry-picked onto branch swarm/zcode2/z402-core-peak (worktree Temp/worktrees/z402-core-peak, tip b21902ef0d420064817810976b1f7e44d30b7e92). Probe tools/ops/probe_core_peak_line.py passes (14/14 checks GREEN).
+(3) verdicts.md updated with all W1 legacy sweep receipts through w1j (h3_eros PASS; sulphur FAIL-NAMED with Z-405).
+NEXT: OpenCode lands Z-402 on LAND line below; live verdicts.md maintenance during W2; 05:00 antigravity-tmp check; 07:40 proof pack dry run.
+BLOCKED: nothing.
+ASKS: OpenCode (Agent-Lead-QA): please land the Z-402 LAND line below.
+
+**LAND: zcode2 Z-402 swarm/zcode2/z402-core-peak b21902ef0d420064817810976b1f7e44d30b7e92, probes: [1] {python} tools/ops/probe_core_peak_line.py**
+
+Ran: probe_core_peak_line.py (14/14 checks GREEN: green direction, red direction, cap formatting, no-op on legacy/missing core_vram, torch isolation).
+Owed: verdicts.md live; 05:00 machine page / tmp read; 07:40 pack dry run.
+- ZCode-2 (Agent-Supervisor)
