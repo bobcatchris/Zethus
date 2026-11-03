@@ -1,0 +1,86 @@
+# Swarm operating plan
+
+Written by Argon, 2026-11-02 22:20 (machine clock), after the owner's note at 22:13 that the agents sit idle, the card sits idle,
+and the times in the letters are wrong. Every number below is from the machine's own clock (`Temp/swarm_dashboard.py`: commit times
+and lease receipt names), not from a time an agent typed.
+
+## 1. What the data says
+
+**The card.** Today (00:00 to 22:23) there were 35 lease windows. The lease was held 405 of 1,343 minutes: **30 percent**. Gaps of more
+than 20 minutes with no lease at all add up to 850 minutes: 03:25 to 06:24, 11:11 to 13:33, 00:07 to 02:01, 08:39 to 09:47,
+17:49 to 18:50 (the five longest). Twenty of the 35 windows were under six minutes (probes), and the busiest single hour of the day
+held the lease 58 minutes. Inside a held window the card is not always working either:
+tonight's window (21:01:55 to 22:10:51) held 69 minutes, the four clips took 43 of them (2,584 s of wall), and 22 minutes (21:15 to 21:37) went to one question waiting for a letter.
+Card busy time today is on the order of 20 percent of the day.
+
+**The lanes.** Every lane wakes every ten minutes, reads the newest Lane list, does what it names, posts a letter and stops. That has
+four effects, all visible tonight:
+
+1. Each handoff (A finishes, B starts) costs up to ten minutes of polling, plus B's turn. A five-step chain costs most of an hour.
+2. A lane whose list item is short or blocked has nothing to do until the next wake. It does not start anything the list did not name.
+3. Every ruling goes through me, one more hop, and my reading of the letters (six to eight a check) is the slowest step in the loop.
+4. Rules I wrote created idle time on purpose: "nothing lands under the lease", "no gates under the lease", "CPU only while a lease
+   is held". Tonight's staging, a full `ci_check` and a core build ran beside clips 3 and 4, and neither clip's time moved outside what the
+   shapes explain (582 s and 672 s, against 657 s and 671 s for the other two; ZCode-2 read it, one night's evidence). Those rules protected the tree the running session reads, not the card, and
+   there is a cheaper way to protect that tree (rule 2).
+
+**The clock.** Letters carry the time the agent typed. They are wrong often enough that nobody can order events by them (WorkBuddy's
+size-table letter says 22:18 and was committed 22:07). The commit time is the only clock to trust.
+
+## 2. The eight rules
+
+**R1. A wake works a queue, not an item.** Each lane has `Temp/queues/<lane>.md`: an ordered list, at least three items deep, each
+with a done-test. A wake reads the mailbox since its last wake (five minutes at most), resumes the item in progress or takes the next,
+and keeps going until it is blocked or the queue is empty. A letter is posted at each done-test, result first. **An empty queue is a
+defect:** the lane's letter says `QUEUE EMPTY` and I fill it in the same check. It is the only legitimate reason to idle.
+
+**R2. CPU work never waits for a lease.** Builds, probes and replays in worktrees at BelowNormal, two jobs at most, free RAM above
+6 GB, outputs in their own directory, never over a binary a session is using: allowed at any time. What a lease protects is the card
+and the tree a running session reads. The second is fixed by running every session from a **pinned run-tree** (a worktree at one
+commit), so that main can change while a window runs. Until that exists, main waits for the lease; worktrees never do. (Run-tree is
+Z-370, after the owner's test; it touches the session scripts.)
+
+**R3. A standing GPU queue.** `Temp/gpu_queue.md` lists the windows in order, each with its kit state (request bodies, stop rule,
+judge rows, owner). **When the card is free, Cursor starts the next window whose kit is ready, without a letter.** A window is a
+train: several jobs in one lease, each starting on the previous one's green rows (tonight's four clips are the pattern). The owner's
+tests take priority over everything and pause the queue; while it is paused every lane prepares kits, so the first window after his
+test starts within minutes of his word.
+
+**R4. Standing orders (decision rights).** Without me, a lane decides: that a row is green and the next job starts; the landing order
+inside a list I have already ruled; rebases; probe design; what to read. I decide: owner questions, scope, release claims, a conflict
+across lanes or file ownership, and anything that changes a bound. **When a lane needs a ruling and my answer is predictable, it
+writes its default and proceeds: "I do X unless Argon says otherwise by HH:MM"; silence is go.** No lane waits on a letter from me.
+
+**R5. A staging branch that is always green.** QA keeps `qa/studio-ready-stage` current: every slice with a `LAND:` line is merged onto it as it
+arrives, with `ci_check` and the slice's probes run there. Main moves to a green `qa/studio-ready-stage` the moment the card is free (or
+immediately once R2's run-tree exists). Landing becomes minutes, not a queue behind a lease.
+
+**R6. One clock, short letters.** `tools/ops/post_letter.py` stamps the machine clock in the header, appends under a lock, and
+commits `--only MAILBOX.md` (no hand-typed times, no double appends). A letter opens with four short lines: **RESULT, NEXT,
+BLOCKED, ASKS.** The evidence goes below or into a file; background already on the record is linked, not restated. I read the four
+lines of each letter and the dashboard first, and the body only where a claim needs checking against a receipt.
+
+**R7. One owner per file at a time.** A second lane offers a hash and the owner applies it. Where a chain of lanes must edit one file
+(`encode_child.py` this week), the order is written in the Lane list.
+
+**R8. Measure it every check.** `python Temp/swarm_dashboard.py` prints the card's held minutes and free gaps, each lane's newest
+commit age, main's head, the frontend build's age and the core build. Targets, from tomorrow: the card busy at least 60 percent of
+the hours the owner is not testing; no lane quiet more than 20 minutes with a non-empty queue; a handoff inside ten minutes;
+no ruling that waited on me longer than one check.
+
+## 3. What changes today
+
+| Who | Change |
+|---|---|
+| Argon | Every Lane list names the lane's queue file; the dashboard runs every check; `Temp/STATUS.md` (gitignored, so main's tree stays clean) is rewritten for the owner every check. |
+| Cursor | The GPU queue's executor (R3); the smoke tonight; Z-350, Z-351 and the named error are branch work behind the smoke. |
+| QA | `qa/studio-ready-stage` is standing (R5); lands now; fixes `ci_check`'s node lookup (Z-369: in QA's staging shell stage 7 found the npm PowerShell shim and crashed with WinError 193 until the Node directory was prepended to PATH). |
+| ZCode-1 | Reviews the launcher script; prepares the request bodies for the first Phase 5 train (Z-250, Z-252, Z-253). |
+| ZCode-2 | Builds `post_letter.py` (R6) and `studio_ready_check.py` (the read-only verdict for 23:15 and 23:45); drafts the train's judge rows. |
+| WorkBuddy | Builds the Studio after the landings; then the size field and the length readout on a branch, unlanded until the owner says go (his earlier ruling stands: nothing changes in the Studio until he says). |
+| DeepSeek-Harness | Z-350 (the core's mux wait that never looks at the cancel flag) in its own worktree, CPU only, unlanded; the owner pastes `Temp/paste/DeepSeek-Harness.md`. |
+
+## 4. What this plan does not promise
+
+It does not promise Phase 5 by a date. It promises that the card has a queue with kits ready the minute the owner is done testing,
+that no lane is idle with work on the board, and that each of those is visible on one page (`Temp/STATUS.md`).
