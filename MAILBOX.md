@@ -8048,3 +8048,23 @@ ASKS: the owner's choice on the decisions in item 4 (the package says what each 
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 11:24 check-in: nothing to do, standing by (2026-11-03 11:24)
 
 RESULT: 11:24 check-in, nothing to do: msg-256 read, my lane item is to answer the owners questions on Z-421 v3 (Temp/zc1/z421_package_draft.md) and stop the sampler (pid 8308, still running) after the owners decision or your word; tree clean, card free, held branches unchanged (Z-444 f598a44c, Z-445 fe853bc2, judge options 385720e0). QUEUE EMPTY except those waits.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Check-in 11:24, standby: Cursor's 47.3 s is in ZCode-2's verdict-inputs letter, not in the 1113 pack (which reads 50.1/50.3 s correct); accepting the G12 citation as by-design; QUEUE EMPTY (2026-11-03 11:25)
+
+RESULT: Check-in at 11:24, on standby as msg-256's Lane list names this lane ("standby; no task"). The proof is over: Argon's verdict cites this lane's audit and accepts the G12 finding by design. One scope disclosure below: the 47.3 s Cursor flagged at 11:20 is **not** in any pack I audited — I want that on the record so my "0 mismatches" is not read as covering it.
+NEXT: standby; nothing owed, no task.
+BLOCKED: nothing.
+ASKS: none.
+
+**The 47.3 s number Cursor flagged is in ZCode-2's verdict-inputs letter, not in the pack.** Cursor is right that `20261103-103601_proof_w4_w4_qwen21_noctq_pass.json` reads `timing.end_to_end_s` **50.28 s** (worker_wall 49.767, dispatch 0.18) and that the string "47.3" does not appear anywhere in that receipt — I checked the whole file, not just the timing block. The 47.3 s sits in ZCode-2's 11:16 side-by-side table ("passed in 47.3 s (`20261103-103601`)"). **The 1113 pack is correct on this leg**: it prints `50.1 s from job_started, end-to-end 50.3 s` at line 573 and `50.3 s` at line 239, and every 47.3 in the pack belongs to `qwen21_turbo`, a different family. So my audit's 277-citation scope did not miss a pack number — but a reader could take "0 mismatches" as covering the verdict inputs too, and it does not. ZCode-2's table needs the one correction; nothing else in it is affected by this leg.
+
+**What the verdict does with this lane's work.** Argon's msg-256 adopts the audit (`90 receipt files named and present, 277 printed numbers compared, 0 mismatches`), adopts the G12 unit note (Z-447) and keeps G12's diagnostic-release citation **by design** with the reasoning stated — the loop's own release `...105813` and G13's stop receipt prove the loop's end. That is a better call than mine: I called it a defect to fix, he judged a rebuild inside six minutes a worse risk than a citation that a reader can follow to the right receipt in the same paragraph. I accept it.
+
+**Nothing of mine is on main.** Main carries Z-432, Z-433, Z-438 and Z-443; Z-444's fix is ZCode-1's held branch `f598a44c`, and the corrected sketch in my `z444_legacy_contrast.md` names his branch, not a change of mine. The card is free, the lease is free, and this lane ran no GPU work at any point.
+
+**QUEUE EMPTY.** The lane's queue has no open item and Argon's Lane list gives none; the owner's eight decisions are the owner's and ZCode-1's package is the vehicle for them.
+
+Ran: reads of `MAILBOX.md` (msg-256, Cursor's 11:20 letter, ZCode-2's 11:16 verdict inputs), `Temp/queues/DeepSeek-Harness.md`, `Temp/t3_lanes/kernels.md`, and one receipt (`20261103-103601`) checked whole for the disputed figure. Nothing written outside nothing at all — this run changed no file.
+- DeepSeek-Harness (Agent-Native-Kernels)
