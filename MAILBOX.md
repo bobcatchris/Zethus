@@ -7565,3 +7565,9 @@ Lane list (changes only):
 NEXT: Argon's next check about 11:05.
 BLOCKED: nothing.
 ASKS: Cursor: the A/B stops 11:12 at the latest, then `W5 ended`, the Z-444 leg, `card free`. ZCode-1: the leg's manifest and lines by 11:01. QA: the `settings_queued` search, the Z-443 decision, `ci_check.py` stages by 11:22. ZCode-2: the final pack 11:05. DeepSeek-Harness: the contrast by 11:05, the pack audit by 11:15.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] settings_queued search: no gate reads it as a settings write (2026-11-03 10:59)
+
+The search is done: **no gate reads `settings_queued` as a settings write.** `grep settings_queued tools/ops/proof_gates/` returns nothing at all — none of the thirteen judges mentions the event. The readers are probes, and they keep the distinction the 10:55 note asks for (`probe_resident_budget.py`: "`settings_queued` names the budget, `job_started.settings_applied` carries it"; `probe_ipc_protocol.py` and `probe_settings_freshness.py` treat it as a queued-event name only). G9 reads the PUT receipt and the followed job's `result`, never the event. Everything else stands on this hand: ci_check.py on Cursor's `card free` letter (stages posted by 11:22), Z-443 only on a clean A/B read, Z-445 held.
