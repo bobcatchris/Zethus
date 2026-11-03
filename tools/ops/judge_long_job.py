@@ -159,10 +159,22 @@ def judge(receipt: dict, clip: Path | None = None, seam_cols: str = "1/2", worke
     vram = receipt.get("vram") or {}
     core = receipt.get("core_vram") or {}
     spill = vram.get("peak_shared_spill_mb")
-    peak = vram.get("peak_dedicated_mb")
+    # Z-358: the peak is the largest of the three figures the receipt carries - the worker's own sample, the core's
+    # sampled counter and the core's own reported peak - because a core job's worker row reads a few GB while the
+    # card actually held nineteen. Reading one of them (the worker's) called a 21 GB core job "within the cap".
+    candidates = {
+        "worker": vram.get("peak_dedicated_mb"),
+        "core sampled": core.get("peak_dedicated_mb"),
+        "core reported": result.get("vram_dedicated_peak_mb"),
+    }
+    numbers = {name: value for name, value in candidates.items() if isinstance(value, (int, float))}
+    peak = max(numbers.values()) if numbers else None
+    peak_source = max(numbers, key=numbers.get) if numbers else None
     out.append(("the worker's judged spill is 0.0 MB", spill == 0.0, f"peak spill {spill!r} MB"))
-    out.append(("the peak dedicated is within the cap", isinstance(peak, (int, float)) and peak <= CAP_MB,
-                f"peak {peak!r} MB against {CAP_MB:.0f}"))
+    out.append(("the peak dedicated is within the cap (the largest of the worker's, the core's sampled and the core's reported)",
+                isinstance(peak, (int, float)) and peak <= CAP_MB,
+                f"peak {peak!r} MB from {peak_source} against {CAP_MB:.0f}; readings " +
+                ", ".join(f"{name} {value!r}" for name, value in candidates.items())))
     if core:
         out.append(("the core's own record is present (its peak shared and dedicated)",
                     core.get("peak_shared_mb") is not None and core.get("peak_dedicated_mb") is not None,
@@ -229,6 +241,14 @@ def self_test() -> int:
     expect("seeded: 30 fps is caught", _clean_receipt(fps=30.0), "24 fps", False)
     expect("seeded: a spill above zero is caught", _clean_receipt(spill=412.0), "judged spill", False)
     expect("seeded: a peak over the cap is caught", _clean_receipt(peak=21000.0), "within the cap", False)
+    # Z-358: the peak is the largest of the three, so a core reading above the cap reds even when the worker's row is small
+    hot_core = _clean_receipt()
+    hot_core["core_vram"] = {"peak_shared_mb": 210.0, "peak_dedicated_mb": 21000.0}
+    expect("Z-358 seeded: a core sampled peak of 21,000 MB is caught with a small worker row", hot_core, "within the cap", False)
+    reported_hot = _clean_receipt()
+    reported_hot["result"] = {**reported_hot["result"], "vram_dedicated_peak_mb": 21200.0}
+    expect("Z-358 seeded: a core reported peak of 21,200 MB is caught too", reported_hot, "within the cap", False)
+    expect("Z-358: a clean receipt still passes with all three readings under the cap", _clean_receipt(), "within the cap", True)
     expect("a receipt without result.memory_profile falls back to the worker log line",
            {**_clean_receipt(), "result": {k: v for k, v in _clean_receipt()["result"].items() if k != "memory_profile"}},
            "Profile 4", True, worker_log="[engine] memory profile 4 applied for job zethus_job_x")
