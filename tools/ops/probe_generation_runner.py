@@ -211,12 +211,13 @@ def main() -> int:
           pin_worker(worker_src) and not pin_worker(worker_src.replace('else {"core_guard": "unarmed"}', "else")),
           "the pin's own predicate no longer discriminates")
 
-    # Z-329's label: the green spill line names the worker and prints the core's judged figure beside it
+    # Z-329's label, read by Z-364: the green spill line names whose figure the peak is - the worker's own, a folded
+    # child's judged value, or a folded child's raw value (reporting only) - and prints the core's judged figure beside it
     runner_src = (ROOT / "tools" / "ops" / "run_generation_test.py").read_text(encoding="utf-8", errors="replace")
-    pin_label = lambda src: 'f"this line judges the WORKER; ' in src and "the core's judged figure is" in src
+    pin_label = lambda src: "the peak is {_whose}" in src and "a folded child's RAW figure only" in src and "the core's judged figure is" in src
     check("Z-329: the green spill line names which instrument carried the figure", pin_label(runner_src))
     check("mutant: the label dropped -> the pin goes red",
-          pin_label(runner_src) and not pin_label(runner_src.replace('f"this line judges the WORKER; ', 'f"')),
+          pin_label(runner_src) and not pin_label(runner_src.replace("the peak is {_whose}", "the peak is")),
           "the pin's own predicate no longer discriminates")
 
     # Z-336: the receipt names the desktop's share beside the worker's and the core's figures
@@ -263,6 +264,31 @@ def main() -> int:
     check("mutant: the bare import put back at the call site -> the pin goes red",
           pin_site(runner_src3) and not pin_site(runner_src3.replace("_config = backend_config()", "from app import config as _config")),
           "the pin's own predicate no longer discriminates")
+
+    # Z-364: the spill row judges by SOURCE. summarise_vram keeps the event the peak came from, the worker's own peak
+    # (events with no child field), and the folded child's judged figure when one is there; a raw child figure in the
+    # judged field must not condemn the clip, and a worker figure above 0.0 must.
+    def _vram_event(t, shared, process=5.9, **extra):
+        return {"job_id": "j364", "_t": t, "vram_dedicated_mb": 2000.0, "vram_shared_mb": shared,
+                "vram_shared_process_mb": process, "vram_pinned_registered_mb": 0.0, "vram_pinned_allocator_mb": 0.0,
+                "vram_shared_allowance_mb": 256.0, **extra}
+
+    worker_spill = R.summarise_vram([_vram_event(1.0, 0.0), _vram_event(2.0, 301.6)], "j364")
+    check("Z-364: a worker figure of 301.6 is kept as the worker's own peak and names its event",
+          worker_spill["worker_peak_shared_spill_mb"] == 301.6 and (worker_spill.get("spill_event") or {}).get("t_s") == 1.0,
+          f"worker peak {worker_spill['worker_peak_shared_spill_mb']}, event {worker_spill.get('spill_event')}")
+    folded = R.summarise_vram([_vram_event(1.0, 0.0),
+                               _vram_event(2.0, 301.6, child_spill_mb=3543.0, child_spill_judged_mb=0.0, child_spill_samples=4,
+                                           child_spill_source="text-encode child")], "j364")
+    check("Z-364: a folded child's raw 301.6 with a judged 0.0 is NOT the worker's peak, and the event carries the fields",
+          folded["worker_peak_shared_spill_mb"] is not None and folded["worker_peak_shared_spill_mb"] < 1.0
+          and (folded.get("spill_event") or {}).get("child_spill_judged_mb") == 0.0
+          and (folded.get("spill_event") or {}).get("child_spill_source") == "text-encode child",
+          f"worker peak {folded['worker_peak_shared_spill_mb']}, event {folded.get('spill_event')}")
+    folded_hot = R.summarise_vram([_vram_event(2.0, 512.0, child_spill_mb=3543.0, child_spill_judged_mb=5.0, child_spill_samples=4)], "j364")
+    check("Z-364: a folded child's judged 5.0 is a red the row can see",
+          (folded_hot.get("spill_event") or {}).get("child_spill_judged_mb") == 5.0,
+          f"event {folded_hot.get('spill_event')}")
 
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:

@@ -663,6 +663,8 @@ def core_counters() -> dict:
 def summarise_vram(events: list, job_id: str) -> dict:
     ded, shr, proc, system, pinned, rest, allowed = [], [], [], [], [], [], []
     timeline, phases, last_raw, t0 = [], [], None, None
+    spill_event = None                                  # Z-364: the event the spill peak came from
+    worker_spill = None                                 # Z-364: the largest spill on an event with no child figure
     for e in events:
         if e.get("job_id") != job_id:
             continue
@@ -688,9 +690,27 @@ def summarise_vram(events: list, job_id: str) -> dict:
                 system.append(float(e["vram_shared_system_mb"]))
             if e.get("vram_shared_allowance_mb") is not None:
                 allowed.append(float(e["vram_shared_allowance_mb"]))
+            # Z-364: the event the peak came from, and whose figure it is. The fold (Z-343) can raise vram_shared_mb with
+            # a child's RAW reading, so the peak cannot judge on its own; keep the event, the worker's own figure (from
+            # the events with no child field) and any folded figure with its source, so the row can say whose it is.
+            spill = float(e.get("vram_shared_mb") or 0.0)
+            if spill_event is None or spill > float(spill_event.get("vram_shared_mb") or 0.0):
+                spill_event = {"t_s": round(e["_t"] - t0, 1), "vram_shared_mb": spill,
+                               "vram_shared_process_mb": e.get("vram_shared_process_mb"),
+                               "vram_pinned_registered_mb": e.get("vram_pinned_registered_mb"),
+                               "vram_pinned_allocator_mb": e.get("vram_pinned_allocator_mb"),
+                               "vram_shared_allowance_mb": e.get("vram_shared_allowance_mb")}
+                for key in ("child_spill_mb", "child_spill_judged_mb", "child_spill_samples", "child_spill_source"):
+                    if key in e:
+                        spill_event[key] = e[key]
+            if not any(k in e for k in ("child_spill_mb", "child_spill_judged_mb")):
+                if worker_spill is None or spill > worker_spill:
+                    worker_spill = spill
     return {"samples": len(ded), "peak_dedicated_mb": max(ded) if ded else None,
             "peak_shared_allowance_mb": max(allowed) if allowed else None,
             "peak_shared_spill_mb": max(shr) if shr else None,
+            "worker_peak_shared_spill_mb": worker_spill,          # Z-364: the worker's own, fold excluded
+            "spill_event": spill_event,                           # Z-364: the event the peak came from, with its child fields
             "peak_shared_process_mb": max(proc) if proc else None,
             "peak_shared_system_mb": max(system) if system else None,
             "peak_pinned_held_mb": max(pinned) if pinned else None, "peak_shared_unaccounted_mb": max(rest) if rest else None,
@@ -1119,8 +1139,20 @@ async def run(args) -> int:
         core_shared = (receipt.get("core_vram") or {}).get("peak_shared_mb")
         core_excess = (max(0.0, core_shared - _config.VRAM_CORE_PINNED_BOUND_MB - _config.VRAM_SHARED_FLOOR_MB)
                        if isinstance(core_shared, (int, float)) else None)
-        check("shared GPU memory spill == 0.0 MB", (vram["peak_shared_spill_mb"] or 0.0) <= shared_limit,
-              f"this line judges the WORKER; peak spill {vram['peak_shared_spill_mb']} MB (engine process raw {vram['peak_shared_process_mb']} MB, "
+        # Z-364: the row judges by source. The worker's own peak (events with no child field) above 0.0 is red; a folded
+        # child figure is red only by its JUDGED value, and a raw-only child figure says so instead of condemning the clip.
+        _worker_peak = vram.get("worker_peak_shared_spill_mb")
+        _event = vram.get("spill_event") or {}
+        _child_judged = _event.get("child_spill_judged_mb")
+        _child_raw = _event.get("child_spill_mb")
+        _whose = ("the worker's own" if _worker_peak is not None and (_worker_peak or 0.0) > 0.0
+                  else "a folded child's judged figure" if _child_judged is not None and float(_child_judged) > 0.0
+                  else "a folded child's RAW figure only - reporting, not judged" if _child_raw is not None
+                  else "no source named")
+        _spill_red = ((_worker_peak or 0.0) > shared_limit) or (_child_judged is not None and float(_child_judged) > 0.0)
+        check("shared GPU memory spill == 0.0 MB", not _spill_red,
+              f"the peak is {_whose} ({vram['peak_shared_spill_mb']} MB, worker's own peak {_worker_peak} MB, at t+{_event.get('t_s')} s); "
+              f"the worker's raw is {vram['peak_shared_process_mb']} MB, "
               f"pinned held {vram['peak_pinned_held_mb']} MB, guard allowed up to {vram['peak_shared_allowance_mb']} MB; "
               f"accounting {health['limits'].get('vram_shared_accounting', 'n/a')}, "
               f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB); "
