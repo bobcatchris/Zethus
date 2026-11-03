@@ -82,8 +82,16 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         ["1", "4"], "a terminal job is not written to the durable record"),
     "worker exit unnamed": (
         "backend/app/main.py",
-        [('"error": "engine worker process exited", "ts": time.time()})', '"error": "worker error", "ts": time.time()})')],
-        ["2"], "the worker-exit event with other words"),
+        [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
+        ["2", "2b"], "the worker-exit event with other words"),
+    "watch only broadcasts": (
+        "backend/app/main.py",
+        [("                    await self.hub.ingest(failed)\n", "                    await self.hub.broadcast_json(failed)\n")],
+        ["2", "2b"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect)"),
+    "exit code dropped": (
+        "backend/app/main.py",
+        [('    words = f"{base} ({detail})"\n', '    words = base\n')],
+        ["2", "2b"], "the words without the exit code"),
     "dead worker keeps the claim": (
         "backend/app/main.py",
         [("                job_id, self.active_job_id = self.active_job_id, None\n", "                job_id = self.active_job_id\n")],
@@ -143,6 +151,7 @@ class FakeProc:
     def __init__(self, pid: int):
         self.pid = pid
         self.alive = True
+        self.exitcode = None
 
     def is_alive(self) -> bool:
         return self.alive
@@ -356,13 +365,14 @@ def case_1(h: Harness) -> None:
             has_code(failed) and has_code(record), f"event keys {sorted(failed or {})}")
 
 
-def case_2(h: Harness) -> None:
-    """The worker process dies mid-job: nobody emits a terminal event; `watch_worker` is the only witness."""
+def worker_dies(h: Harness, exitcode, seconds: float = 3.2) -> dict:
+    """One worker death mid-job under the real `watch_worker`: what the socket, the job record, the durable record and health say."""
     h.reset()
     pid = h.state.proc.pid
 
     def script(hh: Harness, cmd: dict) -> None:
         started(hh, cmd)
+        hh.state.proc.exitcode = exitcode
         hh.state.proc.alive = False                         # the process is gone: no terminal event will ever come from it
 
     h.script = script
@@ -371,27 +381,47 @@ def case_2(h: Harness) -> None:
     h.drain(sock, 0.3)
     status, body = h.generate()
     job_id = body.get("job_id")
-    frames = h.drain(sock, 3.2)
+    frames = h.drain(sock, seconds)
     sock.close()
     h.loop.call_soon_threadsafe(watch.cancel)
     failed = (events_of(frames, "job_failed") or [None])[0]
     code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
     health = h.http("GET", "/api/v1/system/health")[1]
-    pin("2", "watch_worker lands one job_failed 'engine worker process exited' on the socket and releases the claim within about 1 s",
-        failed is not None and failed.get("error") == "engine worker process exited" and h.state.active_job_id is None,
+    return {"pid": pid, "frames": frames, "failed": failed, "code": code, "record": record, "health": health, "job_id": job_id, "n_failed": len(events_of(frames, "job_failed"))}
+
+
+def case_2(h: Harness) -> None:
+    """The worker process dies mid-job: nobody emits a terminal event; `watch_worker` is the only witness."""
+    r = worker_dies(h, 3221225477)                          # 0xC0000005, a Windows access violation
+    pid, frames, failed, code, record, health, job_id = (r[k] for k in ("pid", "frames", "failed", "code", "record", "health", "job_id"))
+    pin("2", "watch_worker lands one job_failed 'engine worker process exited ...' on the socket and releases the claim within about 1 s",
+        r["n_failed"] == 1 and failed is not None and str(failed.get("error")).startswith("engine worker process exited") and h.state.active_job_id is None,
         f"failed={failed and failed.get('error')} claim={h.state.active_job_id}")
     pin("2", "health then reads degraded with the dead worker's pid (a banner can say the engine is down)",
         health.get("status") == "degraded" and health.get("worker_pid") == pid, f"{health.get('status')} pid={health.get('worker_pid')}")
     pin("2", "nothing respawns the worker without a request (the next POST /generate or PUT /settings does)",
         not h.state.proc.is_alive() and not events_of(frames, "worker_ready"))
-    finding("2", "the job record says failed: `watch_worker` broadcasts job_failed without recording it, so the hub's record for the job stays "
-            "'running' and `GET /api/v1/jobs/{id}` disagrees with the socket",
-            record.get("status") == "failed", f"GET job -> {code} status={record.get('status')!r}")
-    finding("2", "the failure is durable (a reload or a gateway restart can still read 'failed'): `record_terminal` never sees it",
-            (h.durable(job_id) or {}).get("status") == "failed", f"durable={bool(h.durable(job_id))}")
-    finding("2", "the words carry a cause (an exit code or a signal), not only 'exited'",
-            any(w in str((failed or {}).get("error", "")).lower() for w in ("exit code", "exitcode", "signal", "code ")),
-            f"error={failed and failed.get('error')!r}")
+    pin("2", "Z-462: the job record says failed with the same words, so `GET /api/v1/jobs/{id}` agrees with the socket (it read 'running' before)",
+        record.get("status") == "failed" and record.get("error") == (failed or {}).get("error"), f"GET job -> {code} status={record.get('status')!r}")
+    pin("2", "Z-462: the failure is durable: a gateway restart can still read 'failed' (it was a 404 before)",
+        (h.durable(job_id) or {}).get("status") == "failed", f"durable={h.durable(job_id) and h.durable(job_id).get('status')}")
+    pin("2", "Z-462: the words carry the exit code in decimal and hex (a Windows status), and the event carries it as a number and the worker's pid",
+        "exit code 3221225477 (0xC0000005)" in str((failed or {}).get("error")) and (failed or {}).get("exit_code") == 3221225477
+        and (failed or {}).get("worker_pid") == pid, f"error={failed and failed.get('error')!r}")
+
+
+def case_2b(h: Harness) -> None:
+    """The worker is killed by a signal (the code is negative on POSIX), and a worker whose code cannot be read."""
+    r = worker_dies(h, -9, seconds=2.6)
+    failed = r["failed"] or {}
+    pin("2b", "a signal death says which signal: 'killed by signal 9, exit code -9', in the event and in the job record",
+        "killed by signal 9, exit code -9" in str(failed.get("error")) and r["record"].get("error") == failed.get("error"), str(failed.get("error")))
+    r = worker_dies(h, None, seconds=2.6)
+    failed = r["failed"] or {}
+    pin("2b", "an exit code that cannot be read says so ('exit code not available') and `exit_code` is null: it does not guess",
+        "exit code not available" in str(failed.get("error")) and failed.get("exit_code") is None and r["record"].get("status") == "failed", str(failed.get("error")))
+    r = worker_dies(h, 1, seconds=2.6)
+    pin("2b", "a plain exit code 1 reads 'exit code 1' with no hex", "(exit code 1)" in str((r["failed"] or {}).get("error")), str((r["failed"] or {}).get("error")))
 
 
 def case_3(h: Harness) -> None:
@@ -503,7 +533,7 @@ def case_5(h: Harness) -> None:
             mid is not None and any(k in mid for k in ("step", "progress", "total_steps")), f"snapshot record keys {sorted(mid or {})}")
 
 
-CASES = {"1": case_1, "2": case_2, "3": case_3, "4": case_4, "5": case_5}
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5}
 
 
 def run_cases(mutant: str | None) -> int:
