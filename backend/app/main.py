@@ -817,6 +817,7 @@ class GatewayState:
         self.active_job_id: str | None = None
         self.pending_enhancements: dict[str, asyncio.Future] = {}
         self.pending_probes: dict[str, asyncio.Future] = {}   # Z-412: probe_id -> the worker's live reading
+        self.recycling = False                      # Z-412: a pre-job recycle is stopping and replacing the worker
         self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
@@ -902,6 +903,13 @@ class GatewayState:
 
         True when a ready worker is back. The join runs off the event loop (a 2 s blocking wait there stalled
         every other request), and the hub forgets the old process's VRAM figure."""
+        self.recycling = True
+        try:
+            return await self._recycle_worker()
+        finally:
+            self.recycling = False
+
+    async def _recycle_worker(self) -> bool:
         if self.worker_alive():
             try:
                 self.cmd_q.put({"cmd": "shutdown"})
@@ -921,10 +929,12 @@ class GatewayState:
 
 
     async def watch_worker(self):
-        """Clear the active job when the worker dies unexpectedly (crash => job failed)."""
+        """Clear the active job when the worker dies unexpectedly (crash => job failed). Not while ``recycle_worker``
+        is replacing it: the pre-job gate stops the worker on purpose with the job's claim held, and a poll that
+        landed between the exit and the replacement failed the job the gate was about to queue (Z-412)."""
         while True:
             await asyncio.sleep(1.0)
-            if self.proc is not None and not self.proc.is_alive() and self.active_job_id:
+            if self.proc is not None and not self.proc.is_alive() and self.active_job_id and not self.recycling:
                 job_id, self.active_job_id = self.active_job_id, None
                 await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id,
                                                "error": "engine worker process exited", "ts": time.time()})
