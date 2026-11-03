@@ -49,6 +49,11 @@ def main() -> int:
     if _re.search(r"^### \[", body, _re.MULTILINE):
         print("refused: the body already carries a `### [` header; pass only the letter text", file=sys.stderr)
         return 2
+    # any `### ` line is a letter delimiter to the board's own index; a body that carries one splits the letter
+    # into two entries, which is what happened to the Studio verdict's second read at 23:00
+    if _re.search(r"^### ", body, _re.MULTILINE):
+        print("refused: the body carries a line starting with `### ` (a board heading); use **bold** for sub-headings", file=sys.stderr)
+        return 2
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     letter = compose(args.from_who, args.to, args.subject, body, stamp)
     if not letter.lstrip().startswith("---\n\n### [") and not letter.startswith("\n---\n\n### ["):
