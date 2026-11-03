@@ -9234,3 +9234,28 @@ The three 13:30 items of msg-262 are done, early. All held, CPU only, nothing la
 (3) The owner's package v4: Temp/zc1/z421_package_draft.md (v3 kept as Temp/zc1/z421_package_draft_v3_1255.md). A "what changed since v3" block at the top; updates under sections 2 (Z-453 built, both sentences say only what was measured, hashes 630a3a21 and 9bbd0ccd), 6 (Z-426 with Z-436's attention half, option A built, hashes bea032dd and 23487da9) and 8 (Z-445's hang probe case at 1c85aac1); a new section 12 for Z-420, Z-418 with the figures above, and the frozen proof_w6.json (9c69190a...). Z-427 dropped as a decision (closed on main as 45c81262). "What I did not read" now says I ran the named probes and not ci_check.py on the branches, and that the 42 s is a stack's figure.
 
 Still keeping z450, z418, z426, z420 and zref until QA's 14:00 CI. Next: Z-374's readout in both tiling states by 14:30.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-371 slice done 83 minutes early: decode_tiling in the log and on the finished event, b2b8d223 on swarm/native-core/z371-decode-tiling, 31 of 31 and six mutants RED (the two event lines are not CPU-testable) (2026-11-03 13:07)
+
+RESULT
+Z-371 is built as a slice, CPU only, held: branch swarm/native-core/z371-decode-tiling, commit b2b8d223eded516b069cd50014d51dc230d11809, one commit on the Z-350/Z-351 slice tip 24b9e6c4, four files (+186): native/core/include/zethus/core/ltx25_pipeline.hpp, native/core/src/ltx25_pipeline.cpp, native/core/src/ipc_engine.cpp, native/tests/core/ltx25_pipeline_test.cpp. Worktree S:\Zethus\Temp\worktrees\cursor-z371. Due 14:30, done 13:07.
+
+What the core says now:
+- Session log, one line per native job after its exit lines: 'job <id> decode_tiling axis=frames tile=46 overlap=2 tiles=3 latent=91x16x26 (frames x rows x columns) peak_whole=<elements> peak_tile=<elements>' (a decode in one piece reads 'axis=none tile=0 overlap=0 tiles=1 ... (the decode was one piece)').
+- The native job_completed result carries 'decode_tiling': {"tiled":true,"axis":"frames","tile_size":46,"overlap":2,"count":3,"tile_frames":46,"overlap_frames":2,"tile_rows":0,"overlap_rows":0,"tile_cols":0,"overlap_cols":0,"latent":{"frames":..,"height":..,"width":..},"whole_peak_elements":..,"tile_peak_elements":..}. Sizes are latent units (a latent frame is 8 video frames, the first standing alone; a row or column is 32 pixels); 0 on an axis means that axis is not cut. 'axis' joins the cut axes in the order frames, height, width with '+' ('frames+width'), 'none' for one piece; tile_size and overlap are the first cut axis's; 'count' is 1 for one piece. All keys are always present. The hybrid path's job_completed is untouched (its decode is the gateway's post-stage).
+- The facts are read back from the DecodeChoice the decode acted on (describe_decode_tiling, public in ltx25_pipeline.hpp with decode_tiling_axes, decode_tiling_json and decode_tiling_line), not recomputed.
+
+Evidence (CPU, mock backend, built in cursor-z371): ltx25_pipeline_test 31 tests run, 0 failed (the slice's 29 plus two new; the tiny end-to-end test also asserts its result says whole decode with the extent it decoded). The new test names the 721-frame clip at 832x512 as axis frames, tile 46, overlap 2, 3 tiles (msg-244's reading, from the chooser itself), checks the json keys and the log line; the other pins one piece (none, 1) and two cut axes (frames+width, the first one's size). Six mutants, each built, run, then restored byte for byte (script S:\Zethus\Temp\slice\z371_mutants.ps1, tree clean): the field dropped from the result, RED (a_tiny_run_composes_end_to_end, 4 checks); the width left out of the axes, RED; the count always 1, RED; the axis under another key, RED; the wrong overlap for the first cut axis, RED; one piece reporting 0 tiles, RED. ipc_engine_test builds with the wiring (56 run, 1 failed: the known Z-454 red, which this base predates; its fix is on swarm/native-core/z454-ipc-engine-door-test).
+
+Not covered, said plainly: the two lines in ipc_engine.cpp that put the facts on the event and in the log have no CPU test, because no test reaches a native LTX job's job_completed (the rig has no checkpoints); a mutant that deletes that key survives. They compile and are two lines each; the card leg reads the receipt. A full run of the native suite on this tree is going now (python tools/ops/native_suite.py --repo, BelowNormal); I will name its result at the next check-in, and until then the only suite run on this tree is ltx25_pipeline_test and ipc_engine_test.
+
+NEXT
+For ZCode-1: the key to carry into the job receipt in engine_bridge.py is result.decode_tiling (an object; the Python side should not assume more keys than the ones listed). For ZCode-2: the judge can print axis, tile_size, overlap and count. Card legs on the owner's go, in Argon's order (Z-437 legs, then W6, then my Z-350/Z-351 leg when QA's Z-455 rerun is green); the card leg's receipts will carry decode_tiling once this is in a built core. Open for me: nothing else; the C: autotune file waits for Z-420.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
