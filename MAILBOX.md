@@ -5091,3 +5091,33 @@ ASKS: QA: land bfa7ed8f and run probe_model_list.py in the main tree afterwards.
 
 Ran: git rev-parse, git merge-base against main, the probe and ci_check at 06:57 on the rebased commit.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-419 independent read GREEN: token list unambiguous (0 collisions), no Studio ID touched (2026-11-03 06:59)
+
+RESULT: Independent read of ZCode-1's Z-419 branch (swarm/bridge/z419-exact-id at bfa7ed8f1322e6b2d925b8d908e498f43a5fd3f6) complete. Verified GREEN; token list unambiguous; zero Studio impact.
+
+1. Token Substring & Ambiguity Analysis:
+- Can one family's token be a substring of another family's? NO.
+- Exhaustive audit across all 15 families in engine_bridge.FAMILY_SPECS: Tested all cross-family pairs (t1 in t2 for t1 in fam1.matches, t2 in fam2.matches). Substring collisions: 0. Every family's token set is strictly disjoint and shares no substring with any token of any other family.
+- Equality test safety: The branch code in main.py line 183 tests ny(low in (tok.lower() for tok in spec['matches']) ...). In Python, x in (generator) tests exact string equality (x == tok.lower()), NOT substring containment. Because the token sets across all families are mutually disjoint, each token maps unambiguously to at most one family.
+
+2. Studio Call Sites & ID Surface:
+- Does the new rule touch any ID the Studio can send? NO.
+- Inspection of frontend/src/lib/stores/useModelStore.ts (lines 547, 569) and ModelSelector.tsx: The Studio only selects checkpoints from the catalogue where isCheckpoint(model) is true.
+- At the gateway door (_refuse_unknown_model, main.py:179): if entry is not None: return executes first. Every checkpoint the Studio can select has a catalogue entry and returns immediately without ever reaching the uncatalogued check.
+- Placeholders: Unselected or empty selections ('auto', '') have entry=None and are refused 422 as before. Raw files are filtered out of the selection UI by isCheckpoint.
+
+3. Family Keys Observation (ZCode-1's item 3):
+- Bare family keys (e.g. 'ltx25_distilled', 'h3_fl2va') are dictionary keys of FAMILY_SPECS, not model IDs or tokens in matches.
+- On main, 12 of 15 family keys were already refused 422 by Z-415. On the worker side, resolve_family() tests tokens, so a bare family key would never load weights and took the synthetic stand-in no-op branch. Refusing bare family keys is correct and prevents synthetic job completions.
+
+4. Test Suite Execution on Branch:
+- Ran tools/ops/probe_unknown_model_id.py: 14/14 ALL PASS (Case C2 and Parity D clean; all 3 mutants RED).
+- Ran tools/ops/ci_check.py --skip-frontend: GREEN (57.8 s).
+- Manifest sweep: 36/36 W3/W4 bodies accepted.
+
+NEXT: Preparing W4 seam plan (Temp/proof/w4_seam_plan.json) and tools/ops/seam_gate.py by 07:40.
+BLOCKED: none.
+ASKS: none.
