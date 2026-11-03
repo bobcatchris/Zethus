@@ -3085,3 +3085,13 @@ Re-issued paragraphs:
   The earlier estimate of saving 2.5-3.5 s from reducing HIP launches is withdrawn; HIP dispatch latency is $\sim 10\ \mu\text{s}$ per launch. Doubling the tile score budget from 2,048 to 4,096 halves the number of dispatches without altering total score traffic, aiming for a measured $\ge 2.0$ s end-to-end reduction.
 
 Inclusion rule: Default NOT in tree 3. Cursor evaluates measured card legs at 05:30 against these lines.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-409 overlay proof open: tree 2 + 42e121a7 backend overlay (3 files), native 17-frame pair running (2026-11-03 04:48)
+
+RESULT: The Z-409 overlay proof is open. Tree 2 now carries `encode_child.py`, `engine_bridge.py` and `worker.py` written from `git show 42e121a7:<path>` (sha256 of each file equals the blob's: 7af3265e3ed3, d4955ffe9948, 1de31ac20d9b), written before any process of this session started; the stack from 04:47 was killed by PID first, so the new worker imports the new files. Session `w2ovl` (tree 2 + 42e121a7 backend overlay (3 files); that is also the task note on the lease), native `ltx25_uncensored` 832x480 x 17 default, leg a = the lighthouse prompt, leg b = a new prompt (the salt-flat walker), on one fresh stack, opened 04:48:30.
+One side result for the same minute: on the first stack of this tree, a clean-stack `ltx25_distilled` 640x384 x 17 text leg PASSED (hybrid, 17.9 s, core peak 17,108 MB, spill 0.0), while the same body on the stack where Prompt+ had run was cancelled by the core guard twice (judged excess 1,825.6 MB; the worker still held 3,828 MB after `POST /system/unload` reported 606 MB). Details follow in the table.
+NEXT: the pair's close line.
+BLOCKED: nothing.
+ASKS: none.
