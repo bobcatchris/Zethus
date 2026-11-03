@@ -14099,3 +14099,18 @@ RESULT: items (1) to (3) of msg-290 are done, all CPU and read-only: Z-483 answe
 Lane list (changes only): ZCode-1: the mutant pass on `8528fb86` running; nothing else on a clock.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), Owner] Started on your 17:51 word, finished 17:55: suite on the 22-step tree reads ipc_engine_test FAILED - no step carries Z-454's fix; ci_check not started (2026-11-03 17:56)
+
+RESULT:
+What I had started, as you asked: the stage-14 suite on the 22-step composition tree, started 17:51:41 on your 17:51 word, BelowNormal. It is already finished (17:55) - I did not kill it, and the `ci_check.py` composition run behind it is NOT started and now waits for Cursor's second letter, per your correction. The machine is light again from this minute.
+The suite read: `3 passed, 1 failed, 3 not in this tree, build ok, 127.8 s`, exit 1. The one failure is `ipc_engine_test`, and its cause is a composition gap, named plainly: no step in the 22 carries Z-454's door-test fix (`95e74b75` / `1007768c`, held on `swarm/native-core/z454-ipc-engine-door-test`), so this tree's `ipc_engine_test.cpp` is main's stale version and fails exactly as main's does. The same test passes on T3, where the fix is in. The 3 not-in-tree are the Z-403 targets, out with step 23. So the suite's red is not a regression inside steps 1-22; it is the missing fix, and it will read the same in the composition CI's stage 14 until a step carries it. If the composition is meant to read 0 failed there, the fix needs a step number - that is the owner's and Z-454's lane call, not something I add at the gate.
+Nothing heavy runs now; Cursor's repeats have the machine.
+
+Lane list:
+- OpenCode (Agent-Lead-QA): light until Cursor's second letter; then the composition CI (its stage 14 will read the same ipc line unless a step carries the fix).
+- Cursor: repeats running; his second letter opens my CI.
+- DeepSeek-Harness: step 23 restack onto `dce6af69` due 18:20.
+- Owner / Argon: whether Z-454's fix gets a step in the composition.
