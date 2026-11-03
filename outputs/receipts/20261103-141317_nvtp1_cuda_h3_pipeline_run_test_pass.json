@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-141317",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_h3_pipeline_run_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_h3_pipeline_run_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_h3_pipeline_run_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 2,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 54.255,
+    "started": "2026-11-03T14:13:17-05:00"
+  },
+  "code": {
+    "commit": "f66b6f687b7f8893fa7bc06552127b31db0a9e50",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "cf1b47526c6c00f5a1070dc3b6e9957090dfc14f5a017cfa18109594b9600926",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15577,
+    "used_mib_before": 257,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 257,
+    "board_used_peak_mib": 4647,
+    "board_peak_over_baseline_mib": 4390,
+    "board_free_min_mib": 11187,
+    "peak_at_s_after_start": 37.766,
+    "board_samples_during_run": 542,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 4382,
+    "child_samples": 267,
+    "board_used_after_mib": 257,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-141317/cuda_h3_pipeline_run_test.log",
+    "timeline": "Temp/gpu_check/20261103-141317/gpu_memory_timeline.csv",
+    "tail": [
+      "    [    4.5 s] step 1/3: 3.60 s",
+      "    [    7.1 s] step 2/3: 2.59 s",
+      "    [    9.9 s] step 3/3: 2.75 s",
+      "    [    9.9 s] phase export",
+      "    [    9.9 s] phase end_to_end",
+      "  run 2: 3850 packed rows (256 text, 2 keyframes), attention 'veda'; wall 9.9 s (cold 0.4, setup 0.5, denoise 9.0, export 0.0)",
+      "  run 2: 3 steps, 2.98 s each on average (min 2.59, max 3.60); decode+upload 5.9 s, device wait 0.1 s over the run; board peak 4643 MB",
+      "  run 2: video latent |max| 3.505 mean 0.0263 std 0.8949 sha256 8691098989579d7521ca0ad1cb357107c6a58c5d21490de4ce577d8a3cfdad3a",
+      "  run 2: audio latent |max| 1.544 mean -0.0119 std 0.2710 sha256 e231bad1aadf69a89013cbc88a9dccd1fc176b162796e07afc95c6986a5f6ef6",
+      "  latents identical across run 1 and run 2",
+      "[     OK ] cuda_h3_pipeline.the_veda_job_on_the_real_predictor_runs_on_the_card_and_repeats_bit_for_bit",
+      "2 tests run, 0 failed, 0 skipped (53.96 s)"
+    ]
+  }
+}
