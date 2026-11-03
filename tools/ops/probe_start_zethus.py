@@ -14,6 +14,16 @@ doing the real thing:
                         and the next start comes up on the same port and pipe
   gateway_exits_early   the gateway dies before it is healthy -> exit 7 and the core this start launched is gone
   gateway_without_core  the gateway is healthy but does not see the core -> exit 7, not READY, and the core is gone
+  lease_lifecycle       (-TakeLease, a mock core) the lease is taken by owner-studio and tied to the launcher's PID, the gateway does not
+                        inherit the lease flag, and -Stop releases it
+  lease_ends_with_gateway   the gateway ends on its own: the launcher stops the core and releases the lease on its way out
+  lease_stale_after_window_close   a killed launcher leaves a lease whose PID is gone, and the next start takes it over
+  lease_held_refuses    another agent holds the lease -> exit 3 naming it, nothing started, their lease untouched
+  lease_refused_after_core_start   the lease is taken by someone else between the pre-check and the acquire -> exit 3, the core stopped, the
+                        gateway never started, and the other agent's lease untouched
+The lease cases use this tree's own Temp/gpu.lock (tools/ops/gpu_lease.py derives it from its own location), never another tree's, and
+skip when a lease file is already there. That a hip core receives ZETHUS_GPU_LEASE_HELD=1 is not provable on a mock core; the real-core
+rehearsal on the owner's machine is what covers it.
 
 Each property also has a mutant: a copy of the launcher with the one line that provides the property removed. A mutant the probe does
 not turn red means the case beside it does not prove its property.
@@ -43,6 +53,9 @@ SCRATCH = TEMP / "probe_start_zethus"
 LAUNCHER = REPO / "tools" / "ops" / "start_zethus.ps1"
 CREATE_NO_WINDOW = 0x08000000
 STALE_CORE_DIR = TEMP / "build" / "windows-msvc-release" / "bin"   # the old mock build; --stale-core-dir overrides
+LEASE_TOOL = REPO / "tools" / "ops" / "gpu_lease.py"
+LOCK = TEMP / "gpu.lock"                                          # the tool derives this from its own location: this tree's, never another's
+PROBE_LEASE_AGENTS = ("owner-studio", "probe-holder", "probe-racer")  # the holders this probe may write or remove
 
 
 # --------------------------------------------------------------------------------------------------------- the stand-in gateway
@@ -60,14 +73,15 @@ def shared_temp() -> Path | None:
     return common.parent / "Temp"
 
 
-def standin(port: int, connected: bool) -> None:
+def standin(port: int, connected: bool, lifetime: float = 0.0) -> None:
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - the http.server API
             if self.path.startswith("/api/v1/system/health"):
                 body = json.dumps({"status": "ok", "gpu": "standin", "worker_pid": os.getpid(),
-                                   "native_core": {"connected": connected}}).encode()
+                                   "native_core": {"connected": connected},
+                                   "lease_flag": os.environ.get("ZETHUS_GPU_LEASE_HELD")}).encode()
                 kind = "application/json"
             else:
                 body, kind = b"<html>standin</html>", "text/html"
@@ -80,7 +94,11 @@ def standin(port: int, connected: bool) -> None:
         def log_message(self, *_args):
             pass
 
-    HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    server = HTTPServer(("127.0.0.1", port), Handler)
+    if lifetime > 0:
+        import threading
+        threading.Timer(lifetime, lambda: os._exit(0)).start()  # the gateway that ends on its own
+    server.serve_forever()
 
 
 # ------------------------------------------------------------------------------------------------------------------ helpers
@@ -138,6 +156,27 @@ def core_connected(base: str) -> bool:
     return r.stdout.strip().endswith("CONNECTED")
 
 
+def read_lock():
+    try:
+        return json.loads(LOCK.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def lease_tool(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(LEASE_TOOL), *args], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+
+
+def drop_probe_lease() -> None:
+    """Remove the lease file when one of this probe's own holders wrote it (never anyone else's)."""
+    lock = read_lock()
+    if lock and lock.get("agent") in PROBE_LEASE_AGENTS:
+        try:
+            LOCK.unlink()
+        except OSError:
+            pass
+
+
 def wait_for(predicate, timeout: float, step: float = 0.3) -> bool:
     end = time.time() + timeout
     while time.time() < end:
@@ -180,9 +219,10 @@ class Case:
         except (OSError, ValueError):
             return None
 
-    def standin_command(self, connected: bool = True) -> str:
+    def standin_command(self, connected: bool = True, lifetime: float = 0.0) -> str:
+        extra = [str(lifetime)] if lifetime > 0 else []
         return subprocess.list2cmdline([sys.executable, str(Path(__file__).resolve()), "--standin", str(self.port),
-                                        "true" if connected else "false"])
+                                        "true" if connected else "false", *extra])
 
     def args(self, *, stale_ok: bool = True, gateway: str | None = None, wait: int = 40, core_dir: Path | None = None) -> list[str]:
         out = ["-Backend", "mock", "-CoreDir", str(core_dir or self.core_dir), "-Port", str(self.port), "-PipeBase", self.base,
@@ -236,6 +276,8 @@ class Case:
                 path.unlink()
             except OSError:
                 pass
+        if self.name.startswith("lease_"):  # only a lease case may touch the lease file: two probe runs at once must not delete each other's
+            drop_probe_lease()
 
 
 def all_gone(pids: list[int], timeout: float) -> bool:
@@ -469,6 +511,160 @@ def case_listener_list_fails_warns(c: Case) -> list[str]:
     return fails
 
 
+def lease_args(c: Case, **kw) -> list[str]:
+    return c.args(**kw) + ["-TakeLease"]
+
+
+def lease_skip() -> list[str] | None:
+    if LOCK.exists():
+        return [f"SKIP: a lease file is already at {LOCK}; the lease cases need this tree's lease free"]
+    return None
+
+
+def case_lease_lifecycle(c: Case) -> list[str]:
+    skip = lease_skip()
+    if skip:
+        return skip
+    fails = []
+    proc = c.launch(lease_args(c))
+    if not c.ready():
+        return ["no READY line with the lease path on: " + c.text()[-400:]]
+    st = c.state() or {}
+    lock = read_lock() or {}
+    if lock.get("agent") != "owner-studio":
+        fails.append(f"the lease holder is {lock.get('agent')!r}, wanted 'owner-studio'")
+    if not lock.get("pid") or lock.get("pid") != st.get("launcher_pid"):
+        fails.append(f"the lease is tied to pid {lock.get('pid')}, not the launcher's {st.get('launcher_pid')}")
+    if st.get("lease_agent") != "owner-studio":
+        fails.append(f"the state file does not record the lease holder (lease_agent = {st.get('lease_agent')!r})")
+    if "the GPU lease is taken as owner-studio" not in c.text():
+        fails.append("the window does not say the lease was taken")
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{c.port}/api/v1/system/health", timeout=5) as r:
+            health = json.loads(r.read().decode())
+        if health.get("lease_flag") is not None:
+            fails.append(f"the gateway inherited ZETHUS_GPU_LEASE_HELD={health.get('lease_flag')!r}: the flag is for the core's start only")
+    except (OSError, ValueError) as exc:
+        fails.append(f"health did not answer: {exc}")
+    pids = [int(st.get("core_pid") or 0), int(st.get("gateway_pid") or 0), *listener_pids(c.port)]
+    code, out = c.run(["-Stop", "-Port", str(c.port)])
+    if code != 0:
+        fails.append(f"-Stop exited {code}: {out.strip()[:160]}")
+    if LOCK.exists():
+        fails.append("the lease file is still there after -Stop")
+    if not all_gone(pids, 15) or proc.poll() is None and not wait_for(lambda: proc.poll() is not None, 10):
+        fails.append("something is still running after -Stop")
+    return fails
+
+
+def case_lease_ends_with_gateway(c: Case) -> list[str]:
+    skip = lease_skip()
+    if skip:
+        return skip
+    fails = []
+    proc = c.launch(lease_args(c, gateway=c.standin_command(lifetime=7.0)))
+    if not c.ready():
+        return ["no READY line with the lease path on: " + c.text()[-400:]]
+    if not read_lock():
+        return ["no lease file while the stack was ready"]
+    if not wait_for(lambda: proc.poll() is not None, 40):
+        return ["the launcher did not end after its gateway did"]
+    if LOCK.exists():
+        fails.append("the lease file is still there after the launcher ended on its own")
+    if not wait_for(lambda: not core_pids_for(c.base), 8):
+        fails.append("the core is still running after the launcher ended")
+    if c.state_path.exists():
+        fails.append("the state file was left")
+    return fails
+
+
+def case_lease_stale_after_window_close(c: Case) -> list[str]:
+    skip = lease_skip()
+    if skip:
+        return skip
+    fails = []
+    proc = c.launch(lease_args(c))
+    if not c.ready():
+        return ["no READY line with the lease path on: " + c.text()[-400:]]
+    st = c.state() or {}
+    pids = [int(st.get("core_pid") or 0), int(st.get("gateway_pid") or 0), *listener_pids(c.port)]
+    proc.kill()  # a closed window
+    if not all_gone(pids, 10):
+        return [f"the launcher was killed and these survive 10 s later: {[p for p in pids if pid_alive(p)]}"]
+    lock = read_lock() or {}
+    if lock.get("pid") != st.get("launcher_pid") or pid_alive(int(lock.get("pid") or 0)):
+        fails.append(f"after the kill the lease should name the dead launcher (pid {st.get('launcher_pid')}); it reads {lock.get('pid')!r}")
+    status = lease_tool("status").stdout
+    if "[lease] stale" not in status:
+        fails.append("the lease tool does not read the dead launcher's lease as stale")
+    again = c.launch(lease_args(c))
+    if not c.ready():
+        fails.append("the next start did not come up over the stale lease: " + c.text()[-300:])
+    else:
+        st2 = c.state() or {}
+        lock2 = read_lock() or {}
+        if lock2.get("agent") != "owner-studio" or lock2.get("pid") != st2.get("launcher_pid"):
+            fails.append(f"the new start did not take the lease over: {lock2.get('agent')!r} pid {lock2.get('pid')!r}")
+        c.run(["-Stop", "-Port", str(c.port)])
+        wait_for(lambda: again.poll() is not None, 10)
+        if LOCK.exists():
+            fails.append("the lease file is still there after -Stop")
+    return fails
+
+
+def case_lease_held_refuses(c: Case) -> list[str]:
+    skip = lease_skip()
+    if skip:
+        return skip
+    r = lease_tool("acquire", "--agent", "probe-holder", "--app", "probe", "--task", "held by the probe", "--pid", str(os.getpid()),
+                   "--min-dedicated-mb", "100000", "--min-shared-mb", "100000")
+    if r.returncode != 0:
+        return [f"SKIP: the probe could not take a lease of its own: {r.stdout.strip()[-200:]}"]
+    fails = []
+    code, out = c.run(lease_args(c), timeout=60)
+    if code != 3:
+        fails.append(f"exit {code}, wanted 3")
+    if "holds the GPU lease" not in out or "probe-holder" not in out:
+        fails.append("the refusal does not say who holds the lease")
+    if c.registry_path.exists() or core_pids_for(c.base) or c.state_path.exists() or listening(c.port):
+        fails.append("something was started although another agent holds the lease")
+    lock = read_lock() or {}
+    if lock.get("agent") != "probe-holder":
+        fails.append(f"the other agent's lease was changed (now {lock.get('agent')!r})")
+    return fails
+
+
+def case_lease_refused_after_core_start(c: Case) -> list[str]:
+    skip = lease_skip()
+    if skip:
+        return skip
+    racer = ("& python $leaseTool acquire --agent probe-racer --app probe --task race --pid %d --adopt-core $state.core_pid "
+             "--min-dedicated-mb 100000 --min-shared-mb 100000 *> $null; $lease = Take-Lease $state.core_pid" % os.getpid())
+    variant = make_variant(c.script, "racer", [("$lease = Take-Lease $state.core_pid", racer)])
+    c.script = variant
+    fails = []
+    try:
+        code, out = c.run(lease_args(c), timeout=60)
+        if code != 3:
+            fails.append(f"exit {code}, wanted 3")
+        if "READY:" in out:
+            fails.append("READY was printed although the lease could not be taken")
+        if "GPU lease could not be taken" not in out:
+            fails.append("the refusal does not say the lease could not be taken")
+        if not wait_for(lambda: not core_pids_for(c.base), 8):
+            fails.append("the core is still running after the lease was refused")
+        if listening(c.port):
+            fails.append("the gateway was started although the lease was refused")
+        if c.state_path.exists():
+            fails.append("the state file was left")
+        lock = read_lock() or {}
+        if lock.get("agent") != "probe-racer":
+            fails.append(f"the other agent's lease was changed or released by the launcher (now {lock.get('agent')!r})")
+    finally:
+        variant.unlink(missing_ok=True)
+    return fails
+
+
 CASES = [
     ("core_missing", case_core_missing),
     ("port_held", case_port_held),
@@ -480,6 +676,11 @@ CASES = [
     ("gateway_without_core", case_gateway_without_core),
     ("job_bind_fails_continues", case_job_bind_fails_continues),
     ("listener_list_fails_warns", case_listener_list_fails_warns),
+    ("lease_lifecycle", case_lease_lifecycle),
+    ("lease_ends_with_gateway", case_lease_ends_with_gateway),
+    ("lease_stale_after_window_close", case_lease_stale_after_window_close),
+    ("lease_held_refuses", case_lease_held_refuses),
+    ("lease_refused_after_core_start", case_lease_refused_after_core_start),
 ]
 
 # mutant name -> (the case that must turn red, [(text in the launcher, replacement)])
@@ -496,6 +697,12 @@ MUTANTS = {
     "job_failure_refuses": ("job_bind_fails_continues", [("$jobBound = $false", "Refuse 5 'the old hard stop'")]),
     "unreadable_listing_not_named": ("listener_list_fails_warns", [("$script:listenerUnreadable = $_.Exception.Message", "$null = 0")]),
     "no_bind_test": ("listener_list_fails_warns", [("if (-not (Test-PortBindable $Port)) {", "if ($false) {")]),
+    "lease_never_taken": ("lease_lifecycle", [("$lease = Take-Lease $state.core_pid", "$lease = [pscustomobject]@{ ok = $true; text = '' }")]),
+    "lease_flag_leaks_to_gateway": ("lease_lifecycle", [("Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue", "$null = 0")]),
+    "lease_not_released_on_stop": ("lease_lifecycle", [("Release-Lease ([string]$st.lease_agent)", "$null = 0")]),
+    "lease_not_released_on_exit": ("lease_ends_with_gateway", [("Release-Lease ([string]$state.lease_agent)", "$null = 0")]),
+    "lease_failure_ignored": ("lease_refused_after_core_start", [("if (-not $lease.ok) {", "if ($false) {")]),
+    "lease_precheck_missing": ("lease_held_refuses", [("    $leaseOut = (& python (Join-Path $PSScriptRoot 'gpu_lease.py') status 2>&1 | Out-String)", "    $leaseOut = ''")]),
 }
 
 
@@ -538,7 +745,7 @@ def find_core_dir(given: str | None) -> Path:
 
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--standin":
-        standin(int(sys.argv[2]), sys.argv[3] == "true")
+        standin(int(sys.argv[2]), sys.argv[3] == "true", float(sys.argv[4]) if len(sys.argv) > 4 else 0.0)
         return 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--shell", default=None, help="pwsh or powershell (default: pwsh when present)")

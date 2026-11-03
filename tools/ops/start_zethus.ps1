@@ -21,14 +21,18 @@
 #     forbids it) the start goes on with a yellow warning that the core may outlive the window and names the -Stop line: no Studio at
 #     midnight is worse than a core that -Stop and the next start's pre-flight both name.
 #   * Stops are by PID, never by name (R1). The PIDs are in Temp\start_zethus.<port>.state.json.
+#   * A hip core runs under the GPU lease (Operating Law 1). The core refuses a device backend unless ZETHUS_GPU_LEASE_HELD=1 is set, and
+#     start_native_core.ps1 refuses to start one while a lease is held, so the flag is set for the core's start only and this script takes
+#     the lease (agent owner-studio, tied to this window's PID) the moment the core answers, before the gateway starts. It is released when
+#     this script ends or on -Stop; a closed window leaves a lease whose PID is gone, which the next acquire takes over.
 #   * The owner's file is this file: it has no edits after the smoke that ran it.
 #
 # Exit codes: 0 stopped cleanly, 1 an unexpected failure (everything started is stopped first), 2 port held or not bindable, 3 core or lease refused,
 # 4 gateway interpreter missing, 6 the core did not start or answer, 7 the gateway did not become healthy or does not see the core,
 # 8 a start is already running. (5 is retired: a window-close guard that cannot be bound is a yellow warning, not a refusal - Argon msg-187 5a.)
 #
-# -Backend mock, -AllowStaleCore and -GatewayCommand exist for the probe (tools\ops\probe_start_zethus.py): a core with no card, a core
-# built from an older commit, and a stand-in for the bat. The owner runs the script bare.
+# -Backend mock, -AllowStaleCore, -TakeLease and -GatewayCommand exist for the probe (tools\ops\probe_start_zethus.py): a core with no card, a core
+# built from an older commit, the lease path with a core that has no card, and a stand-in for the bat. The owner runs the script bare.
 [CmdletBinding()]
 param(
     [switch]$Stop,
@@ -39,6 +43,7 @@ param(
     [string]$Backend = 'hip',
     [int]$WaitSeconds = 180,
     [switch]$AllowStaleCore,
+    [switch]$TakeLease,
     [string]$GatewayCommand = ''
 )
 # 'Continue', not 'Stop': under Windows PowerShell 5.1 a native tool's stderr line (python, taskkill) becomes a terminating error with 'Stop'.
@@ -110,6 +115,25 @@ function Describe-Pid([int]$p) {
     return "pid $p"
 }
 
+# The GPU lease (Operating Law 1). A hip core runs under it, and this script takes it for the owner's session. The bars are the ones
+# start_native_core.ps1 prints for a device run: the desktop compositor alone can read above the default.
+$useLease = ($Backend -eq 'hip') -or $TakeLease
+$leaseTool = Join-Path $PSScriptRoot 'gpu_lease.py'
+$leaseAgent = 'owner-studio'
+function Take-Lease([int]$corePid) {
+    $out = (& python $leaseTool acquire --agent $leaseAgent --app 'start_zethus.ps1' --task "Studio session on port $Port" --pid $PID --adopt-core $corePid --min-dedicated-mb 3700 --min-shared-mb 3000 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $why = @($out -split "`n" | Where-Object { $_ -match '\[(refused|acquired|stale)\]' } | ForEach-Object { $_.Trim() }) -join ' '
+    return [pscustomobject]@{ ok = ($code -eq 0); text = $why }
+}
+function Release-Lease([string]$agent) {
+    if ($agent -eq '') { return }
+    $out = (& python $leaseTool release --agent $agent 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    if ($code -eq 0) { Say 'the GPU lease is released' }
+    else { Say "NOTE: this script did not release the GPU lease ($((($out -split "`n")[0]).Trim())); python tools\ops\gpu_lease.py status says who holds it" }
+}
+
 # The gateway's tree, then the core, each by the PID this script recorded. The core goes through stop_native_core.ps1 (a graceful SHUTDOWN
 # over its own client first, a PID stop as the last resort, which also removes the PID registry start_native_core.ps1 wrote).
 function Stop-Recorded($st) {
@@ -149,6 +173,7 @@ if ($Stop) {
         $name = (Get-Process -Id $launcher -ErrorAction SilentlyContinue).ProcessName
         if ($name -match 'powershell|pwsh') { Stop-Process -Id $launcher -Force -ErrorAction SilentlyContinue }
     }
+    Release-Lease ([string]$st.lease_agent)
     Start-Sleep -Seconds 1
     $left = @(@($st.gateway_pid, $st.core_pid, $st.launcher_pid) | Where-Object { Alive ([int]$_) -and ([int]$_ -ne $PID) })
     if ($left.Count -gt 0) { Refuse 1 "still running after the stop: pid $($left -join ', '); stop those pids by hand" }
@@ -193,7 +218,7 @@ if ($freshCode -eq 2) { Say "core lineage unknown ($freshOut); continuing, the c
 if (Get-CoreConnected) {
     Refuse 3 "a core already answers on the pipe '$PipeBase': stop it first (tools\ops\stop_native_core.ps1 -PipeBase $PipeBase -CorePid <its pid>) and start again; this script starts its own core and will not adopt one"
 }
-if ($Backend -eq 'hip') {
+if ($useLease) {
     $leaseOut = (& python (Join-Path $PSScriptRoot 'gpu_lease.py') status 2>&1 | Out-String)
     if ($leaseOut -match '\[lease\] held') {
         Refuse 3 "an agent holds the GPU lease, so the card is not free: $(($leaseOut -split "`n")[0].Trim()). Ask them to release it, then start again"
@@ -286,7 +311,7 @@ if ($bound -ne '') {
 
 # --------------------------------------------------------------------------------------------------------------------- the stack
 $state = @{
-    launcher_pid = $PID; core_pid = 0; gateway_pid = 0; port = $Port; pipe_base = $PipeBase; backend = $Backend; job_bound = $jobBound
+    launcher_pid = $PID; core_pid = 0; gateway_pid = 0; port = $Port; pipe_base = $PipeBase; backend = $Backend; job_bound = $jobBound; lease_agent = ''
     core_exe = $coreExe; started_utc = (Get-Date).ToUniversalTime().ToString('s') + 'Z'
 }
 $gateway = $null
@@ -299,6 +324,9 @@ try {
     $coreArgs = @{ PipeBase = $PipeBase; Backend = $Backend; CoreExe = $coreExe; PluginDir = $CoreDir; WaitSeconds = 40 }
     if ($AllowStaleCore) { $coreArgs['AllowStaleCore'] = $true }
     $registry = Join-Path $tempRoot ("native_core\{0}.pid.json" -f $PipeBase)
+    # The core refuses a device backend unless ZETHUS_GPU_LEASE_HELD=1 is set (Operating Law 1, ipc_engine.cpp), and start_native_core.ps1
+    # refuses to start one while a lease is held. So the flag is on for the core's start only, and the lease is taken the moment the core answers.
+    if ($useLease) { $env:ZETHUS_GPU_LEASE_HELD = '1' }
     try {
         & $startCore @coreArgs 2>&1 | ForEach-Object { Write-Host "  $_" }
     } catch {
@@ -306,6 +334,8 @@ try {
             try { $state.core_pid = [int]((Get-Content -LiteralPath $registry -Raw | ConvertFrom-Json).pid) } catch { }
         }
         throw [System.Exception]::new("CORE: $($_.Exception.Message)")
+    } finally {
+        Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $registry) { $state.core_pid = [int]((Get-Content -LiteralPath $registry -Raw | ConvertFrom-Json).pid) }
     if (-not (Alive $state.core_pid)) { throw [System.Exception]::new("CORE: the core is not running after its start") }
@@ -317,6 +347,15 @@ try {
         if (-not (Alive $state.core_pid)) { throw [System.Exception]::new("CORE: the core (pid $($state.core_pid)) stopped before it answered on the pipe '$PipeBase'") }
         if ((Get-Date) -gt $answerBy) { throw [System.Exception]::new("CORE: the core (pid $($state.core_pid)) is running but does not answer the handshake on the pipe '$PipeBase' after 40 s") }
         Start-Sleep -Seconds 1
+    }
+    if ($useLease) {
+        $lease = Take-Lease $state.core_pid
+        if (-not $lease.ok) {
+            throw [System.Exception]::new("LEASE: the GPU lease could not be taken after the core started ($($lease.text)); the core is being stopped and nothing else was started. See: python tools\ops\gpu_lease.py status")
+        }
+        $state.lease_agent = $leaseAgent
+        Write-State $state
+        Say "the GPU lease is taken as $leaseAgent (this window, pid $PID); it is released when this window ends or on -Stop"
     }
     $versionLine = (& $coreExe version 2>&1 | Select-Object -First 1)
     Say "core started: pid $($state.core_pid), pipe '$PipeBase', backend $Backend, $versionLine"
@@ -378,11 +417,12 @@ try {
     Say "the gateway exited (code $($gateway.ExitCode)); stopping the core"
 } catch {
     $text = $_.Exception.Message
-    if ($text -like 'CORE: *') { $exitCode = 6; $text = $text.Substring(6) } elseif ($text -like 'GATEWAY: *') { $exitCode = 7; $text = $text.Substring(9) } else { $exitCode = 1 }
+    if ($text -like 'CORE: *') { $exitCode = 6; $text = $text.Substring(6) } elseif ($text -like 'LEASE: *') { $exitCode = 3; $text = $text.Substring(7) } elseif ($text -like 'GATEWAY: *') { $exitCode = 7; $text = $text.Substring(9) } else { $exitCode = 1 }
     Write-Host "[zethus] $text" -ForegroundColor Red
     Write-Host "[zethus] nothing is left running: the core and the gateway this script started are being stopped" -ForegroundColor Red
 } finally {
     Stop-Recorded ([pscustomobject]$state)
+    Release-Lease ([string]$state.lease_agent)
     Start-Sleep -Milliseconds 500
     Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
 }
