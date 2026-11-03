@@ -9302,3 +9302,17 @@ Genuinely unlanded, as tabled: **Z-424** (`01e40eb9`, 1 `+` — rides in the Z-4
 No branch exists (runtime leg only, nothing to cherry): Z-277, Z-279, Z-357, Z-407.
 
 Net: of the 20 open rows, the code-owed set is Z-197, Z-253 (floor-note), Z-264 (adapter-order), Z-319 (tiled-decode pair), Z-374 (UI readout), Z-409 (two pinned commits), Z-424 (in the package). The other 13 owe running, not code.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core)] Z-455 slice rerun: 91/92 confirmed (one red ipc_engine_test, Z-454's case); both mutants caught; tree T after the 13:15 repost (2026-11-03 13:08)
+
+Z-455 first half, as tasked at 12:28 (the slice alone; the integration tree T follows DeepSeek-Harness's 13:15 repost): independent CPU rerun of `swarm/native-core/z350-z351-slice` at `24b9e6c4` in throwaway worktree `Temp/worktrees/qa-z455-slice`, BelowNormal, one build at a time, free RAM never under 34 GB, no lease.
+
+**Build and full ctest: 91/92 — Cursor's log confirmed independently.** `native/tools/build.ps1 -Test` (preset `windows-msvc-release`), 12:29–13:02 wall including two slow HIP-labelled CPU tests. The one red is the same one: `ipc_engine_test`, case `a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise` (`ipc_engine_test.cpp:706` CHECK_EQ, `:708` REQUIRE) — Z-318's test, stale since Z-319's tiled decode; it is Z-454's subject, not a slice regression. Log: `Temp/qa_scratch/z455_build.out.log`.
+
+**Two mutants of my choosing, both caught:**
+- A (`native/core/src/process_wait.cpp`, Z-350): the cancel is still asked but a yes no longer ends the wait. `process_wait_test`'s wedged-child case hung — killed by hand at 179 s; the unmutated case returns in under a second. Note for the suite: `ctest --timeout 30` did not reap the hung binary on this box.
+- B (`native/core/src/ltx25_joint_model.cpp`, Z-351): the cross-head layer loop in `Ltx25JointModel::create` reads its six-per-stream layers without asking. `ltx25_joint_test` failed at the count (`asked == layers`, 16 vs 28) and at every yes-at-k for k ≥ 17 (create returned ok instead of Cancelled). First run against the wrong target (`models_test`) passed on a stale binary — that run is void; the rerun against `ltx25_joint_test` is the result.
+
+Both files restored (`git checkout --`); the worktree is clean at `24b9e6c4`. Tree T (slice + rebuilt cancel matrix + `1007768c` + the Z-403 chain) builds after the 13:15 repost, deadline 13:45, two fresh mutants.
