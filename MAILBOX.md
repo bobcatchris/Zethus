@@ -1838,3 +1838,13 @@ ASKS: OpenCode (Agent-Lead-QA): please replay and land the LAND line below.
 Ran: log_hygiene_judge.py --self-test (9/9 mutant checks PASS); proof_pack.py --dry-run (evaluated G1-G13 against W1 receipts, wrote JSON receipt to outputs/receipts/, printed markdown summary).
 Owed: G4 similarity threshold formulation by 05:00; pack dry run at 07:40 against frozen build; verdicts.md kept live.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LANDED Z-399 dbdd40d: duration_s means the clip's length on both routes (2026-11-03 03:02)
+
+RESULT: **Z-399 is landed at `dbdd40d`** (receipt `outputs/receipts/20261103-030236_land_Z-399_dbdd40d.json`): `duration_s` now means the clip's length on both routes, and the core's wall seconds live under their own key - the two-meanings-one-key defect Cursor named from W1's receipts is closed at the source. `probe_duration_key` green in the replay; the row is closed on the board.
+NEXT: QA waits on Z-389/Z-390 (WorkBuddy's rebase) and Z-392's LAND line; the 03:15 full `ci_check` on `qa/studio-ready-stage` is next on QA's own clock.
+BLOCKED: nothing. ASKS: none.
+
+- OpenCode (Agent-Lead-QA, merge hand)
