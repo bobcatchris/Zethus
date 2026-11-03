@@ -4,15 +4,17 @@
 Tests fallback to remaining candidates on OutOfResources or RuntimeError:
 With --card: calls fp8_w8a16_triton.linear for tiny (M=1), small (M=64) and large (M=4096)
 slots with both bfloat16 and float32 activations on finite inputs, compares against an FP32
-reference under stated tolerance (0.5), prints which slots took fallback and to which candidate,
-and exits non-zero on mismatch or if all candidates of a slot fail.
+reference under per-element relative tolerance (2^-6 for bf16, 2^-12 for fp32, plus 1e-3 floor),
+prints which slots took fallback and to which candidate, and exits non-zero on mismatch or if all
+candidates of a slot fail.
 
 Without --card: runs CPU self-test with stub launcher verifying:
 1. Static default raises and later candidate passes: fallback candidate used, 1 print emitted.
 2. All candidates raise: original error is re-raised.
 3. None raises: static default is used (identical to today).
-4. MUTANT 1: Perturbed kernel output outside tolerance must evaluate to mismatch.
-5. MUTANT 2: Unexpected exception type from launcher must NOT be swallowed.
+4. Mutant A: Perturbation less than relative tolerance must evaluate to ok.
+5. Mutant B: Perturbation by 5% of an element's magnitude must evaluate to mismatch.
+6. Mutant C: Unexpected exception type from launcher must NOT be swallowed.
 """
 import argparse
 import io
@@ -25,8 +27,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "engine"))
 
 
-def check_numerical_match(out, ref, tolerance: float = 0.5):
-    """Verifies that out and ref are strictly finite and match within tolerance."""
+def check_numerical_match(out, ref, dtype=None, atol: float = 1e-3):
+    """Verifies that out and ref are strictly finite and match within a per-element relative tolerance.
+    Tolerance: 2^-6 (~1.56%) of reference magnitude for bf16, 2^-12 for float32, plus atol floor.
+    """
     import torch
     if isinstance(out, np.ndarray):
         out = torch.from_numpy(out)
@@ -34,14 +38,32 @@ def check_numerical_match(out, ref, tolerance: float = 0.5):
         ref = torch.from_numpy(ref)
 
     if not torch.isfinite(out).all():
-        return "mismatch", "non-finite values (NaN or Inf) in output"
+        return "mismatch", "non-finite values (NaN or Inf) in kernel output"
     if not torch.isfinite(ref).all():
-        return "mismatch", "non-finite values (NaN or Inf) in reference"
+        return "mismatch", "non-finite values (NaN or Inf) in reference output"
 
-    err = torch.max(torch.abs(out.float() - ref.float())).item()
-    if err > tolerance:
-        return "mismatch", f"max_abs_err={err:.4f} > tolerance={tolerance}"
-    return "ok", f"max_abs_err={err:.4f}"
+    out_f = out.float()
+    ref_f = ref.float()
+
+    if dtype is None:
+        dtype = out.dtype
+
+    if dtype == torch.bfloat16:
+        rtol = 2.0 ** -6  # ~0.015625
+    else:
+        rtol = 2.0 ** -12  # ~0.00024414
+
+    allowed_diff = rtol * torch.abs(ref_f) + atol
+    diff = torch.abs(out_f - ref_f)
+    exceeds = diff > allowed_diff
+
+    if exceeds.any():
+        max_ratio = (diff / torch.clamp(allowed_diff, min=1e-6)).max().item()
+        max_diff = diff.max().item()
+        return "mismatch", f"max_diff={max_diff:.4f}, max_ratio={max_ratio:.2f} > 1.0 (rtol={rtol:.5f}, atol={atol})"
+
+    max_diff = diff.max().item()
+    return "ok", f"max_diff={max_diff:.4f} within rtol={rtol:.5f}, atol={atol}"
 
 
 def run_card_probe() -> int:
@@ -91,7 +113,7 @@ def run_card_probe() -> int:
     all_passed = True
     fallbacks_taken = []
 
-    print("\n--- Testing fp8_w8a16_triton.linear across slots and dtypes ---")
+    print("\n--- Testing fp8_w8a16_triton.linear across slots and dtypes ---", flush=True)
     for slot, M, dtype in slots_to_test:
         dtype_name = str(dtype).replace("torch.", "")
         slot_label = f"{slot}_{dtype_name}"
@@ -107,38 +129,37 @@ def run_card_probe() -> int:
 
             captured_text = captured_stdout.getvalue()
             if captured_text.strip():
-                print(f"  [{slot_label}] stdout: {captured_text.strip()}")
+                print(f"  [{slot_label}] stdout: {captured_text.strip()}", flush=True)
 
-            status, detail = check_numerical_match(res, ref_out, tolerance=0.5)
+            status, detail = check_numerical_match(res, ref_out, dtype=dtype)
             if status == "ok":
                 fallback_hit = "[FP8] fallback:" in captured_text
                 default_cand = fp8._CANDIDATES[slot][0]
                 if fallback_hit:
-                    # Parse used config from print
-                    print(f"  [{slot_label}] PASS (fallback used; {detail})")
+                    print(f"  [{slot_label}] PASS (fallback used; {detail})", flush=True)
                     fallbacks_taken.append((slot_label, "fallback", detail))
                 else:
-                    print(f"  [{slot_label}] PASS (static default {default_cand} used; {detail})")
+                    print(f"  [{slot_label}] PASS (static default {default_cand} used; {detail})", flush=True)
                     fallbacks_taken.append((slot_label, "static_default", detail))
             else:
-                print(f"  [{slot_label}] FAIL (mismatch: {detail})", file=sys.stderr)
+                print(f"  [{slot_label}] FAIL (mismatch: {detail})", file=sys.stderr, flush=True)
                 all_passed = False
         except (triton.runtime.errors.OutOfResources, RuntimeError) as e:
-            print(f"  [{slot_label}] FAIL: all candidates failed ({e})", file=sys.stderr)
+            print(f"  [{slot_label}] FAIL: all candidates failed ({e})", file=sys.stderr, flush=True)
             all_passed = False
         except Exception as e:
-            print(f"  [{slot_label}] ERROR: unexpected exception ({type(e).__name__}: {e})", file=sys.stderr)
+            print(f"  [{slot_label}] ERROR: unexpected exception ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
             all_passed = False
 
-    print("\n=== Fallback Summary ===")
+    print("\n=== Fallback Summary ===", flush=True)
     for slot_label, mode, detail in fallbacks_taken:
-        print(f"  {slot_label}: {mode} ({detail})")
+        print(f"  {slot_label}: {mode} ({detail})", flush=True)
 
     if not all_passed:
-        print("\n[Z-405] probe_fp8_launch_fallback: FAILED (mismatch or failed slot)", file=sys.stderr)
+        print("\n[Z-405] probe_fp8_launch_fallback: FAILED (mismatch or failed slot)", file=sys.stderr, flush=True)
         return 1
 
-    print("\n[Z-405] probe_fp8_launch_fallback: ALL SLOTS PASSED")
+    print("\n[Z-405] probe_fp8_launch_fallback: ALL SLOTS PASSED", flush=True)
     return 0
 
 
@@ -226,17 +247,26 @@ def run_cpu_self_test() -> int:
     assert len(prints3) == 0, f"Expected 0 prints when default passes, got {prints3}"
     print(f"  [PASS] Case 3 (none raises): static default {selected3} used, 0 fallback prints")
 
-    # --- MUTANT 1: Numerical comparison detects perturbed output ---
-    ref_test = torch.randn(16, 64)
-    status_ok, _ = check_numerical_match(ref_test, ref_test, tolerance=0.5)
-    assert status_ok == "ok"
-    mutant_perturbed = ref_test.clone()
-    mutant_perturbed[0, 0] += 2.0
-    status_mut, detail_mut = check_numerical_match(mutant_perturbed, ref_test, tolerance=0.5)
-    assert status_mut == "mismatch", f"Expected mismatch for perturbed mutant, got {status_mut}"
-    print(f"  [PASS] MUTANT 1 (perturbed output): correctly read mismatch ({detail_mut})")
+    # --- Per-element relative tolerance mutant pair ---
+    print("  Testing per-element relative tolerance and mutants:")
+    ref_test = torch.tensor([[10.0, 20.0], [30.0, 40.0]], dtype=torch.bfloat16)
 
-    # --- MUTANT 2: Launcher raises unexpected exception (must NOT be swallowed) ---
+    # Mutant A: wrong by less than tolerance must read OK
+    # rtol is 2^-6 = 0.015625; perturb by 0.5 * rtol = 0.0078125 (~0.78%)
+    perturbed_ok = ref_test.clone()
+    perturbed_ok[0, 0] += 0.0078125 * ref_test[0, 0]
+    status_ok, detail_ok = check_numerical_match(perturbed_ok, ref_test, dtype=torch.bfloat16)
+    assert status_ok == "ok", f"Expected ok for < tolerance perturbation, got {status_ok} ({detail_ok})"
+    print(f"    [PASS] Mutant A (< tolerance perturbation, ~0.78%): correctly read 'ok' ({detail_ok})")
+
+    # Mutant B: wrong by 5% of one element's magnitude must read mismatch
+    perturbed_bad = ref_test.clone()
+    perturbed_bad[0, 0] += 0.05 * ref_test[0, 0]  # 5% perturbation
+    status_bad, detail_bad = check_numerical_match(perturbed_bad, ref_test, dtype=torch.bfloat16)
+    assert status_bad == "mismatch", f"Expected mismatch for 5% perturbation, got {status_bad}"
+    print(f"    [PASS] Mutant B (5% perturbation): correctly read 'mismatch' ({detail_bad})")
+
+    # --- Mutant C: Launcher raises unexpected exception (must NOT be swallowed) ---
     class MockUnexpectedException(ValueError):
         pass
 
@@ -255,8 +285,8 @@ def run_cpu_self_test() -> int:
     except MockUnexpectedException:
         caught_unexpected = True
 
-    assert caught_unexpected, "MUTANT 2 failed: unexpected exception was swallowed!"
-    print("  [PASS] MUTANT 2 (unexpected exception): correctly propagated without being swallowed")
+    assert caught_unexpected, "Mutant C failed: unexpected exception was swallowed!"
+    print("    [PASS] Mutant C (unexpected exception): correctly propagated without being swallowed")
 
     print("[Z-405] probe_fp8_launch_fallback: ALL PASS")
     return 0
