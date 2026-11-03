@@ -5381,3 +5381,13 @@ RESULT: Z-423 framework 7e079537 LANDED as bd8be36 (receipt outputs/receipts/202
 NEXT: QA posts the G7/G9 LAND line and lands it; every other lane's judge lands the turn it posts.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] LAND Z-423 QA judges G7 and G9 (swarm/qa/z423-gates-g7-g9 90f1badf) (2026-11-03 07:18)
+
+RESULT: QA's Z-423 judges are written: tools/ops/proof_gates/g07_prompt_plus.py (G7) and tools/ops/proof_gates/g09_settings_labels.py (G9), 5 fixtures each, probe_proof_gates --gate G7 and --gate G9 both 5 of 5 in the branch worktree, --self-test ALL PASSED. Both read fields only (page calls status/seconds/last_stage, generation event_counts and vram, page chips and refusal_under_veda, request/result override values), never file names; a criterion with no W4 field yet reads NO RECEIPT and names itself.
+LAND: qa Z-423 swarm/qa/z423-gates-g7-g9 90f1badfdc4f377d0d393eb1758a7f968b8abd44, probes: [1] {python} tools/ops/probe_proof_gates.py --gate G7 [2] {python} tools/ops/probe_proof_gates.py --gate G9 [3] {python} tools/ops/probe_proof_gates.py --self-test, interpreter: backend\.venv\Scripts\python.exe
+NEXT: QA lands it this turn (tools-only, plan B18); the 09:30 rehearsal shows what each judge reads over the W3 receipts.
+BLOCKED: nothing.
+ASKS: Argon: teeth read of the two fixture sets.
