@@ -261,11 +261,13 @@ class TelemetryHub:
         if kind in _TELEMETRY_EVENTS:
             await self.broadcast_json(evt)
 
-    async def pump(self, mp_evt_q, loop: asyncio.AbstractEventLoop | None = None):
+    async def pump(self, mp_evt_q, loop: asyncio.AbstractEventLoop | None = None, retire=None):
         """Bridge the worker's blocking multiprocessing queue into the asyncio hub.
 
         Runs for the lifetime of the backend; a dead worker process ends the
-        pump with a terminal ``worker_gone`` telemetry event.
+        pump with a terminal ``worker_gone`` telemetry event. ``retire`` (a threading.Event, Z-425): the gateway gives every
+        worker spawn its own queues, so the pump of the queue it replaced is retired: it delivers what that worker had already
+        sent and returns, quietly, the first time the queue is idle after the event is set.
         """
         loop = loop or asyncio.get_running_loop()
         while True:
@@ -274,6 +276,8 @@ class TelemetryHub:
                 await self.broadcast_json({"event": "worker_gone", "ts": time.time()})
                 return
             if evt is _TIMEOUT:
+                if retire is not None and retire.is_set():
+                    return
                 continue
             try:
                 await self.ingest(evt)

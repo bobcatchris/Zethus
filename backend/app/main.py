@@ -830,6 +830,8 @@ class GatewayState:
         self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
+        self._pump_retire = threading.Event()       # Z-425: set when the queues the pump reads are replaced
+        self.queue_generation = 0                   # Z-425: how many times the command and event queues were replaced
         self.started_at = time.time()
 
     # ---- job bookkeeping (single active job, AGENTS.md Rule 1) --------------
@@ -857,7 +859,7 @@ class GatewayState:
     async def ensure_worker(self, timeout: float = 25.0) -> bool:
         """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162)."""
         if self.pump_task is None or self.pump_task.done():
-            self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q))
+            self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
         if self.worker_alive() and self.hub.state.get("worker") is not None:
             return True
         if not self.worker_alive():
@@ -867,8 +869,12 @@ class GatewayState:
             kill_orphan_workers()
             self.hub.state["worker"] = None
             self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
+            if self.proc is not None:
+                await self._fresh_queues()              # Z-425: never hand a replacement the queues its predecessor died on
             self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
             self.proc.start()
+            if self.pending_settings:                   # the dead worker's unread settings died with its queue: ask again
+                self.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **self.pending_settings})
 
         # Await worker_ready from the hub
         t0 = time.monotonic()
@@ -879,6 +885,32 @@ class GatewayState:
                 return True
             await asyncio.sleep(0.05)
         return self.proc.is_alive() and self.hub.state.get("worker") is not None
+
+    async def _fresh_queues(self):
+        """Z-425: give the next worker its own command and event queues.
+
+        The two queues used to be built once and handed to every worker the gateway ever spawned. A multiprocessing queue's reader
+        takes a cross-process lock around every get(); the worker's command listener holds it almost all the time. A worker that
+        ends inside a get() (terminate(), a kill, a crash, or an exit that does not join the listener) takes the lock with it,
+        a Windows semaphore has no owner and nothing releases it, and every later worker on that queue answers worker_ready over
+        the event queue and never reads another command: settings, jobs, cancel and probes all vanish, and the claim stands
+        because the process is alive. The same holds for the event queue's write lock. A fresh pair per spawn cannot inherit
+        that. Commands the dead worker never read are dropped with its queue; a claimed job whose worker was replaced under it is
+        failed here (the pre-job recycle holds its claim on purpose and is excluded)."""
+        old_cmd = self.cmd_q
+        self._pump_retire.set()                         # the old pump delivers what the dead worker already sent, then returns
+        self._pump_retire = threading.Event()
+        self.cmd_q = self.ctx.Queue()
+        self.evt_q = self.ctx.Queue()
+        self.queue_generation += 1
+        with contextlib.suppress(Exception):
+            old_cmd.close()
+            old_cmd.cancel_join_thread()                # unread commands must not hold the gateway's exit
+        self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
+        if self.active_job_id and not self.recycling:
+            job_id, self.active_job_id = self.active_job_id, None
+            await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id, "ts": time.time(),
+                                           "error": "engine worker was replaced before the job finished"})
 
     async def read_worker_vram_live(self, timeout_s: float | None = None) -> float | None:
         """Z-412 (a): what the worker process holds in dedicated VRAM RIGHT NOW (MB), or None.
@@ -963,7 +995,7 @@ async def lifespan(app: FastAPI):
     _warm = _core_exe_cached()
     if _warm is not None:
         _core_fresh_cached(_warm)
-    state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q))
+    state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q, retire=state._pump_retire))
     await state.ensure_worker()
     state.watch_task = asyncio.create_task(state.watch_worker())
     if killed:
@@ -1654,6 +1686,17 @@ async def cancel(req: CancelRequest):
     ack = await state.hub.await_cancel_ack(ack_fut, timeout=1.0)
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
     if ack is None:
+        # Z-425: a worker whose command listener is alive answers a cancel in milliseconds, even mid-job. Silence for a job the
+        # worker never reported (no job_started or step event) means the job never reached it: nothing will ever end this claim,
+        # so end it here, and replace a worker that cannot hear.
+        record = state.hub.job_status.get(req.job_id) or {}
+        if req.job_id == state.active_job_id and not record.get("status"):
+            state.active_job_id = None
+            await state.hub.broadcast_json({"event": "job_cancelled", "job_id": req.job_id, "ts": time.time(),
+                                            "reason": "the worker did not acknowledge the cancel and never started the job"})
+            asyncio.create_task(state.recycle_worker("cancel: worker did not acknowledge"))
+            return {"status": "cancelled_unstarted", "job_id": req.job_id, "latency_ms": latency_ms,
+                    "detail": "the worker did not acknowledge and had not started the job; the claim is released and the worker is being replaced"}
         return {"status": "cancel_sent", "job_id": req.job_id, "latency_ms": latency_ms}
     return {"status": "cancelled", "job_id": req.job_id, "latency_ms": latency_ms,
             "flag_set_ms": ack.get("flag_set_ms")}

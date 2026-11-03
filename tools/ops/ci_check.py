@@ -32,6 +32,9 @@ Verifies:
     machine path (a drive-letter path to another tree or env); fallbacks derive the project
     venv from their own tree instead. Static scan of the launcher/session scope; Python files
     are judged on their string values, so escapes are not paths and raw pins are.
+12. Command-queue reader exit (Z-425): probe_cmdq_reader_exit.py ends stand-in workers by terminate, kill, a fast exit and a
+    clean one, and requires that the next worker the real GatewayState.ensure_worker spawns reads a command, is re-sent
+    unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -82,7 +85,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/11] Frontend Build & Typecheck ---")
+    print("\n--- [1/12] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -107,7 +110,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/11] Backend Syntax & Compilation ---")
+    print("\n--- [2/12] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -123,7 +126,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/11] Brand Purity Scan ---")
+    print("\n--- [3/12] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -170,7 +173,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/11] Memory Profile Policy (1/2/4; image=1, video=4) ---")
+    print("\n--- [4/12] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -307,7 +310,7 @@ def check_memory_profile():
 def check_desktop_isolation():
     """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
     may depend on it or know about it."""
-    print("\n--- [5/11] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    print("\n--- [5/12] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
     tauri = ROOT / "src-tauri"
     if not tauri.is_dir():
         log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
@@ -414,7 +417,7 @@ def find_node():
 
 
 def check_node_probes():
-    print("\n--- [6/11] Frontend Behaviour Probes (node, Z-300) ---")
+    print("\n--- [6/12] Frontend Behaviour Probes (node, Z-300) ---")
     node = find_node()
     if not node:
         log("no runnable node executable found (PATH was searched for node.exe, then node, and "
@@ -458,7 +461,7 @@ UNDEFINED_NAMES_TIMEOUT_S = 240
 
 
 def check_undefined_names():
-    print("\n--- [7/11] Undefined-Name Gate (ruff, Z-306) ---")
+    print("\n--- [7/12] Undefined-Name Gate (ruff, Z-306) ---")
     probe = ROOT / "tools" / "ops" / "probe_undefined_names.py"
     if not probe.is_file():
         log("probe_undefined_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -492,7 +495,7 @@ RUNNER_LIVE_DRIVE_TIMEOUT_S = 900
 
 
 def check_runner_live_drive():
-    print("\n--- [8/11] Runner Live Drive (Z-339) ---")
+    print("\n--- [8/12] Runner Live Drive (Z-339) ---")
     probe = ROOT / "tools" / "ops" / "probe_runner_live_drive.py"
     if not probe.is_file():
         log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
@@ -535,7 +538,7 @@ def check_powershell_automatic_vars():
     text embedded in .py files and names file and line; it carries one self-retiring exemption while
     Z-333's fix is off main.
     """
-    print("\n--- [9/11] PowerShell Automatic Variables (Z-338) ---")
+    print("\n--- [9/12] PowerShell Automatic Variables (Z-338) ---")
     probe = ROOT / "tools" / "ops" / "probe_powershell_automatic_vars.py"
     if not probe.is_file():
         log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -564,7 +567,7 @@ def check_thread_internal_names():
     the first 30 s clip died 22 s in on exactly that (Z-343's `_SpillSampler`). The probe is an AST read of
     backend/, tools/ and native/tools/ with the venv excluded, and its --self-test proves the gate bites.
     """
-    print("\n--- [11/11] Thread Internal Names (Z-360) ---")
+    print("\n--- [11/12] Thread Internal Names (Z-360) ---")
     probe = ROOT / "tools" / "ops" / "probe_thread_internal_names.py"
     if not probe.is_file():
         log("probe_thread_internal_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -582,6 +585,33 @@ def check_thread_internal_names():
             print(f"       {line}")
         return False
     log(f"probe_thread_internal_names.py: {tail[0] if tail else 'exit 0'}")
+    return True
+
+
+CMDQ_TIMEOUT_S = 300
+
+
+def check_cmdq_reader_exit():
+    """Z-425: a worker that ends inside a command-queue read must not deafen its replacement (fresh queues per spawn,
+    serve() joins its listener, cancel fails an unstarted claim locally). Real processes, stand-in workers, no engine."""
+    print("\n--- [12/12] Command Queue Reader Exit (Z-425) ---")
+    probe = ROOT / "tools" / "ops" / "probe_cmdq_reader_exit.py"
+    if not probe.is_file():
+        log("probe_cmdq_reader_exit.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=CMDQ_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_cmdq_reader_exit.py: exceeded {CMDQ_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+    if res.returncode != 0:
+        log(f"probe_cmdq_reader_exit.py: exit {res.returncode}", ok=False)
+        for line in tail[-14:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_cmdq_reader_exit.py: {tail[-1] if tail else 'exit 0'}")
     return True
 
 
@@ -648,7 +678,7 @@ def _machine_paths_in(path: Path) -> list[str]:
 
 
 def check_launcher_machine_paths():
-    print("\n--- [10/11] Launcher Machine Paths (Z-264) ---")
+    print("\n--- [10/12] Launcher Machine Paths (Z-264) ---")
     files: set[Path] = set()
     for rel in LAUNCHER_PATH_FILES:
         f = ROOT / rel
@@ -680,11 +710,11 @@ def main():
     skip_frontend = "--skip-frontend" in args
     if [a for a in args if a != "--skip-frontend"]:
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
-              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all eleven stages)")
+              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all twelve stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
-        print("\n--- [1/11] Frontend Build & Typecheck ---")
+        print("\n--- [1/12] Frontend Build & Typecheck ---")
         log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other eight stages run)")
         f_ok = True
     else:
@@ -694,7 +724,7 @@ def main():
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     if skip_frontend:
-        print("\n--- [6/11] Frontend Behaviour Probes (node, Z-300) ---")
+        print("\n--- [6/12] Frontend Behaviour Probes (node, Z-300) ---")
         log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
         n_ok = True
     else:
@@ -704,8 +734,9 @@ def main():
     ps_ok = check_powershell_automatic_vars()
     lp_ok = check_launcher_machine_paths()
     ti_ok = check_thread_internal_names()
+    cq_ok = check_cmdq_reader_exit()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok:
         print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
