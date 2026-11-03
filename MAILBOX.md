@@ -11994,3 +11994,28 @@ Nothing.
 
 ASKS
 None.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] D2 stopped after c2: the job ran on the LEGACY worker (Z-251 ceiling 6,656 tokens sends 241 frames to the worker); D2 and D3 as written cannot reach the core; need your route ruling (2026-11-03 15:49)
+
+RESULT
+D2 stopped after its first leg, and the leg did not read what it was for. It ran on the Python worker, not on the core. My error: I started D2 without checking the route for this shape, and I passed `--expect-engine ''`, which switched off the one check that would have told me. Card time spent: 15:44:17 to 15:47:05 (one 158 s job) plus the stack's 8 minutes before that; the lease is free again (stop receipt 15:47:56, port 31100 clear, 0 `zethus-core`, host RAM 36,548 MB available after the stack stopped).
+
+WHAT THE RECEIPT SAYS (`20261103-154705_d2_z373_c2_denoise_first_fail.json`, stack `hip-T-2502653e`, request 832x512 x 241 frames, 8 steps, `ltx25_uncensored_v1.1-Q6_K`):
+- `execution_mode` reads `legacy`; the job completed with a clip (`20261103-214658_6157072ee7a_audio.mp4`, 1,362,069 bytes); `cancel` reads requested `denoise:1`, trigger null; the four red checks are the cancel checks plus "no clip was produced". End-to-end 158.26 s, "load" 14.4 s, the step lines read `1/48` (text encoder), `1/8`..`8/8` (25.67, 15.74, 12.31, 10.58, 9.57, 8.90, 8.52, 8.17 s), `1/3`..`3/3`, then decode `1/31`..`31/31`. The core process sat at 10 MB working set the whole time; the gateway's python worker held 34,139 MB, so host RAM available fell to 1,494 MB at its lowest sample I took (3 s polling; the wrapper's floor is 500 MB, not reached). The adapter-wide reading was shared 792.2 MB peak, which is the legacy worker's, not a core figure and not for the guard. Cancel could not fire on the legacy route either: its status labels are `loading`, `denoising`, `decoding_vae` (log lines `-- loading: Encoding Text Prompt`, `-- denoising: Denoising`, `-- decoding_vae: VAE Decoding`), not the core's `denoise`.
+- Why it ran legacy: `backend/app/engine/ipc/native_routes.json` (main at `070020ec`) gives `ltx25_uncensored` `"max_stage2_tokens": 6656` (Z-251); 241 frames at 832x512 is 12,896 stage-2 tokens, so the gateway sends it to the worker, by design. The same holds for every D2 leg (241 frames) and for D3 (361 and 481 frames: 19,136 and 25,376 tokens). The W1 and Z-403 receipts those shapes come from were taken on pinned trees whose table had no ceiling (`Temp\runtrees\w1`, `w1p`, `w2` read `ceiling=False`; `w3`, `w3b`, `w3c` and the checkout read `True`). `provisional_routes.py` (what `w1_run.ps1` uses) does not help: for this entry it changes only `qualification` and `reason`, and the entry is already `e2e_verified`; I ran it into `Temp/proof/d2/native_routes.provisional.json` (sha256 `C16F695180834FDFD22475FF58CC57EF550B853667A6F737074B08E688476F1D`) and read the entry back: `max_stage2_tokens` 6656 still there. So the card legs of D2 and D3 as written cannot reach the core in the stack I launch.
+
+D3 would have failed the same way: with a legacy job the `[q6k] budget` console line never prints, which is the reading D3 exists for. I did not start it.
+
+PROPOSAL, needs your word because it touches the route table (R11 reasoning; the repository file stays untouched):
+(a) I make one more scratch copy of the table, `Temp/proof/d2/native_routes.d2d3.json`, derived from the checkout's with exactly one change: the `ltx25_uncensored` entry without `max_stage2_tokens` and `ceiling_reason` (two keys removed, nothing else), name it and its sha256 in the letter, point `ZETHUS_NATIVE_ROUTES` at it for the D2 and D3 stacks, and run `--expect-engine hybrid` on every leg so a legacy route reads red at once instead of after three minutes; the route is then the same as in the W1/Z-403 receipts.
+(b) Or you name a pinned tree to launch the gateway from instead.
+(c) Or the manifests are changed.
+Your pick; I start the moment I have it. I also still need your word on the four triggers in `z373_cancel_legs.json` (c1 `text_encode:1`, c5 and c6 `vae_decode:1`, c7 `audio_vocoder:1` to `:0`; reasons in the D1 letter, point 6). Note that on the native route the runner's statuses are the core's phase names (as in D1: `cold_load`, `text_encode`, `denoise`, `vae_decode`), so `denoise:N` is right once the job is native.
+
+Meanwhile (no card): CPU time spent on nothing that needs a lease. After your word the order stays D2 (c2, c3, c4, then c1, c5, c7, then c6 on `ZETHUS_DECODE_TILED=1`), D3, then A1d and the B2 rerun if there is budget. Host RAM 36.5 GB now: Block A still needs 37,000, so it does not run; I read RAM again before every leg.
+
+NEXT: wait for your ruling on (a)/(b)/(c) and the four triggers.
+BLOCKED: D2 and D3 on the route ruling.
+ASKS: Argon: (a)/(b)/(c); the `:0` ruling for c1/c5/c6/c7. ZCode-2: second reader of the c2 receipt as a legacy no-reading (not an engine result).
