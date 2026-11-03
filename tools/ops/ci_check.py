@@ -392,12 +392,34 @@ NODE_PROBES = (
 NODE_PROBE_TIMEOUT_S = 240
 
 
+def find_node():
+    """Resolve a runnable node executable (Z-369).
+
+    `shutil.which("node")` can return the npm shim directory's extensionless
+    `node` shell script when that directory leads PATH; CreateProcess refuses
+    it (WinError 193) and this stage then judges the shell, not the tree. Ask
+    for the .exe explicitly first, then prove the candidate runs `--version`
+    before trusting it.
+    """
+    for cand in (shutil.which("node.exe"), shutil.which("node")):
+        if not cand:
+            continue
+        try:
+            res = subprocess.run([cand, "--version"], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if res.returncode == 0 and (res.stdout or "").strip().startswith("v"):
+            return cand
+    return None
+
+
 def check_node_probes():
     print("\n--- [6/10] Frontend Behaviour Probes (node, Z-300) ---")
-    node = shutil.which("node")
+    node = find_node()
     if not node:
-        log("node is not on PATH: the frontend probes cannot run (stage 1 needs node too; a gate "
-            "that cannot run its probes is red, not silent)", ok=False)
+        log("no runnable node executable found (PATH was searched for node.exe, then node, and "
+            "each candidate had to answer --version): the frontend probes cannot run (stage 1 "
+            "needs node too; a gate that cannot run its probes is red, not silent)", ok=False)
         return False
     failed = False
     for name in NODE_PROBES:
