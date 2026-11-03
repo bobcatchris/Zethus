@@ -1,12 +1,16 @@
-// The transport and the command that uses it. The names and the command-line checks run everywhere; where there
-// are no named pipes the transport says so. On Windows the real pipes are exercised end to end: the listener, the
-// stream (overlapped I/O, timeouts, cancel, the end of the stream), and the whole core behind them, both through
-// the server directly and through `zethus-core serve`.
+// The transport and the command that uses it. The names and the command-line checks run everywhere; where there is
+// no byte transport at all it says so. Where there is one - named pipes on Windows, unix-domain sockets on POSIX - it is
+// exercised end to end, by the same tests: the listener, the stream (timeouts, cancel, the end of the stream), and the
+// whole core behind it, both through the server directly and through `zethus-core serve`. The POSIX transport has a few
+// tests of its own at the end of the transport section (the socket file's mode, a socket left by a dead core, a name
+// that is not a socket, a name too long for one).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -14,6 +18,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 
 #include "ipc_rig.hpp"
 #include "zethus/core/cli.hpp"
@@ -29,6 +40,13 @@
 using namespace zethus;
 using namespace zethus::ipc;
 using namespace std::chrono_literals;
+
+// Where the core has a byte transport. Elsewhere the transport says so, and only that is tested.
+#if defined(_WIN32) || defined(__unix__) || defined(__APPLE__)
+#define ZT_HAS_TRANSPORT 1
+#else
+#define ZT_HAS_TRANSPORT 0
+#endif
 
 namespace {
 
@@ -75,8 +93,8 @@ ZT_TEST(ipc_pipe, a_base_name_that_could_not_be_a_pipe_name_is_refused) {
   }
 }
 
-#if !defined(_WIN32)
-ZT_TEST(ipc_pipe, where_there_are_no_named_pipes_the_transport_says_so) {
+#if !ZT_HAS_TRANSPORT
+ZT_TEST(ipc_pipe, where_there_is_no_transport_the_transport_says_so) {
   ZT_CHECK(!pipes_supported());
   auto listener = PipeListener::start("/tmp/never", [](std::unique_ptr<ByteStream>) {});
   ZT_CHECK_ERR(listener, Errc::Unsupported);
@@ -84,7 +102,7 @@ ZT_TEST(ipc_pipe, where_there_are_no_named_pipes_the_transport_says_so) {
   ZT_CHECK_ERR(stream, Errc::Unsupported);
 }
 
-ZT_TEST(ipc_pipe, serve_without_named_pipes_fails_naming_the_reason) {
+ZT_TEST(ipc_pipe, serve_without_a_transport_fails_naming_the_reason) {
   std::string err;
   const int code = run_cli({"serve", "--pipe-base", "zethus-test-unsupported"}, nullptr, &err);
   ZT_CHECK_EQ(code, cli::kExitFailure);
@@ -117,13 +135,67 @@ ZT_TEST(ipc_pipe, help_lists_serve_and_what_it_does_not_do) {
   ZT_CHECK(contains(out, "GPU"));
 }
 
-#if defined(_WIN32)
+#if ZT_HAS_TRANSPORT
 
 namespace {
 
+#if !defined(_WIN32)
+// A directory of this run's own for the sockets, as short as a unix-domain socket path needs it (107 bytes in all, which the build tree's
+// scratch directory would exceed), and removed with the run so that nothing is left in a shared temp directory. ZETHUS_CORE_SOCK_DIR points
+// at it for as long as the run lasts, which is how pipe_names() finds it.
+class SocketDirectory {
+ public:
+  SocketDirectory() {
+    const char* given = std::getenv("TMPDIR");
+    const std::string parent = (given != nullptr && std::strlen(given) > 0 && std::strlen(given) < 40) ? std::string(given) : std::string("/tmp");
+    std::string pattern = parent + "/zt-sock-XXXXXX";
+    if (::mkdtemp(pattern.data()) == nullptr) zt::fatal(__FILE__, __LINE__, "cannot make a socket directory under " + parent);
+    path_ = pattern;
+    const char* before = std::getenv("ZETHUS_CORE_SOCK_DIR");
+    if (before != nullptr) previous_ = before;
+    had_previous_ = before != nullptr;
+    ::setenv("ZETHUS_CORE_SOCK_DIR", path_.c_str(), 1);
+  }
+  ~SocketDirectory() {
+    if (had_previous_) {
+      ::setenv("ZETHUS_CORE_SOCK_DIR", previous_.c_str(), 1);
+    } else {
+      ::unsetenv("ZETHUS_CORE_SOCK_DIR");
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+  const std::string& path() const { return path_; }
+
+ private:
+  std::string path_;
+  std::string previous_;
+  bool had_previous_{false};
+};
+
+const SocketDirectory& socket_directory() {
+  static const SocketDirectory directory;
+  return directory;
+}
+#endif
+
 std::string unique_base(const char* tag) {
+#if !defined(_WIN32)
+  socket_directory();  // before the first name is made
+#endif
   static std::atomic<int> counter{0};
   return strf("zethus-test-%lu-%d-%s", current_process_id(), counter.fetch_add(1), tag);
+}
+
+// The base name that pipe_names() turned into `control_name`: the inverse, for the tests that start the command on a name already served.
+std::string base_of(const std::string& control_name) {
+#if defined(_WIN32)
+  const std::string prefix = R"(\\.\pipe\)";
+  return control_name.substr(prefix.size(), control_name.size() - prefix.size() - std::string("-control").size());
+#else
+  const std::string file = control_name.substr(control_name.rfind('/') + 1);
+  return file.substr(0, file.size() - std::string("-control.sock").size());
+#endif
 }
 
 // Collects the streams a listener hands over.
@@ -406,6 +478,236 @@ ZT_TEST(ipc_pipe, a_listener_stops_at_once_and_frees_its_name) {
   ZT_CHECK_OK(again);
 }
 
+// ------------------------------------------------------------------------- unix-domain sockets, as such
+
+#if !defined(_WIN32)
+
+namespace {
+
+// A plain unix-domain socket bound at `path`, by something that is not this core's listener: it takes no lock. Without `listening` it is the
+// file a dead server leaves behind; with it, a live server of some other implementation.
+class PlainSocket {
+ public:
+  PlainSocket(const std::string& path, bool listening) {
+    fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ZT_REQUIRE(fd_ >= 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    ZT_REQUIRE(path.size() < sizeof address.sun_path);
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    ZT_REQUIRE(::bind(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0);
+    if (listening) ZT_REQUIRE(::listen(fd_, 4) == 0);
+  }
+  ~PlainSocket() {
+    if (fd_ >= 0) ::close(fd_);
+  }
+  PlainSocket(const PlainSocket&) = delete;
+  PlainSocket& operator=(const PlainSocket&) = delete;
+
+ private:
+  int fd_{-1};
+};
+
+bool is_socket(const std::string& path) {
+  struct stat state {};
+  return ::lstat(path.c_str(), &state) == 0 && S_ISSOCK(state.st_mode);
+}
+
+bool exists(const std::string& path) {
+  struct stat state {};
+  return ::lstat(path.c_str(), &state) == 0;
+}
+
+std::string names_control(const char* tag) {
+  Result<PipeNames> names = pipe_names(unique_base(tag));
+  ZT_REQUIRE_OK(names);
+  return names->control;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_pipe, the_socket_is_private_to_the_user_and_leaves_with_the_listener) {
+  Listening l("mode");
+  struct stat state {};
+  ZT_REQUIRE(::lstat(l.name.c_str(), &state) == 0);
+  ZT_CHECK(S_ISSOCK(state.st_mode));
+  ZT_CHECK_EQ(static_cast<unsigned>(state.st_mode & 0777), 0600u);  // no other account can connect, whatever the umask was
+  ZT_CHECK_EQ(static_cast<unsigned>(state.st_uid), static_cast<unsigned>(::geteuid()));
+  l.listener->stop();
+  ZT_CHECK(!exists(l.name));
+}
+
+ZT_TEST(ipc_pipe, a_socket_left_by_a_core_that_died_is_replaced) {
+  const std::string name = names_control("stale");
+  {
+    PlainSocket dead(name, /*listening=*/false);
+  }  // closed without being unlinked: what a core that is killed leaves
+  ZT_REQUIRE(is_socket(name));
+  ZT_CHECK_ERR(connect_pipe(name, 100ms), Errc::NotFound);  // nobody answers there
+  Acceptor a;
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, a.function());
+  ZT_REQUIRE_OK(started);
+  Result<std::unique_ptr<ByteStream>> client = connect_pipe(name, 5000ms);
+  ZT_REQUIRE_OK(client);
+  std::unique_ptr<ByteStream> server = a.take();
+  ZT_REQUIRE(server != nullptr);
+  ZT_REQUIRE((*client)->write_all(text("alive"), 2000ms).status == IoStatus::Ok);
+  ZT_CHECK(read_all(*server, 5) == text("alive"));
+  (*started)->stop();
+  ZT_CHECK(!exists(name));
+}
+
+ZT_TEST(ipc_pipe, a_name_taken_by_something_that_is_not_a_socket_is_refused_and_left_alone) {
+  const std::string name = names_control("notasocket");
+  const std::string content = "this is somebody's file";
+  zt::write_file(name, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(content.data()), content.size()));
+  Acceptor a;
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, a.function());
+  ZT_CHECK_ERR_MSG(started, Errc::Io, "not a socket");
+  ZT_CHECK(exists(name));
+  ZT_CHECK(!is_socket(name));
+  std::error_code ec;
+  std::filesystem::remove(name, ec);
+  std::filesystem::remove(name + ".lock", ec);
+}
+
+ZT_TEST(ipc_pipe, a_live_server_that_holds_no_lock_is_never_replaced) {
+  // Another implementation of the core's side (the gateway's conformance mock is one) serves the name without taking this core's lock. The core
+  // finds out by connecting, refuses to start, and leaves the other server's socket where it is and answering.
+  const std::string name = names_control("foreign");
+  PlainSocket foreign(name, /*listening=*/true);
+  Acceptor a;
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, a.function());
+  ZT_CHECK_ERR_MSG(started, Errc::Io, "already");
+  ZT_CHECK(is_socket(name));
+  Result<std::unique_ptr<ByteStream>> still_there = connect_pipe(name, 2000ms);
+  ZT_CHECK_OK(still_there);  // the foreign server's backlog takes the connection; nothing reads it
+  std::error_code ec;
+  std::filesystem::remove(name, ec);
+  std::filesystem::remove(name + ".lock", ec);
+}
+
+ZT_TEST(ipc_pipe, a_name_too_long_for_a_socket_is_refused_by_name) {
+  const std::string name = socket_directory().path() + "/" + std::string(120, 'a') + "-control.sock";  // pipe_names() allows 96 characters; the path adds to them
+  Acceptor a;
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, a.function());
+  ZT_CHECK_ERR_MSG(started, Errc::InvalidArgument, "ZETHUS_CORE_SOCK_DIR");
+  ZT_CHECK_ERR_MSG(connect_pipe(name, 50ms), Errc::InvalidArgument, "bytes");
+  ZT_CHECK(!exists(name));
+}
+
+ZT_TEST(ipc_pipe, a_listener_in_a_directory_that_is_not_there_says_which) {
+  const std::string name = socket_directory().path() + "/no-such-directory/zethus-control.sock";
+  Acceptor a;
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, a.function());
+  ZT_CHECK_ERR_MSG(started, Errc::Io, "not a directory");
+  ZT_CHECK_ERR(connect_pipe(name, 50ms), Errc::NotFound);
+}
+
+ZT_TEST(ipc_pipe, the_directory_comes_from_ZETHUS_CORE_SOCK_DIR_as_the_gateways_does) {
+  const std::string saved = socket_directory().path();  // what the variable holds for the run; put back below
+  ::setenv("ZETHUS_CORE_SOCK_DIR", "/run/zethus-test-dir", 1);
+  Result<PipeNames> names = pipe_names("base1");
+  ::setenv("ZETHUS_CORE_SOCK_DIR", saved.c_str(), 1);
+  ZT_REQUIRE_OK(names);
+  ZT_CHECK_EQ(names->control, std::string("/run/zethus-test-dir/base1-control.sock"));
+  ZT_CHECK_EQ(names->events, std::string("/run/zethus-test-dir/base1-events.sock"));
+  // Without it: where the gateway's temp directory is (TMPDIR, TEMP, TMP, then /tmp, /var/tmp, /usr/tmp).
+  ::unsetenv("ZETHUS_CORE_SOCK_DIR");
+  const char* tmpdir_before = std::getenv("TMPDIR");
+  const std::string tmpdir_saved = tmpdir_before != nullptr ? tmpdir_before : "";
+  ::setenv("TMPDIR", socket_directory().path().c_str(), 1);
+  Result<PipeNames> from_temp = pipe_names("base2");
+  if (tmpdir_before != nullptr) {
+    ::setenv("TMPDIR", tmpdir_saved.c_str(), 1);
+  } else {
+    ::unsetenv("TMPDIR");
+  }
+  ::setenv("ZETHUS_CORE_SOCK_DIR", saved.c_str(), 1);
+  ZT_REQUIRE_OK(from_temp);
+  ZT_CHECK_EQ(from_temp->control, socket_directory().path() + "/base2-control.sock");
+}
+
+ZT_TEST(ipc_pipe, a_client_that_connects_writes_and_leaves_before_it_is_accepted_is_still_heard) {
+  Listening l("gone");
+  {
+    Result<std::unique_ptr<ByteStream>> client = connect_pipe(l.name, 5000ms);
+    ZT_REQUIRE_OK(client);
+    ZT_REQUIRE((*client)->write_all(text("in and out"), 2000ms).status == IoStatus::Ok);
+  }  // the stream is dropped: the client has gone
+  std::unique_ptr<ByteStream> server = l.acceptor.take();
+  ZT_REQUIRE(server != nullptr);
+  ZT_CHECK(read_all(*server, 10) == text("in and out"));  // what it wrote is there to be read, then the end
+  std::vector<std::uint8_t> buffer(8);
+  ZT_CHECK(server->read_some(buffer, kLong).status == IoStatus::Closed);
+}
+
+ZT_TEST(ipc_pipe, the_listener_keeps_serving_after_a_client_is_refused_or_gone) {
+  Listening l("steady");
+  for (int i = 0; i < 20; ++i) {
+    Result<std::unique_ptr<ByteStream>> flash = connect_pipe(l.name, 2000ms);
+    ZT_REQUIRE_OK(flash);  // connected and dropped at once, twenty times over
+  }
+  for (int i = 0; i < 20; ++i) ZT_REQUIRE(l.acceptor.take() != nullptr);  // each of the twenty was accepted and handed on
+  Connected c = connect_to(l);  // and the listener is still there for a client that stays
+  ZT_REQUIRE(c.server->write_all(text("ok"), 2000ms).status == IoStatus::Ok);
+  ZT_CHECK(read_all(*c.client, 2) == text("ok"));
+}
+
+ZT_TEST(ipc_pipe, cancel_from_many_threads_at_once_is_harmless_and_wakes_everyone) {
+  // A reader and a writer wait without limit (nobody reads what the writer sends), and eight threads cancel the stream together: the way a session
+  // that saw the hang-up and the destructor of the stream both do. Every waiter leaves with "closed", no descriptor is touched after it was closed,
+  // and the process is still here (a write to a closed wake channel once ended it with SIGPIPE).
+  Listening l("cancels");
+  Connected c = connect_to(l);
+  std::atomic<int> woke{0};
+  std::thread reader([&] {
+    std::vector<std::uint8_t> buffer(16);
+    if (c.client->read_some(buffer, -1ms).status == IoStatus::Closed) ++woke;
+  });
+  std::thread writer([&] {
+    const Bytes big(16u << 20, 0x5A);
+    if (c.client->write_all(big, -1ms).status == IoStatus::Closed) ++woke;
+  });
+  std::this_thread::sleep_for(100ms);
+  std::vector<std::thread> cancellers;
+  for (int i = 0; i < 8; ++i) cancellers.emplace_back([&] { c.client->cancel(); });
+  for (std::thread& t : cancellers) t.join();
+  reader.join();
+  writer.join();
+  ZT_CHECK_EQ(woke.load(), 2);
+  ZT_CHECK(c.client->read_some(std::span<std::uint8_t>(), 10ms).status != IoStatus::Ok);
+}
+
+ZT_TEST(ipc_pipe, a_listener_may_be_stopped_from_many_threads_and_from_its_own_accept_callback) {
+  Result<PipeNames> names = pipe_names(unique_base("stops"));
+  ZT_REQUIRE_OK(names);
+  std::atomic<PipeListener*> self{nullptr};
+  std::atomic<int> accepted{0};
+  Result<std::unique_ptr<PipeListener>> started = PipeListener::start(names->control, [&](std::unique_ptr<ByteStream>) {
+    ++accepted;
+    if (PipeListener* listener = self.load()) listener->stop();  // on the listener's own thread: it only asks the loop to end
+  });
+  ZT_REQUIRE_OK(started);
+  self.store(started->get());
+  {
+    Result<std::unique_ptr<ByteStream>> client = connect_pipe(names->control, 5000ms);
+    ZT_REQUIRE_OK(client);
+    const auto until = std::chrono::steady_clock::now() + kLong;
+    while (accepted.load() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(5ms);
+    ZT_CHECK_EQ(accepted.load(), 1);
+  }
+  std::vector<std::thread> stoppers;
+  for (int i = 0; i < 6; ++i) stoppers.emplace_back([&] { (*started)->stop(); });
+  for (std::thread& t : stoppers) t.join();
+  ZT_CHECK_ERR(connect_pipe(names->control, 100ms), Errc::NotFound);
+  ZT_CHECK(!exists(names->control));
+  Acceptor again;  // and the name is free for the next listener
+  ZT_CHECK_OK(PipeListener::start(names->control, again.function()));
+}
+
+#endif  // !_WIN32
+
 // ------------------------------------------------------------------------- the whole core behind pipes
 
 namespace {
@@ -641,7 +943,7 @@ ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutd
 
 ZT_TEST(ipc_pipe, serve_refuses_a_name_that_is_already_served) {
   Listening taken("taken");
-  const std::string base = taken.name.substr(std::string(R"(\\.\pipe\)").size(), taken.name.size() - std::string(R"(\\.\pipe\)").size() - std::string("-control").size());
+  const std::string base = base_of(taken.name);
   std::string err;
   const int code = run_cli({"serve", "--pipe-base", base}, nullptr, &err);
   ZT_CHECK_EQ(code, cli::kExitFailure);
@@ -898,4 +1200,4 @@ ZT_TEST(ipc_pipe, serve_refuses_an_adapter_declaration_it_cannot_load_or_one_for
   ZT_CHECK(contains(broken_err, "unknown field 'ranks'"));
 }
 
-#endif  // _WIN32
+#endif  // ZT_HAS_TRANSPORT

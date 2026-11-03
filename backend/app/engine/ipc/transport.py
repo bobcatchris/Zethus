@@ -44,6 +44,10 @@ class _Stream:
         view = memoryview(data)
         while view:
             written = self._write(view)
+            if written is None:
+                # socket.sendall (the unix-domain endpoints): returns None, and has already written the whole buffer or raised. Reading None
+                # as "zero bytes written" re-sent the same frame until the peer gave up, so on POSIX no handshake ever completed.
+                return
             view = view[written:]
 
     def close(self) -> None:

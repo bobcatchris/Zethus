@@ -159,9 +159,12 @@ void print_help(std::ostream& out) {
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
          "        [--qualifications DIR] [--ckpts DIR] [--outputs DIR] [--step-delay-ms N] [--max-frame-mb N]\n"
          "        [--max-sessions N] [--quiet]\n"
-         "                                                 speak the gateway protocol v1.3 on two named pipes,\n"
-         "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
-         "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
+         "                                                 speak the gateway protocol v1.3 on two endpoints: on\n"
+         "                                                 Windows the named pipes \\\\.\\pipe\\<base>-control and\n"
+         "                                                 \\\\.\\pipe\\<base>-events, elsewhere the unix-domain\n"
+         "                                                 sockets <dir>/<base>-control.sock and -events.sock\n"
+         "                                                 (dir: $ZETHUS_CORE_SOCK_DIR, else the temp directory;\n"
+         "                                                 base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
          "                                                 GENERATE for a family this core carries runs that\n"
          "                                                 family's native pipeline (ltx25_distilled: the clip;\n"
          "                                                 h3_fl2va and h3_fasth3_omni: their two latents, from\n"
@@ -1072,8 +1075,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
 
   // The command line is right; whether this platform can serve it is the next question.
   if (!ipc::pipes_supported()) {
-    return fail(err, make_error(Errc::Unsupported, "the core serves the gateway on named pipes, which exist only on Windows; "
-                                                   "it has no other transport yet"));
+    return fail(err, make_error(Errc::Unsupported, "the core serves the gateway on named pipes (Windows) or unix-domain sockets "
+                                                   "(Linux, macOS); this platform has neither transport yet"));
   }
 
   const std::string plugin_given = p.value("plugin-dir");

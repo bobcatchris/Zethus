@@ -1,23 +1,27 @@
-// The transport of the gateway protocol: Windows named pipes.
+// The transport of the gateway protocol: Windows named pipes, or unix-domain sockets on POSIX.
 //
-//   \\.\pipe\<base>-control     gateway -> core   HELLO, COMMAND frames
-//   \\.\pipe\<base>-events      core -> gateway   HELLO_OK, EVENT frames
+//   Windows   \\.\pipe\<base>-control          POSIX   <dir>/<base>-control.sock     gateway -> core   HELLO, COMMAND frames
+//   Windows   \\.\pipe\<base>-events           POSIX   <dir>/<base>-events.sock      core -> gateway   HELLO_OK, EVENT frames
 //
-// <base> is `zethus-core` unless ZETHUS_CORE_PIPE_BASE (or `zethus-core serve --pipe-base`) says otherwise.
+// <base> is `zethus-core` unless ZETHUS_CORE_PIPE_BASE (or `zethus-core serve --pipe-base`) says otherwise. <dir> is
+// ZETHUS_CORE_SOCK_DIR, else the directory Python's tempfile.gettempdir() gives the gateway (backend/app/engine/ipc/protocol.py
+// computes the same names). A unix-domain socket path is at most 107 bytes; start() and connect_pipe() refuse a longer one by name.
 //
-// What the listener does, and why (backend/app/engine/ipc/CONFORMANCE.md section 1):
-//   - byte mode, duplex, overlapped I/O: a blocking read in flight must not starve a write on the same handle,
-//     and every wait has a time limit and can be cut short;
-//   - the first instance is created with FILE_FLAG_FIRST_PIPE_INSTANCE, so a second core on the same name fails
-//     to start instead of silently serving half the clients;
-//   - the next instance exists before the connected one is handed on, so a client arriving back to back never
-//     finds the name missing;
-//   - remote clients are refused (PIPE_REJECT_REMOTE_CLIENTS), and the access list names the current user and
-//     the system only: another account on the machine cannot connect, not even to read events;
-//   - the handle is not inheritable.
+// What the listener does, and why (backend/app/engine/ipc/CONFORMANCE.md section 1), as the two transports do it:
+//   - byte mode, duplex, and every wait has a time limit and can be cut short, so a blocking read in flight never starves a
+//     write on the same stream (Windows: overlapped I/O; POSIX: poll() on the socket and on a self-pipe);
+//   - a second core on the same name fails to start instead of silently serving half the clients (Windows:
+//     FILE_FLAG_FIRST_PIPE_INSTANCE; POSIX: a lock file held while the listener lives, and a connect probe, so that a socket left by a
+//     core that died is replaced and a live server, of any implementation, never is);
+//   - a client arriving back to back never finds the name missing (Windows: the next instance exists before the connected one is
+//     handed on; POSIX: the kernel's listen backlog);
+//   - only this user may connect, not even to read events (Windows: remote clients refused and an access list naming the current user
+//     and the system; POSIX: the socket is mode 0600 and the peer's uid, SO_PEERCRED, must be the server's own, checked by the
+//     listener on accept and by connect_pipe on the server it reached);
+//   - the descriptor or handle is not inheritable.
 //
-// There is no transport on other platforms yet: start() and connect_pipe() say so. The protocol layers above
-// run there against in-memory streams.
+// There is no transport on other platforms yet: start() and connect_pipe() say so. The protocol layers above run there against
+// in-memory streams.
 #pragma once
 
 #include <chrono>

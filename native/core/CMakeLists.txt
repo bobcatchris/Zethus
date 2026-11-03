@@ -92,13 +92,17 @@ add_library(zethus_ipc STATIC
     src/ipc_trace.cpp
     src/os_gpu_memory.cpp
     src/ipc_server.cpp)
-# The transport is the one platform-specific part: named pipes on Windows, a stub that says so elsewhere. Every
-# rule of the protocol above it is portable and is tested on every platform against in-memory streams.
+# The transport is the one platform-specific part: named pipes on Windows, unix-domain sockets on POSIX (Linux, macOS),
+# a stub that says so on anything else. Every rule of the protocol above it is portable and is tested on every
+# platform against in-memory streams; the byte transports are tested against the same pipe contract.
 # The same split holds for the operating system's account of the process's GPU memory (os_gpu_memory.hpp): DXGI's
-# per-process accounting on Windows, no reader elsewhere.
+# per-process accounting on Windows, no reader elsewhere (the shared-GPU-memory figure it reports does not exist off
+# Windows).
 if(WIN32)
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_win32.cpp src/os_gpu_memory_win32.cpp)
   target_link_libraries(zethus_ipc PUBLIC dxgi)
+elseif(UNIX)
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_posix.cpp src/os_gpu_memory_stub.cpp)
 else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()

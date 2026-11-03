@@ -1,5 +1,6 @@
-// The transport on platforms without named pipes: it says so, and nothing else. The protocol layers run here
-// all the same, against in-memory streams, so every rule of the protocol is tested on every platform.
+// The transport on platforms with neither named pipes (ipc_pipe_win32.cpp) nor unix-domain sockets (ipc_pipe_posix.cpp): it says so, and
+// nothing else. The protocol layers run here all the same, against in-memory streams, so every rule of the protocol is tested on every
+// platform.
 #include <cstdlib>
 #include <string>
 
@@ -11,8 +12,8 @@ namespace {
 
 Error unsupported() {
   return make_error(Errc::Unsupported,
-                    "named pipes exist only on Windows, and the core has no other transport yet: it cannot serve the "
-                    "gateway on this platform");
+                    "the core has a transport for Windows (named pipes) and for POSIX (unix-domain sockets), and this platform "
+                    "is neither: it cannot serve the gateway here");
 }
 
 }  // namespace

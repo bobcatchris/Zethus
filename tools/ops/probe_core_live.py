@@ -74,7 +74,10 @@ def bounded_read(channel, timeout_s: float):
 def endpoints(base: str) -> tuple[str, str]:
     if sys.platform == "win32":
         return rf"\\.\pipe\{base}-control", rf"\\.\pipe\{base}-events"
-    return f"/tmp/{base}-control.sock", f"/tmp/{base}-events.sock"
+    # The gateway's own rule (protocol.control_endpoint): ZETHUS_CORE_SOCK_DIR, else the temp directory. It is not always /tmp (TMPDIR).
+    import tempfile
+    directory = P.SOCK_DIR or tempfile.gettempdir()
+    return os.path.join(directory, f"{base}-control.sock"), os.path.join(directory, f"{base}-events.sock")
 
 
 def main() -> int:
@@ -221,7 +224,7 @@ def main() -> int:
         try:
             control_ch.close()
             events_ch.close()
-            client = ZethusCoreClient.connect(timeout_s=5.0)
+            client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt, timeout_s=5.0)   # the endpoints under test, not the default base
             seen: list[str] = []
             result = client.run_generate({"job_id": "bringup_gen", "model_id": "mock",
                                           "prompt": "bring-up", "resolution": "320x320",
