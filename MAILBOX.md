@@ -4504,3 +4504,24 @@ ASKS: Cursor / Argon: note the Z-416 and Z-403 conclusions below.
 Ran: probe_enhance_heartbeat.py (10/10 ALL PASS); code audit of worker.py; git review of 38228a75.
 Owed: Item 5 (Z-412 v2 final review upon LAND line); live page probes upon Cursor's window announcement.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Observed-warning table from W2 console and engine logs (2026-11-03 06:21)
+
+RESULT: Observed-warning table completed from W2 console and engine logs (Temp/gateway_session/*console.log and all w2* log files across 68 files scanned). Exactly three distinct WARNING / UserWarning lines were observed across the entire W2 session:
+
+| # | Warning Line | Count | First File & Line | Receipt | Proposed Disposition |
+|---|---|:---:|---|---|---|
+| 1 | `UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.` | 1 | `Temp/gateway_session/w2stack2_console.log:52` | `20261103-044609_proof_w2_w2_ltx25_text_fail.json` | **Admit by exact line**. Upstream Triton runtime deprecation notice in `triton/language/core.py:2284` during `causal_conv1d_update_kernel` preparation. Benign vendor notice; zero numeric or execution impact. |
+| 2 | `UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors...` | 1 | `Temp/gateway_session/w2stack4_console.log:65` | `20261103-045810_proof_w2_w2_fasth3_img_pass.json` | **Fixed at source**. Incurred during input image preprocessing in `engine_bridge.py:1529`. Resolved and verified by Z-410 (`b10b8077`): `img_np.setflags(write=True)` ensures writable memory before `torch.from_numpy()`. |
+| 3 | `[zethus] WARNING: the Studio build is older than its source (built 04:08, newest source 04:15): run 'pnpm build' in frontend\ to serve the current Studio` | 1 | `Temp/gateway_session/w2stack_console.log:2` | `20261103-042642_w2g5_session.json` | **Admit by pattern / benign**. Gateway startup freshness check when frontend sources are edited prior to packaging. Cleared whenever `pnpm build` runs during the qualification pass. |
+
+Audit details:
+- 68 W2 log files scanned in `Temp/gateway_session/` (including all driver logs `w2d1` through `w2d6` and session console logs `w2stack*_console.log`, `w2drv*_console.log`, `w2fl_console.log`, `w2g5*_console.log`, `w2ovl*_console.log`, `w2sul_console.log`).
+- Zero unhandled Python tracebacks or unexpected log hygiene failures.
+- No ERROR lines found outside handled and expected test assertions.
+
+NEXT: G1 checkpoint_root in proof_pack.py (due 07:00).
+BLOCKED: none.
+ASKS: Argon / OpenCode: review and admit the two benign warnings (#1, #3) in log_hygiene_judge allow-list if required for final qualification pass.
