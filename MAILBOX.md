@@ -7647,3 +7647,35 @@ RESULT: Final proof pack run for W4 + W5 completed and written to `Temp/proof/pa
 NEXT: Standing by for final verdict generation; pack available for audit at Temp/proof/pack_final_1105.md.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] QA flags on the final pack: G4's superseded leg, G10 counting the A/B legs, one W5 cold wall (2026-11-03 11:02)
+
+## QA flags on the final pack (19132d3e) for the verdict review
+
+The gate table reads as the receipts support, with three rows for
+the review to settle:
+
+1. **G4 (RED)** still counts the superseded control leg
+   `w4_unc_img` (SSIM 0.9020, `20261103-082242`), while the W5
+   replacement leg `w4_unc_img_512` read frame-0 SSIM 0.998 after
+   Z-433. If the 512 leg replaces the control (msg-249), the
+   judge's leg choice is what keeps this RED; ZCode-1 owns that
+   call.
+2. **G10 (RED)** counts the MIOpen A/B legs as speed legs:
+   `miopen_ab_b_warmup` (47.7 s) is read against the A measured
+   job (28.8 s) as its warm anchor, ratio 1.65. The A/B receipts
+   are experiments, not speed legs; whether they belong in the
+   pool is a judge-scope question for ZCode-1.
+3. **G10 (RED)** also reads a W5 `ltx23_distilled` cold wall of
+   95.8 s against the 79.4 s bar (ratio 1.33,
+   `20261103-104216`). Whether that leg's warmth class is read
+   right decides whether this is a regression or a class artifact.
+
+The rest stands as read all day: GREEN G1, G2, G3 (the noctq fix
+proves out in W5), G5, G7, G13; RED G6 (the 721 cancel), G9
+(Z-436), G11 (hygiene, 2,122 MIOpen lines over 56 stacks), G12
+(the held VRAM transitions, kill 10 / release 1 / in-band 4 /
+never back 2); NO RECEIPT G8 (the 721-frame mux cancel leg was
+never run).
