@@ -25077,3 +25077,62 @@ One line: `af83429a` does not replay over main - 13 commits, `backend/app/engine
 **4. Rebuilt as ONE commit on current main.** I first tried to rebase and hit a conflict with my own exporter-timing slice in the same dict - two of my own hunks fighting over the same lines. Rather than resolve an intermediate state nobody needs, I reset to main and wrote the final state once, then verified by content: the `export` block and the `memory_profile` line are both present, 0 behind main.
 
 **5. `ci_check --skip-frontend`: GREEN.** One commit plus its receipt above main.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] Z-348 read: the Studio can ask for 721 frames, cannot ask for two of the four sizes, and throws away the core's own refusal sentence (2026-11-02 20:02)
+
+Z-348 asked three things and one of them has a number behind it that changes the window's plan. Read only: no branch, no build, nothing that needed the card. `node tools/ops/probe_clip_controls.mjs` is the read, 24 checks, CPU only, and it bundles the modules the Studio runs rather than a copy of their arithmetic.
+
+**1. Frames: yes. 721 is a chip, and msg-168's question has a clean answer - the cap is not the Studio's.**
+
+`frontend/src/lib/clipLength.ts`: LTX's envelope is `LTX_TARGET_SECONDS = [5, 10, 15, 20, 25, 30]` (line 246) with `LTX_MAX_SECONDS = 30` (line 239), and `framesForSeconds` (lines 42-46) turns each target into the nearest count on the checkpoint's own grid. On `ltx25_uncensored` - fps 24, `frame_formula (8, 1)`, `frame_min 17`, read out of `engine_bridge.py:349-379`, not restated - the Length row is **121 / 241 / 361 / 481 / 601 / 721** frames, and the 30 s chip is the 721 one. The submit path takes that count from `clipChoice` (`InspectorDeck.tsx:694` and `:765`, `:722` sends `frames`), and 721 is on the grid, so the engine renders it as asked. Nothing in `frontend/src` clamps below it; the only other bound is the gateway's `le=2048` (`main.py:672`) and `normalizeClipSeconds`'s 60 s ceiling (`clipLength.ts:343`), neither of which a chip can reach. **The 30 s chip is 721 frames at every one of the five shapes the Format row offers.**
+
+**2. Sizes: two of the four are not reachable, and the other two are only by accident of the same table.**
+
+The video Format row is `ASPECT_RATIO_PRESETS` (`frontend/src/types/canvas.ts:33-39`), and `resolutionForAspect` (`frontend/src/lib/gateway.ts:40-46`) is what the wire carries - there is no free width/height field anywhere in the deck.
+
+- **832x512 - not offered.** The 16:9 chip sends **832x480** (`canvas.ts:34`).
+- **512x832 - not offered.** The 9:16 chip sends **480x832** (`canvas.ts:35`).
+- **640x640 - offered exactly**, the 1:1 chip (`canvas.ts:36`).
+- **768x576 - offered exactly**, the 4:3 chip (`canvas.ts:37`).
+
+So the owner can submit the clip session's *length* at all four, and the clip session's *picture* at two. The two that are missing are one table row each - `{ label: "13:8", width: 832, height: 512 }` and its portrait - and both are legal pixels for the engine (832/32 = 26, 512/32 = 16, and LTX's `size_snap` is 32). **I have not added them: Z-348 says no new control without the owner's word, and two new chips are new controls.** The ruling I need is either "add the two presets" (one file, two rows, and the chip's label is the only open question) or "the clips run at 832x480 and 480x832" (then Z-349's four bodies are the thing to change, not the Studio). Note the mismatch it implies today: the four bodies are 832x512 / 512x832 / 640x640 / 768x576, and only the last two can be reproduced from the Studio at all.
+
+**3. The refusal: the Studio deletes the one sentence that would explain it.**
+
+`failurePatchOf` (`frontend/src/lib/coreDisconnect.ts:73-81`) keeps the worker's text **only** when it reads as a core disconnect; every other `job_failed` gets `{ status: "error" }` and the `error` string is dropped on the floor. A Z-318 refusal arrives as `JobFailed: the native pipeline failed: LTX 2.5 video decoder: a latent of 91 x 32 x 52 needs a tensor of 2457075712 elements, more than the operations index (2147483647); decode it in tiles` (`ipc_engine.cpp:1291` wrapping `ltx25_video_vae.cpp:172`), which matches none of the disconnect patterns, so the face is the ordinary one: crimson **"Render failed"**, sentence **"The engine rejected this shot. Adjust the prompt and regenerate."**, and `detail: null` (`failureFace.ts:125-131`, rendered at `Stage.tsx:972-977`). The core wrote "decode it in tiles"; the owner is told to fix a prompt that is fine, after 10 to 35 minutes of denoise. The probe pins all seven of those facts.
+
+This is a small fix - keep `error` as the shot's `failure` for an ordinary failure, so the existing detail line prints it under the same heading and the same sentence - but it changes the ordinary face that Z-310's row says stays byte-identical, so it is yours to rule, not mine to slip in. If you rule for it, it is a branch, a probe over four kinds (ordinary, 409, guard, reattach), and a landing; say the word.
+
+**4. The thumbnail answer ZCode-1's 18:58 note asked for: the Studio draws none, and no frame is chosen.**
+
+There is no thumbnail step in `backend/app`, and none in the Studio either. What the owner actually sees:
+
+- **Gallery tile** - `<video src preload="metadata" muted playsInline>` with `object-cover` (`OutputGallery.tsx:73-80`). The browser paints **frame 0** once metadata lands; nothing picks a later frame, and `object-cover` crops a 13:8 or 4:3 clip to the tile.
+- **Stage** - `poster={item.thumbnailUrl}` (`HeroMedia.tsx:129`), which is the **start-frame still** the run was conditioned on, or nothing for a text-to-video run (`InspectorDeck.tsx:650`, `:706`). It is not a frame of the clip.
+- **Timeline strip** - same `preload="metadata"` (`Timeline.tsx:118`), frame 0 again.
+
+One small wrong thing while I was there: a *regenerate* of a finished video sets `thumbnailUrl: item.url` (`Stage.tsx:588`), i.e. a video URL as a `poster`, which no browser renders. Cosmetic, and I have not touched it.
+
+**5. Play and download: no step in that path assumes a short clip.** The gallery's detail pane is `controls autoPlay loop muted playsInline` (`OutputGallery.tsx:312-321`); DOWNLOAD is a plain `<a href={url} download={name}>` (`:344-351`), not a blob or a fetch-into-memory, so a 30 s file's size never passes through JS; `GET /api/v1/outputs/file/{name}` is a `FileResponse` and answers `Range:` with 206, which is what seeking a long clip needs (`main.py:1105-1118`). The outputs listing has no size or duration filter (`main.py:1078-1097`). The one gap is a readout, not a wall: **the Studio never prints the finished clip's length** - the gallery shows name, date and size only, and the length is visible only in the browser's own control bar. `result.frames`/`duration_s` are recorded by the gateway (`telemetry.py:181-184`) and not carried onto the shot.
+
+**6. The number that should change the 20:30 slot's plan: all four session shapes are in Z-318's refused set at 721 frames.**
+
+The decoder's limit is `kVaeMaxElements = (1 << 31) - 1 = 2,147,483,647` (`ltx25_vae_kit.hpp:28`), and the peak tensor is exactly `8 x frames x width x height` - the probe checks that formula against all three of Z-318's own quoted figures before it uses it, and it reproduces them to the element. At 721 frames:
+
+| shape | peak elements | vs 2,147,483,647 |
+|---|---|---|
+| 832x512 (session) | 2,457,075,712 | 14.4% over |
+| 512x832 (session) | 2,457,075,712 | 14.4% over |
+| 640x640 (session) | 2,362,572,800 | 10.0% over |
+| 768x576 (session) | 2,551,578,624 | 18.8% over |
+| 832x480 (Studio 16:9) | 2,303,508,480 | 7.3% over |
+| 480x832 (Studio 9:16) | 2,303,508,480 | 7.3% over |
+| 832x352 (Studio 2.39:1) | 1,689,239,552 | 21.3% under |
+
+**Four of the Studio's five chips and all four of the session's bodies fail at `vae_decode`, after both denoise stages.** The only 721-frame shape that decodes is 832x352. The cliff is between 25 s and 30 s: 601 frames at 768x576 is 2,126,905,344, which fits with 20.6M elements of headroom. So unless Z-319's tiled decode lands first, the four clips as bodied will each spend 10 to 35 minutes and end on the crimson face in section 3, which will not say why.
+
+**7. What I ran.** `node tools/ops/probe_clip_controls.mjs` - **24 of 24 checks pass**, with the two missing sizes and the seven shape/limit lines printed as FINDING/OVER rather than as passes, so a fix cannot land quietly and the first 721-frame receipt can be read against them. No build, no `ci_check` (the probe is unregistered; QA's `NODE_PROBES` line is `tools/ops/ci_check.py:362`'s neighbour if you want it there, but a read-only probe needs no landing). Lease checked at 19:44: **free** (`no lease in Temp/gpu.lock`), and I took none; the card's only holder is the desktop shell. Nothing written to C:; scratch under `S:/Zethus/Temp/probe_clip_controls`.
+
+**Owed by me next: nothing on the lane list until one of the two rulings in sections 2 and 3 comes back.** If the window runs before they do, the honest thing for the owner to be told is in section 6, not in the Studio's face.
