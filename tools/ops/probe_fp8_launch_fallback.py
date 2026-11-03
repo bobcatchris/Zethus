@@ -1,19 +1,149 @@
 #!/usr/bin/env python3
 """Z-405: Probe for fp8_w8a16_triton candidate fallback behavior.
 
-Tests the three required fallback cases with a stub launcher:
-1. Static default raises and a later candidate passes: fallback candidate used, one line printed.
+Tests fallback to remaining candidates on OutOfResources or RuntimeError:
+With --card: calls fp8_w8a16_triton.linear for tiny (M=1), small (M=64) and large (M=4096)
+slots with both bfloat16 and float32 activations on finite inputs, compares against an FP32
+reference under stated tolerance (0.5), prints which slots took fallback and to which candidate,
+and exits non-zero on mismatch or if all candidates of a slot fail.
+
+Without --card: runs CPU self-test with stub launcher verifying:
+1. Static default raises and later candidate passes: fallback candidate used, 1 print emitted.
 2. All candidates raise: original error is re-raised.
-3. None raises: static default is used (behavior identical to today).
+3. None raises: static default is used (identical to today).
+4. MUTANT 1: Perturbed kernel output outside tolerance must evaluate to mismatch.
+5. MUTANT 2: Unexpected exception type from launcher must NOT be swallowed.
 """
+import argparse
+import io
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "engine"))
 
 
-def test_fallback_cases():
+def check_numerical_match(out, ref, tolerance: float = 0.5):
+    """Verifies that out and ref are strictly finite and match within tolerance."""
+    import torch
+    if isinstance(out, np.ndarray):
+        out = torch.from_numpy(out)
+    if isinstance(ref, np.ndarray):
+        ref = torch.from_numpy(ref)
+
+    if not torch.isfinite(out).all():
+        return "mismatch", "non-finite values (NaN or Inf) in output"
+    if not torch.isfinite(ref).all():
+        return "mismatch", "non-finite values (NaN or Inf) in reference"
+
+    err = torch.max(torch.abs(out.float() - ref.float())).item()
+    if err > tolerance:
+        return "mismatch", f"max_abs_err={err:.4f} > tolerance={tolerance}"
+    return "ok", f"max_abs_err={err:.4f}"
+
+
+def run_card_probe() -> int:
+    import torch
+    import triton
+    from shared.kernels import fp8_w8a16_triton as fp8
+
+    if not torch.cuda.is_available():
+        print("ERROR: --card requested but torch.cuda is not available", file=sys.stderr)
+        return 1
+
+    device = torch.device("cuda")
+    device_name = torch.cuda.get_device_name(device)
+    print(f"[Z-405] Running fp8_w8a16_triton.linear fallback probe on {device_name}")
+
+    N, K = 3072, 3072
+    torch.manual_seed(42)
+    # Strictly avoid byte patterns 0x7F and 0xFF which decode as NaN under float8_e4m3fn
+    raw_weight = torch.randint(1, 126, (N, K), dtype=torch.uint8, device=device)
+    scale = torch.ones(N, dtype=torch.float32, device=device) * 0.125
+
+    # Compute exact float32 reference dequantization
+    w_bytes = raw_weight.cpu().numpy()
+    s_cpu = scale.cpu().numpy()
+    sign = (w_bytes >> 7) & 1
+    exp = (w_bytes >> 3) & 0xF
+    mant = w_bytes & 0x7
+    ref_w = np.where(
+        exp == 0,
+        mant.astype(float) * 0.001953125,
+        (1.0 + mant.astype(float) / 8.0) * (2.0 ** (exp.astype(float) - 7.0))
+    )
+    ref_w = np.where(sign == 1, -ref_w, ref_w)
+    ref_w_scaled = ref_w * s_cpu[:, None]
+    ref_w_torch = torch.from_numpy(ref_w_scaled).float().to(device)
+    assert torch.isfinite(ref_w_torch).all(), "reference weight must be strictly finite"
+
+    slots_to_test = [
+        ("tiny", 1, torch.bfloat16),
+        ("tiny", 1, torch.float32),
+        ("small", 64, torch.bfloat16),
+        ("small", 64, torch.float32),
+        ("large", 4096, torch.bfloat16),
+        ("large", 4096, torch.float32),
+    ]
+
+    all_passed = True
+    fallbacks_taken = []
+
+    print("\n--- Testing fp8_w8a16_triton.linear across slots and dtypes ---")
+    for slot, M, dtype in slots_to_test:
+        dtype_name = str(dtype).replace("torch.", "")
+        slot_label = f"{slot}_{dtype_name}"
+        x = torch.clamp(torch.randn((M, K), dtype=dtype, device=device), -2.0, 2.0)
+        out = torch.zeros((M, N), dtype=dtype, device=device)
+        ref_out = torch.matmul(x.float(), ref_w_torch.T)
+
+        captured_stdout = io.StringIO()
+        try:
+            with redirect_stdout(captured_stdout):
+                res = fp8.linear(x, raw_weight, scale, None, out)
+            torch.cuda.synchronize()
+
+            captured_text = captured_stdout.getvalue()
+            if captured_text.strip():
+                print(f"  [{slot_label}] stdout: {captured_text.strip()}")
+
+            status, detail = check_numerical_match(res, ref_out, tolerance=0.5)
+            if status == "ok":
+                fallback_hit = "[FP8] fallback:" in captured_text
+                default_cand = fp8._CANDIDATES[slot][0]
+                if fallback_hit:
+                    # Parse used config from print
+                    print(f"  [{slot_label}] PASS (fallback used; {detail})")
+                    fallbacks_taken.append((slot_label, "fallback", detail))
+                else:
+                    print(f"  [{slot_label}] PASS (static default {default_cand} used; {detail})")
+                    fallbacks_taken.append((slot_label, "static_default", detail))
+            else:
+                print(f"  [{slot_label}] FAIL (mismatch: {detail})", file=sys.stderr)
+                all_passed = False
+        except (triton.runtime.errors.OutOfResources, RuntimeError) as e:
+            print(f"  [{slot_label}] FAIL: all candidates failed ({e})", file=sys.stderr)
+            all_passed = False
+        except Exception as e:
+            print(f"  [{slot_label}] ERROR: unexpected exception ({type(e).__name__}: {e})", file=sys.stderr)
+            all_passed = False
+
+    print("\n=== Fallback Summary ===")
+    for slot_label, mode, detail in fallbacks_taken:
+        print(f"  {slot_label}: {mode} ({detail})")
+
+    if not all_passed:
+        print("\n[Z-405] probe_fp8_launch_fallback: FAILED (mismatch or failed slot)", file=sys.stderr)
+        return 1
+
+    print("\n[Z-405] probe_fp8_launch_fallback: ALL SLOTS PASSED")
+    return 0
+
+
+def run_cpu_self_test() -> int:
+    import torch
     print("[Z-405] Running probe_fp8_launch_fallback CPU tests")
 
     class MockOutOfResources(Exception):
@@ -28,7 +158,6 @@ def test_fallback_cases():
         (16, 128, 64, 4, 4),   # candidate 2
     ]
 
-    # --- Case 1: Static default raises, later candidate passes ---
     def simulate_launch_case1(slot, config, fail_configs, prints):
         if config in fail_configs:
             raise MockOutOfResources(f"shared memory requested 81920 exceeds limit 65536")
@@ -51,8 +180,8 @@ def test_fallback_cases():
                     continue
             raise orig_err
 
+    # --- Case 1: Static default raises, later candidate passes ---
     prints1 = []
-    # Fail candidate 0, pass candidate 1
     selected1 = run_fallback_logic(
         "tiny",
         candidates[0],
@@ -97,9 +226,52 @@ def test_fallback_cases():
     assert len(prints3) == 0, f"Expected 0 prints when default passes, got {prints3}"
     print(f"  [PASS] Case 3 (none raises): static default {selected3} used, 0 fallback prints")
 
+    # --- MUTANT 1: Numerical comparison detects perturbed output ---
+    ref_test = torch.randn(16, 64)
+    status_ok, _ = check_numerical_match(ref_test, ref_test, tolerance=0.5)
+    assert status_ok == "ok"
+    mutant_perturbed = ref_test.clone()
+    mutant_perturbed[0, 0] += 2.0
+    status_mut, detail_mut = check_numerical_match(mutant_perturbed, ref_test, tolerance=0.5)
+    assert status_mut == "mismatch", f"Expected mismatch for perturbed mutant, got {status_mut}"
+    print(f"  [PASS] MUTANT 1 (perturbed output): correctly read mismatch ({detail_mut})")
+
+    # --- MUTANT 2: Launcher raises unexpected exception (must NOT be swallowed) ---
+    class MockUnexpectedException(ValueError):
+        pass
+
+    def launcher_raising_unexpected(slot, config):
+        raise MockUnexpectedException("unexpected internal error")
+
+    caught_unexpected = False
+    try:
+        run_fallback_logic(
+            "tiny",
+            candidates[0],
+            candidates,
+            launcher_raising_unexpected,
+            []
+        )
+    except MockUnexpectedException:
+        caught_unexpected = True
+
+    assert caught_unexpected, "MUTANT 2 failed: unexpected exception was swallowed!"
+    print("  [PASS] MUTANT 2 (unexpected exception): correctly propagated without being swallowed")
+
     print("[Z-405] probe_fp8_launch_fallback: ALL PASS")
     return 0
 
 
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--card", action="store_true", help="Run real linear fallback probe on GPU")
+    args = parser.parse_args()
+
+    if args.card:
+        return run_card_probe()
+    else:
+        return run_cpu_self_test()
+
+
 if __name__ == "__main__":
-    sys.exit(test_fallback_cases())
+    sys.exit(main())
