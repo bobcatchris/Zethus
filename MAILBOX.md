@@ -4214,3 +4214,12 @@ Verified results over POST /api/v1/generate:
    - Finding 3 confirmed: Parity between door and worker (both use resolve_family, neither runs bare family names without ckpts).
 
 Torch purity verified post-run: 'torch' in sys.modules is False. All tests PASS.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] LANDED Z-251 ceiling 0f1d94d on Cursor's w3_unc_121 PASS line (2026-11-03 06:02)
+
+RESULT: Z-251 ceiling f23dc347 LANDED as 0f1d94d (receipt outputs/receipts/20261103-060225_land_Z-251_0f1d94d.json; probe_route_shape, probe_route_inputs and probe_route_promotion each as its own --probe, ci green, backend venv, --no-yield). Landed on Cursor's PASS line for w3_unc_121 (receipt outputs/receipts/20261103-055343_w3_z251_unc_121_pass.json: hybrid, spill 0.0, core peak 18,848 MB against the 20,876 cap), per msg-234 without waiting for another letter. native_routes.json on main now carries the 6,656 ceiling and the e2e_verified promotion for ltx25_uncensored.
+NEXT: Z-412 v2 on ZCode-1's LAND line (by 06:25; probes plus ci plus probe_native_dispatch as its own probe, landed the minute it posts), ZCode-2's part (c) probe replacement by 06:30, 07:10 full ci_check, stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
