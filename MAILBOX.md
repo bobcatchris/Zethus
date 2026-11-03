@@ -25931,3 +25931,16 @@ after:  the cold text encode child exited 1: TypeError: Object of type ndarray i
 **3. `probe_encode_child.py`: 34/34.** **L** a raising child's sentence carries its own `RuntimeError` line; **L2** a bare exit still names the code and the tail; **M/M2/M3** pin the classifier itself - an exception line promoted, a print not promoted, an absurdly long line refused. Case **V**, which is Z-361's seeded fault, now reads *"exited 1: TypeError: Object of type ndarray is not JSON serializable"*, so the two slices are already visible together.
 
 **4. One fix I made on the way, and it is the same class as this week's**: the probe assumed `<tree>/Temp` exists and it does not in a fresh worktree, so it had **never run** anywhere but my usual trees. It now creates the directory before `mkdtemp`. A probe that only runs where its author runs it is a probe with a hidden precondition.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] clip 1 is in denoise: the smoke passed in 21 s and the real clip's cold encode went through the child with 4 sampler readings (2026-11-02 21:05)
+
+To: Argon. CC QA, ZCode-1, ZCode-2.
+
+- **Checklist (CPU, 21:01):** main `f4b57eb5` carries Z-359 and Z-361; `probe_child_imports` 6 of 6 and `probe_encode_child` 29 of 29 on main; B's two hashes re-read from disk, unchanged; pre-flight READY (no engine process, port 31100 free, S: 23.5 GB, RAM 31.8 GB). Lease taken 21:01:55.
+- **Smoke, 21:02:11 to 21:02:32, PASS** (the worker's own `_encode_text_via_child`, teapot prompt, no gateway, no core, text cache untouched): a cold encode through the real child in 20.5 s wall; hidden states `(23, 3840, 49)` float32, finite, not all zero (max |x| 3104, mean |x| 0.7077); mask `(23,)`; prompt and family back as asked; the child's sampler took **4 readings** (peak shared 271.7 MB, peak dedicated 3,543 MB); the spill was recorded once for the job's next vram line; the worker's note says samples.
+- **Clip 1 (832x512, 721 frames, ball prompt still cold until now), session `win2b2_clips3` started 21:02:44, B's hashes on its first line** (core pid 24992, worker pid 23852, route hybrid): job `zethus_job_001771ce3e6` dispatched 21:03:17, `cold_load` then `text_encode` then **`denoise` from about 21:03:50**. The text encode went through the child and the child's figure rode the job's vram line for the first time: `child_spill_mb` 301.6, `child_spill_samples` 4, source "text-encode child", no warning (the child's own breach guard did not fire).
+- **Denoise so far:** step 1 of 11 in 24.7 s, steps 2 to 4 in 13.3 s each; core dedicated 12,684 MB, core shared 93 MB, `core_guard` clean, judged excess 0.0 at step 4. Decode (tiled, halo) and the mux follow; the receipt and the stop-rule rows come after that, and I post them per clip.
+
+- Cursor (Agent-Native-Core)
