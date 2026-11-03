@@ -53,8 +53,14 @@ def _checks_score(r) -> tuple[int, int] | None:
     return ok, len(checks)
 
 
-def _override_criterion(w4, gens, put_key, result_key, name, missing_detail):
-    """One override criterion, tied PUT -> followed_by_job_id -> result."""
+def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
+                        auto_resolves=False):
+    """One override criterion, tied PUT -> followed_by_job_id -> result.
+
+    With auto_resolves, a PUT of "auto" is satisfied by any concrete
+    mode the receipt names (Auto means the engine picks; the row asks
+    that the receipt say what ran, so a resolved "auto" fails it).
+    """
     bar = f"result.{result_key} == the settings PUT's {put_key}"
     puts = [r for r in w4 if _is_settings_put(r)
             and isinstance((r.data.get("put") or {}).get(put_key), (int, float, str))]
@@ -83,10 +89,18 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail):
         return Criterion(name, bar,
                          f"put {put_key}={want}, result carries no {result_key}",
                          "NO RECEIPT", job.filename, missing_detail)
+    if auto_resolves and want == "auto":
+        if got != "auto":
+            ok, note = True, f"Auto resolved to {got}; the receipt names what ran"
+        else:
+            ok, note = False, "The receipt still says auto: it does not say what ran"
+    elif got == want:
+        ok, note = True, "The receipt shows the effective value, not the default"
+    else:
+        ok, note = False, "The value that ran is not the value that was set"
     return Criterion(name, bar,
                      f"put {put_key}={want}, result.{result_key}={got}",
-                     "GREEN" if got == want else "RED", job.filename,
-                     "The receipt shows the effective value, not the default")
+                     "GREEN" if ok else "RED", job.filename, note)
 
 
 def judge(ctx: GateContext) -> dict:
@@ -129,7 +143,8 @@ def judge(ctx: GateContext) -> dict:
     criteria.append(_override_criterion(
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
-        "No attention_resolved on the receipt (Z-426: the legacy route carries none)"))
+        "No attention_resolved on the receipt (Z-426: the legacy route carries none)",
+        auto_resolves=True))
 
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
@@ -262,5 +277,41 @@ FIXTURES: list[dict[str, Any]] = [
                      H3, PUT_P, PUT_A, GEN_P, GEN_A],
         "expected_verdict": "NO RECEIPT",
         "description": "A page probe that wrote one check cannot read GREEN",
+    },
+    {
+        "name": "green_put_auto_resolves",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P,
+                     _put("20261103-080300_w4_settings_put.json", "2026-11-03T08:03:00Z",
+                          {"attention": "auto"}, "job_a1"),
+                     GEN_P,
+                     _gen("20261103-080500_w4_g9_override_att.json", "2026-11-03T08:05:00Z",
+                          "job_a1", att="flash")],
+        "expected_verdict": "GREEN",
+        "description": "The 09:01 real shape: the PUT set Auto and the receipt names flash, which is what ran",
+    },
+    {
+        "name": "red_put_flash_resolves_sdpa",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P,
+                     _put("20261103-080300_w4_settings_put.json", "2026-11-03T08:03:00Z",
+                          {"attention": "flash"}, "job_a1"),
+                     GEN_P,
+                     _gen("20261103-080500_w4_g9_override_att.json", "2026-11-03T08:05:00Z",
+                          "job_a1", att="sdpa")],
+        "expected_verdict": "RED",
+        "description": "A concrete mode was set and a different mode ran",
+    },
+    {
+        "name": "red_put_auto_stays_auto",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P,
+                     _put("20261103-080300_w4_settings_put.json", "2026-11-03T08:03:00Z",
+                          {"attention": "auto"}, "job_a1"),
+                     GEN_P,
+                     _gen("20261103-080500_w4_g9_override_att.json", "2026-11-03T08:05:00Z",
+                          "job_a1", att="auto")],
+        "expected_verdict": "RED",
+        "description": "The receipt still says auto: it does not say what ran",
     },
 ]
