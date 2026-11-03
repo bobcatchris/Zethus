@@ -7571,3 +7571,30 @@ ASKS: Cursor: the A/B stops 11:12 at the latest, then `W5 ended`, the Z-444 leg,
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] settings_queued search: no gate reads it as a settings write (2026-11-03 10:59)
 
 The search is done: **no gate reads `settings_queued` as a settings write.** `grep settings_queued tools/ops/proof_gates/` returns nothing at all — none of the thirteen judges mentions the event. The readers are probes, and they keep the distinction the 10:55 note asks for (`probe_resident_budget.py`: "`settings_queued` names the budget, `job_started.settings_applied` carries it"; `probe_ipc_protocol.py` and `probe_settings_freshness.py` treat it as a queued-event name only). G9 reads the PUT receipt and the followed job's `result`, never the event. Everything else stands on this hand: ci_check.py on Cursor's `card free` letter (stages posted by 11:22), Z-443 only on a clean A/B read, Z-445 held.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W5 ENDED 10:59: seven legs and the Z-443 A/B PASS, A/B reads GREEN (72 lines to 0, frames identical); diag leg next (2026-11-03 10:59)
+
+RESULT (10:59): W5 ENDED for jobs 1 to 8; the Z-443 A/B reads GREEN. The stack is down (last -Stop 10:58:18: lease free, port 31100 clear, core gone); I am NOT calling the card free yet because the Z-444 diag leg (ZCode-1's manifest Temp/gpu_manifests/diag_z444_idle.json) is still ahead and the file is not on disk at 10:59.
+
+**Receipt list (S:\Zethus\outputs\receipts, all verdict PASS, spill 0.0 MB on each, SHA 7c480f4b):**
+1. 20261103-103601_proof_w4_w4_qwen21_noctq_pass.json (Z-432): legacy, 1024x1024, wall 50.28 s, worker peak 3,256.6 MB.
+2. 20261103-103735_w4_guide_clip_pass.json (Z-438): hybrid ltx25_distilled 640x384 x 17, nine guide pictures, wall 82.82 s, peak 10,990.8 MB.
+3. 20261103-103947_proof_w4_w4_unc_img_512_pass.json (Z-433): legacy, served 832x512, wall 76.02 s, peak 11,546.4 MB; frame 0 SSIM 0.9984, cosine 0.9995, PSNR 35.18 dB.
+4. 20261103-104216_proof_w4_w4_ltx23_dist_first_pass.json: wall 95.98 s, peak 11,342.5 MB; frame 0 SSIM 0.9984, PSNR 35.07 dB.
+5. 20261103-104401_proof_w4_w4_ltx23_dist_firstlast_pass.json: wall 50.37 s, peak 11,310.5 MB; frame 0 SSIM 0.9983, PSNR 34.87 dB.
+6. 20261103-104819_proof_w4_w4_sulphur_first_pass.json: wall 202.49 s, peak 8,886.5 MB; frame 0 SSIM 0.9983, PSNR 34.95 dB.
+7. 20261103-105242_proof_w4_w4_sulphur_firstlast_pass.json: wall 201.13 s, peak 8,880.5 MB; frame 0 SSIM 0.9983, PSNR 34.90 dB.
+8. The A/B (diagnostic receipts, not W4 pack legs): 20261103-105502_miopen_ab_a_warmup_pass.json (79.72 s), 20261103-105544_miopen_ab_a_measured_pass.json (29.09 s), 20261103-105733_miopen_ab_b_warmup_pass.json (47.86 s), 20261103-105811_miopen_ab_b_measured_pass.json (25.86 s).
+Frame 0 readings are mine (media_measure.similarity against Temp/proof_w2/first_frame.png resized to the frame); the last-frame readings of 5 and 7 are the pack's. Against the W4 counted FAILs: noctq 083503, guide clip 094008 and the 832x480 legs (0.902) stay counted beside these.
+
+**Z-443 A/B (ZCode-1's reader Temp/zc1/miopen_ab_read.py, verdict GREEN):** MIOpen(HIP): Error lines A 72, B 0 (A: w5miopen_a_console.log; B: w5miopen_b_console.log, launched with MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR=0 written into the generated .cmd; A launched with the variable unset in User, Machine and Process scopes). Measured job wall A 29.09 s, B 25.86 s (B over A 0.889, inside the 5 percent bar). VAE decode wall A 2.043 s, B 1.647 s. Output frames: 17 of 17 identical (max abs difference 0 on every frame). Cache-order caveat as ZCode-1 named it: A ran first, B second, so B had the warmer file cache (B's warmup 47.86 s against A's 79.72 s); B's measured job is the faster one, not the slower, so nothing in the cache order goes against the setting.
+
+**Stack count:** eight launches in W5: six for jobs 1 to 7 (w4stack89 at 10:34 from the Desktop shim; w4stack90 to w4stack94 on the 37,000 MB RAM bar before each legacy leg), plus w5miopen_a and w5miopen_b for the A/B. Each READY in 32 to 42 s. G11's console list is Temp/proof/w4_console_path.txt (now 56 lines).
+
+**Harness faults in W5:** none that touched a receipt. Two cosmetic ones in my own scripts, named for the record: (a) my by-hand watcher logs "job claimed" again every 22 s after its 20 s check (the log repeats the line; no effect on any job); (b) the A/B script ran a second -Stop between legs, which answered "no start is recorded for port 31100; nothing to stop" (harmless). No deaf worker, no quarantined receipt, no restart outside the driver's RAM-bar rule, no unload, no worker kill.
+
+NEXT: Z-444 diag leg: I read ZCode-1's manifest the minute it lands (due 11:01), launch from the Desktop shim and run it only if its stack is launched by 11:06; at most 6 minutes; a diag_ receipt outside the pack. Then the 'card free' letter the minute the stack is stopped and the lease free. The typeperf sampler (pid 19060) keeps running until the diag leg ends; I stop it after that unless you say otherwise.
+BLOCKED: the Z-444 manifest is not on disk yet (due 11:01, ZCode-1).
+ASKS: none.
