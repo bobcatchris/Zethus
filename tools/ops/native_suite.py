@@ -1,0 +1,184 @@
+"""The native suite, as one command: build the preset, run the named ctest targets, say which failed, exit with how many.
+
+Why it exists. `tools/ops/ci_check.py` has no native stage, so a red native test (`ipc_engine_test` sat red on main from Z-319, 11-02 11:02, until Z-454) never showed in a
+GREEN line. QA's conditional stage in `ci_check.py` calls this and nothing else. It starts no GPU process and takes no lease: it drives `native/tools/build.ps1 -Test -Filter`,
+which only compiles and runs the CPU tests (the GPU-labelled ones are excluded by the presets).
+
+Run:   python tools/ops/native_suite.py [--preset windows-msvc-release] [--strict] [--json PATH] [--targets a,b,...] [--repo DIR]
+Judge a saved ctest output instead of building (what `probe_native_suite.py` does):   python tools/ops/native_suite.py --from-log ctest_output.txt
+
+Output, one line each:
+  native_suite: <passed> passed, <failed> failed, <missing> not in this tree, build <ok|FAILED>, <seconds> s        (the totals)
+  FAILED <name>: <what ctest said>                                                        (one per failed target)
+  NOT IN THIS TREE <name> ...                                                             (one per named target the tree has no test of)
+  native_suite: exit <n>
+Exit: the number of failures, at most 255. A failed build is every named target failed ("not run: the build failed"), so it exits with the number of targets and never with 0.
+A named target the tree does not have (Z-403's three until that branch lands) is listed and not counted; `--strict` counts it, which is what a tree that is supposed to have
+them runs with. A target that ctest ran and reported anything but Passed is a failure (Failed, Timeout, Not Run, Exception, and Skipped in strict mode).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_PRESET = "windows-msvc-release"
+
+# The core's own four (Z-454's door test, the pipeline with the mux wait and the cancel-point tests, the sliced process wait, the joint model's create), then Z-403's three
+# (the Q6_K reserve, its wiring and the score budget), which exist only once that branch has landed.
+DEFAULT_TARGETS = (
+    "ipc_engine_test",
+    "ltx25_pipeline_test",
+    "process_wait_test",
+    "ltx25_joint_test",
+    "ltx25_q6k_reserve_test",
+    "ltx25_q6k_wiring_test",
+    "ltx25_score_budget_test",
+)
+
+MAX_EXIT = 255
+
+# One ctest result line: "Test  #16: process_wait_test ..........   Passed    0.16 sec", "Test #19: ipc_engine_test ........***Failed    3.1 sec",
+# "***Timeout 1200.00 sec", "***Not Run (Disabled)", "***Exception: SegFault".
+RESULT = re.compile(r"Test\s+#\d+:\s+(?P<name>\S+)\s+\.+\s*(?P<stars>\*{3})?(?P<status>[A-Za-z][^\r\n]*?)(?:\s+[\d.]+\s+sec)?\s*$")
+
+
+@dataclass
+class Verdict:
+    targets: tuple[str, ...]
+    results: dict[str, str] = field(default_factory=dict)   # target -> ctest's status word(s)
+    build_ok: bool = True
+    strict: bool = False
+    seconds: float = 0.0
+
+    @property
+    def passed(self) -> list[str]:
+        return [t for t in self.targets if self.build_ok and self.results.get(t) == "Passed"]
+
+    @property
+    def failed(self) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for t in self.targets:
+            if not self.build_ok:
+                out.append((t, "not run: the build failed"))
+                continue
+            status = self.results.get(t)
+            if status is None:
+                continue  # missing, below
+            if status == "Passed":
+                continue
+            if status.startswith("Skipped") and not self.strict:
+                continue
+            out.append((t, status))
+        if self.build_ok and self.strict:
+            out.extend((t, "not in this tree (strict)") for t in self.missing)
+        elif self.build_ok and not self.results:
+            # Not one named test exists: a renamed ctest target or a wrong filter would otherwise read as a clean run of nothing.
+            out.append(("(all named targets)", "none of them is in this tree: nothing ran"))
+        return out
+
+    @property
+    def missing(self) -> list[str]:
+        if not self.build_ok:
+            return []
+        return [t for t in self.targets if t not in self.results]
+
+    @property
+    def exit_code(self) -> int:
+        return min(len(self.failed), MAX_EXIT)
+
+
+def parse_ctest(text: str) -> dict[str, str]:
+    """target -> status for every result line in a ctest output (the last line for a name wins: a rerun's)."""
+    results: dict[str, str] = {}
+    for line in text.splitlines():
+        m = RESULT.search(line)
+        if m:
+            results[m.group("name")] = m.group("status").strip()
+    return results
+
+
+def judge(text: str, targets: tuple[str, ...], build_ok: bool, strict: bool, seconds: float = 0.0) -> Verdict:
+    parsed = parse_ctest(text)
+    return Verdict(targets=targets, results={t: s for t, s in parsed.items() if t in targets}, build_ok=build_ok, strict=strict, seconds=seconds)
+
+
+def lines_of(v: Verdict) -> list[str]:
+    out = [f"native_suite: {len(v.passed)} passed, {len(v.failed)} failed, {len(v.missing)} not in this tree, "
+           f"build {'ok' if v.build_ok else 'FAILED'}, {v.seconds:.1f} s"]
+    out += [f"FAILED {name}: {why}" for name, why in v.failed]
+    if not v.strict:
+        out += [f"NOT IN THIS TREE {name} (listed, not counted; --strict counts it)" for name in v.missing]
+    out.append(f"native_suite: exit {v.exit_code}")
+    return out
+
+
+def shell() -> list[str]:
+    for exe in ("pwsh", "powershell"):
+        found = shutil.which(exe)
+        if found:
+            return [found, "-NoProfile", "-File"]
+    raise SystemExit("native_suite: neither pwsh nor powershell is on PATH (the build driver is native/tools/build.ps1)")
+
+
+def build_and_run(repo: Path, preset: str, targets: tuple[str, ...], timeout_s: int) -> tuple[str, bool, float]:
+    """build.ps1 -Preset P -Test -Filter '^(a|b|...)$': builds everything (ctest needs the exes), then runs only the named tests. Returns (output, build_ok, seconds)."""
+    pattern = "^(" + "|".join(re.escape(t) for t in targets) + ")$"
+    cmd = shell() + [str(repo / "native" / "tools" / "build.ps1"), "-Preset", preset, "-Test", "-Filter", pattern]
+    begun = time.monotonic()
+    try:
+        done = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, errors="replace", timeout=timeout_s)
+        text = done.stdout + "\n" + done.stderr
+    except subprocess.TimeoutExpired as expired:
+        text = (expired.stdout.decode(errors="replace") if isinstance(expired.stdout, bytes) else (expired.stdout or "")) + "\n[native_suite] timed out\n"
+        return text, False, time.monotonic() - begun
+    # The build ended well when its driver printed that it started ctest: the driver prints "[build] ctest" only after the build step passed.
+    build_ok = "[build] ctest" in text
+    return text, build_ok, time.monotonic() - begun
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("--preset", default=DEFAULT_PRESET)
+    ap.add_argument("--targets", default=",".join(DEFAULT_TARGETS), help="comma-separated ctest names (default: the seven named in the module doc)")
+    ap.add_argument("--strict", action="store_true", help="a named target the tree does not have counts as a failure")
+    ap.add_argument("--json", metavar="PATH", help="also write the verdict as JSON")
+    ap.add_argument("--repo", default=str(ROOT), help="the tree to build and test (default: the one this script is in)")
+    ap.add_argument("--from-log", metavar="PATH", help="judge a saved ctest output; builds nothing (build is taken as ok unless the text says '[native_suite] build failed')")
+    ap.add_argument("--timeout", type=int, default=3600, help="seconds the whole build-and-run may take (default 3600)")
+    args = ap.parse_args(argv)
+    targets = tuple(t.strip() for t in args.targets.split(",") if t.strip())
+    if not targets:
+        print("native_suite: no targets named", file=sys.stderr)
+        return MAX_EXIT
+
+    if args.from_log:
+        text = Path(args.from_log).read_text(encoding="utf-8", errors="replace")
+        v = judge(text, targets, "[native_suite] build failed" not in text, args.strict)
+    else:
+        text, build_ok, seconds = build_and_run(Path(args.repo), args.preset, targets, args.timeout)
+        v = judge(text, targets, build_ok, args.strict, seconds)
+        if not build_ok:
+            tail = [ln for ln in text.splitlines() if ln.strip()][-12:]
+            print("native_suite: the build did not reach ctest; its last lines:")
+            print("\n".join("  | " + ln for ln in tail))
+
+    for line in lines_of(v):
+        print(line)
+    if args.json:
+        Path(args.json).write_text(json.dumps({
+            "preset": args.preset, "repo": args.repo, "strict": args.strict, "build_ok": v.build_ok, "seconds": round(v.seconds, 1),
+            "passed": v.passed, "failed": [{"name": n, "why": w} for n, w in v.failed], "missing": v.missing, "exit": v.exit_code,
+        }, indent=2), encoding="utf-8")
+    return v.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
