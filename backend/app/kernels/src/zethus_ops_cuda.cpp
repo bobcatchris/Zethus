@@ -18,7 +18,11 @@
 //   - WHAT IS CLAIMED. Every operation that has a kernel in the device image is answered, and each is held by a device test that ran it on a
 //     real NVIDIA GPU: the shared conformance cases (ZT_CONFORMANCE_OP_DEVICE_CASES, in cuda_gpu_test) for ABI 1.1 to 1.3 and DEQUANT_INT8, and the
 //     per-operation tests cuda_row_norm_test, cuda_head_rope_test, cuda_swiglu_acc_test, cuda_vsa_select_test, cuda_convert_rows_test,
-//     cuda_w8a8_test (ROTATE_QUANT_INT8 and DEQUANT_ACC) and cuda_dequant_q6_k_test. What a pass means is bounded by its receipt
+//     cuda_w8a8_test (ROTATE_QUANT_INT8 and DEQUANT_ACC) and cuda_dequant_q6_k_test. CONV and CONV_TRANSPOSE have two kernels: the float32
+//     tile kernels for every geometry and type the ABI allows, and, for bf16 activations, filter and bias with per-group channel counts that are
+//     multiples of 8 and aligned buffers, the matrix-core kernels (conv_uses_matrix_cores; ZETHUS_CONV_KERNEL=float32 selects the first). Both
+//     are held by cuda_gpu_test's conformance cases, the second also by cuda_conv_mma_test (a sweep against a double-precision oracle) and, as
+//     graphs, by the cuda_ltx25_*_test golden tests. What a pass means is bounded by its receipt
 //     (outputs/receipts): that device, driver, toolkit and binary, nothing else. The seven operations with no kernel yet (attention and the
 //     tile-order operations) are Unsupported, by name.
 //
@@ -89,6 +93,30 @@ constexpr std::int64_t kHeadRopeMaxHeadDim = 256;
 // The tile CONV computes per block (kConvTileM and kConvTileN in zethus_conv_kernels.cuh).
 constexpr std::uint64_t kConvTileM = 64;
 constexpr std::uint64_t kConvTileN = 64;
+// The tile of the matrix-core CONV and CONV_TRANSPOSE (kMmaTileM and kMmaTileN there).
+constexpr std::uint64_t kConvMmaTileM = 128;
+constexpr std::uint64_t kConvMmaTileN = 128;
+
+// CONV and CONV_TRANSPOSE run on the tensor cores (zethus_conv_mma_bf16_bf16 and its transposed twin) when the request is the shape the video
+// decoder and the upscaler send: bf16 activations, filter and bias; every group with a multiple of 8 input and of 8 output channels, so that a
+// 16-byte piece of a row is whole; x and the filter 16-byte aligned and y 4-byte aligned (the kernel loads with cp.async and stores bf16 pairs).
+// Anything else runs the float32 kernels, which take every geometry and every pair of types. The matrix cores add the products in another order
+// than the float32 kernels do (the ABI leaves the order to the backend), so the two can differ in the last bit of a float32 sum.
+//
+// ZETHUS_CONV_KERNEL=float32 runs the float32 kernels for every request, as a diagnostic (what a decode costs with each, and how far the
+// results are apart). Read at every call: it is a getenv, nothing next to a convolution.
+bool conv_uses_matrix_cores(const OpProblem& p, const OpOperands& o) {
+  if (p.kind != OpKind::Conv && p.kind != OpKind::ConvTranspose) return false;
+  if (p.dtype != DType::BF16 || p.aux_dtype != DType::BF16) return false;
+  const backend::OpGeometry& g = p.geometry;
+  if ((g.channels_in / g.groups) % 8 != 0 || (g.channels_out / g.groups) % 8 != 0) return false;
+  if (reinterpret_cast<std::uintptr_t>(o.ptr[0]) % 16 != 0 || reinterpret_cast<std::uintptr_t>(o.ptr[2]) % 16 != 0 ||
+      reinterpret_cast<std::uintptr_t>(o.ptr[1]) % 4 != 0) {
+    return false;
+  }
+  const char* text = std::getenv("ZETHUS_CONV_KERNEL");
+  return text == nullptr || std::string(text) != "float32";
+}
 
 // ROTATE_QUANT_INT8 keeps the rotated row in shared memory: the narrow entry point holds up to kQuantNarrowCols columns, the wide one up to
 // kQuantWideCols (zethus_ops_kernels.cu); a wider row is Unsupported, not split.
@@ -128,7 +156,7 @@ const char* vector_name(const OpProblem& p) noexcept {
   return backend::op_uses_aux(p.kind, p.flags) ? storage_name(p.aux_dtype) : "f32";
 }
 
-std::string kernel_name(const OpProblem& p) {
+std::string kernel_name(const OpProblem& p, bool matrix_cores = false) {
   const char* activation = storage_name(p.dtype);
   switch (p.kind) {
     case OpKind::RowNorm:
@@ -145,8 +173,9 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::GatedResidual: return strf("zethus_gated_residual_%s_%s", activation, vector_name(p));
     case OpKind::Add: return strf("zethus_add_%s_f32", activation);
     case OpKind::DepthToSpace: return strf("zethus_depth_to_space_%s_f32", activation);
-    case OpKind::Conv: return strf("zethus_conv_%s_%s", activation, vector_name(p));
-    case OpKind::ConvTranspose: return strf("zethus_conv_transpose_%s_%s", activation, vector_name(p));
+    case OpKind::Conv: return matrix_cores ? std::string("zethus_conv_mma_bf16_bf16") : strf("zethus_conv_%s_%s", activation, vector_name(p));
+    case OpKind::ConvTranspose:
+      return matrix_cores ? std::string("zethus_conv_transpose_mma_bf16_bf16") : strf("zethus_conv_transpose_%s_%s", activation, vector_name(p));
     case OpKind::Snake: return strf("zethus_snake_%s_%s", activation, vector_name(p));
     case OpKind::Clamp: return strf("zethus_clamp_%s_f32", activation);
     case OpKind::Mul: return strf("zethus_mul_%s_f32", activation);
@@ -214,7 +243,8 @@ class CudaOpRunner final : public backend::OpRunner {
     }
 
     auto& ctx = static_cast<CudaContext&>(base);
-    auto function = ctx.kernel(ops_device_images(), kernel_name(p));
+    const bool matrix_cores = conv_uses_matrix_cores(p, o);
+    auto function = ctx.kernel(ops_device_images(), kernel_name(p, matrix_cores));
     if (!function) return std::move(function).take_error();
 
     const std::uint32_t rows = static_cast<std::uint32_t>(p.rows);
@@ -312,8 +342,8 @@ class CudaOpRunner final : public backend::OpRunner {
         args.cin_group = u32(g.channels_in / g.groups);
         args.cout_group = u32(g.channels_out / g.groups);
         args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
-        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, kConvTileM));
-        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, kConvTileN));
+        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, matrix_cores ? kConvMmaTileM : kConvTileM));
+        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, matrix_cores ? kConvMmaTileN : kConvTileN));
         const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
       }
@@ -341,8 +371,8 @@ class CudaOpRunner final : public backend::OpRunner {
         args.cin_group = u32(g.channels_in / g.groups);
         args.cout_group = u32(g.channels_out / g.groups);
         args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
-        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, kConvTileM));
-        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, kConvTileN));
+        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, matrix_cores ? kConvMmaTileM : kConvTileM));
+        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, matrix_cores ? kConvMmaTileN : kConvTileN));
         const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
       }

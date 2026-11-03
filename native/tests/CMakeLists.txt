@@ -801,6 +801,40 @@ if(ZETHUS_ENABLE_CUDA)
       GPU
       TIMEOUT 900)
 
+  # What the cuBLAS runner reaches on the card by element type and shape (printed, not a gate): the linear layers of the LTX route, the batched
+  # products of composed attention, and the peaks. A kernel written beside the library (the convolution, the attention) is set against it.
+  zethus_add_test(cuda_gemm_bench_test
+      SOURCES backends/cuda_gemm_bench_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 600)
+
+  # The matrix-core CONV and CONV_TRANSPOSE (bf16, channels in multiples of 8): the geometries the kernel has to carry against the shared
+  # operation oracle (tile edges, strides, dilations, groups, padding, the transposed layers, unaligned and guarded operands), and a printed
+  # comparison with the float32 kernels on the layers of the video decoder (speed, and how far apart the two results are).
+  zethus_add_test(cuda_conv_mma_test
+      SOURCES backends/cuda_conv_mma_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # The graph-level device tests of the LTX 2.5 components, ported from the HIP lane's ltx25_<name>_hip_test.cpp (the plugin they load and the
+  # names changed; the shared golden harnesses and their stated tolerances are the same files): the real checkpoint on the CUDA plugin, judged
+  # against the engine's own golden tensors (regenerated on the CPU: native/tools/ltx_<name>_golden.py writes them under Temp/golden/, not
+  # committed). Skipped (exit 77) without the lease, the checkpoint or the golden file.
+  foreach(cuda_golden vocoder audio_vae video_vae upscaler)
+    zethus_add_test(cuda_ltx25_${cuda_golden}_test
+        SOURCES models/cuda_ltx25_${cuda_golden}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 3600)
+  endforeach()
+
   # The distilled LTX 2.5 route end to end on the card: real int8 checkpoints, synthetic staged text (the encoder runs outside the core), the
   # transformer streamed through the copy stream. A bring-up run, not a quality claim: no reference exists for synthetic conditioning. The size
   # is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.

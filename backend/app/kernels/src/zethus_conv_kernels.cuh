@@ -16,6 +16,13 @@
 //                   worked out once per tap and not once per element. Any geometry the ABI allows runs here: strides, dilations,
 //                   groups, asymmetric padding, replicated or zero padding per axis, any channel count (a chunk or a tile that
 //                   runs past the channels is zero filled).
+//
+// CONV and CONV_TRANSPOSE with bf16 activations, filter and bias also have a second implementation at the end of this file, on the matrix cores
+// (mma.sync m16n8k16, float32 accumulate): a 128 x 128 x 32 block tile, three-stage cp.async pipeline, ldmatrix fragments. The runner picks it
+// when the per-group channel counts are multiples of 8 and the buffers are aligned (zethus_ops_cuda.cpp, conv_uses_matrix_cores) and keeps the
+// float32 kernels above for everything else; ZETHUS_CONV_KERNEL=float32 forces them. The ABI leaves the order of accumulation to the backend
+// (backend.h, CONV: "the order of accumulation is the backend's"), so the two differ in the last bit of some elements and each is within the
+// shared conformance tolerance of the exact result (cuda_conv_mma_test sweeps the geometries against a double-precision oracle).
 #include "zethus_conv_args.h"
 
 namespace {
@@ -338,3 +345,252 @@ __device__ __forceinline__ void conv_transpose_tiled(const ZethusConvArgs& a) {
   ZETHUS_KERNEL void zethus_conv_transpose_##an##_##wn(ZethusConvArgs args) { conv_transpose_tiled<A, W>(args); }
 
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_CONV_TRANSPOSE)
+
+// ------------------------------------------------------------------------------ CONV and CONV_TRANSPOSE on the matrix cores (bf16)
+//
+// The same implicit GEMM as conv_tiled and conv_transpose_tiled, run on the tensor cores: mma.sync m16n8k16 with bf16 operands and a
+// float32 accumulator, which is what the ABI asks of CONV ("products are float32 and so is the sum, or wider; the order of accumulation is
+// the backend's"). The bias joins the float32 sum and the element is rounded once to bf16 at the store, exactly as the float32 kernels do;
+// what differs is the order in which the products are added, so a result can differ from the float32 kernel's in the last bit of a float32
+// sum and, rarely, in the last bit of the bf16 it rounds to. The conformance suite judges it with the same tolerance as the other kernel.
+//
+//   Block tile   128 positions x 128 output channels of one group, 32 input channels deep per step (inside one tap), 8 warps of 64 x 32.
+//   Pipeline     three stages of cp.async (16 bytes at a time, L2 only): while a stage is multiplied the next two are on their way. The
+//                gather zero fills a piece that is padding, a piece past the channels and a row past the last position (src-size 0).
+//   Shared       both tiles are stored with an XOR swizzle so that ldmatrix reads 8 rows without a bank conflict. 48 KB, two blocks an SM.
+//   Operands     bf16 activations, filter and bias; every group has a multiple of 8 input and of 8 output channels (a 16-byte piece of a
+//                row is then whole), and the runner has checked that x and the filter are 16-byte aligned and y 4-byte aligned. Any other
+//                request runs the float32 kernels above, which take every geometry; the strides, dilations, groups, padding and
+//                replication of the ABI are all here, since the gather is the float32 kernels' own (conv_input_row, transpose_input_row).
+//   CONV         the filter is [cout, tap, cin of the group]: a column's depth is contiguous, so the B tile is stored [column][k] and
+//                ldmatrix reads it as it is.
+//   CONV_TRANSPOSE  the filter is [cin, tap, cout of the group]: a row of the filter is the columns, contiguous, so the B tile is stored
+//                [k][column] and ldmatrix.trans turns it into the fragment the matrix core wants.
+namespace {
+
+constexpr uint32_t kMmaTileM = 128;                              // output positions per block
+constexpr uint32_t kMmaTileN = 128;                              // output channels per block
+constexpr uint32_t kMmaTileK = 32;                               // input channels per step
+constexpr uint32_t kMmaStages = 3;                               // cp.async stages in flight
+constexpr uint32_t kMmaTileBytes = kMmaTileM * kMmaTileK * 2u;  // one operand tile of one stage: 8,192 bytes
+static_assert(kThreads == 256, "the loaders and the warp layout below are written for 8 warps");
+static_assert(kMmaTileM == kMmaTileN, "the A and the B tile are the same size");
+
+__device__ __forceinline__ uint32_t shared_address(const void* pointer) {
+  return static_cast<uint32_t>(__cvta_generic_to_shared(pointer));
+}
+
+// 16 bytes from global to shared; a piece that is not valid is filled with zeros (src-size 0 reads nothing).
+__device__ __forceinline__ void copy_piece_async(uint32_t destination, const void* source, bool valid) {
+  const uint32_t bytes = valid ? 16u : 0u;
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(destination), "l"(source), "r"(bytes) : "memory");
+}
+
+__device__ __forceinline__ void copy_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+
+template <int kPending>
+__device__ __forceinline__ void copy_wait() {
+  asm volatile("cp.async.wait_group %0;\n" ::"n"(kPending) : "memory");
+}
+
+// Four 8x8 matrices of 16-bit values from shared memory: each lane gives the address of one row of one matrix (lanes 0-7 the rows of the
+// first, 8-15 of the second, ...) and takes the fragment element of its own.
+__device__ __forceinline__ void load_matrices(uint32_t (&r)[4], uint32_t address) {
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
+               : "r"(address));
+}
+
+__device__ __forceinline__ void load_matrices_transposed(uint32_t (&r)[4], uint32_t address) {
+  asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\n"
+               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
+               : "r"(address));
+}
+
+// c += a * b for one 16 x 8 x 16 product: bf16 operands, float32 accumulator.
+__device__ __forceinline__ void multiply_accumulate(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
+               : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+
+template <bool kTranspose>
+__device__ __forceinline__ void conv_mma_bf16(const ZethusConvArgs& a) {
+  __shared__ __attribute__((aligned(128))) uint8_t stage_memory[kMmaStages * 2u * kMmaTileBytes];  // [stage][A tile, B tile]
+
+  const uint32_t block = blockIdx.x;
+  const uint32_t tile_n = block % a.tiles_n;
+  const uint32_t rest = block / a.tiles_n;
+  const uint32_t tile_m = rest % a.tiles_m;
+  const uint32_t group = rest / a.tiles_m;
+
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp = tid >> 5;
+  const uint32_t lane = tid & 31u;
+  const uint32_t warp_m = warp & 1u;  // this warp's rows: 64 * warp_m ...
+  const uint32_t warp_n = warp >> 1;  // and columns: 32 * warp_n ...
+
+  const uint32_t taps = a.kernel[0] * a.kernel[1] * a.kernel[2];
+  const uint32_t cin_group = a.cin_group;
+  const uint32_t chunks = (cin_group + kMmaTileK - 1u) / kMmaTileK;  // steps in one tap
+  const uint32_t steps = taps * chunks;
+  const uint32_t row_base = tile_m * kMmaTileM;
+  const uint32_t column_base = tile_n * kMmaTileN;  // within the group's output channels
+  const uint32_t group_in = group * cin_group;
+  const uint32_t group_out = group * a.cout_group;
+  const uint16_t* x = static_cast<const uint16_t*>(a.x);
+  const uint16_t* weight = static_cast<const uint16_t*>(a.weight);
+
+  // Loading. A thread gathers two 16-byte pieces of the A tile (rows load_row and load_row + 64, piece load_piece of the 4 that make a
+  // 32-channel row) and two of the B tile: for CONV the same layout, for CONV_TRANSPOSE channel k = filter_row (and + 16), piece
+  // filter_piece of the 16 that make 128 columns.
+  const uint32_t load_piece = tid & 3u;
+  const uint32_t load_row = tid >> 2;
+  const uint32_t filter_piece = tid & 15u;
+  const uint32_t filter_row = tid >> 4;
+
+  int32_t row_o0[2], row_o1[2], row_o2[2];
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t m = row_base + load_row + 64u * i;
+    if (m < a.positions) {
+      row_o2[i] = static_cast<int32_t>(m % a.out_extent[2]);
+      const uint32_t r = m / a.out_extent[2];
+      row_o1[i] = static_cast<int32_t>(r % a.out_extent[1]);
+      row_o0[i] = static_cast<int32_t>(r / a.out_extent[1]);
+    } else {
+      row_o0[i] = row_o1[i] = row_o2[i] = -1;  // a row past the last position
+    }
+  }
+
+  const uint32_t tiles_base = shared_address(stage_memory);
+
+  auto load_step = [&](uint32_t stage, uint32_t step) {
+    const uint32_t tap = step / chunks;
+    const uint32_t ci0 = (step - tap * chunks) * kMmaTileK;  // the first input channel of this step
+    const int32_t k2 = static_cast<int32_t>(tap % a.kernel[2]);
+    const int32_t k1 = static_cast<int32_t>((tap / a.kernel[2]) % a.kernel[1]);
+    const int32_t k0 = static_cast<int32_t>(tap / (a.kernel[2] * a.kernel[1]));
+    const uint32_t a_tile = tiles_base + stage * 2u * kMmaTileBytes;
+    const uint32_t b_tile = a_tile + kMmaTileBytes;
+
+    const uint32_t ci = ci0 + load_piece * 8u;
+    for (uint32_t i = 0; i < 2; ++i) {
+      int32_t source = -1;
+      if (row_o0[i] >= 0) {
+        source = kTranspose ? transpose_input_row(a, row_o0[i], row_o1[i], row_o2[i], k0, k1, k2)
+                            : conv_input_row(a, row_o0[i], row_o1[i], row_o2[i], k0, k1, k2);
+      }
+      const bool valid = source >= 0 && ci < cin_group;
+      const uint16_t* from = valid ? x + (static_cast<size_t>(static_cast<uint32_t>(source)) + group_in + ci) : x;
+      const uint32_t row = load_row + 64u * i;
+      copy_piece_async(a_tile + row * 64u + ((load_piece ^ ((row >> 1) & 3u)) << 4), from, valid);
+    }
+
+    if (!kTranspose) {
+      for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t row = load_row + 64u * i;  // the output channel within the tile
+        const uint32_t column = column_base + row;
+        const bool valid = column < a.cout_group && ci < cin_group;
+        const uint16_t* from =
+            valid ? weight + ((static_cast<size_t>(group_out + column) * taps + tap) * cin_group + ci) : weight;
+        copy_piece_async(b_tile + row * 64u + ((load_piece ^ ((row >> 1) & 3u)) << 4), from, valid);
+      }
+    } else {
+      const uint32_t column = column_base + filter_piece * 8u;
+      for (uint32_t i = 0; i < 2; ++i) {
+        const uint32_t k = filter_row + 16u * i;  // the input channel within the step
+        const uint32_t channel = ci0 + k;
+        const bool valid = channel < cin_group && column < a.cout_group;
+        const uint16_t* from =
+            valid ? weight + ((static_cast<size_t>(group_in + channel) * taps + tap) * a.cout_group + column) : weight;
+        copy_piece_async(b_tile + k * 256u + ((filter_piece ^ (k & 7u)) << 4), from, valid);
+      }
+    }
+  };
+
+  // Computing: the warp's 64 x 32 tile is 4 x 4 products of 16 x 8, two 16-deep halves a step.
+  float acc[4][4][4];
+  for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t j = 0; j < 4; ++j) {
+      for (uint32_t e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
+    }
+  }
+  const uint32_t matrix = lane >> 3;    // which of the four matrices of an ldmatrix this lane addresses a row of
+  const uint32_t matrix_row = lane & 7;  // and which row of it
+
+  auto multiply_step = [&](uint32_t stage) {
+    const uint32_t a_tile = tiles_base + stage * 2u * kMmaTileBytes;
+    const uint32_t b_tile = a_tile + kMmaTileBytes;
+    for (uint32_t half = 0; half < 2; ++half) {
+      uint32_t fa[4][4];
+      uint32_t fb[4][2];
+      for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t row = 64u * warp_m + 16u * i + (matrix & 1u) * 8u + matrix_row;
+        const uint32_t piece = 2u * half + (matrix >> 1);
+        load_matrices(fa[i], a_tile + row * 64u + ((piece ^ ((row >> 1) & 3u)) << 4));
+      }
+      for (uint32_t pair = 0; pair < 2; ++pair) {  // two 8-column tiles at a time
+        uint32_t r[4];
+        if (!kTranspose) {
+          const uint32_t column = 32u * warp_n + 16u * pair + (matrix >> 1) * 8u + matrix_row;
+          const uint32_t piece = 2u * half + (matrix & 1u);
+          load_matrices(r, b_tile + column * 64u + ((piece ^ ((column >> 1) & 3u)) << 4));
+        } else {
+          const uint32_t k = 16u * half + (matrix & 1u) * 8u + matrix_row;
+          const uint32_t piece = 4u * warp_n + 2u * pair + (matrix >> 1);
+          load_matrices_transposed(r, b_tile + k * 256u + ((piece ^ (k & 7u)) << 4));
+        }
+        fb[2 * pair][0] = r[0];
+        fb[2 * pair][1] = r[1];
+        fb[2 * pair + 1][0] = r[2];
+        fb[2 * pair + 1][1] = r[3];
+      }
+      for (uint32_t i = 0; i < 4; ++i) {
+        for (uint32_t j = 0; j < 4; ++j) multiply_accumulate(acc[i][j], fa[i], fb[j][0], fb[j][1]);
+      }
+    }
+  };
+
+  for (uint32_t s = 0; s + 1 < kMmaStages; ++s) {
+    if (s < steps) load_step(s, s);
+    copy_commit();
+  }
+  for (uint32_t step = 0; step < steps; ++step) {
+    copy_wait<kMmaStages - 2>();  // this step's stage has arrived
+    __syncthreads();              // and every warp has finished the step before it, whose stage the next load takes over
+    const uint32_t next = step + kMmaStages - 1;
+    if (next < steps) load_step(next % kMmaStages, next);
+    copy_commit();
+    multiply_step(step % kMmaStages);
+  }
+
+  // One rounding to bf16 per element, bias included. A thread holds pairs of adjacent columns, so the store is one 32-bit word.
+  uint16_t* y = static_cast<uint16_t*>(a.y);
+  for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t half = 0; half < 2; ++half) {
+      const uint32_t m = row_base + 64u * warp_m + 16u * i + (lane >> 2) + 8u * half;
+      if (m >= a.positions) continue;
+      for (uint32_t j = 0; j < 4; ++j) {
+        const uint32_t column = column_base + 32u * warp_n + 8u * j + 2u * (lane & 3u);
+        if (column >= a.cout_group) continue;  // cout_group is a multiple of 8, so the pair is whole
+        float v0 = acc[i][j][2 * half];
+        float v1 = acc[i][j][2 * half + 1];
+        if (a.bias != nullptr) {
+          v0 += BF16::load(a.bias, group_out + column);
+          v1 += BF16::load(a.bias, group_out + column + 1u);
+        }
+        const uint32_t packed = static_cast<uint32_t>(round_bf16(v0)) | (static_cast<uint32_t>(round_bf16(v1)) << 16);
+        *reinterpret_cast<uint32_t*>(y + (static_cast<size_t>(m) * a.cout + group_out + column)) = packed;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+// CONV and CONV_TRANSPOSE on the matrix cores: zethus_conv_mma_bf16_bf16 and zethus_conv_transpose_mma_bf16_bf16. The grid is
+// tiles_m x tiles_n x groups blocks of 128 x 128 (the runner works the tile counts out for this tile, not the float32 kernels').
+#define ZETHUS_KERNEL_MMA extern "C" __global__ __launch_bounds__(256, 2)
+
+ZETHUS_KERNEL_MMA void zethus_conv_mma_bf16_bf16(ZethusConvArgs args) { conv_mma_bf16<false>(args); }
+ZETHUS_KERNEL_MMA void zethus_conv_transpose_mma_bf16_bf16(ZethusConvArgs args) { conv_mma_bf16<true>(args); }
