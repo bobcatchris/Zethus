@@ -44,6 +44,18 @@ class CudaContext final : public backend::DeviceContext {
   // difference between this count and what nvidia-smi shows), and any pinned host memory.
   Result<backend::DeviceMemoryStats> memory_stats() override;
 
+  // ABI 1.10: copies on a second stream that run while the compute stream computes. The source goes through a ring of pinned staging slots
+  // owned by the context (so the caller's pointer is free when the call returns, and the pinned memory stays bounded at 64 MiB), and the
+  // host waits only when every slot is still being read by the DMA engine. The copies share the slots: a copy is staged behind the one
+  // before it in the slot being filled, and a copy larger than the room left is split so that every slot goes to the DMA engine full (a
+  // streamed block of the checkpoint is a hundred small tensors between its matrices; a slot and an event for each of them would move it at
+  // well under the link's rate). The rules around the calls (a mark that was never returned, use after an unfenced upload, overwrite after
+  // use) are the adapter's, for every backend alike; what is here is the ordering the second stream owes them. synchronize(), download(),
+  // release() and the destructor wait for the copy stream too: when they return nothing is in flight.
+  Status mark(std::uint64_t token) override;
+  Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override;
+  Status fence_uploads() override;
+
   // For the GEMM runner.
   const CudaRuntime& runtime() const noexcept { return cuda_; }
   cudaStream_t stream() const noexcept { return stream_; }
@@ -81,6 +93,33 @@ class CudaContext final : public backend::DeviceContext {
   Result<std::string> architecture();
   Result<CUmodule> load_device_image(std::span<const DeviceImage> images);
 
+  // Creates the copy stream, the staging ring and the fence events the first time an asynchronous upload needs them. All or nothing.
+  Status ensure_copy_path();
+  // Waits for the copy stream (when there is one) and forgets which staging slots were in flight.
+  Status drain_copy_stream();
+  // Closes the slot being filled (an event behind every copy queued so far, which includes each copy that reads it) and opens the next one,
+  // waiting for the DMA engine to be done with that slot's last use first.
+  Status open_next_staging_slot();
+  void destroy_copy_path() noexcept;
+  void destroy_mark_events() noexcept;
+
+  static constexpr std::size_t kStagingSlots = 4;
+  static constexpr std::uint64_t kStagingSlotBytes = 16ULL * 1024ULL * 1024ULL;  // 64 MiB of pinned host memory in all
+  static constexpr std::uint64_t kStagingAlign = 256;                            // every staged copy starts at a multiple of this
+  static constexpr std::uint64_t kStagingMinRoom = 4096;                         // a slot with less room than this is full
+  static constexpr std::uint64_t kStagingWholeBelow = 1ULL << 20;                // a copy this small is never split over two slots
+  static constexpr std::size_t kMarkMemory = 64;                                 // the ABI promises the last 64 marks; one event each
+
+  struct StagingSlot {
+    void* host{nullptr};
+    cudaEvent_t done{nullptr};  // recorded on the copy stream when the slot was closed: behind every copy that reads `host`
+    bool in_flight{false};      // closed, and its last use may still be read by the DMA engine
+  };
+  struct MarkEvent {
+    std::uint64_t token{0};
+    cudaEvent_t event{nullptr};  // recorded on the compute stream when the token was taken
+  };
+
   // ABI 1.16's counter, incremented where the memory is obtained and given back (allocate / release).
   void count_allocated(std::uint64_t bytes);
   void count_released(std::uint64_t bytes);
@@ -94,6 +133,16 @@ class CudaContext final : public backend::DeviceContext {
   const CudaRuntime& cuda_;
   std::int32_t ordinal_;
   cudaStream_t stream_{nullptr};
+  // ABI 1.10 (all null / empty until the first asynchronous upload, except the mark events, which are made as marks are taken).
+  cudaStream_t copy_stream_{nullptr};
+  StagingSlot staging_[kStagingSlots];
+  std::size_t open_slot_{0};          // the slot the next copy is staged into
+  std::uint64_t open_fill_{0};        // how much of it already holds staged copies
+  bool staging_open_{false};          // false until the first copy: the slot has not been opened (and waited for) yet
+  std::uint64_t waited_mark_{0};      // the mark the copy stream was last made to wait for: later copies behind it need no second wait
+  cudaEvent_t fence_event_{nullptr};  // recorded on the copy stream by fence_uploads, waited for by the compute stream
+  cudaEvent_t tail_event_{nullptr};   // an event for a mark the context has forgotten: everything queued so far
+  MarkEvent mark_events_[kMarkMemory];  // indexed by token % kMarkMemory
   CublasHandle cublas_{};
   const CudaDriver* driver_{nullptr};               // set with the first loaded image
   std::string architecture_;

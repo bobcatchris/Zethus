@@ -791,6 +791,15 @@ if(ZETHUS_ENABLE_CUDA)
       DEPENDS zethus_backend_cuda zethus_backend_mock
       GPU
       TIMEOUT 300)
+
+  # ABI 1.10 on the card: the copy stream's ordering against the compute (the copy waits for the mark's work, bit for bit), the staging ring's
+  # turnover, and what the overlap buys. Port of hip_async_upload_test.cpp; the product it overlaps with is cuBLAS's int8 GemmEx.
+  zethus_add_test(cuda_async_upload_test
+      SOURCES backends/cuda_async_upload_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
 endif()
 
 # ---- the LTX 2.5 block ---------------------------------------------------------------------------

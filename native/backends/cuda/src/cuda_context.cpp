@@ -50,6 +50,8 @@ CudaContext::~CudaContext() {
   if (stream_ == nullptr) return;
   (void)cuda_.set_device(ordinal_);
   (void)cuda_.stream_synchronize(stream_);  // a loaded module may not be unloaded under a kernel that is still running
+  destroy_copy_path();                      // waits for every copy still in flight first (ABI 1.10: context_destroy waits for every copy)
+  destroy_mark_events();
   if (driver_ != nullptr) {
     for (auto& [key, image] : images_) {
       if (image.module != nullptr) (void)driver_->module_unload(image.module);
@@ -248,7 +250,7 @@ Status CudaContext::synchronize() {
   if (const cudaError_t e = cuda_.stream_synchronize(stream_); e != cudaSuccess) {
     return cuda_failure(cuda_, e, "cudaStreamSynchronize");
   }
-  return {};
+  return drain_copy_stream();  // ABI 1.10: when a synchronize returns, nothing is in flight
 }
 
 Result<void*> CudaContext::allocate(std::uint64_t bytes) {
@@ -269,6 +271,9 @@ Result<void*> CudaContext::allocate(std::uint64_t bytes) {
 
 Status CudaContext::release(void* device_ptr) {
   if (Status current = make_current(); !current.ok()) return current;
+  // ABI 1.10: a buffer freed with a copy still in flight into it waits for the copy. cudaFree synchronizes the device and so would wait
+  // too, but that is the runtime's habit and not the contract, and a plugin that moved to stream-ordered frees would lose it silently.
+  if (Status drained = drain_copy_stream(); !drained.ok()) return drained;
   // The size is remembered next to the pointer, so the live total comes down by what went up: a caller's release needs no size, and the
   // bookkeeping cannot drift on a mismatch between the two.
   const auto size = allocated_sizes_.find(device_ptr);
@@ -327,7 +332,176 @@ Status CudaContext::download(void* host_dst, const void* device_src, std::uint64
   if (const cudaError_t e = cuda_.stream_synchronize(stream_); e != cudaSuccess) {
     return cuda_failure(cuda_, e, "cudaStreamSynchronize");
   }
+  return drain_copy_stream();  // ABI 1.10: when a download returns, nothing is in flight
+}
+
+// ------------------------------------------------------------------------- ABI 1.10: uploads that overlap the compute
+
+Status CudaContext::mark(std::uint64_t token) {
+  if (Status current = make_current(); !current.ok()) return current;
+  MarkEvent& slot = mark_events_[token % kMarkMemory];
+  if (slot.event == nullptr) {
+    if (const cudaError_t e = cuda_.event_create_with_flags(&slot.event, cudaEventDisableTiming); e != cudaSuccess) {
+      slot.event = nullptr;
+      return cuda_failure(cuda_, e, "cudaEventCreateWithFlags");
+    }
+  }
+  // The slot of the token 64 earlier is reused: a wait that was already queued on the old record keeps the state it was queued with (a
+  // stream waits for the record that was the latest when cudaStreamWaitEvent was called).
+  if (const cudaError_t e = cuda_.event_record(slot.event, stream_); e != cudaSuccess) return cuda_failure(cuda_, e, "cudaEventRecord");
+  slot.token = token;
   return {};
+}
+
+Status CudaContext::ensure_copy_path() {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (copy_stream_ != nullptr) return {};
+  // Everything or nothing: a failed first call leaves no half made ring behind.
+  const auto fail = [&](cudaError_t e, const char* entry_point) {
+    destroy_copy_path();
+    return cuda_failure(cuda_, e, entry_point);
+  };
+  if (const cudaError_t e = cuda_.stream_create_with_flags(&copy_stream_, cudaStreamNonBlocking); e != cudaSuccess) {
+    copy_stream_ = nullptr;
+    return cuda_failure(cuda_, e, "cudaStreamCreateWithFlags");
+  }
+  for (StagingSlot& slot : staging_) {
+    if (const cudaError_t e = cuda_.host_alloc(&slot.host, static_cast<std::size_t>(kStagingSlotBytes), cudaHostAllocDefault);
+        e != cudaSuccess) {
+      slot.host = nullptr;
+      return fail(e, "cudaHostAlloc");
+    }
+    if (const cudaError_t e = cuda_.event_create_with_flags(&slot.done, cudaEventDisableTiming); e != cudaSuccess) {
+      slot.done = nullptr;
+      return fail(e, "cudaEventCreateWithFlags");
+    }
+  }
+  for (cudaEvent_t* event : {&fence_event_, &tail_event_}) {
+    if (const cudaError_t e = cuda_.event_create_with_flags(event, cudaEventDisableTiming); e != cudaSuccess) {
+      *event = nullptr;
+      return fail(e, "cudaEventCreateWithFlags");
+    }
+  }
+  open_slot_ = 0;
+  open_fill_ = 0;
+  staging_open_ = false;
+  waited_mark_ = 0;
+  return {};
+}
+
+Status CudaContext::open_next_staging_slot() {
+  if (staging_open_) {
+    // Closing the slot being filled: the event goes behind every copy queued on the copy stream so far, which includes each copy that reads it.
+    StagingSlot& closing = staging_[open_slot_];
+    if (const cudaError_t e = cuda_.event_record(closing.done, copy_stream_); e != cudaSuccess) {
+      return cuda_failure(cuda_, e, "cudaEventRecord");
+    }
+    closing.in_flight = true;
+    open_slot_ = (open_slot_ + 1) % kStagingSlots;
+  }
+  StagingSlot& slot = staging_[open_slot_];
+  // The DMA engine may still be reading this slot for copies queued a ring ago: the host is the one thing here that waits.
+  if (slot.in_flight) {
+    if (const cudaError_t e = cuda_.event_synchronize(slot.done); e != cudaSuccess) return cuda_failure(cuda_, e, "cudaEventSynchronize");
+    slot.in_flight = false;
+  }
+  open_fill_ = 0;
+  staging_open_ = true;
+  return {};
+}
+
+Status CudaContext::upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) {
+  if (Status s = ensure_copy_path(); !s.ok()) return s;
+  // One wait on a mark covers every copy queued behind it, and a streamed block's hundred copies all name the same mark.
+  if (after_mark != 0 && after_mark != waited_mark_) {
+    cudaEvent_t wait_on = nullptr;
+    const MarkEvent& known = mark_events_[after_mark % kMarkMemory];
+    const bool remembered = known.token == after_mark && known.event != nullptr;
+    if (remembered) {
+      wait_on = known.event;
+    } else {
+      // A mark this context has forgotten stands for at least nothing: wait for everything queued on the compute stream so far, which is
+      // more than it stood for and so is safe (the ABI: an older token is still honoured, and counts as 0 for the rules).
+      if (const cudaError_t e = cuda_.event_record(tail_event_, stream_); e != cudaSuccess) return cuda_failure(cuda_, e, "cudaEventRecord");
+      wait_on = tail_event_;
+    }
+    if (const cudaError_t e = cuda_.stream_wait_event(copy_stream_, wait_on, 0); e != cudaSuccess) {
+      return cuda_failure(cuda_, e, "cudaStreamWaitEvent");
+    }
+    waited_mark_ = remembered ? after_mark : 0;
+  }
+  auto* dst = static_cast<std::byte*>(device_dst);
+  const auto* src = static_cast<const std::byte*>(host_src);
+  std::uint64_t done = 0;
+  while (done < bytes) {
+    const std::uint64_t left = bytes - done;
+    std::uint64_t room = staging_open_ ? kStagingSlotBytes - open_fill_ : 0;
+    // A slot with next to no room is full; a small copy that does not fit goes whole into the next slot; a large one fills what is left of
+    // this slot and goes on in the next, so that every slot is full when the DMA engine gets it.
+    if (!staging_open_ || room < kStagingMinRoom || (left <= kStagingWholeBelow && left > room)) {
+      if (Status s = open_next_staging_slot(); !s.ok()) return s;
+      room = kStagingSlotBytes;
+    }
+    const std::uint64_t piece = std::min(room, left);
+    auto* staged = static_cast<std::byte*>(staging_[open_slot_].host) + open_fill_;
+    std::memcpy(staged, src + done, static_cast<std::size_t>(piece));
+    if (const cudaError_t e = cuda_.memcpy_async(dst + done, staged, static_cast<std::size_t>(piece), cudaMemcpyHostToDevice, copy_stream_);
+        e != cudaSuccess) {
+      return cuda_failure(cuda_, e, "cudaMemcpyAsync");
+    }
+    // The next copy starts on a boundary of its own; the staged bytes of this one stay where they are until the slot is closed, read by the
+    // DMA engine and waited for.
+    open_fill_ = std::min(kStagingSlotBytes, (open_fill_ + piece + kStagingAlign - 1) / kStagingAlign * kStagingAlign);
+    done += piece;
+  }
+  return {};
+}
+
+Status CudaContext::fence_uploads() {
+  if (copy_stream_ == nullptr) return {};  // no asynchronous upload was ever queued
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const cudaError_t e = cuda_.event_record(fence_event_, copy_stream_); e != cudaSuccess) return cuda_failure(cuda_, e, "cudaEventRecord");
+  if (const cudaError_t e = cuda_.stream_wait_event(stream_, fence_event_, 0); e != cudaSuccess) {
+    return cuda_failure(cuda_, e, "cudaStreamWaitEvent");
+  }
+  return {};
+}
+
+Status CudaContext::drain_copy_stream() {
+  if (copy_stream_ == nullptr) return {};
+  if (const cudaError_t e = cuda_.stream_synchronize(copy_stream_); e != cudaSuccess) {
+    return cuda_failure(cuda_, e, "cudaStreamSynchronize");
+  }
+  // Nothing is in flight: no slot is being read, and the one being filled starts over.
+  for (StagingSlot& slot : staging_) slot.in_flight = false;
+  open_fill_ = 0;
+  return {};
+}
+
+void CudaContext::destroy_copy_path() noexcept {
+  if (copy_stream_ != nullptr) (void)cuda_.stream_synchronize(copy_stream_);  // the pinned slots are freed only after the DMA is done with them
+  for (cudaEvent_t* event : {&fence_event_, &tail_event_}) {
+    if (*event != nullptr) (void)cuda_.event_destroy(*event);
+    *event = nullptr;
+  }
+  for (StagingSlot& slot : staging_) {
+    if (slot.done != nullptr) (void)cuda_.event_destroy(slot.done);
+    if (slot.host != nullptr) (void)cuda_.free_host(slot.host);
+    slot = StagingSlot{};
+  }
+  if (copy_stream_ != nullptr) (void)cuda_.stream_destroy(copy_stream_);
+  copy_stream_ = nullptr;
+  open_slot_ = 0;
+  open_fill_ = 0;
+  staging_open_ = false;
+  waited_mark_ = 0;
+}
+
+void CudaContext::destroy_mark_events() noexcept {
+  for (MarkEvent& slot : mark_events_) {
+    if (slot.event != nullptr) (void)cuda_.event_destroy(slot.event);
+    slot = MarkEvent{};
+  }
 }
 
 }  // namespace zethus::cuda

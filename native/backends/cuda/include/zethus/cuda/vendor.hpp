@@ -45,6 +45,14 @@ struct CudaRuntime {
   cudaError_t (*stream_create_with_flags)(cudaStream_t*, unsigned int) = nullptr;
   cudaError_t (*stream_destroy)(cudaStream_t) = nullptr;
   cudaError_t (*stream_synchronize)(cudaStream_t) = nullptr;
+  // ABI 1.10 (the copy stream, its staging ring and the events that order it against the compute stream).
+  cudaError_t (*stream_wait_event)(cudaStream_t, cudaEvent_t, unsigned int) = nullptr;
+  cudaError_t (*event_create_with_flags)(cudaEvent_t*, unsigned int) = nullptr;
+  cudaError_t (*event_record)(cudaEvent_t, cudaStream_t) = nullptr;
+  cudaError_t (*event_synchronize)(cudaEvent_t) = nullptr;
+  cudaError_t (*event_destroy)(cudaEvent_t) = nullptr;
+  cudaError_t (*host_alloc)(void**, std::size_t, unsigned int) = nullptr;
+  cudaError_t (*free_host)(void*) = nullptr;
   cudaError_t (*malloc)(void**, std::size_t) = nullptr;
   cudaError_t (*free)(void*) = nullptr;
   cudaError_t (*memcpy_async)(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t) = nullptr;

@@ -18,6 +18,7 @@
 #include <string>
 #include <system_error>
 
+#include "async_upload_conformance.hpp"
 #include "gemm_conformance_cases.hpp"
 #include "ops_conformance.hpp"
 #include "vendor_modules.hpp"
@@ -92,6 +93,9 @@ ZT_CONFORMANCE_INT32_CASES(ZT_CUDA_STATIC_CASE)
 // The ABI operations: the shared static rules (what a descriptor must say to be accepted, refused or unsupported, and that a dead
 // context is an InvalidHandle), none of it needing a device.
 ZT_CONFORMANCE_OP_STATIC_CASES(ZT_CUDA_STATIC_CASE)
+
+// ABI 1.10: the table carries the three upload entries (the rules around them need a context: cuda_gpu_test).
+ZT_CONFORMANCE_ASYNC_STATIC_CASES(ZT_CUDA_STATIC_CASE)
 
 // ---------------------------------------------------------------------------------------------- what the kernels cover
 

@@ -14,6 +14,7 @@
 // an empty directory, not this one.
 #include <string>
 
+#include "async_upload_conformance.hpp"
 #include "gemm_conformance_cases.hpp"
 #include "ops_conformance.hpp"
 
@@ -50,6 +51,15 @@ ZT_CONFORMANCE_DEVICE_CASES(ZT_CUDA_DEVICE_CASE)
     ::zethus::conformance::name(f);                                                                 \
   }
 ZT_CONFORMANCE_OP_DEVICE_CASES(ZT_CUDA_OP_DEVICE_CASE)
+
+// ABI 1.10, uploads that overlap the compute: the rules around them and the data movement of the copy stream and the staging ring (a single
+// call of 72 MiB goes through a 64 MiB ring).
+#define ZT_CUDA_ASYNC_DEVICE_CASE(name)                                                             \
+  ZT_TEST(cuda_device_async, name) {                                                                \
+    ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), true);   \
+    ::zethus::conformance::name(f);                                                                 \
+  }
+ZT_CONFORMANCE_ASYNC_DEVICE_CASES(ZT_CUDA_ASYNC_DEVICE_CASE)
 
 // ----------------------------------------------------------------------------------------- the real device
 

@@ -142,6 +142,13 @@ Result<const CudaRuntime*> load_cuda_runtime() {
   ZETHUS_RESOLVE(*table, stream_create_with_flags, "cudaStreamCreateWithFlags");
   ZETHUS_RESOLVE(*table, stream_destroy, "cudaStreamDestroy");
   ZETHUS_RESOLVE(*table, stream_synchronize, "cudaStreamSynchronize");
+  ZETHUS_RESOLVE(*table, stream_wait_event, "cudaStreamWaitEvent");
+  ZETHUS_RESOLVE(*table, event_create_with_flags, "cudaEventCreateWithFlags");
+  ZETHUS_RESOLVE(*table, event_record, "cudaEventRecord");
+  ZETHUS_RESOLVE(*table, event_synchronize, "cudaEventSynchronize");
+  ZETHUS_RESOLVE(*table, event_destroy, "cudaEventDestroy");
+  ZETHUS_RESOLVE(*table, host_alloc, "cudaHostAlloc");
+  ZETHUS_RESOLVE(*table, free_host, "cudaFreeHost");
   ZETHUS_RESOLVE(*table, malloc, "cudaMalloc");
   ZETHUS_RESOLVE(*table, free, "cudaFree");
   ZETHUS_RESOLVE(*table, memcpy_async, "cudaMemcpyAsync");
