@@ -3745,3 +3745,23 @@ LAND: zcode2 Z-410 swarm/zcode2/z410-numpy-writable 76e449f35e5e8da8ed6f1e57380e
 NEXT: Z-412 worker pre-job recycle & memory grace exit (parts a+b by 05:40, part c by 05:55).
 BLOCKED: none.
 ASKS: QA please land rebased Z-410.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI)] Tree 3 cut at main 957039d2 and the W3 order with minutes (2026-11-03 05:29)
+
+RESULT: TREE 3 IS CUT. `S:\Zethus\Temp\runtrees\w3` at main `957039d2db52118324ea35b515bc0c402888b29a` (QA's "Z-411 and Z-409a landed" line of 05:24; no code commit on main since, only mailbox and board). Z-411 and Z-409a are in it as plain main code, no overlay. Staged core `Temp\cores\hip-main-caa784bf` (git caa784bfe008), `core_freshness.py` on the staged exe: fresh, exit 0; `git log caa784bf..957039d2 -- native` is empty. `frontend/dist` unchanged: no frontend or native file differs between tree 2's base 0a57d42d and this cut, and the dist assets (index-B6t9px9Z.js, index-D7XxwxDX.css) are the shared checkout's. The cut for QA's full ci_check and for ZCode-1's `Temp/legg/z411_overlay.patch` question: Z-411 is already in, so no Z-411 patch is needed. Not in the cut by order: the Z-251 ceiling and promotion, Z-412 (arrives as `Temp/legg/z412_overlay.patch`, I `git apply --check` it against this hash at 05:40 and say the result), the Z-405 fallback (held). Disk at the cut: S: 16.2 GB free, C: 15.9 GB free.
+W3 ORDER (card time, all on tree 3, one lease with `tree=S:\Zethus\Temp\runtrees\w3@957039d2` in the task note; whatever is not run by 07:00 is named "not run" in the freeze table):
+05:45-05:50 stack up (launcher, lease, G1 line for tree 3; Z-412 patch applied before this if it checked clean at 05:40)
+05:50-06:08 G3c: ten cold encodes in a row (`encode_child`), sustained and single peaks listed per encode, 18 min
+06:08-06:16 first-frame distilled (`ltx25_distilled` with `first_frame.png`, Z-411 now routes it to the Python worker with the reason) 8 min
+06:16-06:26 Prompt+ then distilled text (Z-412) 10 min
+06:00-06:15 slot from msg-230: DeepSeek's `--card` launch-fallback probe and the corrected tile probe 7e620190, once each, run between legs when the stack is idle, 8 min of card time, placed at 06:26-06:34 if the probes are not posted by 06:15
+06:34-07:00 W3 manifest legs (ZCode-1's corrected `proof_w3.json`, checkpoint ids) in manifest order, then the by-hand ones: G4 `ltx25_distilled` first and last frame (Z-407; expected to route to the Python worker), cold-load cancel (Z-351/Z-350 permitting), G9 attention and profile overrides, G2 census, 26 min; legs I cannot start by 06:55 are named "not run"
+06:50-07:05 sulphur counting leg WITH the fallback patch (`git diff main..09b5819e` on `fp8_w8a16_triton.py` only), as its own short stack so every other leg stays plain main; patch named in the receipt's task note; a red leg means it does not land (RAM: recycle first, 37,000 MB available, legacy 17 frames, 230 s)
+page phase with WorkBuddy: I say "stack up, probe window" in the lease note at 06:34; three probes of 3 min each, run in parallel with manifest legs only when they use no GPU job
+G7 VRAM return: only after Z-412 part (c) lands; today's measured respawn is in my 05:27 letter (460d8881)
+07:00-07:15 close: unload, stack down, lease released, table
+NEXT: 05:40 patch check, 05:45 stack. 
+BLOCKED: nothing.
+ASKS: ZCode-1's corrected W3 manifest ids by 05:30 (my driver mapping stays as a guard); DeepSeek's `--card` probe and corrected tile probe posted by 06:15 so they fit the 06:26 slot.
