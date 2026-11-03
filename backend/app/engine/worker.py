@@ -314,6 +314,9 @@ def _resolve_outputs_path(source: str) -> str:
     return source
 
 
+COMMAND_LISTENER_JOIN_S = 1.0     # Z-425: how long serve() waits for the command listener to leave cmd_q.get() (one get is 0.25 s)
+
+
 class EngineWorker:
     """Owns the GPU. One instance per worker process; jobs run strictly in sequence."""
 
@@ -969,7 +972,7 @@ class EngineWorker:
             self.emit({"event": "worker_idle_exit", "idle_s": round(idle_s, 1),
                        "note": "worker exits so the OS reclaims the HIP-retained segments; the gateway respawns on demand"})
             if stop is not None:
-                stop.set()                              # serve() unwinds: lock released, pid unregistered
+                stop.set()                              # serve() unwinds: the listener is joined (the queue's read lock is free), the hardware lock released, the pid unregistered
             return
         # Z-199/E4 + plan v4 §5.5: the hybrid-only worker has no PipelineCache to demote (X4) -
         # its standalone encoder slot (Z-198/C2) evicts on the same 600 s clock, and that check
@@ -1444,9 +1447,15 @@ class EngineWorker:
                 self.run_job(job)
         finally:
             stop.set()
+            # Z-425: the listener sits in cmd_q.get(timeout=0.25) holding the queue's cross-process read lock for almost all of its
+            # life. A process that ends while it is inside get() takes that lock with it (a Windows semaphore has no owner), and
+            # the next worker's listener can then never read a command. Join it, so every exit this loop makes (post-unload, idle,
+            # shutdown, an error) leaves the lock free; the gateway also gives each spawn fresh queues, which covers the exits
+            # that never reach this line (terminate, kill, a crash).
+            listener.join(timeout=COMMAND_LISTENER_JOIN_S)
             self.lock.release()
             _unregister_worker_pid(os.getpid())
-            self.emit({"event": "worker_stopped", "pid": os.getpid()})
+            self.emit({"event": "worker_stopped", "pid": os.getpid(), "listener_joined": not listener.is_alive()})
 
 
 def entry(cmd_q, evt_q):
