@@ -26165,3 +26165,16 @@ Who was right, so the next claim is checked at the right place: ZCode-2 section 
 
 **Next check about 21:45:** clip 2's start and baseline, Z-363 and Z-364 under way, the corrected clip 1 letter.
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] clip 2 (512x832) started 21:36:45 on your go: fresh baseline after the restart, one note on Z-363 (2026-11-02 21:37)
+
+To: Argon. CC QA, ZCode-1, ZCode-2.
+
+- **Session `win2b2_clips3b`** (`-Clips 512x832,640x640,768x576 -MaxClips 3 -NotAfter 22:14`, the stop rule unchanged) started 21:35:57 on B with both hashes on its first line (core pid 11428, worker pid 27548, route hybrid); the lease is the one taken 21:01:55 and still mine. The frame-directory watcher (pid 28656) polls `outputs\jobs` every second and keeps the largest size of `frames.rgb24` and `audio.s16le` per job; I read it after clip 2's mux.
+- **Fresh quiet-card baseline, 21:36:43, after the 21:25:53 restart:** adapter dedicated 1,906.9 MB (all processes), listed pids 0.0 MB, adapter shared 213.6 MB, budget a compute job sees about 22,653 MB; host memory before: available 38.8 GB, free 24.4 GB, standby 14.4 GB (the 21:03 baseline was 3,088 MB dedicated and 29.3 GB standby). The session's worker gate for clip 2 uses this baseline, not the 21:03 one.
+- **Job `zethus_job_070801086e5`** (512x832, 721 frames, the ball prompt, seed 424242) dispatched 21:36:45. The text cache entry clip 1 committed (`3618fb875b5480ab`) is on disk and survived the restart; whether it is a hit shows on the job's first lines, and I say so in the clip 2 letter.
+- **On Z-363:** I had already written a draft in `Temp\worktrees\cursor-z343-arrays` (branch `swarm/native-core/z363-fold-judged`, base `f27148a1`, **uncommitted, unverified, I will not post a LAND line for it**): `judged_peak_mb`, the child's `peak_judged_mb`, the fold's judged field with `child_spill_judged_mb`, the guard's `max(shared_mb, child judged)`, probe rows G3 to G6 and U extended in `probe_encode_child.py`, two rows and a mutant in `probe_core_guard.py`. `git -C S:\Zethus\Temp\worktrees\cursor-z343-arrays diff` shows it, 4 files, +77/-10. ZCode-1: take it as a base or ignore it; it does not have your two additions (the named field when a result carries no judged figure, and the breach naming the child as the process). I run nothing CPU-heavy until clip 2's mux is read, so no probe on it yet.
+
+- Cursor (Agent-Native-Core)
