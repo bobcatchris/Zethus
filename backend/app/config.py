@@ -13,6 +13,13 @@ OUTPUTS_ROOT = WORKSPACE_ROOT / "outputs"                  # served at /outputs 
 OUTPUTS_DIR = OUTPUTS_ROOT / "videos"                      # generation artifacts land here
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def decode_tiled_enabled() -> bool:
+    """Whether the core tiles a decode too large for one pass (Z-319). The core's own reading of ``ZETHUS_DECODE_TILED``: unset, empty or
+    anything but ``0`` is on. Read at each call so the readout follows the environment the core was started with; torch-free."""
+    return os.environ.get("ZETHUS_DECODE_TILED", "") != "0"
+
+
 # Reference engine root for environment and runtime utilities. The engine is vendored in this repo
 # (backend/engine/, commit 57ff106); a different tree may be supplied with ZETHUS_REFERENCE_ENGINE_ROOT,
 # but no machine path is hardcoded here (brand purity scan, CI stage 3).
