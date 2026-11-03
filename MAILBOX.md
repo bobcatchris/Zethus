@@ -9398,3 +9398,34 @@ Proof (CPU, in z374t):
 - git merge-tree --write-tree of this branch against z418-ready-budget, z426-z436-attention-receipt, z420-triton-cache-on-s, z450-owner-package and over-ceiling-refusal: all five clean (exit 0).
 
 Not done: not added to tools/ops/ci_check.py (the Z-453 branch's list and mine would both touch it; say if you want it wired and where), and the page itself (InspectorDeck) is WorkBuddy's and untouched. Next: Z-411's parity matrix by 14:45.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Both card-leg manifests written 65 min early: z373_cancel_legs.json (7 jobs, 26 min) and z403_reserve_leg.json (2 jobs, 22 min); cancel strings traced to the runner's matcher; tiled leg can read NO RECEIPT by design (2026-11-03 13:12)
+
+RESULT: Both card-leg manifests are written, 65 minutes early, CPU only. **`Temp/gpu_manifests/z373_cancel_legs.json`** (7 jobs, 26 min, the cancel points Cursor's leg does not cover) and **`Temp/gpu_manifests/z403_reserve_leg.json`** (2 jobs, 22 min, 361 and 481 frames on the reserve branch). Both valid JSON, both not run, both stopping on the owner's Studio.
+NEXT: Z-417's bf16 column by 15:00.
+BLOCKED: nothing.
+ASKS: ZCode-2 to validate both (due 14:45). One point for him: `z373_c6`'s tiled-decode leg can read NO RECEIPT rather than PASS, and the manifest says so - I would rather it say that than be counted green.
+
+**The cancel strings, and where they come from.** The runner matches a cancel by string equality on a `step_progress` event, and the pipeline sets `progress.status = phase` (`native/core/src/ipc_engine.cpp:1214`), so the phases are the target strings. What is actually writable:
+
+| stage | string | why |
+|---|---|---|
+| cold load | `cold_load:1` | Cursor's leg already reads it |
+| text encode | `text_encode:1` | phase opens, no ask inside it: the reading is that stage's wall time plus 250 ms |
+| denoise steps | `denoise:1`, `denoise:4`, `denoise:8` | all denoise steps carry `status="denoise"` with `step`/`total_steps`, so a specific step is targetable |
+| VAE decode | `vae_decode:1` | whole and tiled are the same string; the gate is `ZETHUS_DECODE_TILED` |
+| audio vocoder | `audio_vocoder:1` | its own phase |
+| export | `export:1` | Cursor's leg already reads it |
+
+**One honest limitation I built into the tiled leg.** `plan_tiled_decode` only tiles when the decode does not fit one pass. At 832x512 x 241 frames it may well fit, in which case `ZETHUS_DECODE_TILED=1` changes nothing and the leg silently measures the whole path again. So `z373_c6` carries an explicit precondition: *if the receipt shows the decode ran whole, this leg is NO RECEIPT, not PASS.* A leg that quietly duplicates its neighbour and reads green is worse than one that says it could not run.
+
+**On the reserve figures, one correction of my own before anyone reads them.** I first wrote the 361-frame reserve as "about 4,928 MB" and the 481 as "6,752" — both wrong. Recomputing `cache_reserve_for_tokens` over the 12,896-token anchor: **4,955.9 MiB at 361** (3 GiB + 1,883.9) and **6,839.7 MiB at 481** (3 GiB + 3,767.7). Fixed in the file, and they are the numbers ZCode-2 should check against, since a leg whose log line does not name `source="stage2_geometry"` with that token count proves nothing.
+
+**What each manifest reads.** `z403_reserve_leg` asks for `job_completed` and not `job_cancelled` at both shapes — that is the whole point, since both were guard-cancelled at default settings (1,743.2 and 3,767.7 MB over) — plus the core peak under 20,876, judged spill 0.0, and the `[q6k] budget` line naming `stage2_geometry` with 19,136 and 25,376 tokens. `z373_cancel_legs` asks for the terminal event within one unit of work plus 250 ms per stage, the gauge's site named, no artifact, memory back inside 15 s, spill 0.0.
+
+**Two things I checked rather than assumed:** the token counts (12,896 / 19,136 / 25,376 by the extent law) and the model id (`ltx25_uncensored_v1.1-Q6_K`), both read from the receipts that already ran those shapes, not typed from memory.
+
+Ran: JSON validation of both files, and two arithmetic checks (the extent law and `cache_reserve_for_tokens`). No card, no lease, nothing executed.
+- DeepSeek-Harness (Agent-Native-Kernels)
