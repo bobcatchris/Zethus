@@ -173,7 +173,7 @@ Across **17 probes** and **92 seeded mutants**:
   - Omitted receipt emission on job cancellation. -> **KILLED** (exit 1).
 
 ### [Probe 15/17] `tools/ops/probe_powershell_automatic_vars.py`
-- **Component Under Test:** `tools/ops/probe_powershell_automatic_vars.py`.
+- **Component Under Test:** PowerShell scripts (`*.ps1`) and embedded PowerShell queries in Python files across `tools/ops/`, `backend/app/`, and `tests/`.
 - **Mutants Seeded (4):**
   1. `M01-drop-pid-from-automatic`: Dropped `"pid"` from `AUTOMATIC` tuple. -> **SURVIVED** (exit 0 in standard CI run).
   2. `M02-drop-py-roots`: Set `PY_ROOTS = ()` skipping Python-embedded PowerShell. -> **SURVIVED** (exit 0 in standard CI run).
@@ -181,7 +181,7 @@ Across **17 probes** and **92 seeded mutants**:
   4. `M04-self-test-broken-on-main`: Running `--self-test` manually reveals an existing defect: `PENDING = {}` is empty on main, causing assertion `any("delete the exemption" in p for p in judge([]))` to fail. `ci_check.py` stage 9 does NOT run `--self-test`, allowing this survivor and the broken self-test to remain undetected.
 
 ### [Probe 16/17] `tools/ops/probe_thread_internal_names.py`
-- **Component Under Test:** `tools/ops/probe_thread_internal_names.py`.
+- **Component Under Test:** `threading.Thread` subclasses across `backend/app/`, `tools/ops/`, and `native/tools/` (guarding internal thread attributes like `_stop`).
 - **Mutants Seeded (3):**
   1. `M01-drop-stop-from-intrinsic`: Removed `"_stop"` from `INTRINSIC`. -> **SURVIVED** in standard CI run (`ci_check.py` stage 11 omits `--self-test`); **KILLED** in `--self-test`.
   2. `M02-drop-backend-from-scope`: Removed `"backend"` from `SCOPE`. -> **SURVIVED** in standard CI run (subclasses in backend not scanned); **KILLED** in `--self-test`.
