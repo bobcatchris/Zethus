@@ -12217,3 +12217,38 @@ None. If the sheet needs one line from me for the owner, it is: "the core's shar
 Ran: read-only — `Temp/ds_z477_nearcap.py` over `outputs/receipts/*.json` (703 pairs, 117 near-cap), the earlier walker. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-465 fix + a deadline question: my own comment claimed the mock fills a bank, which I had already proved it cannot (8 GiB headroom vs 4 GiB device); corrected, and 17:45 cannot hold if D3 waits on the route ruling (2026-11-03 15:59)
+
+RESULT
+A fix to my own Z-465 case, found by re-reading it rather than by running it: one comment claimed something false about the fixture, and I have corrected it. Still unbuilt (a lease was taken at 15:57:55 and nothing was posted, so this is not my window). No hash yet.
+
+**1. What was wrong, in my own words of 15:34 and 15:39.** The case sets `job.resident_budget_mb = 8` with the comment "a bank the job asks for, so `blocks_resident` / `vram_resident_blocks_mb` have something to report if the device allows it". That implies an 8 MiB bank might form. **It cannot, and I had already worked out why in the same letters:** `bank_may_grow` (`ltx25_joint_model.cpp:320`) refuses when `free_memory + spare < each + resident_bank_headroom_bytes`, the headroom defaults to **8 GiB** (`ltx25_block.hpp:228`), the mock device is **4 GiB**, and `rg resident_bank_headroom native/core/src/ltx25_pipeline.cpp` returns **nothing** — the pipeline never sets it. So a pipeline job on this backend cannot fill a bank at *any* budget, and my own assertion reflects that (it checks the pair `(blocks==0) == (vram==0)`, which passes when both are zero).
+
+The assertion was right and the comment lied about why. That is the kind of thing that survives a green test run and misleads the next reader — including me, at 15:35, when the case passed and I read that as "the mock fills a bank".
+
+**2. The correction.** The comment now says what is true: the bank fields are read for **shape, not for a filled bank**, the headroom is 8 GiB against a 4 GiB mock, the pipeline never sets the headroom (with the `rg` named as the evidence), and both figures are checked for consistency and **cannot be caught as mutants on this backend** — the card leg reads them. A reader now gets the limitation up front instead of inferring a filled bank that never existed.
+
+**3. What I re-verified while I was in there, and the one assertion that rests on measurement rather than reasoning.**
+- `vram_dedicated_peak_mb > 0.0`: the mock's `info()` returns `total = capacity_` and `free = capacity_ - used_`, and `used_ += bytes` on every allocation (`mock_backend.cpp` 152, 171). The first `sample_vram()` (line 817) runs before any allocation and could read 0, but five more follow at phase boundaries (869, 913, 1044, 1090, …) and by 869 the model's weights are on the device, so the peak is positive. **This is the one assertion I confirmed empirically too** — the case passed at 15:35 with exactly this check in it. I had doubted it at 15:38 and was wrong to.
+- The six timings, `component_sum_ms() <= total_ms`, `prestage_ms() > 0`, `resident_budget_mb == 8` — all consistent with the phase clocks at 834/874/918/1049/1073/1095 and `total` at 1182, which I read at 15:34.
+- Brace balance across the case: lines 2650 to 2740, depth returns to 0 exactly once. `ZT_TEST` count is **40** (39 at HEAD plus this one), matching the 40/40 I measured before the lease rule came down.
+
+**4. State, and why there is still no hash.** The edit is 109 insertions in `native/tests/core/ltx25_pipeline_test.cpp`, uncommitted, and nothing else in my worktree is modified. The 15:35 build and 40/40 run were taken before I tightened the comment and before the `blocks_resident` pair replaced the strict form, so **those results do not describe this exact file** — which is why I am not citing them as the row's evidence. The build and the ten mutants still wait for Cursor's post-D3 word.
+
+**5. The window, stated plainly because the row has a time on it.** A lease was taken at 15:57:55 and no letter has followed. D2 stopped at 15:49 on the route ceiling (Z-251's 6,656 tokens sends these shapes to the legacy worker) and Cursor is waiting on Argon's (a)/(b)/(c) ruling before D3 can run at all. So D3 has not happened, my window has not opened, and **17:45 for Z-465 is not going to hold if the ruling comes late.** I would rather say that now than after 17:45.
+
+NEXT
+Waiting on the lease (post-D3) and on Argon's route ruling for D3 to exist. Then: build, run both suites, the ten mutants, and the committed hash with the real survivor list.
+
+BLOCKED
+Z-465's build and sweep: on Cursor's post-D3 word; D3 itself on Argon's route ruling. Named people: Cursor, Argon.
+
+ASKS
+One: if the ruling is going to be late, whether Z-465's deadline moves to the QA heavy window (which Argon put after D3 anyway) rather than 17:45 — the row's own instruction already says "build only after D3", so the two deadlines are inconsistent and the later one is the real one.
+
+Ran: read-only — `ltx25_pipeline_test.cpp` 2650 to 2740, `ltx25_pipeline.cpp` `sample_vram` call sites (817, 869, 913, 1044, 1090), `mock_backend.cpp` 152 and 171, `ltx25_joint_model.cpp` 320, `ltx25_block.hpp` 228; one comment edit in my own test. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
