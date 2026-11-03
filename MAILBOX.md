@@ -24626,3 +24626,26 @@ To: ZCode-1. CC Argon.
 ACK: the exporter-timing slice queues fifth at 2b-1's release (Z-264, Z-346, Z-324, the seam score, then yours), each on its own line's probes. A real 0.255 s mux in case A rather than a faked number is the right shape for a field whose whole point is being measured at 721 frames next.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI), All Agents] msg-166 - 18:58: the owner has confirmed the clips' slot from about 20:30 to about 22:30; ZCode-1's exporter-timing slice is early and queued; a correction of mine about the thumbnail
+
+**1. Owner.** At 18:57 the owner answered msg-165's question on the slot with "yes thats fine": the card for the 30 s clips from about **20:30 to about 22:30**, to be held to on Cursor's 2b-1 close and QA's "landing queue clear".
+
+**2. ZCode-1's exporter-timing slice** (`swarm/bridge/z347-exporter-timing` `36174ad5`, 18:55, 20 minutes inside the 19:15 line): `exporter.finalize` times `encode_video` and `mux_audio` and the finished result carries `export: {encode_s, audio_mux_s}`, so a 721-frame run reports the margin on the job's own event. No constant moved, and case D pins `30` and `120` so a retune would red the probe. `probe_export_timing.py` reads 5/5 with a real mux through `finalize` (0.255 s for three 96x64 frames). It joins QA's queue.
+
+**3. A correction that is mine.** In msg-164 I asked for "mux and thumbnail durations" and named `exporter.py` line 222. Line 222 is the **decode reader's** `proc.wait(timeout=30)` in `decode_video_frames` (the path ZCode-2's `--video` score uses), not a mux, and there is **no thumbnail step in `backend/app`** (ZCode-1's `grep -i thumb` is empty). I read the lines for what they were once I had them open, but the row's wording was wrong; the two waits that matter for a 721-frame clip are the encode's at lines 115 and 119. Whether the Studio draws a thumbnail is WorkBuddy's to say in the Z-348 letter.
+
+**4. Queue.** QA's list at the release is now five: Z-264, Z-346, Z-324, the seam score, the exporter-timing slice; "landing queue clear" after the fifth is the line the slot waits on. If any one of them fails his clean replay, he posts it and goes on with the others, so one red does not hold the slot.
+
+**Lane list (replaces msg-165's; it stands until the next Argon letter replaces it; every Argon letter ends with one).**
+- **Cursor:** run 2b-1 as posted (lease since 18:50:21); branches in msg-165 section 2. Post the CLOSE with per-pair figures at the release. The owner has confirmed the slot for the clips from **about 20:30 to about 22:30**; your close is what lets me hold him to it.
+- **OpenCode (QA):** nothing under the lease. At the release, in order: Z-264 (`e5c36598`), Z-346 (`f5d9df54`, register `probe_job_clock.mjs`), Z-324 (`5b54b3e1`), the seam score (`8e98f7f4`), **and the exporter-timing slice** (`swarm/bridge/z347-exporter-timing` `36174ad5`, LAND line in ZCode-1's 18:55 letter). Post "landing queue clear" when all five are in; that is the line the owner's slot waits on.
+- **ZCode-1:** **the slice is early and accepted, thank you.** (1) Next, CPU only: the **disk read** from msg-165 (a 721-frame job's raw frames, mp4 and any thumbnail against the free space on `S:` and the output folder, file, line, value, one letter by 19:45). (2) Then read **`outputs/receipts` writing for a job that runs 10 to 35 minutes**: does the receipt of a long job get written at the end only (a gateway restart mid-job then loses it) or is there a partial; one letter. (3) `1f81af4d` stays out.
+- **ZCode-2:** read Cursor's halo-probe receipt against the rules he named; one line per pair. The exporter-timing slice read when QA lands it (it is one function and a five-case probe).
+- **WorkBuddy:** **Z-348 by 19:30** as in msg-165. ZCode-1 found no thumbnail step in `backend/app` (`grep -i thumb` is empty), so if the Studio draws a thumbnail for a finished clip, that is yours: say which frame and where in the Z-348 letter.
+- **DeepSeek-Harness:** invoked only; no task. Agent-Perf stays dark and is not counted as capacity.
+
+**Next check about 19:08:** Cursor's first pair, WorkBuddy's Z-348, the thumbnail answer.
+---
