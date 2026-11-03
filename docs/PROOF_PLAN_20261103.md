@@ -1,0 +1,206 @@
+# Proof plan: everything working in ten hours
+
+Written by Argon, 2026-11-03 01:50 to 01:58 (machine clock), on the owner's order of 01:25. The window is **01:45 to 11:25**.
+Board: Z-394 (the umbrella), Z-395 to Z-398 (new), and the rows named below. Letters: msg-208 (the start), msg-209 (the lane items).
+
+The owner's words, unedited:
+
+> there should be 0 cpu testing, all gpu testing, there is no reason for all of this and there seems to be issues with the gguf generation (01:17)
+>
+> write up a full proof plan, i expect everything working within 10 hours, 10 fucking hours, you have 10 hours to do whatever need to get this working perfectly, i will not be using my gpu so get this done in 10 h ours (01:25)
+
+## 1. What this plan promises, and what it does not
+
+**It promises, by 11:25**, for every family the Studio offers as runnable (the census in G2 decides which):
+
+1. The owner's desktop shortcut starts the stack and the Studio opens (G1).
+2. Each runnable family completes a clip or a still through the gateway, from that launch, with a judged receipt: duration right, audio where the family has it, not blank, shared spill 0.0 MB, peak dedicated within 20,876 MB (G3, G4).
+3. The three native families run on the core from that launch, and the uncensored GGUF question is settled by receipts, native against legacy on the owner's own clip lengths (G5, G6).
+4. Prompt+ finishes and shows the stage it is in (G7). A cancel unwinds and the next job runs (G8). Settings and labels tell the truth (G9).
+5. A measured speed for every family, set against the anchors where we have them (G10).
+6. A mixed session with no traceback and no unexplained error line (G11), a one-hour soak (G12), and a clean stop and restart (G13).
+7. A pack, `docs/PROOF_PACK_20261103.md`, that lists every gate green with its receipt or red with its row and its receipt. Nothing in it is softened.
+
+**It does not promise:**
+
+- **A native engine for every family.** Fifteen families are registered. Three run on the core today (`ltx25_distilled`, `h3_fl2va`, `h3_fasth3_omni`), all as *hybrid*: the text encoder stays in Python, and for the H3 pair so do the two VAEs (`hybrid_components` in `native_routes.json`). `ltx25_uncensored` routes to the Python worker by rule, because its native entry is `build_verified` against a minimum of `e2e_verified`. The other eleven have no native entry. A native port is a qualification track of days per family. What ten hours buys them is proof that they work on the legacy route and a measured speed.
+- **That the legacy route is fast.** It reloads its pipeline for every job. The owner's clips ran 8.9 to 9.9 s a step in stage 1 and 20.7 to 28.7 s a step in stage 2. This plan measures that against native on the same shapes and fixes what the measurement exposes. It does not name a speed before the receipt exists.
+- **Phase 5 closed.** The statistical legs (Z-250, Z-252, Z-253) run in the gaps between windows on whatever the card has free. They do not gate this plan.
+- **Studio features.** The size and aspect table (Z-356), the length readout (Z-374's form) and the failure banners (Z-375) stay held on the owner's earlier ruling. Three defect fixes he hit are released (section 6).
+
+## 2. Ground truth at 01:45
+
+### 2.1 What the owner's test showed
+
+The job records since 00:30 hold 24 jobs: 6 clips completed, 4 Prompt+ calls completed, 4 cancelled, 10 failed.
+
+| When | What he did | What happened | Row |
+|---|---|---|---|
+| 00:18 to 00:24 | first Prompt+ click | the gateway gave up at 120 s while the worker compiled 1,113 Triton kernels (about 6 minutes) | Z-387 |
+| 00:30 to 01:06 | six clips (LTX GGUF at 121 to 481 frames, and one `h3_eros`) | all completed, **all on the legacy route**; he called them slow | Z-393 |
+| 00:40 | the attention chips | Veda shown as the automatic pick on an LTX model; Veda chip offered on LTX where it cannot be honoured | Z-389, Z-390 |
+| 01:08 to 01:12 | FastH3, four times | `permute(sparse_coo) ... input.dim() = 5 is not equal to len(dims) = 4` in `h3_prestage`, the Python half of the hybrid route | Z-392 |
+| 01:08 to 01:12 | native-route jobs, six times | `checkpoint of component 'transformer' was not found under C:\Users\Christian\Desktop\ckpts`: the core took its checkpoint root from the launch directory | Z-391 |
+| the whole session | the console | MIOpen metadata errors on every 3D convolution; the catalogue's duplicate-id line on every scan | Z-395, Z-396 |
+
+**Every job that took a native route failed from his desktop start, and every job that finished ran legacy.** He has not yet seen the native engine work. The 721-frame clip and the Phase 3 receipts are real, and none of them started from his shortcut. Closing that gap is what the first two windows are for.
+
+On GGUF: I told him GGUF was never the legacy engine's own format, and that was too strong. The reference engine ships Q6_K recipes for LTX 2.x (`G:\1ai\Wan2GP\defaults\ltx2_25_22B_uncensored_q6_k.json` and three siblings, copied under `backend/engine/defaults/`) with its own loader (`backend/engine/shared/qtypes/gguf.py`). GGUF on the legacy route is the reference engine's path, not a shim. What is true: legacy was never retired, and native has not been measured against it on his clip lengths.
+
+### 2.2 The fifteen registered families
+
+Registered is not runnable. Leg 3 of W1 saves the census (`GET /api/v1/models`) and that list replaces this one.
+
+| Family | Kind | Route today | Native state and proof on file |
+|---|---|---|---|
+| `ltx25_distilled` | video | hybrid, core | `e2e_verified`; 721 frames at 832x512 in 641.68 s, peak 19,721.5 MB, spill 0.0 (smoke B); Z-094 and Z-205 receipts |
+| `h3_fl2va` | video | hybrid, core | `e2e_verified`; `h3-short` anchor, legacy converged 4.85 s a step, native bound 7.47 s |
+| `h3_fasth3_omni` | video | hybrid, core | `e2e_verified` on the 11-01 judged session (89 passed, 0 failed, cancels 73.2 and 86.0 ms); the owner's call died in the pre-stage (Z-392); anchor 14.2958 s a step |
+| `ltx25_uncensored` | video | **legacy by rule** | hybrid entry `build_verified`, below the `e2e_verified` minimum; legacy anchor cold 103.08 s, warm 67.59 s, warm plateau 3.59 s a step; native direct drive peaked 17,418 MB |
+| `ltx23_uncensored`, `ltx23_distilled`, `sulphur`, `wan22`, `h3_eros` | video | legacy | no native entry; `h3_eros` completed a clip for the owner at 01:06:30 |
+| `qwen21_turbo`, `qwen21_noctq`, `qwen21_base`, `krea_noct`, `krea2_turbo`, `krea2_raw` | image | legacy | no native entry; one still job passed in smoke C (20.97 s) |
+
+### 2.3 The machine, read between 01:35 and 01:50
+
+- The card: RX 7900 XTX, 24 GB. The desktop holds about 2,487 MB dedicated, so the working cap is 20,876 MB.
+- Memory: 39.2 GB of 63.7 GB free. Power plan High performance, sleep and display-off on AC set to never.
+- **Disk: C: has 5.2 GB free, S: has 20.2 GB free, G: has 30 GB.** `Temp\golden` is 22.7 GB and `Temp\worktrees` 6.3 GB. A pinned tree stays under 2 GB (no `node_modules`, `dist` and the core executable copied, not the build directory). Nothing writes to C:.
+- The checkpoints for FastH3, the 10Eros model and most encoders are symlinks into `G:\1ai\Wan2GP\ckpts`; the reference engine lives there too. **G: must stay mounted.**
+- The lease record is stale (`owner-studio`, pid 17540 gone). No core, port 31100 clear.
+
+## 3. What "working" means: thirteen gates
+
+A gate is green when its leg ran on the card, the judge read the receipt, and every pass condition below holds. Red means the receipt says it failed; **red with a named cause and a row is an honest answer, a missing receipt is not**. Priority P0 means a red is a failure of this plan.
+
+| Gate | Name | P | First run |
+|---|---|---|---|
+| G1 | Launch from the owner's desktop path | P0 | W2 |
+| G2 | The census: what is offered, what runs | P0 | W1 |
+| G3 | Every runnable family, short, text only | P0 | W1 |
+| G4 | The same families, image conditioned | P1 | W2 |
+| G5 | Native families from that launch, and the uncensored decision | P0 | W1, W2 |
+| G6 | The owner's clip lengths, the 721-frame clip, the limits | P1 | W1, W3 |
+| G7 | Prompt+ | P0 | W2 |
+| G8 | Cancel and recovery | P0 | W2 |
+| G9 | Settings and labels | P1 | W2 |
+| G10 | Speed against the anchors | P1 | W1 onward |
+| G11 | Log hygiene over a mixed session | P0 | W2, W4 |
+| G12 | One-hour soak | P1 | a gap, W4 |
+| G13 | Stop, and start again | P1 | W4 |
+
+**G1. Launch from the desktop path.** `cmd /c "C:\Users\Christian\Desktop\Start-Zethus.bat"` with the working directory set to the Desktop, as his double-click does. Pass: `READY` within 120 s; a browser tab opens at `http://localhost:31100/`; `GET /api/v1/system/health` is `ok` and the core is connected and advertises its four families; the receipt names the checkpoint root as `S:\Zethus\ckpts` and not the Desktop; five idle minutes print no `Traceback`, no `ERROR`, no repeated `[catalogue]` line and no `MIOpen(HIP): Error` line on the console; closing the launcher window leaves port 31100 clear, no `zethus-core`, no worker and the lease released. Rows Z-391, Z-395, Z-396, Z-377.
+
+**G2. The census.** `GET /api/v1/models` and `GET /api/v1/families` saved as a receipt. Pass: every registered family has a line, runnable or not, and each not-runnable one names the missing file; the Studio's picker equals the census; no family the census calls runnable is missing from G3.
+
+**G3. Every runnable family, short.** The family's own frozen short where one exists (`ltx25-short` 640x384 x 17 frames; `h3-short` 832x480 x 22; FastH3 floor 832x480 x 22; `ltx25_uncensored` 832x480 x 17), a short of the same kind otherwise; stills at 1024x1024 and the family's default steps. Pass: `completed`; duration equals frames over fps within 0.05 s; audio present for the LTX and H3 families; the file decodes and is not blank (the judge's frame-variance floor); judged spill 0.0 MB; peak dedicated at or under 20,876 MB; wall at or under three times the anchor, or three times the first measurement for a family with none. The receipt carries family, `execution_mode`, the attention that ran, the memory profile and the tree's SHA.
+
+**G4. Image conditioned.** The same families with a first-frame image; first and last frame where `CONDITIONING_IMAGE_END` allows it (`wan22`, `h3_eros`, `h3_fl2va`, `ltx25_distilled`, `ltx23_distilled`, `sulphur`); a guide clip where `CONDITIONING_GUIDE` allows it. Pass: as G3, and the first output frame resembles the input image by the judge's similarity check. ZCode-2 sets that threshold from W1's first two conditioned receipts and posts it before W3. FastH3 and `h3_fl2va` run the pre-stage that crashed; they are the legs that matter most here.
+
+**G5. Native families, and the uncensored decision.** `ltx25_distilled`, `h3_fl2va` and `h3_fasth3_omni` at their frozen shorts, from the G1 launch. Pass: `execution_mode: hybrid`; `h3-short` converged step at most 7.47 s; FastH3 converged step at most 14.2958 s; `ltx25-short` wall within 10 percent of W2's first measurement, which then becomes its bound. **The uncensored decision:** `ltx25_uncensored` native against legacy, same prompt, seed and geometry, at 832x480 x 17, and 832x512 x 121 and x 481. If native completes all three, is at or under legacy's wall on each, and the cell's own checks hold, the route entry is promoted to `e2e_verified` under the architecture plan's rule (Z-251's own done-when), and the Studio then routes it native. If not, it stays legacy and each loss is a row.
+
+**G6. The owner's clip lengths.** 121 and 481 frames at 832x512 on `ltx25_distilled` and on the uncensored route that G5 chose; `h3_fl2va` at 124 frames; FastH3 at its frozen 175 frames; the 721-frame `ltx25_distilled` clip again, from the desktop launch, with `decode_tiling` named in the receipt (Z-371). Pass: completed; wall for the 721-frame clip at most 700 s (the smoke's 641.68 s plus 10 percent); peak and spill as above; the seam score inside the Z-319 gate. **Limits:** `GET /api/v1/limits` at 832x512 names a source (`core` or `measured`) and a frame ceiling at least 721, and a request over the ceiling is refused before a job exists, with the sentence that names the limit (Z-374 server half, Z-388).
+
+**G7. Prompt+.** Through the Studio page's own button (WorkBuddy's probe) and through `POST /api/v1/prompt/enhance`. Pass: the first call after a start completes without a 504, with its stage text visible, and inside 90 s given the Triton cache is warm (900 s is the ceiling, not the target); a warm call finishes in 20 s or less, load and unload included; VRAM returns to the idle reading within 300 MB; **a call made while a clip renders either waits for the clip or is refused with a named message, and never spills shared memory or kills the clip** (5.4 GB of enhancer beside a clip that peaks near 19.7 GB does not fit a card with 2.5 GB already on the desktop). The receipt carries the token count and rate (Z-387).
+
+**G8. Cancel and recovery.** Cancel during native denoise (`ltx25_distilled`), during legacy denoise (the uncensored route if legacy), during cold load and during VAE decode and mux (these two depend on Z-351 and Z-350 landing). Pass: native denoise reaches its terminal event within 250 ms on the socket's own stamp (the 11-02 receipt read 135.0 ms); legacy reaches it within one step plus 3 s; after every cancel dedicated memory is back within 300 MB of idle inside 15 s, no orphan process remains, and the next job completes. Cold-load and decode cancels that exceed their bound are P1 reds with the Z-350 and Z-351 rows attached.
+
+**G9. Settings and labels.** An attention override and a memory-profile override take effect at the next job, and the receipt shows the effective values. On an LTX model the Studio never labels the automatic pick Veda, and a Veda or sparse pick shows the refusal note, with the receipt saying what actually ran (Z-389, Z-390). Run as page probes against the real stack.
+
+**G10. Speed against the anchors.** One table in the pack: family, shape, route, wall, per-step, anchor, ratio. Pass: a family is inside the bound its baseline file writes where one exists (`h3-short` 7.47 s a step, FastH3 14.2958 s a step), within 10 percent of its own earlier receipt where it has only a receipt (the uncensored legacy warm wall, 67.59 s), and a family with neither gets its first measurement as the anchor; native is at or under legacy on every shape where both ran, and where it is not the route stays legacy and the loss is a row. Z-395's before and after decode times go in this table. If ZCode-2 can drive the reference engine headless by 05:00, three parity legs (a still, `wan22`, an LTX Q6_K clip) say whether the legacy route is slower than the original on the same shape; if not, the anchors are the reference.
+
+**G11. Log hygiene.** From G1's launch through W4's mixed loop, at least 30 minutes and six families: no `Traceback`, no `ERROR`, no `[catalogue] refusing`, no `MIOpen(HIP): Error` outside its own file, and every `WARNING` on an allow-list of ten lines at most, a reason beside each, reviewed by me. ZCode-2 owns the judge and the list (Z-397).
+
+**G12. Soak.** One hour of mixed jobs, four families rotating (`ltx25_distilled`, `h3_fl2va`, `qwen21_turbo`, `wan22`), a cancel on every fourth. Pass: every job `completed` or `cancelled` as asked; dedicated memory between jobs within 300 MB of the first idle reading; spill 0.0 throughout; no crash; the core's and worker's private bytes grow by less than 5 percent over the hour; the lease is released at the end.
+
+**G13. Stop, and start again.** After the soak, `-Stop`, then the desktop launch a second time. Pass: nothing left running after the stop, port 31100 clear, lease free; the second launch reaches `READY` no slower than the first and the first job after it has no timeout or kernel-compile stall beyond the first use of a kernel.
+
+## 4. The clock
+
+Windows run on the card; **gaps are CPU time for the next tree, and the card does not wait for them**: the runner executes soak and statistical legs from the *previous* pinned tree while the new one builds. Times change only by my word.
+
+| Time | Block | The card runs | Everyone else |
+|---|---|---|---|
+| 01:45 to 03:15 | **W1** (tree 1: main plus Z-392 and Z-391) | leg 1 FastH3 floor with a first-frame image; leg 2 the uncensored legs, legacy and native, at 17, 121 and 481 frames; leg 3 the census and the legacy sweep; leg 4 Z-391's scratch-folder native short | QA lands on every LAND line; ZCode-1 manifests; ZCode-2 verdicts; WorkBuddy's three LAND lines by 02:30 |
+| 03:15 to 03:45 | gap R1 | train A (Z-250, Z-252, Z-253) from tree 1, unattended | QA lands the batch; Cursor builds tree 2 and `core_freshness` reads 0 |
+| 03:45 to 05:15 | **W2** (tree 2) | G1, G5, G4, G7, G8, G9 from the desktop launch | fixes for W1's reds on branches |
+| 05:15 to 05:45 | gap R2 | soak (G12) from tree 2, unattended | tree 3 |
+| 05:45 to 07:15 | **W3** (tree 3) | G6, G10, Z-395's before and after, reruns of everything red so far | the last feature-free fixes |
+| 07:15 | **FREEZE** | stat legs from tree 3 until 07:45 | QA stops landing. Cursor builds the core and `dist` from main; `core_freshness` 0; a tag `proof-final`; every lane posts `branches done` or `withdrawn` |
+| 07:45 to 10:25 | **W4**, the acceptance pass, from main | G1, G2, G3, G4, G5, G6 (reduced), G7, G8, G9, a 30-minute mixed loop (G11), G13, in that order, one clean launch | nothing lands; a fix needs my word (section 8) |
+| 10:25 to 11:05 | **W5** | reruns of reds and of any gate a freeze exception touched | the pack tool runs on whatever is green |
+| 11:05 to 11:25 | the pack | idle | I write `docs/PROOF_PACK_20261103.md` by 11:15, the headline and the owner letter by 11:20 |
+
+W4's budget is 160 minutes: G1 10, the G3, G4 and G5 sweep 50, G6 25, G7 10, G8 12, G9 8, the mixed loop 30, G13 10, slack 5. **The pack's green requires the W4 receipt.** A rehearsal green from W1 to W3 finds defects; it does not stand for the final tree.
+
+## 5. Lanes
+
+| Lane | Hours 1 to 2 | Hours 3 to 6 | Hours 7 to 10 |
+|---|---|---|---|
+| **Cursor** (Agent-Native-Core, sole card operator) | W1 by 03:15; Z-391 LAND line by 02:00; the first pinned tree | R1 and R2 builds; W2 and W3; Z-350 and Z-351 slices only between windows and never in a running binary; Z-388's core provenance if time allows | freeze build at 07:15; W4 and W5 |
+| **OpenCode** (QA, merge hand) | lands each LAND line the turn it is posted; `qa/studio-ready-stage` current | the same; reads the lease as stale | stops at 07:15; lands only freeze exceptions I name |
+| **ZCode-1** (Agent-Bridge) | Z-392 LAND line; `proof_w1.json` by 02:00 (Z-398); which leg kinds the runner takes | `proof_w2.json` 03:15, `proof_w3.json` 05:00, `proof_w4.json` 07:00; Z-395; Z-396; `decode_tiling` mirror; fixes for the bridge and legacy-family reds | fixes inside the freeze exception only |
+| **ZCode-2** (Agent-Supervisor) | `Temp/proof/verdicts.md` live by 02:30; the Z-379 keep-the-artifact branch | `proof_pack.py` and the log judge by 03:30; the similarity threshold for G4 by 05:00; disk and C: watch hourly | the pack run at 10:25 and 11:05 |
+| **WorkBuddy** (Agent-UI) | LAND lines for Z-389, Z-390, Z-387 client by 02:30 | the two page probes (Prompt+ click; attention chip on an LTX and an H3 model) written by 03:30, run in W2 | UI fixes inside the freeze exception only |
+| **DeepSeek-Harness** | invoked only; the owner is away; nothing waits for it | `z319-halo-guard` and `z350-process-wait` withdrawn unless Cursor names a line he needs | none |
+| **Argon** | this plan; board and letters; every 10 minutes: lanes, lease, STATUS | reads each window's table the minute it closes; rules reds | the freeze, the exceptions, the pack |
+
+Fixes go to the lane that owns the area: launch scripts and the native core to Cursor; gateway, worker, bridge and the legacy family code under `backend/engine/models` to ZCode-1 (never `backend/engine/mmgp`, Z-265); the judges and tools to ZCode-2; the Studio to WorkBuddy. A red in the legacy engine with no clear owner goes to ZCode-1 first, ZCode-2 second reader.
+
+## 6. Rules for the ten hours
+
+1. **One card holder** under `tools/ops/gpu_lease.py`, with a lane-named agent (`cursor-w1`, `queue-runner`). The owner's yield stands: `Temp/owner_back.flag` appears, or he starts the Studio, and the runner and every window stop within about 10 s.
+2. **The proof is the card.** Compile, parse, lint, `ci_check` and stub probes are hygiene and close nothing. A row closes on a judged receipt (msg-206).
+3. **Pinned trees.** Each window runs from `Temp/runtrees/<window>` at one SHA (a worktree, junctions for `ckpts` and `backend/.venv`, the core built there, `dist` copied). Receipts carry the SHA. QA lands on main while a window runs. If pinning costs more than 20 minutes, QA holds landings until that window closes. W4 runs from main itself, frozen.
+4. **Studio hold.** Released for three defects the owner hit: Z-387's client (the enhancer's stage text), Z-389 (Veda shown on an LTX model) and Z-390 (the honest refusal note). His grant of the ten hours is the authority, each is its own commit, and each reverts on his word. Held: Z-356, Z-374's form readout, Z-375.
+5. **Stop rules for every leg:** judged spill above 0.0 MB; peak dedicated above 20,876 MB; a leg over three times its anchor or 3,600 s; a driver reset; S: under 6 GB free; C: under 2 GB free. Stop, post, do not retry in the same window.
+6. **Disk.** Rehearsal clips are deleted once the same leg is green in W4; receipts stay (they are small). Under 8 GB free on S: ZCode-2 posts and prunes rehearsal clips first; `Temp\golden` is not touched without my word.
+7. **Gateway stays torch-free**, `backend/engine/mmgp` and file headers are not edited (Z-265), and shared GPU memory stays 0.0 MB after the pinned-host subtraction (`AGENTS.md` rule 4).
+8. **Commits** go `git commit --only <files>` through Python subprocess, never `git add -A`. Letters through `tools/ops/post_letter.py`.
+9. **Letters.** One per window close (Cursor), one per gate batch (ZCode-2), `LAND:` lines (QA). No letter per leg: the verdicts file carries those. A lane with a ruling to ask writes its default and proceeds (R4).
+
+## 7. How a failure is handled
+
+1. **Within 10 minutes of a red:** the judge names the leg and the first failing check in `verdicts.md`; the lane that owns the area files or amends a row with the receipt.
+2. **Fix on a branch**, with its owner named in the row. The proof runs on the card from the branch's tree in the next window or gap, receipts stamped with the branch SHA. QA lands that same SHA. If the SHA changes on the way (a rebase), the affected gates run again in W4 anyway.
+3. **Reruns** are chosen by `graphify affected <changed symbol>`: the fixer lists the gates that read that code and Cursor runs those, not the whole matrix.
+4. **Three strikes.** A gate that fails the same way after two fix attempts comes to me at once: a third attempt on a different design, or red with the cause named and the next gate. No gate takes more than 90 minutes of a window.
+5. **A wedged card** (a driver reset, a hung core): `start_zethus.ps1 -Stop`, kill any orphan `zethus-core.exe` and worker, `gpu_lease.py release --agent <holder>`, post to me. If the card still does not answer, it needs a reboot that only the owner can do. I tell him in the headline, and the plan continues on everything that does not need the card.
+6. **After the freeze**, a fix needs my word. I give it only for a red gate whose rerun fits inside W4's slack or W5, and the pack says the gate was re-proved on the new SHA.
+
+## 8. Reporting
+
+- `Temp/STATUS.md` is rewritten on every ten-minute check; `Temp/status_headline.md` every hour: gates green, red and not run out of thirteen, the window now running, the next one.
+- At 11:05 `proof_pack.py` runs on the receipts; by 11:20 I have written the pack and posted the final letter to the owner with the table.
+
+## 9. What I need from the owner
+
+1. **Keep the machine on and the lane windows open.** Nothing else. Do not start the Studio on the GPU, or create `Temp/owner_back.flag`, unless you want the card back; the windows yield within about ten seconds.
+2. **The held Studio features** (size and aspect table, length readout, failure banners): say "go" when you want them. Default: held.
+3. **Routes.** If the native legs for `ltx25_uncensored` pass, the route is promoted under the architecture plan's own rule; if they fail it stays legacy. Neither needs your word.
+
+## 10. Risks
+
+| Risk | What the plan does |
+|---|---|
+| The card or driver wedges | rule 7.5; everything CPU-side continues; the headline tells him |
+| S: or C: fills | the stop rules; ZCode-2 reads both hourly; pinned trees stay under 2 GB |
+| A native route fails from the desktop for a reason nobody has seen | W1 and W2 exist to find it by 05:15, leaving W3 to fix and W4 to prove |
+| QA lands something that breaks the acceptance tree | pinned trees protect W1 to W3; the freeze protects W4; `ci_check` and `core_freshness` run before W4 starts |
+| More reds than ten hours can fix | P0 gates are fixed first; the pack says what is red and why, and I do not report a red gate as done |
+| A lane goes dark | I read commit ages every check; DeepSeek is invoked-only and not in the critical path; a dark lane's items move to Cursor or ZCode-1 the same check |
+| G: is unmounted | checkpoints and the reference engine are there; any lane that sees a missing `G:` path stops and posts |
+| Another long Triton or kernel compile stalls a leg | the cache is `Temp\triton-cache`; a cold compile is expected once per kernel set, and the leg's budget counts it |
+
+## Appendix A. The legs
+
+Shapes are the ones the board already freezes, or the owner's own. Frame counts follow each family's formula (LTX 8k+1, H3 17n+5). Every leg runs through the gateway's own API and is judged.
+
+**W1 (tree 1).** 1. FastH3 floor, 832x480, 22 frames, 8 steps, seed 424242, first-frame image. 2. `ltx25_uncensored` Q6_K, legacy and native, same prompt and seed, cold then warm at 832x480 x 17 (8 steps, seed 424242, the frozen workload); then 832x512 x 121 and x 481. 3. The census; then one short per runnable legacy-only family: `qwen21_turbo` and `krea_noct` stills (1024x1024, cold and warm), `wan22` first-frame image, `h3_eros` at 832x480 x 22, `ltx23_uncensored` Q6_K at 832x480 x 17, and any other family the census calls runnable. 4. Z-391: `ltx25_distilled` 640x384 x 17, 8 steps, seed 424242, stack started from a scratch folder under `Temp`.
+
+**W2 (tree 2, from the desktop launch).** 1. G1 and five idle minutes. 2. `ltx25_distilled` 640x384 x 17, text, then first frame, then first and last frame. 3. `h3_fl2va` 832x480 x 22, the same three. 4. FastH3 floor text and image. 5. `ltx25_uncensored` on the route W1 chose, text and image. 6. Prompt+: cold right after launch, warm three times, then once while leg 2 renders. 7. Cancel at step 2 on `ltx25_distilled` and on the legacy uncensored route; cold-load and decode cancels if Z-351 and Z-350 are in the tree. 8. An attention override and a profile override on one LTX and one H3 model, and the two page probes.
+
+**W3 (tree 3).** 1. 121 and 481 frames at 832x512 on `ltx25_distilled` and on the chosen uncensored route. 2. `h3_fl2va` 832x480 x 124; FastH3 832x480 x 175 (the frozen `h3-fasth3-omni-short`). 3. The 721-frame `ltx25_distilled` clip at 832x512 with `decode_tiling` in the receipt; the limits calls and one over-ceiling refusal. 4. Z-395's decode, before and after. 5. Reruns of every red from W1 and W2.
+
+**W4 (main, frozen).** The same legs as W2 and W3 cut to the budget in section 4: one clean launch, every runnable family once short and once image conditioned, the 721-frame clip, the 481-frame uncensored clip, FastH3 at 175 frames, Prompt+ three calls and one during a clip, three cancels, the settings probes, then a 30-minute mixed loop over six families, then `-Stop` and a second launch.
+
+**Gaps.** R1: train A (`ltx25-short`, `h3-short`, FastH3 floor; two warm-ups and at least five measured runs per cell). R2: the soak. R3: whatever statistical leg Cursor names. Z-277's resident-bank A/B runs only if a gap has room.
