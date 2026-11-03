@@ -92,6 +92,22 @@ def git(*args: str) -> str:
     return out.strip() if code == 0 else ""
 
 
+def probe_clip(path: Path) -> dict:
+    """ffprobe's reading of the file's streams and a full decode of it: the clip is judged as a file, not only by what the result says about it."""
+    out: dict = {}
+    code, text = run_text(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,nb_frames,sample_rate,channels,duration",
+                           "-of", "json", str(path)], timeout=60)
+    try:
+        out["streams"] = json.loads(text)["streams"] if code == 0 else []
+    except (ValueError, KeyError):
+        out["streams"] = []
+    if code != 0:
+        out["probe_error"] = text.strip()[:300]
+    code, text = run_text(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-f", "null", "-"], timeout=120)
+    out["decode_exit"], out["decode_stderr"] = code, text.strip()[:300]
+    return out
+
+
 def purge_text_cache(family: str) -> dict:
     """The worker's text pre-stage keeps its encodes on disk, under Temp/ipc_text_cache/<family>/<key>/, and they outlive the worker: a first
     job only encodes when that family's directory is empty. The session starts from an empty one so that c1 is the miss it is planned as, and
@@ -257,7 +273,8 @@ class BoardPoll:
         inside = [used for t, used in self.samples if t0 <= t <= t1]
         before = [used for t, used in self.samples if t < t0]
         return {"samples": len(inside), "peak_mib": max(inside) if inside else None, "min_mib": min(inside) if inside else None,
-                "before_mib": before[-1] if before else None}
+                "before_mib": before[-1] if before else None,
+                "series": [[round(t - t0, 2), used] for t, used in self.samples if t0 <= t <= t1]}   # seconds after the job's POST
 
 
 # ------------------------------------------------------------------------------------------------ the route and the claim of this session
@@ -379,7 +396,7 @@ def run_job(base: str, port: int, item: dict, request: dict, deadline: float, bo
             guess = REPO / url.lstrip("/")
             clip = guess if guess.is_file() else REPO / "outputs" / url.removeprefix("/outputs/").lstrip("/")
         if clip is not None and clip.is_file():
-            record["clip"] = {"path": str(clip), "bytes": clip.stat().st_size, "sha256": sha256_file(clip)}
+            record["clip"] = {"path": str(clip), "bytes": clip.stat().st_size, "sha256": sha256_file(clip), "probe": probe_clip(clip)}
     return record
 
 

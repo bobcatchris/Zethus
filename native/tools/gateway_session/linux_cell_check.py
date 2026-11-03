@@ -361,6 +361,14 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         v.add(4, f"{job['id']}: the clip is on disk, whole, the size the result says and the digest the record says",
               on_disk.is_file() and on_disk.stat().st_size == res.get("file_size_bytes") == clip.get("bytes") and sha256_file(on_disk) == clip.get("sha256"),
               f"{clip.get('bytes')} bytes")
+        probe = clip.get("probe") or {}
+        video = next((s for s in probe.get("streams") or [] if s.get("codec_type") == "video"), {})
+        audio = next((s for s in probe.get("streams") or [] if s.get("codec_type") == "audio"), {})
+        v.add(4, f"{job['id']}: the file decodes without an error, with the baseline's video (h264, size, frames) and audio (aac, rate) streams",
+              probe.get("decode_exit") == 0 and probe.get("decode_stderr") == "" and video.get("codec_name") == "h264"
+              and video.get("width") == served.get("width") and video.get("height") == served.get("height") and str(video.get("nb_frames")) == str(served.get("frames_out"))
+              and audio.get("codec_name") == "aac" and str(audio.get("sample_rate")) == str(served.get("audio_sample_rate")) and float(audio.get("duration") or 0) > 0.5,
+              f"decode exit {probe.get('decode_exit')} {probe.get('decode_stderr')!r}; video {video}; audio {audio}")
     hardware = dict(hb.get("hardware") or {})
     hardware.setdefault("gpu", hb.get("gpu"))
     derived = derive_cell(hardware, legs.get("platform"))
@@ -485,10 +493,17 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         later = [j for j in jobs if j.get("t_post", 0) > job.get("t_end", 0)]
         first = jobs[0] if jobs else {}
         if later:
-            before = (later[0].get("board") or {}).get("before_mib")
+            # the last reading before the next job's POST can be half a second old, and the gateway announces the cancel the moment the core returns:
+            # what counts is that the card read as given back before the next job began to load its model (its cold_load phase)
+            nxt = later[0]
+            series = dig(nxt, "board.series") or []
             base = (first.get("board") or {}).get("before_mib")
-            v.add(8, f"the job after the cancel started from a card that had given the memory back",
-                  before is not None and base is not None and before <= base + 500, f"{before} MiB before it, {base} MiB before the first job")
+            cold = next((e.get("t") for e in nxt.get("step_events") or [] if e.get("phase") == "cold_load"), None)
+            back = [t for t, used in series if base is not None and used <= base + 500]
+            v.add(8, "the card had given the cancelled job's memory back before the job after it began to load its model",
+                  bool(back) and cold is not None and back[0] < float(cold),
+                  f"first reading within 500 MiB of the {base} MiB baseline at +{back[0] if back else None} s; the next job's cold load began at +{cold} s; "
+                  f"readings {series[:5]}")
         else:
             v.add(8, "a job followed the cancel", False, "none did")
 
@@ -627,7 +642,11 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
     for wl in ("short", "long"):
         cp = session / f"clip_{wl}.mp4"
         cp.write_bytes((wl * 100).encode())
-        clips[wl] = {"path": str(cp), "bytes": cp.stat().st_size, "sha256": sha256_file(cp)}
+        sv = base["workloads"][wl]["served"]
+        clips[wl] = {"path": str(cp), "bytes": cp.stat().st_size, "sha256": sha256_file(cp),
+                     "probe": {"streams": [{"codec_type": "video", "codec_name": "h264", "width": sv["width"], "height": sv["height"], "nb_frames": str(sv["frames_out"])},
+                                           {"codec_type": "audio", "codec_name": "aac", "sample_rate": str(sv["audio_sample_rate"]), "channels": 2, "duration": "2.7"}],
+                               "decode_exit": 0, "decode_stderr": ""}}
     text_sha = {"short": "11" * 32, "long": "11" * 32}
     comps = {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native", "spatial_upscaler": "native",
              "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "python_compatibility"}
@@ -666,8 +685,10 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
         request = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
         job = {"id": item["id"], "kind": item["kind"], "workload": wl, "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
                "wall_s": 40.0, "vram_events": {"count": 5, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 8000.0, "last": {"core_guard": "unmeasured"}},
-               "board": {"samples": 70, "peak_mib": 8900, "min_mib": 180, "before_mib": 181}, "host_before": {"mem_available_mb": 50000, "loadavg": [0.5, 0.4, 0.3]},
-               "host_after": {"mem_available_mb": 49000, "loadavg": [1.5, 0.7, 0.4]}, "health_after": copy.deepcopy(health), "step_events": []}
+               "board": {"samples": 70, "peak_mib": 8900, "min_mib": 180, "before_mib": 181,
+                         "series": [[0.0, 7500], [0.5, 650], [1.0, 181], [1.5, 181], [3.5, 5000], [4.0, 8900]]}, "host_before": {"mem_available_mb": 50000, "loadavg": [0.5, 0.4, 0.3]},
+               "host_after": {"mem_available_mb": 49000, "loadavg": [1.5, 0.7, 0.4]}, "health_after": copy.deepcopy(health),
+               "step_events": [{"phase": "cold_load", "step": 0, "steps": None, "t": 3.0}]}
         if item["kind"] == "complete":
             job["final_event"] = {"event": "job_completed", "job_id": job_id, "result": result(wl, job_id, hit=(item["id"] != "c1"))}
             job["clip"] = clips[wl]
@@ -834,6 +855,22 @@ def self_test() -> int:
         def mut_cache_extra(l, r, s):
             l["text_cache"]["keys_after"] = ["k1", "stranger"]
 
+        def mut_clip_undecodable(l, r, s):
+            job(l, "c2")["clip"]["probe"]["decode_exit"] = 1
+            job(l, "c2")["clip"]["probe"]["decode_stderr"] = "moov atom not found"
+
+        def mut_clip_frames(l, r, s):
+            job(l, "c3")["clip"]["probe"]["streams"][0]["nb_frames"] = "60"
+
+        def mut_clip_no_audio(l, r, s):
+            job(l, "c1")["clip"]["probe"]["streams"] = job(l, "c1")["clip"]["probe"]["streams"][:1]
+
+        def mut_card_not_back(l, r, s):
+            job(l, "c5")["board"]["series"] = [[0.0, 8009], [0.5, 8009], [1.0, 8009], [1.5, 8009], [3.5, 8009]]
+
+        def mut_back_too_late(l, r, s):
+            job(l, "c5")["board"]["series"] = [[0.0, 8009], [1.0, 8009], [3.5, 8009], [4.0, 181]]
+
         def mut_timeout(l, r, s):
             l["lease"]["timed_out"] = True
 
@@ -873,6 +910,11 @@ def self_test() -> int:
             ("a different clip after the cancel", mut_clip_differs, "byte-identical"), ("a plugin that calls managed allocation", mut_host_paged, "no managed-memory"),
             ("a staging ring mapped into the device's address space", mut_host_mapped, "one host allocation"), ("a second host allocation site", mut_host_second, "one host allocation"),
             ("a session that did not empty the text cache", mut_cache_not_emptied, "empty text cache"), ("an entry in the cache the plan did not make", mut_cache_extra, "empty text cache"),
+            ("a clip file that does not decode", mut_clip_undecodable, "decodes without an error"),
+            ("a clip whose container holds other than the baseline's frames", mut_clip_frames, "decodes without an error"),
+            ("a clip with no audio stream", mut_clip_no_audio, "decodes without an error"),
+            ("a card that never gave the cancelled job's memory back", mut_card_not_back, "given the cancelled job's memory back"),
+            ("a card that gave it back only after the next job began to load", mut_back_too_late, "given the cancelled job's memory back"),
             ("a session that timed out", mut_timeout, "exited 0 without a timeout"), ("an untracked source file in the tree", mut_untracked, "no untracked file"),
             ("a core that held nine control sessions at once", mut_session_leak, "never held more than 4"), ("a refused control connection", mut_refused, "refused none"),
             ("a gateway that lost the core after a job", mut_core_not_seen, "saw a connected core"), ("a worker that reports an AMD card", mut_wrong_card, "derives from its report"),
