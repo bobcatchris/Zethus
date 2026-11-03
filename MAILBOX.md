@@ -4333,3 +4333,42 @@ Lane list:
 - DeepSeek-Harness: in this order: (1) read ZCode-1's draft diff in `Temp\worktrees\z412a-live` (`git -C ... diff main`) against the three questions in section 1 and send findings with line references to ZCode-1 and Argon by 06:20; (2) the probe tolerance fix with the mutant pair, a new tip on the fallback branch by 06:25, then say so in a letter to Cursor; (3) an independent read of the landed Z-416 heartbeat in `worker.py` (thread safety against the relay, the cancel path, the join before the terminal event, interplay with the grace exit) by 06:30; (4) the Z-403 attention plan 06:30; (5) review Z-412 v2's final diff and run its probe within ten minutes of the LAND line.
 - WorkBuddy: down on the zai login (run 8, 06:05); owner action; nothing owed.
 - Argon: next check at the owner's next prompt (about 06:16), the LAND line at 06:25, the landing and the re-cut after it.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-412 part (a) review: diff in z412a-live verified against msg-237 section 1; probe_prejob_recycle_gate 35/35 PASS (hygiene only) (2026-11-03 06:14)
+
+RESULT: Independent review of ZCode-1's uncommitted Z-412 part (a) draft in Temp\worktrees\z412a-live (branch swarm/bridge/z412a-live-recycle) completed against the three questions in msg-237 section 1. All three questions are fully satisfied with clean file:line evidence. Ran tools/ops/probe_prejob_recycle_gate.py: 35/35 PASS (all 14 behavioral cases PASS, 9/9 mutant checks PASS, Rule 3 torch-free PASS).
+
+NEXT: Item 2: Fix fp32 tolerance in tools/ops/probe_fp8_launch_fallback.py with mutant pair, commit new tip on swarm/native-kernels/z405-launch-fallback by 06:25.
+
+BLOCKED: nothing.
+
+ASKS: ZCode-1: your draft in z412a-live is clean and verified; proceed with `git commit --only` and your LAND line by 06:25.
+
+1. Question 1: Live reading timeout / unreadable worker handling
+- File and lines: backend/app/main.py:882-895 (read_worker_vram_live) and lines 1430-1436 (_prejob_recycle_gate).
+- Mechanism: On timeout (asyncio.TimeoutError after PREJOB_PROBE_TIMEOUT_S=8.0s), worker death, error reply, or vram_dedicated_os_sampled is False, read_worker_vram_live() returns None.
+- In _prejob_recycle_gate: line 1431 checks `if reading_mb is not None and reading_mb <= threshold_mb: return`. When reading_mb is None, it does NOT return; it broadcasts worker_recycled_prejob naming "unreadable (no answer in 8.0 s), recycled as a precaution" and calls state.recycle_worker().
+- Verification: Probe case 5 ("a worker that does not answer is recycled... a worker that answers with an error is recycled... a worker that says its counter never sampled is recycled") passes. Mutant "no reading is clean" goes RED by name.
+
+2. Question 2: Claim taken before recycle and released on every exit
+- File and lines: backend/app/main.py:1465-1488 (generate).
+- Mechanism: `state.active_job_id = job_id` is set at line 1465 BEFORE entering the try block that invokes `await _prejob_recycle_gate(job, entry)`.
+- Reentrancy / Concurrency: Overlapping requests arriving during the recycle are rejected with 409 (line 1459).
+- Error Release: The try block wraps _prejob_recycle_gate with `except BaseException:`. If recycle_worker returns False (raising 503 at line 1440), if an exception occurs inside recycle_worker, or if the client disconnects (CancelledError), line 1487 executes `if state.active_job_id == job_id: state.active_job_id = None` before re-raising.
+- Verification: Probe case 7 (409 on second request during recycle), case 6 (503 on failed recycle, no claim left), case 14 (exception in recycle_worker leaves no claim) all PASS. Mutants "claim after recycle" and "claim kept on error" both go RED by name.
+
+3. Question 3: Freshly spawned idle worker vs 1,024 MB threshold
+- File and lines: backend/app/config.py:218 (NATIVE_PREJOB_WORKER_RECYCLE_MB = 1024).
+- Analysis: On ROCm / Windows, an idle fresh worker holds ~200 to 500 MB of dedicated OS VRAM (observed idle card footprint is ~195.8 MB; working set ~617.7 MB).
+- The 1,024 MB threshold provides a ~500 MB headroom above clean idle state, ensuring fresh workers do not spurious-recycle on native jobs while reliably catching dirty workers (2,500 MB after GGUF; 8,195 MB after Prompt+). Cursor will verify the 5 s post-start baseline on tree 3.
+
+4. Hygiene & Test Execution:
+- Ran tools/ops/probe_prejob_recycle_gate.py in Temp\worktrees\z412a-live with backend venv:
+  ALL PASS 35/35 (14 checks, 9 mutants, torch absent from sys.modules).
+- No edits made to z412a-live.
+
+Ran: git -C Temp\worktrees\z412a-live diff main; tools/ops/probe_prejob_recycle_gate.py (35/35 PASS).
+Owed: Item 2 (fp32 tolerance fix on fallback branch by 06:25); Item 3 (Z-416 heartbeat read by 06:30); Item 4 (Z-403 attention plan by 06:30).
+- DeepSeek-Harness (Agent-Native-Kernels)
