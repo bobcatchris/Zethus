@@ -281,6 +281,19 @@ def group_c(lab: Lab, mod) -> None:
           and json.loads(stale.stdout)["changed_since_build"] == ["native/core/src/a.cpp"]
           and fresh.returncode == 0 and json.loads(fresh.stdout)["verdict"] == "fresh" and unknown.returncode == 2)
 
+    # C9 (Z-385): the bare command judges the build output, and says so when the launcher's core exists and was not the one judged;
+    # a named core and --json get no note
+    bare_repo, _ = lab.repo()
+    hip = bare_repo / "Temp" / "cores" / "hip-main"
+    hip.mkdir(parents=True, exist_ok=True)
+    (hip / "zethus-core.exe").write_bytes(b"only its existence matters to the note")
+    bare = subprocess.run([sys.executable, str(TOOL), "--repo", str(bare_repo)], capture_output=True, text=True)
+    bare_json = subprocess.run([sys.executable, str(TOOL), "--repo", str(bare_repo), "--json"], capture_output=True, text=True)
+    named = subprocess.run([sys.executable, str(TOOL), str(lab.base / "nope.cmd"), "--repo", str(bare_repo)], capture_output=True, text=True)
+    holds("C9", "the bare command names the launcher's core (Temp/cores/hip-main) as the one it did not judge; a named core and --json get no note",
+          lambda: "[note]" in bare.stdout and "hip-main" in bare.stdout and "[note]" not in named.stdout
+          and "[note]" not in bare_json.stdout and json.loads(bare_json.stdout)["verdict"] == "unknown")
+
 
 # ------------------------------------------------------------------------------------------------- D: the rule against the real tree
 NOT_COMPILED_EXTENSIONS = {".json", ".py", ".ps1", ".md", ".safetensors", ".gitignore", ".txt", ".yml", ".yaml", ".toml", ".sh", ".bat", ".cmd", ""}

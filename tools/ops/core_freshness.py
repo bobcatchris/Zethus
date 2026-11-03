@@ -3,6 +3,8 @@
 
     python tools/ops/core_freshness.py [EXE] [--repo DIR] [--json]
         EXE defaults to the core `start_native_core.ps1` starts: Temp/build/windows-msvc-release/bin/zethus-core.exe
+        (the owner's launcher, start_zethus.ps1, starts Temp/cores/hip-main/zethus-core.exe instead: name that path to judge it;
+        the bare command can read stale for the build output while the launcher's core is fresh, or the other way round)
         exit 0  fresh     built clean from a commit that already holds every change to a compiled input this tree has
         exit 1  stale     built from modified native sources, or from a commit older than the last change to a compiled input
         exit 2  unknown   the binary is missing, or its version line cannot be read
@@ -37,6 +39,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 DEFAULT_EXE = Path("Temp") / "build" / "windows-msvc-release" / "bin" / "zethus-core.exe"
+# start_zethus.ps1's default -CoreDir: the core the owner's launcher starts (Z-385: the bare command does not judge it)
+LAUNCHER_CORE = Path("Temp") / "cores" / "hip-main" / "zethus-core.exe"
 
 # What a rebuild of the core reads (git pathspecs; an `exclude` entry removes paths from the others). Everything else under native/
 # (manifests, qualification stamps, tools, docs, the Python and PowerShell files) is read at run time or not at all.
@@ -119,7 +123,8 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("exe", nargs="?", help="the zethus-core.exe to judge (default: the core the launcher starts)")
+    ap.add_argument("exe", nargs="?", help="the zethus-core.exe to judge (default: the build output start_native_core.ps1 starts, "
+                                           "Temp/build/windows-msvc-release/bin; the owner's launcher starts Temp/cores/hip-main, so name that path to judge it)")
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -130,6 +135,8 @@ def main() -> int:
     else:
         print(f"[core] {result.exe}: {result.verdict}" + (f" - {result.reason}" if result.reason else
               f" (built from {result.built_from}, native sources {result.sources})"))
+        if not args.exe and (repo / LAUNCHER_CORE).exists():
+            print(f"[note] that is the build output, not the core the owner's launcher starts; to judge the launcher's core pass {repo / LAUNCHER_CORE}")
     return {True: 0, False: 1, None: 2}[result.fresh]
 
 

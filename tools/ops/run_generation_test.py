@@ -474,8 +474,18 @@ def probe_image(path: Path) -> dict:
             luma = np.asarray(im.convert("L"), dtype=np.float32)
             facts.update(mean_luma=round(float(luma.mean()), 2), std_luma=round(float(luma.std()), 2))
         except ImportError:
-            pass
+            facts["numpy_missing"] = True       # alpha and tonal facts cannot be measured here; the checks say so (Z-385)
     return facts
+
+
+def tonal_content_verdict(facts: dict) -> tuple[bool, str]:
+    """The 'not flat' check on a still's facts. Without numpy the spread was never measured, and that is a failed check that
+    says why, not a KeyError: the 2026-11-02 smoke ran this runner with the PATH interpreter (no numpy) and it died instead of reporting."""
+    spread = facts.get("std_luma")
+    if spread is None:
+        return False, ("numpy is not importable in this interpreter, so the tonal spread was not measured; "
+                       "run the runner with the project's interpreter (backend\\.venv\\Scripts\\python.exe)")
+    return spread > 3.0, f"luma std {spread}"
 
 
 def alpha_on_checker(path: Path, target: Path) -> str:
@@ -1181,7 +1191,8 @@ async def run(args) -> int:
             check("image size matches the engine report",
                   (facts["width"], facts["height"]) == (result.get("width"), result.get("height")),
                   f"file {facts['width']}x{facts['height']} | engine {result.get('width')}x{result.get('height')} | requested {args.resolution}")
-            check("image has tonal content (not flat)", facts["std_luma"] > 3.0, f"luma std {facts['std_luma']}")
+            tone_ok, tone_detail = tonal_content_verdict(facts)
+            check("image has tonal content (not flat)", tone_ok, tone_detail)
             if args.rgba:
                 proof = alpha_on_checker(out_file, OUTPUTS / "receipts" / "previews" / tag / f"{tag}_alpha_on_checker.png") \
                     if facts["mode"] == "RGBA" else None
