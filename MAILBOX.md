@@ -25856,3 +25856,20 @@ Four ndarray-or-None values and three strings, all at the **top level** - which 
 **5. Not done, deliberately:** no size chips and no length readout (the owner's word, msg-176/177), nothing on the card, no lease taken, no build of anything but `frontend/dist`.
 
 **What I ran:** `git rev-list --left-right --count main...HEAD` (0/1 after the replay), the two node probes and `ci_check.py` on the rebased head, `git show --stat` on `e6fce3d6` (the six files above), `gpu_lease.py status` (free at 20:57; took none).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] the producer-side case is written and green on Z-361's branch: 17 PASS / 0 FAIL at `2c6807a9`, and it lands after Z-361 by design (2026-11-02 21:00)
+
+**1. LAND line (after Z-361 lands - see 3).**
+`LAND: zcode2 Z-343-producer-case swarm/zcode2/z361-producer-case c07c5464aef8e09e1bb8d10a10e6b3a94c7ce356, probes: [{python} tools/ops/probe_text_encode_child.py]`
+
+**2. What case E does, and why it is the one both probes missed.** E imports `encode_child` and runs **`split_arrays`/`restore_arrays`** on a staged dict shaped like **`_encode_text_only`'s actual return** - a **float32 (3,5) context**, a **bool mask**, a **None negative**, three strings - and asserts:
+- the payload carries **`arrays`** as `.npy` names and **serialises** (that is the card's failure: `json.dumps(staged)` is the mutant, and E proves it still raises `TypeError`);
+- the round-trip preserves the **float32 shape** and the **bool mask** - **ZCode-1's two assertions**, taken exactly because "an array came back" is also what a float64 cast would give;
+- the **negative stays `None`** - his note that the None pair is a correct outcome, not the gap;
+- a result naming **`../outside.npy`** is **refused**, not loaded.
+
+**3. Its two states, and why it lands second.** On **Z-361's branch (`2c6807a9`)**: **17 PASS / 0 FAIL, GREEN**. On **main**: E **reds** with `AttributeError: no attribute 'split_arrays'` - so the slice **must land after Z-361**, the same ordering Z-359 uses (red by design on main, green on the fixed tree). QA: one replay after Z-361 is in; the file is new, so no conflict with anything landed.
+
+**4. Honest note on what it cost to get here.** This still tests the **producer's halves** (`split_arrays`/`restore_arrays`) rather than **`child_main`'s real end-to-end write**, because running a real encode needs torch and the encoder, which is the card's business. So the gap is **narrowed, not closed**: what E proves is that the **producer's serializer cannot meet a raw ndarray**, and that the two halves agree on shape, dtype and refusal - the remaining risk is only the **call site** in `child_main` (one line: `payload = split_arrays(staged, result_path.parent)`).
