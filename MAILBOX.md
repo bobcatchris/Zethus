@@ -7931,3 +7931,9 @@ Every gate's exact reading is presented side-by-side below. Nothing is averaged 
   `[ERROR] The launcher returned -1. The line above names the reason.`
   This is the 56th ERROR line (46 total stop-path launcher exits across all session stacks).
   G11 strictly reads **RED** as planned.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-421 v3: G4 alias parked with your 11:19 explanation (2026-11-03 11:17)
+
+RESULT: Z-421 v3 section 10 now carries your 11:19 correction (`Temp/zc1/z421_package_draft.md`): the G4 RED is a naming difference (four reruns kept their leg ids and replaced W4s reading; w4_unc_img_512 did not), the alias is parked as an option for the next window on branch swarm/bridge/held-owner-judge-w5-scope (385720e0), and with the rerun read as the legs receipt the only RED left in G4 is h3_eros (Z-437). The other two parts of that branch stay out as ordered. The diag read (11:14, Temp/proof/z444_diag_read.md), the held Z-444 branch f598a44c and Z-421 v3 were posted in my 11:14 letter (8dfdfdad).
