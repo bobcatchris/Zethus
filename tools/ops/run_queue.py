@@ -54,6 +54,8 @@ class WindowState:
     foreign_gpu_percent: float = 0.0
     foreign_since: float = 0.0
     failures: list[str] = field(default_factory=list)
+    host_ram_available_mb: float | None = None       # Z-400: the figure the plan's stop rule reads
+    results: list = field(default_factory=list)      # one row per job the window ran or skipped
 
 
 def should_yield(state: WindowState, now: float | None = None) -> tuple[bool, str]:
@@ -63,6 +65,10 @@ def should_yield(state: WindowState, now: float | None = None) -> tuple[bool, st
         return True, "owner-studio holds the lease"
     if state.owner_flag:
         return True, "Temp/owner_back.flag exists"
+    if state.lease_holder and state.lease_holder != LEADER:
+        # Z-372 live: the lease is one card, one holder. Another agent taking it ends this window; the
+        # runner never keeps running beside a holder it did not start.
+        return True, f"{state.lease_holder} holds the lease"
     if (state.foreign_gpu_percent > FOREIGN_GPU_PERCENT
             and state.foreign_since and (now - state.foreign_since) >= FOREIGN_GPU_SECONDS):
         return True, (f"a process that is not Zethus has held more than {FOREIGN_GPU_PERCENT:g} % of "
@@ -90,6 +96,11 @@ def should_stop(state: WindowState, rules: dict, now: float | None = None) -> tu
     deadline = rules.get("deadline_ts")
     if deadline is not None and now > float(deadline):
         return True, "the manifest's deadline passed"
+    ram_below = rules.get("host_ram_available_mb_below")
+    if (ram_below is not None and state.host_ram_available_mb is not None
+            and state.host_ram_available_mb < float(ram_below)):
+        return True, (f"host RAM available read {state.host_ram_available_mb:.0f} MB (bar {ram_below:g} MB, "
+                      "plan section 6 rule 5)")
     return False, ""
 
 
@@ -107,6 +118,8 @@ def window_receipt(manifest: dict, state: WindowState, stop_reason: str, yield_r
         "stop_reason": stop_reason,
         "yield_reason": yield_reason,
         "failures": list(state.failures),
+        "jobs": list(state.results),
+        "host_ram_available_mb": state.host_ram_available_mb,
         "rules": {key: value for key, value in (manifest.get("stop_rules") or {}).items()
                   if key != "deadline_utc"},
     }
@@ -133,9 +146,23 @@ def load_manifest(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------------- the loop
+def _submit(submit, job: dict) -> str:
+    """Hand the job to the seam. A seam that declares a `job` parameter also gets the whole job (its id, its run
+    arguments, its RAM bar); the one-argument form the first probe uses still works."""
+    import inspect
+    try:
+        takes_job = "job" in inspect.signature(submit).parameters
+    except (TypeError, ValueError):
+        takes_job = False
+    return submit(job["request"], job=job) if takes_job else submit(job["request"])
+
+
 def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, sleep=time.sleep,
-        now=time.time, dry_run: bool = False) -> dict:
-    """One window. Every effect is a callable the caller owns, so the probe can fake all of them."""
+        now=time.time, dry_run: bool = False, after_job=None) -> dict:
+    """One window. Every effect is a callable the caller owns, so the probe can fake all of them.
+
+    ``after_job(state)`` (optional) reads the state once more right after a job ends, so a failure or a judged
+    figure the job just produced stops the window BEFORE the next job is submitted."""
     rules = dict(manifest.get("stop_rules") or {})
     deadline = manifest.get("deadline_utc")
     if deadline:
@@ -145,6 +172,10 @@ def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, slee
     state = state_of(state)
 
     if not dry_run:
+        # The owner's claim is read BEFORE a core is started: a window that opens onto a raised flag starts nothing.
+        stop, why = should_yield(state, now())
+        if stop:
+            return window_receipt(manifest, state, "", why)
         start_stack(manifest)
         take_lease(LEADER)
 
@@ -155,7 +186,7 @@ def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, slee
         if dry_run:
             state.jobs_done += 1
             continue
-        job_id = submit(job["request"])
+        job_id = _submit(submit, job)
         while True:
             state = state_of(state)
             stop, why = should_yield(state, now())
@@ -168,6 +199,14 @@ def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, slee
             if poll(job_id):
                 break
             sleep(1.0)
+        if after_job is not None:
+            state = after_job(state)
+            stop, why = should_yield(state, now())
+            if stop:
+                return window_receipt(manifest, state, "", why)
+            stop, why = should_stop(state, rules, now())
+            if stop and not state.failures:
+                return window_receipt(manifest, state, why)
         if state.failures:
             return window_receipt(manifest, state, "a job failed: " + state.failures[-1])
         state.jobs_done += 1
@@ -191,15 +230,36 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--dry-run", action="store_true",
                     help="walk the manifest without starting anything (no stack, no lease, no job)")
+    ap.add_argument("--tree", help="the run tree the stack starts from (a pinned Temp/runtrees/<window>)")
+    ap.add_argument("--sha", default="", help="the commit the tree must be at; the window refuses any other")
+    ap.add_argument("--port", type=int, default=31100)
+    ap.add_argument("--backend", default="hip")
+    ap.add_argument("--core-dir", help="folder holding zethus-core.exe and its plugins (default: the tree's Temp/cores/hip-main)")
     args = ap.parse_args(argv)
 
     def _refuse(*_a, **_k):
-        raise SystemExit("run_queue: the live seams are not wired in this build yet - use --dry-run, "
-                         "or the probe, which fakes them")
+        raise SystemExit("run_queue: no --tree given, so there are no live seams - use --dry-run, "
+                         "or pass --tree and --sha for a window")
 
     manifest = load_manifest(Path(args.manifest))
-    receipt = run(manifest, start_stack=_refuse, take_lease=_refuse, submit=_refuse,
-                  poll=lambda _id: True, state_of=lambda s: s, dry_run=args.dry_run)
+    if args.dry_run or not args.tree:
+        receipt = run(manifest, start_stack=_refuse, take_lease=_refuse, submit=_refuse,
+                      poll=lambda _id: True, state_of=lambda s: s, dry_run=args.dry_run)
+    else:
+        if not args.sha:
+            raise SystemExit("run_queue: --sha is required with --tree (one window, one SHA)")
+        if str(Path(__file__).resolve().parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import run_queue_live as live_mod
+        live = live_mod.Live(tree=Path(args.tree), sha=args.sha, port=args.port, backend=args.backend,
+                             core_dir=Path(args.core_dir) if args.core_dir else None)
+        try:
+            receipt = run(manifest, start_stack=live.start_stack, take_lease=live.take_lease, submit=live.submit,
+                          poll=live.poll, state_of=live.state_of, after_job=live.state_of)
+        except SystemExit as exc:                  # a refusal still ends in a receipt and a clean stack stop
+            receipt = {"manifest": manifest.get("manifest"), "agent": LEADER, "jobs_done": 0,
+                       "jobs_total": len(manifest["jobs"]), "stop_reason": str(exc), "yield_reason": ""}
+        receipt = live.finish(receipt)
     print(json.dumps(receipt, indent=2))
     out = ROOT / "outputs" / "receipts"
     out.mkdir(parents=True, exist_ok=True)
