@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recycled_prejob, result, rget, wall_s, warmth)
+                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, wall_s, warmth)
 
 GATE = "G10"
 NAME = "Speed against the anchors"
@@ -99,8 +99,11 @@ def judge(ctx):
     # Argon 08:25: a generation that followed a settings PUT (a settings-put receipt's followed_by_job_id) ran under the owner's override
     # (G9's override still, memory_profile 2). It is listed, never counted: it is no measurement of the default path and no bar or anchor.
     overrides = override_job_ids(ctx)
-    pool = [r for r in passed if r.data.get("job_id") not in overrides]
+    # Argon B19q(65): a job that follows a cancel is a recovery proof (G8 reads it), not a speed leg: listed, never counted, no anchor.
+    recovery = recovery_job_ids(ctx)
+    pool = [r for r in passed if r.data.get("job_id") not in overrides and r.data.get("job_id") not in recovery]
     override_legs = [r for r in passed if r.data.get("job_id") in overrides]
+    recovery_legs = [r for r in passed if r.data.get("job_id") in recovery and r.data.get("job_id") not in overrides]
     covered = set()
     floor, floor_why = anchor_floor(ctx)
 
@@ -211,6 +214,14 @@ def judge(ctx):
                              f"job {r.data.get('job_id')} followed {overrides[r.data.get('job_id')]}; memory_profile {fmt(prof)}; job wall {fmt(job_s(r.data))} s, end-to-end {fmt(wall_s(r.data))} s",
                              True, r.filename))
         table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "override leg, not counted", "n/a", _cls(r.data)))
+
+    # --- recovery jobs after a cancel: listed, not counted ----------------------------------------------------------------------
+    for r in sorted(recovery_legs, key=lambda x: x.timestamp):
+        criteria.append(crit(f"{_family(r.data)} ({_shape(r.data)}, {_mode(r.data)}): recovery job after a cancel, not a speed leg",
+                             "a job that follows a cancel proves recovery (G8) and is no speed bar and no anchor (it is listed)",
+                             f"job {r.data.get('job_id')} followed {recovery[r.data.get('job_id')]}; job wall {fmt(job_s(r.data))} s, end-to-end {fmt(wall_s(r.data))} s",
+                             True, r.filename))
+        table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "recovery job, not counted", "n/a", _cls(r.data)))
 
     # --- the pre-job recycle: a designed cost, reported beside the job it sat in front of, no bar (B19g) ---------------------------
     for r in sorted(pool, key=lambda x: x.timestamp):
@@ -378,6 +389,27 @@ def _build():
         override_leg(rc, c)
         rc["put"] = None
 
+    def recovery_job(rc, c):
+        # a 95 s qwen still written two minutes after a cancel leg: it proves the worker recovered (G8), it is no speed leg (B19q(65))
+        rc["qwen_recovery"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 95.0, 2.0, mode="legacy", stamp="2026-11-03T07:58:00Z",
+                                   name="20261103-075800_w4_cancel_cold_followup_pass.json", clips=c, job_id="zethus_job_cancel_followup")
+        rc["cancel_leg"] = {"filename": "20261103-075600_w4_cancel_cold_load_leg.json", "schema": "zethus.cancel-leg/1", "created": "2026-11-03T07:56:00Z",
+                            "leg": "cold_load"}
+
+    def recovery_job_without_the_cancel(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"] = None
+
+    def recovery_job_after_a_guard_cancel(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 20.0, 2.0, mode="legacy", stamp="2026-11-03T07:56:00Z",
+                                name="20261103-075600_w4_ltx25d_721_fail.json", clips=c, outcome="job_cancelled", verdict="FAIL",
+                                event_counts__vram_violation=1, event_counts__job_cancelled=1)
+
+    def recovery_job_too_late(rc, c):
+        recovery_job(rc, c)
+        rc["cancel_leg"]["created"] = "2026-11-03T07:20:00Z"
+
     def no_session(rc, c):
         rc["session"] = None
 
@@ -447,6 +479,15 @@ def _build():
              description="a 95 s qwen still that followed a settings PUT (followed_by_job_id): not a speed bar, listed by name"),
         base(name="red_the_same_leg_without_a_settings_put_is_a_measurement_and_is_slow", receipts=_world(clips, override_leg_without_the_put), expected_verdict="RED",
              forbidden_text=["override leg, not counted"], description="no settings-put receipt names that job, so its 95 s is read against the 30 s anchor"),
+        base(name="green_a_recovery_job_after_a_cancel_leg_is_listed_and_not_counted", receipts=_world(clips, recovery_job), expected_verdict="GREEN",
+             expected_text=["recovery job after a cancel, not a speed leg", "zethus_job_cancel_followup"],
+             description="a 95 s qwen still two minutes after a cancel leg: listed by name, no bar, no anchor (Argon B19q(65))"),
+        base(name="red_the_same_job_without_a_cancel_before_it_is_a_measurement_and_is_slow", receipts=_world(clips, recovery_job_without_the_cancel), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="no cancel receipt precedes it: 95 s against the 30 s anchor"),
+        base(name="red_a_job_after_a_guard_cancel_is_not_a_recovery_job", receipts=_world(clips, recovery_job_after_a_guard_cancel), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="the cancelled job carries a vram_violation: a guard cancel is not one the operator asked for"),
+        base(name="red_a_job_long_after_the_cancel_is_not_a_recovery_job", receipts=_world(clips, recovery_job_too_late), expected_verdict="RED",
+             forbidden_text=["recovery job after a cancel"], description="the cancel leg is 38 minutes before the job: beyond the 15 minute recovery window"),
         base(name="red_without_a_window_session_the_dev_era_receipt_is_the_anchor", receipts=_world(clips, no_session), expected_verdict="RED",
              description="no session receipt names the proof windows' runs, so the 10 s dev-era qwen is the earliest anchor and 31 s is 3.1x it"),
         base(name="no_receipt_z395_pair_absent", receipts=_world(clips, no_pair), expected_verdict="NO RECEIPT",

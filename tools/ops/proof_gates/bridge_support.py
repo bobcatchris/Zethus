@@ -285,12 +285,15 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
     rq = data.get("request") or {}
     mode = rget(data, "result.execution_mode") or data.get("execution_mode")
     overrides = override_job_ids(ctx)
+    recovery = recovery_job_ids(ctx)
     cands = []
     for r in generation_receipts(ctx, counted=False):
         q = r.data.get("request") or {}
         if r.timestamp >= before_ts or r.timestamp < floor_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
             continue
         if r.data.get("job_id") in overrides:           # a leg run under an owner override is no anchor (Argon 08:25)
+            continue
+        if r.data.get("job_id") in recovery:            # a recovery job after a cancel is no anchor (Argon B19q(65))
             continue
         if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
             continue
@@ -359,6 +362,44 @@ def override_job_ids(ctx: GateContext) -> dict[str, str]:
         j = x.data.get("followed_by_job_id")
         if isinstance(j, str) and j:
             out[j] = x.filename
+    return out
+
+
+RECOVERY_WINDOW_S = 900.0          # a job counts as the recovery of a cancel when it is the first generation receipt within 15 minutes after it
+CANCEL_LEG_SCHEMA = "zethus.cancel-leg/1"
+
+
+def _is_cancel_receipt(r: Receipt) -> bool:
+    """A cancel the operator asked for: a cancel leg, a receipt carrying the runner's ``cancel`` block, or a cancelled job with no guard
+    violation in its events."""
+    d = r.data
+    if r.schema == CANCEL_LEG_SCHEMA:
+        return True
+    if r.schema != GENERATION_SCHEMA:
+        return False
+    if "cancel" in d:
+        return True
+    # a job the guard cancelled (vram_violation in its events) was not a cancel the operator asked for: what follows it is no recovery proof
+    return str(d.get("outcome")) == "job_cancelled" and not num(rget(d, "event_counts.vram_violation"))
+
+
+def recovery_job_ids(ctx: GateContext) -> dict[str, str]:
+    """job id -> the cancel receipt it followed. Argon B19q(65): a job that follows a cancel exists to prove the worker recovered (G8
+    reads it for completion inside its bound); its wall depends on what the cancel left behind, so it is no speed leg and no anchor.
+    Only cancel receipts at or after the anchor floor count. The recovery job of a cancel receipt (a ``zethus.cancel-leg/1`` leg, or a generation receipt that was cancelled) is the first
+    generation receipt that is not itself a cancel and was written after it, within ``RECOVERY_WINDOW_S``."""
+    gens = sorted((r for r in ctx.receipts if r.schema == GENERATION_SCHEMA), key=lambda r: r.timestamp)
+    floor = anchor_floor(ctx)[0]                 # the proof windows' own cancels: the dev-era cancel receipts before W1 are not read
+    out: dict[str, str] = {}
+    for c in ctx.receipts:
+        if not _is_cancel_receipt(c) or c.timestamp < floor:
+            continue
+        for g in gens:
+            if g.timestamp <= c.timestamp or _is_cancel_receipt(g):
+                continue
+            if g.timestamp - c.timestamp <= RECOVERY_WINDOW_S and g.data.get("job_id"):
+                out.setdefault(g.data["job_id"], c.filename)
+            break
     return out
 
 
