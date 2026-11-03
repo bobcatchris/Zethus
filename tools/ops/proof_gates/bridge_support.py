@@ -244,6 +244,30 @@ def converged_step_s(data: dict) -> float | None:
     return None
 
 
+COLD_FIRST_STEP_RATIO = 8.0     # Argon 08:36: a leg is cold when its first denoise step is at least this times the median of the steps after it
+
+
+def warmth(data: dict) -> tuple[str | None, float | None, float | None]:
+    """(class, first denoise step in s, first step over the median of the rest). The class is 'cold' when the first denoise step is at
+    least 8 times the median of the steps after it (kernel warm-up on a fresh worker: 16.97 s against 0.5 s steps, ratio 34), else 'warm'
+    (a second job on the same worker: 2.0 s, ratio 3.9). (None, None, None) when the receipt carries no usable step times: its warmth is
+    unreadable and G10 keeps its old rule for it. Not read from dispatch_to_started_s or worker_recycled_prejob: a cold job had a dispatch
+    of 0.18 s (the 04:52 receipt)."""
+    steps = rget(data, "timing.denoise_step_times_s")
+    if not isinstance(steps, list):
+        steps = rget(data, "timing.step_times_s")
+    vals = [num(s) for s in steps if num(s) is not None] if isinstance(steps, list) else []
+    if len(vals) < 3:
+        return None, None, None
+    rest = sorted(vals[1:])
+    mid = len(rest) // 2
+    median = rest[mid] if len(rest) % 2 else (rest[mid - 1] + rest[mid]) / 2
+    if median <= 0:
+        return None, None, None
+    ratio = vals[0] / median
+    return ("cold" if ratio >= COLD_FIRST_STEP_RATIO else "warm"), vals[0], ratio
+
+
 def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_ts: float = 0.0) -> list[Receipt]:
     """Every PASS generation receipt (any date, counted or not) of the same model, shape, route and conditioning older than
     ``before_ts`` that has a wall, oldest first."""

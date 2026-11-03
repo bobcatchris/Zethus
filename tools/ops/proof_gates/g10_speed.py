@@ -17,6 +17,16 @@ One table in the pack: family, shape, route, wall, per-step, anchor, ratio. Ever
                ``before_receipt``, ``after_receipt``) goes in the table; none counted reads NO RECEIPT (Z-395 runs only if W4
                ends with slack)
 
+WARMTH (Argon 08:36): a receipt is compared with earlier receipts of its OWN class. A leg is COLD when its first denoise step is at
+least 8 times the median of the steps after it (kernel warm-up on a fresh worker: the W4 uncensored leg 16.97 s against 0.5 s steps,
+34x), else WARM (a second job on the same worker: 2.0 s, 3.9x). The four real receipts of ltx25_uncensored 832x480x17 hybrid
+(20261103-082138_proof_w4_w4_unc_text_pass.json 61.4 s, 20261103-045231_w2ovl2_ovl5f_n17_a_lighthouse_pass.json 60.4 s,
+20261103-040007_w1k_n17_480_default_pass.json 73.6 s, 20261103-045322_w2ovl2_ovl5f_n17_b_walker_pass.json 38.2 s) have identical
+stage-1 (0.50 s) and stage-2 (1.17 s) steps; they differ only in that first step, so cold is read against cold and warm against warm.
+The bound is the lower of the earlier receipts of the class (B8 item 2); a class with earlier receipts of other classes only reads NO
+RECEIPT naming the class, never RED; a receipt without step times keeps the old rule and the headline says 'warmth unreadable'. Not read
+from dispatch_to_started_s or worker_recycled_prejob (a cold job had a 0.18 s dispatch). The converged-step bars are unchanged.
+
 LIKE FOR LIKE (plan B19g, Argon 08:10): every wall in this table is the JOB's wall, ``timing.end_to_end_s`` minus
 ``timing.dispatch_to_started_s`` (the time from job_started), on both sides of every comparison. This is decided on data Argon
 looked at: ltx25_distilled 640x384x17 hybrid read RED at 89.3 s against 1.1 x 75.8 s = 83.3 s (receipt
@@ -31,7 +41,7 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recycled_prejob, result, rget, wall_s)
+                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recycled_prejob, result, rget, wall_s, warmth)
 
 GATE = "G10"
 NAME = "Speed against the anchors"
@@ -65,8 +75,14 @@ def _baseline_match(b: dict, d: dict) -> bool:
             and rq.get("resolution") == f"{fr.get('width')}x{fr.get('height')}")
 
 
-def _line(fam, shape, route, wall, step, anchor, ratio) -> str:
-    return f"  {fam:<22} {shape:<14} {route:<8} {wall:>26} {step:>9} {anchor:>22} {ratio:>7}"
+def _line(fam, shape, route, wall, step, anchor, ratio, cls="") -> str:
+    return f"  {fam:<22} {shape:<14} {route:<8} {wall:>26} {step:>9} {anchor:>22} {ratio:>7}  {cls}"
+
+
+def _cls(d: dict) -> str:
+    """Every row's warmth class and first denoise step: 'cold, first step 16.97 s (34x the rest)'."""
+    c, first, ratio = warmth(d)
+    return "warmth unreadable" if c is None else f"{c}, first step {first:.2f} s ({ratio:.0f}x the rest)"
 
 
 def _wall_cell(d: dict) -> str:
@@ -108,9 +124,10 @@ def judge(ctx):
                                  detail=f"the last denoise step of {len((rget(r.data, 'timing.denoise_step_times_s') or []))} reported"))
             w = wall_s(r.data)
             table.append(_line(fam, _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a" if step is None else f"{step:.2f} s",
-                               f"<= {bound:.4g} s/step", "n/a" if step is None else f"{step / bound:.2f}"))
+                               f"<= {bound:.4g} s/step", "n/a" if step is None else f"{step / bound:.2f}", _cls(r.data)))
 
     # --- receipt anchors -------------------------------------------------------------------------------------------
+    unreadable: list[str] = []
     for r in sorted(pool, key=lambda x: x.timestamp):
         if r.filename in covered:
             continue
@@ -123,18 +140,30 @@ def judge(ctx):
             criteria.append(missing(f"{label}: wall", "timing.end_to_end_s in the receipt", f"{r.filename}: timing.end_to_end_s absent"))
             continue
         earlier = earlier_measurements(ctx, d, r.timestamp, floor)
+        klass, first_step, _ratio = warmth(d)
+        cls_txt = _cls(d)
+        if klass is None:
+            unreadable.append(r.filename)
+        else:
+            same_class = [e for e in earlier if warmth(e.data)[0] == klass]
         if not earlier:
             criteria.append(crit(f"{label}: job wall", "the first measurement of this model, shape, route and conditioning becomes its anchor",
-                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s (no earlier receipt)", True, r.filename))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", "first measurement", "1.00"))
+                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s (no earlier receipt); {cls_txt}", True, r.filename))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", "first measurement", "1.00", cls_txt))
+        elif klass is not None and not same_class:
+            criteria.append(missing(f"{label}: job wall against earlier {klass} receipts", f"an earlier {klass} receipt of this model, shape, route and conditioning (a {klass} leg is compared with {klass} legs only)",
+                                    f"{r.filename}: {w:.1f} s, {cls_txt}; the {len(earlier)} earlier receipt(s) of this shape are all of the other class"))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"no earlier {klass} receipt", "n/a", cls_txt))
         else:
-            walls = [(job_s(e.data), e) for e in earlier]
+            pool_e = earlier if klass is None else same_class
+            walls = [(job_s(e.data), e) for e in pool_e]
             low = fam in LOWEST_OF_CLEAN
             a, ae = (min(walls, key=lambda x: x[0]) if low else walls[0])
             bar = a * SPEED_FACTOR_RECEIPT
-            criteria.append(crit(f"{label}: job wall (from job_started)", f"<= {SPEED_FACTOR_RECEIPT:g} x {'the lower of the earlier clean measurements' if low else 'its earliest receipt'} {a:.1f} s job wall ({ae.filename}, end-to-end {wall_s(ae.data):.1f} s) = {bar:.1f} s",
-                                 f"{w:.1f} s, ratio {w / a:.2f}; end-to-end {wall_s(d):.1f} s, dispatch_to_started {dispatch_s(d):.2f} s", w <= bar, r.filename))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"{a:.1f} s ({'lowest' if low else 'earliest'})", f"{w / a:.2f}"))
+            of_class = "" if klass is None else f" {klass}"
+            criteria.append(crit(f"{label}: job wall (from job_started)", f"<= {SPEED_FACTOR_RECEIPT:g} x {'the lower of the earlier clean' if low else 'its earliest'}{of_class} measurement{'s' if low else ''} {a:.1f} s job wall ({ae.filename}, end-to-end {wall_s(ae.data):.1f} s) = {bar:.1f} s",
+                                 f"{w:.1f} s, ratio {w / a:.2f}; end-to-end {wall_s(d):.1f} s, dispatch_to_started {dispatch_s(d):.2f} s; {cls_txt}", w <= bar, r.filename))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"{a:.1f} s ({'lowest' if low else 'earliest'}{of_class})", f"{w / a:.2f}", cls_txt))
 
     # --- the frozen warm wall: a reference row, not a bar (B8 item 2) -----------------------------------------------------
     for b in baselines(ctx):
@@ -150,7 +179,7 @@ def judge(ctx):
                 criteria.append(crit(f"{b['family']} ({_shape(r.data)}, legacy): the frozen warm wall (reference row, B8 item 2)",
                                      "printed with its ratio; not a pass condition", f"{w:.1f} s job wall (end-to-end {wall_s(r.data):.1f} s) against {warm:.2f} s, ratio {w / warm:.2f}", True, r.filename,
                                      detail=f"{b.get('workload')} measured.runs: the lowest end_to_end_s of the frozen bring-up"))
-                table.append(_line(b["family"], _shape(r.data), "legacy", _wall_cell(r.data), "n/a", f"{warm:.2f} s (reference)", f"{w / warm:.2f}"))
+                table.append(_line(b["family"], _shape(r.data), "legacy", _wall_cell(r.data), "n/a", f"{warm:.2f} s (reference)", f"{w / warm:.2f}", _cls(r.data)))
 
     # --- native at or under legacy where both ran ------------------------------------------------------------------------
     groups: dict[tuple, dict] = {}
@@ -166,7 +195,7 @@ def judge(ctx):
             criteria.append(crit(f"{key[0]} ({key[1]}x{key[2]}): native at or under legacy", f"native job wall <= legacy job wall {l:.1f} s ({g['legacy'].filename})",
                                  f"{n:.1f} s, ratio {n / l:.2f} (end-to-end {wall_s(g['native'].data):.1f} s against {wall_s(g['legacy'].data):.1f} s)", n <= l, g["native"].filename,
                                  detail="" if n <= l else "native is slower on this shape: the route stays legacy and the loss is this row (plan G10)"))
-            table.append(_line(str(key[0])[:22], f"{key[1]}x{key[2]}", "native", _wall_cell(g["native"].data), "n/a", f"legacy {l:.1f} s", f"{n / l:.2f}"))
+            table.append(_line(str(key[0])[:22], f"{key[1]}x{key[2]}", "native", _wall_cell(g["native"].data), "n/a", f"legacy {l:.1f} s", f"{n / l:.2f}", _cls(g["native"].data)))
 
     # --- override legs: listed, not counted ---------------------------------------------------------------------------------------
     for r in sorted(override_legs, key=lambda x: x.timestamp):
@@ -175,7 +204,7 @@ def judge(ctx):
                              "a leg run under an owner override is no speed bar and no anchor (it is listed)",
                              f"job {r.data.get('job_id')} followed {overrides[r.data.get('job_id')]}; memory_profile {fmt(prof)}; job wall {fmt(job_s(r.data))} s, end-to-end {fmt(wall_s(r.data))} s",
                              True, r.filename))
-        table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "override leg, not counted", "n/a"))
+        table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "override leg, not counted", "n/a", _cls(r.data)))
 
     # --- the pre-job recycle: a designed cost, reported beside the job it sat in front of, no bar (B19g) ---------------------------
     for r in sorted(pool, key=lambda x: x.timestamp):
@@ -184,7 +213,7 @@ def judge(ctx):
             criteria.append(crit(f"{_family(r.data)} ({_shape(r.data)}, {_mode(r.data)}): pre-job recycle cost", "reported, no bar (Z-412, a designed cost)",
                                  f"{c:.2f} s (dispatch_to_started_s, worker_recycled_prejob 1)", True, r.filename,
                                  detail=f"pre-job recycle cost: {c:.2f} s (Z-412, a designed cost, no bar); the job's own wall {fmt(job_s(r.data))} s is what the rows above compare, end-to-end {fmt(wall_s(r.data))} s"))
-            table.append(_line(_family(r.data), _shape(r.data), "recycle", f"{c:.1f} s", "n/a", "no bar (Z-412)", "n/a"))
+            table.append(_line(_family(r.data), _shape(r.data), "recycle", f"{c:.1f} s", "n/a", "no bar (Z-412)", "n/a", _cls(r.data)))
 
     # --- Z-395: before and after decode times --------------------------------------------------------------------------
     abs_ = sorted((r for r in ctx.w4_receipts() if r.schema == AB_PAIR_SCHEMA), key=lambda x: x.timestamp)
@@ -205,16 +234,31 @@ def judge(ctx):
                  and "cancel" not in r.data)
     floor_txt = (datetime.fromtimestamp(floor).astimezone().strftime("%Y-%m-%d %H:%M:%S %z") if floor else "the beginning of the receipt directory")
     head = f"anchor pool: {pool_n} PASS generation receipts since {floor_txt} ({floor_why}); {len(pool)} counted PASS receipts in the table, {pairs} native-against-legacy pair(s), {len(abs_)} Z-395 pair(s)"
+    if unreadable:
+        head += f"; warmth unreadable (no usable step times, the old rule kept): {', '.join(unreadable)}"
     if table:
-        head += "\n" + _line("family", "shape", "route", "wall", "per-step", "anchor", "ratio") + "\n" + "\n".join(table)
+        head += "\n" + _line("family", "shape", "route", "wall", "per-step", "anchor", "ratio", "class (first denoise step)") + "\n" + "\n".join(table)
     return result(GATE, NAME, PRIORITY, criteria or [missing("G10", "receipts", "no counted PASS receipt to put in the table")], head)
 
 
 # ---------------------------------------------------------------------------------------------------- fixtures
-def _gen(fam, res, frames, steps, wall, last_step, mode="hybrid", stamp="2026-11-03T08:10:00Z", name=None, clips=None, **over):
+def _gen(fam, res, frames, steps, wall, last_step, mode="hybrid", stamp="2026-11-03T08:10:00Z", name=None, clips=None, steps_list=None, **over):
     j = bf.job(f"w4_{fam}_{frames}", fam, "G3", frames=frames, res=res, steps=steps)
     steps_s = [last_step * 3, last_step * 2, last_step * 1.5] + [last_step] * max(0, steps - 3)
-    return bf.gen(j, clips, stamp=stamp, wall=wall, steps_s=steps_s[:steps][:-1] + [last_step], mode=mode, name=name, **over)
+    return bf.gen(j, clips, stamp=stamp, wall=wall, steps_s=steps_list if steps_list is not None else steps_s[:steps][:-1] + [last_step], mode=mode, name=name, **over)
+
+
+# the four real ltx25_uncensored 832x480x17 hybrid receipts (denoise_step_times_s, None entries dropped; end_to_end_s, dispatch_to_started_s)
+REAL_COLD_W4 = ([16.96512, 0.512234, 0.501929, 0.505892, 0.503242, 0.500991, 0.501535, 0.505905, 1.206037, 1.174497, 1.174252], 64.87, 3.52)
+REAL_COLD_A = ([17.480614, 0.510504, 0.501794, 0.510527, 0.502039, 0.505445, 0.501311, 0.505236, 1.199087, 1.170897, 1.161015], 60.37, 0.18)
+REAL_COLD_B = ([16.659813, 0.508592, 0.502476, 0.503368, 0.514615, 0.501793, 0.499782, 0.504934, 1.206158, 1.173213, 1.175266], 73.6, 0.13)
+REAL_WARM = ([1.99989, 0.511568, 0.514806, 0.504655, 0.513868, 0.504198, 0.509521, 0.512702, 1.199172, 1.170499, 1.173846], 38.21, 0.12)
+
+
+def _unc(real, name, stamp, clips, wall=None, steps_list="real"):
+    st, e2e, disp = real
+    return _gen("ltx25_uncensored", "832x480", 17, 8, e2e if wall is None else wall, st[-1], mode="hybrid", stamp=stamp, name=name, clips=clips,
+                steps_list=list(st) if steps_list == "real" else steps_list, timing__dispatch_to_started_s=disp)
 
 
 def _world(clips, mutate=None):
@@ -287,6 +331,29 @@ def _build():
         recycle_in_front(rc, c)
         rc["dist_new"]["data"]["event_counts"].pop("worker_recycled_prejob")
 
+    def real_four(rc, c, drop=(), w4_wall=None, w4_steps="real"):
+        # Argon 08:36: the four real receipts. W4 unc_text (cold, 61.4 s job), the 04:52 and 04:00 cold ones, the 04:53 warm one (38.2 s)
+        parts = {"b": (REAL_COLD_B, "20261103-040007_w1k_n17_480_default_pass.json", "2026-11-03T05:10:00Z"),
+                 "a": (REAL_COLD_A, "20261103-045231_w2ovl2_ovl5f_n17_a_lighthouse_pass.json", "2026-11-03T05:20:00Z"),
+                 "warm": (REAL_WARM, "20261103-045322_w2ovl2_ovl5f_n17_b_walker_pass.json", "2026-11-03T05:30:00Z")}
+        for k, (real, name, stamp) in parts.items():
+            if k not in drop:
+                rc["unc_" + k] = _unc(real, name, stamp, c)
+        rc["unc_w4"] = _unc(REAL_COLD_W4, "20261103-082138_proof_w4_w4_unc_text_pass.json", "2026-11-03T08:21:38Z", c, wall=w4_wall, steps_list=w4_steps)
+
+    def real_four_cold_slow(rc, c):
+        real_four(rc, c, w4_wall=90.0)                    # a cold leg 90 s end to end against 60.4 s cold: over 1.1 x
+
+    def real_four_no_cold_earlier(rc, c):
+        real_four(rc, c, drop=("a", "b"))                 # only the warm 38.2 s receipt is earlier: no cold class to compare with
+
+    def real_four_warm_slow(rc, c):
+        real_four(rc, c, drop=("a", "b"))
+        rc["unc_w4"] = _unc(REAL_WARM, "20261103-082138_proof_w4_w4_unc_text_pass.json", "2026-11-03T08:21:38Z", c, wall=48.0)   # warm 48 s vs warm 38.2 s
+
+    def real_four_unreadable(rc, c):
+        real_four(rc, c, w4_steps=[None, None])           # the W4 leg carries no step times: the old rule (against the lower, the warm one)
+
     def override_leg(rc, c):
         # the 08:00 W4 shape: the override still ran under memory_profile 2 right after a settings PUT; its 33 s must not be a qwen bar
         rc["qwen_override"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 95.0, 2.0, mode="legacy", stamp="2026-11-03T07:58:00Z",
@@ -344,6 +411,18 @@ def _build():
              expected_text=["pre-job recycle cost: 14.12 s"], description="job 87.0 s against 75.64 s (ratio 1.15, bar 1.1) with the recycle in front: RED, the recycle is reported and does not excuse it"),
         base(name="green_a_dispatch_delay_without_a_recycle_event_is_not_the_job_and_prints_no_recycle_row", receipts=_world(clips, dispatch_without_recycle),
              expected_verdict="GREEN", forbidden_text=["pre-job recycle cost"], description="dispatch_to_started_s 14.12 and no worker_recycled_prejob event: still read from job_started, no recycle row"),
+        base(name="green_cold_start_read_against_cold_starts_the_four_real_receipts", receipts=_world(clips, real_four), expected_verdict="GREEN",
+             expected_text=["cold, first step 16.97 s (34x the rest)", "(lowest cold)"],
+             forbidden_text=["warmth unreadable"],
+             description="W4 unc_text 61.4 s against the lower cold job 60.2 s (bar 66.2 s), not against the warm 38.1 s: the first denoise step is the only difference"),
+        base(name="red_a_slow_cold_leg_against_cold_starts", receipts=_world(clips, real_four_cold_slow), expected_verdict="RED",
+             expected_text=["cold, first step 16.97 s"], description="the same cold leg at 86 s job wall against the lower cold 60.2 s: RED, warmth excuses nothing"),
+        base(name="no_receipt_a_cold_leg_with_only_warm_earlier_receipts_names_the_class", receipts=_world(clips, real_four_no_cold_earlier), expected_verdict="NO RECEIPT",
+             expected_text=["no earlier cold receipt"], description="only the warm 38.2 s receipt is earlier: NO RECEIPT naming cold, never RED"),
+        base(name="red_a_warm_leg_slower_than_the_earlier_warm_one", receipts=_world(clips, real_four_warm_slow), expected_verdict="RED",
+             expected_text=["warm, first step 2.00 s"], description="a warm leg of 47.9 s against the warm 38.1 s (ratio 1.26)"),
+        base(name="red_without_step_times_the_old_rule_holds_and_the_headline_says_warmth_unreadable", receipts=_world(clips, real_four_unreadable), expected_verdict="RED",
+             expected_text=["warmth unreadable"], description="no step times on the W4 leg: it is read against the lowest earlier receipt as before (61.4 s against 38.1 s)"),
         base(name="green_a_leg_run_under_an_override_is_listed_and_not_counted", receipts=_world(clips, override_leg), expected_verdict="GREEN",
              expected_text=["override leg, not counted", "zethus_job_39628381553"],
              description="a 95 s qwen still that followed a settings PUT (followed_by_job_id): not a speed bar, listed by name"),
