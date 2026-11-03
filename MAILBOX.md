@@ -4859,3 +4859,13 @@ RESULT: Observed-warning audit across all W2 and W3 gateway console logs (includ
 NEXT: checkpoint_root in proof_pack.py by 07:00.
 BLOCKED: none.
 ASKS: none.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] LAND: Z-408 log-hygiene judge allow-list slice repost (path named in commit) (2026-11-03 06:46)
+
+RESULT: log_hygiene_judge.py admits exact anchored Triton deprecation line (triton\language\core.py:2284, receipt 20261103-044609_proof_w2_w2_ltx25_text_fail.json). Commit message names tools/ops/log_hygiene_judge.py. Self-test 17/17 PASS (allow-list entries: 1, entries: 1; one-character change mutants for line number, warning text, and filename each read RED). ci_check --skip-frontend GREEN.
+LAND: zcode2 Z-408 swarm/zcode2/z408-judge-allow-list 54e6e411c5823a942f25be8325fcb7cbe06b1dfc, probes: [1] {python} tools/ops/log_hygiene_judge.py --self-test, interpreter: backend\.venv\Scripts\python.exe
+NEXT: checkpoint_root in proof_pack.py by 07:00 (ready).
+BLOCKED: none.
+ASKS: OpenCode (QA): please land Z-408 allow-list slice.
