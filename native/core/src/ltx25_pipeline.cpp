@@ -13,6 +13,7 @@
 
 #include "zethus/core/poll_gauge.hpp"
 #include "zethus/core/poll_site.hpp"
+#include "zethus/core/process_wait.hpp"
 #include "zethus/formats/dtype.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -23,6 +24,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <cerrno>
+#include <csignal>
 
 extern char** environ;
 #endif
@@ -182,48 +186,6 @@ std::wstring widen(const std::string& text) {
 }
 #endif
 
-// Runs the mux program with the given arguments and waits for it. A program that cannot be started,
-// or that exits nonzero, is an error: there is no other mux to fall back to.
-Status run_program(const std::string& program, const std::vector<std::string>& args) {
-#ifdef _WIN32
-  std::string line = quote_arg(program);
-  for (const std::string& arg : args) line += " " + quote_arg(arg);
-  std::wstring wide = widen(line);
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
-                      &process)) {
-    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): error " +
-                                    std::to_string(GetLastError()));
-  }
-  WaitForSingleObject(process.hProcess, INFINITE);
-  DWORD code = 0;
-  GetExitCodeProcess(process.hProcess, &code);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  if (code != 0) return make_error(Errc::Io, "'" + program + "' failed with exit code " + std::to_string(code));
-  return {};
-#else
-  std::vector<char*> argv;
-  argv.push_back(const_cast<char*>(program.c_str()));
-  for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
-  argv.push_back(nullptr);
-  pid_t pid = 0;
-  if (const int rc = posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ); rc != 0) {
-    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): " + std::strerror(rc));
-  }
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) return make_error(Errc::Io, "waiting for '" + program + "' failed");
-  }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    return make_error(Errc::Io, "'" + program + "' failed (status " + std::to_string(status) + ")");
-  }
-  return {};
-#endif
-}
-
 Status write_file(const std::filesystem::path& path, const void* data, std::size_t bytes) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
@@ -276,6 +238,91 @@ void normalise(std::span<float> latent, std::span<const float> std_of_means, std
 }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------------ the mux wait (Z-350)
+
+std::chrono::milliseconds mux_time_limit(std::uint64_t raw_stream_bytes) {
+  constexpr double kFloorBytesPerSecond = 5.0 * 1024.0 * 1024.0;
+  const double seconds = 30.0 + static_cast<double>(raw_stream_bytes) / kFloorBytesPerSecond;
+  return std::chrono::milliseconds(std::llround(std::clamp(seconds, 60.0, 1800.0) * 1000.0));
+}
+
+// Runs the mux program with the given arguments and waits for it, in slices that ask the job's cancel (zethus::detail::wait_in_slices). A program that cannot be started,
+// or that exits nonzero, is an error: there is no other mux to fall back to. A wait that a cancel or the limit ended has not ended the program, so it is stopped here, and
+// on Windows given a few seconds to let go of the files it had open, before the caller removes the half-written MP4.
+Status run_mux_program(const std::string& program, const std::vector<std::string>& args, const std::function<bool()>* cancel,
+                       std::chrono::milliseconds limit) {
+  using zethus::detail::ProcessWaitEnd;
+  zethus::detail::ProcessWaitPolicy policy;
+  policy.limit = limit;
+  const auto stopped_error = [&program, limit](ProcessWaitEnd end) {
+    if (end == ProcessWaitEnd::Cancelled) return make_error(Errc::Cancelled, "the mux was cancelled and '" + program + "' was stopped");
+    return make_error(Errc::LimitExceeded,
+                      strf("'%s' did not finish the mux within %.1f s and was stopped", program.c_str(), static_cast<double>(limit.count()) / 1000.0));
+  };
+#ifdef _WIN32
+  std::string line = quote_arg(program);
+  for (const std::string& arg : args) line += " " + quote_arg(arg);
+  std::wstring wide = widen(line);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                      &process)) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): error " +
+                                    std::to_string(GetLastError()));
+  }
+  const std::function<std::optional<int>()> poll = [&process]() -> std::optional<int> {
+    const DWORD signalled = WaitForSingleObject(process.hProcess, 0);
+    if (signalled == WAIT_TIMEOUT) return std::nullopt;
+    DWORD code = 1;  // a wait that failed is reported as a failed program, and not waited on again
+    if (signalled == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &code);
+    return static_cast<int>(code);
+  };
+  const zethus::detail::ProcessWaitResult waited = zethus::detail::wait_in_slices(poll, cancel, policy);
+  if (waited.end != ProcessWaitEnd::Exited) {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, 5000);
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  if (waited.end != ProcessWaitEnd::Exited) return stopped_error(waited.end);
+  const DWORD code = static_cast<DWORD>(waited.exit_code);
+  if (code != 0) return make_error(Errc::Io, "'" + program + "' failed with exit code " + std::to_string(code));
+  return {};
+#else
+  std::vector<char*> argv;
+  argv.push_back(const_cast<char*>(program.c_str()));
+  for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  if (const int rc = posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ); rc != 0) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): " + std::strerror(rc));
+  }
+  int status = 0;
+  bool lost = false;
+  const std::function<std::optional<int>()> poll = [pid, &status, &lost]() -> std::optional<int> {
+    pid_t got = 0;
+    do {
+      got = waitpid(pid, &status, WNOHANG);
+    } while (got < 0 && errno == EINTR);
+    if (got == 0) return std::nullopt;  // still running
+    if (got < 0) lost = true;           // not ours to wait for any more
+    return got < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0 ? 1 : 0;
+  };
+  const zethus::detail::ProcessWaitResult waited = zethus::detail::wait_in_slices(poll, cancel, policy);
+  if (waited.end != ProcessWaitEnd::Exited) {
+    kill(pid, SIGKILL);
+    int reaped = 0;
+    while (waitpid(pid, &reaped, 0) < 0 && errno == EINTR) {
+    }
+    return stopped_error(waited.end);
+  }
+  if (lost) return make_error(Errc::Io, "waiting for '" + program + "' failed");
+  if (waited.exit_code != 0) return make_error(Errc::Io, "'" + program + "' failed (status " + std::to_string(status) + ")");
+  return {};
+#endif
+}
 
 // --------------------------------------------------------------------------------------- staged text
 
@@ -1078,7 +1125,26 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
         "-r", fps_text, "-i", frames_file.string(),
         "-f", "s16le", "-ar", std::to_string(waveform->sample_rate), "-ac", "2", "-i", audio_file.string(),
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", job.output_file.string()};
-    if (Status s = run_program(job.ffmpeg, args); !s.ok()) return std::move(s).take_error();
+    // Z-350: the mux is waited for in slices that ask the job's cancel (named for the place, for the poll gauge), and it ends at a bound drawn from the size of the
+    // streams it reads, so a cancel during the mux of a 721-frame clip reaches it within a slice and a wedged ffmpeg ends the job instead of holding it. A mux that
+    // was stopped has left half an MP4, which no caller may take for a result, so it goes; a job the owner cancelled has no use for its streams either (about a
+    // gigabyte at 721 frames), so they go with it unless ZETHUS_KEEP_JOB_FRAMES=1. A mux that was only too slow keeps them, as a failed one does.
+    const std::function<bool()> mux_cancel = [&is_cancelled] { return is_cancelled("while the mux waits for ffmpeg"); };
+    const std::chrono::milliseconds mux_limit =
+        job.mux_limit.count() > 0 ? job.mux_limit : mux_time_limit(rgb.size() + pcm.size() * sizeof(std::int16_t));
+    if (Status s = run_mux_program(job.ffmpeg, args, callbacks.cancelled ? &mux_cancel : nullptr, mux_limit); !s.ok()) {
+      Error ended = std::move(s).take_error();
+      const auto remove_quietly = [](const std::filesystem::path& path) {
+        std::error_code ignored;
+        return std::filesystem::remove(path, ignored);
+      };
+      if (ended.code == Errc::Cancelled || ended.code == Errc::LimitExceeded) remove_quietly(job.output_file);
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) {
+        remove_quietly(frames_file);
+        remove_quietly(audio_file);
+      }
+      return component_error(std::move(ended));
+    }
     std::error_code size_ec;
     const std::uint64_t size = std::filesystem::file_size(job.output_file, size_ec);
     if (size_ec) return make_error(Errc::Io, "the mux wrote no file at '" + job.output_file.string() + "'");

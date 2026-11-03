@@ -6,6 +6,7 @@
 // vocoder and the ffmpeg mux, with the event stream and the phase timings judged. No checkpoint.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -20,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1768,4 +1771,201 @@ ZT_TEST(ltx25_pipeline, a_value_of_the_variable_that_is_neither_one_nor_zero_ref
     ZT_CHECK(phases.empty());                              // not even the first phase was entered
     ZT_CHECK(!std::filesystem::exists(job.work_dir));      // and nothing was made
   }
+}
+
+// ------------------------------------------------------------------------------------------ the mux wait (Z-350)
+
+namespace {
+
+// A real child process for the mux's wait to be held against: it does nothing for `seconds` and then writes `marker`. The marker is the proof of what became of it. A child
+// that was stopped never gets to the write, so a file that appears after the wait has ended is a child nobody stopped.
+struct SlowChild {
+  std::string program;
+  std::vector<std::string> args;
+  std::filesystem::path marker;
+};
+
+SlowChild slow_child(int seconds, const std::string& name) {
+  SlowChild child;
+  child.marker = zt::scratch_dir() / ("mux_wait_" + name + ".done");
+  std::error_code ignored;
+  std::filesystem::remove(child.marker, ignored);
+#ifdef _WIN32
+  // `ping -n N` waits N - 1 seconds between its N requests. cmd runs the rest of its command line as it is given, the redirects and the & among its arguments.
+  child.program = "cmd.exe";
+  child.args = {"/c", "ping", "-n", std::to_string(seconds + 1), "127.0.0.1", ">", "nul", "&", "echo", "done", ">", child.marker.string()};
+#else
+  child.program = "sh";
+  child.args = {"-c", "sleep " + std::to_string(seconds) + "; echo done > " + child.marker.string()};
+#endif
+  return child;
+}
+
+// The mux program of a wedged export: a script that starts writing its output file (the last argument the run gives it, as ffmpeg does) and then waits twenty seconds.
+std::filesystem::path write_wedged_mux() {
+#ifdef _WIN32
+  const std::filesystem::path script = zt::scratch_dir() / "wedged_mux.cmd";
+  {
+    std::ofstream out(script, std::ios::binary | std::ios::trunc);
+    out << "@echo off\r\nset \"last=\"\r\nfor %%a in (%*) do set \"last=%%~a\"\r\necho partial> \"%last%\"\r\nping -n 21 127.0.0.1 > nul\r\n";
+  }
+#else
+  const std::filesystem::path script = zt::scratch_dir() / "wedged_mux.sh";
+  {
+    std::ofstream out(script, std::ios::binary | std::ios::trunc);
+    out << "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\necho partial > \"$last\"\nsleep 20\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+#endif
+  return script;
+}
+
+double seconds_since(const std::chrono::steady_clock::time_point& begun) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
+}
+
+}  // namespace
+
+// The bound a mux is given: 30 s and the raw streams at 5 MiB/s, held between a minute and half an hour. The 721-frame clips of the receipts (0.7 to 0.9 GB, 8 to 14 s) sit at
+// about a fifteenth of it.
+ZT_TEST(ltx25_pipeline, the_mux_time_limit_is_thirty_seconds_and_the_streams_at_five_mib_a_second_held_between_a_minute_and_half_an_hour) {
+  using std::chrono::milliseconds;
+  ZT_CHECK(mux_time_limit(0) == milliseconds(60'000));                              // the floor: a mux of nothing still gets a minute
+  ZT_CHECK(mux_time_limit(600ull * 1024 * 1024) == milliseconds(150'000));          // 30 s + 600 MiB at 5 MiB/s (120 s)
+  ZT_CHECK(mux_time_limit(1024ull * 1024 * 1024) == milliseconds(234'800));         // 30 s + 1 GiB at 5 MiB/s (204.8 s)
+  ZT_CHECK(mux_time_limit(1ull << 40) == milliseconds(1'800'000));                  // the ceiling: half an hour, however large
+  ZT_CHECK(mux_time_limit(921'000'000ull) > milliseconds(13'660) * 10);             // the slowest measured mux (13.66 s) sits far inside the bound for its size
+}
+
+// A mux program that ends is waited for, and its exit code is the answer: 0 is success, anything else is Io, and a program that cannot be started is Io naming the mux program.
+ZT_TEST(ltx25_pipeline, a_mux_program_that_ends_is_waited_for_and_its_exit_code_is_the_answer) {
+  const SlowChild short_child = slow_child(1, "short");
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(short_child.program, short_child.args);  // no cancel to ask, no bound
+  ZT_REQUIRE(ended.ok());
+  ZT_CHECK(seconds_since(begun) >= 0.9);                  // it waited for the child
+  ZT_CHECK(std::filesystem::exists(short_child.marker));  // which had finished
+#ifdef _WIN32
+  const Status failed = run_mux_program("cmd.exe", {"/c", "exit", "3"});
+#else
+  const Status failed = run_mux_program("sh", {"-c", "exit 3"});
+#endif
+  ZT_REQUIRE(!failed.ok());
+  ZT_CHECK(failed.error().code == Errc::Io);
+  ZT_CHECK(failed.error().message.find("failed") != std::string::npos);
+  const Status missing = run_mux_program((zt::scratch_dir() / "no_such_mux_program").string(), {});
+  ZT_REQUIRE(!missing.ok());
+  ZT_CHECK(missing.error().code == Errc::Io);
+  ZT_CHECK(missing.error().message.find("the mux program") != std::string::npos);
+}
+
+// A cancel during the wait reaches it within a slice, ends it Cancelled and stops the program: the child's marker never appears, which a program left running would write.
+ZT_TEST(ltx25_pipeline, a_cancel_during_the_mux_wait_stops_the_program_instead_of_waiting_it_out) {
+  const SlowChild child = slow_child(2, "cancelled");
+  int asks = 0;
+  const std::function<bool()> cancel = [&asks] { return ++asks >= 3; };  // the third ask says yes: two slices in
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(child.program, child.args, &cancel);
+  const double took_s = seconds_since(begun);
+  ZT_REQUIRE(!ended.ok());
+  ZT_CHECK(ended.error().code == Errc::Cancelled);
+  ZT_CHECK_EQ(asks, 3);
+  ZT_CHECK(took_s < 1.5);  // the child runs for 2 s: a wait that waited it out cannot end this soon
+  std::this_thread::sleep_for(std::chrono::seconds(3));  // past the moment the child would have written its marker
+  ZT_CHECK(!std::filesystem::exists(child.marker));
+}
+
+// The bound ends a wedge: LimitExceeded naming the bound, the program stopped, and the end at the bound rather than at the end of the child.
+ZT_TEST(ltx25_pipeline, a_mux_that_outlives_its_bound_is_stopped_and_ends_limit_exceeded) {
+  const SlowChild child = slow_child(2, "bounded");
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(child.program, child.args, nullptr, std::chrono::milliseconds(300));
+  const double took_s = seconds_since(begun);
+  ZT_REQUIRE(!ended.ok());
+  ZT_CHECK(ended.error().code == Errc::LimitExceeded);
+  ZT_CHECK(ended.error().message.find("did not finish the mux within 0.3 s") != std::string::npos);
+  ZT_CHECK(took_s >= 0.3);
+  ZT_CHECK(took_s < 1.5);
+  std::this_thread::sleep_for(std::chrono::seconds(3));
+  ZT_CHECK(!std::filesystem::exists(child.marker));
+}
+
+// The run's own wiring of the wait. A mux that wedges is waited for in slices that ask the job's cancel at a place of their own, and a cancel there ends the run Cancelled within
+// a few slices and takes the half-made MP4 and the two raw streams with it (nothing reads them again: about a gigabyte at 721 frames), leaving the latents; with
+// ZETHUS_KEEP_JOB_FRAMES=1 the streams stay. A job that sets a bound gets LimitExceeded at it, with the streams left where they are, as any failed export leaves them.
+ZT_TEST(ltx25_pipeline, a_cancel_or_a_bound_during_the_runs_mux_ends_the_job_and_clears_only_what_it_must) {
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path wedged = write_wedged_mux();
+
+  struct MuxRun {
+    PipelineJob job;
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    int mux_asks{0};
+    bool output_seen{false};  // the program had begun its output file while the run waited: what a stopped mux leaves behind
+    double mux_s{0.0};        // from the first ask the mux wait made to the end of the run
+  };
+  // `cancel_at`: the mux-site ask, once the output file is there, that says yes (0: never).
+  const auto run_mux = [&](const std::string& tag, int cancel_at, std::chrono::milliseconds limit, const std::string& keep) {
+    MuxRun made;
+    made.job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    made.job.ffmpeg = wedged.string();
+    made.job.mux_limit = limit;
+    std::filesystem::remove_all(made.job.work_dir);
+    std::chrono::steady_clock::time_point first_ask;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&made, &first_ask, cancel_at] {
+      if (std::string_view(host::current_poll_site) != "while the mux waits for ffmpeg") return false;
+      if (++made.mux_asks == 1) first_ask = std::chrono::steady_clock::now();
+      if (std::filesystem::exists(made.job.output_file)) made.output_seen = true;
+      return cancel_at > 0 && made.mux_asks >= cancel_at && made.output_seen;
+    };
+    const ScopedEnv env("ZETHUS_KEEP_JOB_FRAMES", keep);
+    made.done = runner.run(made.job, callbacks);
+    made.mux_s = made.mux_asks > 0 ? seconds_since(first_ask) : -1.0;
+    return made;
+  };
+  const auto has = [](const PipelineJob& job, const char* name) { return std::filesystem::exists(job.work_dir / name); };
+
+  // cancelled from the third ask on, once the program has begun its output: the job's own cancel error, the program stopped long before its twenty seconds (a slice is
+  // 50 ms, so forty asks are two seconds), the half-made MP4 and the streams gone, the latents left
+  const MuxRun cancelled = run_mux("mux_cancelled", 3, std::chrono::milliseconds(0), "");
+  ZT_REQUIRE(!cancelled.done.ok());
+  ZT_CHECK(cancelled.done.error().code == Errc::Cancelled);
+  ZT_CHECK(cancelled.output_seen);
+  ZT_CHECK(cancelled.mux_asks >= 3 && cancelled.mux_asks < 40);
+  ZT_CHECK(cancelled.mux_s >= 0.0 && cancelled.mux_s < 5.0);
+  ZT_CHECK(!std::filesystem::exists(cancelled.job.output_file));
+  ZT_CHECK(!has(cancelled.job, "frames.rgb24"));
+  ZT_CHECK(!has(cancelled.job, "audio.s16le"));
+  ZT_CHECK(has(cancelled.job, "latent_stage1.safetensors"));
+  ZT_CHECK(has(cancelled.job, "latent_stage2.safetensors"));
+
+  // cancelled with the diagnostic asking for the streams: the program is stopped and the streams stay
+  const MuxRun kept = run_mux("mux_cancelled_kept", 3, std::chrono::milliseconds(0), "1");
+  ZT_REQUIRE(!kept.done.ok());
+  ZT_CHECK(kept.done.error().code == Errc::Cancelled);
+  ZT_CHECK(kept.output_seen);
+  ZT_CHECK(!std::filesystem::exists(kept.job.output_file));
+  ZT_CHECK(has(kept.job, "frames.rgb24"));
+  ZT_CHECK(has(kept.job, "audio.s16le"));
+
+  // a bound of 400 ms and no cancel: LimitExceeded at the bound, naming it, and the streams left for whoever reads a failed export
+  const MuxRun bounded = run_mux("mux_bounded", 0, std::chrono::milliseconds(400), "");
+  ZT_REQUIRE(!bounded.done.ok());
+  ZT_CHECK(bounded.done.error().code == Errc::LimitExceeded);
+  ZT_CHECK(bounded.done.error().message.find("did not finish the mux within 0.4 s") != std::string::npos);
+  ZT_CHECK(bounded.mux_asks > 0);
+  ZT_CHECK(bounded.output_seen);
+  ZT_CHECK(bounded.mux_s >= 0.35 && bounded.mux_s < 5.0);  // at the bound, not before it and not at the twenty seconds the program waits
+  ZT_CHECK(!std::filesystem::exists(bounded.job.output_file));
+  ZT_CHECK(has(bounded.job, "frames.rgb24"));
+  ZT_CHECK(has(bounded.job, "audio.s16le"));
 }

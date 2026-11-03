@@ -27,6 +27,7 @@
 // one run at a time, as the job engine runs them.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -155,6 +156,9 @@ struct PipelineJob {
   std::filesystem::path work_dir;     // the latent frames of this job, and the mux's two input streams until the mux has succeeded (Z-334: ZETHUS_KEEP_JOB_FRAMES=1 keeps them)
   std::filesystem::path output_file;  // the mux's destination
   std::string ffmpeg{"ffmpeg"};       // the mux program, by path or name
+  // Z-350: the longest the mux may run before ffmpeg is stopped and the job ends LimitExceeded. 0: derived from the size of the two raw streams it
+  // reads (mux_time_limit); a test sets it short.
+  std::chrono::milliseconds mux_limit{0};
   // The job's adapters (ltx25_adapters.hpp), or none. The transformer's layers carry them as low-rank branches beside their own weights for the
   // whole job, both passes; nothing of the checkpoint's weights is changed. Must outlive the run.
   const AdapterProvider* adapters{nullptr};
@@ -257,6 +261,16 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 // (check_decode_geometry), made at the door instead of after the whole denoise. LimitExceeded names the size and the tensor that does not fit;
 // nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+
+// Z-350: how long the mux of two raw streams of this many bytes may run before it counts as wedged, not slow: 30 s and the streams at 5 MiB/s, held between
+// 60 s and 30 min. The 721-frame clips measured 8 to 14 s for 0.7 to 0.9 GB over 398 receipts (about 65 MB/s), so the bound is about fifteen times the slowest.
+std::chrono::milliseconds mux_time_limit(std::uint64_t raw_stream_bytes);
+
+// Runs the mux program (ffmpeg) and waits for it in slices of 50 ms (zethus::detail::wait_in_slices): the job's cancel is asked between slices, and the wait ends at
+// `limit` (0: no bound). A cancel ends it Cancelled and the limit LimitExceeded, and in both the process has been stopped and has given up its files before this returns;
+// a program that cannot be started, or exits non-zero, is Io. `cancel` may be null. Public so the wait is tested against a real child.
+Status run_mux_program(const std::string& program, const std::vector<std::string>& args, const std::function<bool()>* cancel = nullptr,
+                       std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
 class Ltx25PipelineRunner {
  public:
