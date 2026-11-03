@@ -3463,12 +3463,18 @@ def stamp_attention_record(result: dict | None, family: str | None, staged: dict
 
 
 def _bank_desktop_mb(family: str):
-    """The desktop's live share of the card (MiB) for a job of `family`'s bank plan, or None: no demand curve for the family, an explicit budget pinned by the owner,
-    or a counter that cannot be read (Z-478). The one place the bank plan's live input is read, so a probe can replace it."""
-    if config.NATIVE_RESIDENT_BUDGET_PINNED or family not in config.NATIVE_BANK_FAMILIES:
+    """The desktop's live share of the card (MiB) for a job of `family`'s bank plan (Z-478), or None where the rule does not apply: no demand curve for the family, an
+    explicit budget pinned by the owner, or a host with no WDDM counter (not Windows). On Windows a counter that cannot be read, or answers 0, FAILS CLOSED (Argon msg-279):
+    the plan is made as if the desktop held config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB, never as if it held nothing. The one place the plan's live input is read, so a probe
+    can replace it."""
+    if config.NATIVE_RESIDENT_BUDGET_PINNED or family not in config.NATIVE_BANK_FAMILIES or os.name != "nt":
         return None
     from . import rocm_pacing
-    return rocm_pacing.desktop_dedicated_mb()
+    read = rocm_pacing.desktop_dedicated_mb()
+    if read is None:
+        rocm_pacing._note("desktop_failclosed", f"no desktop reading; the bank is planned as if the desktop held {config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:.0f} MB (fail closed)")
+        return config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB
+    return read
 
 
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,

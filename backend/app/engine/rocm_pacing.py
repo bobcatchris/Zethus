@@ -361,7 +361,7 @@ _DESKTOP_QUERY = (
 
 def desktop_dedicated_mb():
     """MiB of the card's dedicated memory held by everything but this process and the native core, read now; None when it cannot be read (a non-Windows host, a counter
-    that fails or answers nothing): the caller then plans as it did before the reading existed, and says so. Never a guess."""
+    that fails or answers nothing): the caller (engine_bridge._bank_desktop_mb) then fails closed on Windows, and says so. Never a guess."""
     if os.name != "nt":
         return None
     pids = [os.getpid()]
@@ -374,7 +374,7 @@ def desktop_dedicated_mb():
                              capture_output=True, text=True, timeout=15)
         adapter_bytes, own_bytes = (float(token) for token in out.stdout.split()[:2])
     except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
-        _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bank is planned against the card's cap")
+        _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
         return None
     if adapter_bytes <= 0:
         return None                                             # the adapter counter answered nothing: that is no reading, not a desktop of 0 MB

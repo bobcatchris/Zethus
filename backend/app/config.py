@@ -372,10 +372,13 @@ NATIVE_BANK_DEMAND = ((1248, 13465.4), (25376, 20780.4), (31616, 22386.1))   # (
 # Z-478 (Argon msg-278): the plan above sizes the bank against the card's FIXED cap, but what the OS can give a job is the card less what the desktop holds at that
 # minute. W4 (desktop 3,231.8 MB) and A1 (3,834.1 MB) read the same core total (dedicated plus shared, 19,518.9 MB): the core asked for the same memory and Windows had
 # less to give, and A1 spilled further (core shared peak 921.3 MB against 645.4). So a job that is given the desktop's live figure at its start plans against
-# min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - desktop): 22,100 MB is the lowest local total (dedicated plus desktop) at which a spill read (W4). With no figure (a counter
-# that could not be read, a non-Windows host) the plan is exactly what it was. The desktop share is the adapter's dedicated total less this process's and the core's own
+# min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - desktop). The constant is 21,300 MB (Argon msg-279): A1d, nine blocks at a desktop of 3,548 MB (core dedicated plus shared
+# 19.5 GB), is the one point run quiet, and 21,300 plans exactly those nine blocks there (8 at 3,834, 10 at 3,232, 11 at 2,990); every plan lands at or under A1d's proven
+# total. It rises only on a leg that proves a bigger bank clean. The pure plan function given no figure (desktop_mb None) is exactly what it was; the BRIDGE never hands
+# it None on Windows for a family with a demand curve: a counter that cannot be read plans as a desktop of NATIVE_BANK_DESKTOP_FAILCLOSED_MB (fail closed). The desktop share is the adapter's dedicated total less this process's and the core's own
 # (`rocm_pacing.desktop_dedicated_mb`); the plan records it (`desktop_mb`) and the cap it started from (`card_cap_mb`).
-NATIVE_BANK_LOCAL_TOTAL_MB = 22100.0
+NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0
+NATIVE_BANK_DESKTOP_FAILCLOSED_MB = 4000.0   # a desktop above the 3,834 MB seen (A1): what a failed or zero live read is planned as
 
 
 def _ltx_stage2_tokens(frames, resolution) -> int:
