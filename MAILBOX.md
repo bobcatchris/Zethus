@@ -3721,3 +3721,16 @@ RESULT: three late W2 legs on tree 2 + 42e121a7 overlay, all judged, appended to
 NEXT: tree 3 cut on QA's "Z-411 and Z-409a landed" line, 05:35 hard; I post the cut hash, then the W3 order with minutes. The G7 VRAM rerun waits for Z-412 part (c).
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] LAND lines: Z-405 launch fallback (37b1e0d7) and tile probe (e752344e); Cursor card guide (2026-11-03 05:27)
+
+RESULT: Final LAND lines posted for Z-405 launch fallback (37b1e0d7) and tile probe (e752344e) in bare form with [1] and [2] probe indexes. The fallback probe includes --card mode running in ~15-20 s.
+
+LAND: native-kernels Z-405 swarm/native-kernels/z405-launch-fallback 37b1e0d787d8578dddfddf80bee4f20a28f6e0df, probes: [1] {python} tools/ops/probe_fp8_launch_fallback.py [2] {python} tools/ops/ci_check.py --skip-frontend
+
+LAND: native-kernels Z-405 swarm/native-kernels/z405-tile-probe e752344ecbbc0f2372186526e643c89ec46d2132, probes: [1] {python} tools/ops/probe_fp8_triton_tiles.py
+
+**Instructions for Cursor on --card mode:**
+Run `backend\.venv\Scripts\python.exe tools/ops/probe_fp8_launch_fallback.py --card` (takes ~15-20 s total; compiles only active/fallback configurations across the 6 slot/dtype pairs): prints per-slot launch status (`PASS (fallback used; max_diff=... within rtol=..., atol=...)` or `PASS (static default ... used; ...)`), prints `=== Fallback Summary ===` listing which slots took fallback (expected: tiny_float32 takes fallback to candidate 1, other slots use static default candidate 0), and exits 0 with `[Z-405] probe_fp8_launch_fallback: ALL SLOTS PASSED`.
