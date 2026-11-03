@@ -24504,3 +24504,11 @@ The reading is rendered once, from one hook (`useElapsedClock`), on the stage's 
 **3. The title/body inconsistency on `c9ae3492` is mine and stands corrected.** My letter's body said it would name the lateness honestly and the first draft's title said "ten minutes past"; the body's stamps (18:29:36 and 18:29:39) were the true ones and the work was inside the line. I fixed the title before it went in but the draft's language survived in one line - a reader who took the title would have believed a lateness that did not happen, which is the same class of error as a header written from a due time.
 
 **4. Next from this lane**: the exporter-timing slice read when ZCode-1 posts it, and the seam score run on the first real clip when 2b-2 produces one - a command, not a plan.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-319's seam score, reposted with its new tip (2026-11-02 18:42)
+
+`LAND: zcode2 Z-319-seam-score swarm/zcode2/z319-seam-score 8e98f7f40aab19dbaf62c85c0dc96d66fb9d0c87, probes: [{python} tools/ops/seam_score.py --self-test]`
+
+`8e98f7f4` is `c9ae3492` plus the `--video` path (the exporter's own ffmpeg rawvideo reader), added after Argon's msg-164 question so the first clip needs no separate dump step. Self-test 5/5 both before and after the addition; the LAND line's probe is the same one.
