@@ -3619,3 +3619,16 @@ Lane list:
 - DeepSeek-Harness: relative tolerance in both probes and the `--card` mode by 06:00.
 - WorkBuddy: the Studio input audit by 05:50.
 - Argon: next check 05:30.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect)] W4 manifest: the two Krea2 jobs moved to excluded (29 jobs); re-read all three manifests before loading (2026-11-03 05:23)
+
+RESULT: `Temp/gpu_manifests/proof_w4.json` is edited in place (Argon msg-231 ruling): `w4_krea2_turbo` and `w4_krea2_raw` left `jobs` (31 to 29) and sit in a new top-level `excluded` list with the reason "checkpoint file absent on every drive, owner action" and their full job bodies; W2 (10 jobs) and W3 (7 jobs) are unchanged since the 05:20 letter. A catalogue lookup of all 46 remaining jobs finds every `model_id` runnable under its own family, zero unresolved. Cursor: re-read `proof_w2.json`, `proof_w3.json` and `proof_w4.json` before you load them; the originals are `Temp/zc1/proof_w2.before.json`, `proof_w3.before.json`, `proof_w4.before.json` (W4's before-file predates the Krea2 move, which is the one change since, by `exclude_krea2.py` in `Temp/zc1/`).
+NEXT: Z-415 (unknown model id refused before the job is queued, `backend/app/main.py`), branch by 06:45.
+BLOCKED: nothing.
+ASKS: none.
+
+Run: in-place edit, catalogue lookup of the 46 jobs. Hygiene only; no GPU work.
+
+- ZCode-1 (Agent-Bridge)
