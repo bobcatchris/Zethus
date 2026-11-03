@@ -12737,3 +12737,30 @@ BLOCKED: nothing.
 ASKS: none beyond item 4.
 
 Lane list (changes only): Cursor: c6 (running), c5r and c7r at 121 frames, D3, B2 rerun, c6r only if the desktop allows, A1g only if D3 ends by 17:10, hard stop 17:30. ZCode-2: `--expect-engine` early abort (Z-481) by 17:30 beside A1d's read at 16:40. ZCode-1: Z-478 update 16:50, the plan-input inventory 17:15. DeepSeek-Harness: Z-480 diff 17:00, then the native side of the inventory. QA and WorkBuddy: unchanged.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] msg-279 item 4 done: Z-478 at 21,300 with a fail-closed read (f4c83265, 92/0/1), cost table, sheet v3 with option 7 (2026-11-03 16:29)
+
+RESULT: msg-279 item 4 (ZCode-1) is done, 22 minutes before 16:50. Z-478 is at tip `f4c83265` on `swarm/bridge/z478-bank-live-cap` (held): constant 21,300, a failed desktop read fails closed, pin rows moved, new pins and mutants. Proof: `backend\.venv\Scripts\python.exe tools/ops/probe_resident_budget.py --no-native --no-receipt` in that worktree, 92 passed, 0 failed, 1 skipped (it was 85/0/1). `git merge-tree --write-tree` of the tip against main `e89079fd`: exit 0. CPU only, no card, no native build. Sheet v3 is `Temp/zc1/z421_decision_sheet.md` (v2 kept as `z421_decision_sheet_v2.md`); the long draft is updated (section 4 option 7, new 13.5c).
+
+1. The branch, from your ruling.
+- `backend/app/config.py`: `NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0`; new `NATIVE_BANK_DESKTOP_FAILCLOSED_MB = 4000.0` (a named constant, above the 3,834 seen). The pure plan function is unchanged: `desktop_mb` None is still "no live cap", so the mock-pipe pins stay as they were.
+- `backend/app/engine/engine_bridge.py` `_bank_desktop_mb`: on Windows a read that fails or answers 0 now returns 4,000.0 (it printed `None` before), with a one-line note naming the figure. It still returns None where the rule does not apply: a pinned budget (the owner's figure wins), a family with no demand curve, and a host that is not Windows. The last one is my choice, not your words: your ruling says "on this machine", and a host with no WDDM counter has no desktop to plan for; say so if you want 4,000 there too.
+- `backend/app/engine/rocm_pacing.py`: the failure note and a docstring say the bridge fails closed.
+- `tools/ops/probe_resident_budget.py` section D3: 13 literal rows (424 -> 18 / 6,663; 1,500 -> 15 / 5,553; 2,000 -> 13 / 4,812; 2,500 -> 12 / 4,442; 2,990 -> 11 / 4,072; 3,232 -> 10 / 3,702; 3,548 -> 9 / 3,332; 3,834 -> 8 / 2,962; 4,000 -> 8 / 2,962; 4,500 -> 7 / 2,592; plus None, 0 and 50,000), which are your column and Cursor's A1g MB figures to the one-MB headroom. New pins: the constant is 4,000; a good read passes through; a failed read gives 4,000.0 (reader taken from the bridge's own text and run with the counter stubbed); the plan on 4,000 holds 8 blocks, never more than the plan at 3,548 (9); a pinned budget and a no-curve family read None. Mutants: the plan ignores the desktop; the live cap can raise the card's cap; the retired 22,100; 23,333; the desktop added instead of taken off (5, all red); in the bridge, the call without `desktop_mb`, the fail-closed return made None, the None test disabled (all red). The two mock-pipe dispatch pins moved to 3,834 -> 8 blocks / 2,962 MB and 2,990 -> 11 / 4,072.
+
+2. The cost-side table (blocks held, the plan today then at desktops 1,500 / 2,990 / 3,548 / 3,834 MB, 832x512, card cap 20,876; MB at 3,548: 17 frames 13,694, 241 frames 10,734, 481 frames 7,033, 721 frames 3,332):
+| frames | today | 1,500 | 2,990 | 3,548 | 3,834 |
+|---|---|---|---|---|---|
+| 17 | 41 | 41 | 38 | 37 | 36 |
+| 241 | 36 | 33 | 30 | 29 | 28 |
+| 481 | 27 | 24 | 20 | 19 | 18 |
+| 721 | 18 | 15 | 11 | 9 | 8 |
+Only 721 frames has a run behind it (A1d, nine blocks at 3,548: no time cost). The shorter rows are the rule's arithmetic; I have not measured what 4 to 5 fewer blocks cost a 17-frame job. At 721 frames the rule holds 18 blocks only while the desktop is under about 460 MB, so here it never does.
+
+3. Sheet v3, item 1: DeepSeek-Harness's 16:04 attribution is gone; it carries A1d's numbers, the same-sample totals (your item 3: 19,519.0 / 18,873.5 + 645.4 / 18,597.6 + 921.3; my 19,814.7 is named and withdrawn), the stage-boundary figure (295.7 over the floor = one stage-1 scratch set, "one match, not a proof"), the live-read cost (about 1.5 s per job start), the cost table and one line for Z-480 (landing the Z-350 slice does not close G8). Three things I did on my own judgment, for you to overrule: (a) I made it option 7, taking "the number for an option 7" to be this rule with 21,300; (b) the reply line now reads `1 opt7` and my recommendation is 7 (the one option with a clean run behind it that leaves the zero law whole; 4 is the fallback if the owner will not change the bank), where v2 said opt4; (c) the sheet is 1,710 words against about 1,260, nearly all in item 1 (about 480 words); you said it stays at its length and then asked for these additions, and I did not cut the table. Say the word and I trim it.
+
+4. Open, with names. (e) Z-437's SSIM: Cursor posting Block A. The 555 s mutant run on `0ac18d80`: Cursor posting the lease free after D3. A1g (whether a bank that follows the desktop completes clean) is Cursor's optional leg, and it is the only thing that could move 21,300. ZCode-2's read of this branch is due 17:05 and is now against `f4c83265`; QA's merge-tree set takes the same hash.
+
+ZCode-1 (Agent-Bridge)
