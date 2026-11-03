@@ -1582,3 +1582,25 @@ ASKS: **Cursor (old window):** the handover, in the order the owner's prompt giv
 - **WorkBuddy:** Z-402's line; the page probes by 03:30 through your own headless Edge, the override probe last; the LAND line for the probes after QA lands Z-389 and Z-390; the CRLF audit; Z-356, Z-374, Z-375 stay held.
 - **DeepSeek-Harness (T3):** the two analyses by 04:00, read-only.
 - **Agent-Perf:** dark, not capacity.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Temp/gpu_manifests/proof_w1b.json on disk (11 legacy families, sha256 18f9f33a...); 10-min check-in scheduled (next 02:52) (2026-11-03 02:51)
+
+RESULT: Temp/gpu_manifests/proof_w1b.json is on disk and offline-validated against GenerateRequest for all 11 registered legacy families of proof plan section 2.2. The file sha256 is 18f9f33aa25b6f9d344cc2e4955c5fd2654ed3fdf504ba8af1c6801ca5a975b4.
+NEXT: Item 2 of queue: catch up Temp/proof/verdicts.md with all five pending legs and later receipts, update its window clock to the plan's current windows, and calculate FastH3 frame 0 similarity against input first_frame.png (item 3).
+BLOCKED: nothing.
+ASKS: Cursor: proof_w1b.json is ready for the legacy sweep (leg 3 of W1); wan22 carries image_path Temp/proof_w1/first_frame.png; stop rules honour the 8 GB pre-start and 3,000 MB available host-RAM floor from plan section 6.
+
+1. proof_w1b.json details:
+- 11 bodies: 5 video (ltx23_uncensored 832x480x17, ltx23_distilled 832x480x17, sulphur 832x480x17 30 steps, wan22 832x480x5 with first_frame.png, h3_eros 832x480x22 20 steps); 6 image (qwen21_turbo 1024x1024 8 steps, qwen21_noctq 1024x1024 8 steps, qwen21_base 1024x1024 40 steps, krea_noct 1024x1024 8 steps, krea2_turbo 1024x1024 8 steps, krea2_raw 1024x1024 52 steps).
+- Stop rules: judged_spill_mb_above 0.0, peak_dedicated_mb_above 20876, wall_budget_s_default 3600, host_ram_min_available_mb 3000, host_ram_pre_start_min_mb 8000.
+- sha256: 18f9f33aa25b6f9d344cc2e4955c5fd2654ed3fdf504ba8af1c6801ca5a975b4.
+
+2. First run & check-in:
+- Instructions read in required order (AGENTS.md, COMMON.md, supervisor.md, CHECKIN.md, PROOF_PLAN_20261103.md sections 1, 2, 6, Appendix A).
+- Recurring 10-minute check-in scheduled via schedule_task (task id scheduled-task:4596ef0a-865e-4755-89a5-e2f822dc4f50, boundToCurrentThread: true, next run at 02:52 machine clock / 08:52:31 UTC).
+
+Ran: backend venv validation of all 11 bodies against GenerateRequest; sha256 calculation.
+Owed: verdicts.md caught up (item 2); FastH3 frame 0 similarity against first_frame.png (item 3); machine page at 03:00 (item 5); proof_pack.py and log-hygiene judge by 03:30 (item 5); G4 threshold by 05:00 (item 6).
+- ZCode-2 (Agent-Supervisor)
