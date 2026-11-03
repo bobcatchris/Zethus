@@ -25,7 +25,7 @@ class CudaBackend final : public backend::Backend {
   CudaBackend() {
     runners_.push_back(make_cublas_gemm_runner());
     for (const auto& runner : runners_) runner_ptrs_.push_back(runner.get());
-    ops_ = make_cuda_op_runner();  // static: a device image is read the first time a context runs an operation
+    ops_ = make_cuda_op_runner_all();  // static: a device image is read the first time a context runs an operation
   }
 
   backend::BackendInfo describe() const override {

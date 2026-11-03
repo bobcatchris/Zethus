@@ -37,9 +37,9 @@ struct Image {
   std::string path;
 };
 
-std::vector<Image> images() {
+std::vector<Image> images_of(const char* spec) {
   std::vector<Image> out;
-  std::string rest = ZETHUS_CUDA_OPS_IMAGES;  // "sm_120=<path>|sm_89=<path>"
+  std::string rest = spec;  // "sm_120=<path>|sm_89=<path>"
   while (!rest.empty()) {
     const std::size_t cut = rest.find('|');
     const std::string entry = rest.substr(0, cut);
@@ -154,8 +154,15 @@ std::vector<std::string> expected_kernels() {
   // ABI 1.9: ROTATE_QUANT_INT8, bf16 in and float32 scales, one entry point a row width (the wide one takes its shared memory dynamically).
   names.push_back("zethus_rotate_quant_int8_bf16_f32");
   names.push_back("zethus_rotate_quant_int8_bf16_f32_wide");
+  // The matrix-core convolutions (bf16 activations, filter and bias; the same CONV and CONV_TRANSPOSE, selected by the runner when the shape and
+  // the addresses allow it, ZETHUS_CONV_KERNEL=float32 forces the FMA kernels above).
+  names.push_back("zethus_conv_mma_bf16_bf16");
+  names.push_back("zethus_conv_transpose_mma_bf16_bf16");
   return names;
 }
+
+std::vector<Image> images() { return images_of(ZETHUS_CUDA_OPS_IMAGES); }
+std::vector<Image> veda_images() { return images_of(ZETHUS_CUDA_VEDA_IMAGES); }
 
 Bytes load(const Image& image) {
   Bytes file(::zt::read_file(std::filesystem::path(image.path)));
@@ -176,8 +183,9 @@ ZT_TEST(cuda_image, the_build_produced_an_image_for_every_architecture_asked_for
   }
 }
 
-ZT_TEST(cuda_image, every_image_is_an_nvidia_cubin_for_its_architecture) {
-  for (const Image& image : images()) {
+// The ELF checks every image has to pass, whichever module it is.
+void check_cubins(const std::vector<Image>& built) {
+  for (const Image& image : built) {
     const Bytes file = load(image);
     IMAGE_CHECK(file.read(0, 4) == 0x464c457fu, image.architecture + ": not an ELF file");
     IMAGE_CHECK(file.byte(4) == 2 && file.byte(5) == 1, image.architecture + ": not a 64-bit little-endian ELF");
@@ -189,12 +197,15 @@ ZT_TEST(cuda_image, every_image_is_an_nvidia_cubin_for_its_architecture) {
   }
 }
 
+ZT_TEST(cuda_image, every_image_is_an_nvidia_cubin_for_its_architecture) { check_cubins(images()); }
+
 ZT_TEST(cuda_image, every_image_defines_every_kernel_the_runner_launches_and_no_other) {
   const std::vector<std::string> wanted = expected_kernels();
   // Written out: activations f32 and bf16 over vectors f32 and bf16 for ten operations (40: the ROW_NORM pair, BIAS_ADD, HEADS_SPLIT and MERGE,
   // GATED_RESIDUAL, CONV, CONV_TRANSPOSE, SNAKE, HEAD_ROPE); the four input and output pairs of SOFTMAX_ROWS with an output type and of
-  // CONVERT_ROWS (8); twelve operations that take no vector over two activations (24); VSA_SELECT (1); ROTATE_QUANT_INT8's two widths (2).
-  ZT_CHECK_EQ(wanted.size(), 75u);
+  // CONVERT_ROWS (8); twelve operations that take no vector over two activations (24); VSA_SELECT (1); ROTATE_QUANT_INT8's two widths (2); the two
+  // matrix-core convolutions (2).
+  ZT_CHECK_EQ(wanted.size(), 77u);
   const std::set<std::string> listed(wanted.begin(), wanted.end());
   ZT_CHECK_EQ(listed.size(), wanted.size());  // no name twice
   for (const Image& image : images()) {
@@ -203,6 +214,35 @@ ZT_TEST(cuda_image, every_image_defines_every_kernel_the_runner_launches_and_no_
     for (const std::string& name : wanted) IMAGE_CHECK(defined.count(name) == 1, image.architecture + ": no kernel '" + name + "'");
     for (const std::string& name : defined) {
       IMAGE_CHECK(listed.count(name) == 1, image.architecture + ": the image defines '" + name + "', which this test and the runner do not know");
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the Veda tile-order image
+// zethus_veda_kernels.cu: the kernels zethus_veda_cuda.cpp launches by name, written out here with no code shared with the runner.
+std::vector<std::string> expected_veda_kernels() {
+  return {"zethus_gather_tiles_bf16",       "zethus_scatter_tiles_bf16",   "zethus_scatter_gated_bf16", "zethus_trip_pool_bf16",
+          "zethus_veda_tile_rotate_f32",    "zethus_veda_tile_hat_f32",    "zethus_veda_tile_scores_f32"};
+}
+
+ZT_TEST(cuda_image_veda, the_build_produced_a_cubin_for_every_architecture_asked_for) {
+  const std::vector<Image> built = veda_images();
+  ZT_REQUIRE(!built.empty());
+  ZT_CHECK_EQ(built.size(), images().size());
+  check_cubins(built);
+}
+
+ZT_TEST(cuda_image_veda, the_image_defines_every_tile_order_kernel_the_runner_launches_and_no_other) {
+  const std::vector<std::string> wanted = expected_veda_kernels();
+  ZT_CHECK_EQ(wanted.size(), 7u);
+  const std::set<std::string> listed(wanted.begin(), wanted.end());
+  ZT_CHECK_EQ(listed.size(), wanted.size());
+  for (const Image& image : veda_images()) {
+    const std::set<std::string> defined = kernel_symbols(load(image));
+    IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");
+    for (const std::string& name : wanted) IMAGE_CHECK(defined.count(name) == 1, image.architecture + ": no kernel '" + name + "'");
+    for (const std::string& name : defined) {
+      IMAGE_CHECK(listed.count(name) == 1, image.architecture + ": the Veda image defines '" + name + "', which this test and the runner do not know");
     }
   }
 }

@@ -712,11 +712,13 @@ if(ZETHUS_ENABLE_CUDA)
   # The plugin's compiled operation kernels, read as files (ELF, SM version, entry points). No GPU and no vendor library. Not registered in
   # the stub-header configuration, which has no compiler for device code and so no image.
   get_property(_zethus_cuda_ops_images GLOBAL PROPERTY ZETHUS_CUDA_OPS_IMAGES)
+  get_property(_zethus_cuda_veda_images GLOBAL PROPERTY ZETHUS_CUDA_VEDA_IMAGES)
   if(_zethus_cuda_ops_images)
     zethus_add_test(cuda_image_test
         SOURCES backends/cuda_image_test.cpp
         DEPENDS zethus_backend_cuda)
-    target_compile_definitions(cuda_image_test PRIVATE ZETHUS_CUDA_OPS_IMAGES="${_zethus_cuda_ops_images}")
+    target_compile_definitions(cuda_image_test PRIVATE ZETHUS_CUDA_OPS_IMAGES="${_zethus_cuda_ops_images}"
+                                                       ZETHUS_CUDA_VEDA_IMAGES="${_zethus_cuda_veda_images}")
   endif()
 
   # The device half needs a real toolkit and an NVIDIA GPU; skipped (exit 77) without the lease. It is built
@@ -816,6 +818,16 @@ if(ZETHUS_ENABLE_CUDA)
   zethus_add_test(cuda_conv_mma_test
       SOURCES backends/cuda_conv_mma_test.cpp
       LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # The Veda tile-order operations (GATHER_TILES, SCATTER_TILES, TRIP_POOL, TILE_SCORES, SCATTER_GATED) on the card, through the C ABI, against the
+  # host reference: movement exact at every alignment the ABI allows, the pool and the gated return to the bit, the predictor's scores to a tolerance
+  # with the same kept tiles. Synthetic data (nothing depends on the committed H3 goldens). Routing cases run without a GPU.
+  zethus_add_test(cuda_veda_test
+      SOURCES backends/cuda_veda_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)

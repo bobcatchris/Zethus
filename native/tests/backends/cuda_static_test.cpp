@@ -151,13 +151,14 @@ ZT_TEST(cuda_ops, a_tensor_beyond_32_bit_indexing_is_refused_not_split) {
   expect_no_vendor_module();
 }
 
-// Attention and the tile-order operations have no CUDA kernel at all yet (the HIP plugin carries them as their own code objects): the plugin
-// says that by name, and the shared suite does not require them of it (their static cases belong to the attention and tile-order runners).
-ZT_TEST(cuda_ops, an_operation_with_no_cuda_kernel_says_so) {
+// The Veda tile-order operations (ABI 1.5, 1.7, 1.8) are the plugin's own device image (zethus_veda_kernels.cu) and a runner that claims
+// them: a well formed descriptor of SCATTER_GATED and TILE_SCORES is answered OK. (The shared suite does not require these of every plugin,
+// and the full tile-order set, with its geometry, is in cuda_veda_test.cpp.)
+ZT_TEST(cuda_ops, the_veda_operations_with_a_shared_descriptor_are_claimed) {
   ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
   for (const zethus_op_kind kind : {ZETHUS_OP_SCATTER_GATED, ZETHUS_OP_TILE_SCORES}) {
     const zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
-    ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "no kernel");
+    ::zethus::conformance::op_detail::expect_check(f, d, kOk, ::zethus::conformance::op_label(kind));
   }
   expect_no_vendor_module();
 }
