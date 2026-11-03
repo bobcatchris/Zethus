@@ -58,11 +58,15 @@ def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
         expected = fix.get("expected_verdict")
         since = fix.get("since", 0.0)
         receipts = fix.get("receipts", [])
+        c_lines = fix.get("console_path_lines")
+        c_log = fix.get("console_log")
 
         ctx = make_context(
             receipt_items=receipts,
             since=since,
             shared_root=ROOT,
+            console_log=c_log,
+            console_path_lines=c_lines,
         )
 
         try:
@@ -198,6 +202,41 @@ def run_self_test(verbose: bool = True) -> int:
             print("  [PASS] evaluate_gates correctly marks broken module gate as JUDGE FAILED TO LOAD")
     finally:
         GATE_LOAD_ERRORS.pop("g01_broken_sample", None)
+
+    # Plan B19b / Argon 07:50: Verify console path parsing and missing-file NO RECEIPT handling
+    from tools.ops.proof_gates.context import parse_console_path_line
+    tab_line = "2026-11-03T07:45:42.7596010-06:00\tS:\\Zethus\\Temp\\gateway_session\\w4stack1_console.log"
+    t_tab, p_tab = parse_console_path_line(tab_line)
+    if t_tab != "2026-11-03T07:45:42.7596010-06:00" or p_tab != r"S:\Zethus\Temp\gateway_session\w4stack1_console.log":
+        if verbose:
+            print(f"  [FAIL] parse_console_path_line TAB failed: got t='{t_tab}', p='{p_tab}'")
+        return 1
+    elif verbose:
+        print("  [PASS] parse_console_path_line correctly parses Cursor's exact TAB-separated line")
+
+    comma_line = "2026-11-03T07:45:42.7596010-06:00, S:\\Zethus\\Temp\\gateway_session\\w4stack1_console.log"
+    t_com, p_com = parse_console_path_line(comma_line)
+    if t_com != "2026-11-03T07:45:42.7596010-06:00" or p_com != r"S:\Zethus\Temp\gateway_session\w4stack1_console.log":
+        if verbose:
+            print(f"  [FAIL] parse_console_path_line comma variant failed: got t='{t_com}', p='{p_com}'")
+        return 1
+    elif verbose:
+        print("  [PASS] parse_console_path_line correctly parses comma-separated line variant")
+
+    # Missing console log file -> NO RECEIPT naming the path
+    ctx_missing = make_context(
+        receipt_items=[],
+        since=0.0,
+        shared_root=ROOT,
+        console_path_lines=["2026-11-03T07:45:42.7596010-06:00\tS:\\Zethus\\Temp\\gateway_session\\w4_nonexistent_log_missing.log"],
+    )
+    all_ok, crit = ctx_missing.check_console_logs()
+    if all_ok or not any(c.verdict == "NO RECEIPT" and "w4_nonexistent_log_missing.log" in c.detail for c in crit):
+        if verbose:
+            print("  [FAIL] Missing console log file did not produce NO RECEIPT naming the path")
+        return 1
+    elif verbose:
+        print("  [PASS] Missing console log file correctly yields NO RECEIPT with the path named")
 
     if verbose:
         print("\n[self-test] ALL PASSED")

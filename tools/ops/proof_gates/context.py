@@ -191,6 +191,56 @@ class GateContext:
         logs = self.get_console_log_paths()
         return logs[0] if logs else None
 
+    def check_console_logs(self) -> tuple[bool, list[Criterion]]:
+        """Checks every console log in console_log_entries.
+
+        Rule (Plan B19b / Argon 07:42, 07:50):
+          G11 and every console-reading judge read EVERY console log listed in Temp/proof/w4_console_path.txt
+          in order. A listed file that does not exist reads NO RECEIPT with the path named.
+        Returns (all_exist, criteria).
+        """
+        criteria: list[Criterion] = []
+        entries = self.console_log_entries
+        if not entries:
+            if self.console_log:
+                entries = [("", self.console_log)]
+            else:
+                criteria.append(
+                    Criterion(
+                        name="Console log path listed",
+                        bar="path listed in w4_console_path.txt",
+                        value=None,
+                        verdict="NO RECEIPT",
+                        detail="No console log listed in w4_console_path.txt",
+                    )
+                )
+                return False, criteria
+
+        all_exist = True
+        for t_str, log_path in entries:
+            if not log_path.is_file():
+                all_exist = False
+                criteria.append(
+                    Criterion(
+                        name=f"Console log {log_path.name}",
+                        bar="file exists",
+                        value=f"missing: {log_path}",
+                        verdict="NO RECEIPT",
+                        detail=f"Listed console log file does not exist: {log_path}",
+                    )
+                )
+            else:
+                criteria.append(
+                    Criterion(
+                        name=f"Console log {log_path.name}",
+                        bar="file exists",
+                        value=f"exists: {log_path}",
+                        verdict="GREEN",
+                        detail=f"Console log exists at {log_path}" + (f" (timestamp: {t_str})" if t_str else ""),
+                    )
+                )
+        return all_exist, criteria
+
     def find_receipts(
         self,
         schema: str | None = None,
@@ -209,12 +259,33 @@ class GateContext:
         return matches
 
 
+def parse_console_path_line(raw_line: str) -> tuple[str, str]:
+    """Parse a line from Temp/proof/w4_console_path.txt.
+
+    Rule (Plan B19b / Argon 07:50):
+      Split on the first TAB if present, else on the first comma,
+      else treat the line as a path; keep the timestamp.
+    Returns (timestamp_str, path_str).
+    """
+    line = raw_line.strip()
+    if not line or line.startswith("#"):
+        return "", ""
+    if "\t" in line:
+        t_str, p_str = line.split("\t", 1)
+        return t_str.strip(), p_str.strip()
+    if "," in line:
+        t_str, p_str = line.split(",", 1)
+        return t_str.strip(), p_str.strip()
+    return "", line.strip()
+
+
 def make_context(
     receipt_items: list[dict | Path | tuple[str, dict]],
     since: float | datetime | str,
     shared_root: Path,
     machine_facts: dict | None = None,
     console_log: Path | str | None = None,
+    console_path_lines: list[str] | str | None = None,
 ) -> GateContext:
     """Build a GateContext from a list of receipt files or synthetic dicts."""
     # Normalize since to float timestamp and ISO string
@@ -258,6 +329,10 @@ def make_context(
         else:
             continue
 
+        # Rule (Argon 07:59): receipts in invalid_w4/ never count and must be skipped
+        if "invalid_w4" in path.parts or "invalid_w4" in Path(filename).parts:
+            continue
+
         ts = parse_timestamp(data, filename=filename, path=path)
         iso_str = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts > 0 else ""
         after_since = (ts >= since_ts) if since_ts > 0 else True
@@ -290,28 +365,31 @@ def make_context(
     # Sort receipts chronologically by timestamp
     parsed_receipts.sort(key=lambda r: r.timestamp)
 
-    # Resolve console logs (Plan B19b / Argon 07:42):
+    # Resolve console logs (Plan B19b / Argon 07:42, 07:50):
     # Temp/proof/w4_console_path.txt (append-only, one line per launch: time, path), in order.
     # freeze.json console_log is only the sweep stack's last log.
     console_log_entries: list[tuple[str, Path]] = []
-    cpath_file = shared_root / "Temp" / "proof" / "w4_console_path.txt"
-    if cpath_file.is_file():
-        try:
-            for raw_line in cpath_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "," in line:
-                    t_str, p_str = line.split(",", 1)
-                    t_str, p_str = t_str.strip(), p_str.strip()
-                else:
-                    t_str = ""
-                    p_str = line
-                cp = Path(p_str)
-                full_cp = cp if cp.is_absolute() else shared_root / cp
-                console_log_entries.append((t_str, full_cp))
-        except Exception:
-            pass
+    raw_lines: list[str] = []
+    if console_path_lines is not None:
+        if isinstance(console_path_lines, str):
+            raw_lines = console_path_lines.splitlines()
+        else:
+            raw_lines = list(console_path_lines)
+    else:
+        cpath_file = shared_root / "Temp" / "proof" / "w4_console_path.txt"
+        if cpath_file.is_file():
+            try:
+                raw_lines = cpath_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            except Exception:
+                raw_lines = []
+
+    for raw_line in raw_lines:
+        t_str, p_str = parse_console_path_line(raw_line)
+        if not p_str:
+            continue
+        cp = Path(p_str)
+        full_cp = cp if cp.is_absolute() else shared_root / cp
+        console_log_entries.append((t_str, full_cp))
 
     resolved_console_logs = [p for _, p in console_log_entries]
 

@@ -17,6 +17,7 @@ from .context import (
     Receipt,
     compute_gate_verdict,
     make_context,
+    parse_console_path_line,
 )
 
 GATE_JUDGES: dict[str, Any] = {}

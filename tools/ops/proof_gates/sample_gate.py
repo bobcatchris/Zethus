@@ -157,6 +157,11 @@ def judge(ctx: GateContext) -> dict:
         )
     )
 
+    # Criterion 4: Console logs listed in w4_console_path.txt exist
+    if ctx.console_log_entries:
+        all_logs_ok, log_crit = ctx.check_console_logs()
+        criteria.extend(log_crit)
+
     verdict = compute_gate_verdict(criteria)
     detail = (
         f"G00 {verdict}: {rcpt.filename} (steps={steps}, spill={spill} MB)"
@@ -280,5 +285,68 @@ FIXTURES: list[dict[str, Any]] = [
         ],
         "expected_verdict": "NO RECEIPT",
         "description": "Rehearsal-tagged receipt (w3c) newer than freeze timestamp -> NO RECEIPT",
+    },
+    # 7. GREEN: TAB-separated console path line from Cursor (07:45:42) parses cleanly and file exists
+    {
+        "name": "green_tab_separated_console_path",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {
+                "filename": "20261103-080000_w4_sample_pass.json",
+                "created": "2026-11-03T08:00:00Z",
+                "schema": "zethus.sample/v1",
+                "outcome": "job_completed",
+                "engine_ready": True,
+                "request": {"steps": 16},
+                "vram": {"peak_shared_spill_mb": 0.0},
+            }
+        ],
+        "console_path_lines": [
+            "2026-11-03T07:45:42.7596010-06:00\tS:\\Zethus\\Temp\\gateway_session\\w4stack1_console.log"
+        ],
+        "expected_verdict": "GREEN",
+        "description": "Cursor exact TAB-separated line parses timestamp and path cleanly",
+    },
+    # 8. GREEN: Comma-separated variant parses correctly and file exists
+    {
+        "name": "green_comma_separated_console_path",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {
+                "filename": "20261103-080000_w4_sample_pass.json",
+                "created": "2026-11-03T08:00:00Z",
+                "schema": "zethus.sample/v1",
+                "outcome": "job_completed",
+                "engine_ready": True,
+                "request": {"steps": 16},
+                "vram": {"peak_shared_spill_mb": 0.0},
+            }
+        ],
+        "console_path_lines": [
+            "2026-11-03T07:45:42.7596010-06:00, S:\\Zethus\\Temp\\gateway_session\\w4stack1_console.log"
+        ],
+        "expected_verdict": "GREEN",
+        "description": "Comma-separated variant parses timestamp and path cleanly",
+    },
+    # 9. NO RECEIPT: Listed console log file does not exist -> NO RECEIPT naming the path
+    {
+        "name": "no_receipt_console_log_not_a_file",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {
+                "filename": "20261103-080000_w4_sample_pass.json",
+                "created": "2026-11-03T08:00:00Z",
+                "schema": "zethus.sample/v1",
+                "outcome": "job_completed",
+                "engine_ready": True,
+                "request": {"steps": 16},
+                "vram": {"peak_shared_spill_mb": 0.0},
+            }
+        ],
+        "console_path_lines": [
+            "2026-11-03T07:45:42.7596010-06:00\tS:\\Zethus\\Temp\\gateway_session\\w4stack_nonexistent_not_a_file.log"
+        ],
+        "expected_verdict": "NO RECEIPT",
+        "description": "Listed console log file that does not exist reads NO RECEIPT with path named",
     },
 ]

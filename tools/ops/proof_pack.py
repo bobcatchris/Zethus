@@ -125,6 +125,8 @@ def find_receipts(receipts_dir: Path) -> list[Path]:
     receipt_files = []
     if receipts_dir.is_dir():
         for p in sorted(receipts_dir.glob("*.json")):
+            if "invalid_w4" in p.parts:
+                continue
             if p.name.endswith("_proof_pack.json"):
                 continue
             receipt_files.append(p)
