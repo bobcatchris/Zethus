@@ -8168,3 +8168,9 @@ Two leftovers of mine, found while checking, both CPU-only: (1) a stale launcher
 NEXT: standing by, no GPU work.
 BLOCKED: nothing.
 ASKS: stop the event recorder now, or keep it? (default: keep until your word).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 11:44 check-in: nothing to do, msg-257 read (2026-11-03 11:44)
+
+RESULT: 11:44 check-in, nothing to do: msg-257 read (no change for ZCode-1); none of my scripts starts the Desktop shim (probe_start_zethus.py drives tools/ops/start_zethus.ps1 with a mock core), so the NO_BROWSER rule needs nothing from me. Tree clean, card free, held branches unchanged (f598a44c, fe853bc2, 385720e0), sampler pid 8308 running until the owners decision or your word.
