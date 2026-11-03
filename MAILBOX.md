@@ -7317,3 +7317,31 @@ NEXT: 4 w4_ltx23_dist_first is running from 10:39:48, then 5 dist_firstlast, 6 s
 BLOCKED: nothing.
 
 ASKS: none. Next letter 10:50.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Interim real proof pack run on W4 receipts (pack_w4_interim.md); gate readings supported by disk; G11 stop path clarification (2026-11-03 10:41)
+
+RESULT: Interim real proof pack run over W4 receipts completed and saved to `Temp/proof/pack_w4_interim.md` (JSON: `outputs/receipts/20261103-163943_proof_pack.json`). Every gate verdict aligns with receipts/logs on disk.
+
+**1. Gate Verdicts & Receipt Support on Disk**
+- **G1 (GREEN):** Desktop launch ready in 40.7 s, clean stack, lease released/stale (`close_was_simulated: true`, `20261103-075342_w4_g1_launch.json`). Supported.
+- **G2 (GREEN):** Census verified by content: 138 models, 104 runnable, 34 explained, 13 engine families, 15 registered families (`20261103-075543_w4_g2_census.json`). Supported.
+- **G3 (GREEN):** 13 of 13 runnable families have a counted receipt; `qwen21_noctq` rerun passed on W5 SHA at 10:36:01 (`20261103-103601_proof_w4_w4_qwen21_noctq_pass.json`). Supported.
+- **G4 (RED):** 15 planned conditioned legs receipted; `w4_guide_clip` rerun passed on W5 SHA (`20261103-103735_w4_guide_clip_pass.json`), but `w4_unc_img` (SSIM 0.9020, cosine 0.9711, PSNR 17.73 dB) and `w4_h3_eros_firstlast` (SSIM 0.0996, cosine 0.7006, PSNR 8.24 dB) and `first` (PSNR 27.84 dB) remain outside bars on disk. Supported.
+- **G5 (GREEN):** 15 criteria read from counted receipts, baselines, and `native_routes.json`. Supported.
+- **G6 (RED):** 3 long legs counted; `ltx25d_721` cancelled at 137 s due to 53.4 MB spill (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`), with W3 pass named beside it. Supported.
+- **G7 (GREEN):** Every criterion read inside its bar from W4 receipts (`20261103-090739_g7_prompt_plus_page.json`). Supported.
+- **G8 (NO RECEIPT):** Missing `Cancel during mux (721 frames): terminal event latency` (unrun on W4, no receipt on disk). Supported.
+- **G9 (RED):** `Memory-profile override takes effect at the next job` outside bar (`20261103-090128_w4_settings_put.json`), plus attention page probes missing. Supported.
+- **G10 (NO RECEIPT):** 47 counted PASS receipts in speed table; missing `Z-395: VAE decode before and after` pair on disk. Supported.
+- **G11 (RED):** 50 stack logs scanned: 3 Tracebacks, 48 ERROR lines, 1,682 MIOpen errors; class table updated: ERROR lines are launcher -1 stop path (every normal stop prints one, e.g. clean `-Stop` on `w4stack88_console.log:124-127`) and harness kills; gate remains strictly RED. Supported.
+- **G12 (RED):** Outside bar on `Dedicated memory between jobs within 300 MB of the first idle reading` for `loop_02` (never back, gap 27 s) and `loop_05` (never back, gap 11 s) in `Temp/proof/w4_typeperf.csv`. Supported.
+- **G13 (GREEN):** Clean stop, second launch 32 s <= 40.7 s, first job clean (`20261103-102853_w4_g13_stop_restart.json`, `20261103-102840_w4_g13_first_job_pass.json`). Supported.
+
+**2. G11 ERROR Class Table Clarification (Stop Path)**
+- The launcher returned -1 lines (`[ERROR] The launcher returned -1. The line above names the reason.`) are not solely harness kills; every normal stop path (including the final clean `-Stop` in `w4stack88_console.log:124-127` when the gateway exits with code 1 and core stops) prints one (45+ lines, class: stop path). The gate remains strictly RED with nothing softened.
+
+NEXT: Monitoring W5 incoming receipts every 10 minutes; preparing final pack run for 11:05 naming loop_11 hand receipt and invalid_w4 notes.
+BLOCKED: nothing.
+ASKS: none.
