@@ -1,0 +1,151 @@
+# The NVIDIA Linux cell: `linux+sm120+single`
+
+One page for whoever runs, extends or doubts the CUDA claim: what is claimed, how to reproduce the proof, how to bring another card in, and
+what the measurements say about the 5000-series parts nobody here owns. Written by the NVIDIA TP1 lane (Packet G of
+[NATIVE_BACKEND_ARCHITECTURE_PLAN.md](NATIVE_BACKEND_ARCHITECTURE_PLAN.md)). The evidence is the receipts under `outputs/receipts/` (gitignored; the
+cited ones are committed with `git add -f`). Nothing here is a claim the receipts do not carry; where a number was emulated or predicted it says so.
+
+## 1. What is claimed, and what is not
+
+| | |
+|---|---|
+| Route | `ltx25_distilled`, **hybrid**: the worker's Gemma encodes the prompt (`transformers==4.56.2`), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mux |
+| Cell | `linux+sm120+single`: Linux, NVIDIA compute capability 12.0, one card, no tensor parallel |
+| State | `e2e_verified` (plan §2.3). Nothing above it |
+| Ceiling | 6,656 stage-2 tokens = 121 frames at 832x512. A bigger clip runs on the Python worker (`max_stage2_tokens` in the route entry) |
+| Inputs | text to video only, cfg 1.0, mp4 (h264). A job with a LoRA, an image, a guide or a mask, another cfg, a camera move or another export format is refused by the entry and runs on the worker |
+| Ran on | RTX 5070 Ti (GB203), 16,303 MiB, driver 595.99.02, CUDA 13.2.86, GCC 13.3, PCIe gen5 x4 |
+| Lives in | the entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
+| Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` (the core then stops advertising the family and the gateway routes to the worker) |
+
+Not claimed, and why:
+
+- `memory_verified`: the ladder defines it as "Profile 4 trace and zero-spill gates passed". Shared GPU memory is a Windows notion; this platform has
+  no counter for it and the events say `core_guard: unmeasured`. See §6 for a proposal that needs the owner.
+- `performance_qualified` (no statistical benchmark gate was run), `production_enabled` (routing default and a tested rollback), adapters, anything above
+  the ceiling, `linux+sm120+tp2` (Packet H, deferred), and **any card other than the one that ran** (§4).
+
+## 2. Reproduce the proof
+
+The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, five jobs on one card, judged by a checker that
+is itself tested against planted faults. Nothing in it is hand-run.
+
+```bash
+# 1. build; the core's stamp must equal HEAD or the judge refuses the record
+cmake --preset linux-gcc-cuda-release
+cmake --build --preset linux-gcc-cuda-release --target zethus-core zethus_backend_cuda zethus_backend_mock
+Temp/build/linux-gcc-cuda-release/bin/zethus-core --version     # zethus-core 0.1.0 (git <12 hex of HEAD>, native sources clean)
+
+# 2. a Python with the worker's dependencies: a CUDA torch build, transformers==4.56.2, websockets, fastapi, uvicorn.
+#    Checkpoints in $ZETHUS_CKPTS_DIR (default ~/zethus-ckpts): the ten components native/manifests/ltx2_5_distilled.json names.
+
+# 3. the direct-drive references, ON THE CARD UNDER TEST, once per workload (two runs each inside the test):
+#    the core's own harness, no gateway, conditioned on the staged states of the same prompt. The staged file is what the gateway
+#    stages: after any session it is Temp/ipc_text_cache/ltx25_distilled/<key>/text_hidden_states.safetensors.
+ZETHUS_TEST_LTX_TEXT=<that file> ZETHUS_TEST_LTX_WIDTH=832 ZETHUS_TEST_LTX_HEIGHT=480 ZETHUS_TEST_LTX_FRAMES=65 \
+ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_TEST_LTX_RESIDENT_MB=6000 \
+  python native/tools/run_gpu_check.py --test cuda_ltx25_distilled_run_test --task <name>        # and FRAMES=121 for the long workload
+
+# 4. the session (takes the GPU lease, runs c1..c5, judges, writes outputs/receipts/<stamp>_nvtp1_linux_cell_check_<pass|fail>.json)
+python native/tools/gateway_session/linux_cell_session.py --use-repo-tables \
+  --reference short=outputs/receipts/<short reference>.json --reference long=outputs/receipts/<long reference>.json
+```
+
+The plan is `tools/baselines/ltx25_distilled_sm120.json`: c1 the short clip cold (a text-cache miss, the worker encodes), c2 the same job (a hit), c3 the
+long clip, c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel. The judge
+(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 51 faults) holds the record to ten groups of checks: provenance (clean tree,
+the core built from HEAD), the route and the claim, the plan, the hybrid route on the CUDA core, the text pre-stage, byte identity (between jobs, before
+and after the cancel, and to the references), the memory bar (peaks under the cap, no managed or mapped host memory in the plugin sources, the card
+back to its starting level), the cancel (inside 250 ms on the gateway's and the core's own figures, the memory back before the next job loads), the
+core's own log, and the record's health. A record can be judged again without the card: `python native/tools/gateway_session/linux_cell_check.py
+--legs Temp/linux_cell/<stamp>/legs.json`. A receipt written from `e6d6dd10` on names the judge's own digest and commit, so a record judged again by a
+judge that has changed since says so.
+
+What the committed receipts say (RTX 5070 Ti, all on a clean tree):
+
+| | |
+|---|---|
+| Sessions | provisional tables at `101f0b32`: `20261103-164938_nvtp1_linux_cell_check_pass.json` (132 checks, 0 failed). Committed tables at `bae9cef2`, judged at `e6d6dd10`: `20261103-171014_nvtp1_linux_cell_check_pass.json` (132/0) |
+| Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4), equal to the direct-drive references, and equal across sessions and builds; so is the 121-frame clip |
+| Cancel | at denoise step 3: the core unwound in 43.3 ms (gateway's own figure 44.1 ms, bound 250 ms) and freed 7.3 GB; the job after it produced the first job's exact bytes |
+| Memory | core-counted peak 8,960 MB (65 frames) and 9,388 MB (121 frames), board peak 9,016 and 9,388 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
+| Speed | 65 frames: 31 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s |
+
+## 3. How a job reaches the core on this cell
+
+`capability_cell(hardware)` returns `linux+sm120+single` for a CUDA worker on Linux. A job runs native only when a route entry names that cell **and** the
+connected core advertises `model.<family>` at the entry's minimum, which it reads from `native/qualification/*.json` (claims are per family and backend).
+The hybrid split is the entry's `hybrid_components`: the text encoder stays in the worker and stages `text_hidden_states.safetensors` (cached under
+`Temp/ipc_text_cache/<family>/`, so a second job with the same prompt does not encode); the core does everything after it. Session-local overrides, for
+trying a change without editing the tree, are the gateway's `ZETHUS_NATIVE_ROUTES` and the core's `serve --qualifications DIR`; the session tool uses both
+unless `--use-repo-tables` is given.
+
+On Linux the gateway talks to the core over unix sockets. A connection that is closed from another thread needs `shutdown(SHUT_RDWR)` first or the blocked
+`recv` never ends, and the core refuses control connections beyond eight: both are fixed (`_uds_closer` in `backend/app/engine/ipc/transport.py`,
+`tools/ops/probe_ipc_close.py` fails without it) and the judge fails a session that ever holds more than four control sessions.
+
+## 4. Bringing another 5000-series card in
+
+Every consumer Blackwell part reports compute capability 12.0 and the plugin's device image is `sm_120`, so the same binary targets all of them; nothing in the
+plugin hardcodes a card's SM count, cache size or memory (everything is queried at run time). **That is built-by-construction, not qualified.**
+The claim above was earned on one part and is worded that way. The cell name does not carry the model of the card and neither does the claim file
+(it is keyed by family and backend), so a second card widens what the same claim covers rather than adding a row; add its receipts to the claim's
+`receipts` list and say in its `note` which card each one is.
+
+To qualify a card:
+
+1. Build as in §2 on the machine that has the card. `nvidia-smi --query-gpu=name,compute_cap,memory.total,pcie.link.gen.current,pcie.link.width.current --format=csv`.
+2. Run the references (§2 step 3) **on that card**. Do not reuse the 5070 Ti's: whether another part produces the same bytes is something the session
+   will show, not something this lane knows (the kernels are the same, but nothing proves their reductions do not depend on the part).
+3. Run the session with `--reference` pointing at that card's receipts. If the card is smaller than 16 GB the worker derives a smaller cap
+   (`min(total - 2048, 0.85 * total)`, §5) and the judge's peak bar is held against that cap.
+4. A pass is a receipt for that card. Commit it with `git add -f`, cite it in the claim, and keep the wording `e2e_verified` unless the
+   missing states (§1) have their own evidence.
+
+`/home/chris/dual_5060_ti_ninfer` (read only) has no video-diffusion data. What it does carry that matters here is hardware reference points: the 5060 Ti
+at about 448 GB/s of DRAM bandwidth (256-bit at 28 Gbps), the 5090 at 1,792 GB/s and a 419 TFLOP/s dense FP8 reference, and a host-to-device weight
+streaming rate of about 12.5 GB/s on that system (this card measured 10 to 13 GB/s on its x4 link). It is an LLM serving project; use it for those figures
+and not as a throughput prediction for this route.
+
+## 5. Capacity and speed by card class: what was measured and what was emulated
+
+The gateway sizes the resident block bank from the card's cap (`backend/app/config.py`, `native_resident_budget_plan`); the core then keeps its own
+8 GiB of free device memory untouched (`resident_bank_headroom_bytes`), so on a smaller card the bank shrinks by itself and the job streams more blocks
+over the link. Output bytes do not depend on it. Pinning the cap with `ZETHUS_VRAM_CAP_MB` on the 16 GB board makes the gateway plan for a smaller card:
+the board's physical memory is not limited, so these runs show the memory the job **needed** and how the speed moves, not an allocation failing.
+(They were exploratory, one job each, with no judge and no receipt; `vram_cap_source` reports `card` even when the cap is pinned.)
+
+| Cap (card class) | Clip | Blocks held | Core peak | Board peak | Denoise | Stage-1 step | Stage-2 step |
+|---|---|---|---|---|---|---|---|
+| 13,458 MB (16 GB, **judged session**) | 65 f | 13 | 8,960 MB | 9,016 MiB | 19.5 s | 1.20 s | 2.30 s |
+| 10,179 MB (12 GB class, emulated) | 65 f | 13 | 8,960 MB | 8,961 MiB | 19.5 s | 1.21 s | 2.30 s |
+| 6,103 MB (8 GB class, emulated) | 65 f | 5 | 5,956 MB | 5,987 MiB | 20.3 s | 1.35 s | 2.30 s |
+| 13,458 MB (16 GB, **judged session**) | 121 f | 11 | 9,388 MB | 9,388 MiB | 27.8 s | 1.34 s | 4.7 s |
+| 10,179 MB (12 GB class, emulated) | 121 f | 11 | 9,386 MB | 9,439 MiB | 27.5 s | 1.34 s | 4.7 s |
+| 6,103 MB (8 GB class, emulated) | 121 f | 2 | 5,730 MB | 5,809 MiB | 28.3 s | 1.44 s | 4.7 s |
+
+Reading it: the 65-frame clip left the same bytes (latents and mp4) with 13 blocks held as with 5, and the 121-frame clip the same with 11 as with 2: the
+bank changes where the weights live, not one byte of the result. Stage 2 is compute-bound (2.30 s a step whether 13 blocks or 5 are held); stage 1 pays a
+little for streaming (1.20 to 1.35 s). So a card's tensor throughput sets the speed far more than its VRAM or its link. An 8 GB part has 8,151 MiB; the
+8 GB-class plan peaked at 5,987 MiB on the board, desktop share and CUDA context included. A real 8 GB part also meets the core's own 8 GiB headroom,
+which closes the bank outright (every block streams, a little slower, a lower peak). Neither a 12 GB nor an 8 GB card was run: these are predictions from
+a measured peak, which is what they are labelled.
+
+Where this card's own limits show: it sits in a PCIe gen5 **x4** link (the slot gives the card four lanes), 10 to 13 GB/s, which is why stage 1 is not
+compute-bound; the same card in an x16 slot would shorten stage 1 and leave stage 2 alone.
+
+## 6. Open decisions and known gaps
+
+- **What `memory_verified` means on Linux** (owner's call). The ladder's definition reads the shared-GPU-memory counter, which Linux does not have. On
+  Linux a device allocation that does not fit fails; it is not paged, unless managed or mapped memory is used. The judge already proves the
+  rest: a scan of the plugin sources finds no managed, mapped or registered allocation (the one host allocation is the pinned staging ring), every job's
+  counted device-memory timeline stays under the cap, and the card gives a cancelled job's memory back before the next job loads. If those are accepted as
+  the Linux gate, the judge can stamp the state; until then this cell stops at `e2e_verified`.
+- The `probe_release_cells.py` row for this cell is a release decision; it is an ordinary commit and can be reverted.
+- `tools/ops/ci_check.py` does not run `probe_ipc_close.py` or the judge's `--self-test`; both are CPU-only and quick if you want them there.
+- Environment: the engine's Gemma 4 encoder needs `transformers==4.56.2` (5.x fails on `head_dim`, 4.57.x in `_patch_mistral_regex`). In the CUDA venv used here
+  `diffusers` 0.42.1 does not import against `huggingface_hub` 0.36.2, so the legacy Python LTX path fails: a clip above the ceiling or an adapter job falls
+  back to it and would fail until that is fixed.
+- The worker's health report shows `capability_cell: "unknown"` on this cell (the routing derives the cell correctly), and any NVIDIA card is labelled `sm120`.
+- A hard freeze of the desktop on this machine at about 14:54 on 2026-11-03 was never explained (no log survived). Every gateway session since, with nothing else on the card,
+  ended as planned. The lane keeps a one-line-a-second flight recorder of the card, the link and the host while it runs GPU work.

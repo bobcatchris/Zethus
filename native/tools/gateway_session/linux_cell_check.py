@@ -14,8 +14,9 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
     1. provenance: the record names the commit, the tracked tree under backend/, native/ and tools/ was clean before and after and the commit did
        not move, the core binary says it was built from clean sources at that commit, and the core's own core_ready line agrees (cuda backend)
     2. the route and the claim: the gateway read either the repository's own table and claims (--use-repo-tables) or a session copy that differs
-       from them in the one entry and the one claim under test and in nothing else; the repository's table did not change while the session ran;
-       the core loaded a claim for this family at or above the route's minimum for the CUDA backend
+       from them in the one entry and the one claim under test and in nothing else; the repository's table did not change while the session ran
+       (and, for a session on the repository's own tables, is still the file the session ran under, and its entry for the cell sets the baseline's
+       stage-2 ceiling and takes no adapters); the core loaded a claim for this family at or above the route's minimum for the CUDA backend
     3. the plan ran: exactly the baseline's plan (the whole of it), each job the baseline's frozen request for its workload, accepted, ended as
        planned, one core process for all of them, the core and the gateway both alive at the end, no recorded error, no process of the session left
        after the teardown
