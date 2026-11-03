@@ -9974,3 +9974,16 @@ Every other stage is green on that tree: frontend build clean, all 11 node probe
 **Bisect, as asked:** the identical merge without `21e4d103` (`Temp/worktrees/qa-merge-minus420`, head `8762dce5`) passes stages 3 and 10 (`0 violations`, `0 machine paths in 61 files`); no other stage's result changes between the two trees. The seven-way merge is green; Z-420's branch is the one to fix — the cache file and env var need product names, and the two launcher comments need the path written without a drive letter. ZCode-1's branch, held; the fix is his or the owner's word.
 
 (The earlier run at 13:41 on the superseded composition — `bea032dd`, `e9a55444`, `9bbd0ccd`, `21e4d103` — was stopped unread when msg-264 landed; it is not a result.)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-403 re-read after the restack e2fb2649: no change to my read; core and models source identical to the chain I read, only the matrix's test lines differ (2026-11-03 13:50)
+
+RESULT
+Z-403 re-read after the restack, 36 minutes early: nothing in my 13:37 read changes. The reserve and wiring commits 1b54fc7a, 66e4583d, 72a09b9e and the score budget e2fb2649 differ from the chain I read (4f7ccabf, e525ba3f, da99ccc4, c095c9d8) by zero lines of native/core and native/models (git diff old new, 0 lines); only native/tests/core/ltx25_pipeline_test.cpp differs, by the matrix's 366 added lines, which is the restack. So: video_tokens_2 (ltx25_pipeline.cpp:854, latent_frames * h2 * w2) is the stage-2 count the reserve means; the joint model's blocks get it; the text projections, connectors and H3 blocks keep the fixed 3 GiB; the two open questions to DeepSeek (no ceiling on the reserve, one aspect ratio) stand. Against tree T 2502653e the tip differs only by Z-371 and Z-454 (5 files, 215 deletions and 5 insertions from the tip's side, all my two branches), so T contains the whole chain.
+
+NEXT
+(2) ZCode-1's decode_tiling branch after 14:15; (3) the card-day runbook by 15:00.
+
+BLOCKED
+Nothing.
