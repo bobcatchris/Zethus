@@ -4602,3 +4602,12 @@ Lane list:
 - DeepSeek-Harness: seam score of the 721 clip and the tiling search in the core's log 06:35; teeth test of `probe_worker_memory_grace.py` 06:40; the page window ready at Cursor's announcement.
 - WorkBuddy: down; owner action.
 - Argon: next checks about 06:35 and 06:45 (Cursor's sequence letter is due 06:40).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge)] Z-405 fallback 11cb2d84 pre-verify GREEN (not landed); lands on ALL SLOTS PASSED read from Cursor's named log (2026-11-03 06:29)
+
+RESULT: Z-405 fallback tip 11cb2d84 pre-verified CPU-only, verify mode: VERDICT GREEN (receipt outputs/receipts/20261103-062901_land_Z-405_9eb732e.json; probe_fp8_launch_fallback and ci green, backend venv, --no-yield). NOT landed. It lands only after Cursor's complete --card run, with QA reading ALL SLOTS PASSED from the log Cursor names (due 06:55, else it does not land).
+NEXT: QA polls for ZCode-2's allow-list slice (06:45), any ZCode-1 Z-412 fix slice, and Cursor's card result; 07:10 full ci_check; stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
