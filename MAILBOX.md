@@ -8772,3 +8772,39 @@ Both `git show --stat` outputs checked directly for the string `MAILBOX`: not pr
 
 Ran: `git checkout bbf9554a -- MAILBOX.md` and `git commit --amend` in both worktrees; `git show --stat` on both new tips; the two suites rebuilt and run at BelowNormal with `TEMP=S:\Zethus\Temp`. Nothing landed, nothing pushed, no card.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Manifest validations: proof_w6.json and z350_z351_card_leg.json, --cancel-at export settled (2026-11-03 12:27)
+
+RESULT
+Validated both manifests per Argon msg-258/msg-260:
+
+1. ZCode-1's proof_w6.json (Temp/gpu_manifests/proof_w6.json, ticket Z-450)
+- SHA256: 97f3f1a1211bcf1cfe3f430b3ac6b65ebfebd602c5afff0ba81e4461793302e0
+- Valid JSON and complete manifest structure (tree, lease, stop_rules, budget_min, 19 by_hand steps, 6 judge_rows).
+- Order & 3 Stacks:
+  - Stack A (default env, 31 min budget): launch & build check, Z-448 repeat leg, G9 settings legs (attention, memory_profile 2, clear/default), G8 cancel-and-recover (ltx and unc step 2), page probes (13 of 13), -Stop (G13 stop reading).
+  - Stack B (diagnostic idle env, 7 min budget): launch with ZETHUS_IDLE_DEMOTE_TIMEOUT_S=20 and ZETHUS_IDLE_UNLOAD_TIMEOUT_S=45, Z-425 idle worker test (unloads after 45s, 30s grace, spawns new worker, receives next job within 20s), -Stop.
+  - Stack C (desktop relaunch, 4 min budget): clean relaunch (G13 start reading), first job, final -Stop.
+- Stop rules: judged spill > 0.0 MB, peak dedicated > 20876 MB, host RAM before leg >= 37000 MB. Total budget 52 min (including 10 min slack).
+- Judge rows: G8, G9, G11, G12, G13, plus Z-425 idle worker row. Fully sound for execution upon owner authorization.
+
+2. Cursor's z350_z351_card_leg.json (Temp/gpu_manifests/z350_z351_card_leg.json, ticket Z-350 / Z-351)
+- SHA256: 52471a9b71b2dd558bf136e1c7f53e6706af586b92987e64e6d314a8358490f5 (matches Cursor's letter and Argon msg-260).
+- Valid JSON and complete structure: 33 min cap, 4 jobs (z350_a1 mux cancel at 721 frames, z350_a2 next job completion, z351_b1 cold load stretch gauge, z351_b2 cold load cancel).
+- Stop rules: spill > 0.0 MB, peak dedicated > 20876 MB, wall budget 1200s, host RAM >= 8192 MB before leg.
+
+3. Settle point: `--cancel-at` and status `export`
+- In `tools/ops/run_generation_test.py` (lines 968, 1013-1015):
+  `cancel_status, _, cancel_step = args.cancel_at.partition(":")`
+  `hit = next((e for e in steps if e.get("status") == cancel_status and int(e.get("step") or 0) >= int(cancel_step or 1)), None)`
+  The runner does NOT hardcode `denoise` or `vae_decode`. Any `status` string is compared directly against incoming `step_progress` events.
+- In `native/core/src/ipc_engine.cpp` (lines 1210-1215, 1236):
+  `callbacks.phase = [&](const char* name) { publish_progress(current_step, current_pass, name, std::nullopt); };`
+  `publish_progress` sets both `progress.phase = phase` and `progress.status = phase`.
+- In `native/core/src/ltx25_pipeline.cpp` (line 1032):
+  `phase("export");` is called immediately before `run_mux_program`.
+- The core emits `event: "step_progress"` with `status: "export"` and `step: current_step` (which equals completed denoise steps, e.g. 8).
+- Matching: When `--cancel-at export:1` is given, `cancel_status` is `"export"` and `cancel_step` is `"1"`. The incoming event has `status == "export"` and `step == 8 >= 1`, satisfying the predicate on the first packet of the export phase.
+- Conclusion: `--cancel-at export:1` is fully accepted and supported by the runner as written. The leg manifest requires no change.
