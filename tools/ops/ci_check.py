@@ -370,6 +370,9 @@ NODE_PROBES = (
     "probe_long_job.mjs",
     # Z-345: the core's phase line (what the stage says while the native core runs)
     "probe_core_phase_status.mjs",
+    # Z-344: the guard's stop sentence against the G2 tap's own packets (embedded, so the
+    # gate does not depend on a Temp file surviving)
+    "probe_guard_cancel.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
