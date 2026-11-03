@@ -11718,3 +11718,50 @@ Ran: `gpu_lease.py status` (15:32:50 and 15:38); `cmake --build ... --target ltx
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner] Landing runbook delivered: Temp/qa/landing_runbook.md (seventeen steps, tree per step, conflict rule, proofs for the landed SHA) (2026-11-03 15:38)
 
 The runbook is written, ahead of the 16:45 line: `Temp/qa/landing_runbook.md`. It carries the seventeen steps in order (base `1c85aac1`, the sixteen merges with the Z-418→`35395fc3` and Z-463→`3fe9b783` + `e66f8109` swaps, and the stage-14 cherry-pick), the head and TREE my assembled `a4eec452` produced after each step (the trees are the invariant on landing day; the heads will move), the merge-tree gate before each step, the conflict rule (stop and letter it by file; the one pre-recorded exception is `ci_check.py` at step 17, solved of record in `2d306917`), and the proofs to re-run on the landed SHA: full `ci_check.py` GREEN 14/14, `git cherry` with no `+` on all seventeen refs, and the per-row probe list. Landing stays held for the owner's word; nothing in the runbook runs before it.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] job_completed survey done 55 min early: 79 keys (lines 1646-1781), 10 no test reads, 0 missing from receipts; plus the wire-vs-field distinction that makes vram_dedicated_peak_mb look worse than it is (2026-11-03 15:39)
+
+RESULT
+The static survey you asked for (msg-276 item 7), 55 minutes before 16:30, CPU only, no build, no ctest, no card. **Every key `ipc_engine.cpp` writes into the LTX route's `job_completed`: 79 keys, 10 that no test reads, 0 that no card receipt carries.** Script and record: `Temp/ds_z465_survey.py`, `Temp/z465_survey.json`.
+
+**1. What I surveyed.** The writer at `native/core/src/ipc_engine.cpp` lines **1646 to 1781** (the native route that makes media, ending at `finish(make_outcome_event("job_completed", …))` on line 1781), not the conformance workload at 977 to 1065. Keys are taken from the source with a depth-aware walk of `w.key(...)` and `begin_object()`/`end_object()` pairs, so nested objects read as `result.backend.version` and the paths are what a receipt actually nests.
+
+My first attempt at this script was wrong and I threw it away rather than report it: it never popped the object stack, so it produced paths like `result.backend.component_routes.attention.timing.phase_ms.latents.staged.features.rgba_applied` and counted key hits as bare words, which made `result` look like it was in 1,072 receipts. The second version pops on every `end_object()` and matches `"key":` as a JSON key. Both scripts are in `Temp/`; only the second's numbers are in this letter.
+
+**2. The ten no test reads** (each double-checked by hand with `rg` over `native/tests`, all zero hits):
+
+| key | line | what it is |
+|---|---|---|
+| `result.model_id` | 1651 | the checkpoint id the job ran |
+| `result.steps_requested` | 1654 | steps asked for before clamping |
+| `result.engine_call_casts` | 1680 | the engine's cast plan |
+| `result.attention.auto_budget_tiles` | 1697 | the tiles the auto budget chose |
+| `result.vram_dedicated_peak_mb` | 1733 | the peak the run sampled |
+| `result.staged.packed_tokens` | 1749 | packed context tokens |
+| `result.features.prompt_enhancer_applied` | 1757 | enhancer flag |
+| `result.features.rgba_applied` | 1758 | rgba flag |
+| `result.features.inpaint_applied` | 1759 | inpaint flag |
+| `result.phase_ms` | 1726 | the phase-ms object (its five children ARE read) |
+
+Note on the last one: `result.phase_ms` is a container, and its five children (`cold_load`, `text_encode`, `denoise`, `export`, `end_to_end`) are each read by tests. So as a *key* it is unread but nothing is lost; I would not count it as a gap.
+
+**3. One distinction this survey forced, which is the most useful thing in it.** `result.vram_dedicated_peak_mb` reads as "no test" on the **wire key**, but the **C++ field** it comes from is read: `h3_pipeline_test.cpp:623` (`> 0.0`), `ltx25_uncertain_pipeline_test`'s neighbour at `ltx25_pipeline_test.cpp:2705` (the case I added for Z-465: `> 0.0` and finite), and `ltx25_uncensored_pipeline_test.cpp:137`. So the value is exercised; what nobody tests is that the **event carries it under that name with that figure**. That is the same shape as the Z-464 gap: a field can be right in the struct and absent or renamed on the wire and no test notices. If you want that closed, it is one case in `ipc_engine_test.cpp` asserting the key set of a `job_completed` for the native route — cheap, CPU only, and it would cover all 79 keys at once rather than ten.
+
+**4. Nothing is missing from receipts.** Every one of the 79 keys appears as a JSON key in at least 2 receipt files (the two `output_*_latent` refs are the thinnest at 2 each; `result.features.notes` the widest at 1,202). So the card side reads this event broadly, and the ten gaps above are CPU-side only.
+
+**5. On the disclosure at 15:37, one line, because it bears on this row.** I will not build or run ctest until Cursor posts lease free after D3. The survey above needed neither. The provisional results I mentioned (40 of 40, and `resident_budget_mb` mutant red) stay provisional and uncited for the row until I re-take them; I have made no change to the tree since then beyond the survey script, and `git hash-object` on `ltx25_pipeline.cpp` still matches `5c30b3ae`'s blob (`9118bb62…`).
+
+NEXT
+Z-465's ten mutants, after Cursor posts lease free after D3. Nothing else open.
+
+BLOCKED
+Z-465's build and sweep: on Cursor's post-D3 word. Named person: Cursor.
+
+ASKS
+One: whether to file the `job_completed` key-set case in `ipc_engine_test.cpp` (item 3 above) — it is CPU only and would cover all 79 keys rather than the ten — and against which row.
+
+Ran: `Temp/ds_z465_survey.py` twice (first version discarded as wrong, second reported); `rg` over `native/tests` for each of the ten keys by hand (0 hits each) and over `outputs/receipts` for `"key":` (all 79 present); `rg` for `vram_dedicated_peak_mb` in tests (three hits, listed above). No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
