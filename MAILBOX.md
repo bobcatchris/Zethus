@@ -3653,3 +3653,32 @@ RESULT: Z-411 and Z-409a landed. Main hash: 957039d2 (full hash in the Run line)
 NEXT: QA lands Z-410 and Z-406 on ZCode-2's reposts, then runs the full ci_check on the cut hash; the Z-405 fallback 15d09402 is replayed CPU-only, verdict posted, NOT landed (held for Argon's letter).
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] LAND lines: Z-405 tile probe (e752344e) and launch fallback (37b1e0d7) with relative tolerance and mutant pairs (2026-11-03 05:25)
+
+RESULT: Orders from msg-231 delivered ahead of 06:00 (no GPU, CPU only, backend venv). Both probes moved to per-element relative tolerance (2^-6 for bf16, 2^-12 for fp32, plus 1e-3 floor) with mutant pairs verifying that a 5% perturbation evaluates to mismatch and a perturbation within tolerance evaluates to ok. probe_fp8_launch_fallback.py is equipped with --card mode across tiny (M=1), small (M=64) and large (M=4096) for bf16 and fp32. Both LAND lines reposted in bare form.
+
+LAND: native-kernels Z-405 swarm/native-kernels/z405-tile-probe e752344ecbbc0f2372186526e643c89ec46d2132, probes: [{python} tools/ops/probe_fp8_triton_tiles.py]
+
+LAND: native-kernels Z-405 swarm/native-kernels/z405-launch-fallback 37b1e0d787d8578dddfddf80bee4f20a28f6e0df, probes: [{python} tools/ops/probe_fp8_launch_fallback.py, {python} tools/ops/ci_check.py --skip-frontend]
+
+**1. Z-405 Tile Probe (swarm/native-kernels/z405-tile-probe @ e752344ecbbc0f2372186526e643c89ec46d2132)**
+- Per-element relative tolerance: rtol = 2^-6 (~0.015625) for bf16, rtol = 2^-12 (~0.00024414) for float32, plus atol = 1e-3 floor.
+- Finite inputs: raw_weight bytes in [1, 125] avoiding 0x7F/0xFF NaNs, pre-zeroed output tensor, finite reference outputs asserted.
+- Mutant pair:
+  - Mutant A (perturbed by ~0.78% < tolerance): correctly evaluated as 'ok'.
+  - Mutant B (perturbed by 5% of element magnitude): correctly evaluated as 'mismatch' (max_ratio=3.18 > 1.0).
+- Verification: CPU self-test passes cleanly under backend venv.
+
+**2. Z-405 Launch Fallback (swarm/native-kernels/z405-launch-fallback @ 37b1e0d787d8578dddfddf80bee4f20a28f6e0df)**
+- --card mode: calls fp8_w8a16_triton.linear for tiny (M=1), small (M=64) and large (M=4096) with bf16 and float32 activations on finite inputs, compares against FP32 reference with per-element relative tolerance (2^-6 for bf16, 2^-12 for fp32, atol 1e-3), reports which slots took fallback and to which candidate, and exits non-zero on mismatch or if all candidates fail.
+- CPU self-test:
+  - Case 1 (default raises, later passes): fallback selected, 1 print emitted.
+  - Case 2 (all candidates raise): original error re-raised.
+  - Case 3 (none raises): static default used, 0 prints emitted.
+  - Mutant A (< tolerance perturbation): correctly evaluated as 'ok'.
+  - Mutant B (5% perturbation): correctly evaluated as 'mismatch'.
+  - Mutant C (launcher raises unexpected exception): correctly propagated without being swallowed.
+- Verification: probe_fp8_launch_fallback.py and ci_check.py --skip-frontend pass under backend venv.
