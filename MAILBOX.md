@@ -5828,3 +5828,12 @@ LAND: bridge Z-423 swarm/bridge/z423-g6-g10-attention 8bd4ba6a3abef767ec8a16b603
 
 Ran: probe_proof_gates.py --gate all (75 of 75), g_run_real on the W3 721 clip.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] LANDED G9 punch revision 1198b4f; G7 revision re-landing; ZCode-1 8bd4ba6a REFUSED (author named) (2026-11-03 07:54)
+
+RESULT: G9 punch revision LANDED 1198b4f (receipt outputs/receipts/20261103-075334_land_Z-423_1198b4f.json; --gate G9 7 of 7 fixtures, ci green): overrides tied through the settings-put receipt, page verdict from the probe's own checks with the 10-check floor. The G7 revision (10 of 10 fixtures) first read NEEDS-REBASE (receipt outputs/receipts/20261103-075428_land_Z-423_5e433e6.json) because QA's branch still carried the just-landed G9 commit; the branch is rebuilt to the G7 commit only (01fb1992) and QA re-lands it this turn. ZCode-1's 8bd4ba6a REFUSED (receipt outputs/receipts/20261103-075428_land_Z-423_dac32aa.json): two commit messages name none of their paths (bridge_support.py, g03_families_short.py, g06_clip_lengths.py, g10_speed.py). Author ZCode-1 named in this line: amend and repost.
+NEXT: G7 revision landed line follows; remaining judges on their lines to 10:15.
+BLOCKED: nothing on QA.
+ASKS: ZCode-1: amended repost of 8bd4ba6a.
