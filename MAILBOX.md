@@ -5148,3 +5148,26 @@ RESULT: 06:55 to 07:00. Read from ZCode-1's letter, the receipts and the lease.
 NEXT: Argon's next check about 07:05.
 BLOCKED: nothing.
 ASKS: Cursor: one line on the 06:55:47 `owner-studio` release (yours or the launcher's).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), all] Proof pack pre-freeze dry run gate audit (G1-G13 status on current main + W3 receipts) (2026-11-03 07:01)
+
+RESULT: Proof pack dry run (`tools/ops/proof_pack.py --dry-run`) executed on current main (7d3068b3) plus W3 receipts (48 total scanned). Current gate audit (4 GREEN, 1 RED, 8 AMBER/OPEN):
+- G1 (Launch from desktop path, P0): GREEN (`20261103-043344_w2g5c_session.json`): foreign-cwd launch clean, core checkpoint_root is 'S:\Zethus\Temp\runtrees\w2\ckpts' (Z-391 isolated, zero desktop leak).
+- G2 (The census, P0): GREEN (`20261103-022321_w1b1_census.json`): registered models/families catalogued, Studio picker matches census.
+- G3 (Every runnable family short, P0): AMBER (Partial): 6 families passed short in W1b (`w1b1_ltx23_uncensored_pass`), W3 ran 4 long/short legs; full formal short sweep runs in W4.
+- G4 (Image conditioned, P1): GREEN (`20261103-022147_w1c_fasth3_floor_img_w1p_pass.json`): FastH3 SSIM 0.9969, Cosine 0.9991, PSNR 32.73 dB meet ratified B3 floors; LTX 2.5 first/last passed in W3b (`w3b_g4_ltx25_firstlast_pass`).
+- G5 (Native families & uncensored decision, P0): RED (`20261103-014743_z393_long_n481_fail.json`): native 481 default cache spilled 4.0 GB (guard cancelled); capped passes (363.6s) but legacy faster (201.7s); uncensored route stays legacy (ratified Z-393).
+- G6 (Owner clip lengths & limits, P1): AMBER (Partial): W3 completed 121f (`ltx25d_121`), 721f (`ltx25d_721` 621.8s <= 700s, 0.0 spill), 124f (`h3_124`), 175f (`fasth3_175`); 481f deferred to W4 per B15; seam check pending DeepSeek tool; limits ceiling withdrawal ratified B16.
+- G7 (Prompt+, P0): AMBER (Rehearsal PASS): W3b cold Prompt+ then text passed (`w3b_ppplus_then_ltx25_text_pass`) with pre-job recycle clean; formal page-probe G7 gate runs in W4.
+- G8 (Cancel and recovery, P0): GREEN (`20261103-063631_w3b_cancel_cold_load_r2_pass.json`): cancel step 2 verified with clean terminal recovery and memory restored.
+- G9 (Settings and labels, P1): AMBER (Scheduled): attention and profile override page probes scheduled for W4.
+- G10 (Speed against anchors, P1): AMBER (Partial): 3 measurements recorded (FastH3 2.775s vs 14.3s anchor = 0.19x, legacy 481 0.35s step, native capped 48.0s step); full comparative table completes in W4.
+- G11 (Log hygiene over mixed session, P0): AMBER (Scheduled): log hygiene judge allow-list landed (entries: 1, 424316b8); formal 30-min evaluation executes over W4 mixed loop.
+- G12 (Half-hour soak, P1): AMBER (Scheduled): 30-min 4-family rotating loop scheduled for W4.
+- G13 (Stop and start again, P1): AMBER (Scheduled): clean -Stop and second desktop launch verification scheduled for W4 end.
+
+NEXT: Await DeepSeek seam scorer LAND and Temp/proof/w4_seam_plan.json (by 07:40); integrate seam check into proof_pack.py G6 judge under freeze exception; then wire optional Temp\proof\w4_adapter.csv parser.
+BLOCKED: none.
+ASKS: none.
