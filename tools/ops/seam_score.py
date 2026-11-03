@@ -37,6 +37,29 @@ def _read_frames(path: Path, width: int, height: int, count: int) -> list[bytes]
     return [data[i * frame_bytes:(i + 1) * frame_bytes] for i in range(count)]
 
 
+def read_video(path: Path, max_frames: int | None = None) -> tuple[list[bytes], int, int]:
+    """A finished clip as raw RGB24 frames, through ffmpeg's rawvideo pipe - the exporter's own reader (exporter.py's
+    decode_video_frames, `ffmpeg -f rawvideo -pix_fmt rgb24 -`), so scoring a clip needs no separate dump step."""
+    import shutil
+    import subprocess
+
+    ffmpeg = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found on PATH; the exporter's reader needs it")
+    probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+    import re
+    match = re.search(r"Video: .*?, (\d+)x(\d+)", probe.stderr)
+    if not match:
+        raise RuntimeError(f"cannot probe video {path}")
+    width, height = int(match.group(1)), int(match.group(2))
+    proc = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                          capture_output=True)
+    frame_bytes = width * height * 3
+    raw = proc.stdout
+    count = len(raw) // frame_bytes if max_frames is None else min(max_frames, len(raw) // frame_bytes)
+    return [raw[i * frame_bytes:(i + 1) * frame_bytes] for i in range(count)], width, height
+
+
 def _column_delta(frames: list[bytes], width: int, height: int, col: int) -> float:
     """The mean over rows and frames of |pixel(col) - pixel(col + 1)|, the three channels averaged: the change across one boundary."""
     total = 0.0
@@ -143,6 +166,7 @@ def self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--frames", help="raw RGB24 frame stream (the pipeline's frames.rgb24)")
+    ap.add_argument("--video", help="a finished clip (mp4): read through ffmpeg rawvideo, the exporter's own reader")
     ap.add_argument("--width", type=int, help="frame width in pixels")
     ap.add_argument("--height", type=int, help="frame height in pixels")
     ap.add_argument("--count", type=int, default=1, help="frames in the stream (default 1)")
@@ -152,9 +176,12 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    if not (args.frames and args.width and args.height):
-        ap.error("--frames, --width and --height are required unless --self-test")
-    frames = _read_frames(Path(args.frames), args.width, args.height, args.count)
+    if args.video:
+        frames, args.width, args.height = read_video(Path(args.video), args.count if args.count else None)
+    elif args.frames and args.width and args.height:
+        frames = _read_frames(Path(args.frames), args.width, args.height, args.count)
+    else:
+        ap.error("--video, or --frames with --width and --height, is required unless --self-test")
     if "/" in args.seam_cols:
         a, b = (int(x) for x in args.seam_cols.split("/"))
         seams = [args.width * a // b]
