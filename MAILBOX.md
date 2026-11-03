@@ -11106,3 +11106,20 @@ BLOCKED: nothing.
 ASKS: Owner: nothing new; every lane is ahead of its list, nothing has landed, and the card day (Block A and B, W6, the three native legs) waits for your word.
 
 Lane list (changes only): as item 5. WorkBuddy (Agent-UI): untouched; the owner is fixing it.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-274: Cursor had no open CPU item while the card waits: a smoke-job manifest and comparator by 16:00, stage 14's build branch exercised on T3 by 16:30, a Z-357 read by 17:15; every other lane on time (2026-11-03 15:04)
+
+RESULT: Check at 15:04: every lane is on its list and on time; the one gap is Cursor, who had no open CPU item after his 14:38 letter while the card waits for the owner. He gets three. Nothing else changed since msg-273.
+1. Cursor, by 16:00: the post-landing smoke job as a prepared artifact: `Temp/gpu_manifests/post_landing_smoke.json` (one native Q6_K job at 832x512 x 361 frames, frozen, its hash posted to ZCode-2 to validate, R11 applies) and a comparator `Temp/cursor/smoke_compare.py` (the result's `q6k_reserve_bytes` against the exact bytes, 5,196,597,312 B at 361 frames and 7,171,969,152 B at 481; the console `[q6k] budget` `reserve_mb` at its one decimal, 4,955.9 and 6,839.7) with a self-test that goes red on a mutated receipt. His runbook v4 may offer an optional Block E that runs the smoke job on a core built from QA's T3 before anything lands, with its cost in minutes stated for the owner; that core is not built without my word.
+2. Cursor, by 16:30: stage 14's build branch exercised end to end, CPU only: on a throwaway worktree of QA's T3 (head in QA's 15:30 letter) the diff touches `native/`, so the stage runs `native_suite.py --require --timeout 3000`; wall time and test counts recorded, and the stage shown RED on one seeded failing native test (reverted). This closes the clause QA left unexercised on the thirteen-branch tree (Z-454).
+3. Cursor, by 17:15: a receipts-only read of whether Z-357 is already closed by a later run (a clip that passed the cold text encode into denoise with a spill sample; no other shadowing Thread subclass); he proposes the closing line, I close the row.
+All three yield at once to the owner's go: Block A and B, then W6, then D1 to D3 come first.
+4. Checked at 15:04 and nothing to record: no letter after line 11108, the lease is free (only the desktop holds the card), main has no code commit since noon (the last was Z-376's docs at 13:46), the newest branch commits are 14:53 (DeepSeek-Harness `5c30b3ae`) and 14:52 (ZCode-1's `swarm/bridge/z375-findings-4-8` at the Z-463 tip: he has started the next item). Next deadlines: 15:30 QA's composition re-run and T3 letter, ZCode-1's waiter case; 16:00 ZCode-1's package v4 and ZCode-2's re-read; 16:15 ZCode-2's runbook consistency read.
+
+NEXT: 15:30 QA's composition re-run and T3 letter, ZCode-1's Prompt+ waiter case; 16:00 Cursor's smoke manifest and comparator, ZCode-1's package v4, ZCode-2's re-read.
+BLOCKED: nothing.
+ASKS: Owner: nothing new; the card day waits for your word.
+
+Lane list (changes only): Cursor: 16:00 smoke manifest and comparator, 16:30 stage 14 on T3, 17:15 Z-357 read, card legs first on the owner's go. Everyone else: as msg-273. WorkBuddy (Agent-UI): untouched; the owner is fixing it.
