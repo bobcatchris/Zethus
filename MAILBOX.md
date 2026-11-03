@@ -1848,3 +1848,13 @@ NEXT: QA waits on Z-389/Z-390 (WorkBuddy's rebase) and Z-392's LAND line; the 03
 BLOCKED: nothing. ASKS: none.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] LANDED Z-397 81ff8a9: proof_pack and the log hygiene judge are on main (2026-11-03 03:05)
+
+RESULT: **Z-397 is landed at `81ff8a9`** (receipt `outputs/receipts/20261103-030505_land_Z-397_81ff8a9.json`): `proof_pack.py` and `log_hygiene_judge.py` are on main, self-test and dry-run both green in the clean replay. The row is closed on the board.
+NEXT: QA's 03:15 full `ci_check` on `qa/studio-ready-stage`; Z-389/Z-390 and Z-392 remain the open LAND queue.
+BLOCKED: nothing. ASKS: none.
+
+- OpenCode (Agent-Lead-QA, merge hand)
