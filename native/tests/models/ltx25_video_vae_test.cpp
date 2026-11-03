@@ -1051,6 +1051,90 @@ std::array<double, 3> pointwise_case(DType activation, VideoExtent extent, const
   return {rel, seams[0], seams[1]};
 }
 
+// Z-319: a tile's own region, measured without decode_tiled(). Decodes the slice of `latent` along one axis (0 frames, 1 rows, 2
+// columns) that runs from `own_begin` to `own_end`, grown by `before` and `after` latent units where the axis has them; cuts the tile's
+// own region out of its pixels the way the engine places it (a latent unit makes `unit` output positions along the axis, and a run of k
+// latent frames makes unit * (k - 1) + 1 frames); and returns the worst difference from the whole decode's pixels there, in units of the
+// whole decode's peak value.
+double own_region_error(VideoDecoder& decoder, const VideoDecoderPlan& plan, const std::vector<float>& latent, VideoExtent extent,
+                        const VideoDecodeResult& whole, std::size_t axis, std::uint32_t own_begin, std::uint32_t own_end, std::uint32_t before,
+                        std::uint32_t after) {
+  const std::array<std::uint32_t, 3> dims{extent.frames, extent.height, extent.width};
+  const std::uint32_t begin = own_begin - std::min(before, own_begin);
+  const std::uint32_t end = own_end + std::min(after, dims[axis] - own_end);
+  std::array<std::uint32_t, 3> tile_dims = dims;
+  tile_dims[axis] = end - begin;
+  const VideoExtent tile{tile_dims[0], tile_dims[1], tile_dims[2]};
+  const std::size_t channels = plan.latent_channels;
+  std::vector<float> slice;
+  slice.reserve(static_cast<std::size_t>(tile.positions()) * channels);
+  for (std::uint32_t f = 0; f < tile.frames; ++f) {
+    for (std::uint32_t h = 0; h < tile.height; ++h) {
+      for (std::uint32_t w = 0; w < tile.width; ++w) {
+        const std::uint32_t at_f = f + (axis == 0 ? begin : 0), at_h = h + (axis == 1 ? begin : 0), at_w = w + (axis == 2 ? begin : 0);
+        const float* from = latent.data() + ((std::size_t{at_f} * extent.height + at_h) * extent.width + at_w) * channels;
+        slice.insert(slice.end(), from, from + channels);
+      }
+    }
+  }
+  Result<VideoDecodeResult> part = decoder.decode(slice, tile);
+  ZT_REQUIRE_OK(part);
+  const VideoDecodeResult& got = part.value();
+  const VideoExtent one = plan.output_extent({1, 1, 1});
+  const std::array<std::uint32_t, 3> per_unit{plan.output_extent({2, 1, 1}).frames - one.frames, one.height, one.width};
+  const std::uint32_t unit = per_unit[axis];
+  const std::uint32_t own_count = axis == 0 ? unit * (own_end - own_begin - 1) + 1 : unit * (own_end - own_begin);
+  const std::uint32_t whole_first = unit * own_begin;
+  const std::uint32_t tile_first = unit * (own_begin - begin);
+  const std::array<std::uint32_t, 3> whole_dims{whole.extent.frames, whole.extent.height, whole.extent.width};
+  const std::array<std::uint32_t, 3> got_dims{got.extent.frames, got.extent.height, got.extent.width};
+  for (std::size_t a = 0; a < 3; ++a) {
+    if (a != axis) ZT_REQUIRE_EQ(got_dims[a], whole_dims[a]);
+  }
+  ZT_REQUIRE(tile_first + own_count <= got_dims[axis]);
+  ZT_REQUIRE(whole_first + own_count <= whole_dims[axis]);
+  const std::size_t pixel_channels = plan.pixel_channels;
+  double peak = 0.0, worst = 0.0;
+  for (const float v : whole.pixels) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+  for (std::uint32_t f = 0; f < whole_dims[0]; ++f) {
+    for (std::uint32_t h = 0; h < whole_dims[1]; ++h) {
+      for (std::uint32_t w = 0; w < whole_dims[2]; ++w) {
+        const std::array<std::uint32_t, 3> at{f, h, w};
+        if (at[axis] < whole_first || at[axis] >= whole_first + own_count) continue;
+        std::array<std::uint32_t, 3> in_tile = at;
+        in_tile[axis] = at[axis] - whole_first + tile_first;
+        const std::size_t wi = ((std::size_t{f} * whole_dims[1] + h) * whole_dims[2] + w) * pixel_channels;
+        const std::size_t ti = ((std::size_t{in_tile[0]} * got_dims[1] + in_tile[1]) * got_dims[2] + in_tile[2]) * pixel_channels;
+        for (std::size_t c = 0; c < pixel_channels; ++c) {
+          worst = std::max(worst, std::fabs(static_cast<double>(got.pixels[ti + c]) - static_cast<double>(whole.pixels[wi + c])));
+        }
+      }
+    }
+  }
+  return peak > 0.0 ? worst / peak : worst;
+}
+
+// The halo derived the other way round from VideoDecoderPlan::halo(): walk the steps from the pixels back to the latent, asking at each
+// how many of its input positions the positions the next step reads. A convolution reads one more either side; undoing a pixel shuffle
+// of block b leaves the quotient rounded up (b output positions sit on every input position), the dropped frame not counted.
+std::array<std::uint64_t, 3> halo_by_cone(const VideoDecoderPlan& plan) {
+  std::array<std::uint64_t, 3> need{0, 0, 0};
+  for (std::size_t i = plan.steps.size(); i-- > 0;) {
+    const VaeStep& s = plan.steps[i];
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      switch (s.kind) {
+        case VaeStepKind::ConvIn:
+        case VaeStepKind::ConvOut: need[axis] += 1; break;
+        case VaeStepKind::ResBlocks: need[axis] += 2ULL * s.layers; break;
+        case VaeStepKind::Upsample: need[axis] = (need[axis] + s.block[axis] - 1) / s.block[axis] + 1; break;
+        case VaeStepKind::Unpatchify: need[axis] = (need[axis] + s.block[axis] - 1) / s.block[axis]; break;
+        case VaeStepKind::NormAct: break;
+      }
+    }
+  }
+  return need;
+}
+
 }  // namespace
 
 ZT_TEST(ltx25_video_vae, a_tiling_that_cuts_nothing_is_the_decode_bit_for_bit) {
@@ -1075,8 +1159,8 @@ ZT_TEST(ltx25_video_vae, a_tiling_that_cuts_nothing_is_the_decode_bit_for_bit) {
 }
 
 // With a decoder that sees one latent position at a time, any tiling must give the untiled decode: this is the seam test proper.
-// (A real decoder's convolutions reach about seven latent positions, so on real weights the tiles near a cut are approximations
-// the masks blend; that is measured by the overlap test below, as it is in the engine.)
+// (A real decoder's convolutions reach several latent positions; Z-319's halo feeds each tile that reach, so on real weights the
+// tiles are exact too, which the halo tests below measure.)
 ZT_TEST(ltx25_video_vae, on_a_pointwise_decoder_every_tiling_is_the_untiled_decode) {
   const std::array<double, 3> worst = [&] {
     std::array<double, 3> w{0, 0, 0};
@@ -1101,47 +1185,95 @@ ZT_TEST(ltx25_video_vae, on_a_pointwise_decoder_every_tiling_is_the_untiled_deco
   ZT_CHECK(bf[2] <= 1e-4);
 }
 
-// On real weights the overlap is what stands between the seams and the convolutions' reach: with none, neighbouring tiles are cut
-// hard and their boundary errors stand; each added latent position of overlap must buy error down, everywhere including the seams.
-ZT_TEST(ltx25_video_vae, the_overlap_is_what_keeps_the_seams_quiet) {
+// Z-319: the halo is what a tile needs, to the unit. Fed the plan's halo, a tile's own region is the whole decode's (every output
+// position is computed by the same operations on the same numbers, so the difference is exactly zero); fed less, the positions at its
+// edge are not. Real weights, every tap non-zero, so the plan's reach is the reach the weights have. Thin latents (one or two units on
+// the axes not under test) keep the host reference cheap without changing what runs along the axis that is.
+ZT_TEST(ltx25_video_vae, a_tile_fed_its_halo_decodes_its_own_region_as_the_whole_decode_does) {
+  const VideoDecoderPlan plan = small_plan();
+  const VideoHalo halo = plan.halo();
+  // conv_in 1, res 2, up 1 (x2), res 4, up 1 (x2), res 2, up 1 (x1 in time, x2 in space), conv_out 1, unpatchify (x2 in space): in
+  // frames 30 output frames at 4 a unit is 8; in rows and columns 66 output positions at 8 a unit is 9.
+  ZT_CHECK(halo == (VideoHalo{8, 9, 9}));
+  const std::array<std::uint64_t, 3> cone = halo_by_cone(plan);
+  ZT_CHECK_EQ(std::uint64_t{halo.frames}, cone[0]);
+  ZT_CHECK_EQ(std::uint64_t{halo.rows}, cone[1]);
+  ZT_CHECK_EQ(std::uint64_t{halo.cols}, cone[2]);
+
+  const Synthetic model = make_synthetic(plan, DType::F32, 170);
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_halo_region.safetensors", keep_file, keep_source);
+
+  struct Case {
+    const char* axis_name;
+    std::size_t axis;
+    VideoExtent extent;
+    std::uint32_t own_begin, own_end, reach;
+  };
+  const Case cases[] = {
+      {"frames", 0, {26, 2, 2}, 9, 17, halo.frames},
+      {"rows", 1, {2, 30, 2}, 10, 20, halo.rows},
+      {"columns", 2, {2, 2, 30}, 10, 20, halo.cols},
+  };
+  for (const Case& c : cases) {
+    Lcg rng(171 + c.axis);
+    const std::vector<float> latent = random_floats(rng, c.extent.positions() * plan.latent_channels, 1.0);
+    Result<VideoDecodeResult> whole = decoder.decode(latent, c.extent);
+    ZT_REQUIRE_OK(whole);
+    const auto fed_with = [&](std::uint32_t units) {
+      return own_region_error(decoder, plan, latent, c.extent, whole.value(), c.axis, c.own_begin, c.own_end, units, units);
+    };
+    const double fed = fed_with(c.reach), one_short = fed_with(c.reach - 1), two_short = fed_with(c.reach - 2), bare = fed_with(0);
+    std::printf("[ltx25_video_vae] %s: own region %u..%u of %u, worst difference from the whole decode (of peak): fed the halo %u %.3e, one short %.3e, two short %.3e, "
+                "bare %.3e\n", c.axis_name, c.own_begin, c.own_end, c.axis == 0 ? c.extent.frames : (c.axis == 1 ? c.extent.height : c.extent.width),
+                c.reach, fed, one_short, two_short, bare);
+    ZT_CHECK(fed == 0.0);       // sufficient: the same operations on the same numbers
+    ZT_CHECK(two_short > 0.0);  // and not by accident: two units less leaves the region's edge wrong
+    ZT_CHECK(bare > 1e-3);      // a tile cut hard from the latent is wrong at its edges by far more than rounding
+  }
+}
+
+// Z-319: the tiled decode with the halo is the whole decode whatever the overlap and the cut: the blend mixes equal values. Before the
+// halo, on this decoder (whose convolutions reach wider than these tiles), the same kind of cut was wrong by 1.02 of relative L2 with no
+// overlap, 0.87 with one latent unit of overlap and 0.66 with three (the seams as wrong as the tiles).
+ZT_TEST(ltx25_video_vae, a_tiled_decode_with_its_halo_is_the_whole_decode_whatever_the_overlap_and_the_cut) {
   const VideoDecoderPlan plan = small_plan();
   const Synthetic model = make_synthetic(plan, DType::F32, 160);
   host::Context ctx = mock_context();
   std::unique_ptr<SafetensorsFile> keep_file;
   std::unique_ptr<CheckpointVideoVaeSource> keep_source;
-  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_tiling_overlap.safetensors", keep_file, keep_source);
-  const VideoExtent extent{6, 9, 9};
-  Lcg rng(161);
-  const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
-  Result<VideoDecodeResult> whole = decoder.decode(latent, extent);
-  ZT_REQUIRE_OK(whole);
-  const VideoExtent video = whole.value().extent;
-  const std::uint32_t scale_f = plan.output_extent({2, 1, 1}).frames - plan.output_extent({1, 1, 1}).frames;
-  const std::uint32_t scale_h = plan.output_extent({1, 1, 1}).height;
-
-  std::array<double, 3> rels{};
-  std::array<std::array<double, 2>, 3> splits{};
-  const std::array<VideoTiling, 3> tilings{VideoTiling{4, 0, 4, 0, 4, 0}, VideoTiling{4, 1, 4, 1, 4, 1}, VideoTiling{4, 3, 4, 3, 4, 3}};
-  for (std::size_t i = 0; i < tilings.size(); ++i) {
-    Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, extent, tilings[i]);
+  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_tiling_halo.safetensors", keep_file, keep_source);
+  struct Case {
+    VideoExtent extent;
+    VideoTiling tiling;  // frames, overlap, rows, overlap, columns, overlap
+  };
+  const Case cases[] = {
+      {{26, 2, 2}, VideoTiling{4, 0, 0, 0, 0, 0}},   // in time, no overlap
+      {{26, 2, 2}, VideoTiling{4, 1, 0, 0, 0, 0}},
+      {{26, 2, 2}, VideoTiling{5, 3, 0, 0, 0, 0}},
+      {{2, 30, 2}, VideoTiling{0, 0, 5, 0, 0, 0}},   // in rows
+      {{2, 30, 2}, VideoTiling{0, 0, 6, 3, 0, 0}},
+      {{2, 2, 30}, VideoTiling{0, 0, 0, 0, 5, 1}},   // in columns
+      {{14, 20, 2}, VideoTiling{4, 1, 6, 1, 0, 0}},  // in time and rows at once
+  };
+  double worst = 0.0;
+  for (const Case& c : cases) {
+    Lcg rng(161 + c.extent.frames);
+    const std::vector<float> latent = random_floats(rng, c.extent.positions() * plan.latent_channels, 1.0);
+    Result<VideoDecodeResult> whole = decoder.decode(latent, c.extent);
+    ZT_REQUIRE_OK(whole);
+    Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, c.extent, c.tiling);
     ZT_REQUIRE_OK(tiled);
-    rels[i] = rel_l2(tiled.value().pixels, widen(whole.value().pixels));
-    splits[i] = seam_errors(tiled.value().pixels, whole.value().pixels, video, plan.pixel_channels,
-                            axis_coverage(extent.frames, tilings[i].tile_frames, tilings[i].overlap_frames, scale_f, true),
-                            axis_coverage(extent.height, tilings[i].tile_rows, tilings[i].overlap_rows, scale_h, false),
-                            axis_coverage(extent.width, tilings[i].tile_cols, tilings[i].overlap_cols, scale_h, false));
-    std::printf("[ltx25_video_vae] overlap %u: vs whole rel %.3e, seam %.3e, interior %.3e (of peak)\n", tilings[i].overlap_frames,
-                rels[i], splits[i][0], splits[i][1]);
+    ZT_CHECK(tiled.value().extent == whole.value().extent);
+    const double rel = rel_l2(tiled.value().pixels, widen(whole.value().pixels));
+    worst = std::max(worst, rel);
+    std::printf("[ltx25_video_vae] halo tiled latent %ux%ux%u tiles f%u/%u r%u/%u c%u/%u: vs whole rel %.3e\n", c.extent.frames, c.extent.height,
+                c.extent.width, c.tiling.tile_frames, c.tiling.overlap_frames, c.tiling.tile_rows, c.tiling.overlap_rows, c.tiling.tile_cols,
+                c.tiling.overlap_cols, rel);
   }
-  // Measured on this decoder (the printed lines are the record): no overlap 1.02, one latent position 0.87, three 0.66 of
-  // relative L2 error, and at three the worst seam is 0.93 of the peak against 0.53 away from the seams. This little decoder's
-  // convolutions reach about seven latent positions while its tiles here are four, so no overlap makes the seams exact - the
-  // checks keep what the tiling promises: every added position of overlap buys error down, and the seams end up the same kind
-  // of wrong as the rest of a tile, not a different kind.
-  ZT_CHECK(rels[1] < rels[0]);
-  ZT_CHECK(rels[2] < rels[1]);
-  ZT_CHECK(rels[2] <= 0.75);
-  ZT_CHECK(splits[2][0] <= 2.5 * splits[2][1]);
+  ZT_CHECK(worst <= 1e-6);  // float rounding of the blend's weights and nothing else: measured one to two orders under this
 }
 
 ZT_TEST(ltx25_video_vae, a_tiling_that_cannot_be_used_is_refused) {

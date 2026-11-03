@@ -31,6 +31,14 @@
 // cuts the latent into overlapping tiles, decodes each on its own and blends the pixels with the engine's trapezoidal masks
 // (video_vae/tiling.py: the same split of each axis, the same output slices, the same ramps, in latent units here). decode() itself
 // never tiles silently; it refuses and says so.
+//
+// Z-319: every tile is fed with a halo. The convolutions of the decoder reach sixteen latent rows or columns and fourteen latent frames on each
+// side of a position at the 22B model's depth (VideoDecoderPlan::halo says exactly how many, from the plan's own layers), so a tile cut from the latent with nothing
+// around it pads its own edges with zeros where the whole decode has neighbours, and the error runs inward through every layer, farther
+// than a narrow tile is wide. decode_tiled() therefore feeds each tile its own slice of the latent plus the halo on every side that has a
+// neighbour, decodes that, and keeps only the tile's own region of the pixels (the engine's slice and ramp, as before); inside that region the
+// pixels are the whole decode's. What the halo costs is the peak: the largest tensor is the fed tile's, which plan_tiled_decode admits, so a
+// latent whose axis is shorter than twice the halo gains nothing from being cut along it.
 #pragma once
 
 #include <array>
@@ -93,6 +101,15 @@ struct VaeStep {
   bool width_first{false};                // Unpatchify: the channel order puts the width offset before the height offset
 };
 
+// How many latent units beyond a tile its decode must be fed, on each side, for the tile's own region of the pixels to be what the whole decode makes there
+// (VideoDecoderPlan::halo), the same on both sides of an axis.
+struct VideoHalo {
+  std::uint32_t frames{0};          // latent frames before the tile's first and after its last
+  std::uint32_t rows{0};            // latent rows above and below
+  std::uint32_t cols{0};            // latent columns left and right
+  friend bool operator==(const VideoHalo&, const VideoHalo&) = default;
+};
+
 struct VideoDecoderPlan {
   std::uint32_t latent_channels{128};
   std::uint32_t pixel_channels{3};
@@ -107,6 +124,13 @@ struct VideoDecoderPlan {
   VideoExtent output_extent(VideoExtent latent) const noexcept;
   // The largest tensor, in elements, any step (the convolutions' outputs included) holds for a latent of extent `latent`.
   std::uint64_t peak_elements(VideoExtent latent) const noexcept;
+  // The halo a tile needs (Z-319), from the plan's own layers and nothing else. Walked from the latent to the pixels, `edge` is how many output positions at the edge of a
+  // tile may differ from the whole decode's because a convolution read past the tile: every convolution reads one position either side of the one it computes (3 wide) at
+  // the resolution it runs at, so each one adds 1 to `edge`; a pixel shuffle of block b turns every position into b, so it multiplies `edge` by b (the dropped first frame
+  // is not subtracted: a bound, not a fit); the norms and the activation read one position only. The halo is `edge` over the output positions one latent unit makes,
+  // rounded up. A tile fed that many latent units beyond itself decodes, in its own region, what the whole decode does there; fed fewer, it does not (a test measures
+  // both, by moving one latent value and watching where the pixels change).
+  VideoHalo halo() const noexcept;
 };
 
 // One block of a decoder, in the order it runs.
@@ -191,7 +215,8 @@ struct VideoTiling {
 // ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)
 
 // What a latent of this extent needs: one decode (it fits), a tiled one (`tiling` engaged), or nothing (no tiling brings every tile's
-// plan under the limit). `whole_peak` is the whole decode's largest tensor; `tile_peak` the largest tile's, when a tiling is engaged.
+// plan under the limit). `whole_peak` is the whole decode's largest tensor; `tile_peak` the largest tile's, as it is fed (its halo
+// included), when a tiling is engaged.
 // Pure arithmetic on the plan: no weights, no device, so submit-time admission and the decode call read the same answer.
 struct DecodeChoice {
   bool fits{true};                     // false: not even a tiling passes, and the refusal stands
@@ -201,9 +226,11 @@ struct DecodeChoice {
   std::uint32_t tiles{0};              // how many tiles the tiling makes (0 when the whole decode is used)
 };
 
-// The smallest tiling whose every tile passes `check_decode_geometry`, found by halving one axis at a time - the columns first (the width is
-// the axis every refused pair is over by under 1.2x), then the rows, then the frames - and `overlap` latent units at each seam. The bytes a
-// tile's peak costs are judged against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32.
+// The smallest tiling whose every tile, as it is fed (its slice plus the plan's halo on every side that has a neighbour), passes
+// `check_decode_geometry`, found by halving one axis at a time - the columns first, then the rows, then the frames - and `overlap` latent
+// units at each seam. An axis shorter than twice the halo is not helped by a cut (a tile's fed slice is the whole axis, and fails alike), so
+// at the sizes the chooser is asked about the frames, the long axis, are what it ends up cutting. The bytes a tile's peak costs are judged
+// against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
                                std::uint64_t peak_limit_bytes = 0);
 
@@ -259,7 +286,8 @@ class VideoDecoder {
 
   // The decode in overlapping tiles, blended with trapezoidal masks (see the top of this file): the only way to decode a latent
   // whose largest tensor passes the operations' element index, and the way a long or large clip keeps its working set at one
-  // tile's. Each tile is a plain decode() of its slice of the latent. A tile that still does not fit is refused before anything
+  // tile's. Each tile is a plain decode() of its slice of the latent plus its halo (VideoDecoderPlan::halo, on every side that has
+  // a neighbour), of which only the tile's own region is kept. A tile that still does not fit, as it is fed, is refused before anything
   // runs. Stage captures and step timings are refused here (they are per tile, not per decode); the result's seconds covers all
   // of it. A tiling that cuts nothing gives decode()'s result bit for bit.
   Result<VideoDecodeResult> decode_tiled(std::span<const float> latent, VideoExtent latent_extent, const VideoTiling& tiling,

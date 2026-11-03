@@ -1,6 +1,8 @@
 // Z-319: the tiling choice a decode too large for one pass takes, and the submit-time predicate that admits it. Pure arithmetic on the
 // decoder plan (ltx25_video_vae.hpp: plan_tiled_decode), so the same numbers the decode call acts on are the ones a request is judged by -
 // no device, no weights, no card. The numeric seam comparison needs a backend and is authored as the seam probe instead (item 3f).
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -24,18 +26,41 @@ VideoExtent latent_of(std::uint32_t width, std::uint32_t height, std::uint32_t f
   return latent;
 }
 
-std::uint64_t tile_worst(const VideoDecoderPlan& plan, VideoExtent latent, const VideoTiling& tiling) {
+// The engine's split of one axis (video_vae/tiling.py), typed again here so the chooser's arithmetic is checked against a second copy:
+// tiles of `size`, each starting `overlap` before the one before it ended, the last clipped to the axis, and a temporal tile but the
+// first starting one latent frame earlier.
+struct Span {
+  std::uint32_t begin, end;
+};
+
+std::vector<Span> split_axis(std::uint32_t length, std::uint32_t size, std::uint32_t overlap, bool temporal) {
+  if (size == 0 || length <= size) return {{0, length}};
+  const std::uint32_t amount = (length + size - 2 * overlap - 1) / (size - overlap);
+  std::vector<Span> out;
+  for (std::uint32_t i = 0; i < amount; ++i) {
+    const std::uint32_t begin = i * (size - overlap);
+    out.push_back({begin, i + 1 == amount ? length : begin + size});
+  }
+  if (temporal) {
+    for (std::size_t i = 1; i < out.size(); ++i) out[i].begin -= 1;
+  }
+  return out;
+}
+
+// What a tile is fed along one axis: its span and the halo on each side that has a neighbour.
+std::uint32_t fed_length(const Span& span, std::uint32_t length, std::uint32_t halo) {
+  return (span.end - span.begin) + std::min(halo, span.begin) + std::min(halo, length - span.end);
+}
+
+// The largest tensor any tile of `tiling` holds, with the tiles fed their halo (fed) or cut bare (the tiling before Z-319's halo).
+std::uint64_t worst_peak(const VideoDecoderPlan& plan, VideoExtent latent, const VideoTiling& tiling, bool fed) {
+  const VideoHalo halo = fed ? plan.halo() : VideoHalo{};
   std::uint64_t worst = 0;
-  const std::uint32_t cols = tiling.tile_cols ? (latent.width + tiling.tile_cols - 1) / tiling.tile_cols : 1;
-  const std::uint32_t rows = tiling.tile_rows ? (latent.height + tiling.tile_rows - 1) / tiling.tile_rows : 1;
-  const std::uint32_t frames = tiling.tile_frames ? (latent.frames + tiling.tile_frames - 1) / tiling.tile_frames : 1;
-  for (std::uint32_t f = 0; f < frames; ++f) {
-    for (std::uint32_t r = 0; r < rows; ++r) {
-      for (std::uint32_t c = 0; c < cols; ++c) {
-        VideoExtent tile = latent;
-        if (tiling.tile_frames) tile.frames = std::min(tiling.tile_frames + tiling.overlap_frames, latent.frames);
-        if (tiling.tile_rows) tile.height = std::min(tiling.tile_rows + tiling.overlap_rows, latent.height);
-        if (tiling.tile_cols) tile.width = std::min(tiling.tile_cols + tiling.overlap_cols, latent.width);
+  for (const Span& f : split_axis(latent.frames, tiling.tile_frames, tiling.overlap_frames, true)) {
+    for (const Span& r : split_axis(latent.height, tiling.tile_rows, tiling.overlap_rows, false)) {
+      for (const Span& c : split_axis(latent.width, tiling.tile_cols, tiling.overlap_cols, false)) {
+        const VideoExtent tile{fed_length(f, latent.frames, halo.frames), fed_length(r, latent.height, halo.rows),
+                               fed_length(c, latent.width, halo.cols)};
         worst = std::max(worst, plan.peak_elements(tile));
       }
     }
@@ -43,10 +68,32 @@ std::uint64_t tile_worst(const VideoDecoderPlan& plan, VideoExtent latent, const
   return worst;
 }
 
+// The halo derived the other way round from VideoDecoderPlan::halo(): walk the steps from the pixels back to the latent, asking at each
+// how many of its input positions the positions the next step reads. A convolution reads one more either side; undoing a pixel shuffle
+// of block b leaves the quotient rounded up (b output positions sit on every input position), the dropped frame not counted.
+std::array<std::uint64_t, 3> halo_by_cone(const VideoDecoderPlan& plan) {
+  std::array<std::uint64_t, 3> need{0, 0, 0};
+  for (std::size_t i = plan.steps.size(); i-- > 0;) {
+    const VaeStep& s = plan.steps[i];
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      switch (s.kind) {
+        case VaeStepKind::ConvIn:
+        case VaeStepKind::ConvOut: need[axis] += 1; break;
+        case VaeStepKind::ResBlocks: need[axis] += 2ULL * s.layers; break;
+        case VaeStepKind::Upsample: need[axis] = (need[axis] + s.block[axis] - 1) / s.block[axis] + 1; break;
+        case VaeStepKind::Unpatchify: need[axis] = (need[axis] + s.block[axis] - 1) / s.block[axis]; break;
+        case VaeStepKind::NormAct: break;
+      }
+    }
+  }
+  return need;
+}
+
 }  // namespace
 
-ZT_TEST(ltx25_tiled_decode, the_four_refused_pairs_are_tiled_and_every_tile_passes_the_limit) {
+ZT_TEST(ltx25_tiled_decode, the_four_refused_pairs_are_tiled_in_time_and_every_fed_tile_passes_the_limit) {
   const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoHalo halo = plan.halo();
   struct Pair {
     const char* name;
     std::uint32_t width, height;
@@ -57,18 +104,47 @@ ZT_TEST(ltx25_tiled_decode, the_four_refused_pairs_are_tiled_and_every_tile_pass
     ZT_CHECK(choice.fits);                                       // admitted
     ZT_CHECK(choice.tiling.has_value());                         // and by the tiled path
     ZT_CHECK(choice.whole_peak > kLimit);                        // the whole decode is exactly what cannot run
-    ZT_CHECK(choice.tile_peak <= kLimit);                        // every tile is inside the operations' index
+    ZT_CHECK(choice.tile_peak <= kLimit);                        // every tile, as it is fed, is inside the operations' index
     ZT_CHECK(choice.tile_peak < choice.whole_peak);              // and the tiling is what bought that
     ZT_CHECK(choice.tiles >= 2);
     if (choice.tiling) {
-      // split_spatial makes tiles of size (the last one clipped), each starting overlap before the previous ended: no tile is wider than
-      // size + overlap, so the chooser's peak must sit under that independent bound, and the width is the axis it split.
-      const std::uint64_t bound = plan.peak_elements(VideoExtent{latent.frames, latent.height, choice.tiling->tile_cols + choice.tiling->overlap_cols});
-      ZT_CHECK(choice.tile_peak <= bound);
-      ZT_CHECK(choice.tile_peak > 0);
-      ZT_CHECK(choice.tiling->tile_cols != 0);                   // the width first, as the row's arithmetic says
+      // A tile fed sixteen latent units beyond itself on each side is as wide as the whole axis when the axis has 26 columns or 26 rows
+      // (the widest these pairs make is 26), so no spatial cut changes what is held: it is the frames, the long axis, that are cut.
+      ZT_CHECK(choice.tiling->tile_frames != 0);
+      ZT_CHECK(choice.tiling->tile_rows == 0);
+      ZT_CHECK(choice.tiling->tile_cols == 0);
+      // The chooser's peak is the largest fed tile's, against a second copy of the engine's split and of the halo's arithmetic; and the
+      // halo is what makes it larger than the same tiles cut bare (which is what the chooser admitted before Z-319's halo).
+      ZT_CHECK_EQ(choice.tile_peak, worst_peak(plan, latent, *choice.tiling, true));
+      ZT_CHECK(choice.tile_peak > worst_peak(plan, latent, *choice.tiling, false));
+      // No fed tile is longer than its frames, the extra frame the engine's split gives it, and the halo on each side.
+      const std::uint32_t longest = std::min(latent.frames, choice.tiling->tile_frames + 1 + 2 * halo.frames);
+      ZT_CHECK(choice.tile_peak <= plan.peak_elements(VideoExtent{longest, latent.height, latent.width}));
+      std::printf("[ltx25_tiled_decode] %s at 721 frames: latent %ux%ux%u, whole %.3f G elements, tile %u+%u frames x %u tiles, fed worst %.3f G (limit %.3f G), bare worst %.3f G\n",
+                  pair.name, latent.frames, latent.height, latent.width, static_cast<double>(choice.whole_peak) / 1e9, choice.tiling->tile_frames,
+                  choice.tiling->overlap_frames, choice.tiles, static_cast<double>(choice.tile_peak) / 1e9, static_cast<double>(kLimit) / 1e9,
+                  static_cast<double>(worst_peak(plan, latent, *choice.tiling, false)) / 1e9);
     }
   }
+}
+
+// The halo is the plan's own reach: the 22B decoder's 3x3x3 convolutions (conv_in, res blocks, one in every upsample, conv_out) and its
+// pixel shuffles put the contaminated edge of a tile 484 output pixels deep and 108 output frames deep, which is sixteen latent rows
+// or columns (32 pixels each) and fourteen latent frames (8 frames each). Walked the other way, from the pixels back to the latent, the
+// same plan gives the same numbers.
+ZT_TEST(ltx25_tiled_decode, the_halo_is_the_plans_own_reach) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoHalo halo = plan.halo();
+  const std::array<std::uint64_t, 3> cone = halo_by_cone(plan);
+  ZT_CHECK_EQ(std::uint64_t{halo.frames}, cone[0]);
+  ZT_CHECK_EQ(std::uint64_t{halo.rows}, cone[1]);
+  ZT_CHECK_EQ(std::uint64_t{halo.cols}, cone[2]);
+  ZT_CHECK_EQ(halo.rows, 16u);
+  ZT_CHECK_EQ(halo.cols, 16u);
+  ZT_CHECK_EQ(halo.frames, 14u);
+  std::printf("[ltx25_tiled_decode] the 22B decoder's halo: %u latent frames, %u rows, %u columns (by the cone %llu, %llu, %llu)\n", halo.frames,
+              halo.rows, halo.cols, static_cast<unsigned long long>(cone[0]), static_cast<unsigned long long>(cone[1]),
+              static_cast<unsigned long long>(cone[2]));
 }
 
 ZT_TEST(ltx25_tiled_decode, the_pairs_that_run_whole_today_stay_whole) {
@@ -125,7 +201,44 @@ ZT_TEST(ltx25_tiled_decode, the_seam_is_never_as_large_as_its_tile) {
   const VideoExtent latent = latent_of(832, 512, 721);
   const DecodeChoice choice = plan_tiled_decode(plan, latent, 2);
   ZT_REQUIRE(choice.tiling.has_value());
-  ZT_CHECK(choice.tiling->overlap_cols < choice.tiling->tile_cols);
-  ZT_CHECK(choice.tiling->overlap_cols == 2);                     // the seam the pipeline passes
+  ZT_CHECK(choice.tiling->overlap_frames < choice.tiling->tile_frames);
+  ZT_CHECK(choice.tiling->overlap_frames == 2);                   // the seam the pipeline passes
   ZT_CHECK(choice.tile_peak <= kLimit);
+}
+
+// Where the axis is long enough for a tile to be narrower than the axis with its halo on, a spatial cut still buys something, and what
+// it costs is the halo: no fed tile is wider than its own columns and sixteen more on each side. (10 latent frames make 73 output
+// frames, and 300 columns of 16 rows of that is over the limit whole.)
+ZT_TEST(ltx25_tiled_decode, a_latent_wide_enough_is_cut_in_width_and_each_tile_pays_the_halo) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoHalo halo = plan.halo();
+  const VideoExtent latent{10, 16, 300};
+  const DecodeChoice choice = plan_tiled_decode(plan, latent, 2);
+  ZT_REQUIRE(choice.whole_peak > kLimit);
+  ZT_REQUIRE(choice.fits);
+  ZT_REQUIRE(choice.tiling.has_value());
+  ZT_CHECK(choice.tiling->tile_cols != 0);                        // the width first
+  ZT_CHECK(choice.tiling->tile_rows == 0);
+  ZT_CHECK(choice.tiling->tile_frames == 0);
+  ZT_CHECK_EQ(choice.tile_peak, worst_peak(plan, latent, *choice.tiling, true));
+  ZT_CHECK(choice.tile_peak <= plan.peak_elements(VideoExtent{10, 16, std::min(latent.width, choice.tiling->tile_cols + 2 * halo.cols)}));
+  ZT_CHECK(choice.tile_peak > worst_peak(plan, latent, *choice.tiling, false));
+  ZT_CHECK(choice.tile_peak <= kLimit);
+}
+
+// The chooser admits a cut by what its tiles hold as they are fed. A bound that the bare tiles of the first cut meet and the fed tiles do
+// not must send it to a finer cut (before the halo it would have taken the first), and what it returns must hold the bound as fed.
+ZT_TEST(ltx25_tiled_decode, a_cut_whose_bare_tiles_fit_but_whose_fed_tiles_do_not_is_not_taken) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent latent{10, 16, 300};
+  const DecodeChoice first = plan_tiled_decode(plan, latent, 2);
+  ZT_REQUIRE(first.tiling.has_value());
+  const std::uint64_t bare = worst_peak(plan, latent, *first.tiling, false);
+  ZT_REQUIRE(bare < first.tile_peak);
+  const DecodeChoice squeezed = plan_tiled_decode(plan, latent, 2, bare * 4);  // the bare tiles of the first cut meet it, the fed ones do not
+  ZT_REQUIRE(squeezed.fits);
+  ZT_REQUIRE(squeezed.tiling.has_value());
+  ZT_CHECK(squeezed.tiling->tile_cols < first.tiling->tile_cols);               // a finer cut than the first
+  ZT_CHECK(squeezed.tile_peak <= bare);                                         // holds the bound as it is fed
+  ZT_CHECK_EQ(squeezed.tile_peak, worst_peak(plan, latent, *squeezed.tiling, true));
 }

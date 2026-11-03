@@ -122,13 +122,36 @@ std::vector<float> trapezoidal_mask(std::uint32_t length, std::int64_t ramp_left
   return mask;
 }
 
+// Z-319: what a tile's decode is fed along one axis. The tile's own interval grown by the halo on each side that has a neighbour; a side at the edge of the latent has
+// nothing to grow into, and there the whole decode pads exactly as the tile's does.
+struct Fed {
+  std::uint32_t begin{0}, end{0};
+};
+
+Fed fed_interval(const AxisIntervals& axis, std::size_t i, std::uint32_t length, std::uint32_t halo) {
+  return {axis.starts[i] - std::min(halo, axis.starts[i]), axis.ends[i] + std::min(halo, length - axis.ends[i])};
+}
+
+// One tile as the decoder is fed it: the slice of each axis it reads.
+struct FedTile {
+  Fed frames, rows, cols;
+  VideoExtent extent() const noexcept { return {frames.end - frames.begin, rows.end - rows.begin, cols.end - cols.begin}; }
+};
+
+FedTile fed_tile(const AxisIntervals& frames, std::size_t fi, const AxisIntervals& rows, std::size_t ri, const AxisIntervals& cols, std::size_t ci, VideoExtent latent,
+                 const VideoHalo& halo) {
+  return {fed_interval(frames, fi, latent.frames, halo.frames), fed_interval(rows, ri, latent.height, halo.rows), fed_interval(cols, ci, latent.width, halo.cols)};
+}
+
 }  // namespace
 
 // ============================================================================================================================ plan
 
 // Z-319: the tiling a latent needs, or none. The candidate order and the halving are the row's own: every pair the whole decode refuses is
 // over the limit by under 1.2x, so the smallest split that works is a halving, and the width is tried first because a spatial split leaves the
-// row count (the expensive axis of a row-major step tensor) alone. Nothing here touches a device or the weights.
+// row count (the expensive axis of a row-major step tensor) alone. What a tile costs is what it is fed: its own slice and the halo the plan's
+// convolutions reach (VideoDecoderPlan::halo) on every side that has a neighbour, so an axis not much longer than twice the halo gains little from
+// a cut and the search goes on to the next. Nothing here touches a device or the weights.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes) {
   DecodeChoice choice;
   choice.whole_peak = plan.peak_elements(latent);
@@ -141,6 +164,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
 
   // A tiled decode reports no stages and no step times, and time composes only when one latent frame decodes to one frame.
   const bool time_tiles = plan.output_extent(VideoExtent{1, 1, 1}).frames == 1;
+  const VideoHalo halo = plan.halo();
 
   const auto worst_tile = [&](const VideoTiling& tiling) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
     const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(latent.frames, tiling.tile_frames, tiling.overlap_frames)
@@ -153,7 +177,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
     for (std::size_t fi = 0; fi < frames.size(); ++fi) {
       for (std::size_t ri = 0; ri < rows.size(); ++ri) {
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
-          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          const VideoExtent tile = fed_tile(frames, fi, rows, ri, cols, ci, latent, halo).extent();
           const std::uint64_t peak = plan.peak_elements(tile);
           if (!under(peak)) return std::nullopt;
           worst = std::max(worst, peak);
@@ -232,6 +256,35 @@ std::uint64_t VideoDecoderPlan::peak_elements(VideoExtent latent) const noexcept
     e = out;
   }
   return peak;
+}
+
+VideoHalo VideoDecoderPlan::halo() const noexcept {
+  // `edge[axis]`: how many output positions at a tile's edge may differ from the whole decode's. A convolution reads (kKernel - 1) / 2 positions either side at the
+  // resolution it runs at; a pixel shuffle makes `block` positions of each, so the count grows by that factor; nothing else reads across positions.
+  constexpr std::uint64_t kReach = (kKernel - 1) / 2;
+  std::array<std::uint64_t, 3> edge{0, 0, 0};
+  const auto convolve = [&edge](std::uint64_t layers) {
+    for (std::uint64_t& e : edge) e += layers * kReach;
+  };
+  const auto shuffle = [&edge](const std::array<std::uint32_t, 3>& block) {
+    for (std::size_t axis = 0; axis < 3; ++axis) edge[axis] *= block[axis];
+  };
+  for (const VaeStep& s : steps) {
+    switch (s.kind) {
+      case VaeStepKind::ConvIn:
+      case VaeStepKind::ConvOut: convolve(1); break;
+      case VaeStepKind::ResBlocks: convolve(2ULL * s.layers); break;  // two convolutions to a layer
+      case VaeStepKind::Upsample: convolve(1); shuffle(s.block); break;
+      case VaeStepKind::Unpatchify: shuffle(s.block); break;
+      case VaeStepKind::NormAct: break;
+    }
+  }
+  // Output positions one latent unit makes, per axis: a latent frame makes (two - one) frames, a latent row or column its block of rows or columns.
+  const VideoExtent one = output_extent({1, 1, 1});
+  const VideoExtent two = output_extent({2, 1, 1});
+  const std::uint64_t per_frame = two.frames > one.frames ? two.frames - one.frames : 1;
+  const auto ceil_over = [](std::uint64_t count, std::uint64_t per) { return static_cast<std::uint32_t>(per == 0 ? 0 : (count + per - 1) / per); };
+  return VideoHalo{ceil_over(edge[0], per_frame), ceil_over(edge[1], one.height), ceil_over(edge[2], one.width)};
 }
 
 Status check_decode_geometry(const VideoDecoderPlan& plan, VideoExtent latent) {
@@ -575,15 +628,17 @@ struct VideoDecoder::Impl {
     const AxisIntervals rows = tiling.tile_rows != 0 ? split_spatial(extent.height, tiling.tile_rows, tiling.overlap_rows) : one_interval(extent.height);
     const AxisIntervals cols = tiling.tile_cols != 0 ? split_spatial(extent.width, tiling.tile_cols, tiling.overlap_cols) : one_interval(extent.width);
 
-    // Every tile must fit before anything runs: the tiling exists to keep the largest tensor under the operations' index.
+    // Every tile, as it is fed (its slice and the halo around it, VideoDecoderPlan::halo), must fit before anything runs: the tiling exists to keep the
+    // largest tensor under the operations' index.
+    const VideoHalo halo = plan.halo();
     for (std::size_t fi = 0; fi < frames.size(); ++fi) {
       for (std::size_t ri = 0; ri < rows.size(); ++ri) {
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
-          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          const VideoExtent tile = fed_tile(frames, fi, rows, ri, cols, ci, extent, halo).extent();
           const std::uint64_t peak = plan.peak_elements(tile);
           if (peak > kVaeMaxElements) {
             return make_error(Errc::LimitExceeded,
-                              strf("LTX 2.5 video decoder: a tile of %u x %u x %u still needs a tensor of %llu elements, more than the operations "
+                              strf("LTX 2.5 video decoder: a tile of %u x %u x %u (its halo included) still needs a tensor of %llu elements, more than the operations "
                                    "index (%llu); make the tiles smaller", tile.frames, tile.height, tile.width,
                                    static_cast<unsigned long long>(peak), static_cast<unsigned long long>(kVaeMaxElements)));
           }
@@ -629,12 +684,14 @@ struct VideoDecoder::Impl {
     for (std::size_t fi = 0; fi < frames.size(); ++fi) {
       for (std::size_t ri = 0; ri < rows.size(); ++ri) {
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
-          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          // What the decoder is fed: the tile's own slice and its halo; the tile's own region is found again inside the pixels by the crop below.
+          const FedTile fed = fed_tile(frames, fi, rows, ri, cols, ci, extent, halo);
+          const VideoExtent tile = fed.extent();
           tile_latent.assign(static_cast<std::size_t>(tile.positions()) * plan.latent_channels, 0.0F);
           for (std::uint32_t f = 0; f < tile.frames; ++f) {
             for (std::uint32_t h = 0; h < tile.height; ++h) {
-              const float* from = latent.data() + ((std::size_t{frames.starts[fi] + f} * extent.height + (rows.starts[ri] + h)) * extent.width +
-                                                   cols.starts[ci]) * plan.latent_channels;
+              const float* from = latent.data() + ((std::size_t{fed.frames.begin + f} * extent.height + (fed.rows.begin + h)) * extent.width +
+                                                   fed.cols.begin) * plan.latent_channels;
               float* to = tile_latent.data() + (std::size_t{f} * tile.height + h) * tile.width * plan.latent_channels;
               std::copy(from, from + std::size_t{tile.width} * plan.latent_channels, to);
             }
@@ -657,18 +714,25 @@ struct VideoDecoder::Impl {
           const Placed& pf = placed_frames[fi];
           const Placed& pr = placed_rows[ri];
           const Placed& pc = placed_cols[ci];
-          if (decoded.extent.frames != pf.mask.size() || decoded.extent.height != pr.mask.size() || decoded.extent.width != pc.mask.size() ||
-              pf.begin + decoded.extent.frames > full.frames || pr.begin + decoded.extent.height > full.height ||
-              pc.begin + decoded.extent.width > full.width) {
+          // The tile's own region inside what was decoded: the fed slice began `before` latent units ahead of the tile on each axis, and a latent unit makes
+          // frames_per_latent frames, one.height rows, one.width columns (a latent frame's first output is the frame the shuffle keeps, so the frame count is
+          // the count the whole decode makes up to the tile's first latent frame: the same shift the placement's `begin` uses).
+          const std::uint64_t crop_f = std::uint64_t{frames_per_latent} * (frames.starts[fi] - fed.frames.begin);
+          const std::uint64_t crop_r = std::uint64_t{one.height} * (rows.starts[ri] - fed.rows.begin);
+          const std::uint64_t crop_c = std::uint64_t{one.width} * (cols.starts[ci] - fed.cols.begin);
+          const std::uint64_t own_frames = pf.mask.size(), own_rows = pr.mask.size(), own_cols = pc.mask.size();
+          if (decoded.extent != plan.output_extent(tile) || crop_f + own_frames > decoded.extent.frames || crop_r + own_rows > decoded.extent.height ||
+              crop_c + own_cols > decoded.extent.width || pf.begin + own_frames > full.frames || pr.begin + own_rows > full.height ||
+              pc.begin + own_cols > full.width) {
             return make_error(Errc::Internal, "LTX 2.5 video decoder: a tile's output does not land where the tiling put it");
           }
-          for (std::uint32_t f = 0; f < decoded.extent.frames; ++f) {
+          for (std::uint32_t f = 0; f < own_frames; ++f) {
             const float wf = pf.mask[f];
-            for (std::uint32_t h = 0; h < decoded.extent.height; ++h) {
+            for (std::uint32_t h = 0; h < own_rows; ++h) {
               const float wfh = wf * pr.mask[h];
               const std::size_t out_row = (std::size_t{pf.begin + f} * full.height + (pr.begin + h)) * full.width;
-              const std::size_t in_row = (std::size_t{f} * decoded.extent.height + h) * decoded.extent.width;
-              for (std::uint32_t w = 0; w < decoded.extent.width; ++w) {
+              const std::size_t in_row = ((crop_f + f) * decoded.extent.height + (crop_r + h)) * decoded.extent.width + crop_c;
+              for (std::uint32_t w = 0; w < own_cols; ++w) {
                 const float weight = wfh * pc.mask[w];
                 const std::size_t out_pos = out_row + (pc.begin + w);
                 const std::size_t in_pos = in_row + w;
