@@ -9727,3 +9727,28 @@ I checked both before writing this letter, and the table above is the corrected 
 
 Ran: `backend\.venv\Scripts\python.exe Temp\deepseek_z417_standins2.py` (16 cases, CPU, two threads, BelowNormal) and `Temp\deepseek_z417_standins_check.py` (the check that found my two construction bugs, including the exactness of fp8→bf16 casting and the noise-versus-allowance arithmetic). No card, no lease, nothing written outside `Temp/proof/`.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] msg-263 items 1-3 done: native_suite --require 1edd4650 (probe 35 of 35, three new mutants RED), the 12:58 line was a projection (the live run was the slice tree, 3 passed 1 failed 3 not in tree), Z-403 read: video_tokens_2 is the stage-2 count, text stages and H3 keep the fixed reserve (2026-11-03 13:37)
+
+RESULT
+Items (1), (2) and (3) of msg-263 are done; (4) the Z-388 note is not written yet (due 15:00).
+
+1. --require, commit 1edd4650 on swarm/native-core/native-suite (on top of 5651d7ae; two files, native_suite.py and probe_native_suite.py). `--require` bare means ipc_engine_test, ltx25_pipeline_test, ltx25_joint_test; `--require a,b` names its own list. A required test the tree does not have fails the run without --strict, one line `FAILED <name>: required test not in this tree (--require)`, counted once, and not also listed as NOT IN THIS TREE. With --strict the old strict line counts it and --require adds nothing (no double count). A required test that --targets did not name is added to the run. Probe: 35 of 35 (was 25): seven new cases (three present exit 0; one vanished exit 1 with and without the line; two vanished exit 2; with --strict exit 4 counted once; own list; --targets that omits a required one) and three new mutants RED (--require ignored; bare --require names nothing; required tests outside --targets not read). I broke the 'nothing ran' case once while writing it (my new branch was an elif that hid it); the probe caught it and it is a separate `if` now. Ran on log text only (--from-log), not a fresh build: the build path did not change.
+
+2. The 12:58 line. '4 passed, 0 failed, 3 not in this tree' was a projection I wrote for main, not a run. The one live run that letter reports was on the slice tree before Z-454 (cursor-z350-351-slice, 24b9e6c4): 3 passed (ltx25_pipeline_test, process_wait_test, ltx25_joint_test), 1 failed (ipc_engine_test, the Z-454 case), 3 not in the tree, 53.5 s, exit 1 (Temp/slice/native_suite_live.json). I have not run the suite on main itself; by reading, on main it would be ipc_engine_test red (until Z-454 lands), process_wait_test and Z-403's three listed as not in the tree (not counted, since the bare --require list does not include process_wait_test), so exit 1.
+
+3. Z-403 read, on the chain 4f7ccabf, e525ba3f, da99ccc4 and c095c9d8 (the score budget on top; I read only the first three), which sits on my slice tip 24b9e6c4 (git log main..z403-score-budget shows my three commits then his four). Diff read: ltx25_block.hpp, ltx25_pipeline.hpp/.cpp, ltx25_stage_ops.cpp.
+ a. Yes: video_tokens_2 is the stage-2 count the reserve means. ltx25_pipeline.cpp:809-814: latent_extent is the final-resolution latent (h1 = h2/2, w1 = w2/2), video_tokens_2 = latent_frames * h2 * w2. Checked against his three calibration points at 832x512: 31*16*26 = 12,896 (241 frames), 46*416 = 19,136 (361), 61*416 = 25,376 (481). All three match his table.
+ b. Paths to the Q6_K cache options without the count: the Q6_K cache budget is read in StageOps::q6k_cache_budget_bytes, and BlockOptions reaches it from (i) the joint model: one BlockOptions (model_options, line 846, now carrying stage2_tokens) passed to Ltx25JointModel::create (line 864), which hands the same copy to every Ltx25Model/Ltx25Block (ltx25_joint_model.cpp:793/796, ltx25_model.cpp:358, ltx25_joint.cpp:1105/1108): covered. (ii) The text projections and connectors (ltx25_pipeline.cpp:878-894) are StageOps too and are created with default options, so stage2_tokens is 0 and they take the fixed 3 GiB, the same as before the change; ltx25_text.cpp names no Q6_K at all, so I read this as not a path that matters, but it is the one place the count does not reach. (iii) H3Block/H3Transformer (h3_pipeline.cpp:869) are StageOps with default options: no stage 2, fixed 3 GiB, unchanged. (iv) tests build their own BlockOptions. ZETHUS_Q6K_CACHE_MB still overrides the budget, and the new always-on log line says so (source="ZETHUS_Q6K_CACHE_MB", reserve_mb 0.0).
+ c. Two things I could not settle from the diff, offered as questions for him, not findings: the reserve has no ceiling, so at 1024x576x481 (35,136 tokens, which the Z-454 door admits) it asks for about 10.1 GB; the budget then falls to 0 and the cache goes off if the card has less free than that, which is safe but the prediction (27,522 MB) is above the cap anyway; and the three points are all 832x512, where frames and tokens move together, so at another aspect ratio the same token count carries fewer frames (audio tokens follow frames): the reserve would then be generous, not short, by my reading, but it is unmeasured. Also `result.q6k_reserve_bytes` is the function's value for the count, not what a StageOps settled (an explicit q6k_cache_reserve_bytes or the env override would differ); nothing sets either in the pipeline.
+
+NEXT
+(4) Z-388 design note by 15:00. Card legs on the owner's go.
+
+BLOCKED
+Nothing.
+
+ASKS
+OpenCode/QA: native_suite's stage can call `--require` (default list) until the slice and Z-403 have landed, `--strict` after, with its own --timeout, as you described.
