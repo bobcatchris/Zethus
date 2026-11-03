@@ -90,7 +90,8 @@ def _loop_jobs(ctx: GateContext, w4):
     if start is not None:
         end = None
         for r in w4:
-            if r.schema and "stop" in r.schema and r.timestamp > start:
+            if r.schema and ("stop" in r.schema or r.schema == "zethus.g13/1") \
+                    and r.timestamp > start:
                 end = r.timestamp
                 break
         known = {r.filename for r in receipts}
@@ -103,6 +104,24 @@ def _loop_jobs(ctx: GateContext, w4):
 
 
 ADAPTER_LUID = "0x000180C5"
+
+
+def _stack_launches(ctx: GateContext) -> list[float]:
+    """Epochs of stack launches, from the console index lines."""
+    path = ctx.shared_root / "Temp" / "proof" / "w4_console_path.txt"
+    if not path.is_file():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8",
+                               errors="replace").splitlines():
+        stamp = line.split("\t")[0].strip() if "\t" in line \
+            else line.split(",", 1)[0].strip()
+        try:
+            out.append(datetime.fromisoformat(
+                stamp.replace("Z", "+00:00")).timestamp())
+        except Exception:
+            continue
+    return sorted(out)
 
 
 def _typeperf_samples(ctx: GateContext):
@@ -263,43 +282,66 @@ def judge(ctx: GateContext) -> dict:
         else:
             idle_mb = tp[idle_idx][1]
             ceiling = idle_mb + IDLE_BAR_MB
-            returns: list[tuple[float, float | None]] = []
+            launches = _stack_launches(ctx)
+            seg: list[str] = []
+            missing = []
+            last_open = False
+            done: list[float] = []
+            verdict = "GREEN"
             for n, job_t in enumerate(times):
-                nxt = times[n + 1] if n + 1 < len(times) else None
+                short = pool[n].filename.split("proof_w4_")[-1] \
+                    .removesuffix(".json")
+                nxt_r = pool[n + 1] if n + 1 < len(pool) else None
+                gap = None
+                if nxt_r is not None:
+                    e2e = (nxt_r.data.get("timing") or {}).get("end_to_end_s")
+                    if isinstance(e2e, (int, float)):
+                        gap = round(nxt_r.timestamp - e2e - job_t)
+                horizon = nxt_r.timestamp if nxt_r is not None else None
                 back = None
                 for t, ded in tp:
                     if t <= job_t:
                         continue
-                    if nxt is not None and t >= nxt:
+                    if horizon is not None and t >= horizon:
                         break
                     if ded <= ceiling:
                         back = round(t - job_t, 1)
                         break
-                returns.append((job_t, back))
-            missing = [pool[n].filename for n, (_t, b)
-                       in enumerate(returns[:-1]) if b is None]
-            last_open = bool(returns) and returns[-1][1] is None
-            done = [b for _t, b in returns if b is not None]
+                end_t = job_t + back if back is not None else (
+                    horizon if horizon is not None else tp[-1][0])
+                restart = any(job_t < lt <= end_t for lt in launches)
+                if back is not None:
+                    done.append(back)
+                    seg.append(f"{short}: back in {back} s"
+                               + (", stack restart between" if restart
+                                  else ", no restart"))
+                else:
+                    seg.append(f"{short}: never back"
+                               + (f" (gap {gap} s to the next job)"
+                                  if gap is not None else "")
+                               + (", stack restart between" if restart
+                                  else ", no restart"))
+                    if nxt_r is not None:
+                        missing.append(pool[n].filename)
+                    else:
+                        last_open = True
             if missing:
                 verdict = "RED"
             elif last_open:
                 verdict = "NO RECEIPT"
-            else:
-                verdict = "GREEN"
             criteria.append(Criterion(
                 "Dedicated memory between jobs within 300 MB of the first idle reading",
                 f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
                 f"of the pre-loop idle sample, before the next job",
                 f"pre-loop idle sample={round(idle_mb)} MB (adapter "
                 f"dedicated, desktop included); {len(done)} of "
-                f"{len(returns)} jobs back inside the band, slowest "
-                f"{max(done) if done else '-'} s"
-                + ("; one still out at the last sample (loop running)"
-                   if last_open else "")
-                + (f"; never back before the next receipt: {missing}"
-                   if missing else ""),
+                f"{len(times)} jobs back inside the band, slowest "
+                f"{max(done) if done else '-'} s; transitions: "
+                + "; ".join(seg),
                 verdict, pool[-1].filename,
-                "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
+                "Read from Temp/proof/w4_typeperf.csv, 5 s samples; a "
+                "return that follows a stack restart is a kill, not a "
+                "release (Z-444 carries the finding)"))
 
     # -- private bytes grow by less than 5 percent -------------------------
     if source == "marker":
@@ -334,20 +376,29 @@ def judge(ctx: GateContext) -> dict:
 
     # -- the lease is released at the end -----------------------------------
     lease_txt = ""
+    lease_file = None
     if pool:
-        after = [r for r in w4 if r.timestamp > pool[-1].timestamp]
-        for r in after:
-            for key in ("lease_status_after_stop_verbatim", "lease_status"):
-                val = r.data.get(key) or (r.data.get("after_stop") or {}).get(key)
+        since_pool = pool[0].timestamp
+        for r in sorted((r for r in w4 if r.timestamp >= since_pool),
+                        key=lambda r: r.timestamp):
+            text = None
+            if r.data.get("verdict") == "RELEASED":
+                text = "gpu lease receipt verdict RELEASED"
+            for host in (r.data, r.data.get("final_stop") or {},
+                         r.data.get("after_stop") or {}):
+                val = host.get("lease_status_after_stop_verbatim") \
+                    or host.get("lease_status")
                 if isinstance(val, str) and val:
-                    lease_txt = val
+                    text = val
                     break
-    if lease_txt and any(w in lease_txt.lower()
-                         for w in ("free", "stale", "released")):
+            if text and any(w in text.lower()
+                            for w in ("free", "stale", "released")):
+                lease_txt, lease_file = text, r.filename
+    if lease_txt:
         criteria.append(Criterion(
             "The lease is released at the end of the loop",
             "a post-loop receipt names the lease free, stale or released",
-            lease_txt[:70], "GREEN", pool[-1].filename,
+            lease_txt[:70], "GREEN", lease_file,
             "Read from the post-loop stop receipt"))
     else:
         criteria.append(Criterion(

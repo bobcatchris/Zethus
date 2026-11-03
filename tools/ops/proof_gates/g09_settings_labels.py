@@ -62,45 +62,56 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
     that the receipt say what ran, so a resolved "auto" fails it).
     """
     bar = f"result.{result_key} == the settings PUT's {put_key}"
-    puts = [r for r in w4 if _is_settings_put(r)
-            and isinstance((r.data.get("put") or {}).get(put_key), (int, float, str))]
+    puts = sorted((r for r in w4 if _is_settings_put(r)
+                   and isinstance((r.data.get("put") or {}).get(put_key),
+                                  (int, float, str))),
+                  key=lambda r: r.timestamp)
     if not puts:
         return Criterion(name, bar, None, "NO RECEIPT", None,
                          f"No W4 settings-put receipt carries a {put_key} PUT")
-    put_r = puts[-1]
-    want = put_r.data["put"][put_key]
-    job_id = put_r.data.get("followed_by_job_id")
-    job = None
-    for r in gens:
-        if job_id is not None and r.data.get("job_id") == job_id:
-            job = r
-    if job is None:
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, followed_by_job_id={job_id!r} matches no W4 generation receipt",
-                         "NO RECEIPT", put_r.filename,
-                         "The job the PUT was followed by has no receipt")
-    if job.is_failed or job.data.get("outcome") not in (None, "job_completed"):
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, job outcome={job.data.get('outcome')!r}",
-                         "RED", job.filename,
-                         "The job after the PUT failed; it never supports GREEN")
-    got = (job.data.get("result") or {}).get(result_key)
-    if got is None:
-        return Criterion(name, bar,
-                         f"put {put_key}={want}, result carries no {result_key}",
-                         "NO RECEIPT", job.filename, missing_detail)
-    if auto_resolves and want == "auto":
-        if got != "auto":
-            ok, note = True, f"Auto resolved to {got}; the receipt names what ran"
+    by_id = {r.data.get("job_id"): r for r in gens}
+    parts: list[str] = []
+    worst = None  # None yet, then NO RECEIPT < GREEN < RED
+    first_bad = None
+    for put_r in puts:
+        want = put_r.data["put"][put_key]
+        job_id = put_r.data.get("followed_by_job_id")
+        job = by_id.get(job_id) if job_id is not None else None
+        if job is None:
+            parts.append(f"put {put_key}={want} -> followed_by_job_id="
+                         f"{job_id!r} matches no W4 generation receipt")
+            if worst is None:
+                worst = "NO RECEIPT"
+            continue
+        if job.is_failed or job.data.get("outcome") not in (None, "job_completed"):
+            parts.append(f"put {put_key}={want} -> job outcome="
+                         f"{job.data.get('outcome')!r}")
+            worst, first_bad = "RED", first_bad or job.filename
+            continue
+        got = (job.data.get("result") or {}).get(result_key)
+        if got is None:
+            parts.append(f"put {put_key}={want} -> result carries no "
+                         f"{result_key}")
+            if worst in (None, "GREEN"):
+                worst = "NO RECEIPT"
+            continue
+        if auto_resolves and want == "auto":
+            ok = got != "auto"
         else:
-            ok, note = False, "The receipt still says auto: it does not say what ran"
-    elif got == want:
-        ok, note = True, "The receipt shows the effective value, not the default"
-    else:
-        ok, note = False, "The value that ran is not the value that was set"
-    return Criterion(name, bar,
-                     f"put {put_key}={want}, result.{result_key}={got}",
-                     "GREEN" if ok else "RED", job.filename, note)
+            ok = got == want
+        parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                     + ("" if ok else " (not what was set)"))
+        if ok:
+            if worst is None:
+                worst = "GREEN"
+        else:
+            worst, first_bad = "RED", first_bad or job.filename
+    note = ("Every PUT of this field was followed by the value that ran"
+            if worst == "GREEN" else
+            "The value that ran is not the value that was set (Z-436)"
+            if worst == "RED" else missing_detail)
+    return Criterion(name, bar, "; ".join(parts), worst or "NO RECEIPT",
+                     first_bad or puts[-1].filename, note)
 
 
 def judge(ctx: GateContext) -> dict:
@@ -277,6 +288,19 @@ FIXTURES: list[dict[str, Any]] = [
                      H3, PUT_P, PUT_A, GEN_P, GEN_A],
         "expected_verdict": "NO RECEIPT",
         "description": "A page probe that wrote one check cannot read GREEN",
+    },
+    {
+        "name": "red_first_put_contradicted_second_agrees",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3,
+                     _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                          {"memory_profile": 2}, "job_p0"),
+                     PUT_P, PUT_A,
+                     _gen("20261103-080230_w4_g9_profile2_ltx.json", "2026-11-03T08:02:30Z",
+                          "job_p0", profile=4),
+                     GEN_P, GEN_A],
+        "expected_verdict": "RED",
+        "description": "Z-436's shape: the first profile PUT's job ran the kind default 4, the second PUT's job ran 2; judging only the last PUT would hide it",
     },
     {
         "name": "green_put_auto_resolves",

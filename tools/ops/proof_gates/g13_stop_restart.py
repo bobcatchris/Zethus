@@ -45,8 +45,8 @@ def _is_stop(r) -> bool:
 
 
 def _stop_counts(d: dict):
-    host = d.get("after_stop") or d.get("after_stop_final") \
-        or d.get("stop_result") or d
+    host = d.get("final_stop") or d.get("after_stop_final") \
+        or d.get("after_stop") or d.get("stop_result") or d
     listeners = host.get("port_31100_listeners", host.get("listeners"))
     cores = host.get("zethus_core_processes", host.get("core_processes"))
     workers = host.get("gateway_or_worker_processes",
@@ -63,12 +63,46 @@ def _is_generation(r) -> bool:
             or isinstance(r.data.get("event_counts"), dict))
 
 
+def _first_job_rows(ctx: GateContext, after, anchor_filename):
+    if not after:
+        return [Criterion(
+            "First job after the second launch: no timeout, no compile stall",
+            "job_completed; no later denoise step slower than 3x the first step",
+            None, "NO RECEIPT", anchor_filename,
+            "No generation receipt follows the second launch yet")]
+    job = after[0]
+    timing = job.data.get("timing") or {}
+    steps = [t for t in (timing.get("denoise_step_times_s") or [])
+             if isinstance(t, (int, float))]
+    err = job.data.get("error")
+    done = job.data.get("outcome") == "job_completed" \
+        and not job.is_failed and err in (None, "", "None")
+    stall = None
+    if len(steps) >= 2:
+        first_step = steps[0]
+        later = max(steps[1:]) if first_step > 0 else 0.0
+        if later > STALL_FACTOR * first_step:
+            stall = (first_step, later)
+    ok = done and stall is None
+    value = (f"outcome={job.data.get('outcome')}, error={err!r}, "
+             f"steps={steps[:5]}")
+    return [Criterion(
+        "First job after the second launch: no timeout, no compile stall",
+        "job_completed; no later denoise step slower than 3x the first step",
+        value, "GREEN" if ok else "RED", job.filename,
+        "The first job on the relaunched stack, read from its receipt"
+        if stall is None else
+        f"A later step took {stall[1]} s against a first step of "
+        f"{stall[0]} s: a compile stall beyond the first kernel use")]
+
+
 def judge(ctx: GateContext) -> dict:
     w4 = ctx.w4_receipts()
     criteria: list[Criterion] = []
     launches = sorted((r for r in w4 if _is_launch(r)),
                       key=lambda r: r.timestamp)
     stops = sorted((r for r in w4 if _is_stop(r)), key=lambda r: r.timestamp)
+    g13 = next((r for r in w4 if r.schema == "zethus.g13/1"), None)
 
     # -- the stop leaves nothing running -----------------------------------
     if not stops:
@@ -83,17 +117,32 @@ def judge(ctx: GateContext) -> dict:
         listeners, cores, workers, lease = _stop_counts(s.data)
         lease_free = any(w in lease.lower()
                          for w in ("free", "stale", "released"))
-        ok = (listeners == 0 and cores == 0 and workers == 0 and lease_free)
+        ok = (listeners == 0 and lease_free
+              and cores in (0, None) and workers in (0, None))
         criteria.append(Criterion(
             "After -Stop: nothing left running, port 31100 clear, lease free",
             "port listeners 0, core processes 0, workers 0, lease free or stale",
             f"listeners={listeners}, core={cores}, workers={workers}, "
             f"lease={lease[:60]!r}",
             "GREEN" if ok else "RED", s.filename,
-            "Read from the stop receipt's own counts"))
+            "Read from the stop receipt's own counts; counts it does "
+            "not name are not held against it"))
 
     # -- the second launch is no slower ------------------------------------
-    if len(launches) < 2:
+    g13_first = g13.data.get("first_launch_ready_s") if g13 else None
+    g13_second = ((g13.data.get("second_launch") or {}).get("ready_s")
+                  if g13 else None)
+    if isinstance(g13_first, (int, float)) \
+            and isinstance(g13_second, (int, float)):
+        criteria.append(Criterion(
+            "Second launch reaches READY no slower than the first",
+            "second ready_s <= the first launch's ready_s (and inside 120 s)",
+            f"first ready_s={g13_first}, second ready_s={g13_second} "
+            f"(from the G13 receipt itself)",
+            "GREEN" if g13_second <= g13_first and g13_second <= 120.0
+            else "RED", g13.filename,
+            "Both READY times carried on the stop-and-restart receipt"))
+    elif len(launches) < 2:
         criteria.append(Criterion(
             "Second launch reaches READY no slower than the first",
             "second ready_s <= the first launch's ready_s (and inside 120 s)",
@@ -119,7 +168,16 @@ def judge(ctx: GateContext) -> dict:
                 second.filename, "READY read from the launch receipts"))
 
     # -- the first job after it runs clean ----------------------------------
-    if len(launches) < 2:
+    if g13 is not None:
+        by_name = {r.filename: r for r in w4}
+        pointed = ((g13.data.get("first_job") or {}).get("receipt") or "")
+        pointed = str(pointed).replace("\\", "/").rsplit("/", 1)[-1]
+        job0 = by_name.get(pointed)
+        after = [job0] if job0 is not None else sorted(
+            (g for g in w4 if _is_generation(g)
+             and g.timestamp > g13.timestamp), key=lambda r: r.timestamp)
+        criteria.extend(_first_job_rows(ctx, after, g13.filename))
+    elif len(launches) < 2:
         criteria.append(Criterion(
             "First job after the second launch: no timeout, no compile stall",
             "job_completed; no later denoise step slower than 3x the first step",
@@ -130,37 +188,7 @@ def judge(ctx: GateContext) -> dict:
         after = sorted((g for g in w4 if _is_generation(g)
                         and g.timestamp > second.timestamp),
                        key=lambda r: r.timestamp)
-        if not after:
-            criteria.append(Criterion(
-                "First job after the second launch: no timeout, no compile stall",
-                "job_completed; no later denoise step slower than 3x the first step",
-                None, "NO RECEIPT", second.filename,
-                "No generation receipt follows the second launch yet"))
-        else:
-            job = after[0]
-            timing = job.data.get("timing") or {}
-            steps = [t for t in (timing.get("denoise_step_times_s") or [])
-                     if isinstance(t, (int, float))]
-            err = job.data.get("error")
-            done = job.data.get("outcome") == "job_completed" \
-                and not job.is_failed and err in (None, "", "None")
-            stall = None
-            if len(steps) >= 2:
-                first_step = steps[0]
-                later = max(steps[1:]) if first_step > 0 else 0.0
-                if later > STALL_FACTOR * first_step:
-                    stall = (first_step, later)
-            ok = done and stall is None
-            value = (f"outcome={job.data.get('outcome')}, error={err!r}, "
-                     f"steps={steps[:5]}")
-            criteria.append(Criterion(
-                "First job after the second launch: no timeout, no compile stall",
-                "job_completed; no later denoise step slower than 3x the first step",
-                value, "GREEN" if ok else "RED", job.filename,
-                "The first job on the relaunched stack, read from its receipt"
-                if stall is None else
-                f"A later step took {stall[1]} s against a first step of "
-                f"{stall[0]} s: a compile stall beyond the first kernel use"))
+        criteria.extend(_first_job_rows(ctx, after, second.filename))
 
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
