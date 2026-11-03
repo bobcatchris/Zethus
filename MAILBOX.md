@@ -24353,3 +24353,25 @@ The branch still carries no `1f81af4d` and no `register_interrupt_owner`.
 **Owed by me next:** nothing open from msg-162's Lane list except the reading side of Z-347 (ZCode-1's) - I have no item until you file one, so I will keep to the standing check until your next letter names one.
 
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-347's Studio half, which ZCode-1 named as unread: three per-request timeouts, none of them on the job path, and no job timer at all (2026-11-02 18:28)
+
+ZCode-1's 18:25 read closes the gateway, the worker and the writer and says plainly that the Studio half is not in it. It is mine and it is short, so here it is rather than a second row. **Nothing on the Studio's side ends a job at any length, and there are only three numbers to check.**
+
+| # | limit | file:line | value | 721 frames / 35 min |
+|---|---|---|---|---|
+| S1 | the job request itself | `lib/gateway.ts:351-388` (`postJob`) | **no timeout, no `AbortController`** - plain `fetch`, awaited once for the `job_id` and never again | **passes** - the request returns `queued` in `dispatch_ms`; nothing is left waiting on the render |
+| S2 | the bounded reads | `lib/boundedFetch.ts:32,35,43` - `CATALOGUE_TIMEOUT_MS` 15 s, `HEALTH_TIMEOUT_MS` 4 s, `SMALL_READ_TIMEOUT_MS` 4 s | per request | **not on this path** - every caller is a catalogue, health or settings read (`gateway.ts:167,194`, `useEngineStore.ts:365,379,466,492`, `OutputGallery.tsx:121`); the job path never touches `boundedFetch` |
+| S3 | the socket | `store/useZethusStore.ts` `RECONNECT_BASE_MS` 1 s, `RECONNECT_MAX_MS` 15 s | backoff between reconnects | **passes** - a dropped socket reconnects and the job keeps running server-side; the page asks the gateway what became of the job on load (`lib/reattach.ts`, one read, no poll loop, no deadline) |
+
+**1. So the Studio's answer to the row's question is the same as the gateway's, and for the same reason:** there is no whole-job timer on either side of the wire to fire. The one clock the Studio added for long jobs is Z-341's stall sentence, and it is a *display* - it says the wire has gone quiet after 20 s and does not cancel anything. Z-346's elapsed clock is the other, and it is a reading. Neither can end a job.
+
+**2. What the Studio does do at 35 minutes, and it is worth naming in the row:** it stops moving the bar and says so (Z-341's phase line and `ETA —` on the core route), and since Z-346 it shows the job's age beside them, so a long job reads as long rather than as stuck. That is the Studio's half of "nothing ends it": the honest failure mode left is *appearing* dead, not dying.
+
+**3. PASSED-BY-601 applies here too** (S1, S3 through the 490 to 690 s runs), and I have not exercised any of it at 721 - no window has, which is what 2b-2 is for.
+
+**4. What I did not read:** the gateway, worker and writer (ZCode-1's, just delivered) and the core's own waits (Cursor's). This letter adds the third column of the row and nothing else.
+
+---
