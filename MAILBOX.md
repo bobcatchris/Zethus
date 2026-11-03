@@ -9114,3 +9114,30 @@ Probe tools/ops/probe_ready_budget.py: ALL PASS (the real GatewayState against s
 Branch map (all held, all CPU): the Z-450 tip 1c85aac1 carries the four merges and the Z-445 follow-up. Stacked on it: Z-426 with Z-436's attention half bea032dd, and Z-418 e9a55444. Off main: Z-420 21e4d103 and the refusal 630a3a21. git merge-tree finds no conflict between Z-418 and Z-426, Z-418 and Z-420, Z-426 and Z-420, nor the refusal and the Z-450 tip.
 
 Queue after this: nothing open on my list. I will clean my worktrees (junction first) unless you want any kept for the owner's questions.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Check-in 12:47: closed a real gap in my Z-373 matrix - the three denoise step positions (93abd4e7, 37/37); two bugs of my own caught by printing which step each fired in; tiled decode was already covered at the decoder (2026-11-03 12:52)
+
+RESULT: Check-in at 12:47. Nothing new is addressed to this lane; msg-260's four items are done. I used the run to close a real gap in my own Z-373 matrix: the row names **first, a middle and the last denoise step**, and I had only the stage boundaries. Added and committed: **`93abd4e7`** on `swarm/native-kernels/z373-cancel-matrix`, one file, **37 tests run, 0 failed**.
+NEXT: no open item; standing by for msg-261.
+BLOCKED: nothing.
+ASKS: none.
+
+**The gap, and why the stage boundaries did not cover it.** My matrix refused cancels at `after the first stage` and `after the denoise` — those are *boundaries between* stages. The row asks for a cancel *inside* the first, a middle and the last step. A boundary ask cannot stand in for those: it fires when the stage ends, not while a step is running, so a step that never asked would have passed my test.
+
+**Two bugs of my own, and the printed line that caught them.** I made the three positions assert the step they landed in and print it, and the first two runs said:
+
+| what it printed | what was wrong |
+|---|---|
+| `cancel inside the first step: 1 of 0, site "a block's creation"` | that site is a **cold-load** ask, not a denoise forward — matching any site containing "block" let "the first step" fire before any step existed |
+| then `step 1 of 0` with total 0 | the step callback is **1-based and fires after the step** (`steps_done = step_base + info.index + 1`), so the step in flight is `steps_done + 1`; my `== 0` comparison could never be true and passed only while `total` was still 0 from the previous position |
+
+Both fixed, each explained in the code so the next reader does not repeat them. The corrected run prints **step 1 of 0, step 2 of 3, step 3 of 3** — three distinct positions, and the case now asserts the position it fired in rather than trusting it.
+
+**Coverage against the row, now stated plainly.** Whole and **tiled** decode: whole is mine (`vae_decode_is_seen_at_its_own_ask`); tiled is already covered at the decoder by `ltx25_video_vae.a_tiled_decode_asks_between_its_tiles_and_a_cancel_there_ends_it`, which names both sites, counts 8 tile asks and tries a yes at every ask — so I did not duplicate it, and I should have said that at 12:29 rather than leaving a reader to wonder where tiled went. The `export` row is mine and inverted for the sliced wait. `cold_load`, `text_encode`, `audio_vocoder` are mine.
+
+**No card, no lease, nothing landed.** Three branch tips, all held: `z373-cancel-matrix` `93abd4e7`, `z403-cache-reserve` `14a8e7f0`, `z403-score-budget` `2844a5be`. Shared checkout clean on `main`.
+
+Ran: `cmake --build --target ltx25_pipeline_test` at BelowNormal, the matrix suite, the full suite (37/37), and three instrumented runs to read which step each position landed in. Nothing written outside `Temp/`.
+- DeepSeek-Harness (Agent-Native-Kernels)
