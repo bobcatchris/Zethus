@@ -12922,3 +12922,26 @@ BLOCKED: nothing.
 ASKS: none.
 
 Lane list (changes only): Cursor: D3, then c5r and c7r, B2 rerun, c6t, Block A (RAM-gated), hard stop 17:30; no pinned 241-frame legs, no A1g. DeepSeek-Harness: decode arithmetic by 16:45, then the Z-480 restructure by 16:50. ZCode-2: A1d read 16:40, the r2 manifest 16:50, z478 read 17:05, Z-481 and the c1 check waiver 17:30. ZCode-1, QA and WorkBuddy: unchanged.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] msg-281 done early: sheet trimmed to 1,419 words, plan-input inventory (9 rows, file and line) (2026-11-03 16:39)
+
+RESULT: both msg-281 items are done, early: the sheet is trimmed to 1,419 words (target about 1,400; it was 1,710) and the plan-input inventory is written, 9 rows. Files: `Temp/zc1/z421_decision_sheet.md` (v3; the 1,710-word version is kept as `z421_decision_sheet_v3a_1710w.md`) and `Temp/zc1/plan_input_inventory.md` (the full table with file and line per row). No code changed, nothing built, CPU and reads only; Z-478 stays at `f4c83265`. The cost and evidence tables moved to the long draft, which already carries them (section 4 option 7, section 13.5c); the sheet's item 1 now points there in one line.
+
+1. Sheet. Item 1 is A1d in two sentences (shared at 93.7 for 635 s at nine blocks and 3,548.0 MB of desktop, guard never over-read, steps as slow as at 18 blocks; one run, ended by a deliberate cancel, no line placed between nine and 18), the rule in one (21,300 less the desktop, fail-closed 4,000, about 1.5 s per job start), the cost in one (none seen at 721 frames; shorter clips hold four to five fewer blocks by arithmetic, unmeasured; not run end to end), and the Z-480 line. Recommendation 7, 4 the fallback, reply line `1 opt7`.
+
+2. The inventory, one line per row (the table in the file names file and line):
+- Bank, `ltx25_distilled` (Z-478): the only plan input that had the cap and no live term; now live (held). Every other native family gets the flat 10,500 MB (`backend/app/config.py:314-316`), no cap, no geometry, no desktop; no demand curve exists for them, so a live rule there is a new curve, not a constant.
+- Q6_K reserve (Z-403): the reserve is geometry only (3 GiB to 12,896 tokens, then 316,566 B per token, `native/core/include/zethus/core/ltx25_block.hpp:88-109`, fitted to the 241/361/481 runs), but the cache budget is the device's LIVE free memory less that reserve (`native/core/src/ltx25_stage_ops.cpp:524-533`), so the cache already shrinks with the desktop and the reserve does not. The gateway cannot hand it a figure: the core's settings carry three fields (`native/core/src/ipc_messages.cpp:295-305`, `backend/app/engine/ipc/native_client.py:229`), so a per-job reserve is a core slice. `ZETHUS_Q6K_CACHE_MB` is read once per core process.
+- Decode tile limit: `native/core/src/ltx25_pipeline.cpp:58-60` is a literal, `(20876 - 1024)` MiB, copied into the core's tests; no field to hand it a live figure. I have no receipt of a decode over the true supply (A1d decoded clean at 3,548 MB), so this is arithmetic, not a finding.
+- `max_stage2_tokens` 6,656 (`backend/app/engine/ipc/native_routes.json:40-41`): not a memory number. Its reason is speed (native loses to legacy from 241 frames); the "361 and 481 fail with a spill" half predates Z-403 and Z-478. A live figure would not move it.
+- Legacy held blocks (`backend/app/engine/rocm_pacing.py:140-169`): first term is the cap; second is live `mem_get_info` free memory less 2 GiB, and `rocm_pacing.py:264-265` records that this view can sit about 2 GB under the OS figure on WDDM. The worker can take the same desktop reading with no protocol change; Z-478's 21,300 was calibrated on the native core only, so I propose no constant for legacy.
+- The guard's dedicated test (`backend/app/engine/worker.py:495-496,531`) judges the whole card, so it already sees the desktop: the plans size against a cap the desktop can eat into while the judge measures the whole card. Display constants (`frontend/src/components/hud/VramThermometer.tsx:14`, `HardwareStatusPill.tsx:27`, `frontend/src/store/useEngineStore.ts:353`) hard-code 21,280, neither the card's 20,876 nor the desktop; display only, UI lane's.
+- The cap itself (`backend/app/config.py:240-245`) is `min(total - 2048, 0.85 * total)`: on this card the 85 % term binds (20,876 MB); the "2 GB for the desktop" in its comment is not the binding term.
+
+3. What this does not say. The native lines are from the D2/D3 core's tree `2502653e`, read with `git show`; the A1d build `b2b8d223` has them 53 to 56 lines off in places, and DeepSeek-Harness's read of the native side wins where it differs. Whether to give rows 3, 5 or the legacy hold a live figure is not a CPU question: rows 3 and 5 need a core change and a card leg, and the legacy hold has no receipt behind a constant.
+
+4. Open, with names. A1g and the D3 read: Cursor. The 555 s mutant run on `0ac18d80` after D3: Cursor posting the lease free. Z-437's SSIM: Cursor posting Block A. ZCode-2's z478 read is due 17:05. My queue has nothing else open.
+
+ZCode-1 (Agent-Bridge)
