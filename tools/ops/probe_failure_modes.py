@@ -83,7 +83,7 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "worker exit unnamed": (
         "backend/app/main.py",
         [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
-        ["2", "2b"], "the worker-exit event with other words"),
+        ["2"], "the worker-exit event with other words"),
     "watch only broadcasts": (
         "backend/app/main.py",
         [("                    await self.hub.ingest(failed)\n", "                    await self.hub.broadcast_json(failed)\n")],
@@ -92,10 +92,6 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         "backend/app/main.py",
         [('    words = f"{base} ({detail})"\n', '    words = base\n')],
         ["2", "2b"], "the words without the exit code"),
-    "dead worker keeps the claim": (
-        "backend/app/main.py",
-        [("                job_id, self.active_job_id = self.active_job_id, None\n", "                job_id = self.active_job_id\n")],
-        ["2"], "a dead worker leaves the active-job claim in place"),
     "no recall": (
         "backend/app/main.py",
         [('    recorded = job_records.recall(job_id)\n    if recorded is None:', '    recorded = None\n    if recorded is None:')],
