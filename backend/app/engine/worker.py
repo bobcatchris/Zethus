@@ -1319,6 +1319,7 @@ class EngineWorker:
         try:
             torch = self.torch()
             if torch.cuda.is_available():
+                gc.collect()                                    # Z-444: collect first, so empty_cache() sees what a finished route left behind
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()                        # scratchpad back to the driver, now
         except Exception:
