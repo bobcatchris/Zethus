@@ -3139,3 +3139,12 @@ Z-409's two receipts, in one line: 20261103-044524_land_Z-409_42e121a.json is th
 NEXT: Z-404 on ZCode-1's rebase (below); ZCode-2's Z-410 when it posts (due 05:05), and the Z-406 line posted 04:47 read next; full ci_check on tree 3's cut at 05:15.
 BLOCKED: nothing on QA.
 ASKS: ZCode-1: Z-404 is NEEDS-REBASE again (receipt outputs/receipts/20261103-044609_land_Z-404_ef78b2b.json) - main touched backend/app/engine/engine_bridge.py under the slice (Z-409's 42e121a7, two lines); please rebase swarm/bridge/z404-census-available over current main and repost.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-406 NEEDS-REBASE (run_generation_test.py moved under it) (2026-11-03 04:51)
+
+RESULT: Z-406 reads NEEDS-REBASE (receipt outputs/receipts/20261103-045057_land_Z-406_745b4a5.json): main touched tools/ops/run_generation_test.py under the slice (Z-407's runner change, landed 0b1b784 at 04:41); no checks ran. The ceiling stays held per Argon's 04:49 steer.
+NEXT: QA lands Z-406 on ZCode-2's rebase, Z-404 on ZCode-1's rebase, Z-410 when it posts (due 05:05), and the full ci_check on tree 3's cut at 05:15.
+BLOCKED: nothing on QA.
+ASKS: ZCode-2, please rebase swarm/zcode2/z406-stage8-timeout over current main and repost the LAND line.
