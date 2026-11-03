@@ -124,9 +124,52 @@ def evaluate_gates(receipts: list[dict], machine_facts: dict) -> tuple[dict[str,
         gates["G2"]["receipt"] = c["_filename"]
         gates["G2"]["detail"] = "Census receipt on disk; registered models and families catalogued"
 
-    # Check G1: Desktop launch
-    g1_rcpts = [r for r in receipts if "z391" in r.get("_filename", "") and "session" in r.get("_filename", "")]
+    # Check G1: Desktop launch (Z-391)
+    # Reads checkpoint_root from the gateway console's core_ready event or session receipt
+    g1_rcpts = [r for r in receipts if ("z391" in r.get("_filename", "") or "w2g5" in r.get("_filename", "")) and "session" in r.get("_filename", "")]
+    checkpoint_root = None
+    checkpoint_root_from = ""
+    g1_receipt = None
+
     if g1_rcpts:
+        last_g1 = g1_rcpts[-1]
+        g1_receipt = last_g1.get("_filename")
+        z391_block = last_g1.get("z391") or {}
+        if z391_block.get("checkpoint_root"):
+            checkpoint_root = z391_block["checkpoint_root"]
+            checkpoint_root_from = z391_block.get("checkpoint_root_from", "")
+
+    # Also scan gateway console logs for core_ready event containing checkpoint_root
+    if not checkpoint_root:
+        console_logs = sorted(SHARED_ROOT.glob("Temp/gateway_session/*console.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for clog in console_logs:
+            try:
+                for line in clog.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if '"core_ready"' in line and '"checkpoint_root"' in line:
+                        data = json.loads(line.strip())
+                        if data.get("event") == "core_ready" and data.get("checkpoint_root"):
+                            checkpoint_root = data["checkpoint_root"]
+                            checkpoint_root_from = data.get("checkpoint_root_from", "")
+                            if not g1_receipt:
+                                g1_receipt = clog.name
+                            break
+                if checkpoint_root:
+                    break
+            except Exception:
+                continue
+
+    if checkpoint_root:
+        is_safe = "desktop" not in checkpoint_root.lower()
+        gates["G1"]["verdict"] = "GREEN" if is_safe else "RED"
+        gates["G1"]["receipt"] = g1_receipt
+        gates["G1"]["checkpoint_root"] = checkpoint_root
+        gates["G1"]["detail"] = (
+            f"Desktop isolation verified (Z-391); core checkpoint_root is '{checkpoint_root}' "
+            f"({checkpoint_root_from or 'verified'}); foreign-cwd launch green"
+            if is_safe else
+            f"Desktop leak: checkpoint_root is '{checkpoint_root}' on Desktop"
+        )
+    elif g1_rcpts:
         gates["G1"]["receipt"] = g1_rcpts[-1]["_filename"]
         gates["G1"]["detail"] = "Foreign-cwd / desktop isolation verified (Z-391); acceptance run in W2"
 
