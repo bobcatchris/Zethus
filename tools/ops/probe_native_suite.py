@@ -16,6 +16,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "native_suite.py"
+# AGENTS.md rule 2: no scratch on the system drive. Every temporary directory this probe makes lives under <repo>\Temp\tmp (gitignored).
+_SCRATCH = HERE.parents[1] / "Temp" / "tmp"
+_SCRATCH.mkdir(parents=True, exist_ok=True)
+tempfile.tempdir = str(_SCRATCH)
 TARGETS = ("ipc_engine_test", "ltx25_pipeline_test", "process_wait_test", "ltx25_joint_test",
            "ltx25_q6k_reserve_test", "ltx25_q6k_wiring_test", "ltx25_score_budget_test")
 Z403 = TARGETS[4:]
@@ -103,15 +107,70 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
 
     rc, text = run(script, log(), "--targets", "ipc_engine_test,process_wait_test")
     out.append(("--targets narrows the run: two named, two passed, exit 0", rc == 0 and "2 passed, 0 failed, 0 not in this tree" in text, f"exit {rc}"))
+
+    # A run the limit killed: ctest got as far as two results. The five targets with none are failures, said as such (not 'missing'), and the totals line says TIMED OUT.
+    partial = log(drop=("process_wait_test", "ltx25_joint_test"), extra="[native_suite] timed out")
+    rc, text = run(script, partial)
+    out.append(("a run killed at its limit: the five targets with no result fail, named as timed out", rc == 5 and "TIMED OUT" in text and text.count("timed out: no result") == 5 and "NOT IN THIS TREE" not in text, f"exit {rc}"))
+    rc, text = run(script, log(build_ok=False, extra="[native_suite] timed out"))
+    out.append(("a build killed at its limit fails every named target as a timed-out build: exit 7", rc == 7 and "the build timed out and was killed" in text, f"exit {rc}"))
+
+    out.append(kill_case(script))
     return out
+
+
+def kill_case(script: Path) -> tuple[str, bool, str]:
+    """run_capture against a real process tree: a parent that starts a grandchild (the shape of build.ps1 -> ctest -> a wedged test) and sleeps. At a 2 s limit the call must return
+    flagged as timed out, in far less than the sleep, and the grandchild must be gone."""
+    import importlib.util
+    import os
+    import time as _time
+    name = "the limit kills the whole tree, grandchild included, and says it timed out"
+    spec = importlib.util.spec_from_file_location("native_suite_under_probe", script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_suite_under_probe"] = module  # dataclasses read their module through sys.modules
+    spec.loader.exec_module(module)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        pidfile = Path(tmp) / "grandchild.pid"
+        grandchild = "import os,time,pathlib; pathlib.Path(r'%s').write_text(str(os.getpid())); time.sleep(120)" % pidfile
+        parent = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',%r]); time.sleep(120)" % grandchild
+        begun = _time.monotonic()
+        text, timed_out = module.run_capture([sys.executable, "-c", parent], Path(tmp), 3)
+        took = _time.monotonic() - begun
+        gone = True
+        if pidfile.exists():
+            pid = int(pidfile.read_text())
+            _time.sleep(1.0)
+            if sys.platform == "win32":
+                listing = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+                gone = str(pid) not in listing
+            else:
+                try:
+                    import os
+                    os.kill(pid, 0)
+                    gone = False
+                except OSError:
+                    gone = True
+            if not gone:  # the mutant's survivor: end it here so the probe leaves nothing behind
+                if sys.platform == "win32":
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+                else:
+                    os.kill(pid, 9)
+        else:
+            gone = False  # the grandchild never started: the case proved nothing
+    sys.modules.pop("native_suite_under_probe", None)
+    return name, bool(timed_out and took < 30 and gone and "timed out" in text), f"timed_out={timed_out}, {took:.1f} s, grandchild gone={gone}"
 
 
 MUTANTS = (
     ("exit code is always 0", "return min(len(self.failed), MAX_EXIT)", "return 0"),
     ("every ctest status counts as a pass", 'if status == "Passed":\n                continue', 'if True:\n                continue'),
-    ("a failed build is read as ok", "if not self.build_ok:\n                out.append((t, \"not run: the build failed\"))", "if False:\n                out.append((t, \"not run: the build failed\"))"),
+    ("a failed build is read as ok", "if not self.build_ok:\n                out.append((t, \"not run: the build timed out", "if False:\n                out.append((t, \"not run: the build timed out"),
     ("--strict does not count missing tests", "if self.build_ok and self.strict:\n            out.extend", "if False:\n            out.extend"),
-    ("a clean run of nothing is accepted", "elif self.build_ok and not self.results:", "elif False:"),
+    ("a clean run of nothing is accepted", "elif self.build_ok and not self.timed_out and not self.results:", "elif False:"),
+    ("the limit kills the driver and leaves its children", '["taskkill", "/F", "/T", "/PID", str(proc.pid)]', '["taskkill", "/F", "/PID", str(proc.pid)]'),
+    ("a killed run is not flagged as timed out", 'return (text or "") + "\\n[native_suite] timed out\\n", True', 'return (text or "") + "\\n[native_suite] timed out\\n", False'),
+    ("targets with no result after a kill count as missing", 'if self.timed_out:\n                    out.append((t, "timed out: no result', 'if False:\n                    out.append((t, "timed out: no result'),
 )
 
 

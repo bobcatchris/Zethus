@@ -57,6 +57,7 @@ class Verdict:
     build_ok: bool = True
     strict: bool = False
     seconds: float = 0.0
+    timed_out: bool = False   # the whole build-and-run hit its limit and was killed, tree and all
 
     @property
     def passed(self) -> list[str]:
@@ -67,11 +68,13 @@ class Verdict:
         out: list[tuple[str, str]] = []
         for t in self.targets:
             if not self.build_ok:
-                out.append((t, "not run: the build failed"))
+                out.append((t, "not run: the build timed out and was killed" if self.timed_out else "not run: the build failed"))
                 continue
             status = self.results.get(t)
             if status is None:
-                continue  # missing, below
+                if self.timed_out:
+                    out.append((t, "timed out: no result before the limit (the run was killed)"))
+                continue  # otherwise missing, below
             if status == "Passed":
                 continue
             if status.startswith("Skipped") and not self.strict:
@@ -79,14 +82,14 @@ class Verdict:
             out.append((t, status))
         if self.build_ok and self.strict:
             out.extend((t, "not in this tree (strict)") for t in self.missing)
-        elif self.build_ok and not self.results:
+        elif self.build_ok and not self.timed_out and not self.results:
             # Not one named test exists: a renamed ctest target or a wrong filter would otherwise read as a clean run of nothing.
             out.append(("(all named targets)", "none of them is in this tree: nothing ran"))
         return out
 
     @property
     def missing(self) -> list[str]:
-        if not self.build_ok:
+        if not self.build_ok or self.timed_out:
             return []
         return [t for t in self.targets if t not in self.results]
 
@@ -105,14 +108,14 @@ def parse_ctest(text: str) -> dict[str, str]:
     return results
 
 
-def judge(text: str, targets: tuple[str, ...], build_ok: bool, strict: bool, seconds: float = 0.0) -> Verdict:
+def judge(text: str, targets: tuple[str, ...], build_ok: bool, strict: bool, seconds: float = 0.0, timed_out: bool = False) -> Verdict:
     parsed = parse_ctest(text)
-    return Verdict(targets=targets, results={t: s for t, s in parsed.items() if t in targets}, build_ok=build_ok, strict=strict, seconds=seconds)
+    return Verdict(targets=targets, results={t: s for t, s in parsed.items() if t in targets}, build_ok=build_ok, strict=strict, seconds=seconds, timed_out=timed_out)
 
 
 def lines_of(v: Verdict) -> list[str]:
     out = [f"native_suite: {len(v.passed)} passed, {len(v.failed)} failed, {len(v.missing)} not in this tree, "
-           f"build {'ok' if v.build_ok else 'FAILED'}, {v.seconds:.1f} s"]
+           f"build {'ok' if v.build_ok else 'FAILED'}{', TIMED OUT' if v.timed_out else ''}, {v.seconds:.1f} s"]
     out += [f"FAILED {name}: {why}" for name, why in v.failed]
     if not v.strict:
         out += [f"NOT IN THIS TREE {name} (listed, not counted; --strict counts it)" for name in v.missing]
@@ -128,20 +131,39 @@ def shell() -> list[str]:
     raise SystemExit("native_suite: neither pwsh nor powershell is on PATH (the build driver is native/tools/build.ps1)")
 
 
-def build_and_run(repo: Path, preset: str, targets: tuple[str, ...], timeout_s: int) -> tuple[str, bool, float]:
-    """build.ps1 -Preset P -Test -Filter '^(a|b|...)$': builds everything (ctest needs the exes), then runs only the named tests. Returns (output, build_ok, seconds)."""
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Ends `proc` and everything it started. A test that wedges (the sliced wait's wedged-child case with its cancel ignored hangs for good) is a grandchild of the build driver, and ctest's
+    own --timeout did not reap it on this machine (QA's Z-455 note), so a limit that killed only the driver would leave the hung binary holding the build tree."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.kill()
+
+
+def run_capture(cmd: list[str], cwd: Path, timeout_s: float) -> tuple[str, bool]:
+    """(stdout + stderr, timed_out). On the limit the whole process tree is killed and what it had printed is kept."""
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    try:
+        text, _ = proc.communicate(timeout=timeout_s)
+        return text or "", False
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            text, _ = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            text = ""
+        return (text or "") + "\n[native_suite] timed out\n", True
+
+
+def build_and_run(repo: Path, preset: str, targets: tuple[str, ...], timeout_s: int) -> tuple[str, bool, float, bool]:
+    """build.ps1 -Preset P -Test -Filter '^(a|b|...)$': builds everything (ctest needs the exes), then runs only the named tests. Returns (output, build_ok, seconds, timed_out)."""
     pattern = "^(" + "|".join(re.escape(t) for t in targets) + ")$"
     cmd = shell() + [str(repo / "native" / "tools" / "build.ps1"), "-Preset", preset, "-Test", "-Filter", pattern]
     begun = time.monotonic()
-    try:
-        done = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, errors="replace", timeout=timeout_s)
-        text = done.stdout + "\n" + done.stderr
-    except subprocess.TimeoutExpired as expired:
-        text = (expired.stdout.decode(errors="replace") if isinstance(expired.stdout, bytes) else (expired.stdout or "")) + "\n[native_suite] timed out\n"
-        return text, False, time.monotonic() - begun
+    text, timed_out = run_capture(cmd, repo, timeout_s)
     # The build ended well when its driver printed that it started ctest: the driver prints "[build] ctest" only after the build step passed.
     build_ok = "[build] ctest" in text
-    return text, build_ok, time.monotonic() - begun
+    return text, build_ok, time.monotonic() - begun, timed_out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,10 +183,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.from_log:
         text = Path(args.from_log).read_text(encoding="utf-8", errors="replace")
-        v = judge(text, targets, "[native_suite] build failed" not in text, args.strict)
+        timed_out = "[native_suite] timed out" in text
+        v = judge(text, targets, "[native_suite] build failed" not in text and (not timed_out or "[build] ctest" in text), args.strict, 0.0, timed_out)
     else:
-        text, build_ok, seconds = build_and_run(Path(args.repo), args.preset, targets, args.timeout)
-        v = judge(text, targets, build_ok, args.strict, seconds)
+        text, build_ok, seconds, timed_out = build_and_run(Path(args.repo), args.preset, targets, args.timeout)
+        v = judge(text, targets, build_ok, args.strict, seconds, timed_out)
         if not build_ok:
             tail = [ln for ln in text.splitlines() if ln.strip()][-12:]
             print("native_suite: the build did not reach ctest; its last lines:")
