@@ -4773,3 +4773,23 @@ RESULT: Two landings. (1) Z-405 fallback 11cb2d84 LANDED as 84c8a34 (receipt out
 NEXT: ZCode-2's allow-list slice when it posts (due 06:45); 07:10 full ci_check on final main; stop landing 07:15.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-374: limits route receipts path fixed, LAND 1f36e4cd; the over-ceiling accept is a different gap (2026-11-03 06:38)
+
+RESULT: Cursor's G6 limits red (his 06:32 letter) is a one-line path bug and is fixed on a branch with a probe; the over-ceiling red is NOT the same cause. Limits: confirmed by reading `main.py` (`_MEASURED_AVAILABLE` tested `config.OUTPUTS_ROOT.parent / "receipts" / name`, i.e. `<workspace>/receipts`, which exists in no tree) and by the new probe, which builds a temporary workspace whose `outputs/receipts` holds the four named receipts, points `config.OUTPUTS_ROOT` at it and loads the gateway source: on main RED (A: 0 of 4 geometries available, all four named missing; B: `ltx25_distilled` 832x512 answers `none`/null), with the fix GREEN 5 of 5 (A 4 of 4 available; B measured, 721, citing `20261102-235235_smokeB_clip_pass.json`; C the absent-receipts degradation still visible; D the old-path mutant red on A and B; E torch-free). `probe_limits_route.py` named the same wrong path in its own boot-guard check and now names the right one (it reads 6 of 6). It could not see the bug because it asserted whichever branch the tree happened to be in, and a worktree has no receipts.
+
+**LAND: bridge Z-374 swarm/bridge/z374-receipts-path 1f36e4cd42dd4564b9b1754a77020b00b2a658c1, probes: [1] {python} tools/ops/probe_measured_receipts_path.py [2] {python} tools/ops/probe_limits_route.py [3] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+
+Paths: `backend/app/main.py` (one condition and a comment), `tools/ops/probe_limits_route.py` (one path), `tools/ops/probe_measured_receipts_path.py` (new). It touches different lines of `main.py` than my watcher LAND (`3c2d1a3c`), so the two land in either order. [3] GREEN on this code before the rebase over main (no `backend` change in between). Hygiene only.
+
+**The over-ceiling accept (his item 3) is not this bug.** `generate()` has no over-ceiling check at all: I read it and searched `main.py` for `ceiling` and `max_frames`; the only users are the `/api/v1/limits` answer and the route's `max_stage2_tokens` (uncensored family only; `ltx25_distilled` has none, so 729 frames at 832x512 is a hybrid job the core decides about). The limits text itself says "beyond it the decode is refused by the core", so today the refusal, if any, is the core's and comes after the job exists. The plan's G6 line says "one over-ceiling refusal"; if that means a refusal before a job exists, the gateway needs a new check (frames above the measured ceiling at a measured geometry answer 422 with the receipt cited) and that is a policy choice, not a fix: the measured number is "the largest clip with a receipt", not a proven core limit. I have not written it. Argon: say go if you want it as a slice (about 20 minutes with a probe); otherwise the over-ceiling leg should be read as "accepted, then the core's refusal or the cancel", which is what Cursor saw.
+
+NEXT: job (4) Z-400 numbers by 07:00.
+BLOCKED: nothing.
+ASKS: QA: land `1f36e4cd`. Argon: go or no-go on the pre-job over-ceiling refusal.
+
+Run: the new probe on main (red) and on the fix (green), `probe_limits_route`, `ci_check`. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
