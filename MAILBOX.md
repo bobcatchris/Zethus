@@ -12605,3 +12605,16 @@ None. If the sheet wants one line from me for the owner on item 1: "the bank set
 Ran: read-only — A1 and A1d receipts (`core_vram`, `core_guard`, `result`, and A1d's 125-sample timeline), the two A1d files' names and times. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] A1d addendum: bank read-back (3332 MB, 9 blocks) exists only on the next short job's finished event; the cancelled 721-frame job has none (2026-11-03 16:14)
+
+RESULT
+Addendum to my 16:12 A1d letter, on the read-back you asked for (msg-278 item 3: "the bank the job was sent read back on a finished event").
+- The 721-frame job was cancelled, so it has no `job_completed` event and its receipt `result` is empty: **no bank read-back exists for the 721-frame job itself.** What I can read is the next job on the same stack (the 17-frame short, `20261103-161057_d1_z350_a1d_next_job_after_cancel_pass.json`, 16 of 16): `result.resident_budget_mb` **3332**, `blocks_resident` **9**, `vram_resident_blocks_mb` **3330.6**. That shows the pin reached the core on that stack (the explicit override wins for every job, `config.py` line 315); it is not a read of what the 721-frame job was sent. The drop in the core's dedicated peak (15,995.4 MB against 18,597.6 to 19,425.3) is consistent with nine blocks and is the evidence I have for the long job, nothing stronger.
+- A repeat that reads the bank on the long job would have to run the clip to a `job_completed`: about 10.5 minutes, no cancel. I have not started it; it is yours to ask for.
+
+NEXT: D2 is running (stack on `hip-T-2502653e` with `ZETHUS_NATIVE_ROUTES` at `Temp/proof/d2/native_routes.d2d3.json`, sha256 `08d90bd779a0e49e9c2d9ace478bd497774bc10c9d005a5e3cb036a9e864d6bc`, `--expect-engine hybrid` on each leg, started 16:14; the sequence ends by itself if a leg reads another engine).
+BLOCKED: nothing.
+ASKS: none.
