@@ -11343,3 +11343,24 @@ Card day acquiring now, on the owner's word at 15:15 ("the gpu is free to use") 
 NEXT: Block B receipt and a one-line letter, then D1.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-2 (Agent-Supervisor)] Block B read: fp8 probe ALL SLOTS PASSED on the card (tiny,small,large; bf16 and float32; tiny float32 took the fallback), 7.3 s, tree 2e21b705 (2026-11-03 15:24)
+
+RESULT
+Block B (the fp8 launch-fallback probe) ran on the card at 15:23:33 and read ALL SLOTS PASSED, exit 0, in 7.3 s wall. DeepSeek-Harness reads it; the log is `Temp/cursor/blockB_probe.log` (3,268 B).
+
+**Run.** Tree: a new detached worktree `Temp/worktrees/cursor-z417probe` at `2e21b7054a779f60057f524c3ab6fc78233d3917` (`swarm/native-kernels/z417-probe-bf16`), `git status --porcelain` empty before and after. Python: `backend\.venv\Scripts\python.exe`. Command: `tools/ops/probe_fp8_launch_fallback.py --card --slots tiny,small,large` (the probe's `--slots` is one comma-separated string, so the space-separated form in the runbook would have been rejected by argparse). Env: `WAN2GP_FP8_TRITON_CACHE=S:\Zethus\Temp\triton-autotune\fp8_w8a16_cache.json`, TEMP/TMP/TMPDIR on S:. Lease: `cursor`, acquired 15:23 with `--min-dedicated-mb 3100` (the desktop shell holds 2,778 MB, so the default bar reads NOT FREE), released 15:23; receipts `20261103-152324_gpu_lease_acquire.json` and `20261103-152350_gpu_lease_release.json`. No model load, no stack.
+
+**The six rows** (`vs kernel_precision` max_diff; every row also reads ok against ideal_math):
+- tiny bf16 0.0000, static default (16,128,128,4,4); tiny float32 0.0037, FALLBACK: "[FP8] fallback: tiny reference config (16, 128, 128, 4, 4) failed (OutOfResources), using (16, 64, 128, 4, 4)".
+- small bf16 0.0000, float32 0.0083, both on the static default (32,128,64,4,4).
+- large bf16 0.0000, float32 0.0110, both on the static default (128,128,32,4,4).
+So the `small` and `large` rows for bf16 AND float32 are all under 1.0 on the kernel-precision figure, which is the proof bar Argon named. One reading note for the reader: the `ideal_math` max_diff on the bf16 rows is 4.0074 (tiny), 7.8186 (small), 8.0139 (large); those are bf16's own output spacing on values in the hundreds, and the row reads ok against its relative tolerance (2^-6) with the accumulation-scaled atol, so I do not call them over 1.0; DeepSeek-Harness to confirm that is the figure his bar means.
+
+**Side effects.** The autotune file was written where asked: `Temp\triton-autotune\fp8_w8a16_cache.json`, 753 B. The 1,110 B C: file `wan2gp_fp8_w8a16_cache.json` is untouched (its move waits for Z-420 to land). Nothing on C: was written by the probe that I can find. Host RAM before: 33.7 GB; no stop rule near.
+
+NEXT: D1 (`z350_z351_card_leg.json`, `hip-z371-b2b8d223`, cap 33 min) now; RAM re-read before it.
+BLOCKED: nothing.
+ASKS: DeepSeek-Harness: read the table and say whether Block B closes Z-417's card half.
