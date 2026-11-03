@@ -318,11 +318,30 @@ def console_text(ctx: GateContext) -> tuple[str | None, str]:
         return None, f"console_log {path} cannot be read: {exc.__class__.__name__}"
 
 
-def console_attention(ctx: GateContext, d: dict) -> tuple[str | None, str]:
-    """The attention the gateway console printed for the receipt's job id, and where it was read (B19a 7).
+def _loader_note(lines: list[str], first_poll: int, end: int, family: str) -> tuple[str | None, str]:
+    """The H3 loader's own line (``h3_fasth3_omni: transformer (attention vsa, ...)``, engine_bridge.py ``load_note``) for ``family``.
+    Argon's rule (07:53): the line names the leg's family, and it is the LAST such line before the leg's first poll in the same
+    log (a warm worker loaded the pipeline for an earlier leg). A cold load prints it after the leg's first poll, so when no line
+    precedes the poll the first one inside the leg's own window (up to the next job's first line) is read and named as such."""
+    pat = re.compile(re.escape(family) + r"\s*:.*?\(attention\s*[:=]?\s*(" + "|".join(ATTENTION_WORDS) + r")\b", re.I)
+    for i in range(first_poll - 1, -1, -1):
+        m = pat.search(lines[i])
+        if m:
+            return m.group(1).lower(), f"loader line {i + 1}, before the leg's first poll at line {first_poll + 1}: {lines[i].strip()[:120]}"
+    for i in range(first_poll, end):
+        m = pat.search(lines[i])
+        if m:
+            return m.group(1).lower(), f"loader line {i + 1}, inside the leg's window (a cold load; the first poll is line {first_poll + 1}): {lines[i].strip()[:120]}"
+    return None, ""
 
-    The window is the console from the first line that names the job to the first line that names a different job; the
-    first ``attention <mode>`` in it is the answer. (None, why) when there is no log, no job id, no job line or no line."""
+
+def console_attention(ctx: GateContext, d: dict, family: str | None = None) -> tuple[str | None, str]:
+    """The attention the gateway console printed for the receipt's job id, and where it was read (B19a 7, Argon 07:53).
+
+    Two readings, in this order: for an ``h3_*`` family the loader's own ``<family>: transformer (attention <mode>...)`` line
+    (:func:`_loader_note`); otherwise (and for H3 when no loader line is found) the first ``attention <mode>`` between the leg's
+    first console line and the first line that names a different job. (None, why) when there is no log, no job id, no job line
+    or no line; the position of the line read goes in the second field so the verdict prints it."""
     text, why = console_text(ctx)
     if text is None:
         return None, why
@@ -333,14 +352,23 @@ def console_attention(ctx: GateContext, d: dict) -> tuple[str | None, str]:
     start = next((i for i, ln in enumerate(lines) if job_id in ln), None)
     if start is None:
         return None, f"the console log never names {job_id}"
-    for i in range(start, len(lines)):
-        others = [m for m in _JOB_RE.findall(lines[i]) if m != job_id]
-        if i > start and others:
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if any(m != job_id for m in _JOB_RE.findall(lines[i])):
+            end = i
             break
+    if family and str(family).startswith("h3_"):
+        val, where = _loader_note(lines, start, end, str(family))
+        if val:
+            return val, where
+    for i in range(start, end):
+        loader = re.match(r"^\W*(?:\[[^\]]*\]\s*)?(\w+_\w+)\s*:\s*transformer", lines[i].strip())
+        if loader and family and loader.group(1) != str(family):
+            continue                                   # another family's loader line is not this leg's attention
         m = _ATTN_RE.search(lines[i])
         if m:
             return m.group(1).lower(), f"console line {i + 1}: {lines[i].strip()[:120]}"
-    return None, f"no attention line between {job_id}'s first console line ({start + 1}) and the next job's"
+    return None, f"no attention line for {family or 'the leg'} before the first poll of {job_id} (line {start + 1}) or inside its window"
 
 
 def attention_unshown(criteria: list[Criterion]) -> list[str]:
@@ -441,7 +469,7 @@ def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | Non
     attn = rget(d, "result.attention_resolved") or (rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None)
     attn_src, attn_why = ("the receipt", "") if attn else (None, "")
     if not attn:
-        attn, attn_why = console_attention(ctx, d)
+        attn, attn_why = console_attention(ctx, d, family)
         attn_src = "the gateway console" if attn else None
     carried = {"family": rget(d, "result.family"), "execution_mode": rget(d, "result.execution_mode") or d.get("execution_mode"),
                "attention": attn,

@@ -88,6 +88,18 @@ def _console_lines(attention_line=True, misplaced=False):
     return lines
 
 
+def _h3_lines(note="h3_fl2va: transformer (attention veda)", where="before"):
+    """A console for a legacy H3 leg: a loader line before the leg's first poll (a warm worker), inside its window (a cold load), or for another family."""
+    poll = "INFO:     127.0.0.1:14686 - \"GET /api/v1/jobs/zethus_job_w4_h3_text HTTP/1.1\" 200 OK"
+    other = "INFO:     127.0.0.1:14690 - \"GET /api/v1/jobs/zethus_job_w4_other HTTP/1.1\" 200 OK"
+    note_line = f"[probe +   3.1s] {note}"
+    if where == "before":
+        return [note_line, poll, "INFO: more", other]
+    if where == "inside":
+        return [poll, note_line, "INFO: more", other]
+    return [poll, "INFO: more", other, note_line]                      # after the next job's id: not this leg's
+
+
 def _world(clips, mutate=None):
     jobs = [bf.job("w4_ltx_text", "ltx25_distilled", "G3/G5", frames=12, res="64x48"),
             bf.job("w4_h3_text", "h3_fl2va", "G3/G5", frames=12, res="64x48"),
@@ -144,6 +156,13 @@ def _build():
     def no_tree(jobs, rc, c):
         rc["qwen"]["data"].pop("tree_sha")
 
+    def h3_legacy(where="before", note="h3_fl2va: transformer (attention veda)"):
+        def m(jobs, rc, c, con):
+            rc["h3"] = bf.gen(jobs[1], c, mode="legacy", attention=None)
+            qwen_lines = [ln for ln in _console_lines() if "w4_other" not in ln]
+            con["lines"] = _h3_lines(note, where) + qwen_lines
+        return m
+
     def no_console_line(jobs, rc, c, con):
         con["lines"] = _console_lines(attention_line=False)
 
@@ -184,6 +203,14 @@ def _build():
              description="freeze.json names no console_log: the attention cannot be shown"),
         base(name="no_receipt_attention_line_belongs_to_the_next_job", receipts=_world(clips, misplaced_line), expected_verdict="NO RECEIPT",
              description="the only attention line sits after another job's id: it is not this leg's"),
+        base(name="green_h3_legacy_attention_from_the_loader_line_before_the_poll", receipts=_world(clips, h3_legacy("before")), expected_verdict="GREEN",
+             description="a legacy H3 leg: the loader line for h3_fl2va (attention veda) precedes the leg's first poll; the judge prints the line and its position"),
+        base(name="green_h3_legacy_attention_from_a_cold_load_inside_the_window", receipts=_world(clips, h3_legacy("inside")), expected_verdict="GREEN",
+             description="the loader line prints after the leg's first poll (a cold load) and before the next job's: read and named as inside the window"),
+        base(name="no_receipt_h3_loader_line_names_another_family", receipts=_world(clips, h3_legacy("before", "h3_fasth3_omni: transformer (attention vsa)")), expected_verdict="NO RECEIPT",
+             description="the only loader line is FastH3's: it does not name this leg's family"),
+        base(name="no_receipt_h3_loader_line_belongs_to_the_next_job", receipts=_world(clips, h3_legacy("after")), expected_verdict="NO RECEIPT",
+             description="the loader line sits after another job's id: not this leg's"),
         base(name="no_receipt_tree_sha_not_carried", receipts=_world(clips, no_tree), expected_verdict="NO RECEIPT",
              description="a receipt with no tree sha and no session receipt naming it"),
     ]

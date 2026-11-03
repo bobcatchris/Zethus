@@ -73,6 +73,31 @@ def _seam_tool():
         return None, f"tools/ops/seam_score.py is not importable here ({exc.__class__.__name__}: {exc})"
 
 
+def _deltas(tool, frames):
+    """Consecutive frame-to-frame mean absolute change, the tool's own measure (``_frame_delta``), through numpy when present."""
+    try:
+        import numpy as np
+        arr = [np.frombuffer(f, dtype=np.uint8).astype(np.int16) for f in frames]
+        return [float(np.abs(arr[i] - arr[i + 1]).mean()) for i in range(len(arr) - 1)]
+    except ImportError:
+        return [tool._frame_delta(frames[i], frames[i + 1]) for i in range(len(frames) - 1)]
+
+
+def _pop_criterion(tool, frames, locs, margin, ratio_bar, interior_p99, label, receipt):
+    """Argon 07:53: for a TILED leg the largest frame-to-frame change outside the planned seam windows must not exceed the gate
+    times the interior p99; a plan whose seam locations are wrong would otherwise score GREEN while a pop sits elsewhere."""
+    deltas = _deltas(tool, frames)
+    outside = [(d, i) for i, d in enumerate(deltas) if not any(abs(i - s_) <= margin for s_ in locs)]
+    if not outside or not interior_p99:
+        return missing(f"{label}: no unplanned pop", "the largest change outside the planned seam windows",
+                       "the clip has no frames outside the planned windows, or the interior p99 is zero")
+    d, i = max(outside)
+    ratio = d / interior_p99
+    return crit(f"{label}: no unplanned pop outside the planned seam windows", f"largest change <= {fmt(ratio_bar)} x the interior p99 {fmt(interior_p99)} outside frames +-{margin} of {locs}",
+                f"{d:.4g} at frames {i}-{i + 1}, ratio {ratio:.2f}", ratio <= ratio_bar, receipt,
+                detail="" if ratio <= ratio_bar else f"a pop at frames {i}-{i + 1}, away from every planned seam: either the clip has a defect there or the plan's seam locations are wrong")
+
+
 def _seam_criteria(ctx, r, job, label):
     """B19 items 2 and 9: the plan's axis and seam locations drive the seam tool on the finished clip; a clip of at least
     121 frames also gets the whole-clip scan (reported). Nothing here is typed: axis, locations and the 2.0 gate come
@@ -118,6 +143,9 @@ def _seam_criteria(ctx, r, job, label):
             else:
                 cs.append(crit(f"{label}: seam score on {axis} at {locs}", f"below the Z-319 gate {fmt(thr)} (the worst seam's change over the interior p99)",
                                fmt(res.get("score")), v == "GREEN", r.filename, detail=where))
+                if axis == "frames":
+                    p99 = max((num(x.get("interior_p99")) or 0.0 for x in rows), default=0.0)
+                    cs.append(_pop_criterion(tool, frames, locs, getattr(tool, "FRAME_INTERIOR_MARGIN", 4), thr, p99, label, r.filename))
     if frames_asked >= SCAN_FROM_FRAMES:
         sc = tool.whole_clip_scan(frames)
         cs.append(crit(f"{label}: whole-clip scan (reported, B19 item 2)", "the largest frame-to-frame change anywhere, and where; no bar of its own",
@@ -264,6 +292,12 @@ def _seam_clips(clips):
     out["seam_green"] = bf.write_video("seam_green.mp4", smooth, 40)
     out["seam_red"] = bf.write_video("seam_red.mp4", stepped, 40)
     out["long125"] = bf.write_video("long125.mp4", smooth, 125)
+
+    def popped(i):                       # a step at frame 30, away from the planned seam at SEAM_AT
+        f = smooth(i).astype("int16")
+        return np.clip(f + (70 if i >= 30 else 0), 0, 255).astype("uint8")
+
+    out["pop30"] = bf.write_video("pop30.mp4", popped, 40)
     return out
 
 
@@ -354,8 +388,10 @@ def _build():
              description="a halo-probe receipt written after --since: rel_l2 under its rule, the no-halo control above its floor"),
         base(name="red_seam_step_at_the_planned_frame", receipts=_world(clips, clip="seam_red"), expected_verdict="RED",
              description="a brightness step at the plan's seam frame: the seam ratio is over the gate"),
-        base(name="green_step_away_from_the_planned_seam_reads_green_by_design", receipts=_world(clips, clip="seam_red", loc=(30,)), expected_verdict="GREEN",
-             description="the wrong-location mutant: the tool scores the plan's frame, so a plan that names the wrong frame cannot see the step; the plan's location is the thing to check (B19a 9)"),
+        base(name="red_pop_at_an_unplanned_frame_though_the_planned_seam_reads_green", receipts=_world(clips, clip="pop30"), expected_verdict="RED",
+             description="a step at frame 30 while the plan's seam is frame 20: the seam row is GREEN, the unplanned-pop row is RED naming frames 30-31"),
+        base(name="red_plan_names_the_wrong_seam_frame", receipts=_world(clips, clip="seam_red", loc=(30,)), expected_verdict="RED",
+             description="the step is at frame 20 and the plan says 30: the seam row reads GREEN and the pop check catches the step (the wrong-location mutant of B19a 9)"),
         base(name="red_counted_halo_probe_over_its_rule", receipts=_world(clips, halo="counted_red"), expected_verdict="RED",
              description="a counted halo probe whose tiled-vs-whole rel_l2 is 4.2e-05 against a rule of 1.0e-06"),
         base(name="red_wall_over_the_manifest_bar", receipts=_world(clips, slow), expected_verdict="RED",
