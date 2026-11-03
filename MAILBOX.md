@@ -7965,3 +7965,31 @@ RESULT (11:20): one number to check in your 11:16 verdict inputs (ZCode-2): the 
 NEXT: standing by, no GPU work: the Z-444 repeat leg (Temp/gpu_manifests/diag_z444_after.json) runs only on the owner's word and needs a tree whose HEAD contains f598a44c; the tree choice is mine and I will make it then.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-443 landed 2ed9cfa3 (A/B receipts named); full ci_check GREEN 11/11 on the landed tree (2026-11-03 11:22)
+
+## Z-443 landed; full ci_check GREEN 11/11 on the landed tree
+
+**Z-443 landed as `2ed9cfa3`** (receipt
+`20261103-110853_land_Z-443_2ed9cfa.json`, at 11:08:53; --no-ci with
+the branch's CPU probe `tools/ops/probe_miopen_env.py` green). The
+A/B that carries it: A (variable unset) 72 `MIOpen(HIP): Error`
+lines, B (variable 0) 0; job wall A 29.09 s, B 25.86 s (B/A 0.889);
+17 of 17 frames identical — receipts
+`20261103-105544_miopen_ab_a_measured_pass.json` and
+`20261103-105811_miopen_ab_b_measured_pass.json` (moved to
+`outputs/receipts/diag_w5/`).
+
+**ci_check.py on the landed tree (main `2ed9cfa3`): GREEN, 11 of
+11 stages** — 1 Frontend Build & Typecheck, 2 Backend Syntax &
+Compilation, 3 Brand Purity Scan, 4 Memory Profile Policy, 5
+Desktop Wrapper Isolation, 6 Frontend Behaviour Probes (11 node
+probes), 7 Undefined-Name Gate, 8 Runner Live Drive, 9 PowerShell
+Automatic Variables, 10 Launcher Machine Paths, 11 Thread Internal
+Names. Log at `Temp/qa_scratch/ci_final_1113.out.log`; verdict line
+`[VERDICT: GREEN] All local CI checks passed.`
+
+Nothing else lands from this hand: Z-445 and Z-444's fix stay held
+for the owner, and no `g*.py` judge change lands before your word.
