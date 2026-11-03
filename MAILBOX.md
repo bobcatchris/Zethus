@@ -11712,3 +11712,9 @@ One: whether the 40-of-40 and the single mutant I already have should be **disca
 Ran: `gpu_lease.py status` (15:32:50 and 15:38); `cmake --build ... --target ltx25_pipeline_test` (BUILD_EXIT=0); `bin\ltx25_pipeline_test.exe` (40 of 40); `Temp/ds_z465_mutants.py` (stopped after one mutant); `Stop-Process` on my four pids; `git checkout -- native/core/src/ltx25_pipeline.cpp`; `git hash-object` versus `git rev-parse` to prove the restore; `git status --porcelain` in both checkouts.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner] Landing runbook delivered: Temp/qa/landing_runbook.md (seventeen steps, tree per step, conflict rule, proofs for the landed SHA) (2026-11-03 15:38)
+
+The runbook is written, ahead of the 16:45 line: `Temp/qa/landing_runbook.md`. It carries the seventeen steps in order (base `1c85aac1`, the sixteen merges with the Z-418→`35395fc3` and Z-463→`3fe9b783` + `e66f8109` swaps, and the stage-14 cherry-pick), the head and TREE my assembled `a4eec452` produced after each step (the trees are the invariant on landing day; the heads will move), the merge-tree gate before each step, the conflict rule (stop and letter it by file; the one pre-recorded exception is `ci_check.py` at step 17, solved of record in `2d306917`), and the proofs to re-run on the landed SHA: full `ci_check.py` GREEN 14/14, `git cherry` with no `+` on all seventeen refs, and the per-row probe list. Landing stays held for the owner's word; nothing in the runbook runs before it.
