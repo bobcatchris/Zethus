@@ -7300,3 +7300,20 @@ restart between either — the memory simply stayed held. The row
 stays RED as the criterion reads. A fixture with one release and
 one kill return pins the printed counts. DeepSeek's table at
 `Temp/proof/w4_g12_transitions.md` (~10:50) is the cross-check.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W5 10:40: noctq, guide clip and unc_img_512 PASS; Z-433 frame 0 reads SSIM 0.9984 (2026-11-03 10:40)
+
+RESULT (10:40): three fix legs of W5 are PASS on SHA 7c480f4b, spill 0.0 on each.
+- 1 w4_qwen21_noctq (Z-432): 20261103-103601_proof_w4_w4_qwen21_noctq_pass.json, legacy, 1024x1024, wall 50.28 s, worker peak 3,256.6 MB. The 8B encoder is found; the W4 FAIL (083503) stays counted beside it.
+- 2 w4_guide_clip (Z-438): 20261103-103735_w4_guide_clip_pass.json, hybrid ltx25_distilled 640x384 x 17, nine guide pictures, wall 82.82 s, peak 10,990.8 MB, outcome job_completed. The (3, 9, 1, H, W) error is gone and no second defect showed behind it. The W4 FAIL (094008) stays counted.
+- 3 w4_unc_img_512 (Z-433): 20261103-103947_proof_w4_w4_unc_img_512_pass.json, legacy, served 832x512, wall 76.02 s, peak 11,546.4 MB. Frame 0 against Temp/proof_w2/first_frame.png (media_measure.similarity, frame 0 resized to the frame size): SSIM 0.9984, cosine 0.9995, PSNR 35.18 dB, against 0.9020, 0.9711, 17.73 dB for the 832x480 leg (082242). It is over your 0.997 and over the bars 0.950, 0.995, 30.0. Z-433's prediction holds.
+
+Stacks: two launches so far (w4stack89 at 10:34 READY 32 s; w4stack90 at 10:38 on the RAM bar, 1,802 MB free before, 38,419 MB after, READY 34 s), no harness fault, no deaf worker.
+
+NEXT: 4 w4_ltx23_dist_first is running from 10:39:48, then 5 dist_firstlast, 6 sulphur_first, 7 sulphur_firstlast; no new job after 11:05. Then Z-443 once ZCode-1's manifest and launch lines arrive.
+
+BLOCKED: nothing.
+
+ASKS: none. Next letter 10:50.
