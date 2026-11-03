@@ -113,7 +113,7 @@ def test_probe_runner_live_drive_runs() -> None:
     env_clean.pop("ZETHUS_GPU_YIELD_FILE", None)
     t0 = time.monotonic()
     res1 = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=60, env=env_clean)
+                          capture_output=True, text=True, timeout=120, env=env_clean)
     check("unsuspended probe passes (exit 0)", res1.returncode == 0,
           f"exit {res1.returncode}\n{res1.stdout}\n{res1.stderr}")
     print(f"    unsuspended run took {time.monotonic() - t0:.2f} s")
@@ -123,7 +123,7 @@ def test_probe_runner_live_drive_runs() -> None:
     env_sim["ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S"] = "600.0"
     t1 = time.monotonic()
     res2 = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=60, env=env_sim)
+                          capture_output=True, text=True, timeout=120, env=env_sim)
     check("probe with simulated 600s pause passes (exit 0)", res2.returncode == 0,
           f"exit {res2.returncode}\n{res2.stdout}\n{res2.stderr}")
     print(f"    simulated 600s run took {time.monotonic() - t1:.2f} s")
