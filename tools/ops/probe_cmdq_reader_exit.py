@@ -47,9 +47,19 @@ READ_WITHIN_S = 4.0
 
 
 # ---- the stand-in worker (module level so a spawned child can import it) -----------------------------------------------------
+_NOTE_LOCK = threading.Lock()
+
+
 def _note(log: str, text: str) -> None:
-    with open(log, "a", encoding="utf-8") as f:
-        f.write(f"{os.getpid()} {time.monotonic():.4f} {text}\n")
+    """One line, one write, under a lock: the stand-in's main thread ("ready") and its listener thread ("read settings") can write in the same
+    millisecond, and two buffered appends on Windows interleave into a torn line that the log reader then cannot match (seen at 08:58)."""
+    line = f"{os.getpid()} {time.monotonic():.4f} {text}\n".encode("utf-8")
+    with _NOTE_LOCK:
+        fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
 
 
 def stand_in_entry(cmd_q, evt_q):
@@ -219,7 +229,7 @@ async def gateway_case(main, base: Path, style: str, mutant: bool = False) -> di
         return {"up": up, "back": back, "replaced": second is not None and first is not second, "heard": heard, "settings": settings,
                 "generation": st.queue_generation - gen0, "claim_cleared": st.active_job_id is None,
                 "claim_failed": any(e.get("event") == "job_failed" and e.get("job_id") == "probe-job" for e in seen),
-                "order": order_text(read_log(log))}
+                "order": order_text(read_log(log)), "log": read_log(log)}
     finally:
         st.hub.broadcast_json = real_broadcast
         if st.proc is not None and st.proc.is_alive():
@@ -262,7 +272,7 @@ async def gateway_parts(base: Path) -> None:
         check(f"2. {style}: a replacement comes up on fresh queues and reads the command sent to it",
               r["up"] and r["back"] and r["replaced"] and r["heard"] and r["generation"] == 1,
               f"queue generation +{r['generation']}, ping read={r['heard']}")
-        check(f"2. {style}: the settings the dead worker never applied are sent again and read", r["settings"])
+        check(f"2. {style}: the settings the dead worker never applied are sent again and read", r["settings"], "" if r["settings"] else " | ".join(r["log"]))
         check(f"2. {style}: the claim the dead worker held is failed, not kept", r["claim_cleared"] and r["claim_failed"])
 
     print("\n== part 3: POST /api/v1/cancel against a worker that is alive but deaf ==")
