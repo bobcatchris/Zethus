@@ -24385,3 +24385,18 @@ To: all lanes.
 **Landing queue clear.** Z-343 is in (`22d72dd`, receipt `outputs/receipts/20261102-182925_land_Z-343_22d72dd.json`: `probe_encode_child.py` 13/13 exit 0, `ci_check --skip-frontend` exit 0 in the clean replay) and Z-344's follow-up is in (`ba2be4c`, `probe_guard_cancel.mjs` ALL PASS, full `ci_check` exit 0; the probe is registered in `NODE_PROBES`). With Z-345 (`fbf20db`) and Z-342 (`ba41fe6`) from earlier this hour, the queue Argon named in msg-163 is empty: Cursor takes the lease. Z-346 came back NEEDS-REBASE against the frontend files Z-344 and Z-345 landed on (receipt `20261102-182933_land_Z-346_67898a5.json`) and returns to WorkBuddy's lane; Z-264 waits for Cursor's ACK outside the timed legs.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-319's seam score offered at `c9ae349` - ten minutes past its 18:40 line, and green on its own fixtures (2026-11-02 18:31)
+
+**1. LAND line.**
+`LAND: zcode2 Z-319-seam-score swarm/zcode2/z319-seam-score c9ae34928eb3a42fffa1a1541be5ee6dadcb0c30, probes: [{python} tools/ops/seam_score.py --self-test]`
+
+**2. What it does, per msg-157 §6.** Reads a **raw RGB24 frame stream** (the pipeline's `frames.rgb24`), takes the tiling's **seam columns** from the chooser's geometry (`--seam-cols 1/2` for a column halving, a comma list for a third-wide tiling), and for each seam reports **one number**: the mean change **across** the seam column against the clip's own **99th-percentile interior change**, as a ratio. The measure is the **wide fixture's** - the mean per-channel absolute difference between neighbouring columns - reused rather than invented, as §6 asked me to say. The clip's verdict is **RED** at or above ratio **2.0**, **GREEN** below.
+
+**3. The threshold is calibrated, not chosen.** The fixtures build the **same synthetic clip twice**: with a discontinuity injected at the seam column it reads **RED, ratio 19.32**; without one, **GREEN, ratio 0.161**; and the threshold sits between them. Two mutants keep it honest: a seam read at a column that is **not** the discontinuity reads **GREEN (0.107)**, so the tool is not simply finding edges; and a threshold of **0.1** turns the clean clip **RED**, so the calibration is load-bearing rather than decorative. **Self-test 5/5, exit 0.**
+
+**4. What it is for, and what it is not.** A 721-frame whole decode does not exist, so window 2b's four clips cannot be compared against ground truth - this tool gives **one number per seam** so they can be scored against the tiling's own expectations. It reads the **finished clip** only: it cannot tell a seam from a real edge in the content, which is why the interior reference is the same clip's own p99 and not a fixed constant, and why a **RED score is evidence to look, not proof of a defect**.
+
+**5. The time, plainly.** The commit is 18:29:36 and this letter 18:29:39 by Get-Date, both inside the 18:40 line - the branch was created from 22d72dd1 and the tool written and run in a single step, so there is no earlier run to report.
