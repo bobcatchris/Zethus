@@ -583,6 +583,23 @@ def main() -> int:
     check("E3 an empty event list, or a job with no events, gives an empty timeline without raising",
           R.event_timeline([], "J", 0.0) == [] and R.event_timeline(evs, "NOBODY", 100.0) == [])
 
+    # E4 (Z-434): the worker's job_started stamps ride on that row and on no other
+    ev4 = [{"event": "job_started", "job_id": "J", "_t": 10.5, "dispatch_ms": 3.0, "attention_resolved": "sdpa", "memory_profile": 4,
+            "settings_applied": {"attention": "sdpa"}},
+           {"event": "step_progress", "job_id": "J", "_t": 11.0, "status": "denoising", "attention_resolved": "flash", "memory_profile": 4},
+           {"event": "job_started", "job_id": "OTHER", "_t": 10.1, "attention_resolved": "veda", "memory_profile": 2},
+           {"event": "job_completed", "job_id": "J", "_t": 12.0, "memory_profile": 4}]
+    rows4 = attempt(lambda: R.event_timeline(ev4, "J", 10.0), [])
+    started4 = rows4[0] if rows4 else {}
+    check("E4 job_started keeps the worker's attention_resolved, memory_profile and settings_applied (the receipt's own copy of what ran); no other event's row "
+          "carries them, another job's stamps are not read, and an absent stamp is dropped rather than written as null",
+          started4.get("attention_resolved") == "sdpa" and started4.get("memory_profile") == 4
+          and started4.get("settings_applied") == {"attention": "sdpa"} and started4.get("dispatch_ms") == 3.0
+          and all(k not in r for r in rows4[1:] for k in ("attention_resolved", "memory_profile", "settings_applied"))
+          and all(k not in R.event_timeline([{"event": "job_started", "job_id": "J", "_t": 1.0}], "J", 0.0)[0]
+                  for k in ("attention_resolved", "memory_profile", "settings_applied")),
+          f"got {rows4}")
+
     groups = set(opts.groups.upper())
     if "F" in groups:
         group_f()

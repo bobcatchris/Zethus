@@ -198,6 +198,42 @@ def _build():
         con["lines"] = (["[probe +   3.1s] h3_fl2va: transformer (attention sdpa)", poll, "[probe +  44.0s] h3_fl2va: transformer (attention sage)"]
                         + [ln for ln in _console_lines() if "w4_other" not in ln])
 
+    def _legacy_qwen_without_attention(jobs, rc, c, con, **over):
+        # the legacy receipt carries no attention_resolved; the console never printed one for it either
+        rc["qwen"] = bf.gen(jobs[2], c, mode="legacy", audio=False, attention=None, **over)
+        con["lines"] = _console_lines(attention_line=False)
+
+    def timeline_copy(jobs, rc, c, con):
+        _legacy_qwen_without_attention(jobs, rc, c, con, timeline=[
+            {"event": "job_started", "first_s": 0.17, "last_s": 0.17, "n": 1, "dispatch_ms": 83.3, "attention_resolved": "sdpa", "memory_profile": 4}])
+
+    def _later_leg(jobs, rc, c, **over):
+        # the same family at another shape (so it is no manifest leg of its own), later, counted, on the same tree
+        later = bf.job("w4_qwen_later", "qwen21_turbo", "G3", frames=1, res="96x64")
+        rc["qwen_later"] = bf.gen(later, c, stamp="2026-11-03T08:40:00Z", mode="legacy", audio=False, attention="sdpa", **over)
+        return later
+
+    def later_default_leg(jobs, rc, c, con):
+        _legacy_qwen_without_attention(jobs, rc, c, con)
+        _later_leg(jobs, rc, c)
+
+    def later_leg_followed_a_settings_put(jobs, rc, c, con):
+        _legacy_qwen_without_attention(jobs, rc, c, con)
+        later = _later_leg(jobs, rc, c)
+        rc["put"] = bf.settings_put(rc["qwen_later"]["data"]["job_id"])
+
+    def later_leg_on_another_tree(jobs, rc, c, con):
+        _legacy_qwen_without_attention(jobs, rc, c, con)
+        _later_leg(jobs, rc, c, tree_sha="b" * 40)
+
+    def override_leg_with_the_sweep_body(jobs, rc, c):
+        # w4_g9_profile2_h3 has w4_h3_text's body and ran later under memory_profile 2 after a settings PUT: it must not stand in for the sweep leg
+        rc["h3_override"] = bf.gen(jobs[1], c, stamp="2026-11-03T08:40:00Z", name="20261103-084000_w4_g9_profile2_h3_pass.json", profile=2, job_id="zethus_job_g9_profile2_h3")
+        rc["put"] = bf.settings_put("zethus_job_g9_profile2_h3")
+
+    def no_stamp_anywhere(jobs, rc, c, con):
+        _legacy_qwen_without_attention(jobs, rc, c, con)
+
     def no_console_line(jobs, rc, c, con):
         con["lines"] = _console_lines(attention_line=False)
 
@@ -212,6 +248,20 @@ def _build():
 
     base = lambda **kw: dict(since=bf.FREEZE, **kw)
     return [
+        base(name="green_legacy_attention_from_the_receipts_job_started_timeline_row", receipts=_world(clips, timeline_copy), expected_verdict="GREEN",
+             expected_text=["attention read from the receipt's timeline (job_started)"], forbidden_text=["gateway console"],
+             description="a legacy receipt with no attention in result and a console with no line for it: the timeline copy of the worker's job_started stamp names sdpa (Z-434)"),
+        base(name="green_legacy_attention_from_a_later_counted_pass_on_the_same_tree", receipts=_world(clips, later_default_leg), expected_verdict="GREEN",
+             expected_text=["a later counted PASS of qwen21_turbo on the same tree under default settings", "20261103-084000_proof_w4_w4_qwen_later_pass.json"],
+             description="no stamp in the receipt or its timeline and no console line: the same family's later counted PASS under default settings on the same tree says sdpa, and the criterion names that file"),
+        base(name="no_receipt_a_later_leg_that_followed_a_settings_put_is_not_default_settings", receipts=_world(clips, later_leg_followed_a_settings_put), expected_verdict="NO RECEIPT",
+             expected_text=["no later counted PASS of qwen21_turbo"], description="the only later leg ran after a settings PUT (an override): its attention is not the default"),
+        base(name="no_receipt_a_later_leg_on_another_tree_is_not_this_tree", receipts=_world(clips, later_leg_on_another_tree), expected_verdict="NO RECEIPT",
+             expected_text=["no later counted PASS of qwen21_turbo"], description="the later leg carries another tree sha"),
+        base(name="no_receipt_no_stamp_anywhere_names_every_place_looked", receipts=_world(clips, no_stamp_anywhere), expected_verdict="NO RECEIPT",
+             expected_text=["neither the receipt nor its timeline carries it"], description="no result field, no timeline stamp, no later leg, no console line"),
+        base(name="green_a_later_override_leg_with_the_sweep_legs_body_does_not_replace_it", receipts=_world(clips, override_leg_with_the_sweep_body), expected_verdict="GREEN",
+             forbidden_text=["memory_profile 2", "w4_g9_profile2_h3"], description="the real 09:02 case: the G9 profile-2 H3 leg (same body, later, after a settings PUT) was read as the h3_fl2va sweep leg"),
         base(name="green_every_family", receipts=_world(clips), expected_verdict="GREEN",
              description="three runnable families, each with a counted receipt inside every bar"),
         base(name="red_spill_flipped", receipts=_world(clips, red_spill), expected_verdict="RED",

@@ -788,7 +788,7 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
 
     One row per distinct (event, status, phase): the first and last offset and how many arrived, ordered by first
     appearance. The worker's own ``dispatch_ms`` (gateway-to-worker queue time) rides on the ``job_started`` row, since
-    no other receipt field keeps it. This is what lets a receipt split its own end to end without a second run."""
+    no other receipt field keeps it, and so do the worker's ``attention_resolved``, ``memory_profile`` and ``settings_applied`` stamps (Z-434). This is what lets a receipt split its own end to end without a second run."""
     rows: dict[tuple, dict] = {}
     for e in events:
         stamp = e.get("_t")
@@ -801,8 +801,14 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
             row = rows[key] = {"event": key[0], "status": key[1], "phase": key[2], "first_s": offset, "last_s": offset, "n": 0}
         row["last_s"] = offset
         row["n"] += 1
-        if e.get("event") == "job_started" and isinstance(e.get("dispatch_ms"), (int, float)):
-            row["dispatch_ms"] = e["dispatch_ms"]
+        if e.get("event") == "job_started":
+            if isinstance(e.get("dispatch_ms"), (int, float)):
+                row["dispatch_ms"] = e["dispatch_ms"]
+            # Z-434: what the worker stamped on the job's first event (worker.py line 1219, Z-132; Worker.emit adds memory_profile to every
+            # event). The proof judges read these so a legacy receipt can say which attention and profile ran without the gateway console.
+            for field in ("attention_resolved", "memory_profile", "settings_applied"):
+                if e.get(field) not in (None, "", {}):
+                    row[field] = e[field]
     ordered = sorted(rows.values(), key=lambda r: (r["first_s"], str(r["event"])))
     return [{k: v for k, v in r.items() if v is not None} for r in ordered]
 

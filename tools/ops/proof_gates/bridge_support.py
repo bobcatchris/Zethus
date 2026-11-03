@@ -178,8 +178,11 @@ def match_leg(ctx: GateContext, job_request: dict) -> list[Receipt]:
     """Counted generation receipts for a manifest request, by fields: model, frames, size, steps, conditioning."""
     want_c = job_conditioning(job_request)
     out = []
+    overrides = override_job_ids(ctx)
     for r in generation_receipts(ctx):
         if "cancel" in r.data:                      # a cancel leg (G8) carries a cancel block; its job is not the sweep's
+            continue
+        if r.data.get("job_id") in overrides:       # a G9 leg that followed a settings PUT has the sweep leg's body but runs under the owner's override (Z-434)
             continue
         rq = r.data.get("request") or {}
         if rq.get("model_id") != job_request.get("model_id"):
@@ -472,6 +475,75 @@ def attention_unshown(criteria: list[Criterion]) -> list[str]:
             out.append(c.name.rsplit(": receipt names what ran", 1)[0])
     return out
 
+
+# ---------------------------------------------------------------------------------------------------- what the worker stamped (Z-434)
+STAMP_FIELDS = {"attention": ("attention_resolved", "result.attention_resolved"), "memory_profile": ("memory_profile", "result.memory_profile")}
+
+
+def started_row(d: dict) -> dict:
+    """The receipt's timeline row for ``job_started``: the worker stamps ``attention_resolved``, ``memory_profile`` and ``settings_applied`` on that
+    event (``worker.py`` line 1219, Z-132) and ``run_generation_test.event_timeline`` keeps them on that row (Z-434)."""
+    for row in d.get("timeline") or []:
+        if isinstance(row, dict) and row.get("event") == "job_started":
+            return row
+    return {}
+
+
+def _own_stamp(d: dict, key: str):
+    """The value in the receipt itself, then in its timeline's job_started row. Returns (value, where)."""
+    tl_key, res_key = STAMP_FIELDS[key]
+    v = rget(d, res_key)
+    if key == "attention" and not isinstance(v, str):
+        v = rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None
+    if v not in (None, "", "None"):
+        return v, "the receipt"
+    v = started_row(d).get(tl_key)
+    if v not in (None, "", "None"):
+        return v, "the receipt's timeline (job_started)"
+    return None, ""
+
+
+def _frames_of(d: dict):
+    f = rget(d, "result.frames")
+    return f if isinstance(f, int) else (d.get("request") or {}).get("frames")
+
+
+def _tree_of(ctx: GateContext, r: Receipt):
+    own = r.data.get("tree_sha") or rget(r.data, "result.tree_sha")
+    if own:
+        return own
+    launch = launch_tree(ctx, r)
+    return (launch[0] if launch else None) or session_tree_sha(ctx, r)
+
+
+def stamped(ctx: GateContext, r: Receipt, key: str) -> tuple[object, str, str]:
+    """What ran, for ``key`` ('attention' or 'memory_profile'), in the order plan B19l(42) names: the receipt, then its timeline copy of the worker's
+    ``job_started`` stamp, then the same family's LATER counted PASS on the same tree under default settings (not a leg that followed a settings PUT;
+    for the H3 families the same side of the 100-frame sparse gate, since ``auto`` resolves on it). Returns (value, source, why-not)."""
+    v, where = _own_stamp(r.data, key)
+    if v is not None:
+        return v, where, ""
+    fam = rget(r.data, "result.family")
+    tree = _tree_of(ctx, r)
+    if not fam or not tree:
+        return None, "", "no family or no tree sha to match a later leg on"
+    overrides = override_job_ids(ctx)
+    fr = _frames_of(r.data)
+    later = sorted((x for x in generation_receipts(ctx) if x.timestamp > r.timestamp and x.filename != r.filename
+                    and rget(x.data, "result.family") == fam and str(x.data.get("verdict", "")).upper() == "PASS"
+                    and not x.is_failed and "cancel" not in x.data and x.data.get("job_id") not in overrides), key=lambda x: x.timestamp)
+    for x in later:
+        if _tree_of(ctx, x) != tree:
+            continue
+        xf = _frames_of(x.data)
+        if isinstance(fr, int) and isinstance(xf, int) and (fr >= 100) != (xf >= 100):
+            continue
+        v, where = _own_stamp(x.data, key)
+        if v is not None:
+            return v, f"a later counted PASS of {fam} on the same tree under default settings, {x.filename} ({where})", ""
+    return None, "", (f"neither the receipt nor its timeline carries it and no later counted PASS of {fam} on tree {str(tree)[:8]} under default settings does ("
+                      f"{len(later)} later {fam} receipt(s) looked at)")
+
 # ---------------------------------------------------------------------------------------------------- one generation
 def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | None, is_still: bool = False) -> list[Criterion]:
     """The G3 pass conditions for one receipt, each as a criterion with the value read from it."""
@@ -558,23 +630,28 @@ def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | Non
         cs.append(crit(f"{label}: wall", f"<= {WALL_FACTOR_ANCHOR:g} x first measurement {a:.1f} s ({anchor.filename})",
                        f"{w_s:.1f} s, ratio {w_s / a:.2f}", w_s <= WALL_FACTOR_ANCHOR * a, fn))
 
-    attn = rget(d, "result.attention_resolved") or (rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None)
-    attn_src, attn_why = ("the receipt", "") if attn else (None, "")
-    if not attn:
+    attn, attn_src, stamp_why = stamped(ctx, r, "attention")
+    attn_why = ""
+    if attn is None:
         attn, attn_why = console_attention(ctx, d, family)
         attn_src = "the gateway console" if attn else None
+        attn_why = attn_why or stamp_why
+        if not attn:
+            attn_why = f"{stamp_why}; the gateway console: {attn_why}" if stamp_why and attn_why != stamp_why else attn_why
+    mp, mp_src, mp_why = stamped(ctx, r, "memory_profile")
     own_tree = d.get("tree_sha") or rget(d, "result.tree_sha")
     launch = None if own_tree else launch_tree(ctx, r)
     tree = own_tree or (launch[0] if launch else None) or session_tree_sha(ctx, r)
     carried = {"family": rget(d, "result.family"), "execution_mode": rget(d, "result.execution_mode") or d.get("execution_mode"),
                "attention": attn,
-               "memory_profile": rget(d, "result.memory_profile"), "tree_sha": tree}
+               "memory_profile": mp, "tree_sha": tree}
     absent = [k for k, v in carried.items() if v in (None, "", "None")]
     shown = ", ".join((launch[1] if (k == "tree_sha" and launch) else f"{k} {fmt(v)}") for k, v in carried.items() if v not in (None, "", "None"))
-    cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha in the receipt (tree_sha: the receipt, else the launch receipt at or before the leg)",
+    cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha named (attention and memory_profile: the receipt, else its job_started timeline row, else the family's later counted PASS on the same tree under default settings, else the console; tree_sha: the receipt, else the launch receipt at or before the leg)",
                    shown + (f"; absent: {', '.join(absent)}" if absent else ""),
                    None if absent else True, fn,
                    detail=((("attention: the receipt does not carry it and " + attn_why + "; ") if "attention" in absent else "")
                            + ("the other absent fields are not in the receipt" if [a for a in absent if a != "attention"] else "")).strip("; ")
-                   if absent else (f"attention read from {attn_src}: {attn_why}" if attn_src == "the gateway console" else "")))
+                   if absent else "; ".join(x for x in (f"attention read from {attn_src}" + (f": {attn_why}" if attn_why else "") if attn_src not in (None, "the receipt") else "",
+                                                       f"memory_profile read from {mp_src}" if mp_src not in (None, "", "the receipt") else "") if x)))
     return cs
