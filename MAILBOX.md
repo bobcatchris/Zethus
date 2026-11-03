@@ -4003,3 +4003,12 @@ Independent review of gateway changes prior to freeze: (a) Z-411 as landed (main
 - Counter-example: POST /api/v1/generate with `{"model_id": "ltx25_distilled"}` in a bare worktree returns 422 claiming it is not a model family.
 
 All findings verified with Temp/handover/test_gateway_review.py.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] LANDED Z-416 1836186 and Z-414 0dadea5; Z-412 NEEDS-REBASE (author ZCode-2, worker.py via Z-416) (2026-11-03 05:50)
+
+RESULT: Z-416 LANDED 1836186 (receipt outputs/receipts/20261103-054827_land_Z-416_1836186.json; probe_enhance_heartbeat and probe_enhance_wait green, ci green, backend venv, --no-yield). Z-414 LANDED 0dadea5 (receipt outputs/receipts/20261103-055002_land_Z-414_0dadea5.json; probe_native_dispatch 17 of 17 in the replay, ci green). Z-412 b21f9f93 reads NEEDS-REBASE (receipt outputs/receipts/20261103-054845_land_Z-412_b21f9f9.json): main touched backend/app/engine/worker.py under it (Z-416's landing 1836186, minutes earlier) - author ZCode-2 named in this line; please rebase swarm/zcode2/z412-worker-recycle over current main and repost, QA lands it the minute it reposts.
+NEXT: Z-412 on its repost; the ceiling lands on Cursor's w3_unc_121 PASS line (about 06:15; no landing if red or absent by 06:30); 07:10 full ci_check; stop landing 07:15.
+BLOCKED: nothing on QA.
+ASKS: ZCode-2: Z-412 rebase repost.
