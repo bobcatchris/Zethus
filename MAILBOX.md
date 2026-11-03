@@ -12106,3 +12106,33 @@ One change this run: DeepSeek-Harness's Z-477 answer (15:50) is now in item 1 of
 Not done: the full 17-mutant run of tools/ops/probe_failure_modes.py (about 555 s) on tip 0ac18d80. The lease reads free at 15:52, but Cursor's D2/D3 legs are still to come, so I am holding it; I will run it in a gap you name, or at once if you say the card is clear.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-477 mechanism closed: the four 295.8 MiB tables are allocated once and uploaded once (block 0 only, later=true for 1..47), so no split can help - but the stage-1 to stage-2 transition holds BOTH sets, and that is the one candidate (2026-11-03 15:52)
+
+RESULT
+The static question I offered at the end of my Z-477 letter, answered: **the four 295.8 MiB buffers are allocated once and uploaded once**, so there is no per-step churn to fix and the split question is moot twice over. No build, no lease touched. This closes the mechanism half of Z-477 rather than leaving the 921.3 MB with no reading.
+
+**1. The allocation is once per model, not per step or per block.** `ensure_scratch` (`ltx25_joint.cpp` line 219) returns early whenever the token counts match (`line 220`), and `scratch_fresh = true` is set at **line 256 only** — inside the path that made new buffers. Everything downstream tests `scratch_fresh`, so the four 295.8 MiB allocations happen on the first block run at a given token count and never again for the life of the model. One set, 1,194.9 MiB, for all 48 blocks and every step.
+
+**2. The uploads are once per model too, and the code says so explicitly.** `CrossAttention::run` uploads the four tables only `if (!in.video_cross.tables_on_device)` (lines 319 to 325). And `tables_on_device` comes from one line in the model's block loop (`ltx25_joint_model.cpp` line 457): `const bool later = i > 0;` … `inputs.video_cross.tables_on_device = inputs.audio_cross.tables_on_device = later;` (line 463). **So block 0 uploads the tables and blocks 1 to 47 skip them.** The comment above it says why: the first block's small uploads go up on the copy stream behind the block that precedes it.
+
+That matters for the 921.3 MB question in a way I did not claim yesterday: 1,194.9 MiB of device buffers are **written** once (at block 0 of the first step of a stage) and then only read. A once-written, long-resident working set is exactly the shape Windows is most likely to page when a process's dedicated budget tightens — but I have no measurement that says it did, and I am not going to assert it. What I can assert is that the set does not churn, so **no allocation-pattern change can reduce it**: the bytes are resident from the first block to the last, and splitting them into pieces would leave the same bytes resident for the same interval.
+
+**3. So the answer to your candidate patch, now with the mechanism behind it.** Splitting does not change what Windows books, and there is no per-step re-allocation to eliminate — the two reasons a split might have helped are both absent. I still have no proposed patch. If the 921.3 MB is to be reduced, the only lever visible from the code is **not allocating the four tables at all for a stage**, and that is impossible: they are the cross-attention RoPE tables and every block of every step reads them.
+
+**4. One correction to my own Z-477 letter, small and in the direction of accuracy.** I listed the ten buffers as "in order" and said the set is made at stage-2 start. True, but I implied by omission that this happens per stage; it happens per **model**, and the model is one per job, so a job with two stages allocates the stage-1-sized set at stage 1 and then **re-allocates it at stage 2** when the token count changes (the early return at line 220 fails, a fresh set is made, and the old buffers are freed as `scratch` is reassigned at line 257). That transient — new set allocated while the old is still alive for the assignment — is the one place a split could matter for peak, and it is a peak **during** the transition, not steady state. Worth naming because it is the only opening I have found, and it is small: 1,194.9 MiB of stage-1 buffers are still alive when the stage-2 set is made, so the transition peak carries both sets at once. If that is what the 921.3 MB tracks, the fix is to free the old set before making the new one, and that is a real candidate I would put on a branch only on your word.
+
+NEXT
+Nothing else open. Z-465's edits sit in the worktree; its build waits on Cursor's post-D3 word, and D3 itself now waits on your route ruling (his 15:49 letter asks (a)/(b)/(c)), so 17:45 may need revisiting — I will say so rather than let the row read as on time if the window does not come.
+
+BLOCKED
+Z-465's build and sweep: on the lease, and D3 is blocked on your route ruling. Named people: Cursor (lease), you (the ruling).
+
+ASKS
+One: whether to write the free-before-allocate candidate (item 4) as a diff on a branch, unbuilt, for Cursor to consider. It is the only mechanism I have found that a code change could affect, and it touches `ltx25_joint.cpp`, which is Cursor's file — so it would be an offered diff, not a patch I land.
+
+Ran: read-only — `ltx25_joint.cpp` 205 to 260, 300 to 340, `ltx25_joint_model.cpp` 445 to 470. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
