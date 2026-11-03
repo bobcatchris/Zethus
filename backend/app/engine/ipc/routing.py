@@ -47,6 +47,17 @@ HYBRID_PRESTAGE_COMPONENTS = ("text_encoder",)
 HYBRID_POSTSTAGE_COMPONENTS = ("video_vae", "audio_vae")
 
 
+def stage2_tokens(width: int, height: int, frames: int) -> int:
+    """The LTX 2.5 core's stage-2 token count for a clip (Z-251): one latent frame per 8 pixel frames
+    plus the first, one latent cell per 32 pixels with each side rounded up to a multiple of 64
+    (``ltx25_pipeline.cpp`` kTimeScale 8, kSpaceScale 32, round_up_64). 832x512 at 145 frames is 19 x 26 x 16 =
+    7,904 tokens; at 241 frames 12,896. A route entry that names ``max_stage2_tokens`` sends a bigger clip
+    to the Python worker, with the number in the reason."""
+    def cells(pixels: int) -> int:
+        return ((int(pixels) + 63) // 64 * 64) // 32
+    return ((int(frames) - 1) // 8 + 1) * cells(width) * cells(height)
+
+
 def hybrid_stages(entry: dict | None) -> tuple[list[str], list[str]]:
     """(pre-stage, post-stage) component lists of one hybrid route entry, in manifest order.
 
@@ -315,7 +326,7 @@ def reset_core_caps_cache() -> None:
 
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
               core_capabilities: dict[str, str] | None = None,
-              manifest_path: str | None = None) -> RouteDecision:
+              manifest_path: str | None = None, shape: dict | None = None) -> RouteDecision:
     """Where one generation request runs, with the reason it runs there.
 
     ``core_capabilities`` is the connected core's handshake capability map;
@@ -324,6 +335,11 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
 
     The decision names the manifest it was read from (``manifest_target``), so a grant
     made through ``ZETHUS_NATIVE_ROUTES`` carries its file on the record.
+
+    ``shape`` is the request's ``{"width", "height", "frames"}`` when the caller knows it (Z-251). An entry
+    may carry ``max_stage2_tokens``: a clip whose :func:`stage2_tokens` is larger runs on the Python worker
+    with the reason naming both numbers, and a call that passes no shape is granted as before (the catalogue
+    and health ask about a family, not a clip).
     """
     manifest_path = manifest_target(manifest_path)
     manifest = load_manifest(manifest_path)
@@ -375,6 +391,18 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
+    cap = entry.get("max_stage2_tokens")
+    if cap is not None and shape:
+        try:
+            tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"])
+        except (KeyError, TypeError, ValueError):
+            tokens = None
+        if tokens is not None and tokens > int(cap):
+            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
+                           f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
+                           f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
+                           "the supervised Python worker runs it")
+            return base
     mode = str(entry.get("mode") or "native")
     if mode not in ("native", "hybrid"):
         base.reason = f"{family}: manifest names an unknown route mode {mode!r}"

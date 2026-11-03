@@ -2404,14 +2404,29 @@ def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
 # (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 and 4)
 # ---------------------------------------------------------------------------
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
-              core_capabilities: dict[str, str] | None = None) -> "RouteDecision":
+              core_capabilities: dict[str, str] | None = None, shape: dict | None = None) -> "RouteDecision":
     """Where one request runs — the native core or the supervised Python worker — with the reason.
 
     Policy comes from ``ipc/native_routes.json`` plus the connected core's advertised capabilities;
     the decision is data, so promotion and rollback are manifest edits, never code (plan section 3.4).
     """
     from .ipc import route_for as _route_for
-    return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities)
+    return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape)
+
+
+def _job_shape(job: dict, family: str | None) -> dict | None:
+    """The request's width, height and frame count for the route decision (Z-251), or None when the job
+    does not carry them in a form that reads (an image job, a malformed size): no shape means no shape rule."""
+    try:
+        width, height = (int(part) for part in str(job.get("resolution") or "").lower().split("x"))
+        frames = int(job.get("frames") or 0)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0 or frames <= 0:
+        return None
+    if family:
+        frames = snap_frames(family, frames)
+    return {"width": width, "height": height, "frames": frames}
 
 
 def capability_cell(hardware: dict | None) -> str:
@@ -3419,7 +3434,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         if force_route() is None and production_route_for(family, hardware) is not None:
             core_capabilities = connected_core_capabilities()
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
-                         core_capabilities=core_capabilities)
+                         core_capabilities=core_capabilities, shape=_job_shape(job, family))
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
     if decision.mode == "legacy":
         return None

@@ -1,0 +1,124 @@
+"""CPU probe (hygiene only, no GPU, no torch): a route entry may name a ceiling in stage-2 tokens, and a clip over it
+runs on the Python worker with the numbers in the reason (Z-251, Z-388 04:30 ruling).
+
+  A  ``stage2_tokens`` reproduces the receipts' arithmetic: 832x512 at 145 frames is 7,904 tokens, at 241 frames
+     12,896, and a size that is not a multiple of 64 rounds up per side.
+  B  an entry with ``max_stage2_tokens`` grants a clip at the ceiling, refuses one frame-step over it (legacy, the
+     reason names the clip, its tokens and the ceiling), and grants a call that passes no shape.
+  C  an entry without the key behaves as before for every shape (the shipped ``ltx25_distilled`` entry has none).
+  D  the shipped manifest is untouched by this change: ``ltx25_uncensored`` still routes legacy by its
+     qualification, ``ltx25_distilled`` still hybrid at 721 frames.
+  E  ``_job_shape`` reads a job's size and snaps its frames to the family's grid, and answers None for a job that has
+     no readable size (an image job) so no shape rule applies to it.
+  F  mutants: a ceiling one token below the clip's count turns the grant into legacy, and a ceiling the clip fits
+     under keeps it hybrid, so B's checks are the ones that would go red.
+
+    python tools/ops/probe_route_shape.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+os.environ.pop("ZETHUS_FORCE_ROUTE", None)
+os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+
+from app.engine import engine_bridge as eb                  # noqa: E402
+from app.engine.ipc import routing                          # noqa: E402
+
+assert "torch" not in sys.modules, "the gateway side must stay torch-free"
+
+HW = {"backend": "rocm", "device": "AMD Radeon RX 7900 XTX", "gpu": "AMD Radeon RX 7900 XTX", "arch": "gfx1100"}
+CAPS = {"model.ltx25_uncensored": "e2e_verified", "model.ltx25_distilled": "e2e_verified"}
+failures = 0
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    global failures
+    failures += 0 if ok else 1
+    print(f"[{'PASS' if ok else 'FAIL'}] {label}" + (f"  -- {detail}" if detail else ""))
+
+
+def manifest(cap: int | None) -> str:
+    entry = {"family": "ltx25_uncensored", "capability_cell": "windows+gfx1100", "mode": "hybrid",
+             "hybrid_components": ["text_encoder"], "qualification": "e2e_verified", "reason": "probe entry"}
+    if cap is not None:
+        entry["max_stage2_tokens"] = cap
+    doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [entry]}
+    fd, path = tempfile.mkstemp(suffix=".json", prefix="routes_shape_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    return path
+
+
+def decide(path: str, shape: dict | None):
+    return routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS,
+                             manifest_path=path, shape=shape)
+
+
+# -- A ----------------------------------------------------------------------------------------------------
+check(routing.stage2_tokens(832, 512, 145) == 7904, "A: 832x512 x 145 is 7,904 tokens", str(routing.stage2_tokens(832, 512, 145)))
+check(routing.stage2_tokens(832, 512, 241) == 12896, "A: 832x512 x 241 is 12,896 tokens", str(routing.stage2_tokens(832, 512, 241)))
+check(routing.stage2_tokens(850, 500, 17) == 3 * 28 * 16, "A: sizes round up to 64 per side", str(routing.stage2_tokens(850, 500, 17)))
+
+paths: list[str] = []
+try:
+    # -- B ------------------------------------------------------------------------------------------------
+    p = manifest(12896)
+    paths.append(p)
+    at = decide(p, {"width": 832, "height": 512, "frames": 241})
+    over = decide(p, {"width": 832, "height": 512, "frames": 249})
+    none = decide(p, None)
+    check(at.mode == "hybrid", "B: a clip at the ceiling is granted", at.reason[:90])
+    check(over.mode == "legacy", "B: a clip one frame step over the ceiling runs on the worker", over.reason[:120])
+    check("832x512" in over.reason and "249 frames" in over.reason and "13,312" in over.reason and "12,896" in over.reason,
+          "B: the reason names the clip, its tokens and the ceiling", over.reason)
+    check(none.mode == "hybrid", "B: a call with no shape is granted (the catalogue asks about a family)", none.reason[:90])
+
+    # -- C ------------------------------------------------------------------------------------------------
+    q = manifest(None)
+    paths.append(q)
+    check(all(decide(q, {"width": 832, "height": 512, "frames": f}).mode == "hybrid" for f in (17, 241, 481, 721)),
+          "C: an entry with no ceiling grants every shape")
+
+    # -- D ------------------------------------------------------------------------------------------------
+    unc = routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS,
+                            shape={"width": 832, "height": 512, "frames": 17})
+    dist = routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=HW, core_capabilities=CAPS,
+                             shape={"width": 832, "height": 512, "frames": 721})
+    shipped = json.loads(Path(routing.MANIFEST_PATH).read_text(encoding="utf-8"))
+    check("max_stage2_tokens" not in json.dumps(shipped), "D: the shipped manifest carries no ceiling yet (the promotion is a manifest edit)")
+    check(unc.mode == "legacy" and "below the required" in unc.reason, "D: the shipped uncensored entry still routes legacy by qualification", unc.reason[:90])
+    check(dist.mode == "hybrid", "D: the shipped distilled entry still routes hybrid at 721 frames", dist.reason[:70])
+
+    # -- F (mutants) --------------------------------------------------------------------------------------
+    tight = manifest(12895)
+    paths.append(tight)
+    check(decide(tight, {"width": 832, "height": 512, "frames": 241}).mode == "legacy",
+          "F: a ceiling one token below the clip's count refuses it (a loose check would go green here)")
+    roomy = manifest(20000)
+    paths.append(roomy)
+    check(decide(roomy, {"width": 832, "height": 512, "frames": 241}).mode == "hybrid",
+          "F: a ceiling the clip fits under keeps it hybrid")
+finally:
+    for path in paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+# -- E ----------------------------------------------------------------------------------------------------
+shape = eb._job_shape({"resolution": "832x512", "frames": 240}, "ltx25_uncensored")
+check(shape == {"width": 832, "height": 512, "frames": eb.snap_frames("ltx25_uncensored", 240)},
+      "E: a job's size is read and its frames snapped to the family's grid", str(shape))
+check(eb._job_shape({"resolution": "", "frames": 1}, "qwen21_turbo") is None, "E: a job with no readable size has no shape")
+check(eb._job_shape({"resolution": "832x512"}, "ltx25_uncensored") is None, "E: a job with no frame count has no shape")
+
+print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}")
+sys.exit(1 if failures else 0)
