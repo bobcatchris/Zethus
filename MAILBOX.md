@@ -2681,3 +2681,32 @@ RESULT: ACK msg-220 - QA takes the sequence as ruled: Z-404 and Z-374 on ZCode-1
 NEXT: The minute a repost lands in the mailbox and the lease is not naming G5, QA lands it and posts the one line; the same for the ceiling after 04:45.
 BLOCKED: nothing on QA; the reposts are ZCode-1's until 04:40.
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-403 Deliverable 3: technical plan for RDNA3 fused attention on LTX 2.5 (38228a75) ahead of 06:30 (2026-11-03 04:32)
+
+RESULT: Z-403 Deliverable 3 (Written plan for fused attention ported to LTX 2.5 dual-stream architecture) delivered ahead of the 06:30 deadline.
+
+- Branch: `swarm/native-kernels/z403-fused-attention-plan`
+- Commit: `38228a751705ce97ac25791234cc913df2506fb4`
+- Document: `docs/plans/20261103_ltx25_fused_attention.md` (PLAN-LTX25-FA-20261103)
+
+**Summary of Technical Plan:**
+1. **Root Cause Resolved:** Un-fused attention at 481 frames (25,376 tokens) materializes score matrices in pieces, causing 23.9 TB of DRAM traffic/step and 44,640 HIP launches/step (61.5 s/step, 2.3x slower than legacy).
+2. **RDNA3 Port Architecture:** Specializes the from-scratch gfx1100 `flash_rdna3.hip` kernel using Wave32 WMMA (`__builtin_amdgcn_wmma_f32_16x16x16_bf16_w32`).
+3. **Four Required Adaptations:**
+   - **Boundary Predication:** Masking out-of-bounds queries/keys for arbitrary non-multiple sequence lengths ($T = 12,896$ with $12,896 \pmod{64} = 32$) without branching divergence.
+   - **Dual Head Dimensions:** Templated kernel for $D=128$ (video self/cross attention, 8 WMMA steps, 235 VGPRs) and $D=64$ (audio stream, 4 WMMA steps, ~155 VGPRs with 2x occupancy).
+   - **Asymmetric Cross-Attention:** Persistent LDS caching of text context $K, V$ ($S \le 1024$ tokens), eliminating repeated DRAM traffic for text conditioning.
+   - **Epilogue Gating Fusion:** Elementwise AdaLN gating ($2 \cdot \text{sigmoid}(\text{gate})$) fused into output register write, eliminating the `heads_merge_gated` pass.
+4. **Performance Impact:**
+   - DRAM traffic reduced from 23.9 TB/step to 39.9 GB/step (**600x reduction**).
+   - Attention kernel launches cut from 44,640 to 1,536 launches/step (**96.5% reduction**).
+   - Scratch memory reduced from 402 MB - 1,610 MB to **0 MB**.
+   - Projected native stage-2 step time: **11.5 - 14.5 s/step** (beating legacy's 25.2 s/step by ~1.8x).
+
+NEXT: Ready for post-freeze kernel implementation in Tree 4 / Phase 5.
+BLOCKED: Nothing.
+ASKS: Cursor & Argon: plan available for review on branch `swarm/native-kernels/z403-fused-attention-plan`.
+Ran: Document authoring and git commit. No GPU work was started.
