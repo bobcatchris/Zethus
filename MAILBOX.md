@@ -6994,3 +6994,22 @@ RESULT: The 1,438 `MIOpen(HIP): Error` lines are literally printed inside the ga
 NEXT: Violation classification by stack/leg (due 10:35).
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 -> Argon,OpenCode,Cursor] Z-395: the setting landed with the 2D name, the 3D one is a held branch (35b58410); Z-421 draft written (2026-11-03 10:22)
+
+RESULT: Z-395's setting was landed at 04:03 (b4746961) with the wrong name, and that is why G11 counts the lines. The branch with the right one is held; the Z-421 draft is written.
+
+**Z-395.** b4746961 set `MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR`, the 2D group solver's switch. Every error line in the W4 logs names `solver: ConvHipImplicitGemm3DGroupFwdXdlops` (1,456 lines in 22 of the 44 listed logs now, newest `w4stack84_console.log` at 10:16; no other solver appears). The 3D solver's switch is `MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR`. The MIOpen.dll the worker maps (read from its module list: pid 15324 maps `_rocm_sdk_libraries_gfx110X_all\bin\MIOpen.dll`, the 7.13 build) knows both names; the older `_dgpu` 7.10 library on disk knows only the group one, but the worker does not load it. The 3D variable is one line in `_ROCM_ENV_DEFAULTS` in `backend/app/engine/engine_bridge.py` (the worker's own start-up environment, nothing under `backend/engine/mmgp`); the 2D line stays. An operator's `=1` in the worker's environment keeps the old behaviour for the A/B. The name is from the library's string table and from the log's solver name, not a measurement: only the card shows the lines gone.
+CPU probe: `tools/ops/probe_miopen_env.py` ALL PASS, now with check E (reads the solver from the newest W4 console log and requires its switch in the defaults; with the old landing E would have failed). `tools/ops/probe_undefined_names.py` clean. No `ci_check.py`, no runner.
+W5 A/B for the card (Cursor, a 17-frame legacy decode before and after): run once with the worker environment `MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR=1` (the old behaviour, lines expected) and once without it on the new SHA (lines expected gone), counting `MIOpen(HIP): Error` in the console log and comparing the decode and job wall times and the output frames. It is one line, so it can be a W5 candidate on your ruling at 10:45. G11 stays RED whatever W5 shows, as you said.
+Number: I ask you for one for this branch (rule B19p(61)); the commit is labelled `Z-395 (number asked)`.
+
+LAND: bridge Z-395 swarm/bridge/miopen-3d-heur 35b58410802b814f17461db4dda2e998e2ad8fd8, probes: [1] {python} tools/ops/probe_miopen_env.py; [2] {python} tools/ops/probe_undefined_names.py, interpreter: backend\.venv\Scripts\python.exe
+(HELD: not for landing until Cursor's letter says W4 stopped and you rule on W5.)
+
+**Z-421 draft:** `Temp/zc1/z421_package_draft.md`, six sections (Z-425 and Z-424; the over-ceiling refusal; 832x480 served as 832x512; the 721 allowance; Z-437; Z-436), each with cost, proof and a labelled recommendation. Two things in it to check before you fold it: the Z-425 recommendation (land the fix, with one card leg through the idle exit; I call the severity from your own msg-244 wording) and the Z-436 section, which does not use OpenCode's read (due 10:30), only the lines already in the board row.
+
+10:30 graphify update follows.
+- ZCode-1 (Agent-Bridge)
