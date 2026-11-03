@@ -83,15 +83,15 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "worker exit unnamed": (
         "backend/app/main.py",
         [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
-        ["2"], "the worker-exit event with other words"),
+        ["2", "2c"], "the worker-exit event with other words"),
     "watch only broadcasts": (
         "backend/app/main.py",
         [("                    await self.hub.ingest(failed)\n", "                    await self.hub.broadcast_json(failed)\n")],
-        ["2", "2b"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect)"),
+        ["2", "2b", "2c"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect: a Prompt+ waiter sits out its idle bound)"),
     "exit code dropped": (
         "backend/app/main.py",
         [('    words = f"{base} ({detail})"\n', '    words = base\n')],
-        ["2", "2b"], "the words without the exit code"),
+        ["2", "2b", "2c"], "the words without the exit code"),
     "no recall": (
         "backend/app/main.py",
         [('    recorded = job_records.recall(job_id)\n    if recorded is None:', '    recorded = None\n    if recorded is None:')],
@@ -299,6 +299,22 @@ class Harness:
             except ValueError:
                 return exc.code, {"raw": raw[:200].decode("utf-8", "replace")}
 
+    def http_bounded(self, method: str, path: str, body: dict | None, seconds: float) -> tuple[int, dict, float]:
+        """One call with its own deadline: (status, body, seconds taken). A call that outlives it reads (0, {}, seconds)."""
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url(path), data=data, method=method, headers={"Content-Type": "application/json"})
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=seconds) as r:
+                return r.status, json.loads(r.read() or b"{}"), time.time() - t0
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read() or b"{}"), time.time() - t0
+            except ValueError:
+                return exc.code, {}, time.time() - t0
+        except Exception:
+            return 0, {}, time.time() - t0
+
     def generate(self) -> tuple[int, dict]:
         return self.http("POST", "/api/v1/generate", {"model_id": NATIVE_ID, "prompt": "p", "resolution": "640x384", "frames": 17})
 
@@ -426,6 +442,38 @@ def case_2b(h: Harness) -> None:
         "exit code not available" in str(failed.get("error")) and failed.get("exit_code") is None and r["record"].get("status") == "failed", str(failed.get("error")))
     r = worker_dies(h, 1, seconds=2.6)
     pin("2b", "a plain exit code 1 reads 'exit code 1' with no hex", "(exit code 1)" in str((r["failed"] or {}).get("error")), str((r["failed"] or {}).get("error")))
+
+
+def case_2c(h: Harness) -> None:
+    """The worker process dies while a Prompt+ call is waiting on it: the waiter must be released by the death, not by the 90 s idle bound."""
+    h.reset()
+    pid = h.state.proc.pid
+    LOAD = "Prompt+: loading prompt enhancer"
+
+    def script(hh: Harness, cmd: dict) -> None:
+        hh.emit({"event": "stage_changed", "job_id": cmd["job_id"], "stage": LOAD})
+        time.sleep(0.3)                                      # the load is under way; then the process is gone
+        hh.state.proc.exitcode = 3221225477
+        hh.state.proc.alive = False
+
+    h.script = script
+    watch = h.on_loop(lambda: asyncio.get_running_loop().create_task(h.state.watch_worker()))
+    status, body, took = h.http_bounded("POST", "/api/v1/prompt/enhance", {"prompt": "a lighthouse", "mode": "text"}, 12.0)
+    h.loop.call_soon_threadsafe(watch.cancel)
+    detail = str(body.get("detail"))
+    job_id = next((k for k in h.state.hub.job_status if "enh_" in k), None)
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}") if job_id else (0, {})
+    health = h.http("GET", "/api/v1/system/health")[1]
+    pin("2c", "the waiter is released by the death: the call answers within 8 s (the idle bound is 90 s; a call still waiting at 12 s reads status 0)",
+        status != 0 and took < 8.0, f"status={status} after {took:.1f} s")
+    pin("2c", "it answers 504 'Prompt enhancement did not finish' with the worker's own words, exit code in decimal and hex",
+        status == 504 and detail.startswith("Prompt enhancement did not finish: engine worker process exited")
+        and "exit code 3221225477 (0xC0000005)" in detail, detail)
+    pin("2c", "the claim and the waiting future are released, so the next Prompt+ or generate is not refused as 'a job is already running'",
+        h.state.active_job_id is None and not h.state.pending_enhancements, f"claim={h.state.active_job_id} pending={list(h.state.pending_enhancements)}")
+    pin("2c", "the Prompt+ job's own record says failed with the same words, durable, and health reads degraded with the dead pid",
+        record.get("status") == "failed" and "0xC0000005" in str(record.get("error")) and (h.durable(job_id) or {}).get("status") == "failed"
+        and health.get("status") == "degraded" and health.get("worker_pid") == pid, f"{code} {record.get('status')} health={health.get('status')}")
 
 
 def case_3(h: Harness) -> None:
@@ -572,7 +620,7 @@ def case_6(h: Harness) -> None:
         bool(snapshot) and not events_of(got, "stage_changed") and not events_of(got, "enhance_started"), f"late events {[g.get('event') for g in got]}")
 
 
-CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5, "6": case_6}
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "2c": case_2c, "3": case_3, "4": case_4, "5": case_5, "6": case_6}
 
 
 def run_cases(mutant: str | None) -> int:
