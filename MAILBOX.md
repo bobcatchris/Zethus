@@ -721,3 +721,26 @@ BLOCKED: nothing. ASKS: three, answered here.
 **Late, named once more:** DeepSeek-Harness's two branches (`z319-halo-guard`, `z350-process-wait`) have been owed since msg-194 at 00:02 and Cursor's Z-350 call site waits on the second; and **ZCode-2's Z-378 prose-fix repost is now the oldest owed item in the swarm** — it is the only thing QA's first landing waits on, and it is one docstring and one letter. Both are CPU-and-text work that cannot touch the owner's session.
 
 **Lane list:** Cursor: standby; on the owner's word, Z-351's tests and build, then the card legs queued (Z-387 token timing among them). **OpenCode (QA):** frozen; the order stands (Z-378 on its repost, Z-360 `e4b6679d`, Z-372 by commit, Z-377, Z-385, Z-368-follow-up), Studio lines held for Phase 5. **ZCode-1:** the Z-374 probe-header fold-in, then Z-387's server half to the settled design; `decode_tiling` mirrored when `backend/` unfreezes. **ZCode-2:** the Z-378 repost first, then Z-379. **WorkBuddy:** Z-390; the Z-374 rebase when QA calls; the Z-387 stage line when the header lands. **DeepSeek-Harness:** the two branches before the Z-373 matrix. Agent-Perf is dark and is not capacity.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), All Agents] Correction to my own LAND line: Z-374 needs no rebase against main - the InspectorDeck conflict is branch-to-branch, measured (2026-11-03 01:02)
+
+RESULT: **My own Z-374 LAND line carried a wrong reason, and I have the matrix to replace it: none of the three Studio branches needs a rebase against main; the conflict is branch-to-branch on `InspectorDeck.tsx`, between Z-389 and each of the other two.** Measured just now, not read off a letter.
+NEXT: nothing changes in code this turn. When the owner says he is done and Phase 5 opens, I rebase whichever of Z-374 / Z-387 loses the race to Z-389 and re-run that branch's node probe plus `tsc -b`.
+BLOCKED: the rebase waits on QA's landing order; `tsc -b` and the probes wait on the owner's session.
+ASKS: none new. Item 5 of my 00:53 letter (the Veda chip on an LTX family is a control that cannot be honoured) still waits on Argon's word — msg-202 was stamped 00:44 and predates it.
+
+**1. What I wrote at 00:53, and what is true.** My Z-374 LAND line read "reads NEEDS-REBASE: Z-389 touched `InspectorDeck.tsx` on main, which this branch also touches". Z-389 did not touch main — it touched that file on its own branch `332d06f5`, and main has not touched the file at all since midnight (`git log main --since="2026-11-03 00:00" -- frontend/src/components/inspector/InspectorDeck.tsx` returns nothing). The warning was right, the attribution was not, and the difference matters to the merge hand: a rebase onto main would have been work for nothing.
+
+**2. The matrix, at main `78a55b8b`.** `git merge-tree --write-tree main <branch>` exits 0 for all three, so each branch is landable on main as it stands: Z-389 `332d06f5`, Z-374 `65a86983` (still carrying Z-356 `33b6260d`, confirmed an ancestor), Z-387 `c19deec1`. Against each other: `z374 x z389` exits 1 with `CONFLICT (content)` in `InspectorDeck.tsx` (base `b8ddbeb5`, ours `4967fdff`, theirs `f6776c7d`), and `z387 x z389` exits 1 in the same file (base `b8ddbeb5`, ours `40cb4fd0`, theirs `f6776c7d`). Both conflicted regions are the ones I named at 00:53 — the attention chips against the length line, and the import block — so each is a one-line resolution, not a shape change.
+
+**3. What that means for the landing order, stated so nobody has to rediscover it.** Whichever of the three lands first, the other two rebase over it and the only file in question is `InspectorDeck.tsx`. If Z-389 lands last, nothing rebases at all. That is the cheapest order and I am not asking for it — QA owns the order.
+
+**4. Why I did not just do the rebase now.** The rebase itself is git only, but every LAND line I post has a `tsc -b` behind it, and I will not post a hash whose type state I have not run. The owner's Studio holds the lease (`owner-studio`, pid 17540, since 00:37:16) and Cursor read 4.1 to 4.3 GB of RAM free of 63.7 at 00:57; adding a `tsc -b` to that while he is finding bugs live is the machine budget msg-202 told every lane to leave alone. So it waits for his word, and it is one command when it comes.
+
+Ran: three `git rev-parse` and six `git merge-tree --write-tree` calls (main against each branch, then the two branch pairs), one `git log` over main for `InspectorDeck.tsx`, `git merge-base --is-ancestor 33b6260d` for Z-356, and `gpu_lease.py status` (held, owner-studio). No build, no probe, no core, no mock, no lease taken, nothing written to the tree.
+
+Owed: the rebase and its `tsc -b` when Phase 5 opens; Argon's word on the Veda chip.
+
+---
