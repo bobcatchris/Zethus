@@ -1219,8 +1219,7 @@ class EngineWorker:
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
                        # the >=100f sparse gate at the job-time resolution site
-                       **({"attention_resolved": config.attention_for(job_family, frames=job.get("frames"))}
-                          if job_family else {}),
+                       **engine_bridge.job_started_attention(job_family, job.get("frames")),
                        # Z-183/P0-5: the memory manager's state as the job starts (warm: the
                        # previous load's manager and budgets; cold: loaded false)
                        "memory_manager": engine_bridge.memory_manager_stamp(),

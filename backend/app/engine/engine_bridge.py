@@ -3432,6 +3432,17 @@ def attention_that_ran(family: str | None, result: dict | None = None, staged: d
     return (config.attention_for(family) if family else None), "studio"
 
 
+def job_started_attention(family: str | None, frames: int | None = None) -> dict:
+    """What the ``job_started`` event says about attention (Z-426): the Studio's resolution for the family, marked as exactly that.
+
+    It is the pre-job answer to "what will the Studio's choice mean for this family", not a report of what ran; the report is the finished
+    result's ``attention_resolved`` with its ``attention_source``. The field is kept (the receipts' timeline and the page read it) and
+    the source is named beside it, so the two are never mistaken for each other."""
+    if not family:
+        return {}
+    return {"attention_resolved": config.attention_for(family, frames=frames), "attention_source": "studio"}
+
+
 def stamp_attention_record(result: dict | None, family: str | None, staged: dict | None = None, *, legacy: bool = False) -> dict | None:
     """Put the attention that ran on a finished result, with its source, unless the result already carries one (Z-426).
 

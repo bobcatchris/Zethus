@@ -812,7 +812,7 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
                 row["dispatch_ms"] = e["dispatch_ms"]
             # Z-434: what the worker stamped on the job's first event (worker.py line 1219, Z-132; Worker.emit adds memory_profile to every
             # event). The proof judges read these so a legacy receipt can say which attention and profile ran without the gateway console.
-            for field in ("attention_resolved", "memory_profile", "settings_applied"):
+            for field in ("attention_resolved", "attention_source", "memory_profile", "settings_applied"):
                 if e.get(field) not in (None, "", {}):
                     row[field] = e[field]
     ordered = sorted(rows.values(), key=lambda r: (r["first_s"], str(r["event"])))

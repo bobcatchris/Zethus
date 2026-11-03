@@ -139,11 +139,25 @@ def section_d(fn, quiet=False) -> bool:
     return bool(ok)
 
 
+def section_g(fn, quiet=False, worker_src=None) -> bool:
+    """job_started keeps attention_resolved and names it as the Studio's resolution (Argon msg-262)."""
+    pick("sdpa")
+    got = fn(LTX, 17)
+    ok = check(got == {"attention_resolved": "sdpa", "attention_source": "studio"},
+               "G. job_started carries attention_resolved with attention_source studio beside it", str(got), quiet)
+    ok &= check(fn(None, 17) == {}, "G. no family: no attention field on job_started", str(fn(None, 17)), quiet)
+    src = worker_src if worker_src is not None else (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
+    ok &= check("**engine_bridge.job_started_attention(job_family, job.get(\"frames\"))" in src and src.count('"job_started"') >= 1,
+                "G. the worker's job_started event is built from job_started_attention", "", quiet)
+    return bool(ok)
+
+
 print("== Z-426 / Z-436 (A): the receipt says the attention that ran ==")
 section_a(ran)
 section_b(ran)
 section_c(ran)
 section_d(ran)
+section_g(eb.job_started_attention)
 
 # -- E ----------------------------------------------------------------------------------------------------
 pick("veda")
@@ -183,6 +197,13 @@ def no_source(family, result=None, staged=None, *, legacy=False):
 
 
 check(not section_a(no_source, quiet=True), "F. MUTANT [the source not named] turns A red")
+
+check(not section_g(lambda family, frames=None: ({"attention_resolved": config.attention_for(family, frames=frames)} if family else {}), quiet=True),
+      "F. MUTANT [job_started without its source] turns G red")
+check(not section_g(eb.job_started_attention, quiet=True,
+                    worker_src=(ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8").replace(
+                        "**engine_bridge.job_started_attention(job_family", "**dict(job_family=(job_family")),
+      "F. MUTANT [the worker no longer uses it] turns G red")
 
 config.set_attention_mode("auto")
 print("ALL PASS" if not failures else f"FAILED: {failures}")
