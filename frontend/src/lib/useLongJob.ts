@@ -13,6 +13,7 @@ import {
   type JobSample,
   type StallReading,
 } from "@/lib/longJob";
+import { elapsedLabel, elapsedSeconds } from "@/lib/jobClock";
 import { useZethusStore } from "@/store/useZethusStore";
 
 /**
@@ -63,4 +64,29 @@ export function useStallReading(running: boolean, intervalMs = 1000): StallReadi
   }, [running, intervalMs]);
 
   return stallAfter(lastPacketAt, now, running);
+}
+
+/**
+ * The elapsed reading for a running job, re-read once a second (Z-346).
+ *
+ * Same shape as the stall timer and for the same reason: the arithmetic is a subtraction against `Date.now()`, so
+ * the only thing that has to happen once a second is the re-read. A timer that ticks while nothing renders is a
+ * timer that wakes the page for nothing, so it only runs while a job does - a stopped clock is frozen by its own
+ * `stoppedAtMs` and does not need a tick to stay still.
+ */
+export function useElapsedClock(
+  running: boolean,
+  intervalMs = 1000
+): { label: string | null; elapsedS: number | null } {
+  const clock = useZethusStore((s) => s.jobClock);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!running) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [running, intervalMs]);
+
+  return { label: elapsedLabel(clock, now), elapsedS: elapsedSeconds(clock, now) };
 }

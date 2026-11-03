@@ -6,6 +6,14 @@ import { parseCoreGeometry, type CoreGeometry } from "@/lib/geometryOutcome";
 import type { TelemetryPacket } from "@/types/zethus";
 import { readGuardStop, type GuardStop } from "@/lib/guardStop";
 import { studioStatusOf } from "@/lib/telemetryPhase";
+import {
+  adoptPacket,
+  JOB_CLOCK_IDLE,
+  reattachClock,
+  stopClock,
+  submitClock,
+  type JobClock,
+} from "@/lib/jobClock";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
 // React tree subscribed to a stale store instance (see useLayoutStore.ts).
@@ -137,6 +145,18 @@ interface ZethusState {
    * moving, and says what happened instead.
    */
   lastPacketAt: number | null;
+  /**
+   * The clock the stage reads as the render's elapsed time (Z-346).
+   *
+   * A start stamp, not a counter: `lastPacketAt` measures silence (Z-341), this measures the job. Written by a
+   * submit (`dispatchGenerate`), by a re-attach (the first packet after one, `lib/reattachRun`), and frozen by
+   * the terminal event. `lib/jobClock.ts` owns the arithmetic and says what each stamp was measured from.
+   */
+  jobClock: JobClock;
+  /** Stamp a submit. Called by `dispatchGenerate` before the request leaves, so the queue wait is counted. */
+  startJobClock: () => void;
+  /** Point the clock at a job this page re-attached to; its start is the next packet, not this call. */
+  reattachJobClock: (jobId: string) => void;
   /** Drop the held guard stop once its shot carries it (or when no shot on the stage owns that job). */
   clearGuardStop: () => void;
   connect: () => void;
@@ -255,6 +275,11 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   loadEvent: null,
   guardStop: null,
   lastPacketAt: null,
+  jobClock: JOB_CLOCK_IDLE,
+
+  startJobClock: () => set({ jobClock: submitClock(Date.now()) }),
+
+  reattachJobClock: (jobId) => set({ jobClock: reattachClock(jobId) }),
 
   clearGuardStop: () => set({ guardStop: null }),
 
@@ -372,6 +397,15 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     // Any event is a heartbeat, including the 1 Hz `vram` sample that carries no step: the stall timer's clock is
     // the wire speaking at all, not a step arriving (Z-341).
     set({ lastPacketAt: Date.now() });
+    // Z-346: the clock starts itself on the first packet that names a job. Every event goes through here, so a
+    // job this page submitted, a job it re-attached to and a job it met cold all get their start from the same
+    // place; `adoptPacket` returns the same object when there is nothing to do, so a 1 Hz heartbeat does not
+    // re-render every clock subscriber once a second.
+    const speakingJob = typeof raw.job_id === "string" ? raw.job_id : "";
+    if (speakingJob !== "") {
+      const clock = adoptPacket(get().jobClock, speakingJob, Date.now());
+      if (clock !== get().jobClock) set({ jobClock: clock });
+    }
     // The worker multiplexes unrelated events on one socket. A 1 Hz `vram` sample carries no step or
     // status, so letting it through `ingestPacket` would snap a running job back to idle/0 of 0 every
     // second; it only refreshes the memory readings. Lifecycle events set the run state explicitly.
@@ -384,6 +418,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
           status,
           eta_s: 0,
         },
+        // Z-346: the clock stops where the job did. Frozen, not cleared - the stage keeps the finished shot, so
+        // the duration it took stays readable beside it.
+        jobClock: stopClock(get().jobClock, Date.now()),
       });
     };
     switch (raw.event) {

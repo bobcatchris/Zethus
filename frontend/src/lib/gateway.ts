@@ -21,6 +21,7 @@ import { stepCacheStateFor, teacacheForRequest } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
+import { useZethusStore } from "@/store/useZethusStore";
 
 /** Dev-only telemetry simulator flag (mirrors the shell's USE_MOCK). */
 export const USE_MOCK_TELEMETRY =
@@ -217,6 +218,11 @@ export async function readJobRecord(jobId: string): Promise<JobRecordRead> {
  * the telemetry socket and are reconciled by the shell.
  */
 export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
+  // Z-346: every submit funnels through here, so the elapsed clock starts here rather than at the five call
+  // sites that dispatch (the inspector's two, the stage's two, the shell's inpaint apply) - a sixth caller
+  // cannot forget it. Stamped before the request leaves: the wait between the click and the first packet is part
+  // of what the owner is waiting through, and it is the longest part on a cold load.
+  useZethusStore.getState().startJobClock();
   // Mock mode: no gateway is expected to answer — the simulator drives step
   // progress and the terminal outcome for the minted item instead.
   if (USE_MOCK_TELEMETRY) return true;
@@ -439,6 +445,9 @@ export interface UpscaleCall {
  * size is the gateway's call: it holds the longest edge to its limit and reports the real size back.
  */
 export async function dispatchUpscale(call: UpscaleCall): Promise<boolean> {
+  // Z-346: an enlargement is a render too, and it goes through its own door - the clock is stamped here for the
+  // same reason as in `dispatchGenerate`, so the stage is not left counting from the previous job's start.
+  useZethusStore.getState().startJobClock();
   if (USE_MOCK_TELEMETRY) return true;
   const body: Record<string, unknown> = {
     mode: "fast4x",

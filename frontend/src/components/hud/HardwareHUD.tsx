@@ -14,7 +14,7 @@ import { VramThermometer, vramZone } from "@/components/hud/VramThermometer";
 import { TflopsGauge } from "@/components/hud/TflopsGauge";
 import { cn, formatDuration } from "@/lib/utils";
 import { barFraction, clampStep, etaText, phaseLine, type JobSample } from "@/lib/longJob";
-import { useJobProgress } from "@/lib/useLongJob";
+import { useElapsedClock, useJobProgress } from "@/lib/useLongJob";
 import { stepCacheControl } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
 
@@ -220,6 +220,9 @@ export function HardwareHUD({ className }: { className?: string }) {
   const jobProgress = useJobProgress(telemetry?.job_id ?? null, jobSample);
   const progressPct = barFraction(jobProgress, running) * 100;
   const jobPhase = phaseLine(jobProgress, jobSample);
+  // How long the job has been going, beside the ETA (Z-346): the ETA is absent on the core route, and a 30-second
+  // clip there is a bar with no time at all. The reading is the same one the stage's counter pill shows.
+  const clock = useElapsedClock(running);
   const stepLabel = telemetry ? clampStep(telemetry.step, telemetry.total_steps) : 0;
   const avgStepTime =
     stepTimes.length > 0
@@ -332,7 +335,11 @@ export function HardwareHUD({ className }: { className?: string }) {
                   ? `${telemetry.step_time_s.toFixed(2)} s/it`
                   : "—"}
               </span>
-              <span>
+              <span
+                className="tabular-nums"
+                data-job-elapsed={clock.elapsedS === null ? "" : String(Math.floor(clock.elapsedS))}
+              >
+                {clock.label !== null ? `${clock.label} · ` : ""}
                 {etaText(
                   telemetry.eta_s,
                   telemetry.step_time_s,

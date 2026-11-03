@@ -39,7 +39,7 @@ import { CORE_DISCONNECT_CODE, retryReadiness, type CoreDisconnect } from "@/lib
 import { failureFaceOf } from "@/lib/failureFace";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { barFraction, phaseLine, type JobSample } from "@/lib/longJob";
-import { useJobProgress, useStallReading } from "@/lib/useLongJob";
+import { useElapsedClock, useJobProgress, useStallReading } from "@/lib/useLongJob";
 import {
   provenanceDetail,
   provenanceLabel,
@@ -751,6 +751,10 @@ export function Stage({ className }: { className?: string }) {
   // A wire that stops speaking under a running job is the one failure no packet can report: the store keeps the
   // last reading, so the Studio said "generating" with nothing moving. This turns that silence into a sentence.
   const stall = useStallReading(generating);
+  // How long this has been going (Z-346). A 30-second clip is 10 to 35 minutes of waiting, and until now the stage
+  // showed a bar and no time at all - the wire's `eta_s` is absent on the core route, so there was nothing to show.
+  // The clock runs through a stall on purpose: silence is exactly when the owner wants to know how long it has been.
+  const clock = useElapsedClock(generating);
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
@@ -1028,6 +1032,10 @@ export function Stage({ className }: { className?: string }) {
               {live && telemetry!.status === "denoising" && stepTime > 0
                 ? ` · ${stepTime.toFixed(2)} s/it`
                 : ""}
+              {/* How long the render has been going (Z-346), in the same pill as the counter: the bar says how far,
+                  this says how long. The word says what the number measures - a re-attached job reads WATCHING,
+                  because the start it counts from is the page's, not the job's. */}
+              {clock.label !== null ? ` · ${clock.label}` : ""}
             </span>
           )}
           {/* Which pass the counter belongs to (Z-341): a second pass counts from 1 again, and the counter alone

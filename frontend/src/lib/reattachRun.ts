@@ -7,6 +7,7 @@
 import { readActiveJob, readJobRecord, setActiveJobLink } from "@/lib/gateway";
 import { interruptedShots, planReattach, type ActiveJobRead, type ReattachPlan } from "@/lib/reattach";
 import { useStudioStore, type StudioItem } from "@/store/useStudioStore";
+import { useZethusStore } from "@/store/useZethusStore";
 
 /** The shots a page load should ask the gateway about: the open session's and every saved one's. */
 export function reattachCandidates(): StudioItem[] {
@@ -33,5 +34,10 @@ export async function reattachShot(item: StudioItem, active?: ActiveJobRead): Pr
   useStudioStore.getState().updateItem(plan.itemId, plan.patch);
   // the link tells the socket's telemetry and the terminal outcome which shot they belong to
   if (plan.action === "resume") setActiveJobLink({ jobId: plan.jobId, itemId: plan.itemId });
+  // Z-346: the elapsed clock is pointed at this job, with no start yet - the first packet after the re-attach
+  // stamps it. The page that submitted this job is gone, and the gateway keeps no start time for a running job
+  // (`job_records.py` records terminal jobs only), so a re-attached clock cannot claim the job's whole duration;
+  // it says "WATCHING" from the first packet it sees, which is the truth it has.
+  if (plan.action === "resume") useZethusStore.getState().reattachJobClock(plan.jobId);
   return plan;
 }
