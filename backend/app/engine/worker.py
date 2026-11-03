@@ -459,9 +459,14 @@ class EngineWorker:
                        # to judge), the excess the formula read, how many successive readings were over, and the age of the reading
                        **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None
                           else {"core_guard": "unarmed"})}   # Z-333: no guard on this job, said on every tick
-            self.emit(engine_bridge.encode_child.fold_into_vram(
-                vram_event, engine_bridge.pop_child_spill(job_id)))
-            shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB
+            # Z-363: the child's judged peak is taken BEFORE the guard's test, so a spill the child
+            # reported is judged by the same rule the worker's own line is - the fold used to run
+            # after this test and change only the emitted dict, which made a child's spill
+            # unguardable by construction (ZCode-2).
+            child_spill = engine_bridge.pop_child_spill(job_id)
+            child_judged = engine_bridge.encode_child.judged_peak_of(child_spill)
+            self.emit(engine_bridge.encode_child.fold_into_vram(vram_event, child_spill))
+            shared_over = max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB
             core_breach = core_verdict is not None and core_verdict["breach"]
             breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_over or core_breach)

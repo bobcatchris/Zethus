@@ -226,11 +226,17 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
     """
     if not spill:
         return event
-    peak = float(spill.get("peak_shared_process_mb") or 0.0)
+    raw = float(spill.get("peak_shared_process_mb") or 0.0)
+    # Z-363: the judged figure is what the guard's rule judges, so it is what the judged key gets.
+    # A spill block with no judged figure falls back to the raw one, which can only OVER-report.
+    judged = spill.get("peak_judged_mb")
+    judged = float(judged) if isinstance(judged, (int, float)) else raw
     dedicated = float(spill.get("peak_dedicated_mb") or 0.0)
     samples = int(spill.get("samples") or 0)
     folded = dict(event)
-    folded["vram_shared_mb"] = round(max(float(event.get("vram_shared_mb") or 0.0), peak), 3)
+    folded["vram_shared_mb"] = round(max(float(event.get("vram_shared_mb") or 0.0), judged), 3)
+    folded["child_spill_judged_mb"] = round(judged, 1)
+    peak = raw
     folded["vram_dedicated_mb"] = round(max(float(event.get("vram_dedicated_mb") or 0.0), dedicated), 1)
     folded["child_spill_mb"] = round(peak, 1)
     folded["child_spill_samples"] = samples
@@ -239,6 +245,16 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
         folded["child_spill_warning"] = ("the cold text encode child sampled no spill figure; the "
                                          "guard cannot see this encode (Z-343 condition 5)")
     return folded
+
+
+def judged_peak_of(spill: dict | None) -> float:
+    """The judged peak in a child's spill block, with the same raw fallback the fold uses."""
+    if not spill:
+        return 0.0
+    judged = spill.get("peak_judged_mb")
+    if isinstance(judged, (int, float)):
+        return float(judged)
+    return float(spill.get("peak_shared_process_mb") or 0.0)
 
 
 class _SpillSampler(threading.Thread):
@@ -338,6 +354,9 @@ def child_main(argv: list[str]) -> int:
     payload["timings"] = {**(staged.get("timings") or {}),
                           "process_ms": round((time.perf_counter() - started) * 1000.0, 1)}
     payload["spill"] = {"peak_shared_process_mb": round(sampler.peak_shared_mb, 1),
+                        # Z-363: the JUDGED peak is the one the guard's rule is about; the raw one
+                        # rides beside it for diagnosis, never instead of it
+                        "peak_judged_mb": round(sampler.peak_judged_mb, 1),
                         "peak_dedicated_mb": round(sampler.peak_dedicated_mb, 1),
                         "samples": sampler.samples, "source": "text-encode child"}
     result_path.write_text(json.dumps(payload, default=_json_default), encoding="utf-8")

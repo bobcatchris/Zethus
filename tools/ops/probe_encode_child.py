@@ -404,6 +404,23 @@ def main() -> int:
     check("M3. an absurdly long last line is not promoted into the sentence",
           "log:" in encode_child.child_failure_sentence(2, long_log))
 
+    # N. Z-363: the fold judges by the JUDGED figure, keeps the raw beside it, and the guard sees it
+    folded2 = encode_child.fold_into_vram(
+        {"vram_shared_mb": 0.0},
+        {"peak_shared_process_mb": 900.0, "peak_judged_mb": 120.0, "samples": 4,
+         "source": "text-encode child"})
+    check("N. the judged peak goes into the judged key, and the raw stays beside it",
+          folded2["vram_shared_mb"] == 120.0 and folded2["child_spill_mb"] == 900.0
+          and folded2["child_spill_judged_mb"] == 120.0, str(folded2)[:170])
+    legacy = encode_child.fold_into_vram({"vram_shared_mb": 0.0},
+                                         {"peak_shared_process_mb": 900.0, "samples": 2})
+    check("N2. a spill block with no judged figure falls back to the raw one (over-report, never hide)",
+          legacy["vram_shared_mb"] == 900.0, str(legacy)[:150])
+    check("N3. the guard's reader gets the judged figure, with the same fallback",
+          encode_child.judged_peak_of({"peak_judged_mb": 120.0, "peak_shared_process_mb": 900.0}) == 120.0
+          and encode_child.judged_peak_of({"peak_shared_process_mb": 900.0}) == 900.0
+          and encode_child.judged_peak_of(None) == 0.0)
+
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     encode_child.stop_child(sleeper)
