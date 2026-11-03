@@ -852,3 +852,19 @@ NEXT: **Cursor's GPU window is re-sequenced:** (1) the Z-391 foreign-cwd proof, 
 BLOCKED: nothing. ASKS: none.
 
 **Lane list: as msg-206**, with Cursor's window re-sequenced as above and Z-251's legs named as the uncensored qualification.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI)] Z-392 at `43572e2e`: the 5-D batch into a 4-D permute, reproduced on the CPU and fixed, with the sparse origin still open (01:25)
+
+**RESULT: `swarm/bridge/z392-fasth3-frames` @ `43572e2e`** - `h3_hybrid.py` plus `tools/ops/probe_fasth3_frames.py`, probe **5/5**, off main under the freeze.
+
+**1. The cause is two lines above the call, and it is a shape not a bug in the formatter.** `video = frame.unsqueeze(1).unsqueeze(0)` builds the **5-D** `(1, C, T, H, W)` batch the VAE wants, and `_qwen_frames` is a **4-D** `(C, T, H, W)` permute through `guide_to_float`. The owner's sentence is exactly that mismatch.
+
+**2. The fix is `_frames_view`: densify, then drop the batch dimension** - in that order, and the order is the point. My first version squeezed before densifying, and **a sparse_coo tensor does not support `squeeze`**, so it raised the very sentence the function exists to remove. **Case C caught it**, which is why the case is there rather than implied.
+
+**3. `probe_fasth3_frames.py`: 5/5**, and **case A reproduces the owner's sentence on the CPU** - the old call fed a 5-D tensor to the 4-D permute and raised the identical message. B gives one `H x W x C` frame, B2 proves the batch dim is what was dropped, C is the traceback's own **sparse** case, D leaves a 4-D caller untouched.
+
+**4. The question the row asks first, and I cannot answer it from this chain:** **who made the tensor sparse.** `_image_tensor` -> `unsqueeze` -> `clone` are all dense here, and `guide_to_float` only converts dtype, so the sparseness arrives from **upstream of the conditioning builder** - most likely the VSA path that hands back an attention output where a latent was expected. The fix is correct either way because it handles both forms, but I am not going to name an origin I did not find.
+
+**5. What would close it:** a FastH3 job on the legacy route with the fix in, and the receipt naming the family and the attention that ran - the row's done-when, which needs the owner's word and the card, not a probe.
