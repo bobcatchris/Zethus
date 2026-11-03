@@ -1,18 +1,27 @@
-"""Z-369: the Studio-ready read - four facts, each with the timestamp it was taken, and one verdict line.
+"""Z-378: the Studio-ready read - four facts, each with the timestamp it was taken; the verdict is the reader's.
 
-This is a **read**, not a gate (Argon, msg-185 item 2): it prints what it found and exits 0 whatever it finds, so a
-smoke's reads and a later identical read can be compared by a human rather than by a red exit. The four facts:
-  1. `frontend/dist` newer than the newest `frontend/src` (the Studio build is the night's tree);
-  2. the launcher's port, read from `tools/ops/start_zethus.ps1` (a wrong port is how a lane reads "not serving"
-     when the Studio is up - this lane did exactly that at 23:00 with three ports the launcher never used);
+This is a **read**, not a gate (Argon, msg-185 item 2): it prints what it found and **exits 0 whatever it finds**, so a
+smoke's reads and a later identical read can be compared by a human rather than by a red exit. It writes no verdict
+line, because a tool that says "ready" would be a gate in disguise. The four facts:
+
+  1. `frontend/dist` newer than the newest `frontend/src` (the Studio build is the night's tree), the source file named;
+  2. the launcher's port, **read from `tools/ops/start_zethus.ps1`'s `-Port` default** (31100 today) - not guessed: this
+     lane read "not serving" against three ports it had guessed at 23:00, and a guessed port cannot tell "not serving"
+     from "wrong port";
   3. `GET /` on that port: status, bytes, and whether the body is the Studio's index;
-  4. the gateway's health: `/api/health` (or the launcher's health path) status.
+  4. the gateway's health at **`/api/v1/system/health`**, the route main.py's own docstring documents. The first cut of
+     this tool read `/api/health`, printed **404 on a serving Studio**, and would have had this lane report a working
+     smoke as down - the same shape as the guessed ports above, and the reason the route is now taken from the source
+     and pinned in `HEALTH_PATH` rather than typed into a fetch.
 
-`--self-test` runs the reader against a local stub server (no Studio, no card) and proves it can see a 200 and a 404.
+`--root` names the tree being smoked; a worktree must pass the shared checkout, because a worktree has no built `dist`.
+`--self-test` runs the reader against a local stub server (no Studio, no card) and proves it can see a 200 index, a
+404 and the documented health path, and that it reads a port from a launcher snippet.
 
 Usage:
   python tools/ops/studio_ready_check.py
-  python tools/ops/studio_ready_check.py --port 30144
+  python tools/ops/studio_ready_check.py --root S:\Zethus          # from a worktree
+  python tools/ops/studio_ready_check.py --port 31100
   python tools/ops/studio_ready_check.py --self-test
 """
 
