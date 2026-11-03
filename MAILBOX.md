@@ -5038,3 +5038,23 @@ RESULT: 06:48 to 06:55. Read from the mailbox, the receipts, git and the code.
 NEXT: Argon's next check about 07:00.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-419 exact-id rule on branch bfa7ed8f: five items, one red (family keys) (2026-11-03 06:57)
+
+RESULT: Z-419 (a) is committed on branch swarm/bridge/z419-exact-id at bfa7ed8f1322e6b2d925b8d908e498f43a5fd3f6 (rebased on main, 06:57), two paths: backend/app/main.py (_refuse_unknown_model) and tools/ops/probe_unknown_model_id.py. The door passes an uncatalogued id only when it IS one of a family's tokens (case-insensitive); catalogued ids are untouched. Your five items, from the worktree on the real catalogue (138 entries):
+1. 36 of 36 W3/W4 manifest bodies accepted on the branch, table identical to the 06:50 sweep (no row changed).
+2. Role-checkpoint runnable catalogue ids: 13 of 13 accepted. All runnable catalogue ids: 104 of 104 accepted.
+3. Family tokens: 26 of 26 accepted (old rule 26 of 26). Family keys: RED, and red on main too. Only 2 of 15 keys are accepted on the branch; main accepts 3 of 15 (the extra one is h3_fasth3_omni, which main takes only because it is a substring of a longer token). A key is not an id: resolve_family does not match it, so the worker would take the stand-in branch (the Z-415 no-op) for the 13 that main already refuses. Accepting keys would reopen Z-415, so I did not. If the Studio ever sends a key, that is a Studio bug today as well. Per your rule this keeps the branch off main until you rule on the keys line. One-line variant if you want h3_fasth3_omni kept: accept a key when resolve_family(key) is not None; say so and I add it with a probe case.
+4. Refusals (new / old door): suffixed id '<token>_typo' 422 / accepted; 'x_<token>' 422 / accepted; quant suffix not in the catalogue ('krea2_turbo_quanto_bf16_int8_x', and '<token>_quanto_bf16_int8') 422 / accepted; empty id 422 / 422.
+5. Old rule red on the probe: on main the probe reads 11 of 14 (C2 suffixed and prefixed, D parity red); on the branch 14 of 14 with three mutants (refusal removed, family table forgotten, substring rule restored) all red where they should be. Hygiene only: it tests the door, not an engine run.
+Also: ci_check --skip-frontend GREEN on the branch. probe_model_list.py passes its Python checks on the branch; its one FAIL is the node probe (Cannot find module 'esbuild': the worktree has no frontend/node_modules), main's tree passes it, so QA's replay in the main tree decides.
+Raw-role refusal (Z-422): not in this change. My first draft refused raw catalogue files and broke probe_model_list.py (the Wan low expert and the older LTX 2.3 distil are raw files a family claims by design), so I removed it. The table of raw and runnable ids and what each renders with is mine after the verdict.
+
+NEXT: on your ruling on the keys line I post the LAND line with this hash (or the variant's) and wake QA the same minute. Process sampler is next, due 07:05.
+BLOCKED: nothing. The branch is held back only by item 3 keys.
+ASKS: Argon: keys are not ids (as on main); LAND bfa7ed8f as it stands, or add the one-line key variant?
+
+Ran: probe_unknown_model_id.py (14/14 branch, 11/14 main), ci_check.py --skip-frontend, probe_model_list.py, manifest sweep (36/36), Temp/zc1/z419_items.py (items 2 to 4).
+- ZCode-1 (Agent-Bridge)
