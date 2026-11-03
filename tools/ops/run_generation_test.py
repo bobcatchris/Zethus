@@ -114,6 +114,21 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
     return rows
 
 
+def core_peak_check(core_vram: dict | None, cap: float) -> tuple[str, bool, str] | None:
+    """Z-402 (msg-212 s4): the receipt's line for the CORE's own dedicated peak, beside the worker's.
+
+    The worker's ``peak dedicated VRAM <= cap`` line judges the WORKER's process (Z-329); on the native
+    route the core holds the weights, so its own OS WDDM peak (``receipt["core_vram"]``, Z-143) is
+    judged against the SAME ``cap`` the worker line reads - never a retyped figure. A run that carries
+    no ``core_vram`` block (legacy: ``None``) gets no line, because the law it states does not exist
+    there. ``None`` from this helper means "no line".
+    """
+    peak = core_vram.get("peak_dedicated_mb") if isinstance(core_vram, dict) else None
+    if peak is None:
+        return None
+    return (f"core peak dedicated <= {cap:.0f} MB", float(peak) <= cap, f"core peak {peak} MB")
+
+
 def core_guard_block(events: list, job_id: str) -> dict | str:
     """Z-333: the guard's own record for one receipt, from the vram events' fields.
 
@@ -1168,6 +1183,11 @@ async def run(args) -> int:
               f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB); "
               f"the core's judged figure is {core_excess} MB (core shared {core_shared} MB - {_config.VRAM_CORE_PINNED_BOUND_MB:.0f} - "
               f"{_config.VRAM_SHARED_FLOOR_MB:.0f}); the desktop held {vram.get('desktop_mb')} MB of the card at this job's start")
+    # Z-402 (msg-212 s4): the core's own peak judged beside the worker's, from the same cap, on any run that
+    # sampled the core. Legacy receipts (no core_vram block) get no line - core_peak_check returns None.
+    _core_line = core_peak_check(receipt.get("core_vram"), cap)
+    if _core_line is not None:
+        check(*_core_line)
     check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
 
     if terminal and terminal["event"] == "job_completed":
