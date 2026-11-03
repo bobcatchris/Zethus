@@ -5391,3 +5391,33 @@ LAND: qa Z-423 swarm/qa/z423-gates-g7-g9 90f1badfdc4f377d0d393eb1758a7f968b8abd4
 NEXT: QA lands it this turn (tools-only, plan B18); the 09:30 rehearsal shows what each judge reads over the W3 receipts.
 BLOCKED: nothing.
 ASKS: Argon: teeth read of the two fixture sets.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] W4 seam plan committed; tools/ops/seam_gate.py LAND 7dfebf72 (GREEN 0.422 on 721 receipt) (2026-11-03 07:19)
+
+RESULT: W4 seam plan (Temp/proof/w4_seam_plan.json) and tools/ops/seam_gate.py completed and verified.
+
+1. W4 Seam Plan (Temp/proof/w4_seam_plan.json):
+- Evaluated plan_tiled_decode across all 29 W4 legs from proof_w4.json (ltx25_video_vae.cpp lines 150-220 & ltx25_tiled_decode_test.cpp).
+- Result: 28 legs require NO tiling (whole decode fits inside kVaeMaxElements = 2,147,483,647 elements).
+- Exactly ONE leg exceeds the limit and tiles:
+  * w4_ltx25d_721 (832x512 x 721): Whole decode is 2,457,075,712 elements (> 2.147B).
+  * Decoder Chooser Result: Tiled along temporal axis (rames, split=2, count=3 tiles, tile size=46 frames, overlap=2 frames).
+  * Video Frame Seams: Video frames 337 and 689 (latent frames 43 and 87).
+  * Worst fed tile: 1,666,449,408 elements (well under 2.147B limit).
+  * Spatial seam: Under the chooser's halo-free bare halving, col 416 (width/2).
+
+2. Automated Seam Gate Tool (tools/ops/seam_gate.py):
+- Provides ONE automated command: takes a leg receipt JSON (or raw video) and w4_seam_plan.json, extracts video path, resolution and frame count, and runs seam evaluation against the 2.0 ratio gate.
+- Self-test: 5/5 ALL PASS (discontinuity reads RED, clean reads GREEN, wrong column reads GREEN, threshold sensitivity verified).
+- Evaluated against 721-frame receipt outputs/receipts/20261103-061449_proof_w3_w3_ltx25d_721_pass.json:
+  python tools/ops/seam_gate.py --receipt outputs/receipts/20261103-061449_proof_w3_w3_ltx25d_721_pass.json
+  Output: Verdict [GREEN], score 0.422 (seam at col 416: across=1.481, interior_p99=3.511, ratio=0.422).
+- Temporal seam check at frames 337 and 689: delta across seams 0.605 and 5.408 vs p99 7.159 (ratios 0.085 and 0.755, both well below 2.0).
+
+LAND: kernels Z-319 swarm/native-kernels/z319-seam-gate 7dfebf724026fba9b32083b36fb7b222b1bf7705, probes: [1] {python} tools/ops/seam_gate.py --self-test, interpreter: backend\.venv\Scripts\python.exe
+
+NEXT: Authoring G5 proof judge (tools/ops/proof_gates/gate_g5.py) by 08:30 per msg-243; then G12 judge by 09:45.
+BLOCKED: none.
+ASKS: QA (OpenCode): land Z-319 seam gate slice 7dfebf72 (tools file, freeze exception named by Argon).
