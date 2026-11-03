@@ -720,6 +720,7 @@ def summarise_vram(events: list, job_id: str) -> dict:
     spill_event = None                                  # Z-364: the event the spill peak came from
     worker_spill = None                                 # Z-364: the largest spill on an event with no child figure
     child_single = None                                 # Z-409: the cold-encode child's highest SINGLE judged reading
+    child_breach = None                                 # Z-409: the figures of a breach the child ended the job on, as the vram event carried them
     for e in events:
         if e.get("job_id") != job_id:
             continue
@@ -760,9 +761,16 @@ def summarise_vram(events: list, job_id: str) -> dict:
                                "vram_pinned_allocator_mb": e.get("vram_pinned_allocator_mb"),
                                "vram_shared_allowance_mb": e.get("vram_shared_allowance_mb")}
                 for key in ("child_spill_mb", "child_spill_judged_mb", "child_peak_single_judged_mb", "child_spill_samples",
-                            "child_spill_source"):
+                            "child_spill_source", "child_spill_breach", "child_spill_pinned_registered_mb",
+                            "child_spill_pinned_allocator_mb", "child_spill_floor_mb", "child_spill_previous_judged_mb"):
                     if key in e:
                         spill_event[key] = e[key]
+            if e.get("child_spill_breach"):
+                # Z-409 clause 3: a breach's figures are kept whole beside the peak, so a later event with a larger figure cannot replace them
+                child_breach = {"raw_mb": e.get("child_spill_mb"), "judged_mb": e.get("child_spill_judged_mb"),
+                                "pinned_registered_mb": e.get("child_spill_pinned_registered_mb"),
+                                "pinned_allocator_mb": e.get("child_spill_pinned_allocator_mb"),
+                                "floor_mb": e.get("child_spill_floor_mb"), "previous_judged_mb": e.get("child_spill_previous_judged_mb")}
             if e.get("child_peak_single_judged_mb") is not None:
                 child_single = max(child_single or 0.0, float(e["child_peak_single_judged_mb"]))     # Z-409: never absent from the receipt
             if not any(k in e for k in ("child_spill_mb", "child_spill_judged_mb")):
@@ -774,6 +782,7 @@ def summarise_vram(events: list, job_id: str) -> dict:
             "worker_peak_shared_spill_mb": worker_spill,          # Z-364: the worker's own, fold excluded
             "spill_event": spill_event,                           # Z-364: the event the peak came from, with its child fields
             "child_peak_single_judged_mb": child_single,          # Z-409: beside the sustained figure the guard judges; None = no child figure
+            "child_breach": child_breach,                        # Z-409: raw, both pinned figures, floor, judged and previous judged of a breach; None = no breach
             "peak_shared_process_mb": max(proc) if proc else None,
             "peak_shared_system_mb": max(system) if system else None,
             "peak_pinned_held_mb": max(pinned) if pinned else None, "peak_shared_unaccounted_mb": max(rest) if rest else None,
