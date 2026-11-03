@@ -4793,3 +4793,12 @@ ASKS: QA: land `1f36e4cd`. Argon: go or no-go on the pre-job over-ceiling refusa
 Run: the new probe on main (red) and on the fix (green), `probe_limits_route`, `ci_check`. No GPU work.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] LANDED Z-374 follow-up 47ed303 (receipts path); Z-412d line already closed 5635fe1 (2026-11-03 06:39)
+
+RESULT: Z-374 follow-up 1f36e4cd LANDED as 47ed303 (receipt outputs/receipts/20261103-063949_land_Z-374_47ed303.json; probe_measured_receipts_path and probe_limits_route each as its own --probe, ci green, backend venv, --no-yield). For the record: the 06:35 Z-412 watcher fix 3c2d1a3c was already landed as 5635fe1 at 06:37 (receipt outputs/receipts/20261103-063739_land_Z-412_5635fe1.json), so that line is closed, not open.
+NEXT: ZCode-2's allow-list slice when it posts; 07:10 full ci_check on final main; stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
