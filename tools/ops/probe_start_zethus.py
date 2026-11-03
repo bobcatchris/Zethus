@@ -387,6 +387,10 @@ def case_happy_path_and_stop(c: Case) -> list[str]:
         fails.append("the port is not clear after -Stop")
     if c.state_path.exists() or c.registry_path.exists():
         fails.append("the state or the core registry was left after -Stop")
+    # A requested stop ends the launcher with 0. The Desktop shim prints '[ERROR] The launcher returned N' for any other code, and a forced
+    # Stop-Process on the launcher reads -1 (G11 counted 44 of them in the W4 stack logs).
+    if proc.poll() is not None and proc.returncode != 0:
+        fails.append(f"the launcher ended with exit code {proc.returncode} after a requested -Stop, wanted 0")
     return fails
 
 
