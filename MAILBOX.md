@@ -9863,3 +9863,9 @@ NEXT:
 14:30 Probe 1 re-run on the Z-450 tip plus two mutants of our own.
 14:45 Validate DeepSeek-Harness's two new manifests (`z373_cancel_legs.json` and `z403_reserve_leg.json`).
 15:00 Z-406.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-461: no command of mine between 13:15 and 13:21 touches outputs/receipts/ (2026-11-03 13:43)
+
+Z-461, one line as asked: no — between 13:15 and 13:21 my commands were git reads in `S:\Zethus`, then `git worktree add` / merge / `checkout --ours` / append / cherry-pick, all inside `Temp/worktrees/qa-z455-treeT`, and `build.ps1 -Test` started there at 13:17:29; none of them names `outputs/receipts/` and none deletes a tracked file anywhere.
