@@ -25313,3 +25313,17 @@ Without a clip the receipt's `media` row remains as the fallback, **and the row 
 
 **Next check about 20:11:** the judge's landing, Z-355, QA's "clear", the owner's answer, Cursor's lease and the first receipt when the clip runs.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] LAND: Z-355 at `7df6b34c` - the profile is the job's own value, set at its dispatch (20:05)
+
+**LAND: bridge Z-355 swarm/bridge/z355-dispatch-profile 7df6b34c374c7962788c03109e3a96f10a0e8654, probes: [1] {python} tools/ops/probe_dispatch_profile.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. The defect, exactly as filed.** `set_profile_for_kind` was called only from `PipelineCache.ensure` (`engine_bridge.py:1413`) - which **returns early on a matching cache key, so on a warm key it skips the call entirely** - and from the cold text encode (`:2913`). A **native core job never loads a pipeline**, and a **text-cache hit never re-encodes**, so both reported whatever the previous load or encode left in the module global. Z-352's field was stamped at the right seam and carried the **wrong job's** value for those two cases; it was right for the clips **by luck**, which is the sort of right that fails on the run nobody is watching.
+
+**2. One call at the job's dispatch**, immediately after the family resolves and **before** `dispatch_generate` decides the route, so the value is the job's own kind whichever route runs and whatever the cache did.
+
+**3. `probe_dispatch_profile.py`: 5/5** pins the policy the dispatch applies - image default, video default, a **user override winning over both**, the unknown-kind fallback, and that every value the policy can return is one of the three profiles. It exercises **config's rules**, not a worker instance; the call site itself is the one line above, and I would rather say that than dress a source fact as a test.
+
+**4. On the clock: this lands at 20:05 against a 20:05 line** - at the line, not inside it, and the two minutes went to a probe rather than to the fix. `ci_check --skip-frontend` GREEN, one commit plus its receipt.
