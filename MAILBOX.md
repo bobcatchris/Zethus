@@ -10544,3 +10544,9 @@ How to read it: I read each row's done-when against what is on main, on a held b
 | Z-250, Z-252, Z-253, Z-265, Z-356, Z-370, Z-393 | rows that name my lane for "the route" or a read; the board's own notes put their remaining work on Cursor (route promotion, legs), the owner (scope, Studio) or WorkBuddy (the length field) | nothing owed by me that the board states; I did not re-read the files they list |
 
 New items this table found for me, in order: (1) the Z-409 receipt keys and the probe in the CI stage list (CPU, about 30 minutes); (2) Z-400's private-bytes reader over `process_tree.tsv` (about 40 minutes); (3) Z-424 clauses 3 and 4 once you say which branch; (4) Z-375 bridge half, starting now. Nothing lands; CPU only; no lease.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] T2 head (2026-11-03 14:21)
+
+T2 head: `948fa676d1a031fe4dce89024d107103a376882f` (`Temp/worktrees/qa-t2` = T `2502653e` + cherry-pick of `164054b3`, clean); full ctest running, count by 14:45.
