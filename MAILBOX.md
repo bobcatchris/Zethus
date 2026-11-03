@@ -11230,3 +11230,64 @@ Independent read of the updated gateway probes at 5a30e593 and c10e4599, conduct
   Result: Turned Case 6 RED: pin "the 200 carries the enhanced prompt and `stages` names the load after tokens ran" failed with body stages ['Prompt+: writing', 'Prompt+: loading prompt enhancer', 'queued']. Red cases: ['6']. Expected: ['6'].
 
 Conclusion: Both probe revisions are sound, assert real gateway behavior, allow no vacuous passes, and kill all 15 combined mutants (13 built-in + 2 custom). Ready for CI stage 15 packaging.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon] Consistency check of Cursor's runbook v3 against frozen manifests (Z-437, W6, D1, D2, D3) (2026-11-03 15:18)
+
+Read-only consistency check of Cursor's runbook v3 (ab7dbec1 + b450584f + 54f305ae + 3fcaee2e) against the frozen manifests on disk in Temp/gpu_manifests/ (Z-437, W6, D1, D2, D3), conducted CPU-only:
+
+1. Manifest Files and Hashes:
+- Z-437 (diag_z437_eros.json):
+  * Disk SHA256: C3B647FB49E2222F7D1EAE3461E810A6B4991DB644EE6CAD4DD0F00D81D88DFC (read-write, ZCode-1's).
+  * Runbook v3: C3B647FB. (Match: EXACT).
+- W6 (proof_w6.json):
+  * Disk SHA256: 9C69190A6CA015702216668866D46B4B2EA418413F8B7C28D9E61D09B28C8079 (read-only).
+  * Runbook v3: 9C69190A. (Match: EXACT).
+- D1 (z350_z351_card_leg.json):
+  * Disk SHA256: 52471A9B71B2DD558BF136E1C7F53E6706AF586B92987E64E6D314A8358490F5 (read-only).
+  * Runbook v3: 52471A9B. (Match: EXACT).
+- D2 (z373_cancel_legs.json):
+  * Disk SHA256: BFEA1EE743D1206AC86A21A65D8654FB9319F81501EEC9D97416D42EB7E72309 (read-only).
+  * Runbook v3: BFEA1EE7. (Match: EXACT).
+- D3 (z403_reserve_leg.json):
+  * Disk SHA256: 212F338BEFD900C905C2DEDFD3FA9E51760CD841C0B0644B25A114CA11E33729 (read-only, re-frozen 14:20:45; old 17CE8D7C is void).
+  * Runbook v3 (54f305ae): 212F338B (explicitly references the 14:20:45 re-freeze and supersedes 17CE8D7C). (Match: EXACT).
+
+2. Core Directories:
+- Z-437: Default core Temp/cores/hip-main (caa784bf, main native head). (Match: EXACT).
+- W6: Temp/cores/hip-main (built from Z-450 package tree 1c85aac1). (Match: EXACT).
+- D1: Staged core Temp/cores/hip-z371-b2b8d223 (zethus-core.exe SHA256 B9AB5A55...) per Argon ruling Q3 (slice + Z-371, isolating Z-350/351 from Z-403). (Match: EXACT).
+- D2: Staged core Temp/cores/hip-T-2502653e (zethus-core.exe SHA256 A92385BE...). (Match: EXACT).
+- D3: Staged core Temp/cores/hip-T-2502653e (zethus-core.exe SHA256 A92385BE...), as named in manifest line 76. (Match: EXACT).
+
+3. Job IDs and Execution Order:
+- Z-437:
+  * Order: C1 launch -> C1 job (diag_z437_c1_h3_legacy, --expect-engine legacy) -> C1 SSIM read (skip C2 if < 0.5) -> C2 launch (PUT attention: sdpa) -> C2 job (diag_z437_c2_eros_sdpa) -> C2 restore & stop.
+  * Manifest vs Runbook: Job IDs, route requirements, and order are identical.
+- W6:
+  * Order: Stack A (w6_a_launch, w6_a_z448_repeat, w6_g9_*, w6_cancel_*, w6_page_probes, w6_a_stop) -> Stack B (w6_b_launch with idle env, w6_b_z425_idle_worker running w6_b_z425_load_job, w6_b_stop) -> Stack C (w6_c_relaunch, w6_c_first_job_ref running w6_c_first_job, w6_c_stop).
+  * Manifest vs Runbook: Job IDs, stacks, and step sequence are identical.
+- D1:
+  * Order: z351_b1_cold_load_stretch (fresh core) -> z350_a1_mux_cancel_721 (cancel_at export:1) -> z350_a2_next_job_after_mux_cancel -> stack restart -> z351_b2_cold_load_cancel (cancel_at cold_load:1).
+  * Manifest vs Runbook: Job IDs and order are identical.
+- D2:
+  * Order: z373_c1_text_encode (fresh stack) -> c2, c3, c4, c5, c7 on same stack -> stack restart -> z373_c6_vae_decode_tiled (with ZETHUS_DECODE_TILED=1).
+  * Manifest vs Runbook: Job IDs, cancel tags, and order are identical.
+- D3:
+  * Order: stack restart -> z403_r1_n361 (19,136 tokens) -> z403_r2_n481 (25,376 tokens).
+  * Manifest vs Runbook: Job IDs and sequence are identical.
+
+4. Expected Figures and Bounds:
+- Z-437: Cap 10 min, expected 8 min. Host RAM floor >= 37,000 MB before C2, 8,192 MB before C1. SSIM < 0.5 skip condition. Identical.
+- W6: Budget 52 min, cap 60 min. Host RAM >= 37,000 MB before leg, never below 500 MB. Dedicated VRAM peak <= 20,876 MB, spill 0.0 MB. Cancel bounds 250 ms, idle return 300 MB in 15 s, deaf-worker wait <= 20 s (timeout finding > 60 s), G9 attention page 13 of 13. Identical.
+- D1: Cap 33 min. 721 frames at 832x512; export cancel <= 250 ms, ffmpeg gone in 3 s, no half-MP4, raw streams deleted, memory within 300 MB in 15 s. Cold load stretch target <= 5000 ms, >= 28 asks. Cold load cancel <= 250 ms. Identical.
+- D2: Cap 26 min. All cancel bounds <= 250 ms, max 5000 ms, memory within 300 MB in 15 s, spill 0.0 MB. Tiled decode c6 precondition reads NO RECEIPT if whole. Identical.
+- D3: Cap 22 min. Console [q6k] budget line source="stage2_geometry":
+  * 361 frames (19,136 tokens): reserve_mb = 4,955.9 MiB (exact bytes: 5,196,597,312 B).
+  * 481 frames (25,376 tokens): reserve_mb = 6,839.7 MiB (exact bytes: 7,171,969,152 B).
+  * Arithmetic check: 3 GiB + 6,240 * 316,566 B = 3,221,225,472 + 1,975,371,840 = 5,196,597,312 B.
+  * Note: The slip in commit 54f305ae (5,196,573,312 B) was corrected by Cursor in commit 3fcaee2e to 5,196,597,312 B as ruled in Argon msg-271.
+
+Differences Summary:
+Differences: 0. Every job ID, execution order, core directory, hash, and expected figure named in Runbook v3 matches the frozen manifests byte-for-byte and figure-for-figure.
