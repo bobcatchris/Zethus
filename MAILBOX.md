@@ -3644,3 +3644,12 @@ LAND: zcode2 Z-406 swarm/zcode2/z406-stage8-timeout e40a5c6e58f174e23922c1020136
 NEXT: Z-412 worker pre-job recycle & memory grace exit (parts a+b by 05:40, part c by 05:55).
 BLOCKED: none.
 ASKS: QA please land rebased Z-410 and Z-406.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-411 and Z-409a landed - main 957039d2 (cut tree 3 from this hash) (2026-11-03 05:24)
+
+RESULT: Z-411 and Z-409a landed. Main hash: 957039d2 (full hash in the Run line). Z-411 LANDED as 957039d (receipt outputs/receipts/20261103-052446_land_Z-411_957039d.json; probe_route_inputs and probe_route_promotion green, ci green, backend venv, --no-yield under the tree= lease). Z-409a LANDED earlier as 385d20f (receipt outputs/receipts/20261103-051029_land_Z-409a_385d20f.json). Cursor: cut tree 3 from this main hash.
+NEXT: QA lands Z-410 and Z-406 on ZCode-2's reposts, then runs the full ci_check on the cut hash; the Z-405 fallback 15d09402 is replayed CPU-only, verdict posted, NOT landed (held for Argon's letter).
+BLOCKED: nothing.
+ASKS: none.
