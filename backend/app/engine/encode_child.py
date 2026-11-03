@@ -7,7 +7,7 @@ the segments it committed for that encoder **until the process exits** - `rocm_p
 in-process release, a counter that did not move, and a worker holding 3,543 MB after a new prompt.
 
 So the encode moves to a child (`python -m app.engine.encode_child <request.json>`): the encoder and
-its committed segments die with that process, and the parent reads paths and hashes back.
+its committed segments die with that process, and the parent reads the result back: the plain fields from JSON and the arrays from the .npy files beside it.
 
 This module holds **both sides** and imports no torch at module scope, so the spawn contract can be
 probed on the CPU with fake children:
@@ -51,6 +51,58 @@ def _tail(path: Path, lines: int = 8) -> str:
     except OSError:
         return ""
     return " | ".join(line.strip() for line in text[-lines:] if line.strip())
+
+
+def _json_default(value):
+    """A numpy scalar (np.float32 and friends) reads back as the Python number it holds; anything else is still an error."""
+    import numpy as np                              # noqa: PLC0415
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"Object of type {value.__class__.__name__} is not JSON serializable")
+
+
+def split_arrays(staged: dict, directory: Path) -> dict:
+    """The child's half of the hand-back: the encode returns numpy arrays, and JSON cannot carry them.
+
+    Every array goes to ``<key>.npy`` in ``directory`` (float32 stays float32, shape and order exact) and the payload names it under ``arrays``; everything else stays in
+    the payload. The first real encode through the child (2026-11-02 20:42, clip 1's second attempt) finished its work and died at the end on
+    ``TypeError: Object of type ndarray is not JSON serializable`` for want of this.
+    """
+    import numpy as np                              # noqa: PLC0415  (numpy only: this module stays torch-free)
+    payload: dict = {}
+    arrays: dict[str, str] = {}
+    for key, value in staged.items():
+        if isinstance(value, np.ndarray):
+            name = f"{key}.npy"
+            np.save(directory / name, value, allow_pickle=False)
+            arrays[key] = name
+        else:
+            payload[key] = value
+    payload["arrays"] = arrays
+    return payload
+
+
+def restore_arrays(result: dict, directory: Path) -> dict:
+    """The parent's half: read the named .npy files back into the dict, as ``_encode_text_only`` would have returned it, and remove them.
+
+    A name that is not a plain file name, or a file that will not read, is a named failure, not a KeyError further on.
+    """
+    import numpy as np                              # noqa: PLC0415
+    restored = {key: value for key, value in result.items() if key != "arrays"}
+    for key, name in (result.get("arrays") or {}).items():
+        path = directory / name
+        if Path(name).name != name:
+            raise EncodeChildFailed(f"the cold text encode child's result names an array outside its own directory: {name!r}")
+        try:
+            restored[key] = np.load(path, allow_pickle=False)
+        except (OSError, ValueError) as exc:
+            raise EncodeChildFailed(f"the cold text encode child's result names an array it did not leave readable ({name}): {exc}") from exc
+        finally:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    return restored
 
 
 def stop_child(proc: subprocess.Popen) -> None:
@@ -118,9 +170,10 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
         raise EncodeChildFailed(
             "the cold text encode child exited 0 without writing its result; log: " + _tail(log_path))
     try:
-        return json.loads(result_path.read_text(encoding="utf-8"))
+        result = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise EncodeChildFailed(f"the cold text encode child wrote an unreadable result: {exc}") from exc
+    return restore_arrays(result, result_path.parent)
 
 
 _CHILD_SPILL: dict[str, dict] = {}
@@ -257,14 +310,14 @@ def child_main(argv: list[str]) -> int:
         if sampler.samples == 0:
             print("z343: the spill sampler got no reading; the result says samples 0", file=sys.stderr)
 
-    payload = dict(staged)
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = split_arrays(staged, result_path.parent)      # the arrays go beside the result as .npy; the result is written last, so the parent never sees one without them
     payload["timings"] = {**(staged.get("timings") or {}),
                           "process_ms": round((time.perf_counter() - started) * 1000.0, 1)}
     payload["spill"] = {"peak_shared_process_mb": round(sampler.peak_shared_mb, 1),
                         "peak_dedicated_mb": round(sampler.peak_dedicated_mb, 1),
                         "samples": sampler.samples, "source": "text-encode child"}
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(payload), encoding="utf-8")
+    result_path.write_text(json.dumps(payload, default=_json_default), encoding="utf-8")
     return 0
 
 

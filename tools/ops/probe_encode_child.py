@@ -204,6 +204,161 @@ def main() -> int:
         else:
             check("N. the old-flag mutant is only exercised on Python 3.12, where join() calls Thread._stop() for a finished thread (3.13 joins through a handle)",
                   True, f"Python {sys.version.split()[0]}")
+        # P-Q-R-S-T. the hand-back. The encode returns numpy arrays (the text hidden states and their mask) and JSON cannot carry them: the first real encode through the child
+        # (2026-11-02 20:42, clip 1's second attempt) finished its work and died at the end on "TypeError: Object of type ndarray is not JSON serializable". Every check above
+        # stood in for the encode with a fake child that wrote a hand-made result, so none of them ever saw what the real one returns. These run child_main itself, in this
+        # process, over an encode stand-in that returns that real shape, and then feed what comes back to hybrid_prestage the way the worker does.
+        import os
+        import numpy as np
+        from app.engine import engine_bridge
+        rng = np.random.default_rng(7)
+
+        def encode_like() -> dict:
+            """What engine_bridge._encode_text_only returns: float32 hidden states [tokens, 3840, 49], their mask, no negative, and plain fields."""
+            return {"text_hidden_states": rng.standard_normal((5, 3840, 49)).astype("<f4"), "text_attention_mask": np.ones(5, dtype="<f4"),
+                    "negative_text_hidden_states": None, "negative_text_attention_mask": None,
+                    "prompt": "a red ball", "negative_prompt": "", "family": "ltx25_distilled", "encoder_load_ms": 6412.5}
+
+        expected = encode_like()
+        p_name = "P. (seeded) the encode's own result does not go through json.dumps as it is, so the stand-in carries what the real encode does"
+        try:
+            json.dumps(dict(expected))
+            check(p_name, False, "json.dumps accepted the arrays")
+        except TypeError as exc:
+            check(p_name, "ndarray" in str(exc), str(exc)[:90])
+
+        hand = TMP / "handback"
+        hand.mkdir(parents=True, exist_ok=True)
+        split = encode_child.split_arrays(expected, hand)
+        wrote = sorted(entry.name for entry in hand.glob("*.npy"))
+        check("Q. split_arrays leaves every array as a .npy beside the result, and the payload goes through json.dumps and names them",
+              wrote == ["text_attention_mask.npy", "text_hidden_states.npy"]
+              and json.loads(json.dumps(split))["arrays"] == {"text_hidden_states": "text_hidden_states.npy", "text_attention_mask": "text_attention_mask.npy"}
+              and split["prompt"] == "a red ball", f"files {wrote}")
+        restored = encode_child.restore_arrays(json.loads(json.dumps(split, default=encode_child._json_default)), hand)
+        check("Q2. restore_arrays returns the arrays bit for bit as float32, the plain fields and the Nones as they were, and removes the files",
+              np.array_equal(restored["text_hidden_states"], expected["text_hidden_states"]) and restored["text_hidden_states"].dtype == np.dtype("<f4")
+              and restored["text_hidden_states"].shape == (5, 3840, 49) and np.array_equal(restored["text_attention_mask"], expected["text_attention_mask"])
+              and restored["negative_text_hidden_states"] is None and restored["encoder_load_ms"] == 6412.5 and restored["family"] == "ltx25_distilled"
+              and "arrays" not in restored and not list(hand.glob("*.npy")), f"keys {sorted(restored)}")
+        check("Q3. a numpy scalar in the payload (np.float32) is written as the number it holds, not refused",
+              json.loads(json.dumps({"encoder_load_ms": np.float32(6.5)}, default=encode_child._json_default)) == {"encoder_load_ms": 6.5})
+        (hand / "gone.npy").write_bytes(b"not an array")
+        try:
+            encode_child.restore_arrays({"arrays": {"text_hidden_states": "gone.npy"}}, hand)
+            check("Q4. an array file that will not read is a named failure", False, "no exception")
+        except encode_child.EncodeChildFailed as exc:
+            check("Q4. an array file that will not read is a named failure, not a bare ValueError", "did not leave readable" in str(exc), str(exc)[:110])
+        try:
+            encode_child.restore_arrays({"arrays": {"text_hidden_states": "..\\..\\escape.npy"}}, hand)
+            check("Q5. an array name outside the result's directory is refused", False, "no exception")
+        except encode_child.EncodeChildFailed as exc:
+            check("Q5. an array name outside the result's directory is refused", "outside its own directory" in str(exc), str(exc)[:110])
+
+        request_file = TMP / "child_request.json"
+        child_dir = TMP / "child_run"
+        result_file = child_dir / "result.json"
+        request_file.write_text(json.dumps({"family": "ltx25_distilled", "prompt": "a red ball", "negative": "", "result_path": str(result_file)}), encoding="utf-8")
+
+        def slow_encode(family, prompt, negative, note=None):
+            time.sleep(1.6)                           # longer than the sampler's 1 s interval, so it takes a reading while the encode runs
+            return dict(expected)
+
+        original_encode = engine_bridge._encode_text_only
+        engine_bridge._encode_text_only = slow_encode
+        try:
+            code = encode_child.child_main(["encode_child", str(request_file)])
+            child_json = json.loads(result_file.read_text(encoding="utf-8"))
+            back = encode_child.restore_arrays(dict(child_json), child_dir)
+            r_detail = f"exit {code}, keys {sorted(child_json)}"
+        except Exception as exc:  # noqa: BLE001
+            code, child_json, back, r_detail = -1, {}, {}, f"{type(exc).__name__}: {exc}"
+        finally:
+            engine_bridge._encode_text_only = original_encode
+        check("R. child_main, run to its end over an encode that returns the real shape, exits 0 and its result gives the arrays back intact",
+              code == 0 and np.array_equal(back.get("text_hidden_states"), expected["text_hidden_states"])
+              and np.array_equal(back.get("text_attention_mask"), expected["text_attention_mask"]), r_detail)
+        spill = child_json.get("spill") or {}
+        check("R2. the sampler took a reading while that encode ran, and the result carries it with its source",
+              spill.get("samples", 0) >= 1 and spill.get("source") == "text-encode child" and spill.get("peak_dedicated_mb") == 123.0, str(spill))
+
+        os.environ["ZETHUS_TEXT_CACHE"] = "off"       # this check is about the hand-back, not the text cache
+        try:
+            staged_text = engine_bridge.hybrid_prestage(
+                {"job_id": "z357_handback", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "prompt": "a red ball", "steps": 8, "seed": 1},
+                emit=None, encode=lambda job, note=None: dict(back), flush=lambda note=None: {}, staging_root=TMP)
+            s_ok = (Path(staged_text["text_hidden_states_path"]).exists()
+                    and staged_text["staging"]["text_hidden_states"]["shape"] == [5, 3840, 49] and staged_text["staging"]["prompt"] == "a red ball")
+            s_detail = str(staged_text["staging"]["text_hidden_states"])[:110]
+        except Exception as exc:  # noqa: BLE001
+            s_ok, s_detail = False, f"{type(exc).__name__}: {exc}"
+        finally:
+            os.environ.pop("ZETHUS_TEXT_CACHE", None)
+        check("S. hybrid_prestage stages what the child handed back (the file exists, shape [5, 3840, 49], the prompt as asked)", s_ok, s_detail)
+
+        original_split = encode_child.split_arrays
+        encode_child.split_arrays = lambda staged, directory: dict(staged)          # the child as it was: the arrays left in the payload
+        engine_bridge._encode_text_only = lambda family, prompt, negative, note=None: dict(expected)
+        mutant_error = ""
+        try:
+            encode_child.child_main(["encode_child", str(request_file)])
+        except TypeError as exc:
+            mutant_error = str(exc)
+        finally:
+            encode_child.split_arrays = original_split
+            engine_bridge._encode_text_only = original_encode
+        check("T. (seeded) the child as it was, arrays left in the payload, dies on json.dumps, so R can red", "not JSON serializable" in mutant_error, mutant_error[:90])
+
+        # U-V. across the REAL boundary (Argon, msg-178): a real child process runs the real child_main over an encode stub that returns float32 arrays at about 30 MB, and the real
+        # run_child reads the result. The sampler's stand-ins are installed inside the child, because it is another process; V is the same child with the old payload.
+        def real_child(name: str, old_payload: bool) -> Path:
+            body = [
+                "import sys, time, types",
+                f"sys.path.insert(0, {str(ROOT / 'backend')!r})",
+                "import numpy as np",
+                "import app.engine as engine_pkg",
+                "from app.engine import encode_child, engine_bridge",
+                "pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,",
+                "                               pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)",
+                "accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)",
+                "for stand_name, stand_in in (('rocm_pacing', pacing), ('shared_accounting', accounting)):",
+                "    sys.modules['app.engine.' + stand_name] = stand_in",
+                "    setattr(engine_pkg, stand_name, stand_in)",
+                "def encode(family, prompt, negative, note=None):",
+                "    time.sleep(1.6)",
+                "    states = np.random.default_rng(11).standard_normal((40, 3840, 49)).astype('<f4')",
+                "    return {'text_hidden_states': states, 'text_attention_mask': np.ones(40, dtype='<f4'), 'negative_text_hidden_states': None,",
+                "            'negative_text_attention_mask': None, 'prompt': prompt, 'negative_prompt': negative, 'family': family, 'encoder_load_ms': 6412.5}",
+                "engine_bridge._encode_text_only = encode",
+            ]
+            if old_payload:
+                body.append("encode_child.split_arrays = lambda staged, directory: dict(staged)          # the child as it was")
+            body.append("raise SystemExit(encode_child.child_main(['encode_child', sys.argv[1]]))")
+            path = TMP / f"{name}.py"
+            path.write_text("\n".join(body) + "\n", encoding="utf-8")
+            return path
+
+        def cross(script: Path):
+            return encode_child.run_child({"family": "ltx25_distilled", "prompt": "a red ball", "negative": ""}, python=sys.executable, cwd=ROOT, env=dict(os.environ),
+                                          request_path=TMP / "cross_req.json", result_path=TMP / "cross" / "result.json", log_path=TMP / f"{script.stem}.log",
+                                          timeout_s=120.0, popen=launcher(script), sleep=time.sleep)
+
+        try:
+            crossed = cross(real_child("real_child", False))
+            sent = np.random.default_rng(11).standard_normal((40, 3840, 49)).astype("<f4")
+            u_ok = (np.array_equal(crossed["text_hidden_states"], sent) and crossed["text_hidden_states"].dtype == np.dtype("<f4")
+                    and crossed["spill"]["samples"] >= 1 and crossed["prompt"] == "a red ball" and "arrays" not in crossed)
+            u_detail = f"{crossed['text_hidden_states'].shape} {crossed['text_hidden_states'].nbytes / 1e6:.0f} MB, spill {crossed['spill']}"
+        except encode_child.EncodeChildFailed as exc:
+            u_ok, u_detail = False, str(exc)[:160]
+        check("U. a real child process, the real child_main and the real run_child: about 30 MB of float32 states cross the boundary intact, with the spill samples",
+              u_ok, u_detail)
+        v_name = "V. (seeded) the same real child with the old payload (the arrays left in the JSON) fails by name, so U can red"
+        try:
+            cross(real_child("real_child_old", True))
+            check(v_name, False, "no exception")
+        except encode_child.EncodeChildFailed as exc:
+            check(v_name, "not JSON serializable" in str(exc), str(exc)[:130])
     finally:
         for name, (module, attribute) in saved.items():
             if module is None:
