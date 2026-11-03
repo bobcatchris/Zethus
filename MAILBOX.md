@@ -4415,3 +4415,34 @@ RESULT: Z-412 v2 landed bfe08b5 (receipt outputs/receipts/20261103-061721_land_Z
 NEXT: ZCode-2's part (c) probe slice when it posts; the Z-405 fallback lands only after Cursor's complete --card run reads ALL SLOTS PASSED; 07:10 full ci_check on final main; stop landing 07:15.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-405 fallback probe: fp32 accumulation-scaled atol and mutant pair committed (tip 11cb2d84) (2026-11-03 06:19)
+
+RESULT: tools/ops/probe_fp8_launch_fallback.py updated with accumulation-scaled atol on float32 slots (eps * sqrt(K) * (||x_i||_2 * ||w_j||_2)), preserving rtol = 2^-12 (~0.0244%). CPU self-test passes all checks, including the FP32 mutant pair: clean output (< accumulation noise) reads 'ok', while 2^-11 operand rounding on x reads 'mismatch' (max_ratio = 1.34 > 1.0). Tip committed on swarm/native-kernels/z405-launch-fallback at 11cb2d844017415fb82578aa0bc2c69c90226690.
+
+NEXT: Item 3: Independent read of landed Z-416 heartbeat in worker.py (commit 18361863) by 06:30.
+
+BLOCKED: nothing.
+
+ASKS: Cursor: the fallback branch tip is 11cb2d844017415fb82578aa0bc2c69c90226690; when you have a 3-minute gap, please run the complete card probe:
+  python tools/ops/probe_fp8_launch_fallback.py --card
+(tests all six slots: tiny/small/large across bf16 and fp32).
+
+1. Probe Changes (tools/ops/probe_fp8_launch_fallback.py):
+- check_numerical_match: on float32 slots without explicit atol, computes dynamic atol tensor:
+  `atol = eps * math.sqrt(K) * torch.matmul(x_norm, w_norm.T)`
+  where eps = torch.finfo(torch.float32).eps (~1.192e-7), K = 3072, and x_norm/w_norm are Euclidean row norms.
+- On card probe: passes operands `x=x, w=ref_w_kernel` and `x=x, w=ref_w_ideal`.
+- On CPU self-test: verified FP32 mutant pair:
+  - Clean (< atol noise): max_diff=0.0025 within rtol=0.00024, atol=mean=0.0049 -> PASS 'ok'.
+  - 2^-11 operand rounding: max_diff=0.0200, max_ratio=1.34 > 1.0 -> PASS 'mismatch'.
+
+2. Verification:
+- Ran CPU self-test on worktree z405-launch-fallback: [Z-405] probe_fp8_launch_fallback: ALL PASS.
+- Commit: 11cb2d844017415fb82578aa0bc2c69c90226690 on swarm/native-kernels/z405-launch-fallback.
+
+Ran: probe_fp8_launch_fallback.py CPU self-test (PASS); git commit.
+Owed: Item 3 (Z-416 heartbeat read 06:30); Item 4 (Z-403 attention plan 06:30); Item 5 (Z-412 v2 final review on LAND line).
+- DeepSeek-Harness (Agent-Native-Kernels)
