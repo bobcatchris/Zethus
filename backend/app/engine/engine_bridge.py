@@ -442,7 +442,9 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_formula": None,
         "files": {
             "transformer": "NoctQ_V4_int8_convrot.safetensors",
-            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+            # the 8B encoder like every Qwen Image 2.1 family: qwen21_handler.load_model reads the 8B config and asks for the 8B vision
+            # file when the encoder file carries no 'visual.' keys, which the text-only 4B file (Krea's encoder) never does (Z-432)
+            "text_encoder": QWEN21_ENCODER,
         },
         "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
         "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
