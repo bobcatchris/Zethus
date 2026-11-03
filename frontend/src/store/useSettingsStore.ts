@@ -14,6 +14,20 @@ if (import.meta.hot) {
  */
 export const DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, artifacts, watermark";
 
+/**
+ * The largest steps or guidance the gateway accepts (Z-324: it refuses above this with a list-shaped 422).
+ *
+ * The Studio's own controls never reach it - the sliders stop at 30 steps and 12 guidance - so this is a ceiling
+ * for values that arrive from **storage**, not for anything the user just moved.
+ */
+export const SAMPLING_CEILING = 100;
+
+/** A stored sampling value this build may send: a positive number within the ceiling, or null for "no choice". */
+function storedSampling(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > SAMPLING_CEILING) return null;
+  return value;
+}
+
 interface SettingsState {
   /**
    * Steps for this run, or null for "the family's own recipe" (Z-184). The store holds a number only when the
@@ -110,6 +124,16 @@ export const useSettingsStore = create<SettingsState>()(
           ...current,
           ...saved,
           upscaleScale: isStillScale(saved.upscaleScale) ? saved.upscaleScale : current.upscaleScale,
+          // Z-324: the gateway refuses steps or guidance above 100 with a list-shaped 422 (ZCode-1's amendment),
+          // and no control here can produce one - the sliders stop at 30 steps and 12 guidance (TopBar 10), and a
+          // family's own recipe travels as `0` = "use the family's" rather than as a number. What can produce one
+          // is a **stored** value: an edited or foreign `zethus-settings`, or a number written by a build whose
+          // slider went further. So the clamp sits at this load door and not in the request coercers, which must
+          // keep sending what they are given - a 422 the gateway writes is more useful than a number the Studio
+          // silently changed. Above the ceiling the value reads as "no choice", the family's recipe: the same rule
+          // the unoffered preset and the withdrawn byte-reduction switch follow below.
+          steps: storedSampling(saved.steps),
+          cfgScale: storedSampling(saved.cfgScale),
           // a stored mode this build does not offer reads as "no choice", not as a mode to send
           studioPreset: saved.studioPreset === "fast" || saved.studioPreset === "quality" ? saved.studioPreset : null,
           // Same rule for the byte-reduction option: this build offers no control for it (msg-121 section 7), so a

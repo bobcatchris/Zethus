@@ -160,6 +160,36 @@ check("the key still exists to be read", "blockByteReduction" in rehydrated);
 check("a stored value the build does offer survives the merge", rehydrated.steps === 20, show(rehydrated.steps));
 useSettingsStore.setState({ blockByteReduction: false, steps: null });
 
+console.log("\n# a stored sampling value above the gateway's ceiling reads as no choice (Z-324)");
+// The gateway refuses steps or guidance above 100 with a list-shaped 422, and no control in this Studio can
+// produce one (sliders: 30 steps, 12 guidance; a family's recipe travels as 0). A stored value can, so the clamp
+// lives in `merge`. These checks are the red case: remove the clamp and they fail, which is why this section
+// needs no mutant copy of the module - the store under test is the real one, rehydrated from a real record.
+stored.set("zethus-settings", JSON.stringify({ state: { steps: 250, cfgScale: 250 }, version: 2 }));
+await useSettingsStore.persist.rehydrate();
+const overCeiling = useSettingsStore.getState();
+check("a stored 250 steps reads as the family's recipe", overCeiling.steps === null, show(overCeiling.steps));
+check("a stored 250 guidance reads as the family's recipe", overCeiling.cfgScale === null, show(overCeiling.cfgScale));
+
+stored.set("zethus-settings", JSON.stringify({ state: { steps: 100, cfgScale: 100 }, version: 2 }));
+await useSettingsStore.persist.rehydrate();
+const atCeiling = useSettingsStore.getState();
+check(
+  "the ceiling itself still travels (100 is refused, 101 is not)",
+  atCeiling.steps === 100 && atCeiling.cfgScale === 100,
+  show([atCeiling.steps, atCeiling.cfgScale])
+);
+
+stored.set("zethus-settings", JSON.stringify({ state: { steps: 30, cfgScale: 7.5 }, version: 2 }));
+await useSettingsStore.persist.rehydrate();
+const withinCeiling = useSettingsStore.getState();
+check(
+  "the sliders' own range survives untouched",
+  withinCeiling.steps === 30 && withinCeiling.cfgScale === 7.5,
+  show([withinCeiling.steps, withinCeiling.cfgScale])
+);
+useSettingsStore.setState({ steps: null, cfgScale: null });
+
 console.log("\n# the gateway omits rather than sending false");
 const gateway = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
 check(
