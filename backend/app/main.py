@@ -408,6 +408,11 @@ def _queue_for_filler(path: Path, family: str) -> None:
 
 
 _UNKNOWN = object()           # "not learned yet" - a third answer beside "connected" and "no core"
+
+
+def _set_if_pending(fut: "asyncio.Future", value) -> None:
+    if not fut.done():
+        fut.set_result(value)
 _core_probe = {"caps": None, "known": False, "checked_at": 0.0, "refreshing": False}
 _core_binary = {"exe": None, "checked_at": 0.0}
 _fresh_state = {"stamp": None, "fresh": None, "checked_at": 0.0, "refreshing": False}
@@ -811,6 +816,7 @@ class GatewayState:
         self.lock = ZethusHardwareLock()
         self.active_job_id: str | None = None
         self.pending_enhancements: dict[str, asyncio.Future] = {}
+        self.pending_probes: dict[str, asyncio.Future] = {}   # Z-412: probe_id -> the worker's live reading
         self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
@@ -822,6 +828,10 @@ class GatewayState:
         job_id = evt.get("job_id")
         if kind == "settings_applied":
             self.pending_settings = None            # the worker consumed the queued change (Z-082)
+        if kind == "vram_probe_reply":                  # Z-412: the live reading read_worker_vram_live asked for
+            probe = self.pending_probes.get(evt.get("probe_id"))
+            if probe is not None and not probe.done():
+                probe.get_loop().call_soon_threadsafe(_set_if_pending, probe, evt)
         fut = self.pending_enhancements.get(job_id) if job_id else None
         if fut is not None and not fut.done():
             if kind == "job_completed":
@@ -846,6 +856,7 @@ class GatewayState:
                     self.proc.join(timeout=2)
             kill_orphan_workers()
             self.hub.state["worker"] = None
+            self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
             self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
             self.proc.start()
 
@@ -859,8 +870,38 @@ class GatewayState:
             await asyncio.sleep(0.05)
         return self.proc.is_alive() and self.hub.state.get("worker") is not None
 
+    async def read_worker_vram_live(self, timeout_s: float | None = None) -> float | None:
+        """Z-412 (a): what the worker process holds in dedicated VRAM RIGHT NOW (MB), or None.
+
+        The hub's ``last_vram`` is the last figure a ``vram`` or ``step_progress`` event carried: after a Prompt+
+        job (which emits neither) it is the figure of the job before it, which is how the first gate never saw
+        the 8,195 MB the worker held. This asks the worker over the command queue instead; the worker answers
+        from its command thread, so it answers while idle, and nothing here imports the GPU runtime.
+        None means no answer in time, a counter that never sampled, or no worker: the caller treats all three
+        as 'recycle', because a reading it could not take is not a clean one."""
+        if not self.worker_alive():
+            return None
+        probe_id = "probe_" + uuid.uuid4().hex[:10]
+        fut = asyncio.get_running_loop().create_future()
+        self.pending_probes[probe_id] = fut
+        try:
+            self.cmd_q.put({"cmd": "probe_vram", "probe_id": probe_id})
+            reply = await asyncio.wait_for(
+                fut, timeout=config.PREJOB_PROBE_TIMEOUT_S if timeout_s is None else timeout_s)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.pending_probes.pop(probe_id, None)
+        if reply.get("error") or reply.get("vram_dedicated_os_sampled") is False:
+            return None
+        mb = reply.get("vram_dedicated_os_mb")
+        return float(mb) if mb is not None else None
+
     async def recycle_worker(self, reason: str = "") -> bool:
-        """Z-412: gracefully recycle the worker process to release HIP committed VRAM segments."""
+        """Z-412: gracefully recycle the worker process to release HIP committed VRAM segments.
+
+        True when a ready worker is back. The join runs off the event loop (a 2 s blocking wait there stalled
+        every other request), and the hub forgets the old process's VRAM figure."""
         if self.worker_alive():
             try:
                 self.cmd_q.put({"cmd": "shutdown"})
@@ -871,10 +912,11 @@ class GatewayState:
                 if self.proc.is_alive():
                     self.proc.terminate()
                     with contextlib.suppress(Exception):
-                        self.proc.join(timeout=2)
+                        await asyncio.to_thread(self.proc.join, 2)
             except Exception:
                 pass
         self.hub.state["worker"] = None
+        self.hub.state["last_vram"] = None
         return await self.ensure_worker()
 
 
@@ -1359,6 +1401,46 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
         raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
 
 
+async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
+    """Z-412 (a): a worker that holds committed VRAM does not start a job the core will run.
+
+    A native or hybrid job hands the card to the core, and the worker's committed segments (the
+    memory manager's, after a Prompt+ or a legacy job) are not returned until the process exits; the
+    next core job then counts them as spill and the guard cancels it. So for those routes only, the
+    gateway reads the worker's live figure and replaces the worker when it is over
+    ``NATIVE_PREJOB_WORKER_RECYCLE_MB``, or when no figure could be read.
+
+    The decision is the dispatch's own: the same family, hardware block, shape and inputs
+    ``engine_bridge.try_native`` hands ``route_for`` (the worker block IS ``describe_gpu()``, flat). A
+    core probe that has not answered yet (``_UNKNOWN``) is no decision and no recycle. Torch free."""
+    from .engine import engine_bridge
+    from .engine.ipc import routing
+    model_id = job.get("model_id") or ""
+    family = engine_bridge.resolve_family(model_id) or (entry or {}).get("engine_family")
+    capabilities = _core_probe_now()                   # cached: the request path never waits on the core
+    if capabilities is _UNKNOWN:
+        return
+    decision = routing.route_for(model_id, family, hardware=state.hub.state.get("worker"),
+                                 core_capabilities=capabilities,
+                                 shape=engine_bridge._job_shape(job, family),
+                                 inputs=engine_bridge._job_inputs(job))
+    if decision.mode not in ("native", "hybrid"):
+        return
+    threshold_mb = config.NATIVE_PREJOB_WORKER_RECYCLE_MB
+    reading_mb = await state.read_worker_vram_live()
+    if reading_mb is not None and reading_mb <= threshold_mb:
+        return
+    reason = (f"worker prejob recycle: route is {decision.mode} and the worker's live OS dedicated memory is "
+              + (f"{reading_mb:.1f} MB, over the {threshold_mb} MB threshold" if reading_mb is not None
+                 else f"unreadable (no answer in {config.PREJOB_PROBE_TIMEOUT_S:g} s), recycled as a precaution"))
+    await state.hub.broadcast_json({"event": "worker_recycled_prejob", "mode": decision.mode,
+                                    "vram_dedicated_os_mb": reading_mb, "threshold_mb": threshold_mb,
+                                    "reason": reason, "ts": time.time()})
+    if not await state.recycle_worker(reason=reason):
+        raise HTTPException(status_code=503, detail="engine worker unavailable: the pre-job recycle did not "
+                                                    "bring a ready worker back")
+
+
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
     entry = _runnable_entry(req.model_id)
@@ -1379,73 +1461,33 @@ async def generate(req: GenerateRequest):
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
-
-    # Z-412 (a): Evaluate route_for torch-free in gateway before dispatching job.
-    # If route is native or hybrid and worker's OS dedicated VRAM > threshold,
-    # recycle the worker so HIP committed segments return to OS before native load.
-    job_payload = {
-        "model_id": req.model_id, "resolution": req.resolution, "frames": req.frames,
-        "image_b64": req.image_b64, "image_path": req.image_path,
-        "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
-        "mask_png": req.mask_png, "base_image_url": req.base_image_url,
-        "guide_frames": req.guide_frames, "loras": [l.model_dump() for l in req.loras] if req.loras else None,
-        "cfg": req.cfg, "denoising_strength": req.denoising_strength,
-        "camera_motion": req.camera_motion, "format": req.format,
-    }
-    from .engine.ipc import routing
-    family = entry.get("engine_family")
-    shape = None
-    try:
-        w, h = (int(p) for p in str(req.resolution or "").lower().split("x"))
-        f = int(req.frames or 0)
-        if w > 0 and h > 0 and f > 0:
-            shape = {"width": w, "height": h, "frames": f}
-    except Exception:
-        pass
-    route_dec = routing.route_for(
-        req.model_id, family,
-        hardware=(state.hub.state.get("worker") or {}).get("hardware"),
-        core_capabilities=routing.connected_core_capabilities(),
-        shape=shape,
-        inputs=routing.job_inputs(job_payload),
-    )
-    if route_dec.mode in ("native", "hybrid"):
-        last_vram = state.hub.state.get("last_vram") or {}
-        worker_os_mb = last_vram.get("vram_dedicated_os_mb") or 0.0
-        threshold_mb = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
-        if worker_os_mb > threshold_mb:
-            reason = (f"worker prejob recycle: route is {route_dec.mode} and worker OS dedicated "
-                      f"memory {worker_os_mb:.1f} MB exceeds threshold {threshold_mb} MB")
-            await state.hub.broadcast_json({
-                "event": "worker_recycled_prejob",
-                "mode": route_dec.mode,
-                "vram_dedicated_os_mb": worker_os_mb,
-                "threshold_mb": threshold_mb,
-                "reason": reason,
-                "ts": time.time(),
-            })
-            await state.recycle_worker(reason=reason)
-
     job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
-    state.active_job_id = job_id
-
-    state.cmd_q.put({"cmd": "generate", "sent_at": time.perf_counter(), "job_id": job_id,
-                     "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
-                     "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
-                     "denoising_strength": req.denoising_strength,
-                     "teacache": req.teacache, "scratch_mb": req.scratch_mb,
-                     "frames": req.frames, "format": req.format,
-                     "image_b64": req.image_b64, "image_path": req.image_path,
-                     "mask_png": req.mask_png, "base_image_url": req.base_image_url,
-                     "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba,
-                     # conditioning rack (Z-051)
-                     "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
-                     "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
-                     # camera director (Z-028)
-                     "camera_motion": req.camera_motion,
-                     # multi-lora stacking drawer (Z-031)
-                     "loras": [l.model_dump() for l in req.loras] if req.loras else None,
-                     "preset": req.preset})
+    state.active_job_id = job_id            # Z-412: claimed before the pre-job recycle, whose waits run to 30 s
+    try:
+        job = {"cmd": "generate", "job_id": job_id,
+               "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
+               "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
+               "denoising_strength": req.denoising_strength,
+               "teacache": req.teacache, "scratch_mb": req.scratch_mb,
+               "frames": req.frames, "format": req.format,
+               "image_b64": req.image_b64, "image_path": req.image_path,
+               "mask_png": req.mask_png, "base_image_url": req.base_image_url,
+               "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba,
+               # conditioning rack (Z-051)
+               "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
+               "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
+               # camera director (Z-028)
+               "camera_motion": req.camera_motion,
+               # multi-lora stacking drawer (Z-031)
+               "loras": [l.model_dump() for l in req.loras] if req.loras else None,
+               "preset": req.preset}
+        await _prejob_recycle_gate(job, entry)
+    except BaseException:                   # a refusal, a failed recycle, or the caller going away
+        if state.active_job_id == job_id:
+            state.active_job_id = None
+        raise
+    job["sent_at"] = time.perf_counter()    # the dispatch clock starts after the gate, not before it
+    state.cmd_q.put(job)
     return {"job_id": job_id, "status": "queued"}
 
 

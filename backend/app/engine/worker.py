@@ -878,6 +878,19 @@ class EngineWorker:
 
     IDLE_VRAM_SAMPLE_S = 30.0
 
+    def _answer_vram_probe(self, cmd: dict) -> None:
+        """Z-412 (a): one fresh reading of this process's dedicated VRAM, sent back as ``vram_probe_reply``."""
+        reply = {"event": "vram_probe_reply", "probe_id": cmd.get("probe_id")}
+        try:
+            from . import rocm_pacing
+            used_mb, _shared_mb = self._vram_sample(with_shared=True)       # the counter query refreshes the OS figure
+            reply.update({"vram_dedicated_mb": round(used_mb, 1),
+                          "vram_dedicated_os_mb": round(rocm_pacing.last_process_dedicated_mb, 1),
+                          "vram_dedicated_os_sampled": rocm_pacing.dedicated_sampled})
+        except Exception as exc:                        # an unreadable counter is an answer: the gateway recycles
+            reply["error"] = f"{type(exc).__name__}: {exc}"
+        self.emit(reply)
+
     def _maybe_idle_vram_sample(self) -> None:
         """Publish the honest VRAM figures while idle (QA's 6c67ec1 finding): the OS
         commit used to be read only inside a job, so an idle worker reported the
@@ -1355,6 +1368,10 @@ class EngineWorker:
                 else:
                     self._prewarm_busy = True
                     threading.Thread(target=self._prewarm_family, args=(dict(cmd),), daemon=True).start()
+            elif kind == "probe_vram":
+                # Z-412 (a): the gateway asks, before a native job, what this process holds NOW. Its own
+                # thread, because the counter query is a ~1.5 s round trip and a cancel must not wait behind it.
+                threading.Thread(target=self._answer_vram_probe, args=(dict(cmd),), daemon=True).start()
             elif kind == "shutdown":
                 stop.set()
                 return

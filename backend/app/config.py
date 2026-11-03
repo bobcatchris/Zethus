@@ -216,6 +216,11 @@ IDLE_WORKER_EXIT_S = int(os.environ.get("ZETHUS_IDLE_WORKER_EXIT_S", "3600"))
 # Z-412 (a): OS dedicated VRAM threshold above which a live worker is recycled before dispatching
 # a native or hybrid job, returning HIP committed segments to the OS.
 NATIVE_PREJOB_WORKER_RECYCLE_MB = int(os.environ.get("ZETHUS_NATIVE_PREJOB_WORKER_RECYCLE_MB", "1024"))
+# Z-412 (a): how long the gateway waits for the worker's live reading of that figure before a native or
+# hybrid job. No answer in time is not "fine": it is recycled like a reading over the threshold. An idle
+# worker that is clean reads below NATIVE_PREJOB_WORKER_RECYCLE_MB, so a reading above it on a worker that
+# holds nothing means committed segments only a process exit returns.
+PREJOB_PROBE_TIMEOUT_S = float(os.environ.get("ZETHUS_PREJOB_PROBE_TIMEOUT_S", "8.0"))
 # Z-412 (c): Grace period (seconds) before worker exits when nothing resident and OS dedicated memory > 1024 MB.
 POST_UNLOAD_WORKER_EXIT_GRACE_S = float(os.environ.get("ZETHUS_POST_UNLOAD_WORKER_EXIT_GRACE_S", "30.0"))
 
