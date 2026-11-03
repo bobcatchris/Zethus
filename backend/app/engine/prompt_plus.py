@@ -24,7 +24,8 @@ import time
 
 MODEL_NO = 6                 # enhancer table: Qwen3.8 9B uncensored, GGUF
 DECODER = "eager"            # native Triton paged eager decode on ROCm (~60 tok/s)
-MAX_NEW_TOKENS = 768         # the Qwen Image 2.1 definition's limit for a rewritten prompt
+# Z-387: the settled cap (Argon 00:41) - the 768 was the model card's limit, not a budget
+MAX_NEW_TOKENS = 320         # the Qwen Image 2.1 definition's limit for a rewritten prompt
 TEMPERATURE, TOP_P = 1.0, 0.9
 
 # The generation paragraph for a picture that is a cut-out on a transparent background. The image model's own

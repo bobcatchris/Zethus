@@ -30,7 +30,7 @@ import time
 import uuid
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -1249,8 +1249,13 @@ async def generate(req: GenerateRequest):
     return {"job_id": job_id, "status": "queued"}
 
 
+# Z-387 (settled 00:41): 90 s without an event for the job, under a 900 s ceiling
+ENHANCE_IDLE_S = 90.0
+ENHANCE_CEILING_S = 900.0
+
+
 @app.post("/api/v1/prompt/enhance")
-async def enhance_prompt_endpoint(req: EnhanceRequest):
+async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:
@@ -1284,17 +1289,32 @@ async def enhance_prompt_endpoint(req: EnhanceRequest):
         "family": family,
         "generation_kind": kind,
     })
+    # Z-387: a header on the FINAL response cannot be read during the wait, which was the point of
+    # naming the job - so the id is announced on the live socket the moment the job is queued, and
+    # the same call starts the hub's progress clock for it (an enhancer that has not spoken yet is
+    # still a job that exists).
+    await state.hub.ingest({"event": "enhance_started", "job_id": job_id, "stage": "queued",
+                            "mode": req.mode, "family": family})
+    # Z-387: the wait follows the job's PROGRESS. A flat 120 s deadline cancelled an enhancer whose
+    # first stage was a six-minute Triton compile that kept going after the gateway gave up; the
+    # idle bound is what a stuck job actually looks like, and the ceiling is the backstop.
     try:
-        result = await asyncio.wait_for(fut, timeout=120)
+        result = await state.hub.await_progress(job_id, fut, idle_s=ENHANCE_IDLE_S,
+                                                ceiling_s=ENHANCE_CEILING_S)
+        # Z-387: the id the caller needs to follow or cancel this job, where a client can find it
+        response.headers["X-Zethus-Job-Id"] = job_id
         return {
             "job_id": job_id,
             "status": "completed",
             "enhanced_prompt": result.get("text", ""),
             "seconds": result.get("seconds", 0.0),
+            "last_stage": (state.hub.job_progress(job_id) or {}).get("stage", ""),
         }
-    except asyncio.TimeoutError:
+    except (RuntimeError, asyncio.TimeoutError) as exc:
         state.cmd_q.put({"cmd": "cancel", "job_id": job_id})
-        raise HTTPException(status_code=504, detail="Prompt enhancement timed out after 120s")
+        stage = (state.hub.job_progress(job_id) or {}).get("stage") or "no stage reported"
+        raise HTTPException(status_code=504,
+                            detail=f"Prompt enhancement did not finish: {exc} (last stage: {stage})")
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     finally:

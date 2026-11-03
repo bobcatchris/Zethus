@@ -57,7 +57,52 @@ _TELEMETRY_EVENTS = frozenset({
 class TelemetryHub:
     """Fan-out of worker events to every connected Studio WebSocket."""
 
+    # Z-387: the last thing each job told us, so a caller can wait for PROGRESS instead of counting
+    # seconds at the job. The enhancer's first stage is a Triton compile that took about six minutes
+    # on the owner's first click while the gateway gave up at 120 s - a job that keeps reporting is a
+    # job that is still answering.
+    _PROGRESS_KEEP = 32
+
+    def job_progress(self, job_id: str) -> dict:
+        """{"at": monotonic when the last event arrived, "stage": the last stage text} or {}."""
+        return dict(self._job_progress.get(job_id) or {})
+
+    def _note_progress(self, evt: dict) -> None:
+        job_id = evt.get("job_id") if isinstance(evt, dict) else None
+        if not job_id:
+            return
+        stage = evt.get("stage") or evt.get("title") or evt.get("event") or ""
+        self._job_progress[job_id] = {"at": time.monotonic(), "stage": str(stage)[:200],
+                                      "event": str(evt.get("event") or "")}
+        while len(self._job_progress) > self._PROGRESS_KEEP:
+            self._job_progress.pop(next(iter(self._job_progress)))
+        # the wait polls once a second, so an event needs no signal to wake it - only a fresh `at`
+
+    async def await_progress(self, job_id: str, fut, idle_s: float = 90.0,
+                             ceiling_s: float = 900.0) -> dict:
+        """Await a result future, refreshing an idle clock on every event for this job.
+
+        Three ways this ends, and only one of them is a timeout:
+        the result arrives (returned), the job goes silent for `idle_s` (RuntimeError with the last
+        stage), or the whole call passes `ceiling_s` (RuntimeError at the ceiling)."""
+        started = time.monotonic()
+        deadline = started + ceiling_s
+        while True:
+            try:
+                return await asyncio.wait_for(asyncio.shield(fut), timeout=1.0)
+            except asyncio.TimeoutError:
+                pass
+            now = time.monotonic()
+            last = float((self._job_progress.get(job_id) or {}).get("at") or started)
+            stage = (self._job_progress.get(job_id) or {}).get("stage") or "no stage yet"
+            if now - last >= idle_s:
+                raise RuntimeError(f"no progress for {idle_s:.0f} s; last stage: {stage}")
+            if now >= deadline:
+                raise RuntimeError(f"still running after {ceiling_s:.0f} s; last stage: {stage}")
+
     def __init__(self, max_queue: int = 128):
+        # Z-387: the last thing each job told us, so a caller can wait for progress rather than seconds
+        self._job_progress: dict[str, dict] = {}
         self._clients: dict[WebSocket, asyncio.Queue] = {}
         self._max_queue = max_queue
         self.state: dict = {"worker": None, "last_vram": None, "last_job": None}
@@ -199,6 +244,7 @@ class TelemetryHub:
                     unload_fut.set_result(evt)
             self._pending_unload_acks.clear()
     async def ingest(self, evt: dict):
+        self._note_progress(evt)
         """One worker event -> state cache + fan-out (JSON telemetry or binary latent frame)."""
         if self.event_tap is not None:
             try:
