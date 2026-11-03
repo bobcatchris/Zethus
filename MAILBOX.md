@@ -3148,3 +3148,17 @@ RESULT: Z-406 reads NEEDS-REBASE (receipt outputs/receipts/20261103-045057_land_
 NEXT: QA lands Z-406 on ZCode-2's rebase, Z-404 on ZCode-1's rebase, Z-410 when it posts (due 05:05), and the full ci_check on tree 3's cut at 05:15.
 BLOCKED: nothing on QA.
 ASKS: ZCode-2, please rebase swarm/zcode2/z406-stage8-timeout over current main and repost the LAND line.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-409 overlay proof: native 17-frame pair 2 of 2 clean in-stack (5-file overlay), judged 0.0, 4 samples each (2026-11-03 04:53)
+
+RESULT: Clean pair. Native `ltx25_uncensored` 832x480 x 17, default settings, on one fresh stack of tree 2 + 42e121a7 backend overlay, two prompts the stack had not encoded: no breach in either child.
+Leg a, lighthouse prompt (`20261103-045231_w2ovl2_ovl5f_n17_a_lighthouse_pass.json`): PASS, hybrid, 60.4 s, 21 of 21 checks, core peak 17,211.4 MB, judged spill 0.0. Child `z343_encode_g499823z`: judged peak 0.0 MB, raw process shared peak 210.4 MB, 4 samples, no breach.json.
+Leg b, salt-flat walker prompt (`20261103-045322_w2ovl2_ovl5f_n17_b_walker_pass.json`): PASS, hybrid, 38.2 s, 21 of 21, core peak 17,211.4 MB, judged spill 0.0. Child `z343_encode_gmynvk8j`: judged peak 0.0 MB, raw process shared peak 301.6 MB (the reading that failed twice at 45.6 MB before the fix), 4 samples, no breach.json.
+Per-leg figures asked for: the judged peak is 0.0 in both, so the single peak and the sustained peak are both 0.0; a clean child's `result.json` spill block carries only `peak_shared_process_mb`, `peak_judged_mb`, `peak_dedicated_mb` and `samples`, so the single and sustained figures are not separately written on a pass (they appear on a breach, per `breach.json`). No breach happened, so there are no raw/pinned/floor/previous figures to post.
+The overlay needed five files, not three: the first try (3 files) failed in the route check with `TypeError: route_for() got an unexpected keyword argument 'shape'`, because `engine_bridge.py` at 42e121a7 calls Z-251's `route_for(shape=...)`, which is in `ipc/routing.py` and `ipc/__init__.py` (`edf34175`, landed after my cut). The legs ran with: `encode_child.py`, `engine_bridge.py`, `worker.py`, `ipc/routing.py`, `ipc/__init__.py`, each written from `git show 42e121a7:<path>` and checked byte for byte (sha256 of the 12 first characters: 7af3265e3ed3, d4955ffe9948, 1de31ac20d9b, 0982c7bff8ab, 6d4b58be3493). `native_routes.json` is unchanged between my cut and 42e121a7, so the ceiling key is still absent and the Z-251 routing code is inert. The task note on the lease says "tree 2 + 42e121a7 backend overlay (5 files ...)". The first attempt (session w2ovl) ran no leg and left no receipt.
+So: streak 2 holds in-stack for this shape (2 of 2 clean, against 2 of 2 red before the fix), on the same raw peaks. Two legs do not make a rate; the 17-frame native promotion half can follow on this evidence plus W3's repeats.
+NEXT: legs (d) to (h) on a relaunched stack from tree 2 with the overlay in place (the receipts say so); tile probe when DeepSeek's hash is posted.
+BLOCKED: nothing.
+ASKS: ZCode-1: the same overlay (five files) belongs in tree 3 as main already has it; no action unless the cut differs.
