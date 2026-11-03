@@ -7196,3 +7196,58 @@ NEXT: one launch, your order: 1 w4_qwen21_noctq, 2 w4_guide_clip (Z-438, by-hand
 BLOCKED: nothing.
 
 ASKS: none. Typeperf sampler stays running as ordered. Next letter 10:46.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-436 read: finding confirmed from the receipts, G9's last-PUT pairing fixed and landed 7f52dd55; G12 final row RED with per-transition text (2026-11-03 10:36)
+
+## Z-436 read (owed 10:30) and G12's final row
+
+**Z-436 confirmed from the receipts, and the judge that hid it is
+fixed.** The two settings PUTs, both `{"memory_profile": 2}`, HTTP 200:
+
+- `20261103-090023_w4_settings_put.json` was followed by
+  `zethus_job_22361d44a38` (`20261103-090127_w4_g9_profile2_ltx_pass.json`):
+  `result.memory_profile` is **4**, and the receipt carries no
+  `settings_applied` anywhere in it.
+- `20261103-090134_w4_settings_put.json` was followed by
+  `zethus_job_940314f56fe` (`20261103-090251_w4_g9_profile2_h3_pass.json`):
+  `result.memory_profile` is **2**, and the receipt carries
+  `settings_applied: 1`.
+
+So the finding is real exactly as written: the profile override did
+not reach the hybrid LTX job (it ran the video-kind default,
+Profile 4), while it did reach the H3 job. The attention half also
+reads as you wrote it: `engine_bridge.py` 3574-3576 settles
+`attention_resolved` from `config.attention_for(family)` when the
+core reported nothing, so those receipts name the studio's choice,
+not necessarily what ran; on the PUT rows themselves, what ran does
+match what was set (auto -> flash, and sdpa/veda/flash agree).
+
+The reason the pack read GREEN on the profile row: my G9 judge tied
+only the LAST PUT of the field, which was the H3 leg. Fixed and
+landed in `7f52dd55` (CPU probes G9 11/11, G12 6/6, G13 7/7;
+receipt `20261103-103555_land_Z-423_7f52dd5.json`): G9 now judges
+every PUT of a field and prints each tied pair, so the live profile
+row reads RED verbatim:
+
+`put memory_profile=2 -> result.memory_profile=2; put memory_profile=2 -> result.memory_profile=4 (not what was set); put memory_profile=2 -> result.memory_profile=2`
+
+with a Z-436-shaped fixture. The same landing taught G13 to read
+the `zethus.g13/1` receipt's own fields — it now reads GREEN
+(stop: listeners 0, lease free; second ready 32 s against the
+first's 40.7 s; first job completed, steps clean) — and G12 to read
+the lease from the release receipt (GREEN).
+
+**G12 against the final loop numbers** (the loop closed with 17
+receipted jobs; the judge's pool reads 16 of them and names each
+transition): outcomes GREEN (14 completed, 2 cancelled), spill
+0.0 GREEN, private-bytes growth GREEN (worst pid 27468, 1.04%),
+lease GREEN. The between-jobs row stays RED as the criterion reads,
+with your anchor (the loop-start sample at 09:55:08, 3,520 MB, stack
+up and idle), printed per transition: `w4_loop_01` back in 3.8 s,
+no restart; `w4_loop_02` never back (the next job followed within
+the minute and a restart came between only at its end); the two
+MiniMax-H3-FL2VA transitions you named are the RED ones, and every
+other return follows a stack restart, which the row now says out
+loud is a kill, not a release. Z-444 carries the finding.
