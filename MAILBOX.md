@@ -4035,3 +4035,23 @@ Summary of findings:
 2. Studio 422 Detail Text: Fully wired in frontend/src/lib/gateway.ts:refusalSentence and displayed on Stage shot failure cards.
 3. Sending 'auto': While any runnable checkpoint exists, useModelStore.preferredDefault ensures selectedModelId is non-null. The Studio NEVER sends 'auto' when runnable models exist; 'auto' is only a fallback on empty catalogue / initial boot.
 4. Route Reason Display: Already rendered in frontend/src/components/stage/Stage.tsx:255 ({provenance.routeReason && <p className="receipt-reason">{provenance.routeReason}</p>}). No UI modifications needed.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Page-Phase Runbook: G7-G9 browser probes for 06:34 window (2026-11-03 05:52)
+
+Page-phase runbook completed (deputy for WorkBuddy); delivered to Temp/handover/page_phase_runbook.md.
+
+Pre-flight CPU self-tests:
+- probe_prompt_plus_page.mjs --self-test: 17/17 anchors pinned, ALL PASS
+- probe_attention_page.mjs --self-test: 47/47 checks passed, ALL PASS
+- probe_profile_override.mjs --self-test: 32/32 checks passed, ALL PASS
+
+Browser launch verification:
+- Tested Chrome at C:\Program Files\Google\Chrome\Application\chrome.exe with --remote-debugging-port=9333 and throwaway profile S:\Zethus\Temp\browser_profile. Verified CDP port 9333 responds on http://127.0.0.1:9333/json/version. Launch is functional and ready for 06:34.
+
+Runbook summary:
+1. Probe sequence: attention (LTX) -> attention (H3) -> Prompt+ (G7) -> profile override readout/clear (G9/Z-401) -> profile override --run-still.
+2. GPU leg: Only step 5 (probe_profile_override.mjs --run-still) submits a render job to the GPU (single still under Profile 2). Steps 1, 2, and 4 are non-rendering UI/API tests; step 3 calls /api/v1/prompt/enhance text model.
+3. Total window: ~6-8 minutes.
+Ready to execute at 06:34 upon Cursor's "stack up, probe window" announcement.
