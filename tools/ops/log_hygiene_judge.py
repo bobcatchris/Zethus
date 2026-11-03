@@ -18,9 +18,17 @@ import re
 import sys
 from pathlib import Path
 
-# Allow-list: exactly at most ten warning patterns, each with a reviewed reason.
-# Plan section 3 (G11) & Argon msg-222: empty until rebuilt only from observed exact lines.
-ALLOW_LIST: list[dict[str, str]] = []
+# Allow-list: exactly at most ten warning patterns, each with an exact anchored line, file, line, receipt, and reason.
+# Plan section 3 (G11) & Argon msg-222 / msg-238: admitted observed exact lines.
+ALLOW_LIST: list[dict[str, str]] = [
+    {
+        "pattern": r"^.+[\\/]triton[\\/]language[\\/]core\.py:2284: UserWarning: tl\.make_block_ptr is deprecated\. Use TensorDescriptor or tl\.make_tensor_descriptor instead\.$",
+        "file": r"triton\language\core.py",
+        "line": "2284",
+        "receipt": "20261103-044609_proof_w2_w2_ltx25_text_fail.json",
+        "reason": "Upstream Triton 3.x deprecation notice in core.py:2284 during causal_conv1d_update_kernel preparation; benign vendor notice with zero numeric or execution impact.",
+    }
+]
 
 # Z-408: Exact duplicate model IDs tolerated on owner disk (Argon msg-218/msg-222)
 DUPLICATE_ID_TOLERANCE = {
@@ -48,6 +56,12 @@ def validate_allow_list(allow_list: list[dict[str, str]] = ALLOW_LIST) -> list[s
             problems.append(f"entry {idx} missing pattern")
         if not entry.get("reason"):
             problems.append(f"entry {idx} missing reason")
+        if not entry.get("file"):
+            problems.append(f"entry {idx} missing file")
+        if not entry.get("line"):
+            problems.append(f"entry {idx} missing line")
+        if not entry.get("receipt"):
+            problems.append(f"entry {idx} missing receipt")
         try:
             re.compile(entry["pattern"])
         except re.error as exc:
@@ -183,11 +197,17 @@ def _self_test() -> int:
 
     # Test 8: Allowed WARNING from allow-list passes
     mut_warn_ok = clean + "2026-11-03 02:00:10 UserWarning: quanto int8 conversion on weight tensor\n"
-    r_warn_ok = judge_log_content(mut_warn_ok, allow_list=[{"pattern": r"UserWarning: quanto", "reason": "test"}])
-    check("allowed WARNING from allow-list passes (PASS)", r_warn_ok["verdict"] == "PASS" and r_warn_ok["allowed_warnings"] == 1)
+    r_warn_ok = judge_log_content(mut_warn_ok, allow_list=[{
+        "pattern": r"^.+UserWarning: quanto int8 conversion on weight tensor$",
+        "reason": "test", "file": "quanto.py", "line": "10", "receipt": "test.json",
+    }])
+    check("allowed WARNING from custom allow-list passes (PASS)", r_warn_ok["verdict"] == "PASS" and r_warn_ok["allowed_warnings"] == 1)
 
     # Test 9: Allow-list exceeding 10 entries is rejected
-    too_long = [{"pattern": f"WARNING.*extra{i}", "reason": f"{i}th entry"} for i in range(11)]
+    too_long = [{
+        "pattern": f"^.+WARNING.*extra{i}$", "reason": f"{i}th entry",
+        "file": "test.py", "line": str(i), "receipt": "test.json",
+    } for i in range(11)]
     r_too_long = judge_log_content(clean, allow_list=too_long)
     check("MUTANT allow-list > 10 entries rejected as RED", r_too_long["verdict"] == "RED" and any("maximum allowed is 10" in v for v in r_too_long["violations"]))
 
@@ -211,7 +231,31 @@ def _self_test() -> int:
     r_dup_bad = judge_log_content(mut_dup_bad)
     check("untolerated duplicate model id caught as RED", r_dup_bad["verdict"] == "RED" and any("refusing" in v for v in r_dup_bad["violations"]))
 
-    print(f"\n[self-test] {'ALL PASSED' if failures == 0 else f'{failures} FAILURES'}")
+    # Test 14: Admitted Triton deprecation warning passes against default ALLOW_LIST (entries: 1)
+    triton_sample = clean + "S:\\Zethus\\Temp\\runtrees\\w2\\backend\\.venv\\Lib\\site-packages\\triton\\language\\core.py:2284: UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.\n"
+    r_triton = judge_log_content(triton_sample)
+    check("admitted Triton deprecation warning passes against ALLOW_LIST",
+          r_triton["verdict"] == "PASS" and r_triton["allowed_warnings"] == 1 and r_triton["allow_list_entries"] == 1)
+
+    # Test 15: Mutant one-character change in line number (2285 vs 2284) reads RED
+    triton_mut_line = clean + "S:\\Zethus\\Temp\\runtrees\\w2\\backend\\.venv\\Lib\\site-packages\\triton\\language\\core.py:2285: UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.\n"
+    r_triton_mut_line = judge_log_content(triton_mut_line)
+    check("MUTANT one-character change in line number (2285 vs 2284) reads RED",
+          r_triton_mut_line["verdict"] == "RED" and any("unallowed WARNING" in v for v in r_triton_mut_line["violations"]))
+
+    # Test 16: Mutant one-character change in warning text (make_block_ptx vs make_block_ptr) reads RED
+    triton_mut_msg = clean + "S:\\Zethus\\Temp\\runtrees\\w2\\backend\\.venv\\Lib\\site-packages\\triton\\language\\core.py:2284: UserWarning: tl.make_block_ptx is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.\n"
+    r_triton_mut_msg = judge_log_content(triton_mut_msg)
+    check("MUTANT one-character change in warning text reads RED",
+          r_triton_mut_msg["verdict"] == "RED" and any("unallowed WARNING" in v for v in r_triton_mut_msg["violations"]))
+
+    # Test 17: Mutant one-character change in file name (corp.py vs core.py) reads RED
+    triton_mut_file = clean + "S:\\Zethus\\Temp\\runtrees\\w2\\backend\\.venv\\Lib\\site-packages\\triton\\language\\corp.py:2284: UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.\n"
+    r_triton_mut_file = judge_log_content(triton_mut_file)
+    check("MUTANT one-character change in file name reads RED",
+          r_triton_mut_file["verdict"] == "RED" and any("unallowed WARNING" in v for v in r_triton_mut_file["violations"]))
+
+    print(f"\n[self-test] {'ALL PASSED' if failures == 0 else f'{failures} FAILURES'} (allow-list entries: {len(ALLOW_LIST)}, entries: {len(ALLOW_LIST)})")
     return 1 if failures else 0
 
 
@@ -231,7 +275,7 @@ def main() -> int:
     overall_verdict = "PASS"
     for log_path in args.log:
         res = judge_log_file(Path(log_path))
-        print(f"Log: {log_path} -> {res['verdict']} (allow-list entries: {res.get('allow_list_entries', 0)}, warnings matched: {res['allowed_warnings']})")
+        print(f"Log: {log_path} -> {res['verdict']} (allow-list entries: {res.get('allow_list_entries', 0)}, entries: {res.get('allow_list_entries', 0)}, warnings matched: {res['allowed_warnings']})")
         if res["violations"]:
             overall_verdict = "RED"
             for v in res["violations"]:
