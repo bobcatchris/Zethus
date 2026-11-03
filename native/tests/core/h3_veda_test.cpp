@@ -1083,15 +1083,27 @@ ZT_TEST(h3_veda, the_factory_opens_the_bundle_once_and_names_one_that_is_missing
 
 // ======================================================================================================= the card (lease-gated)
 //
-// The same layer on the AMD plugin: the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN and SCATTER_TILES in the order the
-// glue issues them, with a run of heads that does not start at the first (the partial head range of the gather and the scatter), held to
-// the host reference's answer to the same job and to the float64 oracle. The bundle is synthetic and small; the real predictor is the
-// gateway session's business.
+// The same layer on the AMD plugin (h3_veda_hip_test) and, with ZETHUS_H3_VEDA_CUDA set as well, on the NVIDIA one (h3_veda_cuda_test): the
+// plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN and SCATTER_TILES in the order the glue issues them, with a run of heads that
+// does not start at the first (the partial head range of the gather and the scatter), held to the host reference's answer to the same job and to
+// the float64 oracle. The bundle is synthetic and small; the real predictor is the gateway session's business.
+
+#ifdef ZETHUS_H3_VEDA_CUDA
+#define ZETHUS_VEDA_CARD_TEST(name) ZT_TEST(h3_veda_cuda, name)
+#else
+#define ZETHUS_VEDA_CARD_TEST(name) ZT_TEST(h3_veda_hip, name)
+#endif
 
 namespace {
 
-host::Context hip_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "hip"));
+#ifdef ZETHUS_H3_VEDA_CUDA
+constexpr const char* kCardPlugin = "cuda";
+#else
+constexpr const char* kCardPlugin = "hip";
+#endif
+
+host::Context card_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, kCardPlugin));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -1106,10 +1118,10 @@ std::vector<double> widened(const std::vector<float>& v) { return std::vector<do
 
 }  // namespace
 
-ZT_TEST(h3_veda_hip, the_card_runs_the_attention_the_host_reference_runs) {
+ZETHUS_VEDA_CARD_TEST(the_card_runs_the_attention_the_host_reference_runs) {
   const SyntheticBundle b = write_bundle("h3_veda_hip_layer");
   const std::shared_ptr<const VedaPredictor> predictor = open_bundle(b);
-  host::Context card = hip_context();
+  host::Context card = card_context();
   host::Context host_ctx = mock_context();
   const Case c = make_case(4, 2, 4, 9);
 
@@ -1119,7 +1131,7 @@ ZT_TEST(h3_veda_hip, the_card_runs_the_attention_the_host_reference_runs) {
   const auto host_begun = std::chrono::steady_clock::now();
   const Run on_host = run_job(host_ctx, predictor, c);
   const double host_s = seconds_since(host_begun);
-  std::printf("    [veda hip] 2 layers, %u rows: card %.3f s, host reference %.3f s; device scores %s\n", c.packed.tokens, card_s, host_s,
+  std::printf("    [veda %s] 2 layers, %u rows: card %.3f s, host reference %.3f s; device scores %s\n", kCardPlugin, c.packed.tokens, card_s, host_s,
               on_card.stats.device_scores ? "yes" : "no (host reference)");
   ZT_CHECK(on_card.stats.device_scores);  // the plugin answers TILE_SCORES (ABI 1.7)
 
@@ -1129,7 +1141,7 @@ ZT_TEST(h3_veda_hip, the_card_runs_the_attention_the_host_reference_runs) {
     const double to_host = rel_l2(on_card.layers[layer], widened(on_host.layers[layer]));
     const Oracle oracle = oracle_layer(c, b, layer, plan.head_shape, plan.shapes, Budgets{0.4, 0.4});
     const double to_oracle = rel_l2(on_card.layers[layer], oracle.out);
-    std::printf("    [veda hip] layer %u: rel L2 %.3e to the host reference's layer, %.3e to the float64 oracle\n", layer, to_host, to_oracle);
+    std::printf("    [veda %s] layer %u: rel L2 %.3e to the host reference's layer, %.3e to the float64 oracle\n", kCardPlugin, layer, to_host, to_oracle);
     ZT_CHECK(to_host <= 8e-3);
     ZT_CHECK(to_oracle <= 1.5e-2);
   }
@@ -1140,10 +1152,10 @@ ZT_TEST(h3_veda_hip, the_card_runs_the_attention_the_host_reference_runs) {
   ZT_CHECK_EQ(on_card.stats.plan, on_host.stats.plan);
 }
 
-ZT_TEST(h3_veda_hip, one_head_per_launch_and_the_scores_on_the_host_leave_the_answer_where_it_was) {
+ZETHUS_VEDA_CARD_TEST(one_head_per_launch_and_the_scores_on_the_host_leave_the_answer_where_it_was) {
   const SyntheticBundle b = write_bundle("h3_veda_hip_chunks");
   const std::shared_ptr<const VedaPredictor> predictor = open_bundle(b);
-  host::Context card = hip_context();
+  host::Context card = card_context();
   const Case c = make_case(4, 2, 4, 21);
   const Run plain = run_job(card, predictor, c);
 
@@ -1163,7 +1175,7 @@ ZT_TEST(h3_veda_hip, one_head_per_launch_and_the_scores_on_the_host_leave_the_an
   ZT_CHECK(!host_scored.stats.device_scores);
   for (std::uint32_t layer = 0; layer < c.layers; ++layer) {
     const double error = rel_l2(host_scored.layers[layer], widened(plain.layers[layer]));
-    std::printf("    [veda hip] layer %u: host-scored selection against the card-scored one: rel L2 %.3e\n", layer, error);
+    std::printf("    [veda %s] layer %u: host-scored selection against the card-scored one: rel L2 %.3e\n", kCardPlugin, layer, error);
     ZT_CHECK(error <= 8e-3);
   }
 

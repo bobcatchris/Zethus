@@ -163,10 +163,11 @@ ZT_TEST(cuda_ops, the_veda_operations_with_a_shared_descriptor_are_claimed) {
   expect_no_vendor_module();
 }
 
-// The attention operations (ABI 1.4). FLASH_ATTN is the plugin's own kernel (zethus_attn_kernels.cu); a well formed bf16 descriptor with heads of 128
-// is answered OK, and what the kernel is not written for is refused by name and never converted: a row stride that is not a multiple of 8 elements
-// (the kernel moves 16-byte pieces), a dtype other than bf16. VEDA_SPARSE_ATTN has no CUDA kernel yet, so it is answered Unsupported and says why
-// (its ABI definition is bit for bit; a backend answers with those bits or not at all). The full numerics are in cuda_attn_test.cpp, on the device.
+// The attention operations (ABI 1.4). FLASH_ATTN and VEDA_SPARSE_ATTN are the plugin's own kernels (zethus_attn_kernels.cu); a well formed bf16
+// descriptor with heads of 128 is answered OK, and what the kernels are not written for is refused by name and never converted: a row stride that
+// is not a multiple of 8 elements (the kernels move 16-byte pieces), a dtype other than bf16, tables that are not int32. The full numerics are in
+// cuda_attn_test.cpp (against the host reference and an exact softmax) and cuda_veda_oracle_test.cpp (VEDA_SPARSE_ATTN against Triton's own cubin),
+// on the device.
 namespace {
 
 zethus_op_desc flash_descriptor(std::int64_t heads, std::int64_t rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_stride) {
@@ -183,9 +184,23 @@ zethus_op_desc flash_descriptor(std::int64_t heads, std::int64_t rows, std::int6
   return d;
 }
 
+// The sparse forward over `tiles` tiles of 128 rows: self attention over one sequence, the dense [H, T, T] table (strides 0 and 0).
+zethus_op_desc veda_descriptor(std::int64_t heads, std::int64_t tiles, std::int64_t row_stride) {
+  zethus_op_desc d = ::zethus::host::make_op_desc();
+  d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN;
+  d.dtype = static_cast<zethus_dtype>(DType::BF16);
+  d.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+  d.rows = tiles * 128;
+  d.heads = heads;
+  d.head_dim = 128;
+  d.scalar = 0.12751743082459868;  // LOG2E / sqrt(128)
+  d.attn_row_stride = row_stride;
+  return d;
+}
+
 }  // namespace
 
-ZT_TEST(cuda_ops, the_dense_attention_is_claimed_and_what_its_kernel_is_not_written_for_is_refused_by_name) {
+ZT_TEST(cuda_ops, the_attention_operations_are_claimed_and_what_their_kernels_are_not_written_for_is_refused_by_name) {
   ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
   using ::zethus::conformance::op_detail::expect_check;
   expect_check(f, flash_descriptor(2, 256, 256, 1, 0), kOk, "FLASH_ATTN, 2 heads, 256 x 256");
@@ -203,16 +218,24 @@ ZT_TEST(cuda_ops, the_dense_attention_is_claimed_and_what_its_kernel_is_not_writ
   expect_check(f, f16, kUnsupportedStatus, "FLASH_ATTN on float16", "bf16");
   // A grid extent is at most 65535: one block row per head.
   expect_check(f, flash_descriptor(65536, 1, 1, 1, 0), kUnsupportedStatus, "FLASH_ATTN with 65536 heads", "65535");
-  // The sparse one: a well formed descriptor, no kernel.
-  zethus_op_desc veda = ::zethus::host::make_op_desc();
-  veda.kind = ZETHUS_OP_VEDA_SPARSE_ATTN;
-  veda.dtype = static_cast<zethus_dtype>(DType::BF16);
-  veda.aux_dtype = static_cast<zethus_dtype>(DType::I32);
-  veda.rows = 256;
-  veda.heads = 2;
-  veda.head_dim = 128;
-  veda.scalar = 0.12751743082459868;
-  expect_check(f, veda, kUnsupportedStatus, "VEDA_SPARSE_ATTN", "VEDA_SPARSE_ATTN");
+  // The sparse one: claimed over whole tiles, whatever the table's strides and the row's width, and refused by name where the kernel is not written
+  // for it.
+  expect_check(f, veda_descriptor(2, 2, 0), kOk, "VEDA_SPARSE_ATTN, 2 heads, 2 tiles");
+  expect_check(f, veda_descriptor(56, 120, 0), kOk, "VEDA_SPARSE_ATTN, the FL2VA step shape (56 heads, 120 tiles)");
+  expect_check(f, veda_descriptor(3, 5, 3 * 128 + 8), kOk, "VEDA_SPARSE_ATTN, a row 8 elements wider than its heads");
+  zethus_op_desc interleaved = veda_descriptor(3, 5, 0);
+  interleaved.attn_index_query_stride = 3 * 5;  // an interleaved [T, H, T] table: G = T, Q = H * T
+  interleaved.attn_index_head_stride = 5;
+  expect_check(f, interleaved, kOk, "VEDA_SPARSE_ATTN, an interleaved table");
+  expect_check(f, veda_descriptor(2, 2, 2 * 128 + 4), kUnsupportedStatus, "VEDA_SPARSE_ATTN, a stride of 4 elements past the heads", "multiple of 8");
+  expect_check(f, veda_descriptor(65536, 1, 0), kUnsupportedStatus, "VEDA_SPARSE_ATTN with 65536 heads", "65535");
+  zethus_op_desc veda_f32 = veda_descriptor(2, 2, 0);
+  veda_f32.dtype = static_cast<zethus_dtype>(DType::F32);
+  expect_check(f, veda_f32, kUnsupportedStatus, "VEDA_SPARSE_ATTN on float32", "bf16");
+  zethus_op_desc veda_i64 = veda_descriptor(2, 2, 0);
+  veda_i64.aux_dtype = static_cast<zethus_dtype>(DType::I64);
+  expect_check(f, veda_i64, kUnsupportedStatus, "VEDA_SPARSE_ATTN with int64 tables", "I32");
+  expect_check(f, veda_descriptor(2, 513, 0), kUnsupportedStatus, "VEDA_SPARSE_ATTN over 513 tiles", "512");
   expect_no_vendor_module();
 }
 

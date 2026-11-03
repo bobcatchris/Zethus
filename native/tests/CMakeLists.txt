@@ -834,14 +834,30 @@ if(ZETHUS_ENABLE_CUDA)
       GPU
       TIMEOUT 900)
 
-  # FLASH_ATTN of the CUDA plugin (zethus_attn_kernels.cu) through the C ABI, judged against the host reference and an exact double-precision
-  # softmax; the routing half needs no GPU. VEDA_SPARSE_ATTN is not in this plugin: the routing cases pin that it is refused by name.
+  # FLASH_ATTN and VEDA_SPARSE_ATTN of the CUDA plugin (zethus_attn_kernels.cu) through the C ABI, judged against the host reference and an exact
+  # double-precision softmax; the routing half needs no GPU. The sparse operation's bit-for-bit claim is cuda_veda_oracle_test's, below.
   zethus_add_test(cuda_attn_test
       SOURCES backends/cuda_attn_test.cpp
       LIBS zethus_backend_host zethus_backend_kit
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)
+
+  # VEDA_SPARSE_ATTN against the kernel the ABI defines it by, byte for byte: the reference (veda/sparse_bf16.py) compiled for sm_120 by Triton on
+  # the CPU (native/tools/h3_veda_oracle_sm120.py writes Temp/golden/veda_sparse_bf16_sm120.cubin, not committed), loaded by the test through the
+  # driver API and launched next to the plugin's own kernel on the same inputs. The test drives the vendor stack itself (zethus/cuda/vendor.hpp), so it
+  # compiles the plugin's loader in and needs the toolkit's headers: not in the stub-header configuration. Skipped (exit 77) without the lease or the
+  # cubin.
+  if(ZETHUS_CUDA_TOOLKIT_INCLUDE_DIR)
+    zethus_add_test(cuda_veda_oracle_test
+        SOURCES backends/cuda_veda_oracle_test.cpp "${ZETHUS_REPO_ROOT}/native/backends/cuda/src/vendor.cpp"
+        LIBS zethus_backend_host zethus_backend_kit
+        DEPENDS zethus_backend_cuda
+        GPU SKIPPABLE
+        TIMEOUT 900)
+    target_include_directories(cuda_veda_oracle_test PRIVATE "${ZETHUS_REPO_ROOT}/native/backends/cuda/include")
+    zethus_vendor_include(cuda_veda_oracle_test "${ZETHUS_CUDA_TOOLKIT_INCLUDE_DIR}")
+  endif()
 
   # The graph-level device tests of the LTX 2.5 components, ported from the HIP lane's ltx25_<name>_hip_test.cpp (the plugin they load and the
   # names changed; the shared golden harnesses and their stated tolerances are the same files): the real checkpoint on the CUDA plugin, judged
@@ -872,6 +888,17 @@ if(ZETHUS_ENABLE_CUDA)
         SKIPPABLE
         TIMEOUT 7200)
   endforeach()
+
+  # The Veda sparse-attention layer on the NVIDIA card: h3_veda_hip_test's source, built a third time with ZETHUS_H3_VEDA_CUDA set, so the cases are the
+  # same and only the plugin they load changes (synthetic bundle, no checkpoint): the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN
+  # and SCATTER_TILES in the glue's order against the host reference's answer to the same job and the float64 oracle. Skipped without the lease.
+  zethus_add_test(h3_veda_cuda_test
+      SOURCES core/h3_veda_test.cpp
+      LIBS zethus_h3_veda
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(h3_veda_cuda_test PRIVATE ZETHUS_H3_VEDA_HIP=1 ZETHUS_H3_VEDA_CUDA=1)
 
   # The distilled LTX 2.5 route end to end on the card: real int8 checkpoints, synthetic staged text (the encoder runs outside the core), the
   # transformer streamed through the copy stream. A bring-up run, not a quality claim: no reference exists for synthetic conditioning. The size

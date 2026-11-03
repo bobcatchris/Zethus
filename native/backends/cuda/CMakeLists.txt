@@ -46,6 +46,10 @@ else()
                         "compile-only check.")
   endif()
   message(STATUS "CUDA toolkit headers: ${ZETHUS_CUDA_INCLUDE_DIR}")
+  # For the device tests that drive the vendor stack themselves through zethus/cuda/vendor.hpp (cuda_veda_oracle_test launches a module of its
+  # own next to the plugin's kernels); the tests' directory is a sibling of this one, so a variable local to this scope does not reach it. Set only
+  # for the real headers: against the stub headers (no toolkit) there is nothing to launch.
+  set(ZETHUS_CUDA_TOOLKIT_INCLUDE_DIR "${ZETHUS_CUDA_INCLUDE_DIR}" CACHE INTERNAL "CUDA toolkit headers the plugin was configured with")
 endif()
 
 # The runners and the kernels live beside the repository's other native kernels.
@@ -151,9 +155,9 @@ zethus_cuda_device_image(ops SOURCE zethus_ops_kernels.cu FUNCTION ops_device_im
     DEPENDS "${_zethus_kernels_src}/zethus_conv_kernels.cuh" "${_zethus_kernels_src}/zethus_conv_args.h")
 # The Veda tile-order operations (ABI 1.5, 1.7, 1.8): moves, TripPool, the predictor's scores, the gated return.
 zethus_cuda_device_image(veda SOURCE zethus_veda_kernels.cu FUNCTION veda_device_images)
-# The attention operations (ABI 1.4). -fmad=false so that no multiply is silently fused into an add: the products the kernels want fused (the
-# exponent's scale * s - scale * m) are written __fmaf_rn, and the one operation that is defined bit for bit (VEDA_SPARSE_ATTN, not yet built here)
-# has to say which of its products are fused and which are not.
+# The attention operations (ABI 1.4). -fmad=false so that no multiply is silently fused into an add: the products the kernels want fused (the dense
+# kernel's exponent, scale * s - scale * m) are written __fmaf_rn, and the one operation that is defined bit for bit (VEDA_SPARSE_ATTN) says which of
+# its products are fused (one: the running row sum) and which are not (the ABI: "must not contract the scale multiply").
 zethus_cuda_device_image(attn SOURCE zethus_attn_kernels.cu FUNCTION attn_device_images FLAGS -fmad=false)
 
 # ---- the plugin ------------------------------------------------------------------------------------------------

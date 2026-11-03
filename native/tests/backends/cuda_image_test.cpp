@@ -249,10 +249,9 @@ ZT_TEST(cuda_image_veda, the_image_defines_every_tile_order_kernel_the_runner_la
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the attention image
-// zethus_attn_kernels.cu: the kernel zethus_attn_cuda.cpp launches by name, written out here with no code shared with the runner. FLASH_ATTN is the
-// only attention kernel the CUDA plugin has so far; VEDA_SPARSE_ATTN is answered Unsupported by name and gets a kernel (and a name here) only once
-// it has been proven bit for bit on this hardware.
-std::vector<std::string> expected_attn_kernels() { return {"zethus_flash_fwd_bf16"}; }
+// zethus_attn_kernels.cu: the kernels zethus_attn_cuda.cpp launches by name, written out here with no code shared with the runner. FLASH_ATTN's dense
+// forward and VEDA_SPARSE_ATTN's block-sparse forward (proven bit for bit against the cubin Triton emits for this hardware: cuda_veda_oracle_test).
+std::vector<std::string> expected_attn_kernels() { return {"zethus_flash_fwd_bf16", "zethus_veda_fwd_bf16"}; }
 
 ZT_TEST(cuda_image_attn, the_build_produced_a_cubin_for_every_architecture_asked_for) {
   const std::vector<Image> built = attn_images();
@@ -261,7 +260,7 @@ ZT_TEST(cuda_image_attn, the_build_produced_a_cubin_for_every_architecture_asked
   check_cubins(built);
 }
 
-ZT_TEST(cuda_image_attn, the_image_defines_the_flash_kernel_the_runner_launches_and_no_other) {
+ZT_TEST(cuda_image_attn, the_image_defines_the_attention_kernels_the_runner_launches_and_no_other) {
   const std::vector<std::string> wanted = expected_attn_kernels();
   const std::set<std::string> listed(wanted.begin(), wanted.end());
   ZT_CHECK_EQ(listed.size(), wanted.size());

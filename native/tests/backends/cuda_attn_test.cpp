@@ -1,18 +1,24 @@
-// FLASH_ATTN (ABI 1.4) of the CUDA plugin: zethus_flash_fwd_bf16 in zethus_attn_kernels.cu, launched by zethus_attn_cuda.cpp, driven through the C
-// ABI the way the core drives it (a descriptor, the five buffers in the ABI's order, the output read back).
+// FLASH_ATTN and VEDA_SPARSE_ATTN (ABI 1.4) of the CUDA plugin: zethus_flash_fwd_bf16 and zethus_veda_fwd_bf16 in zethus_attn_kernels.cu, launched by
+// zethus_attn_cuda.cpp, driven through the C ABI the way the core drives it (a descriptor, the buffers in the ABI's order, the output read back).
 //
 // What is held, and how hard. The ABI leaves the order of accumulation, the rounding of the probabilities to bf16 before the second product and
-// exp2's last bit to the backend, so the device is NOT bit-identical to anything else; it is held to two independent yardsticks:
+// exp2's last bit to the backend for FLASH_ATTN, so that kernel is NOT bit-identical to anything else; it is held to two independent yardsticks:
 //
 //   * the host reference (zethus::backend::host_flash_attn), which models the kernels' arithmetic (bf16 probabilities, float32 sums in the
 //     kernels' operation order) and is the definition the ABI points at;
 //   * an exact double-precision softmax attention written in this file, with no bf16 probabilities and no blocking at all. A kernel that
 //     agrees with the reference only because both share a mistake would not agree with this.
 //
+// VEDA_SPARSE_ATTN is different: the ABI defines it bit for bit by the engine's Triton kernel, and that claim is cuda_veda_oracle_test's (it launches
+// the cubin Triton emits for the card next to the plugin's kernel and compares every byte). The cases here are the same two yardsticks for the sparse
+// operation, with no dependence on a generated cubin: they run wherever the card does, and they are what finds a table, a stride or a ragged-tile
+// mistake in a machine that has not built the oracle.
+//
 // The shapes are the ragged ones that find kernel bugs: query rows that are not a tile, keys that are not a block of 64 (the tail is masked),
 // one key, a batch with different query and key rows, a row stride wider than the heads (the gap must be neither read nor written), sharply
 // peaked softmax (the running maximum grows between blocks), and a buffer that is 16-byte but not 256-byte aligned. A buffer that is not 16-byte
-// aligned is refused by name, not computed wrongly.
+// aligned is refused by name, not computed wrongly. For the sparse operation: tiles of 1, 31, 32, 33, 64, 127 and 0 real rows, lists that are empty,
+// a selection table dense and interleaved, entries past a list's count that are not tiles.
 //
 // The data is synthetic (a fixed xorshift stream): nothing here depends on a golden from another machine. The device cases skip themselves (exit
 // 77) unless the lease-gated runner exports ZETHUS_GPU_LEASE_HELD=1. The benchmark case also needs ZETHUS_FLASH_BENCH=1.
@@ -31,6 +37,7 @@
 #include "zethus/backend/host_attn.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/runtime/float_convert.hpp"
+#include "veda_case.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
 
@@ -436,6 +443,215 @@ ZT_TEST(cuda_attn_device, buffers_at_a_16_byte_offset_are_computed_and_a_2_byte_
   if (!refused.ok()) {
     ZT_CHECK_EQ(refused.error().code, Errc::Unsupported);
     std::printf("    [flash 2-byte offset] refused: %s\n", zt::error_text(refused).c_str());
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------------------- the sparse forward
+
+namespace {
+
+constexpr double kSparseHostRelL2 = 3e-3;   // the same bounds as the dense kernel: the probabilities are rounded to bf16 before the second product
+constexpr double kSparseExactRelL2 = 4e-3;
+
+struct SparseOutcome {
+  double host_rel_l2{0.0};
+  double exact_rel_l2{0.0};
+  double max_abs{0.0};
+  double peak{0.0};
+  std::size_t covered{0};
+  std::size_t disturbed_gap{0};
+  std::size_t non_finite{0};
+  std::size_t differing_from_host{0};
+  std::int64_t kept_pairs{0};
+  std::int64_t possible_pairs{0};
+};
+
+// One call of the sparse operation through the ABI, judged on the real rows (the padding rows of a tile are not an output) against the host reference
+// and the exact softmax over the keys the table keeps. q, k, v and out start `offset_bytes` into their buffers; the V^T scratch the ABI asks the
+// caller for holds a NaN pattern (this kernel must not read it).
+SparseOutcome run_sparse(host::Context& ctx, const host::Plugin& plugin, const veda_case::Case& c, std::uint64_t offset_bytes) {
+  const veda_case::Data d = veda_case::make(c);
+  const backend::AttnExtents e = backend::attn_extents(d.g);
+  const std::vector<std::uint16_t> sentinel(static_cast<std::size_t>(e.out), 0xA5A5u);
+
+  std::vector<std::uint16_t> host_out(sentinel);
+  backend::AttnTensors tensors;
+  tensors.q = d.q.data();
+  tensors.k = d.k.data();
+  tensors.v = d.v.data();
+  tensors.out = host_out.data();
+  tensors.index = d.index.data();
+  tensors.count = d.count.data();
+  tensors.valid = d.valid.data();
+  ZT_REQUIRE_OK(backend::host_veda_sparse_attn(d.g, tensors, e));
+  const std::vector<std::uint8_t> keep = backend::attn_output_rows(d.g, d.valid.data());
+
+  const zethus_op_desc desc = veda_case::descriptor(d);
+  ZT_REQUIRE_OK(plugin.op_check(desc));
+  Placed d_q = place(ctx, d.q, offset_bytes);
+  Placed d_k = place(ctx, d.k, offset_bytes);
+  Placed d_v = place(ctx, d.v, offset_bytes);
+  Placed d_out = place(ctx, sentinel, offset_bytes);
+  const std::vector<std::uint16_t> scratch_fill(static_cast<std::size_t>(backend::veda_v_transpose_elements(d.g)), 0x7FC0u);
+  Placed d_vt = place(ctx, scratch_fill, 0);
+  Placed d_index = place(ctx, d.index, 0);
+  Placed d_count = place(ctx, d.count, 0);
+  Placed d_valid = place(ctx, d.valid, 0);
+  const host::BufferRef refs[] = {ref(d_q), ref(d_k), ref(d_v), ref(d_out), ref(d_vt), ref(d_index), ref(d_count), ref(d_valid)};
+  ZT_REQUIRE_OK(ctx.op(desc, refs));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  const std::vector<std::uint16_t> device = fetch<std::uint16_t>(ctx, d_out, sentinel.size());
+
+  SparseOutcome o;
+  o.kept_pairs = d.kept_pairs;
+  o.possible_pairs = d.possible_pairs;
+  double diff_host = 0.0;
+  double norm_host = 0.0;
+  double diff_exact = 0.0;
+  double norm_exact = 0.0;
+  std::vector<double> exact(static_cast<std::size_t>(kHeadDim));
+  for (std::int64_t r = 0; r < d.g.query_rows; ++r) {
+    for (std::int64_t h = 0; h < d.g.heads; ++h) {
+      const std::size_t first = static_cast<std::size_t>(r * d.g.slot_stride + h * kHeadDim);
+      if (keep[first] == 0) continue;  // a padding row of a tile
+      veda_case::exact_row(d, h, r, exact.data());
+      for (std::int64_t ch = 0; ch < kHeadDim; ++ch) {
+        const std::size_t at = first + static_cast<std::size_t>(ch);
+        const float got = bf16_to_f32(device[at]);
+        ++o.covered;
+        if (!std::isfinite(got)) {
+          ++o.non_finite;
+          continue;
+        }
+        const double host_value = static_cast<double>(bf16_to_f32(host_out[at]));
+        const double want = exact[static_cast<std::size_t>(ch)];
+        if (device[at] != host_out[at]) ++o.differing_from_host;
+        diff_host += (static_cast<double>(got) - host_value) * (static_cast<double>(got) - host_value);
+        norm_host += host_value * host_value;
+        diff_exact += (static_cast<double>(got) - want) * (static_cast<double>(got) - want);
+        norm_exact += want * want;
+        o.max_abs = std::max(o.max_abs, std::fabs(static_cast<double>(got) - want));
+        o.peak = std::max(o.peak, std::fabs(want));
+      }
+    }
+    for (std::int64_t col = d.g.heads * kHeadDim; col < d.g.slot_stride; ++col) {
+      const std::size_t at = static_cast<std::size_t>(r * d.g.slot_stride + col);
+      if (at < device.size() && device[at] != 0xA5A5u) ++o.disturbed_gap;
+    }
+  }
+  o.host_rel_l2 = norm_host > 0.0 ? std::sqrt(diff_host / norm_host) : (diff_host > 0.0 ? 1.0 : 0.0);
+  o.exact_rel_l2 = norm_exact > 0.0 ? std::sqrt(diff_exact / norm_exact) : (diff_exact > 0.0 ? 1.0 : 0.0);
+  return o;
+}
+
+void report_and_check_sparse(const veda_case::Case& c, const SparseOutcome& o) {
+  std::printf("    [veda %-44s] %lld head(s) x %lld tile(s), stride +%lld, amplitude %.1f, kept %lld of %lld pairs: %zu outputs, vs host rel L2 %.2e (%zu bf16 differ), "
+              "vs exact rel L2 %.2e, max |d| %.2e of peak %.2e, %zu gap elements disturbed, %zu non-finite\n",
+              c.name, static_cast<long long>(c.heads), static_cast<long long>(c.tiles), static_cast<long long>(c.row_pad), static_cast<double>(c.amplitude),
+              static_cast<long long>(o.kept_pairs), static_cast<long long>(o.possible_pairs), o.covered, o.host_rel_l2, o.differing_from_host, o.exact_rel_l2,
+              o.max_abs, o.peak, o.disturbed_gap, o.non_finite);
+  ZT_CHECK(o.covered > 0);
+  ZT_CHECK_EQ(o.non_finite, 0u);
+  ZT_CHECK_EQ(o.disturbed_gap, 0u);
+  ZT_CHECK(o.host_rel_l2 <= kSparseHostRelL2);
+  ZT_CHECK(o.exact_rel_l2 <= kSparseExactRelL2);
+}
+
+}  // namespace
+
+ZT_TEST(cuda_veda_device, the_sparse_forward_agrees_with_the_host_reference_and_with_exact_softmax) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  using veda_case::Case;
+  using veda_case::Rows;
+  using veda_case::Table;
+  const Case cases[] = {
+      {"one head, one tile", 1, 1, 0, 1.0f, 201},
+      {"two heads, 5 tiles, 35% kept", 2, 5, 0, 1.0f, 202},
+      {"every tile kept, 6 tiles", 2, 6, 0, 1.0f, 203, Table::Dense, Rows::Whole, 100},
+      {"interleaved table, ragged tiles", 3, 9, 0, 1.0f, 204, Table::Interleaved, Rows::Ragged, 50},
+      {"random rows per tile", 3, 8, 0, 1.0f, 205, Table::Dense, Rows::Random, 50},
+      {"random rows per tile, empty lists", 3, 8, 0, 1.0f, 206, Table::Dense, Rows::Random, 50, true},
+      {"the tail of a clip: 8 tiles, the last of 36 rows", 2, 8, 0, 1.0f, 207, Table::Dense, Rows::Tail, 40},
+      {"entries past a list's count are not tiles", 2, 7, 0, 1.0f, 208, Table::Dense, Rows::Whole, 40, false, true},
+  };
+  for (const Case& c : cases) report_and_check_sparse(c, run_sparse(ctx, plugin, c, 0));
+}
+
+ZT_TEST(cuda_veda_device, a_peaked_softmax_survives_the_running_maximum_growing_between_blocks_of_32_keys) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  using veda_case::Case;
+  using veda_case::Rows;
+  using veda_case::Table;
+  // Amplitude 3 and 5: the scaled scores spread over tens of units, so one key outweighs the rest and a later block can overturn the maximum of an
+  // earlier one (the accumulator and the row sum are rescaled by alpha).
+  const Case cases[] = {
+      {"amplitude 3, 8 tiles", 2, 8, 0, 3.0f, 211, Table::Dense, Rows::Whole, 60},
+      {"amplitude 5, ragged, 9 tiles", 2, 9, 0, 5.0f, 212, Table::Interleaved, Rows::Ragged, 60},
+  };
+  for (const Case& c : cases) report_and_check_sparse(c, run_sparse(ctx, plugin, c, 0));
+}
+
+ZT_TEST(cuda_veda_device, a_row_wider_than_its_heads_is_read_and_written_only_where_the_heads_are_and_buffers_may_start_16_bytes_in) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  using veda_case::Case;
+  using veda_case::Rows;
+  using veda_case::Table;
+  // A packed projection keeps q, k and v (and here out) in rows of more than heads * 128 elements; the gap holds other tensors' data. The stride is a
+  // multiple of 8 (the kernel's pieces of 16 bytes), and the sentinel the output's gap holds must come back untouched.
+  const Case cases[] = {
+      {"stride + 8", 2, 4, 8, 1.0f, 221, Table::Dense, Rows::Whole, 50},
+      {"stride + 24, ragged, interleaved table", 2, 6, 24, 1.0f, 222, Table::Interleaved, Rows::Ragged, 50},
+      {"stride + 128 (a head's worth)", 2, 5, 128, 1.0f, 223, Table::Dense, Rows::Random, 50},
+  };
+  for (const Case& c : cases) report_and_check_sparse(c, run_sparse(ctx, plugin, c, 0));
+
+  // 16 bytes in (not a multiple of 256, which is where an allocation starts): what the kernel's 16-byte pieces require and no more.
+  const Case shifted{"every buffer 16 bytes in", 2, 5, 8, 1.0f, 224, Table::Dense, Rows::Ragged, 50};
+  report_and_check_sparse(shifted, run_sparse(ctx, plugin, shifted, 16));
+
+  // 2 bytes in: a bf16 element is aligned and a 16-byte piece is not; the kernel must refuse by name, not fault or read the wrong bytes. A selection
+  // table that is not aligned to its own int32 element is not the kernel's to judge: the ABI's operation check refuses the offset first (invalid argument).
+  const veda_case::Data d = veda_case::make(Case{"alignment", 2, 2, 0, 1.0f, 225});
+  const std::vector<std::uint16_t> zeros(static_cast<std::size_t>(backend::attention_query_elements(d.g)), 0);
+  const std::vector<std::uint16_t> scratch(static_cast<std::size_t>(backend::veda_v_transpose_elements(d.g)), 0);
+  Placed d_q = place(ctx, zeros, 2);
+  Placed d_k = place(ctx, zeros, 0);
+  Placed d_v = place(ctx, zeros, 0);
+  Placed d_out = place(ctx, zeros, 0);
+  Placed d_vt = place(ctx, scratch, 0);
+  Placed d_index = place(ctx, d.index, 0);
+  Placed d_count = place(ctx, d.count, 0);
+  Placed d_valid = place(ctx, d.valid, 0);
+  const host::BufferRef refs[] = {ref(d_q), ref(d_k), ref(d_v), ref(d_out), ref(d_vt), ref(d_index), ref(d_count), ref(d_valid)};
+  const Status refused = ctx.op(veda_case::descriptor(d), refs);
+  ZT_CHECK(!refused.ok());
+  if (!refused.ok()) {
+    ZT_CHECK_EQ(refused.error().code, Errc::Unsupported);
+    std::printf("    [veda 2-byte offset] refused: %s\n", zt::error_text(refused).c_str());
+  }
+  Placed d_q_ok = place(ctx, zeros, 0);
+  Placed d_count_odd = place(ctx, d.count, 2);
+  const host::BufferRef odd_refs[] = {ref(d_q_ok), ref(d_k), ref(d_v), ref(d_out), ref(d_vt), ref(d_index), ref(d_count_odd), ref(d_valid)};
+  const Status odd = ctx.op(veda_case::descriptor(d), odd_refs);
+  ZT_CHECK(!odd.ok());
+  if (!odd.ok()) {
+    ZT_CHECK_EQ(odd.error().code, Errc::InvalidArgument);
+    std::printf("    [veda 2-byte table offset] refused: %s\n", zt::error_text(odd).c_str());
   }
 }
 
