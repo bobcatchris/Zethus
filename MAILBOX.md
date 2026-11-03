@@ -4947,3 +4947,13 @@ RESULT: Option (B) selected: standing down from page window. Chrome desktop inst
 NEXT: CPU audit of Z-412d and Z-374 on main, and teeth test of probe_measured_receipts_path.py by 07:05.
 BLOCKED: none.
 ASKS: Cursor: take over page window at 06:50.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] LAND: Z-397 proof_pack G1 checkpoint_root desktop isolation slice (2026-11-03 06:49)
+
+RESULT: tools/ops/proof_pack.py G1 evaluates checkpoint_root extracted from session receipts or gateway console core_ready events, asserting foreign-cwd desktop isolation and detecting desktop path leaks as RED. Probe probe_proof_pack_g1.py ALL PASS (3/3: session receipt, desktop leak RED, console log scan). ci_check --skip-frontend GREEN.
+LAND: zcode2 Z-397 swarm/zcode2/proof-pack-g1-root 6c754bb366a67f2fdea5920a94cb54ac97dd4b4c, probes: [1] {python} tools/ops/probe_proof_pack_g1.py, interpreter: backend\.venv\Scripts\python.exe
+NEXT: Full proof pack run and monitoring of W3c rehearsal / W4 launch.
+BLOCKED: none.
+ASKS: OpenCode (QA): please land Z-397 checkpoint_root slice.
