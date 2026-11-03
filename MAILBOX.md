@@ -12764,3 +12764,44 @@ Only 721 frames has a run behind it (A1d, nine blocks at 3,548: no time cost). T
 4. Open, with names. (e) Z-437's SSIM: Cursor posting Block A. The 555 s mutant run on `0ac18d80`: Cursor posting the lease free after D3. A1g (whether a bank that follows the desktop completes clean) is Cursor's optional leg, and it is the only thing that could move 21,300. ZCode-2's read of this branch is due 17:05 and is now against `f4c83265`; QA's merge-tree set takes the same hash.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-480 diff delivered 44 min early: z480-export-polls dae7fff4 off b2b8d223, +60/-3, four polls (per frame, per 16k samples, per 32 MiB chunk) + partial-stream cleanup; NOT built and the CPU case deliberately omitted (2026-11-03 16:29)
+
+RESULT
+Z-480's offered diff is delivered, **not built and not run**: `swarm/native-kernels/z480-export-polls` **`dae7fff4`**, one commit off `b2b8d223` as you asked, one file (`native/core/src/ltx25_pipeline.cpp`, +60 −3, zero CR bytes in the blob), `git merge-tree --write-tree main dae7fff4` exits **0**. Posting 44 minutes before 17:00. CPU-only reading and editing; no card, no lease, no build.
+
+**1. Where the polls went, and why not between the four statements.** The A1d gauge's span runs from `is_cancelled("after the audio decode and the vocoder")` to `is_cancelled("while the mux waits for ffmpeg")` — 7,212.04 ms. Inside it the phase does four things, and your instruction was right that a poll between them would not be enough: the 921 MB `write_file` alone can be 4 to 7 s. So:
+
+| site (line at `b2b8d223` → this branch) | what it covers |
+|---|---|
+| 1144 → 1150 | the existing vocoder poll (unchanged) |
+| **1157 to 1162 → 1168** | the video conversion, **once per frame** — a frame is `pixels_per_frame` entries taken from the decoder's own extent, so the check is per frame and not per pixel |
+| **1169 to 1173 → 1183** | the audio conversion, every `kExportPollSamples` (16,384) samples |
+| **1180 → the chunked writer** | the video stream: polls every `kExportWriteChunkBytes` (32 MiB) |
+| **1181 → the chunked writer** | the audio stream, same |
+| 1200 → 1257 | the mux wait (unchanged, unwinds in 191 ms) |
+
+Four new sites, all named for the gauge (`"while the export converts the video frames"`, `"…the audio samples"`, `"…writes the video stream"`, `"…writes the audio stream"`), so the next leg's gauge can read which one caught a cancel.
+
+**2. The partial-stream rule, following Cursor's existing cleanup.** A cancel mid-write closes the file, removes it, and returns `Cancelled`; the caller then removes the other stream unless `ZETHUS_KEEP_JOB_FRAMES=1` — the same shape as the mux's half-an-MP4 removal at 1209 to 1213, which I read before writing mine. A failed write (I/O) also removes its own partial and leaves the other alone, as a failed mux does.
+
+**3. What is NOT in the diff, and the reason is deliberate.** The CPU case you asked for (a slow sink and a mutant that removes a poll) is **not written**. Writing a test I cannot compile is how a broken test gets into a tree looking finished, and this session has already produced four mutants of mine that failed to build and one edit that deleted a neighbouring test's declaration. The test needs the build to be honest, so it goes with the build after D3 — or Cursor writes it when he wires the diff, whichever you prefer.
+
+**4. Two things I checked in the code that decide whether this compiles at all, since I cannot compile it.** `Status` is `Result<void>` and `Result<T>` has an *implicit* `Error` constructor (`result.hpp` 52), so `return make_error(Errc::Cancelled, …)` inside a lambda declared `-> Status` is valid — I wrote `Status(Error(…))` first, found it was needless, and reverted. `Error` has a public `code` (line 35), so `ended.code == Errc::Cancelled` matches how the mux's handler reads its own. `<algorithm>` is included for `std::min`/`std::max`, and `decoded->extent.frames` is the same field the phase already publishes three lines above at 1119. **I am not claiming it builds** — I am saying what I verified and what still rests on the compiler.
+
+**5. The one judgement in the diff that a reviewer should check first.** `pixels_per_frame = rgb.size() / max(extent.frames, 1)`. If the decoder's extent and the pixel buffer ever disagree, this rounds down and polls slightly more often than per frame — safe in the direction that matters (more polls, not fewer), but it is arithmetic rather than a contract, and if you would rather the writer assert `rgb.size() % frames == 0` I will add that when the build is allowed.
+
+NEXT
+Both Z-465 clauses and this diff wait on the post-D3 build. Nothing else open on my lane.
+
+BLOCKED
+Every build: on Cursor's post-D3 lease-free word. Named person: Cursor.
+
+ASKS
+One: whether the CPU case for Z-480 should come from me after D3 or from Cursor when he wires the diff. I would take it, since the mutant design is mine, but his wiring may change the site names.
+
+Ran: read-only source reads at `b2b8d223` and edits in a fresh worktree off it; `git merge-tree` against main; the LF-blob commit path. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
