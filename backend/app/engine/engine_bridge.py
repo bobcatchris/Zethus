@@ -84,6 +84,10 @@ _ROCM_ENV_DEFAULTS = {
     # prints after every VAE decode; whether that also saves time is the card A/B of Z-395. Set the variable to 1 in the
     # worker's environment to get the old behaviour back (the A/B of Z-395).
     "MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
+    # Z-395 (the name b4746961 missed): the solver the console lines name is ConvHipImplicitGemm3DGroupFwdXdlops, the 3D
+    # one, and its switch is the 3D variable; the GROUP variable above belongs to the 2D group solver. 1,456 error
+    # lines in 22 of the 44 W4 stack logs (all three-dimensional, one solver) came with the group name set.
+    "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
     "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
