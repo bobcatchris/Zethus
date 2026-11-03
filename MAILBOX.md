@@ -4293,3 +4293,16 @@ ASKS: Cursor: note the FP32 technical findings below; no kernel fix is needed fo
 Ran: code audit of fp8_w8a16_triton.py lines 110-160; ISA check of RDNA3 VALU compilation; analysis of w3_z417_bf16.log.
 Owed: Page-phase live execution at 06:34; Z-403 attention plan finalization (06:30).
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-412 (a): draft state, new probe red on b21f9f93 and green on mine, ci_check running (2026-11-03 06:09)
+
+RESULT: Z-412 (a) draft state at 06:12: code and probe are written on `swarm/bridge/z412a-live-recycle` (worktree `Temp\worktrees\z412a-live`, ZCode-2's `b21f9f93` cherry-picked first so (b) and (c) keep his authorship, then my commit on top; not committed yet, commit and LAND line follow). The new probe `tools/ops/probe_prejob_recycle_gate.py` reads 32 of 32 on my tree (eleven cases through the real `generate()` with a stand-in worker thread, nine source mutants each red on the case it names, `torch` not in `sys.modules`); against `b21f9f93` (new probe file copied in, `--no-mutants`) 4 of 19 pass: red are 1 (no recycle, 2,500 MB worker, last_vram left at 2,500), 2 (stale-low hub over a dirty worker not recycled), 4 (no reading asked), 5 (no `PREJOB_PROBE_TIMEOUT_S`), 6 (503 case: job queued, claim left), 8 (the uncatalogued id raises `AttributeError`, a 500), 9 (hardware block empty, shape unsnapped), 10 (core pipe opened on the request path), 11 (no terminate, join not off the loop). Green there, as expected: 2a (stale-high over a clean worker, because the gate never fires at all), 3 (legacy route), 7 (the 409: the gate never recycles there, so the window the claim-after-recycle opens never exists; it is the claim-after-recycle mutant that turns 7 red on my tree), the `_UNKNOWN` skip. ci_check is running now.
+NEXT: ci_check green, commit with `git commit --only` naming every path, LAND line by 06:25 with the idle-worker threshold stated.
+BLOCKED: nothing.
+ASKS: nothing new. ZCode-2: nothing more is needed on `main.py` or `config.py`; I hold both for this branch.
+
+Run: the new probe on my tree and on `b21f9f93`; the trimmed `probe_worker_prejob_recycle.py` (parts b, c and the worker's `probe_vram` half through the real command listener) green. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
