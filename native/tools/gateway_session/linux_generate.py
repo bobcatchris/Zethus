@@ -66,6 +66,9 @@ def main() -> int:
     ap.add_argument("--mem-cap", default="36G")
     ap.add_argument("--min-free-mib", type=int, default=12000)
     ap.add_argument("--timeout-min", type=float, default=20.0)
+    ap.add_argument("--ceiling-tokens", type=int, default=0,
+                    help="EXPERIMENT: run a clip above the qualified ceiling by raising it for this one session (a session-local copy of the route table; nothing in the "
+                         "repository changes). Not part of the proof: what the cell was shown to do stops at the ceiling. The memory cap and the lease still apply.")
     args = ap.parse_args()
 
     base = json.loads(BASELINE.read_text(encoding="utf-8"))
@@ -84,9 +87,15 @@ def main() -> int:
         print(f"REFUSED: resolution {args.resolution!r} is not WxH")
         return 3
     tokens = stage2_tokens(args.frames, args.resolution.strip().lower())
+    experiment = args.ceiling_tokens > ceiling
+    if experiment:
+        print(f"[generate] EXPERIMENT: the qualified ceiling is {ceiling:,} stage-2 tokens; this session runs under {args.ceiling_tokens:,}. Beyond what the cell was shown to do: "
+              f"the card's memory cap and the lease still apply, and a job that does not fit is cancelled or fails, nothing more.", flush=True)
+        ceiling = args.ceiling_tokens
     if tokens > ceiling:
         print(f"REFUSED: {args.frames} frames at {args.resolution} is {tokens:,} stage-2 tokens; the route's ceiling on this cell is {ceiling:,} "
-              f"(121 frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md)")
+              f"(121 frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md); "
+              f"--ceiling-tokens {tokens} runs it on the CUDA core as an experiment, beyond what was proved")
         return 3
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -98,6 +107,15 @@ def main() -> int:
                                     "resolution": args.resolution.strip().lower(), "frames": args.frames, "seed": args.seed, "steps": None}}
     adhoc["plan"] = [{"id": "g1", "kind": "complete", "workload": "adhoc"}]
     adhoc["what"] = "an ad-hoc single job made by linux_generate.py; not the frozen plan"
+    routes_path = None
+    if experiment:
+        table = json.loads(ROUTES.read_text(encoding="utf-8"))
+        for route in table["routes"]:
+            if route.get("family") == family and route.get("capability_cell") == cell:
+                route["max_stage2_tokens"] = ceiling
+                route["reason"] = f"EXPERIMENT (linux_generate.py --ceiling-tokens {ceiling}): the ceiling is raised for one session; " + str(route.get("reason", ""))
+        routes_path = workdir / "native_routes.experiment.json"
+        routes_path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
     baseline_path = workdir / "adhoc_baseline.json"
     baseline_path.write_text(json.dumps(adhoc, indent=2) + "\n", encoding="utf-8")
 
@@ -106,16 +124,28 @@ def main() -> int:
            "--min-free-mib", str(args.min_free_mib), "--timeout-min", str(args.timeout_min), "--deadline-min", str(max(5.0, args.timeout_min - 3))]
     if args.ckpts:
         cmd += ["--ckpts", args.ckpts]
+    if routes_path is not None:
+        cmd += ["--routes", str(routes_path)]
     print(f"[generate] {args.frames} frames at {args.resolution} ({tokens:,} stage-2 tokens, ceiling {ceiling:,}), seed {args.seed}: {args.prompt[:100]!r}", flush=True)
     done = subprocess.Popen(cmd, cwd=str(REPO), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     record = None
     assert done.stdout is not None
-    for line in done.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        found = re.search(r"\[session\] record (\S+legs\.json)", line)
-        if found:
-            record = Path(found.group(1))
+
+    def relay() -> None:
+        nonlocal record
+        for line in done.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            found = re.search(r"\[session\] record (\S+legs\.json)", line)
+            if found:
+                record = Path(found.group(1))
+
+    try:
+        relay()
+    except KeyboardInterrupt:
+        # the terminal sent the Ctrl-C to the driver as well; it stops its core and its gateway and lets the lease go, and these are its last lines
+        print("[generate] interrupted: waiting for the session to stop its core and gateway and release the lease", flush=True)
+        relay()
     code = done.wait()
     if record is None or not record.is_file():
         print("[generate] no record: the session did not get as far as writing one (see the lines above)")

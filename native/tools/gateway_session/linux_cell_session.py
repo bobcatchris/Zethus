@@ -404,8 +404,8 @@ def run_job(base: str, port: int, item: dict, request: dict, deadline: float, bo
 def inner(args: argparse.Namespace) -> int:
     session_dir = Path(args.session_dir)
     baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    plan = baseline["plan"]
-    if args.plan:
+    plan = [] if args.serve else baseline["plan"]
+    if args.plan and not args.serve:
         wanted = [p.strip() for p in args.plan.split(",") if p.strip()]
         plan = [item for item in baseline["plan"] if item["id"] in wanted]
     deadline = time.time() + args.deadline_min * 60
@@ -447,7 +447,11 @@ def inner(args: argparse.Namespace) -> int:
     except (ValueError, IndexError):
         legs["gateway_python"] = {"executable": args.python, "error": versions.strip()[:300]}
 
-    if args.use_repo_tables:
+    if args.routes:
+        routes_path, quals_dir = str(Path(args.routes).resolve()), str(CLAIMS_DIR)
+        legs["tables"] = {"source": "custom", "routes_path": routes_path, "routes_sha256": sha256_file(Path(routes_path)),
+                          "repo_routes_sha256": sha256_file(ROUTES_FILE), "added_route": None, "added_claim": None, "quals_dir": quals_dir}
+    elif args.use_repo_tables:
         routes_path, quals_dir = None, str(CLAIMS_DIR)
         legs["tables"] = {"source": "repo", "routes_sha256": sha256_file(ROUTES_FILE), "repo_routes_sha256": sha256_file(ROUTES_FILE),
                           "added_route": None, "added_claim": None, "quals_dir": quals_dir}
@@ -465,10 +469,13 @@ def inner(args: argparse.Namespace) -> int:
     else:
         env.pop("ZETHUS_NATIVE_ROUTES", None)
     env.pop("ZETHUS_QUALIFICATIONS_DIR", None)   # the core is handed its claims by --qualifications, nothing else
+    if args.studio:
+        env["ZETHUS_SERVE_STUDIO"] = "1"         # the gateway then serves frontend/dist on its own port, registered after every API route
 
     core = gateway = None
     board = BoardPoll()
-    board.start()
+    if not args.serve:                           # a server that runs for hours does not ask nvidia-smi twice a second
+        board.start()
 
     def on_term(signum, frame):  # noqa: ARG001 - the outer asks politely first; the finally below stops the two groups this session started
         raise KeyboardInterrupt(f"signal {signum}")
@@ -540,6 +547,19 @@ def inner(args: argparse.Namespace) -> int:
             if not ok:
                 legs["errors"].append(f"{item['id']} did not end as planned: {final.get('event') or record.get('post_status')}")
                 break
+        if args.serve:
+            where = f"{base}/" if args.studio else f"{base}/docs"
+            legs["serve"] = {"url": where, "studio": bool(args.studio), "started": datetime.now().astimezone().isoformat(timespec="seconds")}
+            print(f"[session] SERVING {where}  (core pid {core.pid}, gateway pid {gateway.pid}; stop with Ctrl-C in this terminal, or kill -TERM the "
+                  f"linux_cell_session.py that holds the lease)", flush=True)
+            try:
+                while core.poll() is None and gateway.poll() is None:
+                    time.sleep(1.0)
+                legs["errors"].append(f"the {'core' if core.poll() is not None else 'gateway'} exited while serving")
+            except KeyboardInterrupt as stop_request:      # on_term: the outer was told to stop
+                legs["serve"]["stopped_by"] = str(stop_request)
+                print(f"[session] stopping ({stop_request})", flush=True)
+            legs["serve"]["ended"] = datetime.now().astimezone().isoformat(timespec="seconds")
         alive_core, alive_gateway = core.poll() is None, gateway.poll() is None
         legs["alive_at_end"] = {"core": alive_core, "gateway": alive_gateway}
     except Exception as exc:  # noqa: BLE001 - the session records the failure and tears down
@@ -607,24 +627,56 @@ def outer(args: argparse.Namespace) -> int:
         cmd.append("--use-repo-tables")
     if args.keep_text_cache:
         cmd.append("--keep-text-cache")
+    if args.serve:
+        cmd.append("--serve")
+    if args.studio:
+        cmd.append("--studio")
+    if args.routes:
+        cmd += ["--routes", str(args.routes)]
     for cite in args.cite or []:
         cmd += ["--cite", cite]
-    R.say(f"session {stamp}: running the plan under the lease (cap {args.mem_cap}, timeout {args.timeout_min:g} min); record in {session_dir.relative_to(REPO)}")
+    what = "serving (until stopped)" if args.serve else "running the plan"
+    limit_text = f"timeout {args.timeout_min:g} min" if args.timeout_min > 0 else "no timeout"
+    R.say(f"session {stamp}: {what} under the lease (cap {args.mem_cap}, {limit_text}); record in {session_dir.relative_to(REPO)}")
     started = time.monotonic()
     timed_out = False
     child = subprocess.Popen(cmd, env=env, cwd=str(REPO), start_new_session=True)
+    # The driver runs in a session of its own, so a Ctrl-C or a kill aimed at this process never reaches it. Left at that, this process would die, the lease
+    # with it, and the core and the gateway would run on without one. So a SIGINT or SIGTERM here is passed on to the driver's group (its handler stops the
+    # core and the gateway groups it started), and the lease is held until the driver has ended; a driver that has not ended 120 s after it was asked is killed.
+    stop: dict = {"signal": None}
+
+    def on_stop(signum, frame):  # noqa: ARG001 - only note it; the loop below does the work, outside the handler
+        stop["signal"] = signum
+
+    old_handlers = {s: signal.signal(s, on_stop) for s in (signal.SIGINT, signal.SIGTERM)}
+    limit = started + args.timeout_min * 60 if args.timeout_min > 0 else None
+    asked_at = None
     try:
-        exit_code = child.wait(timeout=args.timeout_min * 60)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        try:
-            os.killpg(child.pid, signal.SIGTERM)    # the driver's handler stops its own core and gateway groups
-            exit_code = child.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            exit_code = child.wait()
-        except ProcessLookupError:
-            exit_code = child.wait()
+        while True:
+            try:
+                exit_code = child.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if asked_at is None and (stop["signal"] is not None or (limit is not None and now > limit)):
+                timed_out = stop["signal"] is None
+                asked_at = now
+                R.say(f"{'timeout' if timed_out else 'signal ' + str(stop['signal'])}: asking the session to stop (its core and gateway are stopped by the driver)")
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)    # the driver's handler stops its own core and gateway groups
+                except ProcessLookupError:
+                    pass
+            elif asked_at is not None and now - asked_at > 120:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                asked_at = now
+    finally:
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
     duration = time.monotonic() - started
     after_apps = R.query_compute_apps("0")
     after_card = next((g for g in R.query_gpus() if g["index"] == "0"), card)
@@ -637,7 +689,7 @@ def outer(args: argparse.Namespace) -> int:
         return 1
     legs = json.loads(legs_path.read_text(encoding="utf-8"))
     legs["lease"] = {"agent": args.agent, "task": args.task, "memory_cap": args.mem_cap, "timeout_min": args.timeout_min, "timed_out": timed_out,
-                     "session_exit_code": exit_code, "duration_s": round(duration, 1)}
+                     "stopped_by_signal": stop["signal"], "session_exit_code": exit_code, "duration_s": round(duration, 1)}
     legs["card"] = {"name": card["name"], "uuid": card["uuid"], "compute_capability": card["compute_cap"], "driver": card["driver_version"],
                     "memory_total_mib": int(card["memory.total"]), "used_before_mib": int(card["memory.used"]),
                     "used_after_mib": int(after_card["memory.used"]), "contexts_before": apps, "contexts_after": after_apps,
@@ -673,7 +725,7 @@ def main() -> int:
     ap.add_argument("--task", default="linux-cell-session")
     ap.add_argument("--mem-cap", default="36G", help="host memory cap of the whole session (gateway, worker and core), systemd MemoryMax")
     ap.add_argument("--min-free-mib", type=int, default=12000)
-    ap.add_argument("--timeout-min", type=float, default=45.0)
+    ap.add_argument("--timeout-min", type=float, default=None, help="stop the session after this long (default 45 min; 0 = none, which is the default with --serve)")
     ap.add_argument("--deadline-min", type=float, default=40.0)
     ap.add_argument("--allow-proc", action="append", default=["moonlight"])
     ap.add_argument("--use-repo-tables", action="store_true", help="read the committed route table and claims (the post-promotion proof)")
@@ -682,10 +734,27 @@ def main() -> int:
     ap.add_argument("--no-judge", action="store_true")
     ap.add_argument("--keep-text-cache", action="store_true",
                     help="leave the worker's text-cache entries alone (the default empties the family's directory so that c1 is a true miss; the judge expects that)")
+    ap.add_argument("--serve", action="store_true",
+                    help="no plan, no judge: start the core and the gateway under the lease and keep them until stopped (Ctrl-C, or SIGTERM to this process); "
+                         "the committed route table and claim, the text cache kept, no time limit unless --timeout-min is given")
+    ap.add_argument("--studio", action="store_true", help="with --serve: the gateway also serves the built studio (frontend/dist) on its own port")
+    ap.add_argument("--routes", default="", help="a route table to run under instead of the repository's (the claims stay the repository's): an experiment, recorded "
+                                                   "in the record as source 'custom', which the judge does not accept")
     ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--session-dir", default="", help=argparse.SUPPRESS)
     ap.add_argument("--bin-dir", default="", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.serve:
+        args.use_repo_tables = args.keep_text_cache = args.no_judge = True
+        if args.timeout_min is None:
+            args.timeout_min = 0.0                     # a server has no time limit of its own
+        if args.studio and not (REPO / "frontend" / "dist" / "index.html").is_file() and not args.inner:
+            print("SETUP: --studio needs the built studio: (cd frontend && npm ci && npm run build)")
+            return 1
+    elif args.studio:
+        ap.error("--studio only means something with --serve")
+    if args.timeout_min is None:
+        args.timeout_min = 45.0
     if args.inner:
         return inner(args)
     if not args.python:

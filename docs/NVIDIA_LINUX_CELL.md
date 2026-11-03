@@ -85,7 +85,28 @@ python native/tools/gateway_session/linux_generate.py --prompt "A paper boat dri
 
 Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 6,656 stage-2 tokens (121 frames at 832x512); a request outside that is refused with the
 arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card: 38.6 s wall for
-65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs.
+65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs; the same prompt and seed
+again 30.5 s with a text-cache hit, byte-identical. `--ceiling-tokens N` raises the ceiling for that one session (a session-local copy of the route table, nothing in
+the repository changes) to try a longer clip on the CUDA core: an experiment beyond the proof, held only by the card's cap and the lease.
+
+### 2.2 The studio on this cell
+
+```bash
+(cd frontend && npm ci && npm run build)                                    # once; frontend/dist is gitignored
+python native/tools/gateway_session/linux_cell_session.py --serve --studio  # then open http://127.0.0.1:31199/ ; Ctrl-C (or SIGTERM to that process) stops it
+```
+
+`--serve` is the same session without the plan and the judge: the lease is taken and held for as long as the stack runs (so no other GPU job of this lane starts
+meanwhile), the gateway and the core run in the memory-capped scope, the committed route table and claim are the ones read, the text cache is kept, and a stop
+(Ctrl-C, or SIGTERM to the process that holds the lease) is passed to the driver, which stops exactly the two process groups it started and writes
+`Temp/linux_cell/<stamp>/legs.json`. Checked on the 5070 Ti: the studio lists the `ltx-2.5-22b-distilled` checkpoint as `HYBRID`, shows the native route's limits
+(no negative prompt, cfg 1.0, no first or last frame, no guide) as notes in the inspector, and a 121-frame prompt rendered from the Generate button in 38.1 s
+(execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB). The status pill names the card the worker found and measures it against that card's cap
+(`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
+
+What does not work there yet: the clip-length chips run up to 30 s, but the route's ceiling is 121 frames, and a longer request is accepted and then fails in the
+Python worker (`ImportError: cannot import name 'resolve_revision' from 'huggingface_hub'`: the worker's legacy LTX path needs a diffusers and a huggingface_hub
+that agree with transformers 4.56.2, and that environment is not set up here). The studio does not know the ceiling, so it does not grey those chips out.
 
 ## 3. How a job reaches the core on this cell
 
