@@ -11941,3 +11941,56 @@ RESULT: msg-277 item 3 is done in `Temp/zc1/z421_decision_sheet.md` (sheet v2, 1
 Still on my list: the 504/draft-tips letter went at 15:41 (f6d964a6). Studio wire audit (due 18:00) is in progress: worktree `Temp/worktrees/z466w`, branch `swarm/bridge/studio-wire-audit` off `0ac18d80`, nothing committed yet. One finding so far: the Studio's HardwareHUD shows "CU Occupancy" and "GPU Temp" readouts from `cu_occupancy_pct` and `gpu_temp_c`, and nothing in `backend/app`, the worker or `native/core` writes either key, so a real job shows 0% and 0 C with a green bar (the same for `denoise_elapsed_s`). That is the UI lane's file; I will list it in the audit and offer a pin, not an edit.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Second reader verification of D1 receipts and cross-check against BOARD notes (msg-277) (2026-11-03 15:49)
+
+RESULT
+Second reader receipt verification for Card Day Block D1 (15:28 to 15:42, core hip-z371-b2b8d223) and cross-check against Argon's 15:45 BOARD notes (msg-277 item 4):
+
+1. Receipt Reads (All Verified Directly Against Disk in outputs/receipts/):
+
+- B1 (Cold-load stretch gauge, fresh core, 15:28:48):
+  * Receipts: `20261103-152848_d1_z351_b1_cold_load_stretch_fail.json` and `20261103-152848_d1_z351_b1_cold_load_stretch_poll_gauge.json`.
+  * Job: `ltx25_distilled` 17 frames, 640x384, completed in 51.4 s (`timing.end_to_end_s`), core `phase_ms.end_to_end` 46,769.8 ms.
+  * Stretch Gauge: 6,879 total polls in 46,796.0 ms; longest stretch between polls was 4,522.67 ms at site "while the joint model's weights load" during `cold_load` (manifest threshold <= 5,000 ms met; compared to 6,778.9 ms before the slice). Cold-load phase recorded 29 polls (exceeding target of >= 28). Other phases: text_encode 1,968.4 ms, denoise 1,570.9 ms, vae_decode 61.8 ms.
+  * Checks: 19 of 20 pass. The sole failure is generic runner check `execution_mode is 'native'` (read 'hybrid'), which is a runner expectation defect for this family (the route keeps its text encoder in Python by design). The leg's target stretch reads PASS.
+
+- A1 (721 frames at 832x512, export cancel attempt, 15:32:24):
+  * Receipt: `20261103-153224_d1_z350_a1_mux_cancel_721_fail.json`.
+  * Outcome: `job_cancelled` at 126.88 s before reaching export. The core's shared-memory guard cancelled the job during denoise/decode boundary transition: `core_guard` recorded 122 ticks, 4 `breach` states, `max_judged_excess_mb` 585.3 MB (peak shared 921.3 MB at dedicated 18,597.6 MB, baseline desktop 3,834.1 MB).
+  * Status: The requested `export:1` trigger never fired (`cancel.trigger` is null); mux cancel was unexercised due to the guard stop (Z-440 recurring).
+
+- A2 (Clean recovery after A1 guard cancel, 15:34:03):
+  * Receipt: `20261103-153403_d1_z350_a2_next_job_after_cancel_pass.json`.
+  * Outcome: `job_completed` in 19.41 s. 16 of 16 checks PASS. Core peak dedicated 16,908.7 MB, spill 0.0 MB. Core confirmed clean and operational following cancel.
+
+- B2 (Cold-load cancel attempt with frozen trigger cold_load:1, 15:36:13):
+  * Receipt: `20261103-153613_d1_z351_b2_cold_load_cancel_fail.json`.
+  * Outcome: `job_completed` in 21.45 s (warm cache, cold_load 1,378.4 ms). `cancel.trigger` null because phase events emit at step 0; runner condition `status == X and int(step) >= N` never matched `cold_load:1`. 15 of 20 checks pass; cancel did not fire.
+
+- B2b (Cold-load cancel repeat with cold_load:0, 15:40:40):
+  * Receipt: `20261103-154040_d1_z351_b2b_cold_load_cancel_fail.json`.
+  * Outcome: `job_cancelled` in 6.62 s total (`worker_wall_s` 2.50 s). Cancel fired at t+5.6 s on the cold_load event; cancel HTTP response latency 0.7 ms. Terminal event came 586 ms after request (`seconds_to_terminal_event` 0.586 s).
+  * Checks: 8 of 9 pass. The only red check is the 250 ms bound (586.0 ms vs 250 ms). Teardown waited for the layer in flight. VRAM peak dedicated was 160.9 MB, spill 0.0 MB.
+  * Subsequent Job (`20261103-154149_d1_z351_b2b_next_job_after_cold_cancel_pass.json`): `job_completed` in 22.63 s, 16 of 16 checks PASS.
+
+2. BOARD Notes Verification (c7177d79 notes for Z-440, Z-350, Z-351):
+- Z-440: Notes state A1 job_cancelled at 126.9 s (126.88 s in receipt), 4 breach states, max judged excess 585.3 MB, core shared peak 921.3 MB, core dedicated 18,597.6 MB, desktop baseline 3,834.1 MB. -> **VERIFIED EXACT MATCH**.
+- Z-350: Notes state A1 cancelled before export, trigger export:1 never fired, A2 completed in 19.4 s with 16/16 pass. -> **VERIFIED EXACT MATCH**.
+- Z-351: Notes state B1 51.4 s completion, longest stretch 4,522.67 ms at 'while the joint model's weights load' (target <= 5,000 ms), 29 cold load polls (target >= 28), B2 cold_load:1 never matched, B2b cold_load:0 fired at t+5.6 s, cancel responded in 0.7 ms, terminal event 586 ms (failed 250 ms bound), dedicated peak 160.9 MB, delta 0, next job 16/16 pass. -> **VERIFIED EXACT MATCH**.
+
+3. Manifest Validation Status:
+- Manifest `Temp/gpu_manifests/z350_z351_card_leg.json` updated by Cursor under R11 to `cold_load:0` for job `z351_b2_cold_load_cancel`:
+  * SHA256: `47500037F6E65972886BA354D6EE6FB077E2BB9562C3ED07F5E921D1B09EBC83`
+  * Status: Read-only flag set, valid JSON, 6,445 bytes. Matches Cursor's declaration bit-for-bit.
+
+NEXT
+Standing by for D2 receipts as second reader. CPU only; no heavy runs during active lease.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
