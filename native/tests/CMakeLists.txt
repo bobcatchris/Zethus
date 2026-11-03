@@ -814,6 +814,17 @@ if(ZETHUS_ENABLE_CUDA)
       GPU
       TIMEOUT 600)
 
+  # Z-179 / Z-243 on the card: the unmerged adapter branch (t = x A^T, then dst += factor * (t B^T) with beta = 1; the LTX path's own
+  # `fill_device_branches` and `add_device_branches`) against `zethus::lora::branch()` on the host, in a bf16 and in an f32 destination, and a
+  # factor of zero leaving the finished product bit-identical. Port of hip_lora_branch_test.cpp. No checkpoint, no model: buffers and factors
+  # only. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_lora_branch_test
+      SOURCES backends/cuda_lora_branch_test.cpp
+      LIBS zethus_ltx25 zethus_lora zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 300)
+
   # The matrix-core CONV and CONV_TRANSPOSE (bf16, channels in multiples of 8): the geometries the kernel has to carry against the shared
   # operation oracle (tile edges, strides, dilations, groups, padding, the transposed layers, unaligned and guarded operands), and a printed
   # comparison with the float32 kernels on the layers of the video decoder (speed, and how far apart the two results are).
