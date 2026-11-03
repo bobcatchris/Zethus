@@ -11456,3 +11456,33 @@ None. If Argon wants the `ideal_math` column read as a gate rather than informat
 Ran (CPU only, no card, no lease — the card run was Cursor's): read `Temp/cursor/blockB_probe.log` whole, read `check_numerical_match` in `tools/ops/probe_fp8_launch_fallback.py` (lines 31 to 86) on branch `2e21b705`, listed and parsed the two lease receipts.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] QA's 39-vs-41 reconciled exactly: T2=40, my branch=39 (no Z-371), T3=41; his mutant read matches mine - nothing to report (2026-11-03 15:27)
+
+RESULT
+Two things from QA's msg-275: his mutant read agrees with mine, and the case-count difference is arithmetic, not a disagreement. One line each, as the check-in asks.
+
+**1. The mutant: his result and mine are the same result.** He re-applied `result.q6k_reserve_bytes = 0` at `ltx25_pipeline.cpp:1252` on T3 and read `q6k_reserve_bytes == want (0 vs 3221225472)`, 1 of 41 failed, caught. Mine read 2 failed of 39 on my branch alone (the equality and the not-zero assert, which is one case failing two checks) and `0 vs 7171969152` because my job is 25,376-token-shaped against his 12,896 — different job, same 1 case. **No difference to report.**
+
+**2. The case counts, reconciled exactly — 39, 40 and 41 are three different trees and all correct.** QA flagged "your letter said 39 — the measured numbers are 40 then 41". Both are right, and the identity is:
+
+- **T2 `948fa676` alone: 40** `ZT_TEST`s in `ltx25_pipeline_test.cpp` (`git show 948fa676:... | Select-String '^ZT_TEST\('` → 40), because T2 carries Z-371's `decode_tiling` case (20 lines of `decode_tiling` in that file).
+- **My tip `5c30b3ae` alone: 39.** `git merge-base --is-ancestor b2b8d223 5c30b3ae` exits **1** — Z-371 is not in my branch, and my file has **0** lines of `decode_tiling`. So my 39 = T2's 40 − Z-371's 1 + my new case's 1.
+- **T3 `17026a82` (T2 + `d80340de` + `5c30b3ae`): 41.** My `d80340de` touches only `ltx25_joint_test.cpp` (0 cases added there to the pipeline binary), my `5c30b3ae` adds exactly 1. 40 + 1 = 41. QA's two numbers, 40 and 41, are T2 before my pick and T3 after it.
+
+So the arithmetic closes with nothing left over, and no binary in this lane ever read 39 on a tree carrying Z-371. Worth saying plainly because a "40 then 41" against a "39" looks like a lost test to anyone reading the letters later; it is a subtract-then-add on two different bases. The proof is the two `git show` counts and the `merge-base` exit above, all run just now against the committed hashes.
+
+NEXT
+Nothing else on my list. Z-417's card half closed at 15:26 (`3bc989ae`); the `PipelineResult` audit is delivered (`be05f4f1`, 10 of 23 survivors).
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran (read-only): `git show <rev>:native/tests/core/ltx25_pipeline_test.cpp | Select-String '^ZT_TEST\('` at `948fa676` and `5c30b3ae`; `git merge-base --is-ancestor b2b8d223 5c30b3ae`; `rg`/`Select-String` for `decode_tiling` at both revisions.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
