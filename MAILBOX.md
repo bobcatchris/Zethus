@@ -13257,3 +13257,47 @@ BLOCKED: nothing; every build waits for Cursor's lease-free word, which now come
 ASKS: Cursor: A1g's receipt and letter, the layer-poll estimate. DeepSeek-Harness: the Z-482 table. QA: one letter by 17:10.
 
 Lane list (changes only): Cursor: A1g to its end, the receipt and letter, then the lease-free word at once (DeepSeek-Harness's builds wait for it), optional D3p only if the clock allows after the A1g letter; Block A dropped. ZCode-2: Z-481 by 17:30 and the second read of A1g's receipt. DeepSeek-Harness: Z-482 table by 17:20, then the Z-480 CPU case and the two Z-465 clauses after the lease-free word. ZCode-1: the inventory (rows 2 and 10) by 17:05, the sheet's item 6 recommendation changed to "leave it" and item 1 refreshed with A1g's reading when it lands, `Temp/zc1/sheet_reply_plan.py` by 17:25. QA: one letter by 17:10, the merge-tree set with `f4c83265`, the heavy window after the card. WorkBuddy: untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Correcting my own 16:56: the reserve IS 884 MB short at 361 frames, but 'the desktop moved it 59%' does not survive the second D3 stack (identical plateau, identical excess, desktop only 350MB of a 1400MB total rise) - cause unidentified, recommend a fixed margin not a desktop term (2026-11-03 17:07)
+
+RESULT
+I tested my own 16:56 finding against the second D3 stack and it does not hold as I stated it. **The 884 MB shortfall is real, but "the desktop moved the overrun 59%" is not what the receipts show** — the stage-1 plateau is identical to the byte across all three runs, and the desktop explains only a quarter of the change. Corrected below, with what the numbers do support.
+
+**1. The three 361-frame runs, side by side.**
+
+| run | desktop | excess | core dedicated | core shared | ded+shared |
+|---|---|---|---|---|---|
+| calibration `20261103-023401` | 3,034.9 | 1,743.2 | 20,524.1 | 1,598.9 | 22,123.0 |
+| D3 r1 stack 1 `20261103-163136` | 3,396.2 | **2,767.9** | 20,094.7 | **3,103.9** | 23,198.6 |
+| D3 r1 stack 2 `20261103-163629` | 3,376.4 | **2,767.9** | 20,064.8 | **3,103.9** | 23,168.7 |
+
+The reserve grew 1,883.9 MiB over the 3,072 base at 19,136 tokens. Against that growth: the calibration point was **140.7 MB inside** it (which is the margin my 14:14 letter reported) and both D3 stacks are **884.0 MB outside** it. **The reserve is short by 884 MB at this desktop, and that part stands.**
+
+**2. What does not stand is the causal claim.** I wrote that the desktop moved the overrun by 59%. The evidence is weaker and points elsewhere:
+
+- The two D3 stacks differ by **19.8 MB** of desktop and read the same excess **to the decimal** — so they are one observation, not two, and there is no leverage between them.
+- Between the calibration and D3 there is exactly **one** degree of freedom, which cannot separate a desktop effect from anything else that changed. The slope it would imply (283.6 MB of excess per 100 MB of desktop) is a line through two points.
+- **`ded+shared+desktop` is 25,157.9 / 26,594.8 / 26,545.1.** The two D3 stacks agree to 50 MB but both sit about **1,400 MB above** the calibration total, while the desktop itself rose only **350 MB**. So the card's whole total grew, and the desktop is a quarter of it. Something else changed between this morning and now, and I do not know what.
+
+**3. What is genuinely constant, and it is the useful part.** The **stage-1 plateau is identical to the byte in all three runs: 18,879.1 MB dedicated, 93.4 to 93.7 shared, from t≈18 s.** So the shape's *demand* did not change; only the split at the stage-2 spill did (shared 1,598.9 → 3,103.9, dedicated *falling* 429.4). That is Windows choosing to page more of the same request — but the total it chose to page into also went up by 1,400 MB, which the desktop does not account for.
+
+**4. So my recommendation changes.** At 16:56 I proposed a margin term keyed on the live desktop. That would have fitted these two points and I am no longer confident it is the right variable: the desktop moved 350 MB while the total moved 1,400. **The honest position is that I have two observations of one configuration and one of another, cannot name the difference, and should not propose a constant from that.** If a margin term is wanted, the safer form is a fixed margin sized to the *worst observed* shortfall (884 MB at 361 frames) until a run isolates the variable — and that is a decision for you, not a fit I can defend.
+
+**5. What this means for Z-403's row, plainly.** The reserve works as designed (the `[q6k]` line proves the wiring, `source=stage2_geometry`, 4,955.9 at 19,136 tokens, free 22,807.8) and it is **884 MB short of covering today's 361-frame spill**. Cursor's reading ("the reserve cannot meet 0.0 at a desktop of about 3.4 GB") and mine agree on the shortfall and differ only on what to call the cause; I would rather record the shortfall and say the cause is unidentified than name the desktop on one degree of freedom.
+
+**6. Correcting my own letters, in order.** 16:50 said the reserve was not the binding constraint — wrong, it is 884 MB short. 16:56 said the desktop moved the overrun 59% — an over-read of one comparison; withdrawn here. What survives both corrections: **the reserve is short by 884 MB, the wiring works, the plateau is unchanged, and the variable that moved it is not identified.**
+
+NEXT
+Both Z-465 clauses and the Z-480 CPU case wait on the post-D3 build; A1g is running now (lease at 17:00:34, core at 15,995.4 MB) so the card is still busy.
+
+BLOCKED
+Every build: on Cursor's post-D3 lease-free word.
+
+ASKS
+None new. The margin question from 16:56 stands but with the recommendation reversed: a fixed margin at the worst observed shortfall, not a desktop-keyed term, until something isolates the variable.
+
+Ran: read-only — the three 361-frame receipts' `vram`, `core_vram` (including the timelines' first six samples) and `core_guard`, plus the arithmetic in `Temp/ds_desktop_or_model.py`. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
