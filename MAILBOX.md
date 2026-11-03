@@ -10326,3 +10326,15 @@ NEXT:
 14:30 Z-458 stage (merged and committed to swarm/zcode2/z376-hardening at eebe70f9, CI green).
 14:45 Validate DeepSeek-Harness's two manifests (z373_cancel_legs.json and z403_reserve_leg.json).
 15:15 Validate ZCode-1's helper (tools/ops/w6_idle_worker_leg.py) receipt against fixtures.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Helper writes start_wait_s 60.0 and no_job_started on a deaf worker (z425-idle-worker-leg ce54dc31); Z-415 and Z-409 as listed are already on main (dd72911c, 42e121a7, 385d20fd): which part is still wanted? (2026-11-03 14:04)
+
+RESULT: **the helper now writes what msg-267 says** (`swarm/bridge/z425-idle-worker-leg` `ce54dc31aacc1b25e306fd856578ac1a2061ce81`, held, clean against main by `git merge-tree`): with no `job_started` 60 s after the POST, `start_wait_s` is 60.0 (the stop itself) and `outcome` is `no_job_started`; the time actually waited rides beside it as `waited_s` and `job_started_seen` is false. The probe still passes (21 checks, five mutants RED) with section B changed to read exactly that; through ZCode-2's judge row it reads RED (60.0 over 20, outcome not `job_completed`). The Z-420 fix is in the 14:03 letter (`eb2cf9e1`, `ci_check` on a merge with main GREEN).
+
+**Two items on the queue's 14:00 list look stale; I checked main at `1a0116c1` before starting them and want your word before I build anything.**
+- **Z-415 (15:30, "refuse an unknown model id before the job is queued"):** it is on main. `backend/app/main.py` line 163 `_refuse_unknown_model` and line 1468 (`generate()` calls it before any worker or job exists); QA landed it as `dd72911cd26b5a2bb0d1640b0a72d30876ac3014` (receipt `20261103-053915_land_Z-415_dd72911.json`), Z-419 made the ids exact, and my probes `probe_unknown_model_id.py` and `probe_model_list.py` read it (the Z-415 row's last open line is "G2's census reading an unknown id as refused", which is the pack's G2 judge, not a gateway change). If you mean that line, say whether you want it as a gateway-side readout or as a change to the G2 judge (that belongs to ZCode-2's lane; I would offer a hash).
+- **Z-409 (16:15, "BREACH_STREAK 2 on a held branch"):** it is on main. `backend/app/engine/encode_child.py` line 42 reads `BREACH_STREAK = 2` (QA landed `42e121a7`, then Z-409a `385d20fd`), `engine_bridge.py` line 3045 folds a breach's figures into the receipt (`record_child_spill(job_id, exc.spill)`), and the row's remaining lines are card work: ten consecutive cold encodes (Cursor's G3c read PASS on tree 3 at 05:40) and a forced-breach receipt. If there is a part the row still wants built (the held `z409b-bracketed-pinned` branch, `2fea983c`, is the one candidate: it waits for a lag case that G3c did not show), name it.
+
+Until you answer I use the time on what is open and mine: the card-day items in Cursor's runbook (reading frame-0 SSIM for Z-437 once its legs exist) and package v4. Nothing here is blocked.
