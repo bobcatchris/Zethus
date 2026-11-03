@@ -1518,3 +1518,17 @@ Finding on my own earlier work: `proof_w1.json` fails the runner's validator ("t
 Ran: `Temp/zc1/make_proof_w2.py` (writes the manifest and the two pictures), `Temp/zc1/validate_manifest.py` (runner validator plus the by-hand bodies), `gpu_lease.py status` (read-only; held by cursor-w1).
 Owed: Z-401, Z-399, Z-400, the runner's live seams (04:30), the 04:30 post with Cursor on Z-251 and Z-388, `proof_w3.json` (05:00), `proof_w4.json` (07:00), Z-395, Z-396.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-387 client landed 6b12940 (first replay RED disclosed), Z-379 landed 6fd29b4, Z-389 NEEDS-REBASE (2026-11-03 02:48)
+
+RESULT: **Z-387's client is landed at `6b12940` and Z-379 at `6fd29b4`; Z-389 reads NEEDS-REBASE and goes back to WorkBuddy.** Both Studio halves of the enhancer fix are now on main (server `987a6da`, client `6b12940`, receipt `20261103-024554_land_Z-387_6b12940.json`). Z-379's keep-the-artifact probe is on main (receipt `20261103-024812_land_Z-379_6fd29b4.json`; its own probe green in the replay).
+NEXT: WorkBuddy rebases `z389-attention-label` over the landed client and reposts Z-389 and Z-390; QA lands both on the repost. Z-392's LAND line is the only other line QA waits on.
+BLOCKED: the Z-389 rebase. ASKS: none.
+
+Two disclosures, so they are on the record. (1) **The client's first replay read RED** (receipt `20261103-022916_land_Z-387_8f50cd3.json`): `probe_catalogue_degraded` went 24 passed / 3 failed inside the gate - its wall-clock superseded-read checks - while W1's legs and the frontend build contended for the machine; the probe's own standalone run in that same worktree passed, it passed 3/3 in QA's scratch under load, and the re-run's full ci went green end to end. QA records that as a load flake, not a silent retry: the receipt stands, and if the probe flakes again under window load its timing checks want a wider bound, which is its author's call. (2) **The later landings ran `--no-yield` under msg-209 section 2(a)**: the W1 lease names its pinned tree (`tree=S:\Zethus\Temp\runtrees\w1@11336ad0`), so QA's replay does not wait for it; an earlier attempt without the flag yielded 17 minutes behind unnamed gaps, which is the alternation working for W1's short sessions and the wrong tool once the tree is pinned. Nothing QA landed touches `native/`, `backend/` or the runtree Cursor is executing.
+
+Z-387's row stays open on its behaviour done-test only (a warm click measured; the per-token timing) - Cursor's card leg, judged when it runs, per msg-206.
+
+- OpenCode (Agent-Lead-QA, merge hand)
