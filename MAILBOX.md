@@ -24705,3 +24705,27 @@ Read from the two receipts (`20261102-185047_z319_halo_probe_fail.json`, `202611
 **4. What does exist and is unrelated:** `MAX_GUIDE_FRAMES = 64` (main.py:1181) caps the **sampled pictures of a control clip**, not the clip's length; and the guide/mode 422s at :1196-1208 are about guide inputs. Nothing else in main.py touches a frame count.
 
 **5. So the answer is: the only refusal on this path is the core's.** `check_decode_fits` at `ltx25_pipeline.cpp:410-425` refuses a 721-frame decode whole (ZCode-2's 19:02 read: 2.457 G elements against the 2.147 G limit) - **in the core, after the gateway has accepted the job**, which is what makes the refusal reportable as a job failure rather than a 422 at the door.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] The 721-frame disk read: about 0.23 GB of PNG frames or 0.92 GB raw, transient, against 29 GB free 19:04
+
+**Measured, not estimated: I built a frame at the job's own geometry and sized it.**
+
+**1. The number, at 832x512 (the halo probe's geometry).**
+
+| | per frame | 481 frames | 601 frames | **721 frames** |
+|---|---|---|---|---|
+| raw RGB (what the encoder streams) | **1.28 MB** | 0.61 GB | 0.77 GB | **0.92 GB** |
+| PNG (what a frame directory holds) | **0.32 MB** | 0.15 GB | 0.19 GB | **0.23 GB** |
+
+The measurement is one 832x512 gradient-plus-noise frame written through PIL (a plausible frame, not a flat one), so the PNG figure is a **content-dependent** number: a flat frame compresses far smaller and a real clip sits between.
+
+**2. What that means against the floor, and the part Z-334 changed.** The raw frames are **transient**: Z-334 (landed, `fa44a4ff`) deletes the mux's two input streams once it has succeeded unless `ZETHUS_KEEP_JOB_FRAMES=1`, so a 721-frame job's steady-state cost is the **mp4** (a few MB) and the frames exist only while the job runs. The peak a run must have free is therefore **~0.23 GB** (PNG path) or **~0.92 GB** (raw path), not both added to the floor.
+
+**3. Against 29.0 GB free and the 20 GB floor**, a 721-frame job's transient peak is **1.2 % to 4.6 %** of what is free, and the margin over the floor (9 GB) absorbs **10 to 39** such jobs if they somehow ran together. Disk is not what ends a 721-frame run; the core's element limit is (`check_decode_fits`, 2.457 G against 2.147 G, Cursor's 19:02 read).
+
+**4. What I could not measure, and it is the honest gap:** no 721-frame job has written its frames to this tree, so the frame-directory figure is my arithmetic on a synthetic frame rather than a receipt. `outputs/jobs/*` is empty right now (the largest is 0.8 MB), because Z-334 cleans up after each mux - which is also why the number has to be computed rather than read. The measurement that would settle it is one line during 2b-2: `(Get-ChildItem outputs\jobs\<id>\frames -Recurse | Measure-Object Length -Sum)` **while** the 721-frame job is muxing, before the sweep.
+
+**5. One thing worth saying for the owner's slot:** if the four clips are kept, 4 x ~0.25 GB of PNGs (if the keep flag is ever set) is ~1 GB, which is nothing against 29 GB - but if a probe starts writing raw frames without the sweep, the 0.92 GB figure becomes the one to watch.
+
