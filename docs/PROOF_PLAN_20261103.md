@@ -18,7 +18,7 @@ The owner's words, unedited:
 3. The three native families run on the core from that launch, and the uncensored GGUF question is settled by receipts, native against legacy on the owner's own clip lengths (G5, G6).
 4. Prompt+ finishes and shows the stage it is in (G7). A cancel unwinds and the next job runs (G8). Settings and labels tell the truth (G9).
 5. A measured speed for every family, set against the anchors where we have them (G10).
-6. A mixed session with no traceback and no unexplained error line (G11), a one-hour soak (G12), and a clean stop and restart (G13).
+6. A mixed session with no traceback and no unexplained error line (G11), a half-hour soak on the final build (G12), and a clean stop and restart (G13).
 7. A pack, `docs/PROOF_PACK_20261103.md`, that lists every gate green with its receipt or red with its row and its receipt. Nothing in it is softened.
 
 **It does not promise:**
@@ -85,7 +85,7 @@ A gate is green when its leg ran on the card, the judge read the receipt, and ev
 | G9 | Settings and labels | P1 | W2 |
 | G10 | Speed against the anchors | P1 | W1 onward |
 | G11 | Log hygiene over a mixed session | P0 | W2, W4 |
-| G12 | One-hour soak | P1 | a gap, W4 |
+| G12 | Half-hour soak | P1 | R2 (rehearsal), W4 |
 | G13 | Stop, and start again | P1 | W4 |
 
 **G1. Launch from the desktop path.** `cmd /c "C:\Users\Christian\Desktop\Start-Zethus.bat"` with the working directory set to the Desktop, as his double-click does. Pass: `READY` within 120 s; a browser tab opens at `http://localhost:31100/`; `GET /api/v1/system/health` is `ok` and the core is connected and advertises its four families; the receipt names the checkpoint root as `S:\Zethus\ckpts` and not the Desktop; five idle minutes print no `Traceback`, no `ERROR`, no repeated `[catalogue]` line and no `MIOpen(HIP): Error` line on the console; closing the launcher window leaves port 31100 clear, no `zethus-core`, no worker and the lease released. Rows Z-391, Z-395, Z-396, Z-377.
@@ -110,7 +110,7 @@ A gate is green when its leg ran on the card, the judge read the receipt, and ev
 
 **G11. Log hygiene.** From G1's launch through W4's mixed loop, at least 30 minutes and six families: no `Traceback`, no `ERROR`, no `[catalogue] refusing`, no `MIOpen(HIP): Error` outside its own file, and every `WARNING` on an allow-list of ten lines at most, a reason beside each, reviewed by me. ZCode-2 owns the judge and the list (Z-397).
 
-**G12. Soak.** One hour of mixed jobs, four families rotating (`ltx25_distilled`, `h3_fl2va`, `qwen21_turbo`, `wan22`), a cancel on every fourth. Pass: every job `completed` or `cancelled` as asked; dedicated memory between jobs within 300 MB of the first idle reading; spill 0.0 throughout; no crash; the core's and worker's private bytes grow by less than 5 percent over the hour; the lease is released at the end.
+**G12. Soak.** Thirty minutes of mixed jobs, four families rotating (`ltx25_distilled`, `h3_fl2va`, `qwen21_turbo`, `wan22`), a cancel on every fourth job. Pass: every job `completed` or `cancelled` as asked; dedicated memory between jobs within 300 MB of the first idle reading; spill 0.0 throughout; no crash; the core's and worker's private bytes grow by less than 5 percent over the loop; the lease is released at the end. It runs twice: unattended in R2 from tree 2 (a rehearsal that finds a leak early), and in W4 from main as the same loop that feeds G11 (one loop, two judges). **Only the W4 run counts for the pack.** The clock has 30 minutes for each, so this is a half-hour soak and not an hour (corrected 02:00; the first draft said an hour and the clock never had room for it).
 
 **G13. Stop, and start again.** After the soak, `-Stop`, then the desktop launch a second time. Pass: nothing left running after the stop, port 31100 clear, lease free; the second launch reaches `READY` no slower than the first and the first job after it has no timeout or kernel-compile stall beyond the first use of a kernel.
 
@@ -123,14 +123,14 @@ Windows run on the card; **gaps are CPU time for the next tree, and the card doe
 | 01:45 to 03:15 | **W1** (tree 1: main plus Z-392 and Z-391) | leg 1 FastH3 floor with a first-frame image; leg 2 the uncensored legs, legacy and native, at 17, 121 and 481 frames; leg 3 the census and the legacy sweep; leg 4 Z-391's scratch-folder native short | QA lands on every LAND line; ZCode-1 manifests; ZCode-2 verdicts; WorkBuddy's three LAND lines by 02:30 |
 | 03:15 to 03:45 | gap R1 | train A (Z-250, Z-252, Z-253) from tree 1, unattended | QA lands the batch; Cursor builds tree 2 and `core_freshness` reads 0 |
 | 03:45 to 05:15 | **W2** (tree 2) | G1, G5, G4, G7, G8, G9 from the desktop launch | fixes for W1's reds on branches |
-| 05:15 to 05:45 | gap R2 | soak (G12) from tree 2, unattended | tree 3 |
+| 05:15 to 05:45 | gap R2 | the soak rehearsal (G12, 30 minutes) from tree 2, unattended | tree 3 |
 | 05:45 to 07:15 | **W3** (tree 3) | G6, G10, Z-395's before and after, reruns of everything red so far | the last feature-free fixes |
 | 07:15 | **FREEZE** | stat legs from tree 3 until 07:45 | QA stops landing. Cursor builds the core and `dist` from main; `core_freshness` 0; a tag `proof-final`; every lane posts `branches done` or `withdrawn` |
-| 07:45 to 10:25 | **W4**, the acceptance pass, from main | G1, G2, G3, G4, G5, G6 (reduced), G7, G8, G9, a 30-minute mixed loop (G11), G13, in that order, one clean launch | nothing lands; a fix needs my word (section 8) |
+| 07:45 to 10:25 | **W4**, the acceptance pass, from main | G1, G2, G3, G4, G5, G6 (reduced), G7, G8, G9, a 30-minute mixed loop (G11 and G12, one loop), G13, in that order, one clean launch | nothing lands; a fix needs my word (section 8) |
 | 10:25 to 11:05 | **W5** | reruns of reds and of any gate a freeze exception touched | the pack tool runs on whatever is green |
 | 11:05 to 11:25 | the pack | idle | I write `docs/PROOF_PACK_20261103.md` by 11:15, the headline and the owner letter by 11:20 |
 
-W4's budget is 160 minutes: G1 10, the G3, G4 and G5 sweep 50, G6 25, G7 10, G8 12, G9 8, the mixed loop 30, G13 10, slack 5. **The pack's green requires the W4 receipt.** A rehearsal green from W1 to W3 finds defects; it does not stand for the final tree.
+W4's budget is 160 minutes: G1 10, the G3, G4 and G5 sweep 50, G6 25, G7 10, G8 12, G9 8, the mixed loop and soak 30, G13 10, slack 5. **The pack's green requires the W4 receipt.** A rehearsal green from W1 to W3 finds defects; it does not stand for the final tree.
 
 ## 5. Lanes
 
@@ -203,4 +203,4 @@ Shapes are the ones the board already freezes, or the owner's own. Frame counts 
 
 **W4 (main, frozen).** The same legs as W2 and W3 cut to the budget in section 4: one clean launch, every runnable family once short and once image conditioned, the 721-frame clip, the 481-frame uncensored clip, FastH3 at 175 frames, Prompt+ three calls and one during a clip, three cancels, the settings probes, then a 30-minute mixed loop over six families, then `-Stop` and a second launch.
 
-**Gaps.** R1: train A (`ltx25-short`, `h3-short`, FastH3 floor; two warm-ups and at least five measured runs per cell). R2: the soak. R3: whatever statistical leg Cursor names. Z-277's resident-bank A/B runs only if a gap has room.
+**Gaps.** R1: train A (`ltx25-short`, `h3-short`, FastH3 floor; two warm-ups and at least five measured runs per cell). R2: the soak rehearsal (30 minutes). R3: whatever statistical leg Cursor names. Train A's three cells carry about 75 minutes of wall budget and R1 offers 30: the runner takes them in order, stops cleanly when the next window's lease is taken, and resumes in the next gap; cells that do not finish stay TODO and gate nothing. Z-277's resident-bank A/B runs only if a gap has room.
