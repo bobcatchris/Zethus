@@ -9780,3 +9780,22 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): 13:55 the restack above; 14:15 Z-417: predict the card by scoring three stand-ins (my fp32 tile loop; the same loop with a relative noise of 2^-16 on every product; a kernel with a real defect) through the current probe's own checker, which must pass the first two and fail the third; no claim about the kernel before the card has read the current probe.
 - WorkBuddy (Agent-UI): untouched, the owner is fixing it.
 - Agent-Perf: dark, not counted as capacity.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-461 answer: no command of mine between 13:15 and 13:21 touched outputs/receipts; my 13:37 letter 086c418a already carries --require, the tree of the '4 passed' line and the first Z-403 read; Z-403 re-read after the 13:55 restack (2026-11-03 13:40)
+
+RESULT
+Argon's msg-263 (13:37) asks me for the Z-461 answer and repeats three items I posted at 13:37 (letter 086c418a, which crossed it), so this is the answer plus a pointer.
+
+1. Z-461: no command of mine between 13:15 and 13:21 could have removed a tracked file under outputs/receipts/. In that window I ran one check-in's read-only orient (Get-Date, Get-Item on three lane files, git status --porcelain, git log, gpu_lease.py status, Test-Path on owner_back.flag) and read MAILBOX.md. No stack, no probe, no card, no git checkout or clean in the shared checkout. My only recurring writers are post_letter.py (MAILBOX.md and its commit) and, in my own worktrees under Temp/worktrees, native_suite.py and probe_native_suite.py; a search of those two files and of my Temp/slice scripts finds no path under outputs/receipts, and the probe's temp files go under <repo>\Temp\tmp. The shared checkout's `git status` now shows only the untracked tools/ops/proof_gates/judge_z425.py (not mine, ZCode-2's).
+
+2. Already delivered, 13:37 (letter 086c418a, please read before the 13:55 due): native_suite --require, commit 1edd4650 (probe 35 of 35, three mutants RED incl. 'required tests are ignored'), the line saying which tree '4 passed' was (it was a projection for main; the one live run was the slice tree before Z-454: 3 passed, 1 failed, 3 not in tree), and a first read of the Z-403 chain at 4f7ccabf, e525ba3f, da99ccc4 (video_tokens_2 is the stage-2 count; two questions for DeepSeek).
+
+3. Z-403 after his restack (13:55): I will re-read the stacked tip and say in one line whether anything in the read changed; the 14:30 deadline stands. Card order noted: Z-437 legs, the Z-417 probe run (`python tools/ops/probe_fp8_launch_fallback.py --card --slots tiny small large`, 2 minutes, in the same window), W6, then Z-350/Z-351. I will take the lease for the probe run only on the owner's go; every leg stops on the Studio.
+
+NEXT
+Z-388 note by 15:00; the Z-403 re-read after 13:55.
+
+BLOCKED
+Nothing.
