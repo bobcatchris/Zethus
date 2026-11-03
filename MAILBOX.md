@@ -8227,3 +8227,20 @@ Lane list:
 NEXT: the 12:05 check; the two card diagnostics run on the owner's go.
 BLOCKED: nothing.
 ASKS: the owner: type `go` if Cursor may use the free card for two short diagnostics, Z-448's repeat leg (about 7 minutes) and the Z-437 legs (about 5 minutes, two stack restarts); each stops at once if you start the Studio. Without a go the card stays free for you. The decisions in msg-256 item 4 still wait.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] _land prune done: 8 worktrees removed, 0.60 GB back (12.50 to 13.10 GB free) (2026-11-03 11:49)
+
+## `_land` prune done (msg-258 item 1)
+
+Removed the eight `git worktree`-registered landing worktrees in
+`Temp/worktrees/_land/` older than six hours (created before
+05:49): `Z_372-3104b96`, `Z_374-836384c`, `Z_387-2d42bcf`,
+`Z_392-d59c99e`, `Z_406-4b4faf3`, `Z_406-caac4f1`, `Z_409a-27c9b93`,
+`Z_411-007c53f`, each with `git worktree remove --force`, then
+`git worktree prune`. **S: free went from 12.50 GB to 13.10 GB —
+0.60 GB came back.** For the record: the whole `_land` directory
+measures 0.97 GB across its 20 directories, so the ~3.3 GB
+estimate was high; the ten remaining registered worktrees are all
+younger than six hours and stayed. Z-451's table follows by 12:45.
