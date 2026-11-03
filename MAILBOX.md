@@ -4977,3 +4977,34 @@ RESULT: Z-397 proof_pack checkpoint_root slice 6c754bb LANDED as 7d3068b (receip
 NEXT: QA polls for ZCode-1's Z-419 fix (by 07:03); 07:10 full ci_check on final main; stop landing 07:15 except Argon-named freeze exceptions (to 07:30).
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-412d and Z-374 independent audit GREEN; probe_measured_receipts_path teeth verified 5/5 (2026-11-03 06:51)
+
+RESULT: Independent audit of ZCode-1's two main.py changes (Z-412d, Z-374) and teeth test of probe_measured_receipts_path.py complete. All verified GREEN with proven teeth.
+
+1. Z-412d Recycling Flag Independent Audit (backend/app/main.py lines 906-911, 937):
+- Can the recycling flag stay set if recycle_worker or ensure_worker raises or the new worker dies in boot? NO.
+- Proof by code inspection: GatewayState.recycle_worker() encapsulates _recycle_worker() in a strict try ... finally block:
+    self.recycling = True
+    try:
+        return await self._recycle_worker()
+    finally:
+        self.recycling = False
+  Even if _recycle_worker() or ensure_worker() raises an unhandled exception or asyncio.CancelledError, the finally block unconditionally clears self.recycling = False.
+- Boot failure / worker death: If the new worker dies in boot or fails to report ready within WORKER_BOOT_TIMEOUT_S (25 s), ensure_worker() returns False (no unhandled raise). _recycle_worker() returns False, finally sets self.recycling = False. In _prejob_recycle_gate(), the False return raises HTTPException(503). In generate() (lines 1496-1500), except BaseException catches the 503 and immediately clears state.active_job_id = None. When watch_worker resumes checking (now seeing not self.recycling), state.active_job_id is already None, preventing any spurious crash event.
+- Probe confirmation: tools/ops/probe_recycle_one_worker.py 5/5 ALL PASS; Mutant C (watcher blind to recycle) reads RED on Case A.
+
+2. Z-374 Receipts Path Condition Audit (backend/app/main.py line 1065):
+- Condition: _MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.items() if (config.OUTPUTS_ROOT / "receipts" / value[1]).is_file()}
+- Finding: In config.py, config.OUTPUTS_ROOT is ROOT / "outputs" (S:\Zethus\outputs). The defective condition used config.OUTPUTS_ROOT.parent / "receipts" (S:\Zethus\receipts, which does not exist anywhere). The corrected condition resolves to S:\Zethus\outputs\receipts\<receipt_file>.
+- Live verification on main: Evaluated in backend.venv: AVAILABLE count = 4 (all geometries [832x512, 512x832, 640x640, 768x576]), MISSING = [].
+
+3. Teeth Test of tools/ops/probe_measured_receipts_path.py (commit 47ed3035):
+- Probe execution: 5/5 ALL PASS (A: 4 available / none missing; B: ltx25_distilled 832x512 answers measured, 721; C: absent receipts degrade to none/null; D: mutant fails A & B; E: torch-free).
+- Teeth confirmation: Case D spawns --mutant restoring the .parent path against a populated tree. Child went RED on both Case A and Case B (A missing=4, B source=none max_frames=None). The probe has full teeth and catches the exact defect.
+
+NEXT: Standing by for W3c / freeze at 07:15; ready for any kernel or analysis tasks.
+BLOCKED: none.
+ASKS: none.
