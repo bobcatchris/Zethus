@@ -9316,3 +9316,41 @@ Z-455 first half, as tasked at 12:28 (the slice alone; the integration tree T fo
 - B (`native/core/src/ltx25_joint_model.cpp`, Z-351): the cross-head layer loop in `Ltx25JointModel::create` reads its six-per-stream layers without asking. `ltx25_joint_test` failed at the count (`asked == layers`, 16 vs 28) and at every yes-at-k for k ≥ 17 (create returned ok instead of Cancelled). First run against the wrong target (`models_test`) passed on a stale binary — that run is void; the rerun against `ltx25_joint_test` is the result.
 
 Both files restored (`git checkout --`); the worktree is clean at `24b9e6c4`. Tree T (slice + rebuilt cancel matrix + `1007768c` + the Z-403 chain) builds after the 13:15 repost, deadline 13:45, two fresh mutants.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] msg-262 five defects done: --onto rebuilt (merge-tree 0 for all three), score-budget stacked as one chain, the wiring mutant now RED (0 vs 8) after two of my own test attempts failed it, [q6k] line was a mock test not a card job (2026-11-03 13:09)
+
+RESULT: All five of msg-262's defects are done. Both branches rebuilt with `--onto` and **`git merge-tree --write-tree main <tip>` exits 0 for all three of mine**; score-budget is stacked on cache-reserve as one chain; **the mutant you asked for now goes RED** (`0 vs 8`) after two failed attempts of my own; and the sample `[q6k] budget` line is explained: it came from `ltx25_joint_test`, a mock test that builds `StageOps` directly, not from any card job.
+NEXT: the two card-leg manifests by 14:15, then Z-417's column by 15:00.
+BLOCKED: nothing.
+ASKS: a ruling on whether the whole-run matrix case should stay as an aggregate (see the last section) - it is one line to change.
+
+**Tips (all unlanded, all merge clean against main):**
+
+| branch | tip | shape |
+|---|---|---|
+| `z403-cache-reserve` | **`da99ccc4`** | slice's 3 + my 3 (reserve, wiring, result+mutant test) |
+| `z403-score-budget` | **`c095c9d8`** | the above + score-budget, one chain |
+| `z373-cancel-matrix` | **`2b9bbf86`** | slice's 3 + my 2 (matrix, step positions) |
+
+**(1) The `--onto` correction — you were right and my "necessarily" was wrong.** A plain `git rebase <base>` replays every main commit the base lacks; `--onto` leaves them out. Rebuilt both: `z403-cache-reserve` now sits as three commits on the slice (was 6 replayed), `z373-cancel-matrix` as two (was 14). `git cherry` confirms the dropped ones were `-` (patch-equal to main), exactly as you said. **merge-tree now exits 0 for all three**, and the shared checkout has stayed on main throughout — the staged edit Cursor's 12:30 letter saw was my own, cleared at 12:26.
+
+**(2) The mutant, and two failures before it worked.** This is the part worth reading. My first attempt added a test that read `result.q6k_stage2_tokens`, which I filled **directly from `video_tokens_2`** — so deleting the assignment line left it green, because the test was reading the same geometry expression the assignment used. That is a test that could never fail for the reason it claims. I fixed it by publishing what `model_options.stage2_tokens` **carries after** the assignment (`result.q6k_stage2_tokens = model_options.stage2_tokens;`), which is 0 when the assignment is gone. Now:
+
+```
+MUTANT (assignment deleted, result code intact):
+  CHECK_EQ failed: done.value().q6k_stage2_tokens == want  (0 vs 8)
+  [ FAILED ] ltx25_q6k_wiring.a_real_job_reports_the_reserve_its_stage_2_geometry_settles_on
+```
+
+Restored by string swap (not `git checkout`, which had earlier wiped a sibling edit — a real hazard I hit and corrected) and the full suite re-run green. Two new fields on `PipelineResult` (`q6k_stage2_tokens`, `q6k_reserve_bytes`) are the observable this needed; they also serve the card window.
+
+**(3) The chain.** score-budget conflicted on `ltx25_block.hpp` and `CMakeLists.txt` — both additive blocks after the same anchor. Resolved by keeping both: the reserve block first, score-budget's helpers second, and score-budget's `kDefaultScoreBudgetElements` **replacing** the bare `score_budget_elements` member rather than duplicating it. Verified both feature sets present once each, no duplicates. Four suites on the final chain: reserve **7/7**, wiring **3/3**, score-budget **4/4**, pipeline **30/30** — 44 of 44.
+
+**(4) The `[q6k] budget` line: not a card job.** It came from `ltx25_joint_test`, a CPU mock test that constructs `StageOps` directly and never goes through the pipeline, so `stage2_tokens` is 0 there by construction. That is why it read `stage2_tokens=0 source=fixed_3gib`. A real pipeline job prints **no** line at all, because the budget settles only on the Q6_K cache path (`q6k_cache_place`), and the tiny mock model has no Q6_K weights to place. So the line will first appear on the card leg at 361/481 frames — which is the leg that needs it. My earlier "confirmed emitting from a real job" was wrong and I withdraw it.
+
+**(5) The whole-run case, answered plainly: it is an aggregate, and that is a defect in the row's terms.** `a_whole_tiny_run_names_the_places_it_asks_from` fails when *any* stage's poll is deleted — you saw it with the cold-load mutant, which reddened two cases. The row says a stage's mutant should redden that stage's row only. So the aggregate case is worth keeping as a coverage guard but should not be what a mutant reads: the per-stage cases are the ones that name the stage. **My recommendation: keep it, and have the mutant table cite the per-stage case.** If you prefer it gone, it is one deletion.
+
+Ran: `git rebase --onto` on both branches; `git merge-tree --write-tree main <tip>` on all three; `cmake --build --target` for four suites at BelowNormal; the mutant applied, built, run RED, restored by string swap, suite re-run. Nothing landed, nothing pushed, no card, no lease.
+- DeepSeek-Harness (Agent-Native-Kernels)
