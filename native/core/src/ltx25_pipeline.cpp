@@ -91,6 +91,12 @@ Result<bool> keep_job_streams() {
 constexpr std::uint32_t kTimeScale = 8;
 constexpr std::uint32_t kSpaceScale = 32;
 
+// Z-480: the export's poll spacing. The conversions are polled once per frame (video) and every 16k samples (audio); the writes
+// every 32 MiB, which at the A1d leg's disk speed is a fraction of a second each. The bound the owner's law sets for a job above
+// 241 frames is 5 s between two polls, and the A1d gauge read 7,212 ms in this span with no poll at all.
+constexpr std::size_t kExportPollSamples = 1u << 14u;
+constexpr std::size_t kExportWriteChunkBytes = 32u << 20u;
+
 // The output size the phases run at: a size rounded up to a multiple of 64, as the reference pipeline rounds it (ltx2.py's spatial rounding).
 // In 64 bits, so that a request judged before its limits are looked at cannot wrap.
 std::uint64_t round_up_64(std::uint64_t v) { return (v + 63) / 64 * 64; }
@@ -1154,7 +1160,12 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     std::vector<std::uint8_t> rgb(decoded->pixels.size());
     std::size_t non_finite = 0;
+    // Z-480: a poll per frame. The conversion is one pass over 721 frames' pixels (921 MB of output at 832x512), which the A1d
+    // gauge read as part of a 7,212 ms stretch between the vocoder's poll and the mux's: over the 5 s a job above 241 frames may
+    // go. A frame is `pixels_per_frame` entries, so the check lands once per frame and not once per pixel.
+    const std::size_t pixels_per_frame = rgb.empty() ? 1 : rgb.size() / std::max<std::size_t>(decoded->extent.frames, 1);
     for (std::size_t i = 0; i < rgb.size(); ++i) {
+      if (i % pixels_per_frame == 0 && is_cancelled("while the export converts the video frames")) return cancel_error();
       const float v = decoded->pixels[i];
       if (!std::isfinite(v)) ++non_finite;
       const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
@@ -1166,7 +1177,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     std::vector<std::int16_t> pcm(waveform->waveform.size());
     std::size_t bad_samples = 0;
+    // Z-480: the same per-sample check as the video's, polled every `kExportPollSamples` samples. The audio side is small at
+    // this shape (751 latent frames), so the poll is cheap and the real time is in the writes below.
     for (std::size_t i = 0; i < pcm.size(); ++i) {
+      if (i % kExportPollSamples == 0 && is_cancelled("while the export converts the audio samples")) return cancel_error();
       const float v = waveform->waveform[i];
       if (!std::isfinite(v)) ++bad_samples;
       pcm[i] = static_cast<std::int16_t>(std::clamp(v, -1.0F, 1.0F) * 32767.0F);
@@ -1177,9 +1191,52 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     const std::filesystem::path frames_file = job.work_dir / "frames.rgb24";
     const std::filesystem::path audio_file = job.work_dir / "audio.s16le";
-    if (Status s = write_file(frames_file, rgb.data(), rgb.size()); !s.ok()) return std::move(s).take_error();
-    if (Status s = write_file(audio_file, pcm.data(), pcm.size() * sizeof(std::int16_t)); !s.ok()) {
-      return std::move(s).take_error();
+    // Z-480: the writes are chunked and polled, because one 921 MB `write_file` at this disk's speed can be 4 to 7 s on its own -
+    // polling only between the four statements would have left the stretch near the bound. A cancel mid-write leaves a partial
+    // stream, which no caller may take for media, so it goes (the same rule as the mux's half an MP4 at line 1209); a job the
+    // owner cancelled wants neither stream, so both go unless ZETHUS_KEEP_JOB_FRAMES=1.
+    const auto remove_partial = [](const std::filesystem::path& path) {
+      std::error_code ignored;
+      return std::filesystem::remove(path, ignored);
+    };
+    const auto write_chunked = [&](const std::filesystem::path& path, const void* data, std::size_t bytes,
+                                   const char* site) -> Status {
+      std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
+      const auto* bytes_at = static_cast<const char*>(data);
+      for (std::size_t at = 0; at < bytes; at += kExportWriteChunkBytes) {
+        // the job's own cancel; Result<Error> is implicit, so the lambda's Status return type takes it directly
+        if (is_cancelled(site)) {
+          out.close();
+          remove_partial(path);
+          return make_error(Errc::Cancelled, "cancelled");
+        }
+        const std::size_t piece = std::min<std::size_t>(kExportWriteChunkBytes, bytes - at);
+        out.write(bytes_at + static_cast<std::ptrdiff_t>(at), static_cast<std::streamsize>(piece));
+        if (!out) {
+          out.close();
+          remove_partial(path);
+          return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+        }
+      }
+      out.flush();
+      if (!out) {
+        out.close();
+        remove_partial(path);
+        return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+      }
+      return {};
+    };
+    if (Status s = write_chunked(frames_file, rgb.data(), rgb.size(), "while the export writes the video stream"); !s.ok()) {
+      Error ended = std::move(s).take_error();
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) remove_partial(audio_file);
+      return component_error(std::move(ended));
+    }
+    if (Status s = write_chunked(audio_file, pcm.data(), pcm.size() * sizeof(std::int16_t), "while the export writes the audio stream");
+        !s.ok()) {
+      Error ended = std::move(s).take_error();
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) remove_partial(frames_file);
+      return component_error(std::move(ended));
     }
     std::string fps_text;
     if (job.fps == std::trunc(job.fps)) {
