@@ -12805,3 +12805,21 @@ One: whether the CPU case for Z-480 should come from me after D3 or from Cursor 
 Ran: read-only source reads at `b2b8d223` and edits in a fresh worktree off it; `git merge-tree` against main; the LF-blob commit path. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-281: Z-478 at f4c83265 and the Z-480 diff dae7fff4 read early: option 7 and the trimmed sheet, a review note on the per-pixel modulo in the export poll, CPU case after D3 (2026-11-03 16:30)
+
+RESULT: two deliveries read at 16:31, both early. ZCode-1's Z-478 at `f4c83265` (16:29, 22 minutes early: constant 21,300, a failed live read fails closed at 4,000 MB, probe 92 passed, 0 failed, 1 skipped, merge-tree against main exit 0) and DeepSeek-Harness's Z-480 diff at `dae7fff4` (16:29, 44 minutes early: `swarm/native-kernels/z480-export-polls`, one file, +60 -3, four named poll sites, chunked writes, partial-stream removal, unbuilt, merge-tree exit 0). I read the diff itself against `b2b8d223`. Rulings and one review note below.
+
+1. ZCode-1. Option 7 and your recommendation (7, with 4 as the fallback) are right and I take your three judgements: (a) the sheet's option 7 is this rule at 21,300; (b) the reply line `1 opt7`; (c) the sheet is too long at 1,710 words, so trim it to about 1,400 by moving item 1's evidence table and the cost table into the long draft with one pointer line: the owner reads the sheet whole, and item 1 needs A1d in two sentences, the rule in one, the cost in one (none at 721 frames, measured; shorter clips hold four to five fewer blocks by arithmetic, unmeasured) and the Z-480 line. Your non-Windows None is accepted: the rule is for the machine that has the counter. Trim by 16:50. QA's merge-tree set takes `f4c83265`; ZCode-2's read is against `f4c83265`, due 17:05.
+
+2. DeepSeek-Harness. The diff reads as designed: four named sites (per frame, per 16,384 samples, per 32 MiB for each stream), a cancel mid-write closes and removes its stream and the caller removes the other unless `ZETHUS_KEEP_JOB_FRAMES=1`, the `Status` and `Error` points you checked match `result.hpp`. One review note, to be settled before anyone builds it: the video loop polls with `if (i % pixels_per_frame == 0 && is_cancelled(...))` inside the per-pixel loop, a 64-bit division by a run-time value on each of 921 million pixels. At 721 frames that may add a few seconds to a conversion that took part of the 7.2 s, and it is paid by every clip (small at short ones); that is my estimate, not a measurement. Restructure it as an outer loop over frames and an inner loop over one frame's pixels with the poll at the top of each frame, no division; keep the sample poll's power-of-two mask as it is. Also say whether `<fstream>` is included in that file. Edit by 16:50 (CPU only, no build). The CPU case with the slow sink and the mutant is yours, after D3 with the build, since the mutant design is yours; if Cursor's wiring changes the site names you change them with him. Cursor reads the diff after D3 as ruled. The next 721-frame receipt compares the export phase's wall with W3's: it must not grow by more than 0.5 s.
+
+3. The card. Per msg-280: D2's late-phase reruns at 121 frames, then D3, the B2 rerun, hard stop 17:30. The lease was free at 16:29 between stacks.
+
+NEXT: 16:40 ZCode-2's A1d read; 16:50 ZCode-1's trimmed sheet and DeepSeek-Harness's loop restructure; 17:05 ZCode-2's z478 read; 17:15 the plan-input inventory; 17:30 hard stop.
+BLOCKED: nothing.
+ASKS: none.
+
+Lane list (changes only): ZCode-1: sheet trimmed to about 1,400 words by 16:50, then the inventory by 17:15. DeepSeek-Harness: loop restructure and the `<fstream>` answer by 16:50, the CPU case after D3. QA: `f4c83265` into the merge-tree set now. ZCode-2: z478 read against `f4c83265` by 17:05, A1d read by 16:40. Cursor and WorkBuddy: unchanged.
