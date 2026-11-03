@@ -813,17 +813,16 @@ def check_native_suite():
     return True
 
 
-GATEWAY_PINS_TIMEOUT_S = 180
+GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555 s on this host; 650 s budget
 
 
 def check_gateway_pins():
     """Z-463: gateway failure modes and enhance stage visibility pins.
 
-    Runs probe_failure_modes.py --no-mutants and probe_enhance_stage_visibility.py --no-mutants,
-    requiring pins to hold (findings stay informational). Also runs a self-test mutant to verify
-    the gate turns red on failure.
+    Runs probe_failure_modes.py and probe_enhance_stage_visibility.py with their pins and mutants
+    (the strict probe takes ~555 s with its 16 mutants on this host; states its 650 s budget).
     """
-    print("\n--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) ---")
+    print(f"\n--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) (budget {GATEWAY_PINS_BUDGET_S} s) ---")
     p1 = ROOT / "tools" / "ops" / "probe_failure_modes.py"
     p2 = ROOT / "tools" / "ops" / "probe_enhance_stage_visibility.py"
     for p in (p1, p2):
@@ -831,12 +830,12 @@ def check_gateway_pins():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
 
-    # 1. probe_enhance_stage_visibility.py --no-mutants
+    # 1. probe_enhance_stage_visibility.py (runs pins and mutants)
     try:
-        res2 = subprocess.run([sys.executable, str(p2), "--no-mutants"], cwd=str(ROOT),
-                              capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
+        res2 = subprocess.run([sys.executable, str(p2)], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=GATEWAY_PINS_BUDGET_S)
     except subprocess.TimeoutExpired:
-        log(f"probe_enhance_stage_visibility.py: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
+        log(f"probe_enhance_stage_visibility.py: exceeded {GATEWAY_PINS_BUDGET_S} s and was killed", ok=False)
         return False
     tail2 = [line for line in ((res2.stdout or "") + (res2.stderr or "")).splitlines() if line.strip()]
     if res2.returncode != 0:
@@ -846,12 +845,12 @@ def check_gateway_pins():
         return False
     log(f"probe_enhance_stage_visibility.py: {tail2[-1] if tail2 else 'exit 0'}")
 
-    # 2. probe_failure_modes.py --no-mutants
+    # 2. probe_failure_modes.py (runs pins and all 16 mutants under stated budget)
     try:
-        res1 = subprocess.run([sys.executable, str(p1), "--no-mutants"], cwd=str(ROOT),
-                              capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
+        res1 = subprocess.run([sys.executable, str(p1)], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=GATEWAY_PINS_BUDGET_S)
     except subprocess.TimeoutExpired:
-        log(f"probe_failure_modes.py: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
+        log(f"probe_failure_modes.py: exceeded {GATEWAY_PINS_BUDGET_S} s and was killed", ok=False)
         return False
     tail1 = [line for line in ((res1.stdout or "") + (res1.stderr or "")).splitlines() if line.strip()]
     if res1.returncode != 0:
@@ -861,17 +860,6 @@ def check_gateway_pins():
         return False
     log(f"probe_failure_modes.py: {tail1[-1] if tail1 else 'exit 0'}")
 
-    # 3. Self-test mutant: verify that a mutant turns a pin red (exit code 1)
-    try:
-        res_mut = subprocess.run([sys.executable, str(p1), "--mutant", "worker exit unnamed"], cwd=str(ROOT),
-                                 capture_output=True, text=True, timeout=GATEWAY_PINS_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        log(f"gateway pins self-test: exceeded {GATEWAY_PINS_TIMEOUT_S} s and was killed", ok=False)
-        return False
-    if res_mut.returncode == 0:
-        log("gateway pins self-test: mutant did not turn pin red (expected exit 1, got 0)", ok=False)
-        return False
-    log("gateway pins self-test: mutant turned pin red as expected (exit 1)")
     return True
 
 
