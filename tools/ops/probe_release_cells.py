@@ -78,8 +78,8 @@ CLAIMED_ROUTES = {
 ADDED_CLAIMS: dict[str, dict[str, str]] = {
     "linux+sm120+single": {
         "ltx25_distilled": "int8_convrot transformer, dense attention, hybrid (text encoder in the worker), e2e_verified only: "
-                           "clips up to 6,656 stage-2 tokens, no adapters, no memory_verified (Linux has no shared-GPU-memory "
-                           "counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261103-164938_nvtp1_linux_cell_check_pass.json",
+                           "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), no adapters, no memory_verified (Linux "
+                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261103-180427_nvtp1_linux_cell_check_pass.json",
     },
 }
 

@@ -8,10 +8,10 @@ a clip, not evidence. The text cache is kept, so a prompt you have used before s
     python native/tools/gateway_session/linux_generate.py --prompt "a paper boat drifting down a rain-filled gutter, soft morning light"
         [--frames 65] [--resolution 832x480] [--seed 1234] [--negative-prompt TEXT] [--out clip.mp4]
 
-What the cell takes (docs/NVIDIA_LINUX_CELL.md): text to video, frames = 8k + 1, up to the route entry's ceiling of 6,656 stage-2 tokens (121 frames at
-832x512). A bigger request is refused here with the arithmetic, because the gateway would send it to the Python worker. Needs the gateway's own Python
-(torch, transformers 4.56.2, websockets): run it with that interpreter or pass --python. Measured on the RTX 5070 Ti: 31 s for 65 frames and 42 s for 121 once
-the prompt's text is cached, about 9 s more the first time a prompt is seen (Gemma loads and encodes).
+What the cell takes (docs/NVIDIA_LINUX_CELL.md): text to video, frames = 8k + 1, up to the route entry's ceiling of 19,136 stage-2 tokens (361 frames, 15 s,
+at 832x512). A bigger request is refused here with the arithmetic, because the gateway would send it to the Python worker. Needs the gateway's own Python
+(torch, transformers 4.56.2, websockets): run it with that interpreter or pass --python. Measured on the RTX 5070 Ti: 31 s for 65 frames, 42 s for 121 and
+136 s for 361 once the prompt's text is cached, about 9 s more the first time a prompt is seen (Gemma loads and encodes).
 """
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--prompt", required=True)
     ap.add_argument("--negative-prompt", default="")
-    ap.add_argument("--frames", type=int, default=65, help="8k + 1: 65 is 2.7 s, 121 is 5.0 s at 24 fps")
+    ap.add_argument("--frames", type=int, default=65, help="8k + 1: 65 is 2.7 s, 121 is 5.0 s, 361 is 15 s at 24 fps")
     ap.add_argument("--resolution", default="832x480", help="WxH; the core serves it rounded up to a multiple of 64 on both axes (832x480 is served as 832x512)")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--out", default="", help="where to put the clip (a file, or a directory); default outputs/generated/<prompt-slug>_<frames>f_s<seed>.mp4")
@@ -93,8 +93,9 @@ def main() -> int:
               f"the card's memory cap and the lease still apply, and a job that does not fit is cancelled or fails, nothing more.", flush=True)
         ceiling = args.ceiling_tokens
     if tokens > ceiling:
+        longest = max((n for n in range(9, 2049, 8) if stage2_tokens(n, "832x480") <= ceiling), default=0)
         print(f"REFUSED: {args.frames} frames at {args.resolution} is {tokens:,} stage-2 tokens; the route's ceiling on this cell is {ceiling:,} "
-              f"(121 frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md); "
+              f"({longest} frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md); "
               f"--ceiling-tokens {tokens} runs it on the CUDA core as an experiment, beyond what was proved")
         return 3
 

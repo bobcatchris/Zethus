@@ -12,7 +12,7 @@ cited ones are committed with `git add -f`). Nothing here is a claim the receipt
 | Route | `ltx25_distilled`, **hybrid**: the worker's Gemma encodes the prompt (`transformers==4.56.2`), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mux |
 | Cell | `linux+sm120+single`: Linux, NVIDIA compute capability 12.0, one card, no tensor parallel |
 | State | `e2e_verified` (plan §2.3). Nothing above it |
-| Ceiling | 6,656 stage-2 tokens = 121 frames at 832x512. A bigger clip runs on the Python worker (`max_stage2_tokens` in the route entry) |
+| Ceiling | 19,136 stage-2 tokens = 361 frames (15 s) at 832x512, proved by the session of §2. A bigger clip runs on the Python worker (`max_stage2_tokens` in the route entry) |
 | Inputs | text to video only, cfg 1.0, mp4 (h264). A job with a LoRA, an image, a guide or a mask, another cfg, a camera move or another export format is refused by the entry and runs on the worker |
 | Ran on | RTX 5070 Ti (GB203), 16,303 MiB, driver 595.99.02, CUDA 13.2.86, GCC 13.3, PCIe gen5 x4 |
 | Lives in | the entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
@@ -27,7 +27,7 @@ Not claimed, and why:
 
 ## 2. Reproduce the proof
 
-The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, five jobs on one card, judged by a checker that
+The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, six jobs on one card, judged by a checker that
 is itself tested against planted faults. Nothing in it is hand-run.
 
 ```bash
@@ -44,15 +44,18 @@ Temp/build/linux-gcc-cuda-release/bin/zethus-core --version     # zethus-core 0.
 #    stages: after any session it is Temp/ipc_text_cache/ltx25_distilled/<key>/text_hidden_states.safetensors.
 ZETHUS_TEST_LTX_TEXT=<that file> ZETHUS_TEST_LTX_WIDTH=832 ZETHUS_TEST_LTX_HEIGHT=480 ZETHUS_TEST_LTX_FRAMES=65 \
 ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_TEST_LTX_RESIDENT_MB=6000 \
-  python native/tools/run_gpu_check.py --test cuda_ltx25_distilled_run_test --task <name>        # and FRAMES=121 for the long workload
+  python native/tools/run_gpu_check.py --test cuda_ltx25_distilled_run_test --task <name> --min-free-mib 13000   # and FRAMES=121 (long), FRAMES=361 (xl, 265 s)
 
-# 4. the session (takes the GPU lease, runs c1..c5, judges, writes outputs/receipts/<stamp>_nvtp1_linux_cell_check_<pass|fail>.json)
+# 4. the session (takes the GPU lease, runs c1..c6, judges, writes outputs/receipts/<stamp>_nvtp1_linux_cell_check_<pass|fail>.json)
 python native/tools/gateway_session/linux_cell_session.py --use-repo-tables \
-  --reference short=outputs/receipts/<short reference>.json --reference long=outputs/receipts/<long reference>.json
+  --reference short=outputs/receipts/<short reference>.json --reference long=outputs/receipts/<long reference>.json \
+  --reference xl=outputs/receipts/<xl reference>.json
 ```
 
-The plan is `tools/baselines/ltx25_distilled_sm120.json`: c1 the short clip cold (a text-cache miss, the worker encodes), c2 the same job (a hit), c3 the
-long clip, c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel. The judge
+The plan is `tools/baselines/ltx25_distilled_sm120_v2.json`: c1 the short clip cold (a text-cache miss, the worker encodes), c2 the same job (a hit), c3 the
+long clip (121 frames, the studio's default length), c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel, c6 the xl clip (361
+frames, 15 s, the longest the route claims). The first version of the plan, `ltx25_distilled_sm120.json`, stops at c5 and is the one the two earlier
+receipts name. The judge
 (`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 51 faults) holds the record to ten groups of checks: provenance (clean tree,
 the core built from HEAD), the route and the claim, the plan, the hybrid route on the CUDA core, the text pre-stage, byte identity (between jobs, before
 and after the cancel, and to the references), the memory bar (peaks under the cap, no managed or mapped host memory in the plugin sources, the card
@@ -65,11 +68,12 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 
 | | |
 |---|---|
-| Sessions | provisional tables at `101f0b32`: `20261103-164938_nvtp1_linux_cell_check_pass.json` (132 checks, 0 failed). Committed tables at `bae9cef2`, judged at `e6d6dd10`: `20261103-171014_nvtp1_linux_cell_check_pass.json` (132/0) |
-| Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4), equal to the direct-drive references, and equal across sessions and builds; so is the 121-frame clip |
-| Cancel | at denoise step 3: the core unwound in 43.3 ms (gateway's own figure 44.1 ms, bound 250 ms) and freed 7.3 GB; the job after it produced the first job's exact bytes |
-| Memory | core-counted peak 8,960 MB (65 frames) and 9,388 MB (121 frames), board peak 9,016 and 9,388 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
-| Speed | 65 frames: 31 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s |
+| The proof | the six-job plan on the committed tables, at `15bf9d8c`: `20261103-180427_nvtp1_linux_cell_check_pass.json` (155 checks, 0 failed). Earlier, the five-job plan: provisional tables at `101f0b32`, `20261103-164938_nvtp1_linux_cell_check_pass.json` (132/0); committed tables at `bae9cef2`, judged at `e6d6dd10`, `20261103-171014_nvtp1_linux_cell_check_pass.json` (132/0) |
+| References | one per workload, two runs inside each: `20261103-163652_…` (65 frames), `20261103-163747_…` (121 frames), `20261103-175446_…` (361 frames; 265 s for its two runs) |
+| Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4), equal to the direct-drive references, and equal across sessions and builds; so are the 121-frame clip and the 361-frame clip (5,519,652 bytes, sha256 `369464366053fd42…`) |
+| Cancel | at denoise step 3: the core unwound in 41.7 ms (gateway's own figure 42.5 ms, bound 250 ms) and freed 7.3 GB; the job after it produced the first job's exact bytes |
+| Memory | core-counted peak 8,962 MB (65 frames), 9,388 MB (121 frames) and 11,484 MB (361 frames), board peak 8,962, 9,440 and 11,634 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
+| Speed | 65 frames: 30 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s; 361 frames: 136 s |
 
 ### 2.1 Make a clip of your own
 
@@ -83,11 +87,12 @@ python native/tools/gateway_session/linux_generate.py --prompt "A paper boat dri
   --frames 65 --resolution 832x480 --seed 11 [--negative-prompt TEXT] [--out clip.mp4]   # default: outputs/generated/<prompt-slug>_<frames>f_s<seed>.mp4
 ```
 
-Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 6,656 stage-2 tokens (121 frames at 832x512); a request outside that is refused with the
-arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card: 38.6 s wall for
+Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 19,136 stage-2 tokens (361 frames, 15 s, at 832x512); a request outside that is refused with
+the arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card: 38.6 s wall for
 65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs; the same prompt and seed
 again 30.5 s with a text-cache hit, byte-identical. `--ceiling-tokens N` raises the ceiling for that one session (a session-local copy of the route table, nothing in
-the repository changes) to try a longer clip on the CUDA core: an experiment beyond the proof, held only by the card's cap and the lease.
+the repository changes) to try a longer clip on the CUDA core: an experiment beyond the proof, held only by the card's cap and the lease. §5 has what it showed
+on this card up to 20 s (481 frames, 212 s, a 12,441 MB core peak and a 12,865 MiB board peak: it fit, 593 MiB under the cap, which is why the claim stops at 15 s).
 
 ### 2.2 The studio on this cell
 
@@ -104,7 +109,7 @@ meanwhile), the gateway and the core run in the memory-capped scope, the committ
 (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
-What does not work there yet: the clip-length chips run up to 30 s, but the route's ceiling is 121 frames, and a longer request is accepted and then fails in the
+What does not work there yet: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s), and a longer request is accepted and then fails in the
 Python worker (`ImportError: cannot import name 'resolve_revision' from 'huggingface_hub'`: the worker's legacy LTX path needs a diffusers and a huggingface_hub
 that agree with transformers 4.56.2, and that environment is not set up here). The studio does not know the ceiling, so it does not grey those chips out.
 
@@ -160,6 +165,9 @@ the board's physical memory is not limited, so these runs show the memory the jo
 | 13,458 MB (16 GB, **judged session**) | 121 f | 11 | 9,388 MB | 9,388 MiB | 27.8 s | 1.34 s | 4.7 s |
 | 10,179 MB (12 GB class, emulated) | 121 f | 11 | 9,386 MB | 9,439 MiB | 27.5 s | 1.34 s | 4.7 s |
 | 6,103 MB (8 GB class, emulated) | 121 f | 2 | 5,730 MB | 5,809 MiB | 28.3 s | 1.44 s | 4.7 s |
+| 13,458 MB (16 GB, one job, no judge) | 241 f | 10 | 10,767 MB | 10,874 MiB | 57.3 s | 2.0 s | 12.8 s |
+| 13,458 MB (16 GB, **judged session**) | 361 f | 8 | 11,484 MB | 11,634 MiB | 108.4 s | 3.27 s | 26.3 s |
+| 13,458 MB (16 GB, one job, no judge, **above the claim**) | 481 f | 6 | 12,441 MB | 12,865 MiB | 178.5 s | 4.7 s | 45.7 s |
 
 Reading it: the 65-frame clip left the same bytes (latents and mp4) with 13 blocks held as with 5, and the 121-frame clip the same with 11 as with 2: the
 bank changes where the weights live, not one byte of the result. Stage 2 is compute-bound (2.30 s a step whether 13 blocks or 5 are held); stage 1 pays a
@@ -167,6 +175,11 @@ little for streaming (1.20 to 1.35 s). So a card's tensor throughput sets the sp
 8 GB-class plan peaked at 5,987 MiB on the board, desktop share and CUDA context included. A real 8 GB part also meets the core's own 8 GiB headroom,
 which closes the bank outright (every block streams, a little slower, a lower peak). Neither a 12 GB nor an 8 GB card was run: these are predictions from
 a measured peak, which is what they are labelled.
+
+The long clips (the 361-frame job is in the judged session; 241 and 481 frames were one job each, outside the claim): stage 2 is attention over up to 25,376
+tokens, so its step grows faster than the clip does (4.7 s at 121 frames, 12.8 s at 241, 26.3 s at 361, 45.7 s at 481), and so does the job's working set
+(the peak less the blocks held: about 4.2 GB at 65 frames, 5.3 at 121, 7.1 at 241, 8.5 at 361, 10.2 at 481) while the bank gives up a block for every few
+thousand tokens (13, 11, 10, 8, 6 held). At 481 frames the board peaked 593 MiB under the cap, which is where the claim stops.
 
 Where this card's own limits show: it sits in a PCIe gen5 **x4** link (the slot gives the card four lanes), 10 to 13 GB/s, which is why stage 1 is not
 compute-bound; the same card in an x16 slot would shorten stage 1 and leave stage 2 alone.
