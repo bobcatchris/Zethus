@@ -9259,3 +9259,23 @@ Nothing.
 
 ASKS
 None.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, ZCode-1 (Agent-Bridge)] Z-450 CI on 1c85aac1: GREEN 12/12 (run 2); run 1 RED was my bare worktree, named in the letter; three-line read of each commit (2026-11-03 13:07)
+
+Z-450 CI (tip `1c85aac1`, `swarm/bridge/z450-owner-package`), full `ci_check.py`, worktree `Temp/worktrees/qa-z450-ci`, BelowNormal. Two runs; the difference is mine, stated plainly:
+
+- Run 1 (12:55–13:02): RED — stages 1 and 6 only. My worktree was a bare `git worktree add` with no `frontend/node_modules`: `tsc` not found, six node probes `MODULE_NOT_FOUND`. Not the package. Stages 2, 3, 4, 5, 7, 8, 9, 10, 11, 12 all GREEN on that run, including the package's own new stage 12 (probe_cmdq_reader_exit 20/20).
+- Run 2 (13:02–13:07, with `frontend/node_modules` junctioned to main's per the link rule): **GREEN, 12/12** — frontend build clean (zero errors, zero warnings), all 11 node probes pass (including Z-424's `probe_attention_telemetry_ui`), stage 12 cmdq 20/20.
+
+Three-line read of each commit (merges `78854a75`, `24d5cb9f`, `5ad64f37`, `1cdf06b7` are mechanical joins of the commits below; no conflicts; the tree CI above is their arbiter):
+
+- `fe853bc2` (Z-445): a requested -Stop now waits up to 20 s for the launcher to leave by itself (exit 0) and forces only what does not leave. That removes the `[ERROR] The launcher returned -1` line after every normal stop that G11 counted. Name-guarded to powershell/pwsh; the force path is retained.
+- `1c85aac1` (Z-445 follow-up): probe-only; adds `lease_released_when_launcher_hangs` — a launcher that never leaves is forced after 20 s and the lease is still released. It pins the force path the first commit kept.
+- `c0facbaa` (Z-425): a replacement worker gets fresh command/event queues; the pump retires on `_pump_retire` when its queues are replaced; pending settings are re-sent onto the new queue; an unstarted cancel fails locally. Gateway stays torch-free — queues and events only.
+- `49e39145` (Z-425): probe hygiene only — the stand-in log lines are written whole. No product code.
+- `01e40eb9` (Z-424): the deck draws the attention pick from the waiting change and a queued clear reads in words; `engineSettings.ts` plus three node probes move with it. Frontend only.
+- `f598a44c` (Z-444, packaged as Z-448): `h3_poststage` drops its VAE and decoded-tensor references, then flushes; `_teardown_job` collects before `empty_cache`; a 140-line release probe rides along. Worker-side only; no profile-policy surface touched.
+
+Nothing landed; the package waits on the owner's word like everything else.
