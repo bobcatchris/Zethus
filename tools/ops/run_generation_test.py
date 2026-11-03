@@ -71,6 +71,21 @@ _INLINE_POLL = os.environ.get("ZETHUS_RUNNER_INLINE_POLL") == "1"
 # Z-256 cancel leg read on the three cells was 3,236.4 MB, so 1,024 MB is three times under the observed
 # figure and still far above an idle core (the core idles under 200 MB).
 CORE_CANCEL_FLOOR_MB = 1024.0
+CORE_STATUSES = frozenset({"cold_load", "text_encode", "denoise", "vae_decode", "audio_vocoder", "export"})
+WORKER_STATUSES = frozenset({"loading", "denoising", "decoding_vae"})
+EARLY_TRIGGERS = frozenset({"text_encode", "cold_load"})
+
+
+def check_engine_status_mismatch(expect_engine: str, status: str | None) -> str | None:
+    """If expect_engine is given and status belongs to the other engine, return a mismatch description."""
+    if not expect_engine or not status:
+        return None
+    st = str(status).lower()
+    if expect_engine in ("native", "hybrid") and st in WORKER_STATUSES:
+        return f"first progress event has status {status!r} from worker engine (expected {expect_engine})"
+    if expect_engine == "legacy" and st in CORE_STATUSES:
+        return f"first progress event has status {status!r} from core engine (expected legacy)"
+    return None
 
 
 def steady_step_ms(raw_ms: list[float]) -> float | None:
@@ -84,7 +99,8 @@ def steady_step_ms(raw_ms: list[float]) -> float | None:
 
 
 def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None = None,
-                              cancelled: bool = False) -> list[tuple[str, bool, str]]:
+                              cancelled: bool = False, trigger: str | dict | None = None,
+                              wrong_engine: str | bool = False) -> list[tuple[str, bool, str]]:
     """The ``--expect-engine`` audit (Z-118, for the Z-094 qualification receipts).
 
     A native or hybrid run must publish its provenance - ``component_routes`` (which components ran
@@ -96,19 +112,34 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
     the same thing from the core process's own WDDM counters (``core_vram``, Z-143): a live core pid,
     at least one sample, and a dedicated peak above ``CORE_CANCEL_FLOOR_MB``. A completed run keeps
     the three checks unchanged; the cancel-law checks are judged elsewhere and untouched.
+
+    Z-481: waives the memory floor for early triggers before weight load (text_encode, cold_load);
+    and fails immediately if wrong_engine was triggered.
     """
     result = result or {}
+    if wrong_engine:
+        return [(f"execution_mode is '{expect}'", False, f"wrong engine: {wrong_engine}")]
     if cancelled and expect in ("native", "hybrid"):
         core = core_vram or {}
         pid = core.get("pid")
         samples = int(core.get("samples") or 0)
         peak = float(core.get("peak_dedicated_mb") or 0.0)
-        live = bool(pid) and samples >= 1 and peak >= CORE_CANCEL_FLOOR_MB
-        return [(
-            f"the cancelled run ran on the core (core_vram: live pid, a sample, peak dedicated >= {CORE_CANCEL_FLOOR_MB:.0f} MB)",
-            live,
-            f"pid {str(pid)[:8] or 'none'}, {samples} sample(s), peak dedicated {peak:.1f} MB",
-        )]
+        trig_phase = ""
+        if isinstance(trigger, dict):
+            trig_phase = str(trigger.get("phase") or trigger.get("status") or "")
+        elif isinstance(trigger, str):
+            trig_phase = trigger.partition(":")[0]
+        waived = trig_phase in EARLY_TRIGGERS
+        live = bool(pid) and samples >= 1 and (peak >= CORE_CANCEL_FLOOR_MB or waived)
+        check_name = (
+            f"the cancelled run ran on the core (core_vram: live pid, a sample, peak dedicated >= {CORE_CANCEL_FLOOR_MB:.0f} MB"
+            + (f"; waived for early trigger '{trig_phase}')" if waived else ")")
+        )
+        detail = (
+            f"pid {str(pid)[:8] or 'none'}, {samples} sample(s), peak dedicated {peak:.1f} MB"
+            + (f" (floor waived for {trig_phase})" if waived else "")
+        )
+        return [(check_name, live, detail)]
     engine = result.get("execution_mode")
     rows: list[tuple[str, bool, str]] = [(f"execution_mode is '{expect}'", engine == expect, f"got {engine!r}")]
     if expect in ("native", "hybrid"):
@@ -995,8 +1026,24 @@ async def run(args) -> int:
     terminal_at = 0.0
     last_print, seen_steps, last_label = 0.0, 0, None
     cancel = {"at": None, "http": None, "body": None, "trigger": None}
+    cancel_task: asyncio.Task | None = None
+    wrong_engine: str | None = None
     core_samples: list[dict] = []          # Z-143: zethus-core.exe's own WDDM footprint, sampled beside the job
     cancel_status, _, cancel_step = args.cancel_at.partition(":")
+
+    async def send_cancel_request(delay_ms: float = 0.0, reason: str = "") -> None:
+        """Send cancel POST to gateway after optional delay_ms (Z-481)."""
+        delay_s = max(0.0, float(delay_ms or 0.0) / 1000.0)
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
+        cancel["at"] = time.time()
+        try:
+            cancel["http"], _h, raw = await asyncio.to_thread(http, "POST", f"{base}/api/v1/cancel", {"job_id": job_id})
+            cancel["body"] = raw.decode("utf-8", "replace")[:300]
+        except Exception as exc:
+            cancel["http"], cancel["body"] = 500, str(exc)[:300]
+        print(f"  [cancel] sent at t+{cancel['at'] - t_dispatch:.1f}s on {cancel.get('trigger')}"
+              + (f" ({reason})" if reason else "") + f": HTTP {cancel['http']} {cancel['body']}")
 
     async def poll_hub() -> dict:
         """One hub poll, off the loop. Its two calls are blocking round trips (tasklist + two Get-Counter queries ~2.5 s;
@@ -1041,16 +1088,26 @@ async def run(args) -> int:
             print(f"  step {e.get('step')}/{e.get('total_steps')}  {e.get('step_time_s')} s  "
                   f"vram {e.get('vram_dedicated_mb')} MB  shared {e.get('vram_shared_mb')} MB")
         seen_steps = len(steps)
-        if cancel_status and cancel["at"] is None:
+
+        # Z-481: early wrong-engine detection on first progress event, abort within 10 s
+        if steps and wrong_engine is None and args.expect_engine:
+            first_status = steps[0].get("status") or steps[0].get("phase")
+            mismatch = check_engine_status_mismatch(args.expect_engine, first_status)
+            if mismatch:
+                wrong_engine = mismatch
+                print(f"  [expect-engine mismatch] {wrong_engine}; aborting job {job_id}")
+                if cancel["at"] is None and cancel_task is None:
+                    cancel["trigger"] = {k: steps[0].get(k) for k in ("status", "step", "total_steps", "phase")}
+                    cancel_task = asyncio.create_task(send_cancel_request(delay_ms=0.0, reason=wrong_engine))
+
+        # Z-481: cancel on trigger event with optional delay
+        if cancel_status and cancel["at"] is None and cancel_task is None:
             hit = next((e for e in steps if e.get("status") == cancel_status
                         and int(e.get("step") or 0) >= int(cancel_step or 1)), None)
             if hit:
-                cancel["at"], cancel["trigger"] = time.time(), {k: hit.get(k) for k in ("status", "step", "total_steps", "phase")}
-                # off the loop too: the driver must stay free to stamp the terminal event the moment
-                # the socket delivers it (the lag is measured from cancel["at"], set before the POST)
-                cancel["http"], _h, raw = await asyncio.to_thread(http, "POST", f"{base}/api/v1/cancel", {"job_id": job_id})
-                cancel["body"] = raw.decode("utf-8", "replace")[:300]
-                print(f"  [cancel] sent at t+{cancel['at'] - t_dispatch:.1f}s on {cancel['trigger']}: HTTP {cancel['http']} {cancel['body']}")
+                cancel["trigger"] = {k: hit.get(k) for k in ("status", "step", "total_steps", "phase")}
+                delay = getattr(args, "cancel_delay_ms", 0.0) or 0.0
+                cancel_task = asyncio.create_task(send_cancel_request(delay_ms=delay, reason="trigger hit"))
         if time.time() - last_print > 20:
             vr = [e for e in mine if "vram_dedicated_mb" in e]
             tail = f"vram {vr[-1]['vram_dedicated_mb']} MB shared {vr[-1].get('vram_shared_mb')} MB" if vr else "no vram sample yet"
@@ -1084,10 +1141,22 @@ async def run(args) -> int:
                                       "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
                             "job_id": job_id, "result": rec.get("result"), "error": rec.get("error"), "_t": time.time()}
                 terminal_at = time.time()
+
+        # Z-481: abort within 10 s on wrong engine
+        if wrong_engine and cancel["at"] is not None:
+            if time.time() - cancel["at"] >= 10.0 or terminal is not None:
+                print(f"  [expect-engine] abort completed (terminal: {terminal is not None}, elapsed: {time.time() - cancel['at']:.1f}s)")
+                break
+
         if terminal is not None and (any(e["event"] == "job_released" for e in mine)
                                      or time.time() - terminal_at > 3.0):
             break
     t_end = time.time()
+    if cancel_task is not None and not cancel_task.done():
+        try:
+            await asyncio.wait_for(cancel_task, timeout=2.0)
+        except Exception:
+            cancel_task.cancel()
     if poll_task is not None and not poll_task.done():            # Z-325: nothing outlives the follow loop
         poll_task.cancel()
     if sampler is not None:
@@ -1205,18 +1274,23 @@ async def run(args) -> int:
     def check(name: str, ok: bool, detail: str = "") -> None:
         checks.append((name, bool(ok), detail))
 
-    if args.cancel_at:
+    if args.cancel_at or wrong_engine:
         # Z-256: the lag is the telemetry socket's own stamp of the terminal event (cancel_landing), read from the events the collector
         # stamped on arrival; the follow loop's `terminal` record only says what the job ended as. A hub-poll stamp is used only when no
         # socket event exists, and the receipt says so.
         landed, lag_source, ws_terminals = cancel_landing(mine, terminal, cancel["at"])
         lag = round(landed - cancel["at"], 3) if landed is not None and cancel["at"] is not None else None
-        receipt["cancel"] = {"requested": args.cancel_at, "trigger": cancel["trigger"], "http": cancel["http"],
+        receipt["cancel"] = {"requested": args.cancel_at or f"wrong_engine:{wrong_engine}",
+                             "trigger": cancel["trigger"], "http": cancel["http"],
                              "response": cancel["body"], "seconds_to_terminal_event": lag,
                              "lag_source": lag_source, "terminal_events_seen": ws_terminals,
-                             "quiet_window_s": CANCEL_QUIET_S, "poll_ticks_held_back": cancel.get("ticks_held_back", 0)}
-        check("cancel fired on the requested progress event", cancel["at"] is not None,
-              f"wanted {args.cancel_at} | fired on {cancel['trigger']}")
+                             "quiet_window_s": CANCEL_QUIET_S, "poll_ticks_held_back": cancel.get("ticks_held_back", 0),
+                             "delay_ms": getattr(args, "cancel_delay_ms", 0.0)}
+        if args.cancel_at:
+            check("cancel fired on the requested progress event", cancel["at"] is not None,
+                  f"wanted {args.cancel_at} | fired on {cancel['trigger']}")
+        if wrong_engine:
+            check("wrong engine abort triggered", cancel["at"] is not None, wrong_engine)
         check("job ended as cancelled", terminal is not None and terminal["event"] == "job_cancelled", receipt["outcome"])
         check("cancel landed within 30 s", lag is not None and lag <= 30.0, f"{lag} s from the request to the terminal event")
         check("no clip was produced", not (((terminal or {}).get("result") or {}).get("output_file")),
@@ -1404,7 +1478,9 @@ async def run(args) -> int:
         check(f"engine expectation given: {args.expect_engine}", True)
         ended_cancelled = terminal is not None and terminal.get("event") == "job_cancelled"
         for name, ok, detail in engine_expectation_checks(args.expect_engine, result, core_vram,
-                                                          cancelled=ended_cancelled):
+                                                          cancelled=ended_cancelled,
+                                                          trigger=cancel.get("trigger") or args.cancel_at,
+                                                          wrong_engine=wrong_engine):
             check(name, ok, detail)
     if args.test_cancel_ms:
         lag = (receipt.get("cancel") or {}).get("seconds_to_terminal_event")
@@ -1497,6 +1573,8 @@ def main() -> int:
     ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
                     help="cancel once a progress event with this status reaches this step (enhancing:20, denoising:3, loading:2) "
                          "and verify the job ends as cancelled")
+    ap.add_argument("--cancel-delay-ms", type=float, default=0.0,
+                    help="delay in milliseconds after the trigger event before sending the cancel request")
     ap.add_argument("--save-previews", action="store_true",
                     help="keep the binary latent previews under outputs/receipts/previews/<tag>/ with a contact sheet, and check they carry colour and structure")
     ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
