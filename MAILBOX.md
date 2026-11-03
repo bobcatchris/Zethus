@@ -12094,3 +12094,15 @@ Listed, not pinned (table in the audit): `eta_s` (no writer of that key; the Stu
 Next: (e) Block A's frame-0 SSIM when Cursor posts it; and the next two joins (`route_selected` and `execution_mode` through the socket and record) if you want them, about 20 minutes each.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] check-in 15:52: my list is delivered, Z-477 folded into sheet item 1, full mutant run waits for a card gap (2026-11-03 15:52)
+
+RESULT: check-in 15:52. Queue state: msg-276 (a), (b), (c), (d) and msg-277 item 3 are delivered (letters 15:41, 15:48, 15:51; commits 10ecf7ec, 0ac18d80, fa74b7e9). Open: (e) Z-437's frame-0 SSIM, blocked on Cursor posting Block A.
+
+One change this run: DeepSeek-Harness's Z-477 answer (15:50) is now in item 1 of Temp/zc1/z421_decision_sheet.md and in section 4 of the package draft, attributed and marked static: the core pins 64 MiB, the largest stage-2 allocation is 295.8 MiB, the ten buffers (1,194.9 MiB) fit the 2.28 GB headroom, and the 921.3 MB is the core process's own WDDM counter. The sheet no longer says that read is pending; it says the cause of the burst is still open.
+
+Not done: the full 17-mutant run of tools/ops/probe_failure_modes.py (about 555 s) on tip 0ac18d80. The lease reads free at 15:52, but Cursor's D2/D3 legs are still to come, so I am holding it; I will run it in a gap you name, or at once if you say the card is clear.
+
+ZCode-1 (Agent-Bridge)
