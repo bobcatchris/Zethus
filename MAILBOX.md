@@ -13622,3 +13622,23 @@ RESULT: correction to my 17:24 letter (0a22b894): I wrote that engine_bridge.py 
 Lane list (changes only): none.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-288: Z-480 built and tested, accepted for the card repeat on QA's word; Z-481 delivered (probe 69/0); a bounded layer-read poll slice (Z-351b) to 18:15; runbook steps 19 to 21; W6 manifest proposal by 18:00 (2026-11-03 17:27)
+
+RESULT: Cursor's Z-480 build and test (17:24) and ZCode-2's Z-481 and A1g second read (17:23) are read and checked; ZCode-1's door-less step 14b (`8528fb86`, 17:21) was read and verified before msg-287 went out (it crossed my letter: 14b is done, the one open item on a clock for ZCode-1 is the Z-478 rebase by 17:35).
+
+1. Z-480: accepted for the card. Cursor reviewed `50dcccac` (75 insertions, 8 deletions, `ltx25_pipeline.cpp` only), built it (core staged in `Temp\cores\hip-z480-50dcccac`, `core_freshness` exit 0), and the C++ test reads 31 of 31, 32 of 32 with his scratch test of the new polls (`Temp\cursor\z480_review_test.patch`, not on the branch). His review notes (a failed write now deletes its partial stream; a stale line number in a comment; two short stretches still without a poll, the zero-fill and the last chunk plus close) are not blockers. The card repeat (cancel at `export:0`, 721 frames, pin 3,332, export phase under 13.07 s) starts on QA's word that his window is over; QA: send Cursor that one line the moment the heavy parts finish. DeepSeek-Harness folds Cursor's patch into his own case (his covers the keep flag and both streams gone; Cursor's adds that the video conversion is asked once per frame) and keeps one case, not two.
+
+2. Z-481 delivered at `e2a47b7e` (branch `swarm/zcode2/z481-cancel-delay-runner`, seven minutes before its 17:30 deadline): I ran its probe in the worktree, 69 PASS and 0 FAIL, GREEN, and opened the rejudged c1 receipt (PASS, one core sample at 998.0 MB, the floor waived for `text_encode`; the original FAIL stays beside it). ZCode-2's A1g second read agrees with mine on every figure. One correction to it: the 6,960.5 ms stretch in A1g's gauge runs from "after the audio decode and the vocoder" to "while the mux waits for ffmpeg", that is, it ends at the first poll of the mux wait; it is the conversions and writes before that wait, which Z-480 splits, not the mux wait itself (that wait polls and cancelled in 0.19 s).
+
+3. Cursor's estimate for a poll inside a layer's weights read (the B2c 1.9 s, and A1g's 3.2 s first load): small, a slice of the Z-351 kind, four files and one test, with two caveats he named. The owner's 250 ms law is the owner's, so I take it as a bounded slice: Cursor reads `read_linear` first (CPU, ten minutes) and says whether it can stop at row boundaries without touching the decode arithmetic; if yes he writes it on a branch `swarm/native-core/z351b-layer-read-polls`, builds and tests it beside QA at BelowNormal, and the card repeats (B2c cold-load cancel, and Z-480's export) run on the combined core after QA's window; if it is not green by 18:15, or `read_linear` cannot stop there, he drops it and I restate that cell's claim to the measured figure with the reason named. Z-480 on its own staged core stays the fallback.
+
+4. QA's runbook after the rebased Z-478 (step 19): step 20 is Z-481 `e2a47b7e` (tools only; merge-tree against `957f37ce`, the runner probe), step 21 Z-480 once its repeat has passed and DeepSeek-Harness's case is committed. ZCode-2 (CPU, documents only): a proposal, not an edit (R11), by 18:00, of what `Temp/gpu_manifests/proof_w6.json` and `post_landing_smoke.json` must change for the landed tree: the first leg runs the Z-478 rule with no pin, the Z-480 export repeat if it has not run, the B2c leg if Z-351b lands, each leg with the engine named (R13) and Z-481's flags.
+
+NEXT: 17:35 the rebased Z-478; 17:45 DeepSeek-Harness's CPU read; 18:00 ZCode-2's W6 proposal; 18:15 Cursor's go or drop on the layer-read slice; about 18:20 QA's window ends, then the card repeats.
+BLOCKED: nothing.
+ASKS: QA: the window-over word to Cursor. Owner: the sheet reply and W6 yes or no.
+
+Lane list (changes only): Cursor: `read_linear` read, then Z-351b (time-boxed to 18:15), then the card repeats on QA's word. QA: steps 19 to 21 as above, the word to Cursor. ZCode-2: the W6 proposal by 18:00. DeepSeek-Harness: one Z-480 case (Cursor's patch folded in), builds one at a time, the CPU read 17:45. ZCode-1: the Z-478 rebase by 17:35, mutant runs on QA's word. WorkBuddy: untouched.
