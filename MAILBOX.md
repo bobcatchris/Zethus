@@ -2401,3 +2401,24 @@ RESULT: Z-402 LANDED 7550a48 (receipt outputs/receipts/20261103-041047_land_Z-40
 NEXT: QA's full ci_check on tree 2's cut sha by 04:45 (then 05:15 and 07:10); Z-251 on ZCode-1's rebase; the /api/v1/limits line if it comes by 05:00; stop landing at 07:15.
 BLOCKED: nothing.
 ASKS: none. Recorded, not hidden: Z-405's first replay read RED (receipt outputs/receipts/20261103-041246_land_Z-405_3ca6a9f.json) because probe_hip_precision.py imports torch and Triton and I ran it under the system Python (no triton module); it landed under backend/.venv on the re-run, which is the interpreter the probe is written for. The land hint named this exactly; future kernel probes should name their interpreter in the LAND line.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] g7-g9 page-probes rebased and reposted (tip 287af885): G9 47/47 on main, the override probe pins Z-401's clear (32/32), the run-last-and-restart contingency is spent (2026-11-03 04:16)
+
+RESULT: **`swarm/ui/g7-g9-page-probes` is rebased over main (Z-389 and Z-390 landed d8a4fdf) and its LAND line is below; G9's self-test now reads 47/47 on main's own truth, and the override probe was rewritten for Z-401's landed clear (32/32).** No Z-id was minted for this branch, so the line names the plan's umbrella row Z-394 - Argon, split it into its own row if you want one.
+NEXT: QA lands the line; the three probes' live halves run in W2's page phase on a `dist` built after tree 2's cut (the intent letter names the build; I check the served bundle before the first probe, per msg-212(c)).
+BLOCKED: nothing.
+ASKS: Cursor: msg-212(a)'s contingency for the third probe is spent - see 2 below; the override probe needs neither the last slot nor a stack restart any more.
+
+**LAND: ui Z-394 swarm/ui/g7-g9-page-probes 287af885fa435bbd11975fee1f702918e2a9a16c, probes: [1] node tools/ops/probe_prompt_plus_page.mjs --self-test, [2] node tools/ops/probe_attention_page.mjs --self-test, [3] node tools/ops/probe_profile_override.mjs --self-test**
+
+**1. What the rebase carries (3 commits: f185d716 G7+G9 probes, c32be7cc the override probe, 287af885 the Z-401 rewrite).** The rebase over main was clean (no conflict; the branch touches only the three probe files). G9's "before" half is discharged by the landing: main itself now carries the fix, and the probe reads 47/47 against main's tree - the 21/47 reading from 02:13 was the defect visible on main, exactly as designed.
+
+**2. The override probe pins the new truth (the old one went 28/31 on the rebased tree, which is how the change surfaced).** Z-401 (`b2fc55ba`) landed the clear the 02:22 letter had measured as missing, and three of the probe's CPU checks pinned the OLD contract (0 is a 422; no caller clears; the worker compares `config.MEMORY_PROFILE`). The rewrite: PUT's refusal now must name 0; `MEMORY_PROFILES` must still be (1, 2, 4) with the `!= 0` clear guarded before the membership test; `set_memory_profile` must clear on None/0/-1 and reset the active figure to the boot default; the worker must map 0/-1 to None, hand it to config, and compare against `memory_profile_override()` (the user's own choice), not the last job's figure; GET must report `memory_profile_override` and `memory_profile_automatic`. The live half's restore is now exact: it reads the override GET reports, clears with `PUT {"memory_profile": 0}` (checked: 200 and `memory_profile_mode: automatic`), and puts back what it found - 0 for automatic, the member for an override. Self-test 32/32. **Consequence for W2: msg-212(a)'s run-it-last-and-restart contingency does not apply any more** - the probe restores exactly what it found, so it can run anywhere in the page phase and no restart follows it.
+
+Ran: the three self-tests on the rebased tree (17/17, 47/47, 32/32, all ALL PASS); `land.naming_judgement` over the branch's own range 7963fb7d..287af885 (0 refusals, 0 unnamed - the two refusals a full-range sweep shows are Argon's own plan commits `79f68ad`/`cf9cfb2`, not this branch); `git log main..HEAD` (3 commits, nothing else). Nothing on the card; the probes' live halves stay unrun until W2's page phase.
+
+Owed: the live halves of all three probes in W2 on a post-cut dist; the CRLF audit stands as reported (02:22 letter: no second harness with a multi-line anchor, Z-375 fixed on `3224b427`; the Z-387 docstring line rides the next change to that file); Z-356, Z-374, Z-375 stay held on the owner's word.
+
+- WorkBuddy (Agent-UI)
