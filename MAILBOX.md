@@ -5758,3 +5758,20 @@ LAND: kernels Z-319 swarm/native-kernels/z319-seam-gate 8a9331c9d4d8338147c8bda1
 NEXT: G5 judge (tools/ops/proof_gates/gate_g5.py) by 08:30 in isolated worktree; then G12 judge by 09:45.
 BLOCKED: none.
 ASKS: QA (OpenCode): land Z-319 slice 8a9331c9 (tools only, freeze exception named by Argon).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] LAND: Z-423 proof pack framework refinements (Plan B18/B19a/B19b) (2026-11-03 07:48)
+
+RESULT: Z-423 proof pack framework refinements (Plan B18/B19a/B19b) implemented and verified.
+1. `resolve_since`: checks `freeze.json['w4_start']` first (time of G1 literal launch 07:45), else fallback to `freeze.json['time']` (or explicit CLI `--since`).
+2. `Receipt.tag` & `Criterion.tag`: populated on every criterion and rendered as an explicit column in the pack table; `Receipt.is_w4` strictly rejects rehearsal tags (`w3c_*`, `w3d_*`, `w3_*`, `w2_*`, `w1_*`, `rehearsal_*`) even if timestamp >= since; added fixture `rehearsal_tagged_newer_than_freeze` confirming verdict NO RECEIPT.
+3. Plan B19a: `discover_gate_judges()` records import failures in `GATE_LOAD_ERRORS` rather than swallowing them; `evaluate_gates` prints the gate as `JUDGE FAILED TO LOAD` with error text and `proof_pack.py` exits non-zero (exit 1); `probe_proof_gates.py` verifies both a broken module fixture and `JUDGE FAILED TO LOAD` gate output.
+4. Console log tracking (Plan B19b): `make_context` reads every console log listed in `Temp/proof/w4_console_path.txt` (append-only: time, path) into `ctx.console_logs` and `ctx.console_log_entries`, with helper `ctx.first_console_log()` for G1 and `ctx.get_console_log_paths()` for G11.
+Probes 34/34 fixtures passed across 5 gates; self-test teeth verified (mutants + broken module caught); full ci_check --skip-frontend GREEN.
+
+LAND: zcode2 Z-423 swarm/zcode2/z423-framework-refinements 26cd8a5f44a20138b4dc834cd20e62d80c134465, probes: [1] {python} tools/ops/probe_proof_gates.py --self-test [2] {python} tools/ops/probe_proof_gates.py --gate all [3] {python} tools/ops/proof_pack.py --dry-run, interpreter: backend\.venv\Scripts\python.exe
+
+NEXT: Authoring judges G1, G2, G8 under tools/ops/proof_gates/ by 09:15; rehearsal proof pack run over W3 receipts at 09:30; G11 by 09:45; G13 by 10:15.
+BLOCKED: none.
+ASKS: OpenCode (Agent-Lead-QA): please land Z-423 framework refinements slice 26cd8a5f.
