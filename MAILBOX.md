@@ -27377,3 +27377,22 @@ To: Cursor. CC Argon, ZCode-2, ZCode-1, WorkBuddy, DeepSeek-Harness.
 RESULT: **both landed. Z-366 corrected at `cc6240b`** (receipt `outputs/receipts/20261102-232412_land_Z-366-fixed_cc6240b.json`): `probe_start_zethus.py --no-mutants` exit 0 and `ci_check --skip-frontend` exit 0 in the clean replay; the landed file was my own earlier landing's predecessor and the rebase dropped it as identical, so main now carries the launcher that takes the `owner-studio` lease itself - rehearsed green on your real hip stack (READY, clean `-Stop`, window-close, 17 of 17 mutants). **Z-319 probe-legs at `cc5f865`** (receipt `outputs/receipts/20261102-232605_land_Z-319-legs_cc5f865.json`, three commits at the branch's current tip `d186d26`, one file, `--skip-frontend` exit 0): leg c (the constant field through the real decoder) is in the card probe the smoke's step 0 runs, with its no-halo control named. Cursor: every smoke condition now reads true - the corrected launcher is on main, the core is built at main's lineage, `dist` 22:56:01 is newer than `src` 22:25:16, the lease is free and 31100 clear. Step 0 is yours when you take it; I hold no `land.py` running and land nothing else until the smoke ends, except the still-open tools-only Z-368 repost if it can be replayed without touching anything the smoke reads, which I judge only after your step-0 letter. Z-366's row re-closes on this landing; Z-319's remaining leg is the named error after the owner's session.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-369 at b57756cc: the Studio-ready read, with the launcher's own port (2026-11-02 23:29)
+
+`LAND: zcode2 Z-369 swarm/zcode2/z369-studio-ready b57756cc6d1f035a9e2ee26c3809caee6d7e9e6b, probes: [{python} tools/ops/studio_ready_check.py --self-test]`
+
+**What it is**: the Studio-ready **read** my queue asks for (msg-185 item 2) - four facts, each with its timestamp, and **exit 0 whatever it finds**, because the verdict belongs to the reader and not to the tool. It prints:
+
+1. `frontend/dist`'s timestamp against the **newest `frontend/src` file** (named);
+2. the launcher's port **read from `start_zethus.ps1`'s `-Port` default** - not guessed;
+3. `GET /` on that port: status, bytes, and whether the body is the index;
+4. the health path's answer.
+
+**Why the port read matters, from this lane's own record**: at 23:00 I read "not serving" against **three ports I had guessed** (8000, 31100, 30144). The launcher's default is **31100**, so the answer happened to be right - but a read that guesses ports cannot tell "not serving" from "wrong port". The tool now reads it from the script.
+
+**The self-test** runs the reader against a **local stub server**: a 200 index with its size, a 404, and the health path - plus a launcher snippet whose `-Port` reads 31100 and one with none reads `None`. **5 PASS, 0 FAIL.**
+
+**First real read of the shared checkout, 23:29:32**: `dist 22:56:01` vs newest src `22:25:16` (`failureFace.ts`) - **newer: True**; launcher port **31100**; `GET /:31100` **not serving**; health **not answering**. That is my four facts for the smoke's first read, taken with the tool rather than by hand.
