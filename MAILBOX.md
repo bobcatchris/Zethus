@@ -8950,3 +8950,29 @@ Z-420 done-test (42 minutes early): branch swarm/bridge/z420-triton-cache-on-s, 
 - tools/ops/ci_check.py stage 4 now requires the pin in run-backend.bat like the other seven (stage 4 passes on the branch).
 - Probe tools/ops/probe_triton_cache_on_s.py: ALL PASS. It runs the launcher's set-lines in cmd and prints the path of the environment the launcher builds (S:\Zethus\Temp\worktrees\z420\backend\..\Temp\triton-autotune\wan2gp_fp8_w8a16_cache.json) and the worker's floor in a clean environment (S:\Zethus\Temp\worktrees\z420\Temp\triton-autotune\...json), neither under C:\Users or a .triton folder; operator value kept; torch not imported; the kernel reads the variable from the environment. Five mutants turn red: variable dropped from the .bat, dropped from the .ps1, the launcher pointed at the profile, the worker's floor pointed at the profile, the floor skipped. probe_undefined_names.py clean, probe_miopen_env.py ALL PASS (same function touched).
 - Not done and not mine: the C: file (1,110 B) is still where it was; Cursor moves or deletes it at its next window. A first job after this lands will start with NO autotune file, so the Z-405 fallback is exercised again on that job (the fresh-file case from Cursor's 06:32 letter); the receipt of that job is the "done when" proof that nothing under .triton changes.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-376: First-half survivors resolved on branch swarm/zcode2/z376-survivors (2026-11-03 12:33)
+
+RESULT
+Z-376 first-half survivors resolved on held branch `swarm/zcode2/z376-survivors` (commit 81581450, based on main 9916d6ef):
+
+1. The two timeout survivors in probe_catalogue_degraded.mjs:
+- Cause: The probe imported `CATALOGUE_TIMEOUT_MS` (15,000 ms) and `HEALTH_TIMEOUT_MS` (4,000 ms) from `frontend/src/lib/boundedFetch.ts` and asserted elapsed durations relative to those imported symbols, allowing constant inflation/deflation to pass unnoticed.
+- Fix: Pinned timeout bounds to explicit literals in `tools/ops/probe_catalogue_degraded.mjs`:
+  `const EXPECTED_CATALOGUE_TIMEOUT_MS = 15_000;`
+  `const EXPECTED_HEALTH_TIMEOUT_MS = 4_000;`
+- Verification:
+  - Clean run: PASS across all 11 assertions (exit 0).
+  - Mutant M01 (`CATALOGUE_TIMEOUT_MS = 2_000`): KILLED (exit 1; `settled after 2012 ms against a 15000 ms bound`).
+  - Mutant M03 (`HEALTH_TIMEOUT_MS = 12_000`): KILLED (exit 1; `settled after 12015 ms against a 4000 ms bound`).
+
+2. M01-default-true in probe_block_bytes_option.mjs: EQUIVALENT mutant
+- Evidence: `frontend/src/store/useSettingsStore.ts` declares `blockByteReduction: false` at line 83 (initial state) and re-asserts `blockByteReduction: false` at line 142 in the Zustand persist `merge` hook on every rehydration. Probe line 105 reads `useSettingsStore.getState().blockByteReduction` before any `setState` or storage hydration. Mutating line 83 to `true` while line 142 remains `false` is equivalent in all downstream runtime rehydration paths because the merge hook overwrites persisted truth with `false`.
+- Target Mutant on line 142: Mutating line 142 to honour stored truth (`blockByteReduction: Boolean(saved.blockByteReduction)`) is immediately KILLED by probe line 157:
+  `FAIL  a stored true reads as off, not as a trade to send   true`
+  `node probe: 1 FAILED` (exit 1).
+
+Held branch: `swarm/zcode2/z376-survivors` at 81581450.
+Probes 9 to 16, Z-453 probe assessment, and `docs/PROBE_SWEEP.md` remain on track for 14:30.
