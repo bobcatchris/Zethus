@@ -387,12 +387,14 @@ def case_7(h: Harness, client) -> None:
 def case_8(h: Harness, client) -> None:
     from app.engine import engine_bridge
     family_token = next(iter(engine_bridge.FAMILY_SPECS.values()))["matches"][0]
-    uncatalogued = f"{family_token}_not_in_catalogue"
+    # Z-419 (06:57): an uncatalogued id passes only when it IS one of the family's own ids; `<id>_suffix` is refused 422 by design
+    # (probe_unknown_model_id.py C2). This case used the suffixed form (written 06:14, before Z-419) and read the refusal as a failure.
+    uncatalogued = family_token
     assert engine_bridge.resolve_family(uncatalogued) is not None
     h.reset(os_mb=2500.0)
     r = client.post("/api/v1/generate", json=body(model_id=uncatalogued))
     h.settle()
-    check("8. an id the catalogue does not list but the family table matches: no 500, queued",
+    check("8. an id the catalogue does not list but that IS one of the family's own ids (Z-419): no 500, queued",
           r.status_code == 200 and len(h.jobs()) == 1, f"{r.status_code} {r.text[:100]}")
 
 
