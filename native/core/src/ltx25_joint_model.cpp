@@ -797,7 +797,8 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
   if (!audio) return stage_error("audio stream", std::move(audio).take_error());
   impl->audio.emplace(std::move(audio).value());
 
-  // the cross AdaLN heads' layers, one at a time: decode, convert, upload, drop the host copy
+  // the cross AdaLN heads' layers, one at a time: decode, convert, upload, drop the host copy (Z-351b: each layer's decode asks the cancel between slices)
+  const detail::ScopedDecodeCancel decode_scope(cancel, kLoadSite);
   for (const Stream which : {Stream::Video, Stream::Audio}) {
     std::vector<detail::Dense>& layers = impl->cross_heads[stream_index(which)];
     layers.resize(kCrossHeadLinearCount);
