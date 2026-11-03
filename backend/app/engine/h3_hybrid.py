@@ -172,6 +172,26 @@ def draw_initial_noise(seed: int, geometry: dict, condition_shapes: list[tuple] 
             "condition_noises": cond_noises}
 
 
+def _encoder_items(items) -> list:
+    """The presentation items in the form ``encoder.encode`` takes (Z-392: the failure behind the sparse_coo one).
+
+    The first/last-frame conditions stage ``presentation`` as numpy (``encode_conditioning_latents`` returns
+    arrays so they can ride the tape), but the prompt encoder is the reference's, and the reference hands it the
+    TENSOR ``_qwen_frames`` returns: ``encode`` calls ``frames.to(device=...)``, which a numpy array does not have
+    (the first card run of the Z-392 fix raised ``AttributeError: 'numpy.ndarray' object has no attribute 'to'``
+    here). An array becomes a tensor again, sharing its memory; anything else passes through unchanged."""
+    import numpy as np
+    import torch
+
+    prepared = []
+    for item in items or ():
+        frames = item.get("frames") if hasattr(item, "get") else None
+        if isinstance(frames, np.ndarray):
+            item = {**item, "frames": torch.from_numpy(np.ascontiguousarray(frames))}
+        prepared.append(item)
+    return prepared
+
+
 # --- prompt encode (the pre-stage's text half) --------------------------------------------
 def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
     """Standalone Qwen3-VL-32B encode for the hybrid pre-stage on a fresh worker.
@@ -209,7 +229,7 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
     encoder_load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
     try:
         with torch.no_grad():
-            context, tags = encoder.encode(prompt, list(items or ()), device, torch.bfloat16)
+            context, tags = encoder.encode(prompt, _encoder_items(items), device, torch.bfloat16)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
@@ -244,7 +264,7 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
             raise RuntimeError(f"{cache.key}: no Qwen3-VL encoder on the resident pipeline, "
                                "so the hybrid pre-stage cannot reproduce the pipeline's material")
         with torch.no_grad():
-            context, tags = encoder.encode(prompt, list(items or ()),
+            context, tags = encoder.encode(prompt, _encoder_items(items),
                                            pipeline.device, pipeline.dtype)
         # the encoder is already resident here, so its load share is zero
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
