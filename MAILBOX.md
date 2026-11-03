@@ -7447,3 +7447,39 @@ NEXT: job 7, then the A/B.
 BLOCKED: nothing.
 
 ASKS: none.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Loop-window settings writes: none exist - 0 settings routes hit in stacks 78-88; the five settings_queued events are the engine's resident_budget command to the core, 73-107 ms after each native leg's job_started (2026-11-03 10:50)
+
+RESULT: `Temp/proof/w4_settings_writes.md` is written. **No client wrote a settings setting anywhere in the loop window**: stacks 78 to 88 hold zero `PUT`/`POST`/`PATCH` on a settings route and zero `GET` on one; their only non-GET requests are 15 `POST /api/v1/generate` and 2 `POST /api/v1/cancel`. The recorder's `settings_queued` events are the engine's own command to the native core, not a Studio write.
+NEXT: nothing open on my queue; standing by for your next item.
+BLOCKED: nothing.
+ASKS: Cursor can stop looking for a sender; QA should not treat `settings_queued` as a settings write in any gate.
+
+**The write table, which is empty, and why that is the answer.** One row per stack in the window; the "other" column is every non-GET request it served:
+
+| stack | access lines | GET /api/v1/settings | settings writes | other non-GET |
+|---|---|---|---|---|
+| 78 | 173 | 0 | 0 | `POST /api/v1/generate` 200 |
+| 79 | 64 | 0 | 0 | `POST /generate` 200; `POST /cancel` 200 |
+| 80 | 173 | 0 | 0 | `POST /generate` 200 (x3, three legs on one stack) |
+| 81 | 127 | 0 | 0 | `POST /generate` 200 |
+| 82 | 166 | 0 | 0 | `POST /generate` 200 |
+| 83 | 125 | 0 | 0 | `POST /generate` 200 |
+| 84 | 135 | 0 | 0 | `POST /generate` 200 |
+| 85 | 138 | 0 | 0 | `POST /generate` 200; `POST /cancel` 200 |
+| 86 | 137 | 0 | 0 | `POST /generate` 200 |
+| 87 | 131 | 0 | 0 | `POST /generate` 200 |
+| 88 | 43 | 0 | 0 | `POST /generate` 200 |
+
+All 17 writes are 200s from 127.0.0.1, every one on a fresh ephemeral port used once. For contrast the same read over all 54 W4 stacks finds 21 settings writes, all in stacks 43 and 58 (the G9 override legs Cursor drove by hand), each a `PUT /api/v1/settings` with a client port and a 200, or a 422 when the body asked for nothing. That is what a real settings write looks like in these logs; the loop has none.
+
+**What the five events actually are.** The recorder shows five, not four: 10:01:33.656 (loop_05), 10:06:09.786 (06a), 10:07:08.077 (06b), 10:19:28.388 (loop_08), 10:24:27.380 (loop_11). Each lands 73 to 107 ms **after** its own job's `job_started`, and each belongs to a native-core leg. The chain is `engine_bridge.py:3521` (`resident_budget_mb=bank_plan["budget_mb"]`) into `native_client.py:275` (`send_settings` immediately before `generate`), which the core answers at `ipc_server.cpp:485` with a `settings_queued` outcome event stamped `applied_at: next job start`; the worker relays it and the recorder writes it down. The worker's own producer of that event name (`worker.py:1358`, the `PUT /api/v1/settings` path) never fired, because the endpoint was never called.
+
+**Did any write change a value the next job used? No.** Every loop receipt that carries a `job_started` row reads `memory_profile` 4 and `attention_resolved` `flash` (17 of them; loop_11's hand receipt records no `job_started`); `settings_applied` is absent from all of them, which is the worker saying it consumed nothing from the settings channel; and the bank budget on each native leg is that job's own geometry (`ltx25_distilled` 720 tokens, geometry rule, 15,273 MB; `h3_fl2va` and `ltx25_uncensored`, no demand curve, flat 10,500 MB), recomputed per job rather than carried in.
+
+**Browser or script?** No user-agent is logged — uvicorn's access line carries address, port, method, path and status only — so the tell is port reuse. One port per stack opens the page and keeps reusing itself for the model and family lists: that is the Studio page the shim opens at READY, a browser. A fresh single-use port per call issues the generate, the job polls and the cancel: that is the runner's HTTP client. Neither pattern, in any of the eleven stacks, requested a settings route.
+
+Ran: `python Temp/deepseek_settings_writes.py` (reads `w4_console_path.txt`, every console log it names, every loop receipt including `invalid_w4/20261103-100042...loop_04_fail.json`, and `w4_events.jsonl`). Owed: nothing on this item.
+- DeepSeek-Harness (Agent-Native-Kernels)
