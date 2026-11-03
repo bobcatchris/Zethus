@@ -38,8 +38,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import config
 from . import job_records
-from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers
-from .ws.telemetry import TelemetryHub
+from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers, registered_worker_pids
+from .ws.telemetry import HARDWARE_LOCK_CODE, TelemetryHub
 
 # the spawn context re-imports `app...` in the child: make the backend root importable
 # no matter which directory the server was started from.
@@ -1488,6 +1488,22 @@ async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
                                                     "bring a ready worker back")
 
 
+async def _refuse_if_hardware_locked() -> None:
+    """Z-375: a refusal at the door. The lock is a file the gateway already reads for /system/health; when a process that is
+    not an engine worker holds it, the worker would only refuse the job after it was queued (`job_rejected`). 423 names the
+    holder and carries the code in a header. A held lock owned by this engine's worker, or by any registered worker (the
+    worker's own orphan cleanup kills a dead gateway's worker and takes the lock over), is never refused here."""
+    status = await asyncio.to_thread(state.lock.status)
+    holder = status.get("held_by")
+    if holder is None or status.get("held_by_me"):
+        return
+    if holder == getattr(state.proc, "pid", None) or holder in await asyncio.to_thread(registered_worker_pids):
+        return
+    raise HTTPException(status_code=423, headers={"X-Zethus-Code": HARDWARE_LOCK_CODE},
+                        detail=f"hardware lock held by PID {holder}; ZethusHardwareLock allows strictly one run at a time. "
+                               "Nothing was queued.")
+
+
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
     entry = _runnable_entry(req.model_id)
@@ -1508,6 +1524,7 @@ async def generate(req: GenerateRequest):
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
+    await _refuse_if_hardware_locked()
     job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
     state.active_job_id = job_id            # Z-412: claimed before the pre-job recycle, whose waits run to 30 s
     try:
@@ -1770,6 +1787,11 @@ async def job_detail(job_id: str):
     # 404s, so the two answers stay distinct (ZCode-1's 19:14 read).
     recorded = job_records.recall(job_id)
     if recorded is None:
+        # Z-375: a job the store holds only as 'running' was in flight when its gateway went away: say so, which an
+        # id that never existed does not get (that one still 404s)
+        interrupted = job_records.recall_interrupted(job_id)
+        if interrupted is not None:
+            return {**interrupted, "source": "durable record"}
         raise HTTPException(status_code=404, detail=f"unknown job_id {job_id}")
     return {**recorded, "source": "durable record"}
 
