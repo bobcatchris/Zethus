@@ -31,6 +31,7 @@
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/sha256.hpp"
+#include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -920,6 +921,16 @@ ZT_TEST(ltx25_pipeline, a_tiny_run_composes_end_to_end) {
   ZT_CHECK_EQ(std::filesystem::file_size(result.output_file, ec), result.file_size_bytes);
   ZT_CHECK(result.frames_out > 0 && result.width_out > 0 && result.height_out > 0);
   ZT_CHECK(result.audio_samples > 0);
+  {
+    // Z-371: a decode that fits is one piece, and the result says so with the extent it decoded.
+    const VideoExtent want = job_latent_extent(job_used.width, job_used.height, job_used.frames);
+    ZT_CHECK(!result.decode_tiling.tiled);
+    ZT_CHECK_EQ(result.decode_tiling.tiles, 1u);
+    ZT_CHECK_EQ(decode_tiling_axes(result.decode_tiling), std::string("none"));
+    ZT_CHECK_EQ(result.decode_tiling.latent_frames, want.frames);
+    ZT_CHECK_EQ(result.decode_tiling.latent_height, want.height);
+    ZT_CHECK_EQ(result.decode_tiling.latent_width, want.width);
+  }
   const PipelineTimings& t = result.timings;
   ZT_CHECK(t.cold_load_ms >= 0.0 && t.text_encode_ms >= 0.0 && t.denoise_ms >= 0.0 && t.vae_decode_ms >= 0.0 &&
            t.audio_vocoder_ms >= 0.0 && t.export_ms >= 0.0);
@@ -1866,6 +1877,81 @@ ZT_TEST(ltx25_pipeline, a_value_of_the_variable_that_is_neither_one_nor_zero_ref
     ZT_CHECK(phases.empty());                              // not even the first phase was entered
     ZT_CHECK(!std::filesystem::exists(job.work_dir));      // and nothing was made
   }
+}
+
+// ------------------------------------------------------------------------------------------ the decode tiling, named (Z-371)
+
+namespace {
+// Whether 	ext holds part (the tiling facts are JSON and a log line, read as text).
+bool has_text(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+}  // namespace
+
+// The 721-frame clip at 832x512 (the owner's 30 s chip) is the case the row was filed for: no receipt or log said how it decoded. The chooser cuts it along the frame axis in
+// three tiles (msg-244's correction of msg-239: not two width tiles), and the facts say so in the words the row asks for: axis, tile size, overlap, count.
+ZT_TEST(ltx25_pipeline, a_tiled_decode_is_named_by_axis_tile_size_overlap_and_count) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent latent = job_latent_extent(832, 512, 721);
+  const DecodeChoice choice = plan_tiled_decode(plan, latent, 2, (20876ull - 1024ull) * 1024ull * 1024ull);
+  ZT_REQUIRE(choice.tiling.has_value());
+  const DecodeTilingFacts facts = describe_decode_tiling(choice, latent);
+  ZT_CHECK(facts.tiled);
+  ZT_CHECK_EQ(decode_tiling_axes(facts), std::string("frames"));
+  ZT_CHECK_EQ(facts.tiles, 3u);
+  ZT_CHECK_EQ(facts.tile_frames, 46u);
+  ZT_CHECK_EQ(facts.overlap_frames, 2u);
+  ZT_CHECK_EQ(facts.tile_rows, 0u);
+  ZT_CHECK_EQ(facts.tile_cols, 0u);
+  ZT_CHECK_EQ(facts.latent_frames, latent.frames);
+  ZT_CHECK_EQ(facts.latent_height, latent.height);
+  ZT_CHECK_EQ(facts.latent_width, latent.width);
+  ZT_CHECK(facts.whole_peak_elements > 2147483647ull);   // why it was cut: the whole decode's peak is over what the operations index
+  ZT_CHECK(facts.tile_peak_elements > 0 && facts.tile_peak_elements < facts.whole_peak_elements);
+
+  // The object the finished event carries: every fact under its own key, the first cut axis's size and overlap as tile_size and overlap.
+  const std::string json = decode_tiling_json(facts);
+  ZT_CHECK(has_text(json, "\"tiled\":true"));
+  ZT_CHECK(has_text(json, "\"axis\":\"frames\""));
+  ZT_CHECK(has_text(json, "\"tile_size\":46,\"overlap\":2,\"count\":3"));
+  ZT_CHECK(has_text(json, "\"tile_frames\":46,\"overlap_frames\":2,\"tile_rows\":0,\"overlap_rows\":0,\"tile_cols\":0,\"overlap_cols\":0"));
+  ZT_CHECK(has_text(json, strf("\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u}", latent.frames, latent.height, latent.width)));
+  ZT_CHECK(has_text(json, "\"whole_peak_elements\":" + std::to_string(facts.whole_peak_elements)));
+  ZT_CHECK(has_text(json, "\"tile_peak_elements\":" + std::to_string(facts.tile_peak_elements)));
+  // The log line says the same in one line.
+  const std::string line = decode_tiling_line(facts);
+  ZT_CHECK(has_text(line, "decode_tiling axis=frames tile=46 overlap=2 tiles=3 "));
+  ZT_CHECK(!has_text(line, "one piece"));
+}
+
+ZT_TEST(ltx25_pipeline, a_decode_in_one_piece_and_a_decode_cut_on_two_axes_are_named_too) {
+  // One piece (a size the whole decode holds): axis none, tile size 0, one tile, and the line says it was one piece.
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent small = job_latent_extent(640, 384, 17);
+  const DecodeTilingFacts whole = describe_decode_tiling(plan_tiled_decode(plan, small, 2, (20876ull - 1024ull) * 1024ull * 1024ull), small);
+  ZT_CHECK(!whole.tiled);
+  ZT_CHECK_EQ(decode_tiling_axes(whole), std::string("none"));
+  ZT_CHECK_EQ(whole.tiles, 1u);
+  const std::string json = decode_tiling_json(whole);
+  ZT_CHECK(has_text(json, "\"tiled\":false,\"axis\":\"none\",\"tile_size\":0,\"overlap\":0,\"count\":1,"));
+  ZT_CHECK(has_text(decode_tiling_line(whole), "axis=none tile=0 overlap=0 tiles=1 "));
+  ZT_CHECK(has_text(decode_tiling_line(whole), "(the decode was one piece)"));
+
+  // Two axes cut: the axes are joined in the order frames, height, width, and tile_size and overlap are the first one's.
+  DecodeTilingFacts two;
+  two.tiled = true;
+  two.tile_frames = 40;
+  two.overlap_frames = 2;
+  two.tile_cols = 13;
+  two.overlap_cols = 3;
+  two.tiles = 6;
+  ZT_CHECK_EQ(decode_tiling_axes(two), std::string("frames+width"));
+  ZT_CHECK(has_text(decode_tiling_json(two), "\"axis\":\"frames+width\",\"tile_size\":40,\"overlap\":2,\"count\":6,"));
+  DecodeTilingFacts wide;
+  wide.tiled = true;
+  wide.tile_cols = 13;
+  wide.overlap_cols = 3;
+  wide.tiles = 2;
+  ZT_CHECK_EQ(decode_tiling_axes(wide), std::string("width"));
+  ZT_CHECK(has_text(decode_tiling_json(wide), "\"axis\":\"width\",\"tile_size\":13,\"overlap\":3,\"count\":2,"));
 }
 
 // ------------------------------------------------------------------------------------------ the mux wait (Z-350)

@@ -219,6 +219,35 @@ struct PipelineTimings {
   }
 };
 
+// Z-371: what the video decode did, for the log and the finished event: whole, or cut along which axes into how many tiles. No receipt or session log named the tiling a clip
+// decoded with, so the next composition question (where the seams are) needed a code read. A tile size is in latent units (a latent frame is 8 video frames, the first
+// standing alone; a latent row or column is 32 pixels); 0 on an axis means that axis is not cut. Everything here is read back from the choice the decode acted on.
+struct DecodeTilingFacts {
+  bool tiled{false};                        // false: the decode was one piece
+  std::uint32_t latent_frames{0};           // the latent extent decoded
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+  std::uint32_t tile_frames{0};
+  std::uint32_t overlap_frames{0};
+  std::uint32_t tile_rows{0};
+  std::uint32_t overlap_rows{0};
+  std::uint32_t tile_cols{0};
+  std::uint32_t overlap_cols{0};
+  std::uint32_t tiles{0};                   // how many tiles (1 for a decode in one piece)
+  std::uint64_t whole_peak_elements{0};     // the decoder plan's peak for the whole extent (0: not computed, the tiling gate was off)
+  std::uint64_t tile_peak_elements{0};      // the largest tile's peak (0 for a decode in one piece)
+};
+
+// The facts of the choice the decode acted on, for this latent extent.
+DecodeTilingFacts describe_decode_tiling(const DecodeChoice& choice, VideoExtent latent);
+// The axes cut, in the order frames, height, width, joined by '+': "frames", "width", "frames+width", or "none" for a decode in one piece.
+std::string decode_tiling_axes(const DecodeTilingFacts& facts);
+// The object the finished event carries as "decode_tiling" (JSON text): tiled, axis (as decode_tiling_axes), tile_size and overlap (the first cut axis's, in latent units, 0 and 0
+// for none), count, the three per-axis tile and overlap sizes, the latent extent and the two peaks. One key for each fact, and always all of them.
+std::string decode_tiling_json(const DecodeTilingFacts& facts);
+// The one log line for the session log, without the job id: "decode_tiling axis=frames tile=46 overlap=2 tiles=3 latent=91x16x26 (frames x rows x columns) ...".
+std::string decode_tiling_line(const DecodeTilingFacts& facts);
+
 struct PipelineResult {
   std::filesystem::path output_file;
   std::uint64_t file_size_bytes{0};
@@ -229,6 +258,7 @@ struct PipelineResult {
   std::uint32_t width_out{0};
   std::uint32_t height_out{0};
   std::uint32_t audio_samples{0};  // per channel, at the vocoder's output rate
+  DecodeTilingFacts decode_tiling;  // Z-371: how the video decode was cut (or not)
   PipelineTimings timings;
   double vram_dedicated_peak_mb{0.0};  // total minus free device memory, the peak the run sampled
   std::vector<std::filesystem::path> latent_frames;

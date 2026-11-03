@@ -489,6 +489,71 @@ Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_
                     strf("a %ux%u video of %u frames does not fit one decode: %s", width, height, frames, whole.error().message.c_str()));
 }
 
+// ------------------------------------------------------------------------------------ the decode tiling, named (Z-371)
+
+DecodeTilingFacts describe_decode_tiling(const DecodeChoice& choice, VideoExtent latent) {
+  DecodeTilingFacts facts;
+  facts.latent_frames = latent.frames;
+  facts.latent_height = latent.height;
+  facts.latent_width = latent.width;
+  facts.whole_peak_elements = choice.whole_peak;
+  facts.tiles = 1;
+  if (choice.tiling) {
+    const VideoTiling& t = *choice.tiling;
+    facts.tiled = true;
+    facts.tile_frames = t.tile_frames;
+    facts.overlap_frames = t.overlap_frames;
+    facts.tile_rows = t.tile_rows;
+    facts.overlap_rows = t.overlap_rows;
+    facts.tile_cols = t.tile_cols;
+    facts.overlap_cols = t.overlap_cols;
+    facts.tiles = choice.tiles;
+    facts.tile_peak_elements = choice.tile_peak;
+  }
+  return facts;
+}
+
+std::string decode_tiling_axes(const DecodeTilingFacts& facts) {
+  std::string axes;
+  const auto add = [&axes](const char* name) {
+    if (!axes.empty()) axes += '+';
+    axes += name;
+  };
+  if (facts.tile_frames != 0) add("frames");
+  if (facts.tile_rows != 0) add("height");
+  if (facts.tile_cols != 0) add("width");
+  return axes.empty() ? std::string("none") : axes;
+}
+
+namespace {
+// The first cut axis's tile size and overlap, in the order decode_tiling_axes names them: the pair `tile_size` and `overlap` carry (0 and 0 when no axis is cut).
+std::pair<std::uint32_t, std::uint32_t> first_cut_axis(const DecodeTilingFacts& facts) {
+  if (facts.tile_frames != 0) return {facts.tile_frames, facts.overlap_frames};
+  if (facts.tile_rows != 0) return {facts.tile_rows, facts.overlap_rows};
+  if (facts.tile_cols != 0) return {facts.tile_cols, facts.overlap_cols};
+  return {0, 0};
+}
+}  // namespace
+
+std::string decode_tiling_json(const DecodeTilingFacts& facts) {
+  const auto [size, overlap] = first_cut_axis(facts);
+  return strf(
+      "{\"tiled\":%s,\"axis\":\"%s\",\"tile_size\":%u,\"overlap\":%u,\"count\":%u,"
+      "\"tile_frames\":%u,\"overlap_frames\":%u,\"tile_rows\":%u,\"overlap_rows\":%u,\"tile_cols\":%u,\"overlap_cols\":%u,"
+      "\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u},\"whole_peak_elements\":%llu,\"tile_peak_elements\":%llu}",
+      facts.tiled ? "true" : "false", decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.tile_frames, facts.overlap_frames, facts.tile_rows,
+      facts.overlap_rows, facts.tile_cols, facts.overlap_cols, facts.latent_frames, facts.latent_height, facts.latent_width,
+      static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements));
+}
+
+std::string decode_tiling_line(const DecodeTilingFacts& facts) {
+  const auto [size, overlap] = first_cut_axis(facts);
+  return strf("decode_tiling axis=%s tile=%u overlap=%u tiles=%u latent=%ux%ux%u (frames x rows x columns) peak_whole=%llu peak_tile=%llu%s",
+              decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.latent_frames, facts.latent_height, facts.latent_width,
+              static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements),
+              facts.tiled ? "" : " (the decode was one piece)");
+}
+
 // --------------------------------------------------------------------------------------- job evidence
 
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {
@@ -1048,6 +1113,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                                          : decoder->decode(stage_2->video_latent, latent_extent, decode_options);
     if (!ran) return component_error(std::move(ran).take_error());
     decoded = std::move(ran).value();
+    result.decode_tiling = describe_decode_tiling(decode_choice, latent_extent);  // Z-371: what was just done, for the log and the finished event
   }
   result.timings.vae_decode_ms = ms_between(video_begun, Clock::now());
   result.frames_out = decoded->extent.frames;
