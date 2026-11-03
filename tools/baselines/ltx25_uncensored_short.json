@@ -147,12 +147,21 @@
         "end_to_end_s": 103.08,
         "load_s": 11.2,
         "denoise_span_s": 80.77,
-        "denoise_step_s": [26.5019, 14.5636, 10.5849, 8.6402, 7.4416, 6.6888, 6.1185, 5.7108],
+        "denoise_step_s": [
+          26.5019,
+          14.5636,
+          10.5849,
+          8.6402,
+          7.4416,
+          6.6888,
+          6.1185,
+          5.7108
+        ],
         "peak_dedicated_mb": 3787.3,
         "peak_shared_spill_mb": 0.0,
         "vram_samples": 130,
         "clip_bytes": 105040,
-        "note": "first job after a fresh worker: the 26.5 s first denoise step carries the cold cost (kernel compile / MIOpen find / first per-block GGUF dequant); the plateau is 5.7 s/step"
+        "note": "first job after a fresh worker: the 26.5 s first denoise step carries the cold cost (kernel compile / MIOpen find / first per-block GGUF dequant); the plateau is 5.7 s/step The plateau here and in the warm run is the denoise phase read the same way (timing.denoise_step_times_s[0:8] on a current receipt)."
       },
       {
         "receipt": "outputs/receipts/20261030-012157_z153_s1_ltx25_uncensored_pass.json",
@@ -163,12 +172,21 @@
         "end_to_end_s": 67.59,
         "load_s": 11.7,
         "denoise_span_s": 46.91,
-        "denoise_step_s": [6.3944, 4.7817, 4.2465, 3.9892, 3.8298, 3.7216, 3.6446, 3.5903],
+        "denoise_step_s": [
+          6.3944,
+          4.7817,
+          4.2465,
+          3.9892,
+          3.8298,
+          3.7216,
+          3.6446,
+          3.5903
+        ],
         "peak_dedicated_mb": 3787.3,
         "peak_shared_spill_mb": 0.0,
         "vram_samples": 80,
         "clip_bytes": 105040,
-        "note": "same workload on the warm worker; the 3.59 s last step is the plateau"
+        "note": "same workload on the warm worker. Read the denoise plateau from the denoise phase's own timings (timing.denoise_step_times_s[0:8] on a receipt that carries it; here the driver's per-step phase lines) and never from the last entry of step_times_s, which is a later stage's step (0.63 s in this run's record). Corrected 2026-11-02 (msg-170)."
       }
     ],
     "phase_shape": {
@@ -181,7 +199,8 @@
       ],
       "audio_mux": "AAC 48 kHz stereo track present (ffprobe); the engine reports the mux on the terminal result"
     },
-    "variance": "Two completed runs at the same workload differ by 1.5x end-to-end (103.1 s cold vs 67.6 s warm) and 1.6x on the denoise plateau (5.71 vs 3.59 s/step). The memory figures do not move at all (peak dedicated 3787.3 MB and spill 0.0 MB in both). The plan's claim discipline for a *speed* claim (2 warmups, >=5 measured runs, CV <= 3%) is therefore NOT met by this bring-up and is not claimed here; what is frozen is the workload and the memory/cancel tolerances, which both runs satisfy identically."
+    "variance": "Two completed runs at the same workload differ by 1.5x end-to-end (103.1 s cold vs 67.6 s warm) and 1.6x on the denoise plateau (5.71 vs 3.59 s/step). The memory figures do not move at all (peak dedicated 3787.3 MB and spill 0.0 MB in both). The plan's claim discipline for a *speed* claim (2 warmups, >=5 measured runs, CV <= 3%) is therefore NOT met by this bring-up and is not claimed here; what is frozen is the workload and the memory/cancel tolerances, which both runs satisfy identically.",
+    "plateau_field": "The denoise plateau is timing.denoise_step_times_s[0:8] where the receipt carries it. step_times_s mixes every phase's steps (denoise, the second stage, VAE decode), and its last entry is a decode step, not a denoise one. Leg 0 (window 2b-1, 19:22-19:23) read the stage-1 plateau from denoise_step_times_s: 4.99 s cold against 5.71 frozen (0.873), 2.43 s warm against 3.59 (0.678) - the project venv is not slower on this workload."
   },
   "qualification": {
     "scope": "Z-153 Stage 1 invariants (plan section 2.4 step 4) as actually observed",
