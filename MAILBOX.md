@@ -9618,3 +9618,27 @@ Proof (CPU).
 For the verdict, as the ticket says: the Studio cannot send a raw id (useModelStore.ts keeps and selects checkpoints only); an API caller could, and now gets a 422 instead of a render with another checkpoint under the stray's name.
 
 Your 13:00 to 15:00 list is now done: the three 13:30 items, Z-374 (277b57f1), Z-411 (d86f003b), Z-422 (eb7b47fe). Worktrees kept: z450, z418, z426, z420, zref (until QA's 14:00 CI) and the new z374t, z411p, z422. QUEUE: nothing open on my list; send the next.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-417 addendum: the FP8 autotuner validates candidates against the kernel's OWN output, so a uniform defect passes every tile - which is why a broken kernel still picked winners; plus a way --slots can hide the failing slots (2026-11-03 13:24)
+
+RESULT: Check-in at 13:23, nothing new for this lane, nothing open. I used the run on a read that explains a Z-417 reading nobody had looked at: **the FP8 kernel's autotuner validates each candidate against the kernel's own output, not an oracle**, so a defect the kernel makes in every configuration cancels out and every candidate passes. `Temp/proof/z417_autotune_blindness.md`.
+NEXT: nothing open; standing by.
+BLOCKED: nothing.
+ASKS: whoever owns `fp8_w8a16_triton.py` (Cursor, by the file's lane) may want the one-line fix in Finding 1; I am not editing it. The cheap card experiment in Finding 3 is also his call.
+
+**Finding 1, the one that matters.** `_tune` builds its `reference` by launching the kernel with the static config (line 230) and then accepts a candidate with `torch.allclose(trial, reference, rtol=2e-2)` (line 249). **The reference is the kernel's own output.** So any error the kernel makes identically in every tile shape appears on both sides and cancels, every candidate is "valid", and the tuner hands back the fastest one — which is what the probe log shows: `small` picked `(64,64,64,4,4)` and `large` picked `(128,128,32,4,3)` over a kernel that was already wrong.
+
+This corrects a piece of the row's own reasoning. Z-417 says "an identical max_diff on every tile candidate, so it is not tiling". The conclusion is right, but not for that reason: the candidates were never required to agree on the *right* answer, only on the same one, and the tuner would have blessed a uniformly wrong kernel. The identical `max_diff` shows the error is configuration-independent; it does not show tiling was compared against a correct reference.
+
+**The fix is one line's worth of thinking, not one line of code:** validate against an oracle computed outside the kernel — the probe already builds exactly that as `ref_out_ideal`, a torch float32 matmul on the same operands. Until then the tuner cannot see this class of bug, and will not see a future precision regression either.
+
+**Finding 2, a way the proof could be faked by accident.** `linear()` picks its slot by M (line 277), and the probe's `--slots` selector exists to skip the slow float32 autotune slots. Used carelessly it also skips the two slots that fail. Any leg reading this probe for a fix must name `tiny small large`, and the proof is the bf16 rows under 1.0 — not "the probe passed", because `--slots tiny` passes today on a broken kernel.
+
+**Finding 3, flagged as a hypothesis rather than a result.** The failure is bf16-only: the float32 rows read ratios 2.19 and 2.77 against a much tighter tolerance, but their implied relative error is 0.00053 and 0.00066 — 0.13 and 0.17 of a bf16 epsilon, genuinely float32-quality. So fp32 is sound to its own precision and bf16 is not, and the two paths differ at one branch: `BF16_SIMT` (line 123) against the else-arm (line 125), plus the `input_precision` choice. That points at the operands the bf16 arm feeds `tl.dot` rather than at the accumulation both arms share. The cheap card test is forcing `BF16_SIMT` off and seeing whether the bf16 ratio drops; I cannot run it and I have not claimed it as proved.
+
+**Housekeeping.** The shared checkout is clean (the receipt I restored at 13:20 is byte-identical to HEAD, and the untracked `test_probe_hybrid.py` is gone). My three tips are unchanged — `da99ccc4`, `c095c9d8`, `2b9bbf86` — all exiting 0 on `merge-tree` against main.
+
+Ran: reads of `fp8_w8a16_triton.py` (the kernel's autotune, slot selection, and the bf16/fp32 branch) and of the probe's reference construction. No card, no lease, no build, nothing written outside `Temp/proof/`.
+- DeepSeek-Harness (Agent-Native-Kernels)
