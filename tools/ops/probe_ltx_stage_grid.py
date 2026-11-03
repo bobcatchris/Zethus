@@ -113,6 +113,12 @@ def main() -> int:
     moved = [f for f in others for (w, h) in ((832, 480), (1024, 1024), (1280, 720)) if eb.served_size(f, w, h) != old_rule(f, w, h)]
     check(f"{len(others)} other families unchanged", not moved, moved[0] if moved else "")
 
+    print("D2. the worker's generation call uses it")
+    import inspect
+    src = inspect.getsource(eb._generate_family)
+    check("_generate_family sizes the job through served_size(handle['family'], ...)", 'served_size(handle["family"], width, height)' in src)
+    check("_generate_family no longer snaps width and height by size_snap alone", '_snap(width, spec["size_snap"]' not in src)
+
     print("E. mutants")
     old_agree, _ = sweep(old_rule)
     check("the old rule (32-snap only) fails A", bool(old_agree), f"{len(old_agree)} sizes, e.g. {old_agree[0] if old_agree else ''}")
