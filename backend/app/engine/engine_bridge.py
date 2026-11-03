@@ -723,6 +723,13 @@ def _main_checkpoint(key: str) -> str:
     return Path(files.get("transformer") or files.get("high") or "").stem.lower()
 
 
+def main_checkpoint_file(key: str) -> str:
+    """File name of the weights a family loads as its transformer (Wan 2.2: its high-noise expert): what the catalogue needs
+    on disk before the family can render."""
+    files = FAMILY_SPECS[key]["files"]
+    return Path(files.get("transformer") or files.get("high") or "").name
+
+
 def describe_model(model_id: str, folder: str) -> dict:
     """Catalogue facts for one checkpoint (torch-free: the gateway calls this while listing models).
 

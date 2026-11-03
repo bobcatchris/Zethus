@@ -93,6 +93,14 @@ def _announce_shadow(model_id: str, loser: str, winner: str, verb: str) -> None:
     print(f"[catalogue] {verb} duplicate model id {model_id!r}: {winner} wins, {loser} is shadowed")
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    """Whether two catalogue paths are one file on disk (a junction or a link that reaches the same bytes twice)."""
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def _discover_models() -> list[dict]:
     from .engine import engine_bridge           # torch-free: describe_model only reads the family table
     root = config.CKPTS_DIR
@@ -114,6 +122,8 @@ def _discover_models() -> list[dict]:
         relative_path = str(path.relative_to(root)).replace("\\", "/")
         kept = seen_model_ids.get(path.stem)
         if kept is not None:
+            if _same_file(path, root / kept):
+                continue                        # one file reached through a junction twice is one model, not a duplicate (Z-404)
             # one id, one row: the file closest to the family's own directory is the canonical one
             # (download subfolders like Qwen3_8_27B_Uncensored are where a file came from, not where it lives)
             if kept.count("/") <= relative_path.count("/"):
@@ -1230,7 +1240,16 @@ async def open_outputs_folder():
 async def list_families():
     """The four production pipelines the engine can run (real model execution)."""
     from .engine import engine_bridge
-    return {"families": engine_bridge.family_catalog(),
+    # Z-404: the census and the picker read one scan. A family with no checkpoint in the catalogue the picker lists says
+    # so (`available` false) and names the file it needs (`missing`), instead of looking offered and failing at the render.
+    present = {m["engine_family"] for m in await asyncio.to_thread(_discover_models)
+               if m["role"] == "checkpoint" and m["runnable"]}
+    rows = []
+    for row in engine_bridge.family_catalog():
+        have = row["family"] in present
+        rows.append({**row, "available": have,
+                     **({} if have else {"missing": engine_bridge.main_checkpoint_file(row["family"])})})
+    return {"families": rows,
             "engine_available": config.REFERENCE_ENGINE_ROOT.is_dir()}
 
 
