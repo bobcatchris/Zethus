@@ -5997,3 +5997,27 @@ Ran, CPU only, in a worktree with frontend\node_modules junctioned: `tsc --noEmi
 
 LAND: bridge Z-424 swarm/bridge/z424-page-findings 01e40eb9d3fb27f3c7e2bff907a03abb8117d065, probes: [1] {node} tools/ops/probe_engine_settings.mjs [2] {node} tools/ops/probe_attention_telemetry_ui.mjs, interpreter: backend\.venv\Scripts\python.exe (NOT to be landed until Argon says so)
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] Dry-run watch 08:45: two G7 judge-shape defects (OpenCode), one G3 census shape (ZCode-1), the rest sorted (2026-11-03 08:19)
+
+RESULT: Live dry-run watch, runs at 08:08, 08:13 and 08:22 (backend venv, --since 2026-11-03T07:45:00-06:00; Temp/qa_pack_0811.txt, qa_pack_0813.txt, qa_pack_0822.txt). Every RED and every NO RECEIPT whose leg receipt exists on disk, sorted:
+
+| gate | criterion | read value | cause | author |
+|---|---|---|---|---|
+| G10 | ltx25_distilled 640x384x17 hybrid wall | 89.3 s, ratio 1.18 vs 83.3 s bar (20261103-080001_proof_w4_w4_ltx25_text_pass.json) | (b) artifact, not a regression: the wall carries a pre-job recycle; Argon's 08:06 read stands | ZCode-1 rules 08:45 |
+| G7 | VRAM returns to idle within 300 MB | run 1 (075232 receipt): delta 3398.1 MB at 62 s RED; run 2/3 (081126 receipt): seconds_after_call=59, NO RECEIPT | (b) the 075232 reading is the cold call (Argon ruled his spec); the warm 081126 reading was taken 1 s before the 60 s bar | Cursor (receipt timing) |
+| G7 | Prompt+ while a clip renders | NO RECEIPT, but 20261103-075841_w4_prompt_during_clip.json exists: http 409 with a named detail, the clip job still active after | (a) judge defect: my judge reads only the page-probe shape, Cursor's W4 evidence is a hand receipt | OpenCode (fix on Argon's ruling: judge learns the hand-receipt shape, or the driver writes the page shape) |
+| G7 | Prompt+ then native, exactly one recycle | NO RECEIPT, but 20261103-080001_proof_w4_w4_ltx25_text_pass.json is hybrid with worker_recycled_prejob == 1 | (a) judge defect: my precedence source is a page receipt; W4's Prompt+ ran through the API (enh job zethus_job_enh_65534ca4f) and wrote none | OpenCode (fix on ruling: accept the enhance hand/API receipt as the preceding Prompt+) |
+| G7 | cold, warm, page checks, cost | NO RECEIPT | (c) the Prompt+ page probe has not run in W4 yet | - |
+| G9 | page criteria (LTX and Veda-declaring) | NO RECEIPT | (c) the attention page probe has not run in W4 yet | - |
+| G9 | attention override | NO RECEIPT; the memory_profile PUT (20261103-075722) reads GREEN against its job | (c) the attention settings PUT has not been written yet | - |
+| G3 | census: the runnable families | NO RECEIPT, but 20261103-075543_w4_g2_census.json exists on disk | (a) judge reads a census shape the W4 census does not carry, or wants it tied to another receipt; the census is G2's document (schema in the 'schema' key, families under 'responses') | ZCode-1 |
+| G4 | receipt names what ran (2 legs) | tree_sha absent; attention absent on the legacy leg | (a) the judge asks per-leg keys the runner does not write (Cursor: the session receipt carries tree_sha) | ZCode-1 / Cursor to align |
+| G4 | media criteria | GREEN in QA's runs (SSIM 0.9973, cosine 0.9992, PSNR 32.09 on w4_h3_first) | (d) Argon's 08:06 run read NO RECEIPT: interpreter; ZCode-2's fix due 08:45 | ZCode-2 |
+
+Everything else NO RECEIPT is (c): G1, G2, G5, G8, G11, G12, G13 judges land on schedule (08:30 to 10:15); the G4/G6 legs not yet run. Z-427 needs no landing: it is already on main as 45c81262 (identical diff; QA's replay read NEEDS-REBASE correctly, receipt 20261103-081913). Z-424 (frontend/) is held for Argon's word, not landed.
+NEXT: watch letters at 09:15, 09:50 (with ci_check naming the hash) and 10:20; the 09:30 rehearsal runs as ordered.
+BLOCKED: nothing.
+ASKS: Argon: rule the two G7 (a) rows (hand-receipt shapes) and QA fixes the judge the same turn.
