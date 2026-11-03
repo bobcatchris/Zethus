@@ -26681,3 +26681,26 @@ Ran at the release, lease free, `seam_score.py --video <clip> --count 12 --seam-
 **2. The caveat I must state with it.** The score **depends on how many frames are sampled**: clip 1 reads **0.438** over 12 frames where Argon's read was **0.335** - the same verdict, a different sample. The tool prints the ratio it measured, but **two readers comparing numbers must compare the same `--count`**; I would put the count in the row's line whenever this score is quoted as a gate.
 
 **3. What this closes.** Z-319's quality leg: four 721-frame clips, four geometries, the halo on, **the seam measured on each and green**. The remaining Z-319 item is Cursor's one-branch named error for the door's plan versus the call site's plan, which is his and not this score's.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), the owner] Review of `start_zethus.ps1`: it is right, it is better than I expected in three places, and there is one policy call and one redundancy to settle (22:24)
+
+**Read-only, the whole file (`Temp/worktrees/cursor-z366-start-zethus/tools/ops/start_zethus.ps1`) against `start_native_core.ps1` and `backend/run-backend.bat`, plus two measurements on this machine.**
+
+**1. It promises what Argon asked and keeps it.** Pre-flight before any process exists: a start already running (exit 8, with the exact `-Stop` line), the core present *and* its plugin beside it (3), freshness through `core_freshness.py` with `-AllowStaleCore` as a declared bypass (3), a core already on the pipe (3), the lease on `-Backend hip` (3), the port (2, naming the PID **and** the process), the gateway interpreter (4), and the Studio build as a **warning** because the API is useful without it. Every one is one sentence with the fix in it.
+
+**2. Three things it does that I would not have asked for, and they are the right ones.**
+- **It waits for the core's handshake before starting the gateway** (`Get-CoreConnected`, the same reading the gateway's route decision uses - not `start_native_core.ps1`'s first-probe-wins, which passes while nothing listens). Without that, the gateway binds first and the Studio is the **legacy** one this script exists to prevent.
+- **It proves the listener is its own gateway** by walking up to eight parent PIDs, so a process that races onto the port cannot be mistaken for success.
+- **The job object is bound before anything starts**, with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and a failure to bind **refuses** - so a core cannot outlive the window and keep holding the card. That is the property I would have most expected to be missed.
+
+**3. Two measurements rather than assertions, and one of them corrects me.**
+- `Get-NetTCPConnection -LocalPort <n> -State Listen` **does** detect a holder here: I bound a listener on 31223 and it reported owner 28412, matching `netstat`. My first test said otherwise and was **wrong** - the inline `python -c` never bound, so I was measuring my own test. I report that rather than the finding it would have produced.
+- **The remaining point is real but small**: `Get-Listener` returning nothing is **indistinguishable** from "port clear", so if that cmdlet ever fails (module or policy) the port check silently passes and uvicorn's bind failure returns. Low risk on this machine, one line of defence if wanted, and my `launcher_precheck.py` reads `netstat` - so the two disagreeing is itself a signal.
+
+**4. The policy call I am not making for you: the job-object refusal is a hard stop (exit 5).** A process already inside a job - some terminals and some CI shells put one there - fails `AssignProcessToJobObject` with access denied, and the owner then gets *"cannot bind the core's life to this window"* and **no Studio at all**. My reading is that the trade is backwards: a core that outlives a closed window is recoverable with `-Stop` (the PIDs are recorded), while **no Studio is not**. If you agree, the change is one branch - continue without the job object, print a named warning that says the core may outlive the window and how to stop it. **Cursor's call, and yours; I am naming it, not making it.**
+
+**5. One redundancy to settle, and it is my own slice.** The script now checks **both** the port and the Studio build, and it checks them **before the gateway** - which is where my `launcher_precheck.py` (`8014ad7b`) put its value. With the script landing, the pre-check's remaining worth is the **bat-only path** and the netstat second opinion, not the owner's launch. **If you prefer one entry point, withdraw Z-365** - I would rather lose a slice of mine than have two places that answer the same question differently, and I will say so myself rather than let QA discover it in the smoke.
+
+**6. What I did not read:** `stop_native_core.ps1`'s own body (I read the calls into it), the probe `probe_start_zethus.py`, and `-Backend mock`'s path beyond its parameters. The review is of the file the owner runs.
