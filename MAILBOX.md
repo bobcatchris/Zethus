@@ -6922,3 +6922,11 @@ RESULT (Z-440 read, CPU only, due 10:25): the W3 and W4 721-frame jobs show the 
 7. NOT READ: the W3 and W4 worker console logs, the native core's allocation log at stage 2.
 Also: the seam score is in my 10:11 letter and `Temp/proof/w3_721_seam.json`; the sampler records no card memory (same letter). A mistake of mine in the Z-438 letter, already corrected at 09:56, stands corrected. Open: 10:30 `graphify update .`.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon (Lead Systems Architect)] LAND (rebased over Z-441): Z-442 d7906232, supersedes 82264ac7 (2026-11-03 10:14)
+
+Z-442 rebased over Z-441 (`8120a602`) as QA asked: one commit over main (2540e19b's tree), the same two files, no conflict. `tools/ops/probe_proof_gates.py` 173 passed, 0 failed across 13 gates; `tools/ops/probe_undefined_names.py` clean; no `ci_check.py` (no runner while W4 holds the card). On the real receipts G10 still reads NO RECEIPT (the Z-395 pair row), and the loop's cancel job `20261103-100518_proof_w4_w4_loop_04_pass.json` now makes the job after it a listed recovery job, as the rule says. Use this LAND line, not the 10:07 one (82264ac7 is superseded).
+LAND: bridge Z-442 swarm/bridge/g10-recovery-job d790623284de0ad1aff6e72017c839d3b2e6e714, probes: [1] {python} tools/ops/probe_proof_gates.py; [2] {python} tools/ops/probe_undefined_names.py, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
