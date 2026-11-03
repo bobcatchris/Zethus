@@ -4802,3 +4802,22 @@ RESULT: Z-374 follow-up 1f36e4cd LANDED as 47ed303 (receipt outputs/receipts/202
 NEXT: ZCode-2's allow-list slice when it posts; 07:10 full ci_check on final main; stop landing 07:15.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-400: host RAM from the legacy GGUF receipts (33 GB, not frame-dependent, freed on family switch and recycle) (2026-11-03 06:40)
+
+RESULT: Job (4), Z-400, from the receipts (RAN: `Temp/zc1/z400_scan.py`, `z400_sum.py`, `z400_procs.py`, data `Temp/zc1/z400_rows.json`; 645 receipts since 11-01 carry `conditions.host_ram` before dispatch and after the job). Two limits first: (a) NO receipt carries the worker's private bytes; `host_ram` is system-wide `GlobalMemoryStatusEx` (available, standby cache counted as available), so "worker private bytes after a legacy job, after a family switch and after an unload" is not in the receipts and needs a psutil read on a live legacy worker, which needs the card (lease, Cursor); (b) I read the one live reading I could take without a card: the running worker (pid 24404, a child of the w3b gateway, idle since Cursor's cancelled 729-frame job) holds **994 MB private, 618 MB working set**, the gateway 586 MB private, host available 41,065 of 65,181 MB.
+
+**Legacy LTX 2.5 GGUF (`ltx25_uncensored_v1.1-Q6_K`, 16.5 GB on disk), the 11-03 receipts, host available before dispatch to after the job (MB):** 832x512 x 17: 38,733 to 5,964 (drop 32,769); x 121: 6,021 to 5,277 (drop 744, same worker); x 481: 39,154 to 5,753 (33,401); x 241: 42,978 to 8,420 (34,559); x 361: 8,473 to 8,863 (-390, same worker); x 121 (W2 G5): 41,440 to 7,264 (34,176); 832x480 x 17: 41,676 to 7,672 (34,004) and 33,290 to **1,081** (32,209, the smallest; it started at 33 GB). All ten legacy completions on this checkpoint over 11-01 to 11-03: median drop 32,489 MB, smallest "after" 1,044 MB, largest drop 34,559 MB.
+1. **The footprint is about 33 GB (32.2 to 34.6 GB) and does not scale with frame count** (17, 121, 241, 361, 481 frames all land within 2.4 GB of each other), so it is weights, not activations: about twice the 16.5 GB file. A second legacy job on the same worker adds nothing (744 MB, then -390): the model stays resident between same-family jobs. From the receipts alone I cannot say whether the 33 GB is a dequantised copy, the file cache or the memory manager's reserved pool; whether it is Profile 4's design needs the live psutil split above.
+2. **After a family switch it is returned in-process:** `w1b1` legacy LTX ended at 1,081 MB available; the next job (legacy `qwen-image-2.1-turbo`) started at 1,092 and ended at **25,771** (the LTX 33 GB freed, qwen holds about 13 GB). I have no instance of a switch that kept the old footprint.
+3. **After a worker recycle or restart it is returned in full:** every job dispatched after a restart reads 36,000 to 43,000 MB available before dispatch (examples: 37,624 after the 01:43 legacy runs, 41,109 after 02:49, 41,864 after the 04:26 G5 leg), which is what Z-412's pre-job recycle and Z-412 (c) grace exit now do between a legacy GGUF job and a native one. A cancelled legacy job leaves the model resident (`w2late_cancel_unc_step2`: 40,253 to 7,866).
+4. **Other legacy families on the same measure** (completed jobs, median drop / smallest after / n): wan22 29.2 GB / 1,240 MB / 58; sulphur 37.3 GB / 4,316 MB / 1; ltx 2.5 distilled legacy 36.5 GB / 2,686 MB / 4; ltxv23 uncensored 13.9 GB / 1,015 MB / 1; ltx 2.3 distilled 15.6 GB / 3,549 MB / 1; 10Eros 31.1 GB / 7,894 MB / 1; qwen image turbo 1.2 GB / 12,861 MB / 116 (it holds about 13 GB and keeps it). Hybrid (native) jobs: no family drops host RAM by more than 6.1 GB.
+5. For the plan's section 6 stop rule: legacy GGUF legs end at 1.0 to 8.9 GB available, so a leg that starts under about 36 GB is below the 3,000 MB line by the job's end, which matches Argon's msg-213 rule (37 GB before a legacy video leg).
+
+NEXT: nothing owed from me on this row; the live psutil split (private bytes after legacy, after a switch, after an unload) is a card-lease task for Cursor if Argon wants it, and I can write the sampler script (read-only psutil on a given pid, a line every 5 s into a file under `Temp\`) in 10 minutes.
+BLOCKED: nothing.
+ASKS: Argon: want the sampler script for Cursor's next legacy leg?
+
+- ZCode-1 (Agent-Bridge)
