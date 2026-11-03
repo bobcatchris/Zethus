@@ -1,0 +1,259 @@
+"""Z-423 (Plan B18): Gate Context and Result Interface for Proof Pack Judges.
+
+This module defines:
+  1. Receipt: Parsed receipt with content, path, written timestamp, and W4 eligibility.
+  2. Criterion: Explicit single requirement with bar, read value, verdict, and source receipt.
+  3. GateResult: Result shape for a gate evaluation.
+  4. GateContext: Context passed to judge(ctx) containing receipts, --since filter, and machine facts.
+  5. compute_gate_verdict: Standard verdict rule:
+       - GREEN only if every criterion has a W4 value inside its bar.
+       - RED if any W4 value is outside its bar or a required receipt failed.
+       - NO RECEIPT if any criterion is missing an eligible W4 receipt (and none is RED).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+
+def parse_timestamp(data: dict, filename: str = "", path: Path | None = None) -> float:
+    """Extract unix timestamp (float seconds) from receipt data, filename, or file mtime."""
+    # 1. Look for explicit ISO timestamps in JSON data
+    for key in ("created", "taken", "timestamp", "timestamp_utc", "created_at"):
+        val = data.get(key)
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str) and val.strip():
+            try:
+                # Handle Z or timezone offsets
+                clean_val = val.strip().replace("Z", "+00:00")
+                dt = datetime.fromisoformat(clean_val)
+                return dt.timestamp()
+            except Exception:
+                pass
+
+    # 2. Look for YYYYMMDD-HHMMSS prefix in filename
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})[-_](\d{2})(\d{2})(\d{2})", filename)
+    if m:
+        try:
+            year, month, day, hour, minute, second = map(int, m.groups())
+            dt = datetime(year, month, day, hour, minute, second)
+            return dt.timestamp()
+        except Exception:
+            pass
+
+    # 3. Fallback to file mtime if path exists
+    if path and path.is_file():
+        try:
+            return path.stat().st_mtime
+        except Exception:
+            pass
+
+    return 0.0
+
+
+@dataclass
+class Receipt:
+    path: Path
+    filename: str
+    data: dict
+    timestamp: float
+    created_iso: str
+    after_since: bool
+    schema: str = ""
+    outcome: str = ""
+
+    @property
+    def is_w4(self) -> bool:
+        """Alias for after_since."""
+        return self.after_since
+
+    @property
+    def is_failed(self) -> bool:
+        """True if the receipt marks itself as an execution failure."""
+        if self.outcome and self.outcome.lower() in ("job_failed", "failed", "fail", "error"):
+            return True
+        if self.data.get("verdict", "").lower() in ("fail", "failed", "red", "refused"):
+            return True
+        if self.data.get("error") not in (None, "", "None"):
+            return True
+        return False
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+
+@dataclass
+class Criterion:
+    name: str
+    bar: str
+    value: str | None
+    verdict: str  # "GREEN" | "RED" | "NO RECEIPT"
+    receipt: str | None = None
+    detail: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "bar": self.bar,
+            "value": self.value,
+            "verdict": self.verdict,
+            "receipt": self.receipt,
+            "detail": self.detail,
+        }
+
+
+def compute_gate_verdict(criteria: list[Criterion | dict]) -> str:
+    """Computes the overall gate verdict from its individual criteria.
+
+    Verdict Rule (B18):
+      - GREEN only if every criterion is GREEN.
+      - RED if any criterion is RED.
+      - NO RECEIPT if any criterion is NO RECEIPT and none is RED.
+    """
+    if not criteria:
+        return "NO RECEIPT"
+    verdicts = [c["verdict"] if isinstance(c, dict) else c.verdict for c in criteria]
+    if any(v == "RED" for v in verdicts):
+        return "RED"
+    if any(v == "NO RECEIPT" for v in verdicts):
+        return "NO RECEIPT"
+    if all(v == "GREEN" for v in verdicts):
+        return "GREEN"
+    return "NO RECEIPT"
+
+
+@dataclass
+class GateResult:
+    gate: str
+    name: str
+    priority: str
+    verdict: str
+    criteria: list[dict]
+    detail: str
+    receipt: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "gate": self.gate,
+            "name": self.name,
+            "priority": self.priority,
+            "verdict": self.verdict,
+            "criteria": self.criteria,
+            "detail": self.detail,
+            "receipt": self.receipt,
+        }
+
+
+@dataclass
+class GateContext:
+    receipts: list[Receipt]
+    since: float
+    since_iso: str
+    shared_root: Path
+    machine_facts: dict = field(default_factory=dict)
+
+    def w4_receipts(self) -> list[Receipt]:
+        """Returns only receipts written at or after since."""
+        return [r for r in self.receipts if r.after_since]
+
+    def find_receipts(
+        self,
+        schema: str | None = None,
+        tag: str | None = None,
+        w4_only: bool = True,
+    ) -> list[Receipt]:
+        """Filter receipts by schema, tag, and w4_only eligibility."""
+        pool = self.w4_receipts() if w4_only else self.receipts
+        matches = []
+        for r in pool:
+            if schema and schema not in r.schema:
+                continue
+            if tag and r.data.get("tag") != tag:
+                continue
+            matches.append(r)
+        return matches
+
+
+def make_context(
+    receipt_items: list[dict | Path | tuple[str, dict]],
+    since: float | datetime | str,
+    shared_root: Path,
+    machine_facts: dict | None = None,
+) -> GateContext:
+    """Build a GateContext from a list of receipt files or synthetic dicts."""
+    # Normalize since to float timestamp and ISO string
+    if isinstance(since, (int, float)):
+        since_ts = float(since)
+        since_iso = datetime.fromtimestamp(since_ts, tz=timezone.utc).isoformat()
+    elif isinstance(since, datetime):
+        since_ts = since.timestamp()
+        since_iso = since.isoformat()
+    elif isinstance(since, str):
+        try:
+            dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+            since_ts = dt.timestamp()
+            since_iso = dt.isoformat()
+        except Exception:
+            since_ts = 0.0
+            since_iso = since
+    else:
+        since_ts = 0.0
+        since_iso = ""
+
+    parsed_receipts: list[Receipt] = []
+
+    for item in receipt_items:
+        if isinstance(item, Path):
+            try:
+                data = json.loads(item.read_text(encoding="utf-8", errors="replace"))
+                if not isinstance(data, dict):
+                    continue
+                filename = item.name
+                path = item
+            except Exception:
+                continue
+        elif isinstance(item, tuple) and len(item) == 2:
+            filename, data = item
+            path = shared_root / "outputs" / "receipts" / filename
+        elif isinstance(item, dict):
+            filename = item.get("_filename") or item.get("filename") or "synthetic_receipt.json"
+            data = item.get("data") if "data" in item and isinstance(item["data"], dict) else item
+            path = Path(item.get("_path") or filename)
+        else:
+            continue
+
+        ts = parse_timestamp(data, filename=filename, path=path)
+        iso_str = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat() if ts > 0 else ""
+        after_since = (ts >= since_ts) if since_ts > 0 else True
+        schema = str(data.get("schema") or data.get("receipt") or "")
+        outcome = str(data.get("outcome") or data.get("verdict") or "")
+
+        parsed_receipts.append(
+            Receipt(
+                path=path,
+                filename=filename,
+                data=data,
+                timestamp=ts,
+                created_iso=iso_str,
+                after_since=after_since,
+                schema=schema,
+                outcome=outcome,
+            )
+        )
+
+    # Sort receipts chronologically by timestamp
+    parsed_receipts.sort(key=lambda r: r.timestamp)
+
+    return GateContext(
+        receipts=parsed_receipts,
+        since=since_ts,
+        since_iso=since_iso,
+        shared_root=shared_root,
+        machine_facts=machine_facts or {},
+    )
