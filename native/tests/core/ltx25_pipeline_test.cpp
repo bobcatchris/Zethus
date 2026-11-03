@@ -709,17 +709,61 @@ ZT_TEST(ltx25_pipeline, a_job_the_decoder_cannot_hold_is_refused_from_the_reques
   ZT_CHECK_OK(check_decode_fits(960, 544, 481));
   ZT_CHECK_OK(check_decode_fits(512, 512, 1017));
   ZT_CHECK(peak(512, 512, 1017) <= limit && peak(512, 512, 1025) > limit);
-  ZT_CHECK_ERR_MSG(check_decode_fits(512, 512, 1025), Errc::LimitExceeded, "a 512x512 video of 1025 frames does not fit one decode");
-  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a 1024x576 video of 481 frames does not fit one decode");
-  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a tensor of 2269642752 elements");
-  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "(2147483647)");
-  ZT_CHECK_ERR_MSG(check_decode_fits(1280, 704, 481), Errc::LimitExceeded, "does not fit one decode");
-  // A request is judged by the decode's own rule: at every size and length here the two agree.
+
+  // Z-319: what the whole decode cannot hold is let through when a tiling of it can, by the chooser the decode call acts on. ZETHUS_DECODE_TILED=0
+  // turns the gate the other way, which is Z-318's typed refusal at these sizes again; the pipeline reads the gate once per process, and so does this.
+  const char* const gate = std::getenv("ZETHUS_DECODE_TILED");
+  const bool tiled_on = gate == nullptr || *gate == '\0' || std::strcmp(gate, "0") != 0;
+  const auto whole_refuses = [&plan](std::uint32_t width, std::uint32_t height, std::uint32_t frames) {
+    return !check_decode_geometry(plan, job_latent_extent(width, height, frames)).ok();
+  };
+  struct Shape {
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t frames;
+  };
+  // The sizes Z-318 refused (the owner's A/B at 1025 frames, and two above a megapixel at 481) and the owner's 30 s clips: the four sizes the session
+  // runs and the Studio's wide and tall chips, at 721 frames (the size is rounded up to a multiple of 64, so 832x480 is a job of 832x512).
+  const Shape tiled_shapes[] = {{512, 512, 1025}, {1024, 576, 481}, {1280, 704, 481}, {832, 512, 721}, {512, 832, 721},
+                                {640, 640, 721},  {768, 576, 721},  {832, 480, 721},   {480, 832, 721}};
+  for (const Shape& shape : tiled_shapes) {
+    ZT_CHECK(whole_refuses(shape.width, shape.height, shape.frames));  // the whole decode still cannot hold it, gate or no gate
+    if (tiled_on) {
+      ZT_CHECK_OK(check_decode_fits(shape.width, shape.height, shape.frames));
+    } else {
+      ZT_CHECK_ERR_MSG(check_decode_fits(shape.width, shape.height, shape.frames), Errc::LimitExceeded, "does not fit one decode");
+    }
+  }
+  if (!tiled_on) {  // Z-318's own words, which the other arm of the gate still says
+    ZT_CHECK_ERR_MSG(check_decode_fits(512, 512, 1025), Errc::LimitExceeded, "a 512x512 video of 1025 frames does not fit one decode");
+    ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a 1024x576 video of 481 frames does not fit one decode");
+    ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "a tensor of 2269642752 elements");
+    ZT_CHECK_ERR_MSG(check_decode_fits(1024, 576, 481), Errc::LimitExceeded, "(2147483647)");
+  }
+  // The 2.39:1 chip at 721 frames fits one decode and is never tiled.
+  ZT_CHECK(!whole_refuses(832, 352, 721));
+  ZT_CHECK_OK(check_decode_fits(832, 352, 721));
+  // What no tiling holds either is refused with the figures that say why, with the gate on or off (this is the chooser's reach today: a change to it
+  // moves these pairs, and the pair is then the one to change here).
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 1024, 481), Errc::LimitExceeded, "a 1024x1024 video of 481 frames does not fit one decode");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 1024, 481), Errc::LimitExceeded, "a tensor of 4034920448 elements");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1024, 1024, 481), Errc::LimitExceeded, "(2147483647)");
+  ZT_CHECK_ERR_MSG(check_decode_fits(1920, 1920, 121), Errc::LimitExceeded, "does not fit one decode");
+  // A request is judged by the decode's own rules, in their order: the whole decode when it fits, else the tiling the chooser makes of it, else a
+  // refusal. The overlap and the byte bound are the pipeline's own (ltx25_pipeline.cpp: kDecodeTileOverlap, kDecodeTilePeakLimitBytes). At every size
+  // and length here the door and the rules agree, and a decode that fits whole is never tiled.
+  constexpr std::uint32_t kDoorTileOverlap = 2;
+  constexpr std::uint64_t kDoorTilePeakLimitBytes = (20876ull - 1024ull) * 1024ull * 1024ull;
   for (const std::uint32_t side : {64u, 256u, 512u, 832u, 1024u, 1280u, 1920u}) {
     for (const std::uint32_t frames : {1u, 17u, 121u, 257u, 481u, 785u, 1025u}) {
+      const VideoExtent latent = job_latent_extent(side, side, frames);
+      const bool whole_fits = check_decode_geometry(plan, latent).ok();
+      const DecodeChoice choice = plan_tiled_decode(plan, latent, kDoorTileOverlap, kDoorTilePeakLimitBytes);
+      const bool tiled_fits = tiled_on && choice.fits && choice.tiling.has_value();
       const bool request_fits = check_decode_fits(side, side, frames).ok();
-      ZT_CHECK_EQ(request_fits, check_decode_geometry(plan, job_latent_extent(side, side, frames)).ok());
-      ZT_CHECK_EQ(request_fits, peak(side, side, frames) <= limit);
+      ZT_CHECK_EQ(request_fits, whole_fits || tiled_fits);
+      ZT_CHECK_EQ(whole_fits, peak(side, side, frames) <= limit);
+      ZT_CHECK(!whole_fits || !choice.tiling.has_value());
     }
   }
   // An axis beyond what a decode takes, and no frames at all, are refused too, and the largest request there is does not wrap into one that passes.
