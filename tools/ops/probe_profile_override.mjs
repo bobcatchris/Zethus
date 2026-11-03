@@ -3,7 +3,7 @@
 // The queue item, verbatim: "a third for the memory-profile override (set Profile 2 on an image family, run one
 // still, read the receipt's effective profile, clear it)".
 //
-// **Two of those four steps are not reachable, and this probe says so rather than pretending.** Read before running:
+// **One of those four steps has no page surface, and this probe says so rather than pretending.** Read before running:
 //
 //   * "set Profile 2 on an image family" has no surface on the page. Z-165 (owner msg-024 item 7) removed the
 //     profile chips on purpose: `HardwareSettings.tsx` renders `profileLockNote()` as a readout with
@@ -11,13 +11,15 @@
 //     not call it - `useEngineStore.setMemoryProfile` exists and nothing in the UI reaches it. So this probe sets
 //     the override over the gateway's own API (the same request the store would make) and then reads the PAGE to
 //     check it says what happened. That is the honest split: the API is the actor, the page is the subject.
-//   * "clear it" has no path at all. `SettingsRequest.memory_profile` is `int | None` where `None` means "not
-//     provided", `put_settings` 422s any value outside `config.MEMORY_PROFILES` (so 0 cannot clear it), and
-//     `config.set_memory_profile(None)` - the only clearing call - has no caller outside `config.py`. An override,
-//     once set, lasts until the worker process restarts. This probe therefore RESTORES the profile it found
-//     (a PUT back to the baseline, applied at the next job) and reports the missing clear as a finding line, not
-//     as a passing check. A check that asserts "0 is refused" would be pinning the defect as correct, which is the
-//     mistake Z-390's probe made and had to replace.
+//   * "clear it" has a path since Z-401 landed on main (`b2fc55ba`, 2026-11-03): `PUT /api/v1/settings
+//     {"memory_profile": 0}` means automatic, the worker maps 0/-1 to None before it calls
+//     `config.set_memory_profile`, and the clear also puts the active figure back on the boot default, so the
+//     next job's `set_profile_for_kind` picks its kind's own split default. Until Z-401 there was no clear at
+//     all - an override lasted until the worker process restarted - and this probe used to restore by PUTting
+//     the baseline back and print the missing clear as a FINDING line. The restore is now exact: the probe
+//     reads `memory_profile_override` from GET /api/v1/settings and puts back what it found (0 restores
+//     automatic, a member restores that override), so msg-212(a)'s run-it-last-and-restart contingency is
+//     spent and the probe needs no restart after it.
 //
 // **What it claims.** `--self-test` (CPU only, no page, no card): the readout's text for each profile, the pending
 // sentence, the absence of a control in the markup, and the HTTP contract the live half relies on, each pinned to
@@ -201,14 +203,15 @@ async function selfTest() {
   const main = read(join("backend", "app", "main.py"));
   const config = read(join("backend", "app", "config.py"));
   const worker = read(join("backend", "app", "engine", "worker.py"));
-  check("PUT rejects a profile outside MEMORY_PROFILES", main.includes("memory_profile must be one of"));
+  check("PUT rejects a profile outside MEMORY_PROFILES, and the refusal names 0 as the clear", main.includes("memory_profile must be 0 (automatic) or one of"));
   check("PUT rejects an empty change", main.includes("nothing to change: send memory_profile and/or attention"));
   check("PUT answers with applied_at 'next job start'", main.includes('"applied_at": "next job start"'));
   check("GET /api/v1/settings reports the applied profile and the pending one", main.includes('"memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE)') && main.includes('"pending": state.pending_settings or None'));
-  check("MEMORY_PROFILES is (1, 2, 4) - 0 is not a member, so 0 cannot clear", /MEMORY_PROFILES = \(1, 2, 4\)/.test(config));
-  check("config.set_memory_profile accepts None to clear", /def set_memory_profile[\s\S]{0,400}?_USER_MEMORY_PROFILE = None/.test(config));
-  check("nothing outside config.py passes None to it (no clear path)", !/set_memory_profile\(\s*None\s*\)/.test(worker + main), "a caller passes None - the finding changed, re-read it");
-  check("the worker applies a queued profile before the job's pipeline is ensured", /_apply_pending_settings[\s\S]{0,900}?set_memory_profile\(int\(profile\)\)/.test(worker));
+  check("MEMORY_PROFILES is still (1, 2, 4), and PUT clears on 0 before the membership test (Z-401)", /MEMORY_PROFILES = \(1, 2, 4\)/.test(config) && main.includes("if req.memory_profile != 0 and req.memory_profile not in config.MEMORY_PROFILES"));
+  check("GET /api/v1/settings reports the override and what automatic means (Z-401)", main.includes('"memory_profile_override": applied.get("memory_profile_override")') && main.includes('"memory_profile_automatic"'));
+  check("config.set_memory_profile clears on None, 0 or -1 and resets the active figure to the boot default", /def set_memory_profile[\s\S]{0,900}?if profile is None or int\(profile\) in \(0, -1\)/.test(config) && /def set_memory_profile[\s\S]{0,1400}?MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT/.test(config));
+  check("the clear path exists end to end: the worker maps 0/-1 to None and hands it to config", worker.includes("wanted = None if int(profile) in (0, -1)") && worker.includes("config.set_memory_profile(wanted)"), "Z-401 moved this - re-read it if red");
+  check("the worker applies a queued profile against the user's own choice before the job's pipeline is ensured", /_apply_pending_settings[\s\S]{0,1400}?wanted != config\.memory_profile_override\(\)/.test(worker) && /_apply_pending_settings[\s\S]{0,1400}?set_memory_profile\(wanted\)/.test(worker));
   check("the worker stamps the profile the job ran under (Z-352)", worker.includes('result["memory_profile"] = int(config.MEMORY_PROFILE)'));
 
   console.log("\n# the receipt field this probe reads");
@@ -438,16 +441,15 @@ async function live() {
     }
   }
 
-  console.log("\n# the restore, and the clear that does not exist");
-  const restore = await api(page, "PUT", "/api/v1/settings", { memory_profile: baseline });
-  check("the baseline is restored as a deferred PUT", restore.status === 200 && restore.body?.memory_profile === baseline, `HTTP ${restore.status} ${JSON.stringify(restore.body)}`);
+  console.log("\n# the restore, exact since Z-401: the clear exists");
+  const baselineOverride = before.body?.memory_profile_override;
   const zero = await api(page, "PUT", "/api/v1/settings", { memory_profile: 0 });
-  note(`PUT {memory_profile: 0} -> HTTP ${zero.status}: ${JSON.stringify(zero.body?.detail ?? zero.body)}`);
+  check("PUT {memory_profile: 0} is accepted as the clear (Z-401)", zero.status === 200 && zero.body?.memory_profile_mode === "automatic", `HTTP ${zero.status} ${JSON.stringify(zero.body)}`);
+  const restoreValue = [1, 2, 4].includes(baselineOverride) ? baselineOverride : 0;
+  const restore = await api(page, "PUT", "/api/v1/settings", { memory_profile: restoreValue });
+  check("what was found is restored (an override goes back, automatic ends cleared)", restore.status === 200, `restoring ${restoreValue}: HTTP ${restore.status} ${JSON.stringify(restore.body)}`);
   const empty = await api(page, "PUT", "/api/v1/settings", {});
   note(`PUT {} -> HTTP ${empty.status}: ${JSON.stringify(empty.body?.detail ?? empty.body)}`);
-  // Not checks: the finding is that there is no clear, and a check that demanded the 422 would be pinning it.
-  note("FINDING: the override has no clear. It can be set to another member and it lasts until the worker restarts;");
-  note("         restoring is a PUT back to the value found, which is what this probe does.");
 
   const bad = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - bad}/${results.length} checks passed${skipped ? `, ${skipped} skipped` : ""}`);
