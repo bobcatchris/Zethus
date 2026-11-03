@@ -18,6 +18,7 @@ Without --card: runs CPU self-test with stub launcher verifying:
 """
 import argparse
 import io
+import math
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -27,10 +28,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend" / "engine"))
 
 
-def check_numerical_match(out, ref, dtype=None, atol: float = 1e-3):
+def check_numerical_match(out, ref, dtype=None, atol: float | None = None, x=None, w=None):
     """Verifies that out and ref are strictly finite and match within a per-element relative tolerance.
-    Tolerance: 2^-6 (~1.56%) of reference magnitude for bf16, 2^-12 for float32, plus atol floor.
+    Tolerance:
+      - bf16: rtol = 2^-6 (~1.56%) of reference magnitude, atol = 1e-3.
+      - float32: rtol = 2^-12 (~0.0244%), atol scaled to accumulation noise:
+                 eps * sqrt(K) * (||x_i||_2 * ||w_j||_2) when x and w operands are provided,
+                 or atol floor (default 1e-3).
     """
+    import math
     import torch
     if isinstance(out, np.ndarray):
         out = torch.from_numpy(out)
@@ -50,20 +56,32 @@ def check_numerical_match(out, ref, dtype=None, atol: float = 1e-3):
 
     if dtype == torch.bfloat16:
         rtol = 2.0 ** -6  # ~0.015625
+        if atol is None:
+            atol = 1e-3
     else:
         rtol = 2.0 ** -12  # ~0.00024414
+        if atol is None:
+            if x is not None and w is not None:
+                eps = torch.finfo(torch.float32).eps
+                K = x.shape[-1]
+                x_norm = torch.linalg.norm(x.float(), dim=1, keepdim=True)
+                w_norm = torch.linalg.norm(w.float(), dim=1, keepdim=True)
+                atol = eps * math.sqrt(K) * torch.matmul(x_norm, w_norm.T)
+            else:
+                atol = 1e-3
 
     allowed_diff = rtol * torch.abs(ref_f) + atol
     diff = torch.abs(out_f - ref_f)
     exceeds = diff > allowed_diff
 
+    atol_str = f"mean={atol.mean().item():.4f}" if isinstance(atol, torch.Tensor) else f"{atol}"
     if exceeds.any():
         max_ratio = (diff / torch.clamp(allowed_diff, min=1e-6)).max().item()
         max_diff = diff.max().item()
-        return "mismatch", f"max_diff={max_diff:.4f}, max_ratio={max_ratio:.2f} > 1.0 (rtol={rtol:.5f}, atol={atol})"
+        return "mismatch", f"max_diff={max_diff:.4f}, max_ratio={max_ratio:.2f} > 1.0 (rtol={rtol:.5f}, atol={atol_str})"
 
     max_diff = diff.max().item()
-    return "ok", f"max_diff={max_diff:.4f} within rtol={rtol:.5f}, atol={atol}"
+    return "ok", f"max_diff={max_diff:.4f} within rtol={rtol:.5f}, atol={atol_str}"
 
 
 def run_card_probe(slots_filter: str = "") -> int:
@@ -145,8 +163,8 @@ def run_card_probe(slots_filter: str = "") -> int:
             if captured_text.strip():
                 print(f"    stdout: {captured_text.strip()}", flush=True)
 
-            status_k, detail_k = check_numerical_match(res, ref_out_kernel, dtype=dtype)
-            status_i, detail_i = check_numerical_match(res, ref_out_ideal, dtype=dtype)
+            status_k, detail_k = check_numerical_match(res, ref_out_kernel, dtype=dtype, x=x, w=ref_w_kernel)
+            status_i, detail_i = check_numerical_match(res, ref_out_ideal, dtype=dtype, x=x, w=ref_w_ideal)
             print(f"    vs kernel_precision: {status_k} ({detail_k})", flush=True)
             print(f"    vs ideal_math:       {status_i} ({detail_i})", flush=True)
 
@@ -285,6 +303,31 @@ def run_cpu_self_test() -> int:
     status_bad, detail_bad = check_numerical_match(perturbed_bad, ref_test, dtype=torch.bfloat16)
     assert status_bad == "mismatch", f"Expected mismatch for 5% perturbation, got {status_bad}"
     print(f"    [PASS] Mutant B (5% perturbation): correctly read 'mismatch' ({detail_bad})")
+
+    # --- FP32 accumulation noise scaling & 2^-11 operand rounding mutant pair ---
+    print("  Testing FP32 accumulation-scaled atol and 2^-11 operand rounding mutant:")
+    N_test, K_test = 64, 3072
+    torch.manual_seed(42)
+    w_fp32 = torch.randn((N_test, K_test), dtype=torch.float32) * 0.25
+    x_fp32 = torch.clamp(torch.randn((16, K_test), dtype=torch.float32), -2.0, 2.0)
+    ref_fp32 = torch.matmul(x_fp32, w_fp32.T)
+
+    # Mutant FP32-A: clean output with accumulation reordering noise (< atol) must read OK
+    eps = torch.finfo(torch.float32).eps
+    x_norm = torch.linalg.norm(x_fp32, dim=1, keepdim=True)
+    w_norm = torch.linalg.norm(w_fp32, dim=1, keepdim=True)
+    atol_expected = eps * math.sqrt(K_test) * torch.matmul(x_norm, w_norm.T)
+    out_clean_fp32 = ref_fp32 + (torch.rand_like(ref_fp32) * 2.0 - 1.0) * (0.5 * atol_expected)
+    status_clean, detail_clean = check_numerical_match(out_clean_fp32, ref_fp32, dtype=torch.float32, x=x_fp32, w=w_fp32)
+    assert status_clean == "ok", f"Expected ok for clean fp32, got {status_clean} ({detail_clean})"
+    print(f"    [PASS] FP32 Clean (< accumulation noise): correctly read 'ok' ({detail_clean})")
+
+    # Mutant FP32-B: 2^-11 operand rounding on x must read mismatch
+    x_rounded_fp32 = x_fp32 * (1.0 + (2.0 ** -11))
+    out_mutant_fp32 = torch.matmul(x_rounded_fp32, w_fp32.T)
+    status_bad_fp32, detail_bad_fp32 = check_numerical_match(out_mutant_fp32, ref_fp32, dtype=torch.float32, x=x_fp32, w=w_fp32)
+    assert status_bad_fp32 == "mismatch", f"Expected mismatch for 2^-11 operand rounding, got {status_bad_fp32} ({detail_bad_fp32})"
+    print(f"    [PASS] FP32 Mutant B (2^-11 operand rounding): correctly read 'mismatch' ({detail_bad_fp32})")
 
     # --- Mutant C: Launcher raises unexpected exception (must NOT be swallowed) ---
     class MockUnexpectedException(ValueError):
