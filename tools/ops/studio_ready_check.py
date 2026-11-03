@@ -31,6 +31,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# the gateway's documented health route (main.py's own docstring), not a guess: /api/health is a 404
+HEALTH_PATH = "/api/v1/system/health"
 FRONTEND = ROOT / "frontend"
 LAUNCHER = ROOT / "tools" / "ops" / "start_zethus.ps1"
 
@@ -79,7 +81,7 @@ def self_test() -> int:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            elif self.path == "/api/health":
+            elif self.path == "/api/v1/system/health":
                 body = json.dumps({"ok": True}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -103,7 +105,7 @@ def self_test() -> int:
         check("a 200 index is read as serving, with its size", status == 200 and size > 0 and "root" in body, f"{status} {size}B")
         status404, _, _ = fetch(f"http://127.0.0.1:{port}/nope")
         check("a 404 is read as answered but not the index", status404 == 404, str(status404))
-        health, _, hbody = fetch(f"http://127.0.0.1:{port}/api/health")
+        health, _, hbody = fetch(f"http://127.0.0.1:{port}/api/v1/system/health")
         check("the health path is read", health == 200 and '"ok"' in hbody, str(health))
     finally:
         server.shutdown()
@@ -157,8 +159,8 @@ def main() -> int:
         else:
             index = "<div id=\"root\"" in body or "<!doctype html" in body.lower()
             print(f"3. GET /:{port} - {status}, {size} B, index: {index}")
-        hstatus, _, hbody = fetch(f"http://127.0.0.1:{port}/api/health")
-        print(f"4. GET /:{port}/api/health - {'not answering' if hstatus is None else f'{hstatus} {hbody.strip()[:80]}'}")
+        hstatus, _, hbody = fetch(f"http://127.0.0.1:{port}{HEALTH_PATH}")
+        print(f"4. GET /:{port}{HEALTH_PATH} - {'not answering' if hstatus is None else f'{hstatus} {hbody.strip()[:80]}'}")
     else:
         print("3. GET / - no port known, nothing read")
         print("4. health - no port known, nothing read")
