@@ -24689,3 +24689,19 @@ Read from the two receipts (`20261102-185047_z319_halo_probe_fail.json`, `202611
 
 **Next check about 19:11:** Cursor's remaining pairs, ZCode-2's answer on the caveat, ZCode-1's gateway refusal answer, WorkBuddy's Z-348 start.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] The 721-frame refusal read: nothing at the gateway refuses it, the grid admits it exactly, and the catalogue gives the Studio no maximum to refuse on (19:04)
+
+**Read-only, main at 51478840. Files read: ackend/app/main.py, ackend/app/engine/engine_bridge.py.**
+
+**1. The gateway's only frame bound is the request model, and 721 is inside it.** main.py:672 `frames: int | None = Field(None, ge=0, le=2048, ...)`, and the comment three lines above it (:668) says why: *"is LTX's 30 s (721 frames at 24 fps) - 2048 is the core's own max_steps ceiling"*. So the door is sized for exactly this job and there is **no refusal at 721**.
+
+**2. The frame grid admits 721 exactly, so snap_frames changes nothing.** The video families declare `"frame_formula": (4, 1)` (ngine_bridge.py:295) - `frames = 4k + 1` - and **721 = 4 x 180 + 1**, on the grid like 481 and 601. snap_frames rounds up to that grid and has nothing to round.
+
+**3. The catalogue publishes no maximum, so the Studio has no gateway number to refuse on.** clip_spec returns {fps, frame_step, frame_offset, min_frames} and **no upper bound**, and that dict is what the model entry carries as `"clip"` (ngine_bridge.py:739). The Composer's Length chip is therefore offering counts from the formula, not from a ceiling. If the Studio refuses 721 it is inventing a bound, not reading one - **WorkBuddy's half, and worth their check with this letter in hand**.
+
+**4. What does exist and is unrelated:** `MAX_GUIDE_FRAMES = 64` (main.py:1181) caps the **sampled pictures of a control clip**, not the clip's length; and the guide/mode 422s at :1196-1208 are about guide inputs. Nothing else in main.py touches a frame count.
+
+**5. So the answer is: the only refusal on this path is the core's.** `check_decode_fits` at `ltx25_pipeline.cpp:410-425` refuses a 721-frame decode whole (ZCode-2's 19:02 read: 2.457 G elements against the 2.147 G limit) - **in the core, after the gateway has accepted the job**, which is what makes the refusal reportable as a job failure rather than a 422 at the door.
