@@ -120,7 +120,7 @@ Windows run on the card; **gaps are CPU time for the next tree, and the card doe
 
 | Time | Block | The card runs | Everyone else |
 |---|---|---|---|
-| 01:45 to 03:15 | **W1** (tree 1: main plus Z-392 and Z-391) | leg 1 FastH3 floor with a first-frame image; leg 2 the uncensored legs, legacy and native, at 17, 121 and 481 frames; leg 3 the census and the legacy sweep; leg 4 Z-391's scratch-folder native short | QA lands on every LAND line; ZCode-1 manifests; ZCode-2 verdicts; WorkBuddy's three LAND lines by 02:30 |
+| 01:45 to 03:15 | **W1** (tree 1: main plus Z-392 and Z-391) | leg 1 FastH3 floor with a first-frame image; leg 2 the uncensored legs, legacy and native, at 17, 121 and 481 frames, then 241 and 361 frames on both routes to find where native stops winning (msg-210: native 481 with a 5,500 MB cache cap completes in 363.6 s against legacy's 201.7 s); leg 3 the census and the legacy sweep; leg 4 Z-391's scratch-folder native short | QA lands on every LAND line; ZCode-1 manifests; ZCode-2 verdicts; WorkBuddy's three LAND lines by 02:30 |
 | 03:15 to 03:45 | gap R1 | train A (Z-250, Z-252, Z-253) from tree 1, unattended | QA lands the batch; Cursor builds tree 2 and `core_freshness` reads 0 |
 | 03:45 to 05:15 | **W2** (tree 2) | G1, G5, G4, G7, G8, G9 from the desktop launch | fixes for W1's reds on branches |
 | 05:15 to 05:45 | gap R2 | the soak rehearsal (G12, 30 minutes) from tree 2, unattended | tree 3 |
