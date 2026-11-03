@@ -144,7 +144,13 @@ cancel_ack, job_released`):
 * A generation is finished only when `job_released` is emitted; the gateway's
   pump waits for it (plan §4.4).
 * `cancel` goes to the head of the control channel and must reach
-  scratch-release + `job_released` inside 250 ms.
+  scratch-release + `job_released` inside 250 ms. Owner amendment of 2026-11-02 (long clips,
+  `docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md` section 4.4): that bound stays for a job of 241 frames or
+  fewer and, for every job, for the unwind once the core has seen the stop (the stop token seen to
+  `job_released`). For a job of more than 241 frames the longest stretch between two cancel polls, in any
+  phase, may be as long as 5 s, and the cancel's total is that stretch plus the 250 ms unwind. The core's
+  poll gauge (`ZETHUS_POLL_GAUGE`) records the longest stretch per phase; a stretch over 5 s on a
+  long-clip receipt is a finding, not a pass.
 * Frames on the *events* channel in the gateway→core direction are a mistake:
   `REJECT_CODE_SCHEMA_UNKNOWN`.
 * `settings` queues values for the **next job start only**: the core takes them when the next `generate`

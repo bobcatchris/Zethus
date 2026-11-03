@@ -427,7 +427,10 @@ def merge_sessions(rerun: dict, prior, take_frames=None) -> tuple[list[dict], di
 
 
 # ---------------------------------------------------------------------------------------------------- the core's poll gauge (Z-267 F1): read, never judged
+# (a job of more than 241 frames whose stretch between two polls is over 5 s in any phase reads a FINDING, not a pass, and still no verdict turns on it)
 GAUGE_WRITER = "poll_gauge.hpp"   # the core's header that writes the gauge: native/core/include/zethus/core/ (the self-test holds the reader's field names to it)
+LONG_CLIP_FRAMES = 241           # the owner's amendment of 2026-11-02 18:02 (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md section 4.4): for a job of more than this many frames
+LONG_CLIP_STRETCH_MS = 5000.0    # the longest stretch between two cancel polls, in any phase, may be this long; a longer one is a finding (Argon msg-170 section 2), never a pass
 GAUGE_FIELDS = ("polls", "job_ms", "max_gap_ms", "by_phase", "cancel", "seen_at_ms", "site", "teardown_ms", "longest", "from", "to", "phase", "steps_done", "in_step_ms")
 
 
@@ -454,9 +457,25 @@ def _ms(value) -> str:
     return f"{float(value):,.1f}" if is_number(value) else "?"
 
 
+def long_clip_stretches(job: dict) -> dict[str, float]:
+    """The phases of a job of more than LONG_CLIP_FRAMES frames whose longest stretch between two cancel polls was over LONG_CLIP_STRETCH_MS, {phase: ms}. Empty for a job of 241 frames or fewer,
+    a job without a gauge and a job whose every phase is within the bound (a stretch of exactly 5,000 ms is within it). A gauge whose phase table does not reach its own longest stretch still
+    answers for that stretch, under the phase of its longest row."""
+    d = (job.get("gauge") or {}).get("doc")
+    if not isinstance(d, dict) or not is_number(job.get("frames")) or int(job["frames"]) <= LONG_CLIP_FRAMES:
+        return {}
+    phases = d.get("by_phase") if isinstance(d.get("by_phase"), dict) else {}
+    over = {str(name): float(p["max_gap_ms"]) for name, p in phases.items() if isinstance(p, dict) and is_number(p.get("max_gap_ms")) and float(p["max_gap_ms"]) > LONG_CLIP_STRETCH_MS}
+    if is_number(d.get("max_gap_ms")) and float(d["max_gap_ms"]) > LONG_CLIP_STRETCH_MS and max(over.values(), default=0.0) < float(d["max_gap_ms"]):
+        top = d["longest"][0] if isinstance(d.get("longest"), list) and d["longest"] and isinstance(d["longest"][0], dict) else {}
+        over[str(top.get("phase") or "no phase named")] = float(d["max_gap_ms"])
+    return over
+
+
 def gauge_lines(jobs: list[dict]) -> list[str]:
     """One reading per job: how many times it asked whether it was cancelled, the longest stretch without an ask and the two places it lay between, and for a cancelled job the place the ask
-    that said yes was made at and how long the job took to end after it. Nothing here is judged: no line touches a verdict."""
+    that said yes was made at and how long the job took to end after it. Nothing here is judged: no line touches a verdict. A job of more than 241 frames with a stretch over 5 s in any phase
+    reads `[FINDING]` and names the phase and the figure (the owner's rule, Argon msg-170 section 2); every other line is `[READ]`, and none is ever a PASS."""
     out: list[str] = []
     for j in jobs:
         label = j["id"] + (f" ({j['session']} session)" if j.get("session") else "")
@@ -473,9 +492,13 @@ def gauge_lines(jobs: list[dict]) -> list[str]:
         phases = d.get("by_phase") if isinstance(d.get("by_phase"), dict) else {}
         by_phase = "; ".join(f"{name} {_ms(p.get('max_gap_ms'))} ms" for name, p in phases.items() if isinstance(p, dict))
         cancel = d.get("cancel") if isinstance(d.get("cancel"), dict) else None
-        out.append(f"[READ] {label}: the core's poll gauge ({g['file']}): {int(d['polls']):,} asks in {_ms(d.get('job_ms'))} ms; the longest stretch without one {_ms(d.get('max_gap_ms'))} ms{where}"
+        over = long_clip_stretches(j)
+        over_text = ", ".join(f"{name} {_ms(ms)} ms" for name, ms in over.items())
+        out.append(f"[{'FINDING' if over else 'READ'}] {label}: the core's poll gauge ({g['file']}): {int(d['polls']):,} asks in {_ms(d.get('job_ms'))} ms; the longest stretch without one {_ms(d.get('max_gap_ms'))} ms{where}"
                    + (f"; by phase: {by_phase}" if by_phase else "")
-                   + (f"; the cancel was seen {_ms(cancel.get('seen_at_ms'))} ms in, at \"{cancel.get('site')}\", and the job took {_ms(cancel.get('teardown_ms'))} ms more to end" if cancel else ""))
+                   + (f"; the cancel was seen {_ms(cancel.get('seen_at_ms'))} ms in, at \"{cancel.get('site')}\", and the job took {_ms(cancel.get('teardown_ms'))} ms more to end" if cancel else "")
+                   + (f"; FINDING: {over_text} is over the {LONG_CLIP_STRETCH_MS / 1000:g} s a job of more than {LONG_CLIP_FRAMES} frames may go between two cancel polls in any phase "
+                      f"(a finding, not a pass; no verdict turns on it)" if over else ""))
     return out
 
 
@@ -488,7 +511,8 @@ def gauge_report(jobs: list[dict]) -> list[dict]:
         if "doc" in g:
             d = g["doc"]
             row.update({"file": g["file"], "polls": d.get("polls"), "job_ms": d.get("job_ms"), "max_gap_ms": d.get("max_gap_ms"),
-                        "longest": d["longest"][0] if isinstance(d.get("longest"), list) and d["longest"] else None, "by_phase": d.get("by_phase"), "cancel": d.get("cancel")})
+                        "longest": d["longest"][0] if isinstance(d.get("longest"), list) and d["longest"] else None, "by_phase": d.get("by_phase"), "cancel": d.get("cancel"),
+                        "frames": j.get("frames"), "over_long_clip_stretch_ms": long_clip_stretches(j)})
         else:
             row["why"] = g.get("why") or "no gauge was read for this job"
         rows.append(row)
@@ -963,7 +987,7 @@ def self_test() -> int:
     gauged = copy.deepcopy(clean_jobs)
     m_hostile_gauge(gauged)
     shown = gauge_lines(gauged)
-    mine = [x for x in shown if x.startswith("[READ] rule_481:")]
+    mine = [x for x in shown if x.startswith("[FINDING] rule_481:")]
     good = (len(shown) == len(gauged) and len(mine) == 1 and sum("no poll gauge" in x for x in shown) == len(gauged) - 1
             and all(part in mine[0] for part in ("31,000.0 ms", '"the top of a block"', "phase denoise", "9 steps done", "106,520.0 ms in", "1,251.8 ms more to end")))
     print(f"  [{'PASS' if good else 'FAIL'}] the gauge's readings name the longest stretch, its two places, its phase and step, the cancel's place and the teardown; a job without a gauge says so" + ("" if good else f"  -- {mine}"))
@@ -971,6 +995,53 @@ def self_test() -> int:
     rows = gauge_report(gauged)
     good = len(rows) == len(gauged) and any(r.get("job") == "rule_481" and r.get("max_gap_ms") == 31000.0 and r.get("cancel", {}).get("site") == "the top of a block" for r in rows) and all("why" in r for r in rows if r["job"] != "rule_481")
     print(f"  [{'PASS' if good else 'FAIL'}] the receipt's gauge rows hold the numbers, or why there are none" + ("" if good else f"  -- {rows[:2]}"))
+    failures += 0 if good else 1
+    good = any(r.get("job") == "rule_481" and r.get("frames") == 481 and r.get("over_long_clip_stretch_ms") == {"denoise": 31000.0} for r in rows)
+    print(f"  [{'PASS' if good else 'FAIL'}] the receipt's row for a long clip names the phases over 5 s and their figures" + ("" if good else f"  -- {[r for r in rows if r.get('job') == 'rule_481']}"))
+    failures += 0 if good else 1
+
+    # a long clip's stretch over 5 s in any phase is a FINDING (Argon msg-170 section 2): never a PASS, no verdict turns on it, a stretch of exactly 5 s is within the rule
+    def two_phase_gauge(cold_ms: float, denoise_ms: float) -> dict:
+        g = gauge_fixture(max(cold_ms, denoise_ms))
+        g["by_phase"] = {"cold_load": {"polls": 1, "max_gap_ms": cold_ms}, "denoise": {"polls": 5000, "max_gap_ms": denoise_ms}}
+        g["longest"][0]["phase"] = "cold_load" if cold_ms >= denoise_ms else "denoise"
+        return g
+
+    def long_job(frames: int, doc: dict) -> dict:
+        return {"id": f"j{frames}", "frames": frames, "gauge": {"file": "poll_gauge_0001.json", "doc": doc}}
+
+    no_phase_table = two_phase_gauge(7000.0, 100.0)
+    del no_phase_table["by_phase"]
+    for what, job, expected in [
+        ("a job of 481 frames whose cold load went 6,778.9 ms without a poll reads a FINDING that names the cold load and not the denoise",
+         long_job(481, two_phase_gauge(6778.9, 1568.8)), lambda x: x.startswith("[FINDING] j481:") and "cold_load 6,778.9 ms is over the 5 s" in x and "denoise 1,568.8 ms is over" not in x),
+        ("the same gauge on a job of 241 frames reads [READ]: the 5 s stretch is a long clip's rule", long_job(241, two_phase_gauge(6778.9, 1568.8)),
+         lambda x: x.startswith("[READ] j241:") and "FINDING" not in x),
+        ("a job of 242 frames, the first over the line, is held to the 5 s", long_job(242, two_phase_gauge(5000.1, 100.0)), lambda x: x.startswith("[FINDING] j242:")),
+        ("a job of 721 frames within 5 s in every phase reads [READ], never a pass", long_job(721, two_phase_gauge(4999.9, 1568.8)),
+         lambda x: x.startswith("[READ] j721:") and "FINDING" not in x),
+        ("a stretch of exactly 5,000 ms is within the rule", long_job(721, two_phase_gauge(5000.0, 100.0)), lambda x: x.startswith("[READ] j721:")),
+        ("a gauge with no phase table still answers for its longest stretch (under the phase of its longest row)", long_job(721, no_phase_table),
+         lambda x: x.startswith("[FINDING] j721:") and "cold_load 7,000.0 ms is over the 5 s" in x),
+    ]:
+        shown_one = gauge_lines([job])
+        good = len(shown_one) == 1 and bool(expected(shown_one[0])) and not shown_one[0].startswith("[PASS]")
+        print(f"  [{'PASS' if good else 'FAIL'}] gauge lines: {what}" + ("" if good else f"  -- {shown_one}"))
+        failures += 0 if good else 1
+
+    # the tally sentence (Argon msg-161): the [PASS] lines a read prints are the gate checks that passed and the Z-197 read checks that passed, counted off the lists the lines are printed from
+    t_checks, _t_report = judge(copy.deepcopy(clean_jobs), copy.deepcopy(clean_ledgers), clean_cores, GEOMETRY, DEFAULT_CAP_MB, HEADROOM_PIN_MB, rule_plan, REQUIRED_FRAMES)
+    t_z, _t_summary = z197_read(copy.deepcopy(clean_jobs))
+    printed = sum(1 for x in check_lines(t_checks) + check_lines(t_z) if x.lstrip().startswith("[PASS]"))
+    t = tally(t_checks, t_z)
+    sentence = tally_sentence(t)
+    good = (printed > 0 and t["pass_lines"] == printed and t["gate_checks_passed"] + t["z197_checks_passed"] == printed and t["gate_checks_asked"] == len(t_checks) and t["z197_checks_asked"] == len(t_z)
+            and all(f"{n:,}" in sentence for n in (t["pass_lines"], t["gate_checks_passed"], t["gate_checks_asked"], t["z197_checks_passed"], t["z197_checks_asked"])))
+    print(f"  [{'PASS' if good else 'FAIL'}] the tally counts the [PASS] lines a read prints: gate checks passed plus Z-197 read checks passed" + ("" if good else f"  -- {t}, printed {printed}"))
+    failures += 0 if good else 1
+    t_bad = tally([(n, ok and i != 0, d) for i, (n, ok, d) in enumerate(t_checks)], t_z)
+    good = t["gate_checks_passed"] == len(t_checks) and t_bad["pass_lines"] == t["pass_lines"] - 1 and t_bad["gate_checks_asked"] == t["gate_checks_asked"]
+    print(f"  [{'PASS' if good else 'FAIL'}] a check that fails takes one off the tally and none off the count asked" + ("" if good else f"  -- {t_bad} against {t}"))
     failures += 0 if good else 1
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1266,6 +1337,24 @@ def self_test() -> int:
 
 
 # ---------------------------------------------------------------------------------------------------- the command
+def check_lines(checks: list[tuple[str, bool, str]]) -> list[str]:
+    """The lines a read prints for a list of checks, one each: `  [PASS] name  -- detail`."""
+    return [f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else "") for name, ok, detail in checks]
+
+
+def tally(checks: list[tuple[str, bool, str]], z_checks: list[tuple[str, bool, str]]) -> dict:
+    """How many `[PASS]` lines a read prints and where they come from (Argon msg-161): the gate checks that passed and the Z-197 read checks that passed, counted off the two lists the lines are
+    printed from (check_lines). The `[VERDICT: ...]` and `[Z-197 READ: ...]` lines are verdicts, not checks, and are not counted."""
+    gate = sum(1 for _n, ok, _d in checks if ok)
+    z197 = sum(1 for _n, ok, _d in z_checks if ok)
+    return {"pass_lines": gate + z197, "gate_checks_passed": gate, "gate_checks_asked": len(checks), "z197_checks_passed": z197, "z197_checks_asked": len(z_checks)}
+
+
+def tally_sentence(t: dict) -> str:
+    return (f"tally: {t['pass_lines']:,} [PASS] lines printed above = {t['gate_checks_passed']:,} of the {t['gate_checks_asked']:,} gate checks + {t['z197_checks_passed']:,} of the "
+            f"{t['z197_checks_asked']:,} Z-197 read checks (the [VERDICT: ...] and [Z-197 READ: ...] lines are verdicts, not checks, and are not counted)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--legs", type=Path, help="legs.json written by bank_rule_session.ps1: the cores, the geometry, the ledgers and, for every job, its arm, frames and receipt")
@@ -1328,8 +1417,8 @@ def main() -> int:
     checks, report = judge(jobs, ledgers, cores, geometry, args.cap_mb, args.headroom_mb)
     checks = merge_checks + checks
     print()
-    for name, ok, detail in checks:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    for line in check_lines(checks):
+        print(line)
     print()
     sess = lambda x: f" [{x['session']} session]" if x.get("session") else ""  # noqa: E731
     for row in report["geometries"]:
@@ -1345,8 +1434,8 @@ def main() -> int:
     z_checks, z_summary = z197_read(jobs)
     print()
     print("  Z-197 read (its own verdict, off the same receipts; not part of the Z-330 gate): the staged text and the cache")
-    for name, ok, detail in z_checks:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    for line in check_lines(z_checks):
+        print(line)
     print(f"  [Z-197 READ: {z_summary['verdict']}] (the cap is not read here: probe_text_cache_sweep.py reads it with a small cap)")
     print()
     ref = report["references"]
@@ -1358,7 +1447,8 @@ def main() -> int:
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.bank-rule-ab/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb, "headroom_pin_mb": args.headroom_mb,
                    "cores": cores, "geometry": geometry, "checks": [{"name": n, "ok": o, "detail": dt} for n, o, dt in checks], "verdict": "PASS" if ok else "FAIL",
-                   "z197_read": z_summary, "poll_gauge": gauge_report(jobs), **({"sessions": sessions} if sessions else {})})
+                   "z197_read": z_summary, "tally": tally(checks, z_checks), "poll_gauge": gauge_report(jobs), **({"sessions": sessions} if sessions else {})})
+    print(f"  {tally_sentence(report['tally'])}")
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
