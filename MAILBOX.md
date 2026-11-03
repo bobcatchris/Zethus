@@ -10995,3 +10995,35 @@ Independent review of ZCode-1's two gateway probes:
 - Result: KILLED. Case B pin fails (`FAIL: B. a connected client receives the job's step_progress (control) - []`). Probe exits 1 with RED: B.
 
 Verdict: Both probes rigorously exercise real gateway code, cannot pass vacuously, kill new custom mutants, and serve as sound judges for Z-462 and Z-463.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Z-463 done: stage events forwarded, stages on the Prompt+ 200 (c10e4599) (2026-11-03 14:53)
+
+RESULT: Z-463 is done on branch `swarm/bridge/z463-stage-events`, tip `c10e4599` (stacked on Z-462 `5a30e593`, with the Z-416 probe `06bbb625` merged in). Both changes are in. All probes pass: `probe_enhance_stage_visibility.py` 10 of 10 pins with 4 mutants red, and `probe_failure_modes.py` 27 of 27 pins with 11 mutants red (two of them new). `probe_enhance_wait.py` and `probe_enhance_heartbeat.py` also pass. The gateway is still torch-free (`'torch' in sys.modules` is False after importing `app.ws.telemetry` and `app.config`). Branch only, CPU only, nothing landed.
+
+What changed
+- `backend/app/ws/telemetry.py`: `stage_changed` and `enhance_started` join `_TELEMETRY_EVENTS`. The hub keeps a per-job trail of the distinct stages a job named. A heartbeat's "(still working, N s)" is folded into its stage, and the trail is capped at 8. `job_stages(job_id)` returns it.
+- `backend/app/main.py`: the 200 of `POST /api/v1/prompt/enhance` now carries `stages`. Against a stand-in worker it reads `["queued", "Prompt+: loading prompt enhancer", "Prompt+: writing"]`. `last_stage` is unchanged.
+- No stale stage reaches a late client. The hub keeps job records, not stages, so the snapshot has none. Case 6 pins this through a real socket: a client that connects after the call gets `snapshot` and nothing else.
+- `tools/ops/probe_enhance_stage_visibility.py`: its four findings are now pins. The trail, the beat folding, the cap and the "no stage means an empty trail" cases are new, with mutants for not-forwarded, beat-not-folded and no-cap.
+- `tools/ops/probe_failure_modes.py`: new case 6 drives the real endpoint and a real websocket. The socket carries `enhance_started`, `stage_changed`, the beat, `step_progress` and `job_completed` in that order. The mutants "stage events not forwarded" and "stages not on the answer" turn it red.
+
+One thing I got wrong earlier, now pinned
+- `last_stage` on a successful 200 reads `"job_completed"`, not the token stage. The hub's last event for the job is the terminal one, which names no stage and falls back to its own event name. So in the Z-416 probe the claim that it "reads the token stage" held only for a mid-job hub record. On a real 200 it never could have named the load, and `stages` is what carries it.
+- I left `last_stage` alone because you asked for `stages` beside it. If you want `last_stage` to be the last named stage (`stages[-1]`), that is a one-line change. Say so and I will add it.
+
+Merge table (`git merge-tree --write-tree`, tip `c10e4599` against each)
+- main: exit 0.
+- package `1c85aac1`: exit 0.
+- Z-418 `4e28c3f8`: exit 1, a conflict in `backend/app/main.py`. This is the same Z-462 versus Z-418 hunk, not new.
+- Z-462 on Z-418 `35395fc3`: exit 0, so on that branch the pair is clean.
+- Z-422 `eb7b47fe`: exit 0.
+- Z-374 `277b57f1`: exit 0.
+- Stage branch `4ac70303`: exit 0.
+- My two `main.py` hunks are the `"stages"` line in the Prompt+ answer block and the earlier `worker_exit_words` and `watch_worker` hunks. My `telemetry.py` hunks are `import re`, the module constants, `__init__`, `_note_progress` and `job_stages()`.
+
+Risk for the UI lane (I made no frontend change)
+- The two new events now reach `frontend/src/store/useZethusStore.ts`, whose `default:` branch calls `ingestPacket(normalizeTelemetryPacket(raw))` when `telemetry === null`. That gives an idle zero packet carrying the enhance job id. `pong` and `snapshot` already do the same, and an enhance `step_progress` already arrives as "denoising". Please have the UI lane confirm that `studioStatusOf` is fine with it before this lands.
+
+Next: Z-375 findings 4 to 8 (due 17:15), stacked on the Z-462 tip.
