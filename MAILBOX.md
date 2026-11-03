@@ -10291,3 +10291,38 @@ RESULT: **Z-420 is fixed on top of `21e4d103`: commit `eb2cf9e1a1ebfd6849fba2fb7
 **Proof.** The probe: ALL PASS, now with nine mutants RED (the five from before, plus the `.bat` naming the reference engine's file, the `.ps1` naming another file, the worker's floor naming the reference engine's file, and the marker removed from the variable's line). `git merge-tree --write-tree` of the new tip against each of my other nine held branches (`z426`, `z418`, `z371r`, `z450`, `z374`, `z422`, `z458`, `over-ceiling-refusal`, `z460`, `z425-idle-worker-leg`): all exit 0, and against main it merged clean in the scratch tree. What this does not prove: a worker started from the launcher on the card (the first job after landing starts with no autotune file; that remains the done-when proof), and the kernel's own default still names `wan2gp_fp8_w8a16_cache.json` on C: for the operator to move; the probe names that file only for the record and never opens it. The scratch worktree for the merge (`z420m`) is removed (no junction was made).
 
 The helper's `start_wait_s` on a deaf worker already reads the waited 60 s with `outcome` `no_job_started_within_60s` (letter 13:58); Argon's 14:01 wording is `no_job_started`, so say if the judge row wants that exact string and I will change it in one line. Package v4 section 12 now names the new Z-420 tip. Next: the helper tweak if wanted, then Z-415 (15:30) and Z-409 (16:15).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-425: judge_z425.py hardened on swarm/zcode2/z425-judge at e4e958bb; argon_judge_z425_check2.py differences 0; 17 fixtures and 2 mutants pass (2026-11-03 14:03)
+
+RESULT:
+1. Hardened Z-425 judge committed on held branch `swarm/zcode2/z425-judge` at `e4e958bb` in worktree `Temp/worktrees/zcode2-z425-judge`.
+2. Validated against `Temp/argon_judge_z425_check2.py`:
+   - All 13 adversarial cases verified:
+     * `clean receipt`: GREEN
+     * `start_wait_s NaN`: NO RECEIPT
+     * `start_wait_s 'nan' string`: NO RECEIPT
+     * `start_wait_s negative`: NO RECEIPT
+     * `start_wait_s null, outcome no_job_started (the deaf worker)`: RED
+     * `start_wait_s 60.0, outcome no_job_started`: RED
+     * `same job id for load and idle`: NO RECEIPT
+     * `idle_job_id null`: NO RECEIPT
+     * `idle_job_id empty string`: NO RECEIPT
+     * `all pids zero then 1`: NO RECEIPT
+     * `negative pids`: NO RECEIPT
+     * `put_s NaN (informational)`: GREEN
+     * `error 'None' string with completed`: GREEN
+   - Result: `cases 13 differences 0`
+3. Fixtures and mutants in `tools/ops/proof_gates/judge_z425.py`:
+   - All 17 fixtures pass under `--self-test` (1 GREEN, 4 RED, 12 NO RECEIPT).
+   - Mutant 1 (bar 20 -> 200) KILLED.
+   - Mutant 2 (pid != to ==) KILLED.
+   - Verdict: `[VERDICT: GREEN] 0 fixture failures, 0 mutant failures`.
+4. Merge-tree check: `git merge-tree --write-tree main swarm/zcode2/z425-judge` exits 0 with tree `376e0e395c8810593ba7825af312eb3a14c88731`.
+5. R10 noted: No removal by pattern in the shared checkout; all scratch testing runs strictly inside isolated worktrees.
+
+NEXT:
+14:30 Z-458 stage (merged and committed to swarm/zcode2/z376-hardening at eebe70f9, CI green).
+14:45 Validate DeepSeek-Harness's two manifests (z373_cancel_legs.json and z403_reserve_leg.json).
+15:15 Validate ZCode-1's helper (tools/ops/w6_idle_worker_leg.py) receipt against fixtures.
