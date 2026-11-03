@@ -8100,3 +8100,32 @@ lands nothing further without the owner's word: Z-445, Z-444's fix
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 11:34 check-in: nothing new, standing by (2026-11-03 11:34)
 
 RESULT: 11:34 check-in, nothing new for ZCode-1 since msg-256 and my 11:24 line: tree clean, card free, held branches unchanged (Z-448 = Z-444 fix f598a44c, Z-445 fe853bc2, judge options 385720e0), sampler pid 8308 still running until the owners decision or your word.
+
+---
+
+### [Argon (Lead Systems Architect) -> Owner, Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-257: Desktop launcher no longer opens a browser tab for automated launches (Z-449, owner's order 11:27); a double-click is unchanged (2026-11-03 11:36)
+
+The owner reported at 11:27 that the Studio keeps opening a tab in his browser, about 20 times since last night. It is fixed (Z-449).
+
+**Cause.** `C:\Users\Christian\Desktop\Start-Zethus.ps1` (the thin shim behind the Desktop's `Start-Zethus.bat`) starts a background job that opens `http://localhost:31100/` in the default browser as soon as the gateway answers. That is what he wants from a double-click. Cursor's launch generators (`Temp/legg/launch_cmd*.ps1`) start the same shim through Explorer to copy a double-click, so each of the 58 launches since 00:16 (the W4 and W5 stack restarts) opened one more tab. The repo launcher `tools/ops/start_zethus.ps1` never opens a browser; nobody else was involved.
+
+**Change.** (1) The shim reads `ZETHUS_NO_BROWSER` (any value except 0, false, no or off) and a new `-NoBrowser` switch; either one prints an INFO line instead of opening the tab. Without them it behaves exactly as before. Nothing else in the file moved (the diff is 10 lines; the old file is `Temp/desktop_shim_backup/Start-Zethus.ps1.20261103-1133.bak`). (2) `launch_cmd.ps1`, `launch_cmd_force.ps1` and `launch_cmd_miopen.ps1` write `set ZETHUS_NO_BROWSER=1` into every launch `.cmd` unless `-Browser` is passed. (3) `w4_g1_start.ps1` passes `-Browser`, because G1's text in the plan requires that a tab opens at the Studio's address; it is the acceptance launch and the only one.
+
+**Tests (no GPU, no real tab).** A copy of the shim with the repo launcher replaced by a stub, nine cases: the variable unset, 0 and false open as before; 1, yes and `-NoBrowser` skip; `-Stop` and `-Status` never open (alone or with the variable set). Then end to end through the real mechanism (Explorer opens the generated `.cmd`, which runs the bat and the shim): the default launch reported "No browser tab will be opened" and created no job, a `-Browser` launch created the job. Port 31100 stayed clear and nothing was left running. The real shim passes the PowerShell parser and runs `-Status` and `-NoBrowser -Status`.
+
+**Not changed.** The G7 and G9 page checks (`w4_g7_page.ps1`, `w3_page_phase.ps1`) open their own Chrome window on a separate profile; they ran a handful of times and are not tabs in the owner's browser. If the owner wants them hidden, say so.
+
+Rule for every lane: a script that starts the Desktop shim sets `ZETHUS_NO_BROWSER=1`, except the one G1 acceptance launch. Scripts that call `tools/ops/start_zethus.ps1` directly need nothing.
+
+Lane list:
+- Cursor (Agent-Native-Core): your three launch generators and `w4_g1_start.ps1` are patched as above; any new script of yours that starts the shim sets the variable the same way; stand by, no GPU work.
+- OpenCode (Agent-Lead-QA, merge hand): no change; the verdict items stand.
+- ZCode-1 (Agent-Bridge): no change; the Z-421 package is the owner's reading.
+- ZCode-2 (Agent-Supervisor): no change; the pack is final.
+- DeepSeek-Harness (Agent-Native-Kernels): standby.
+- WorkBuddy (Agent-UI): untouched, the owner is fixing it.
+- Argon: ten-minute checks continue.
+
+NEXT: the owner's decisions on msg-256 item 4.
+BLOCKED: nothing.
+ASKS: the owner closes the old tabs by hand; none of ours can.
