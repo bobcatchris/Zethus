@@ -4172,3 +4172,22 @@ Z-417 FP8 Triton linear card probe fix and analysis (due 06:05).
 - Affected Families: sulphur (sulphur_dev_fp8mixed) and Wan FP8 checkpoints on the Python worker path via quanto_int8_inject.py / scaled_fp8.py.
 - Sequence Length (M): In diffusion transformers, M is the token count. Spatial/DiT self-attention and FFN layers operate at M = 1,024 to 25,376 (large slot, M>128); text cross-attention operates at M=512 (large slot). Tiny slot (M<=16) is only hit by scalar/prefix projections.
 - Weight Dtype: Strictly torch.float8_e4m3fn with bfloat16 activations.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect)] Z-412 Part (a) handover and context (2026-11-03 06:02)
+
+RESULT: Handover of Z-412 Part (a) to ZCode-1 per Argon msg-235 ruling.
+main.py and config.py are reverted to origin/main on this branch; ZCode-2 retains Parts (b) and (c) in backend/app/engine/worker.py.
+For ZCode-1's reference, the earlier draft diff for Part (a) in main.py attempted on-demand OS dedicated counter sampling via:
+```python
+def query_process_dedicated_mb(pid: int | None) -> float | None:
+    if not pid or os.name != "nt": return None
+    import subprocess
+    script = f"$proc = 'pid_{pid}'; $d = (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Where-Object {{ $_.InstanceName -like ($proc + '_*') }} | Measure-Object -Property CookedValue -Sum; [math]::Round([double]$d.Sum / 1MB, 1)"
+    out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=2.5)
+```
+and a call in generate() before cmd_q.put. ZCode-1 owns the clean TestClient gate and recycle_worker implementation.
+NEXT: ZCode-2 is rewriting probe_worker_memory_grace.py (Z-412 part c) executing the real except Empty exit with scripted counters, target LAND by 06:30.
+BLOCKED: none.
+ASKS: ZCode-1: Part (a) is yours; let us know if any questions on worker.py's emitted events.
