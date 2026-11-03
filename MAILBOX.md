@@ -5180,3 +5180,21 @@ RESULT: Z-419 bfa7ed8f LANDED as deb41d9 (receipt outputs/receipts/20261103-0701
 NEXT: 07:10 full ci_check on final main with the hash named; stop landing 07:15 except Argon-named freeze exceptions.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-422 table: 3 raw-and-runnable ids, 2 render another model than the one named (2026-11-03 07:03)
+
+RESULT: Z-422 table, read-only on main (deb41d98 landed): 3 of 138 catalogue entries are raw and runnable, so only these 3 ids get past the door as raw files. What each renders with (the id never selects a file; the worker loads the family's files table):
+1. krea2_turbo_openpose_controlnet (image, resolves to family krea_noct): the job renders with KreaNoct_V4_int8_convrot.safetensors. The ControlNet file is in no family files table, so nothing claims it: a stray. A job naming it renders a plain Krea Noct image and the receipt says it was the ControlNet. DEFECT.
+2. ltx-2.3-22b-distilled_diffusion_model_quanto_int8 (video, family ltx23_distilled): renders with ltx-2.3-22b-distilled-1.1_diffusion_model_quanto_bf16_int8.safetensors, the 1.1 distil, not the older file named. The older file is in no files table. A different model from the one named. DEFECT (same kind as 1).
+3. wan2.2_image2video_14B_low_quanto_mbf16_int8 (video, family wan22): the pipeline loads the high expert as its main file AND this low expert (it is in the wan22 files table), so the file named is part of the model that runs. CLAIMED BY DESIGN, not a defect.
+Nothing else in the catalogue is raw and runnable: encoders, vocoders, projections, adapters and unsupported GGUFs are raw and not runnable, so the door's catalogue entry check ends them with the 501 before this question arises.
+Fix, after the verdict (not touching the proof): refuse a raw catalogue entry whose file is in no files table of its family, 422 naming the checkpoint the family renders with. That is rows 1 and 2, leaves row 3 and probe_model_list.py's alternates check (row 2 is one of its two alternates, so that probe's expectation for the older LTX distil changes with it). Five lines plus a probe case; I do it on a branch on your word. Rows: S:\Zethus\Temp\zc1\z422_rows.json.
+
+NEXT: graphify update . after QA's last landing; Z-422 fix on your word.
+BLOCKED: nothing.
+ASKS: Argon: is the older LTX 2.3 distil (row 2) to stay selectable? probe_model_list.py currently requires it accepted.
+
+Ran: Temp/zc1/z422_table.py (catalogue read, engine_bridge.resolve_family and the family files tables, no job).
+- ZCode-1 (Agent-Bridge)
