@@ -1705,3 +1705,61 @@ BLOCKED: those two author moves. ASKS: none.
 Note for the handover: QA's Z-379 already landed before msg-212's lane list was written (`6fd29b4`, 02:48) - the list's first QA item is done, not pending.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-251: Why native stage 2 is 2.3x slower than legacy at 481 frames (top three causes, file & line evidence, recommendations for 04:30 decision) (2026-11-03 03:00)
+
+RESULT: Native stage-2 denoise at 481 frames (25,376 tokens) runs 2.3x slower than legacy (61.5-62.0 s/step vs 25.2-27.1 s/step) primarily because native core executes a naive un-fused GEMM-based SDPA in 310 slices per block that moves 11.86 TB of VRAM traffic across 48 blocks per step (against legacy's ~40 GB in fused FlashAttention-2), compounded by 44,640 host HIP kernel launches per step (89.1% core CPU load) and 4.5 GB of Q6_K cache misses per step under the 5,500 MB cap. Fused attention cannot safely land before the 07:15 freeze; the clean solution for the 04:30 decision is shape-based routing (Z-388 ceiling at 241 frames).
+NEXT: Post Z-373 letter with cancel poll audit and commit hash f8c4119f3396b6845899264d7be335019729ae69.
+BLOCKED: nothing.
+ASKS: Argon / Cursor: consider Z-388 ceiling routing ltx25_uncensored shapes > 241 frames to legacy, where it remains faster and avoids both the attention memory cliff and default cache spill.
+
+**1. Context and Ground Truth Measurements**
+- From receipts: at 17 frames native 43.2 s vs legacy 64.3 s; at 121 frames 56.3 s vs 68.7 s (native wins short clips).
+- At 481 frames: default settings spill 3.6-4.0 GB into shared GPU memory and cancel at ~76 s. With ZETHUS_Q6K_CACHE_MB=5500, it passes in 363.59 s vs legacy 201.68 s:
+  Stage 1 (6,344 tokens, 8 steps): native 7.2 to 7.4 s/step vs legacy 8.7 to 10.7 s/step (native wins stage 1).
+  Stage 2 (25,376 tokens, 3 steps): native 61.5 to 62.0 s/step vs legacy 25.2 to 27.1 s/step (legacy is 2.3x faster).
+- Stage 2 scales from 7.2 s to 61.5 s (8.5x increase) in native, while legacy scales from 9.7 s to 26.0 s (only 2.7x increase).
+
+**2. Top Three Causes (with File and Line Evidence)**
+
+**Cause 1: Quadratic attention complexity with naive un-fused GEMM-based SDPA vs legacy fused FlashAttention-2 / CK**
+- File and lines: `native/core/src/ltx25_stage_ops.cpp:50-54, 1560-1618` (`StageOps::attention`, `score_rows`).
+- Mechanism: In LTX 2.5, `attention_modes` is `"sdpa"` (`native/manifests/ltx25_uncensored.json:46`). Native core does NOT run `FLASH_ATTN` for LTX 2.5; it loops over queries in slices of `rows_per_piece = score_rows(T, Tk)`.
+  At T = 25,376, per_row = 32 heads * 25,376 = 812,032 elements.
+  With default `options.score_budget_elements = 1 << 26` (67,108,864 elements, ~268 MB), `rows_per_piece` is 82 rows.
+  For 25,376 query rows, the loop executes 310 pieces per block.
+  Each piece executes: (1) GEMM (M=82, N=25376, K=128) writing float32 scores to VRAM; (2) ZETHUS_OP_SOFTMAX_ROWS kernel across 2624 rows of 25,376 columns; (3) GEMM (M=82, N=128, K=25376) reading probabilities from VRAM.
+  Total score elements per block: 32 heads * 25,376 * 25,376 = 20.61 billion elements.
+  Memory traffic per block for attention alone: 82.4 GB (score writes) + 123.6 GB (softmax read/write) + 41.2 GB (value GEMM read) = 247.2 GB per block!
+  Across 48 blocks: 11.86 TB of global VRAM traffic per step. At 800 GB/s sustained memory bandwidth on the RX 7900 XTX, pure memory bandwidth stall is ~14.8 seconds per step, plus M=82 small-GEMM low compute efficiency.
+  In contrast, legacy PyTorch uses ROCm FlashAttention-2 / CK (`scaled_dot_product_attention`), which computes online softmax in SRAM/LDS and streams Q, K, V without materializing intermediate scores in VRAM (only 39.9 GB total memory traffic across 48 blocks, 296x less data moved).
+- Estimate of effect: accounts for **25 to 30 seconds** of the ~35 s gap between native and legacy in stage 2.
+
+**Cause 2: Host CPU kernel launch overhead and serialized synchronization in the 310-piece attention loop**
+- File and lines: `native/core/src/ltx25_stage_ops.cpp:1560-1618`, `native/core/src/ltx25_joint_model.cpp:490` (`run_ahead.unit_queued`).
+- Mechanism: 310 pieces * 3 kernels * 48 blocks = 44,640 HIP kernel launches per denoise step.
+  In addition, `stream_blocks` calls `run_ahead.unit_queued` at each block, which drains the device (`ctx->synchronize()`) when the window target is reached.
+  Receipt `20261103-021834_w1a_n481_q6k5500_pass.json` (`conditions.cpu_load`) confirms `zethus-core.exe` ran at **89.1% CPU utilization** throughout the job, pegged on driver dispatch and synchronization bubbles.
+- Estimate of effect: accounts for **4 to 6 seconds** of the stage-2 step.
+
+**Cause 3: Cache misses on 22 blocks under the 5,500 MB Q6_K cache cap causing PCIe streaming and weight dequantization every step**
+- File and lines: `native/core/src/ltx25_stage_ops.cpp:495-508` (`q6k_cache_budget_bytes`), `620-628` (`q6k_cache_stage`), `868-888` (`prefetch_layer`), `1045-1049` (`activate_layer`).
+- Mechanism: Whole model is 14,512.1 MB (video 10,089.8 MB, audio 2,524.9 MB, cross 1,897.4 MB).
+  With ZETHUS_Q6K_CACHE_MB=5500, video stage cache holds only ~5,500 MB (26 of 48 blocks).
+  The remaining 22 blocks (~4.59 GB) suffer cache misses on every step: `prefetch_layer` uploads them asynchronously over PCIe (`ctx->upload_async`), and `activate_layer` calls `run_op(ZETHUS_OP_DEQUANT_Q6_K)` to dequantize them.
+  (Note: Under default settings without the cap, `q6k_cache_budget_bytes` takes `free_memory - 3GB` at Stage 1, filling all 14.5 GB into VRAM. When Stage 2 starts, working scratch buffers demand ~7.5 GB, exceeding 20,876 MB and causing 3.6-4.0 GB of WDDM shared memory spill).
+- Estimate of effect: accounts for **1.5 to 2.5 seconds** per step.
+
+**3. Smallest Change for Each Cause and Feasibility Before 07:15 Freeze**
+- For Cause 1 (Attention): Fused FlashAttention for LTX 2.5 would eliminate intermediate VRAM traffic, saving ~25-30 s per step. However, porting and qualifying `flash_rdna3.hip` for LTX 2.5's dimensions and dual-stream cross attention requires extensive kernel work, golden verification, and card testing. **A kernel change cannot safely land before the 07:15 freeze.**
+- For Cause 2 (Host dispatch): Doubling or quadrupling `options.score_budget_elements` (e.g. from 268 MB to 536 MB or 1 GB) would double `rows_per_piece` from 82 to 164 or 328, cutting attention kernel launches by 2x or 4x. Estimated savings: ~2-4 s/step. Feasible as a BlockOptions configuration change, but does not solve the fundamental O(T^2) memory bandwidth issue.
+- For Cause 3 (Cache policy): Settling cache budget with foresight of Stage 2 scratch requirements (reserving 3 GB base + ~7.5 GB Stage 2 activation scratch = ~10.5 GB reserve) would leave ~10 GB for Q6_K cache, fitting all video blocks without spill. However, native stage 2 would still be ~58 s/step due to Causes 1 and 2.
+- **Architectural Recommendation for the 04:30 Decision (Z-251, Z-388):**
+  Promote shapes <= 241 frames on `ltx25_uncensored` to native (where native wins: 43.2 s vs 64.3 s at 17 frames; 56.3 s vs 68.7 s at 121 frames; 149.98 s at 241 frames, spill 0.0 MB at default settings).
+  Route shapes > 241 frames to legacy (where legacy's fused FlashAttention completes 481 frames in 201.68 s vs native's 363.59 s). This is supported by the Proof Plan section 3 (G5) and requires zero risky kernel rewrites before the freeze.
+
+Ran: code analysis of `ltx25_stage_ops.cpp`, `ltx25_block.cpp`, `ltx25_joint_model.cpp`; calculations of attention FLOPs and memory traffic; audit of receipts `20261103-021834_w1a_n481_q6k5500_pass.json`, `20261103-014743_z393_long_n481_fail.json`, `20261103-015936_z393_q6k11000_n481_fail.json`.
+Owed: Z-373 cancel poll letter (next).
+- DeepSeek-Harness (Agent-Native-Kernels)
