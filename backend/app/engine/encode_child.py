@@ -179,7 +179,9 @@ class _SpillSampler(threading.Thread):
         self.peak_shared_mb = 0.0
         self.peak_judged_mb = 0.0
         self.peak_dedicated_mb = 0.0
-        self._stop = threading.Event()
+        # Not `_stop`: threading.Thread has a method of that name which join() calls once the thread has finished (Python 3.12), and an Event
+        # there raised "TypeError: 'Event' object is not callable" at sampler.stop(), so every cold text encode child exited 1 (2026-11-02 20:17).
+        self._halt = threading.Event()
 
     def run(self) -> None:
         """Sample, and JUDGE against the shared bar at the sampler's own cadence.
@@ -191,7 +193,8 @@ class _SpillSampler(threading.Thread):
         guard's successive-readings shape) and ends the process by name when it breaches.
         """
         import os
-        from . import rocm_pacing, shared_accounting, config
+        from . import rocm_pacing, shared_accounting
+        from .. import config                      # app/config.py: there is no app.engine.config, and the thread died here before it sampled once
 
         def _judged() -> float:
             return shared_accounting.spill_mb(
@@ -199,7 +202,7 @@ class _SpillSampler(threading.Thread):
                 rocm_pacing.pinned_registered_mb(), rocm_pacing.pinned_allocator_mb())
 
         limit = self.limit_mb if self.limit_mb is not None else float(config.VRAM_SHARED_LIMIT_MB)
-        while not self._stop.wait(self.interval):
+        while not self._halt.wait(self.interval):
             try:
                 rocm_pacing._gpu_memory_counters()
             except Exception:
@@ -229,7 +232,7 @@ class _SpillSampler(threading.Thread):
                 os._exit(BREACH_EXIT)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()
         self.join(timeout=5)
 
 

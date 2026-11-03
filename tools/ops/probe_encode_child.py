@@ -154,6 +154,68 @@ def main() -> int:
           "(worker.py:458), not a streak",
           encode_child.BREACH_STREAK == 1, f"streak {encode_child.BREACH_STREAK}")
 
+    # L-M-O-N. the child's sampler, which no probe ever ran to its end: every other check here drives a fake child. The first cold prompt on the hybrid route since
+    # the sampler landed (2026-11-02 20:17, clip 1 of the owner's four) found two defects in it: run() imported `config` from the wrong package, so the thread died on
+    # its first line and sampled nothing, and the stop flag was called `_stop`, which shadows threading.Thread._stop - Python 3.12's join() calls it for a finished
+    # thread and an Event there raises "TypeError: 'Event' object is not callable" - so the child exited 1 before it wrote its result. A lifecycle is probed from
+    # start to stop to join, with a mutant that breaks the end (Z-357).
+    import types
+    import app.engine as engine_pkg
+    fake_pacing = types.SimpleNamespace(last_process_shared_mb=0.0, last_process_dedicated_mb=123.0, _gpu_memory_counters=lambda: None,
+                                        pinned_registered_mb=lambda: 0.0, pinned_allocator_mb=lambda: 0.0)
+    fake_accounting = types.SimpleNamespace(spill_mb=lambda shared, registered, allocator: 0.0)
+    saved = {name: (sys.modules.get(f"app.engine.{name}"), getattr(engine_pkg, name, None)) for name in ("rocm_pacing", "shared_accounting")}
+
+    def lifecycle(make):
+        """start -> run -> stop() -> join, the sampler's whole life: what it raised ('' if nothing), whether its thread is still alive, and the sampler."""
+        sampler = make()
+        sampler.start()
+        time.sleep(0.4)                                   # the thread samples every 10 ms: a few dozen readings
+        raised, alive = "", False
+        try:
+            sampler.stop()
+            sampler.join(timeout=30)
+            alive = sampler.is_alive()                    # is_alive() reaches Thread._stop() too, so it belongs inside the try
+        except Exception as exc:  # noqa: BLE001
+            raised = f"{type(exc).__name__}: {exc}"
+        return raised, alive, sampler
+
+    class _OldFlag(encode_child._SpillSampler):
+        """The sampler with its old flag name put back: an Event where threading.Thread keeps a method."""
+        def __init__(self) -> None:
+            super().__init__(interval=0.01)
+            self._stop = threading.Event()
+
+    try:
+        for name, stand_in in (("rocm_pacing", fake_pacing), ("shared_accounting", fake_accounting)):
+            sys.modules[f"app.engine.{name}"] = stand_in  # the sampler reads the GPU counters through these; the stand-ins keep the probe torch-free and fast
+            setattr(engine_pkg, name, stand_in)
+        flag = getattr(encode_child._SpillSampler(interval=0.01), "_stop", None)
+        check("L. the sampler's stop flag does not shadow threading.Thread's own _stop", not isinstance(flag, threading.Event), f"_stop is {type(flag).__name__}")
+        raised, alive, sampler = lifecycle(lambda: encode_child._SpillSampler(interval=0.01))
+        check("M. the real sampler starts, stops and joins without raising, and the thread is gone", not raised and not alive,
+              raised or ("thread still alive" if alive else "started, stopped and joined"))
+        check("O. the sampler reached its loop: its own imports resolve, it took samples and kept the dedicated peak",
+              sampler.samples >= 1 and sampler.peak_dedicated_mb == 123.0, f"samples {sampler.samples}, peak dedicated {sampler.peak_dedicated_mb}")
+        mutant_raised, _, _ = lifecycle(_OldFlag)
+        if sys.version_info[:2] == (3, 12):
+            check("N. (seeded) the sampler with its old flag name put back FAILS the same lifecycle check, so the check can red",
+                  "not callable" in mutant_raised, mutant_raised or f"no error on Python {sys.version.split()[0]}")
+        else:
+            check("N. the old-flag mutant is only exercised on Python 3.12, where join() calls Thread._stop() for a finished thread (3.13 joins through a handle)",
+                  True, f"Python {sys.version.split()[0]}")
+    finally:
+        for name, (module, attribute) in saved.items():
+            if module is None:
+                sys.modules.pop(f"app.engine.{name}", None)
+            else:
+                sys.modules[f"app.engine.{name}"] = module
+            if attribute is None:
+                if hasattr(engine_pkg, name):
+                    delattr(engine_pkg, name)
+            else:
+                setattr(engine_pkg, name, attribute)
+
     # F. stop_child actually ends a live process
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     encode_child.stop_child(sleeper)
