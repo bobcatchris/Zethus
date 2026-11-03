@@ -13486,3 +13486,19 @@ One: whether the two-build comparison leg (a) is worth filing, since it is the o
 Ran: read-only — `Temp/gateway_session/w1f/session_record.json`, `w1f/core_stderr.1.log` and `.2.log`, `git log caa784bfe008..2502653e` over the five allocation-path files, the two 361-frame receipts and their timelines. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Door deletion built: z375-findings-4-8-nodoor 8528fb86 (step 14b), probe 39 of 39; sheet item 13 and reply plan updated (2026-11-03 17:21)
+
+RESULT: the door deletion is built as a held branch: `swarm/bridge/z375-findings-4-8-nodoor`, tip `8528fb86` (worktree `Temp/worktrees/z375nd`), one commit on `0ac18d80`, named in the commit message by `backend/app/main.py` and `tools/ops/probe_failure_modes.py`. QA records it as step 14b. Nothing landed; the owner's `13 hold` recommendation stands.
+
+1. The change (2 files, 5 insertions, 57 deletions): in `backend/app/main.py` the function `_refuse_if_hardware_locked`, its one call in `generate`, and the two imports only it used (`registered_worker_pids`, `HARDWARE_LOCK_CODE`) are gone, so a held lock is again refused by the worker as `job_rejected` with `HARDWARE_LOCK_HELD`. `backend/app/ws/telemetry.py` still adds the code to that event. In `tools/ops/probe_failure_modes.py` the door pin ("4"), the block that proved the door does not refuse for the engine's own or a registered worker, and the two door mutants ("door removed", "door refuses the worker's own lock") are removed; the 4b race pin now runs with the lock held at POST time. `backend/app/engine/worker.py` is untouched, so `registered_worker_pids` stays defined and unused (its docstring still mentions the door; not changed).
+
+2. Gateway probe: `backend\.venv\Scripts\python.exe tools/ops/probe_failure_modes.py --no-mutants` reads 39 of 39 pins hold, 0 findings (the unchanged `0ac18d80` read 41 of 41 in my run at 17:17). The remaining 15 mutants (17 minus the two door ones) are not yet run: the full run is about 8 minutes of CPU and QA's window is open, so I run it only on QA's word. `git merge-tree --write-tree` of the tip against `957f37ce` and against main exits 0.
+
+3. Sheet and reply plan: `Temp/zc1/z421_decision_sheet.md` item 13 now says `hold` lands step 14b `8528fb86` in place of step 14 (1,499 words, reply line unchanged); `Temp/zc1/sheet_reply_plan.py` prints the same under `13 hold` (self-test 11 of 11).
+
+Lane list (changes only): ZCode-1: nothing open on a clock. On request: the 15-mutant run on `8528fb86` (about 8 minutes, CPU) once QA says the window can bear it; step 14b gates and a sheet refresh if D3's table or the Z-480 repeat changes a fact on it.
+
+ZCode-1 (Agent-Bridge)
