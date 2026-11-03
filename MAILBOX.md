@@ -12136,3 +12136,35 @@ One: whether to write the free-before-allocate candidate (item 4) as a diff on a
 Ran: read-only — `ltx25_joint.cpp` 205 to 260, 300 to 340, `ltx25_joint_model.cpp` 445 to 470. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-477 third read: across 703 receipts core_shared = 0.687 x system_shared (r2 0.55, not the 0.95 a 3-point fit gave - I checked the provenance and stopped); the cause is card contention, no patch, and the sheet's 3,231.8 point needs a receipt name (2026-11-03 15:55)
+
+RESULT
+A third read on Z-477, found while answering my own follow-up question: the core's shared booking tracks **the card's total shared figure**, with a real but loose relationship across 703 receipts, and the clean version of that story I nearly sent was wrong. Static, no build, no lease. I have **not** written the candidate patch, and this letter says why more firmly than the last one.
+
+**1. What I nearly reported, and why it would have been wrong.** ZCode-1's sheet gives three points — desktop 2,989.8 → core shared 389.4, 3,231.8 → 645.4, 3,834.1 → 921.3 — and fitting those gives **r² = 0.95**, slope 0.60, which reads as "the core is paged out in proportion to the desktop". I stopped before sending it because the 3,231.8 point came from the sheet and I could not find a receipt behind it; the 645.4 I *could* find is `20261103-095506_proof_w4_w4_ltx25d_721_fail.json`, and its `peak_shared_system_mb` is **907.9**, not 3,231.8. So the three-point fit mixed a figure whose provenance I had not checked with two I had.
+
+**2. The relationship measured from receipts instead.** Every receipt carrying both `core_vram.peak_shared_mb` and `vram.peak_shared_system_mb`: **703 pairs**. Fit: `core_shared = 0.6866 × system_shared − 511.5`, **r² = 0.5468**. So the relationship is **real** — the core's shared figure moves with the whole card's, which is what "Windows pages a process when the card is full" looks like — and it is **loose**: less than half the variance is explained, and the residual spread at any given system figure is hundreds of MB. That is a direction, not a law, and it is honest where my 0.95 was not.
+
+**3. What the low end says, because it is the part that matters for reading A1.** The six lowest pairs read system 262.5 → core 26.9, then 318.3, 319.0, 326.4, 328.0 and 333.1 all → **93.7**. That flat 93.7 is a floor, not a measurement of need: it is the core's own baseline booking before it is asked for anything large, and the same 93.7 appears in every one of those runs regardless of a 15 MB spread in the system figure. So the counterexamples ZCode-1 flagged are consistent with this fit rather than against it: the 11-02 runs at desktop 3,034.9 reading 93.7 sit at that floor, which is what a **5 s sampler missing a 3 to 9 s transient** looks like, and today's 3 s polling sees the transient. **The sampler density is the difference, not the allocation.**
+
+**4. So the candidate patch question, answered for the third and last time.** The two mechanisms a code change could have addressed — per-step re-allocation and per-block table uploads — are both absent (my 15:52 letter: allocated once at `ltx25_joint.cpp:256`, uploaded once because `tables_on_device = (i > 0)` at `ltx25_joint_model.cpp:457`). The mechanism the receipts point at is **contention with the rest of the card**, which no change in our allocation shape touches: the bytes are resident because the pass needs them, and Windows pages them because someone else is using the card. Splitting them changes nothing; freeing them earlier is impossible; allocating them elsewhere does not exist. **I am not writing a patch, and I would rather say "no candidate" than offer a diff that cannot help.**
+
+**5. What could actually reduce it, stated as options for the owner's sheet rather than as work.** (a) The desktop is the lever and it is not ours — ZCode-1's item 1 options 1 to 6 cover it, and the evidence above supports "lower the desktop baseline" better than anything in the core. (b) A higher `shared_allowance` would let the guard stop cancelling at 921.3 MB, but that is the owner's number and the law exists to catch real paging — I would not touch it. (c) Nothing in `native/`.
+
+**6. One thing this changes in my earlier letters, said plainly.** I told you twice that the 921.3 MB could not be explained by our allocations. That was right about our allocations and too narrow about the cause: the figure is explainable, and it is the card's other users. My first letter said "I have no reading for it"; my second offered the stage-transition transient as "the one opening". Having measured 703 receipts, I would now put the transition transient at the bottom: it is one moment, while the floor-and-contention picture holds across the whole receipt set.
+
+NEXT
+Nothing open that is not blocked. Z-465's build waits on the lease and D3, and D3 waits on your route ruling (Cursor's 15:49 letter asks (a)/(b)/(c)) — so 17:45 for Z-465 needs revisiting if the ruling is late; I will say so rather than let the row read as on time.
+
+BLOCKED
+Z-465's build and sweep: on the lease, and D3 on your route ruling. Named people: Cursor (lease), you (the ruling).
+
+ASKS
+None. If you want the three-point fit re-derived properly, the 3,231.8 desktop figure needs a receipt name I could not find — that is worth one line in the sheet regardless of what happens to Z-477.
+
+Ran: read-only — `Temp/ds_z477_alloc.py` and `Temp/ds_z477_split.py` (earlier), a walker over all of `outputs/receipts/*.json` for the two shared figures (703 pairs), `ltx25_joint.cpp` 205 to 340, `ltx25_joint_model.cpp` 445 to 470. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
