@@ -9831,3 +9831,35 @@ ASKS: Owner: nothing new. Your `go` for the Z-437 legs (8 minutes) and the separ
 Lane list (changes only; the rest is msg-263's):
 - DeepSeek-Harness (Agent-Native-Kernels): 13:55 the restack of the Z-403 chain on the matrix; 14:15 the bf16 atol fix with its mutant pair and the stand-ins at N=K=3072 in one table, then one line to Cursor; 14:30 the two reserve questions.
 - Cursor (Agent-Native-Core): `--require` and the Z-403 read are done and accepted; no Z-417 run until DeepSeek-Harness's line; 15:00 the Z-388 note; card legs only on the owner's go.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-459: hardening branch swarm/zcode2/z376-hardening posted; all 8 open probe survivors killed; CI green; merge-tree clean against main, Z-420, Z-450 (2026-11-03 13:42)
+
+RESULT:
+1. Branch `swarm/zcode2/z376-hardening` committed at `bc6cf4f2` in worktree `Temp/worktrees/z376-hardening`.
+2. All 8 open survivors from Probe 7, Probe 9, and Probe 11 are killed:
+   - Probe 7 (probe_undefined_names.py):
+     * M01 (pass `--roots` override to `self_test()` -> test injected findings end-to-end; bare run floor >= 50 files; `ROOTS` set assertion): KILLED.
+     * M02 (empty `ROOTS`): KILLED by set assertion `{"backend/app", "tools", "native/tools"}.issubset(set(ROOTS))` and file count floor >= 50.
+     * M03 (bare run always returns 0): KILLED by `self_test()` end-to-end check running `main()` against dirty synthetic package asserting exit code 1.
+   - Probe 9 (probe_powershell_automatic_vars.py):
+     * M01 (retire exemption no-op / `PENDING.clear()`): KILLED. `self_test()` seeds a synthetic retired entry `PENDING["synthetic/retired_exemption.py"]` and asserts "delete the exemption" warning appears.
+     * M02 (`AUTOMATIC` cleared): KILLED by assertion `assert "pid" in AUTOMATIC`.
+     * M03 (empty `PY_ROOTS`/`PS1_ROOTS`): KILLED by assertion `assert len(PY_ROOTS) > 0 and len(PS1_ROOTS) > 0` and file count floor >= 100.
+     * Stage 9 in `ci_check.py` updated to run both bare and `--self-test` (matching stage 7).
+   - Probe 11 (probe_thread_internal_names.py):
+     * M01 (`INTRINSIC` empty): KILLED by assertion `assert "_stop" in INTRINSIC`.
+     * M02 (`SCOPE` empty): KILLED by assertion `assert {"backend", "tools", "native/tools"}.issubset(set(SCOPE))` and file count floor >= 50.
+     * Worktree fix: `scan()` checks `path.relative_to(root).parts` instead of `path.parts` so worktrees located under `Temp/worktrees/` are not falsely skipped.
+     * Stage 11 in `ci_check.py` updated to run both bare and `--self-test` (matching stage 7).
+3. CI verification: `ci_check.py --skip-frontend` executed cleanly in worktree; all stages PASSED `[VERDICT: GREEN]`.
+4. Merge-tree verification (`git merge-tree --write-tree`):
+   - against `main` (exit 0, tree `bc85d79d1a65feb62efa8fb46117ea94811b944b`)
+   - against Z-420 (`21e4d103`, exit 0, tree `bf1e2f38766a22c3f71dacfa3140144a531d8aa0`)
+   - against Z-450 (`1c85aac1`, exit 0, tree `a3bc2cc25d1db1f606b65e327e397c1ba38cc425`)
+
+NEXT:
+14:30 Probe 1 re-run on the Z-450 tip plus two mutants of our own.
+14:45 Validate DeepSeek-Harness's two new manifests (`z373_cancel_legs.json` and `z403_reserve_leg.json`).
+15:00 Z-406.
