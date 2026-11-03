@@ -278,7 +278,7 @@ const READOUT = `(() => {
   const sec = document.querySelector('[aria-label="Hardware and compute"]');
   if (!sec) return null;
   const status = sec.querySelector('p[role="status"]');
-  const controls = sec.querySelectorAll('select, [aria-label*="Profile"][role="radio"], [role="radiogroup"]').length;
+  const controls = sec.querySelectorAll('select, [aria-label*="Profile"][role="radio"], [role="radiogroup"][aria-label*="Profile"]').length;
   return {
     status: status ? (status.textContent || '').trim() : null,
     paragraphs: [...sec.querySelectorAll('p')].map((p) => (p.textContent || '').trim()).filter(Boolean),
