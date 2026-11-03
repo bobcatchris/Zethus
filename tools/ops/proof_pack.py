@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.ops.proof_gates import discover_gate_judges, make_context
+from tools.ops.proof_gates import GATE_LOAD_ERRORS, discover_gate_judges, make_context
 from tools.ops.proof_gates.context import GateContext
 
 
@@ -76,7 +76,10 @@ GATE_METADATA: list[tuple[str, str, str]] = [
 
 
 def resolve_since(since_arg: str | None, shared_root_path: Path) -> tuple[float, str]:
-    """Resolve the --since threshold timestamp and ISO string."""
+    """Resolve the --since threshold timestamp and ISO string.
+    Rule: ctx.since = freeze.json['w4_start'] when present, else freeze.json['time'].
+    If since_arg passed explicitly, that takes precedence.
+    """
     if since_arg:
         try:
             clean = since_arg.strip().replace("Z", "+00:00")
@@ -89,8 +92,9 @@ def resolve_since(since_arg: str | None, shared_root_path: Path) -> tuple[float,
     if freeze_json.is_file():
         try:
             d = json.loads(freeze_json.read_text(encoding="utf-8"))
-            if "time" in d:
-                clean = d["time"].strip().replace("Z", "+00:00")
+            time_key = "w4_start" if "w4_start" in d else "time"
+            if time_key in d:
+                clean = d[time_key].strip().replace("Z", "+00:00")
                 dt = datetime.fromisoformat(clean)
                 return dt.timestamp(), dt.isoformat()
         except Exception:
@@ -147,11 +151,36 @@ def evaluate_gates(
     judges = discover_gate_judges()
     gates: dict[str, dict] = {}
     speed_rows: list[dict] = []
+    receipts_by_name = {r.filename: r for r in ctx.receipts}
 
     for gid, name, prio in GATE_METADATA:
         # Check both "G1" and "G01" formats
         mod = judges.get(gid) or judges.get(f"G0{gid[1:]}")
-        if mod and callable(getattr(mod, "judge", None)):
+
+        # Plan B19a: Check if any module load error matches this gate
+        num_str = gid[1:]
+        load_err = None
+        for mod_name, err_txt in GATE_LOAD_ERRORS.items():
+            mn = mod_name.lower()
+            if (
+                mn.startswith((f"g{num_str}_", f"g0{num_str}_", f"gate_g{num_str}_", f"gate_g0{num_str}_"))
+                or mn in (f"g{num_str}", f"g0{num_str}", f"gate_g{num_str}", f"gate_g0{num_str}")
+            ):
+                load_err = (mod_name, err_txt)
+                break
+
+        if load_err:
+            mod_name, err_txt = load_err
+            gates[gid] = {
+                "gate": gid,
+                "name": name,
+                "priority": prio,
+                "verdict": "JUDGE FAILED TO LOAD",
+                "criteria": [],
+                "detail": f"JUDGE FAILED TO LOAD: {mod_name} import error: {err_txt}",
+                "receipt": None,
+            }
+        elif mod and callable(getattr(mod, "judge", None)):
             try:
                 res = mod.judge(ctx)
                 gates[gid] = res
@@ -178,6 +207,14 @@ def evaluate_gates(
                 "detail": f"{name}: Judge module not yet landed on main",
                 "receipt": None,
             }
+
+        # Ensure all criteria have tag populated if receipt is present
+        if gid in gates:
+            for c in gates[gid].get("criteria", []):
+                if c.get("receipt") and not c.get("tag"):
+                    r_obj = receipts_by_name.get(c["receipt"])
+                    if r_obj and r_obj.tag:
+                        c["tag"] = r_obj.tag
 
     return gates, speed_rows
 
@@ -245,14 +282,15 @@ def render_markdown(pack: dict) -> str:
         lines.extend([
             "",
             "## Gate Criteria Readouts",
-            "| Gate | Criterion | Bar | Read Value | Verdict | Receipt |",
-            "|---|---|---|---|---|---|",
+            "| Gate | Criterion | Bar | Read Value | Verdict | Tag | Receipt |",
+            "|---|---|---|---|---|---|---|",
         ])
         for gid, g in pack["gates"].items():
             for c in g.get("criteria", []):
                 rcpt = f"`{c['receipt']}`" if c.get("receipt") else "-"
+                tag = f"`{c['tag']}`" if c.get("tag") else "-"
                 val = c.get("value") or "-"
-                lines.append(f"| {gid} | {c['name']} | `{c['bar']}` | {val} | **{c['verdict']}** | {rcpt} |")
+                lines.append(f"| {gid} | {c['name']} | `{c['bar']}` | {val} | **{c['verdict']}** | {tag} | {rcpt} |")
 
     if pack.get("speed_table"):
         lines.extend([
@@ -283,6 +321,13 @@ def main() -> int:
     )
     md = render_markdown(pack)
     print(md)
+
+    # Plan B19a: Exit non-zero if any judge failed to load
+    failed_loads = [
+        g for g in pack["gates"].values() if g.get("verdict") == "JUDGE FAILED TO LOAD"
+    ]
+    if failed_loads or GATE_LOAD_ERRORS:
+        return 1
     return 0
 
 

@@ -67,11 +67,20 @@ class Receipt:
     after_since: bool
     schema: str = ""
     outcome: str = ""
+    tag: str = ""
 
     @property
     def is_w4(self) -> bool:
-        """Alias for after_since."""
-        return self.after_since
+        """True if written at or after since AND not tagged as a rehearsal receipt."""
+        if not self.after_since:
+            return False
+        # Rehearsal receipts (w3c, w3d, w3, w2, w1, etc.) can never be read as W4
+        tag_lower = (self.tag or "").lower()
+        fn_lower = self.filename.lower()
+        for prefix in ("w3c", "w3d", "w3", "w2", "w1", "rehearsal"):
+            if tag_lower.startswith(prefix) or f"{prefix}_" in fn_lower or f"_{prefix}_" in fn_lower:
+                return False
+        return True
 
     @property
     def is_failed(self) -> bool:
@@ -96,6 +105,7 @@ class Criterion:
     verdict: str  # "GREEN" | "RED" | "NO RECEIPT"
     receipt: str | None = None
     detail: str = ""
+    tag: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -105,6 +115,7 @@ class Criterion:
             "verdict": self.verdict,
             "receipt": self.receipt,
             "detail": self.detail,
+            "tag": self.tag,
         }
 
 
@@ -157,10 +168,28 @@ class GateContext:
     since_iso: str
     shared_root: Path
     machine_facts: dict = field(default_factory=dict)
+    console_log: Path | None = None
+    console_logs: list[Path] = field(default_factory=list)
+    console_log_entries: list[tuple[str, Path]] = field(default_factory=list)
 
     def w4_receipts(self) -> list[Receipt]:
-        """Returns only receipts written at or after since."""
-        return [r for r in self.receipts if r.after_since]
+        """Returns only receipts written at or after since and not marked as rehearsal."""
+        return [r for r in self.receipts if r.is_w4]
+
+    def get_console_log_paths(self) -> list[Path]:
+        """Returns every console log path listed in Temp/proof/w4_console_path.txt in order.
+        If w4_console_path.txt does not exist, falls back to [self.console_log] if set.
+        """
+        if self.console_logs:
+            return self.console_logs
+        if self.console_log:
+            return [self.console_log]
+        return []
+
+    def first_console_log(self) -> Path | None:
+        """G1 reads the first launch's log."""
+        logs = self.get_console_log_paths()
+        return logs[0] if logs else None
 
     def find_receipts(
         self,
@@ -174,7 +203,7 @@ class GateContext:
         for r in pool:
             if schema and schema not in r.schema:
                 continue
-            if tag and r.data.get("tag") != tag:
+            if tag and r.tag != tag and r.data.get("tag") != tag:
                 continue
             matches.append(r)
         return matches
@@ -185,6 +214,7 @@ def make_context(
     since: float | datetime | str,
     shared_root: Path,
     machine_facts: dict | None = None,
+    console_log: Path | str | None = None,
 ) -> GateContext:
     """Build a GateContext from a list of receipt files or synthetic dicts."""
     # Normalize since to float timestamp and ISO string
@@ -234,6 +264,15 @@ def make_context(
         schema = str(data.get("schema") or data.get("receipt") or "")
         outcome = str(data.get("outcome") or data.get("verdict") or "")
 
+        # Extract tag
+        tag = str(data.get("tag") or data.get("request", {}).get("tag") or "")
+        if not tag:
+            m = re.match(r"^\d{8}[-_]\d{6}_(.*?)(?:_(?:pass|fail))?\.json$", filename)
+            if m:
+                tag = m.group(1)
+            else:
+                tag = Path(filename).stem
+
         parsed_receipts.append(
             Receipt(
                 path=path,
@@ -244,11 +283,55 @@ def make_context(
                 after_since=after_since,
                 schema=schema,
                 outcome=outcome,
+                tag=tag,
             )
         )
 
     # Sort receipts chronologically by timestamp
     parsed_receipts.sort(key=lambda r: r.timestamp)
+
+    # Resolve console logs (Plan B19b / Argon 07:42):
+    # Temp/proof/w4_console_path.txt (append-only, one line per launch: time, path), in order.
+    # freeze.json console_log is only the sweep stack's last log.
+    console_log_entries: list[tuple[str, Path]] = []
+    cpath_file = shared_root / "Temp" / "proof" / "w4_console_path.txt"
+    if cpath_file.is_file():
+        try:
+            for raw_line in cpath_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "," in line:
+                    t_str, p_str = line.split(",", 1)
+                    t_str, p_str = t_str.strip(), p_str.strip()
+                else:
+                    t_str = ""
+                    p_str = line
+                cp = Path(p_str)
+                full_cp = cp if cp.is_absolute() else shared_root / cp
+                console_log_entries.append((t_str, full_cp))
+        except Exception:
+            pass
+
+    resolved_console_logs = [p for _, p in console_log_entries]
+
+    # Resolve console_log if not passed
+    resolved_console_log: Path | None = None
+    if console_log is not None:
+        c_p = Path(console_log)
+        resolved_console_log = c_p if c_p.is_absolute() else shared_root / c_p
+    elif resolved_console_logs:
+        resolved_console_log = resolved_console_logs[-1]
+    else:
+        freeze_p = shared_root / "Temp" / "proof" / "freeze.json"
+        if freeze_p.is_file():
+            try:
+                fdata = json.loads(freeze_p.read_text(encoding="utf-8"))
+                if "console_log" in fdata and fdata["console_log"]:
+                    c_p = Path(fdata["console_log"])
+                    resolved_console_log = c_p if c_p.is_absolute() else shared_root / c_p
+            except Exception:
+                pass
 
     return GateContext(
         receipts=parsed_receipts,
@@ -256,4 +339,7 @@ def make_context(
         since_iso=since_iso,
         shared_root=shared_root,
         machine_facts=machine_facts or {},
+        console_log=resolved_console_log,
+        console_logs=resolved_console_logs,
+        console_log_entries=console_log_entries,
     )

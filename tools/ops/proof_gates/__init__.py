@@ -20,10 +20,19 @@ from .context import (
 )
 
 GATE_JUDGES: dict[str, Any] = {}
+GATE_LOAD_ERRORS: dict[str, str] = {}
 
 
-def discover_gate_judges() -> dict[str, Any]:
-    """Dynamically discover all gate judge modules in proof_gates."""
+def discover_gate_judges(clear_errors: bool = False) -> dict[str, Any]:
+    """Dynamically discover all gate judge modules in proof_gates.
+
+    Plan B19a: Import errors are NOT swallowed. Any failed module import
+    is recorded in GATE_LOAD_ERRORS with its error text.
+    """
+    global GATE_LOAD_ERRORS
+    if clear_errors:
+        GATE_LOAD_ERRORS.clear()
+
     package_dir = Path(__file__).resolve().parent
     judges = {}
 
@@ -43,7 +52,8 @@ def discover_gate_judges() -> dict[str, Any]:
                 elif gate_id.upper().startswith("G") and len(gate_id) == 2:
                     judges[f"G0{gate_id[1]}"] = mod
         except Exception as exc:
-            pass
+            # Plan B19a: record module import failure
+            GATE_LOAD_ERRORS[module_name] = f"{type(exc).__name__}: {exc}"
 
     return judges
 
@@ -59,5 +69,6 @@ __all__ = [
     "compute_gate_verdict",
     "make_context",
     "GATE_JUDGES",
+    "GATE_LOAD_ERRORS",
     "discover_gate_judges",
 ]

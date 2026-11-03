@@ -96,6 +96,7 @@ def judge(ctx: GateContext) -> dict:
                 verdict="RED",
                 receipt=rcpt.filename,
                 detail=f"Receipt failed execution: {err_msg}",
+                tag=rcpt.tag,
             )
         )
         verdict = compute_gate_verdict(criteria)
@@ -120,6 +121,7 @@ def judge(ctx: GateContext) -> dict:
             verdict="GREEN" if c1_ok else "RED",
             receipt=rcpt.filename,
             detail="Core engine successfully reached ready state",
+            tag=rcpt.tag,
         )
     )
 
@@ -135,6 +137,7 @@ def judge(ctx: GateContext) -> dict:
             verdict="GREEN" if c2_ok else "RED",
             receipt=rcpt.filename,
             detail=f"Denoising step count {steps} within maximum allowed 20",
+            tag=rcpt.tag,
         )
     )
 
@@ -150,6 +153,7 @@ def judge(ctx: GateContext) -> dict:
             verdict="GREEN" if c3_ok else "RED",
             receipt=rcpt.filename,
             detail="Zero shared memory spill observed throughout execution",
+            tag=rcpt.tag,
         )
     )
 
@@ -257,5 +261,24 @@ FIXTURES: list[dict[str, Any]] = [
         ],
         "expected_verdict": "RED",
         "description": "Receipt filename says pass but outcome is job_failed",
+    },
+    # 6. NO RECEIPT: Rehearsal-tagged receipt newer than freeze must NEVER be read as W4
+    {
+        "name": "rehearsal_tagged_newer_than_freeze",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {
+                "filename": "20261103-080000_w3c_sample_pass.json",
+                "tag": "w3c_sample",
+                "created": "2026-11-03T08:00:00Z",
+                "schema": "zethus.sample/v1",
+                "outcome": "job_completed",
+                "engine_ready": True,
+                "request": {"steps": 16},
+                "vram": {"peak_shared_spill_mb": 0.0},
+            }
+        ],
+        "expected_verdict": "NO RECEIPT",
+        "description": "Rehearsal-tagged receipt (w3c) newer than freeze timestamp -> NO RECEIPT",
     },
 ]

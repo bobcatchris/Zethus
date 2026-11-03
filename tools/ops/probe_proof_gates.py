@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.ops.proof_gates.context import GateContext, make_context
-from tools.ops.proof_gates import discover_gate_judges
+from tools.ops.proof_gates import GATE_LOAD_ERRORS, discover_gate_judges
 
 
 def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
@@ -161,15 +161,47 @@ def run_self_test(verbose: bool = True) -> int:
 
     passed, failed = run_fixtures_for_module(ByNameMutantJudge, verbose=False)
     # The mutant MUST fail these fixtures (failed == 2)
-    if failed == 2:
-        if verbose:
-            print("  [PASS] Naive by-name mutant successfully caught as RED (2/2 fixture failures detected)")
-            print("\n[self-test] ALL PASSED")
-        return 0
-    else:
+    if failed != 2:
         if verbose:
             print(f"  [FAIL] Harness failed to catch mutant: passed={passed}, failed={failed} (expected 2 failures)")
         return 1
+    elif verbose:
+        print("  [PASS] Naive by-name mutant successfully caught as RED (2/2 fixture failures detected)")
+
+    # Plan B19a fixture: Deliberately broken judge module must turn run red
+    class BrokenJudgeFixture:
+        GATE = "GBROKEN"
+        NAME = "Broken Judge Module"
+        PRIORITY = "P0"
+        judge = None  # Missing callable judge
+        FIXTURES = [{"name": "broken_mod_fixture", "since": 0.0, "receipts": [], "expected_verdict": "NO RECEIPT"}]
+
+    _, f_broken = run_fixtures_for_module(BrokenJudgeFixture, verbose=False)
+    if f_broken == 0:
+        if verbose:
+            print("  [FAIL] Harness failed to catch broken judge module as RED/FAIL")
+        return 1
+    elif verbose:
+        print("  [PASS] Deliberately broken module successfully turns run red (caught as FAIL)")
+
+    # Plan B19a: Verify evaluate_gates converts import error into JUDGE FAILED TO LOAD
+    from tools.ops.proof_pack import evaluate_gates
+    GATE_LOAD_ERRORS["g01_broken_sample"] = "SyntaxError: invalid syntax"
+    try:
+        test_gates, _ = evaluate_gates(receipt_files=[], machine_facts={}, since=0.0)
+        g1_res = test_gates.get("G1", {})
+        if g1_res.get("verdict") != "JUDGE FAILED TO LOAD":
+            if verbose:
+                print(f"  [FAIL] evaluate_gates did not mark broken module as JUDGE FAILED TO LOAD: {g1_res.get('verdict')}")
+            return 1
+        elif verbose:
+            print("  [PASS] evaluate_gates correctly marks broken module gate as JUDGE FAILED TO LOAD")
+    finally:
+        GATE_LOAD_ERRORS.pop("g01_broken_sample", None)
+
+    if verbose:
+        print("\n[self-test] ALL PASSED")
+    return 0
 
 
 def main() -> int:
@@ -182,7 +214,18 @@ def main() -> int:
         return run_self_test(verbose=True)
 
     judges = discover_gate_judges()
-    if not judges:
+
+    total_passed = 0
+    total_failed = 0
+
+    # Plan B19a: Check for judge module load failures
+    if GATE_LOAD_ERRORS:
+        print("\n=== Judge Module Load Failures (Plan B19a) ===")
+        for mod_name, err in sorted(GATE_LOAD_ERRORS.items()):
+            print(f"  [FAIL] Module '{mod_name}' JUDGE FAILED TO LOAD: {err}")
+        total_failed += len(GATE_LOAD_ERRORS)
+
+    if not judges and not GATE_LOAD_ERRORS:
         print("ERROR: No proof gate judges discovered in tools/ops/proof_gates/")
         return 1
 
@@ -203,10 +246,7 @@ def main() -> int:
             print(f"ERROR: Unknown gate '{args.gate}'. Discovered gates: {', '.join(sorted(judges.keys()))}")
             return 1
 
-    total_passed = 0
-    total_failed = 0
-
-    print(f"=== Running Proof Gate Fixtures for {len(modules_to_test)} gate(s) ===")
+    print(f"=== Running Proof Gate Fixtures for {len(modules_to_test)} gate(s) ===\n")
     for g_id, mod in modules_to_test.items():
         p, f = run_fixtures_for_module(mod, verbose=True)
         total_passed += p
