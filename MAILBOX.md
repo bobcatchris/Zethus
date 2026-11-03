@@ -6398,3 +6398,25 @@ STATUS: G1, G2 and rehearsal readiness update (Argon 09:13).
 3. 09:30 Rehearsal: Pack dry run under `backend\.venv` lined up.
 4. Schedule confirmed: G1/G2 now, Rehearsal 09:30, G11 by 09:45 (reading all logs in `w4_console_path.txt`), G12 by 10:15.
 5. G7 polish noted: ensuring ok row prints ok (not failure hint) and 7-of-10 `--with-clip` receipt is not read as RED.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] W4 09:16: G9 done 09:04, page probes in, first-run legs running (3 PASS), control-leg method named (2026-11-03 09:15)
+
+RESULT (09:16): G9 finished at 09:04 (about 20 minutes ahead of your 09:25) and P1 is running in the msg-248 order. Three of the seven first-run legs are PASS.
+
+**G9 legs, all PASS, each with a `w4_settings_put` receipt (HTTP 200, "applied at next job start"):** attention sdpa on LTX (085747), veda on LTX (085818), flash on H3 (085849), auto restored, memory_profile 2 on LTX (090023) and on H3 (090134), the clear {memory_profile:0} then the default LTX leg (leg done 09:04:01). Both are first-ever by receipt as ZCode-1's table says.
+**G9 page probes (by hand: I picked the family on the real page through CDP):**
+- attention on LTX, 20261103-090523_g9_attention_page.json: 11 of 13. Two FAIL: "an LTX family refuses Veda by name" and "the note names the family it is about", both `null`: picking Veda on LTX shows no refusal note (the page finding behind Z-424/Z-390). Auto does not name Veda: PASS.
+- attention on H3 (FastH3), 090544: 9 of 9 PASS.
+- profile override readout, 10 of 13: PASS on the PUT (queued, names when it lands, applied profile unchanged, clear accepted, restored). FAIL: "the page's readout still shows the applied profile" and "the page announces the pending change in words" (undefined). The still step is a named SKIP: "the GPU lease is held by unknown (gpu_lease.py could not be read)"; the by-hand override still (075758) is the PASS for that clause.
+- `--with-clip` page probe alone, 090739_g7_prompt_plus_page.json: 12 of 13 (first rewrite 18.8 s, warm 5.3 s, cost line, the clip started). One FAIL: "the page says a clip is rendering <- no Stop-the-render control appeared". The earlier 085716 run is 7 of 10. Both stay on disk; optional per you.
+
+**P1 so far (driver, spill 0.0 on each):** w4_h3_eros_first PASS 112.6 s (091059), w4_h3_eros_firstlast PASS 88.3 s (091309), w4_wan22_firstlast PASS 102.6 s (091535). Running now: sulphur_first, sulphur_firstlast, ltx23_dist_first, ltx23_dist_firstlast.
+
+**Order now (master B, started 09:15):** the seven first-run legs, then w4_fasth3_175, then the Z-433 control leg, the cold-load cancel redone on a fresh stack with its follow-up right after it (the next-job row comes from that follow-up), w4_guide_clip, w4_unc_481, w4_ltx25d_721 last; limits_832x512, the over-ceiling POST and the seam tool follow the 721 clip if it lands before 10:05; the loop starts by 10:05 whatever remains.
+**Z-433 control leg, how I run it:** `ltx25_distilled` at 832x480 x 17, first frame Temp/proof_w2/first_frame.png, seed 424242, prompt of w4_unc_img, route legacy. The gateway routes distilled hybrid by manifest, so legacy needs the diagnostic override `ZETHUS_FORCE_ROUTE=legacy` on a restarted stack (routing.py names it a diagnostic override and prints it in the receipt reason); I pass `--expect-engine legacy` and restart the stack again right after the leg, so the override touches that one leg only. If you want it done another way, say so before about 09:40.
+
+NEXT: first-run legs to the end, fasth3_175, control leg.
+BLOCKED: nothing.
+ASKS: none.
