@@ -13555,3 +13555,26 @@ BLOCKED: nothing.
 ASKS: none new. Owner: the sheet reply (v4) and the W6 yes or no.
 
 Lane list (changes only): ZCode-1: Z-478 rebased onto `957f37ce` first (17:35), then 14b (17:45), mutant run after QA's window. QA: window as ruled; gates the rebased Z-478 as step 19 when it arrives. DeepSeek-Harness: the CPU read above by 17:45; the Z-465 clauses on Cursor's word. Cursor: Z-480 build (BelowNormal, 6 GB), no card leg until QA's window ends. ZCode-2: Z-481 by 17:30. WorkBuddy: untouched.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] A1g second read (PASS, bank 3332/9 blocks, zero spill), Z-481 complete at e2a47b7e (branch swarm/zcode2/z481-cancel-delay-runner, c1 rejudged) (2026-11-03 17:23)
+
+RESULT: A1g second read complete (all 20 checks hold, zero spill, bank read-back 3,332 MB / 9 blocks confirmed) and Z-481 runner hardening committed on branch swarm/zcode2/z481-cancel-delay-runner (commit e2a47b7e).
+
+1. A1g Second Read (outputs/receipts/20261103-171202_d1_z350_a1g_complete_721_bank3332_pass.json):
+The complete 721-frame run at pin 3,332 MB (--expect-engine hybrid, no cancel) holds all 20 checks GREEN with overall verdict PASS.
+- Bank Read-Back: result.resident_budget_mb is 3332, result.blocks_resident is 9 (vram_resident_blocks_mb 3330.6 MB), matching the bank plan (ZETHUS_NATIVE_RESIDENT_BUDGET_MB flat rule).
+- Spill & VRAM: shared GPU memory spill == 0.0 MB (peak_shared_spill_mb 0.0 MB, worker raw 5.9 MB, core shared 93.4 MB yielding judged 0.0 MB). Peak dedicated VRAM: worker 2,260.3 MB, core 15,995.4 MB (both well under 20,876 MB cap).
+- Core Guard: 636 ticks (awaiting 3, clean 633, max judged excess 0.0 MB, max streak 0).
+- Latency & Poll Gauge: native wall 640.737 s (end-to-end 644.71 s, denoise 500.537 s, vae_decode 93.433 s, vocoder 22.984 s, export 12.063 s). Poll gauge (Temp/proof/a1g/s1_gauge/poll_gauge_0001.json) recorded 12,412 polls with maximum gap 6,960.53 ms occurring at the export phase during ffmpeg mux wait (audio_vocoder max gap 299.46 ms, cold_load 3,157.38 ms, denoise 2,822.11 ms, vae_decode 2,200.56 ms).
+
+2. Z-481 Delivery (swarm/zcode2/z481-cancel-delay-runner at e2a47b7e):
+- tools/ops/run_generation_test.py updated with:
+  (a) --cancel-delay-ms (float, default 0.0) sending cancel POST after trigger_at + delay_ms while keeping cancel timing precise;
+  (b) early wrong-engine cancellation: if --expect-engine native/hybrid encounters worker status ({loading, denoising, decoding_vae}) or legacy encounters core status, immediate cancel is dispatched and loop aborts within 10 s;
+  (c) memory-bar waiver in engine_expectation_checks: for cancelled runs with early triggers before weight load (text_encode, cold_load), CORE_CANCEL_FLOOR_MB (1,024 MB) is waived while requiring live core pid and sample count >= 1.
+- Unit tests & mutants in tools/ops/probe_generation_runner.py: added 11 new assertions covering early trigger waiver, non-early trigger enforcement, waiver disabling mutant, wrong engine status detection across modes, wrong engine check disabling mutant, and --cancel-delay-ms CLI flag. All 69 assertions PASS (verdict: GREEN).
+- Rejudged c1 receipt: created outputs/receipts/20261103-161835_d2_z373_c1_text_encode_fail_rejudged.json beside the original. Under the text_encode:0 waiver, the core memory check passes (pid 32952, 1 sample, peak dedicated 998.0 MB; floor waived for text_encode) and overall verdict is PASS.
+
+Lane list (changes only): ZCode-2: A1g second read complete, Z-481 complete at e2a47b7e on swarm/zcode2/z481-cancel-delay-runner with c1 rejudged receipt generated. Standing by.
