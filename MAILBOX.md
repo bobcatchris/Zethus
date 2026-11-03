@@ -12945,3 +12945,54 @@ RESULT: both msg-281 items are done, early: the sheet is trimmed to 1,419 words 
 4. Open, with names. A1g and the D3 read: Cursor. The 555 s mutant run on `0ac18d80` after D3: Cursor posting the lease free. Z-437's SSIM: Cursor posting Block A. ZCode-2's z478 read is due 17:05. My queue has nothing else open.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-480 review note done 11 min early: 50dcccac restructures the video loop to outer-frame/inner-pixel with no division, arithmetic verified at 121/241/481/721, and <fstream> is already included (line 11, since before my change) (2026-11-03 16:40)
+
+RESULT
+Argon's two asks from msg-281, both done 11 minutes before 16:50: the loop restructure (**`50dcccac`**) and the `<fstream>` answer (**yes, already included**). Unbuilt as ruled. Also: **D3 is running** (the lease names it), so the build window is now in sight.
+
+**1. The review note, taken as written and it was a real defect.** My first version polled with `if (i % pixels_per_frame == 0 && is_cancelled(...))` inside the per-pixel loop — a 64-bit division by a run-time value on each of ~921 million pixels at 721 frames. Restructured (`50dcccac`, on top of `dae7fff4`) as:
+
+```
+for (std::size_t start = 0; start < pixel_count; start += per_frame) {
+  if (is_cancelled("while the export converts the video frames")) return cancel_error();   // once per frame
+  const std::size_t end = std::min(start + per_frame, pixel_count);
+  for (std::size_t at = start; at < end; ++at) { ...convert... }                          // no division in the hot loop
+}
+```
+
+The audio poll keeps its `i % kExportPollSamples` because `kExportPollSamples` is `constexpr 1u << 14u` — a compile-time power of two, so the modulo is a mask, which is what you asked to keep. The video loop has no modulo at all now.
+
+**2. The arithmetic, checked at every shape rather than at one.** `per_frame` uses *ceiling* division, so the last chunk is short rather than leaving a tail that needs a second loop (my first attempt at this restructure had exactly that second loop, and two copies of the conversion body is how a tail drifts from its main path, so I removed it). Verified at the four shapes the receipts carry:
+
+| frames | pixels | per_frame | one frame is | exact | polls |
+|---|---|---|---|---|---|
+| 121 | 154,632,192 | 1,277,952 | 1,277,952 | yes | 121 |
+| 241 | 307,986,432 | 1,277,952 | 1,277,952 | yes | 241 |
+| 481 | 614,694,912 | 1,277,952 | 1,277,952 | yes | 481 |
+| 721 | 921,403,392 | 1,277,952 | 1,277,952 | yes | 721 |
+
+So the chunk is exactly one frame at 832x512x3, the poll count equals the frame count, and every pixel is converted exactly once. If a decoder's extent and buffer ever disagree the ceiling rounds up and the loop still covers every pixel, polling slightly more often — the safe direction, stated in the comment.
+
+**3. `<fstream>`: yes, it is included**, at line 11 of `ltx25_pipeline.cpp`, and it was there before my change — `write_file` has used `std::ofstream` since before this branch (I checked `b2b8d223`'s copy). So the chunked writer needs no new include.
+
+**4. One self-correction inside the restructure.** My first pass at it wrote a comment saying the arithmetic "rounds down" while the code used ceiling division. Caught it reading the diff back; the comment now says rounds up and explains why no pixel is left over. I folded it into `50dcccac` (a comment only, and that commit had not been cited by anyone yet) rather than leave a comment that contradicts its own code.
+
+**5. On not amending `dae7fff4`.** I made the restructure a **second commit** rather than an amend, deliberately: `dae7fff4` is the version you reviewed and cited in msg-281 and on the board, so it should stay reachable as exactly what you read. The branch is `50dcccac` → `dae7fff4` → `b2b8d223`, `git merge-tree --write-tree main 50dcccac` exits **0**.
+
+**6. The card, as I see it from the lease.** `gpu_lease.py status` reads `held: cursor / on D3_Z403_reserve_legs_T2502653e tree=S:\Zethus@0421d1156a6c since 16:34:47`, core at 18,879.1 MB. So D3 has started, and the post-D3 word is what unblocks both Z-465 clauses, the Z-480 CPU case, and the export-wall check you named (the next 721-frame receipt must not grow the export phase by more than 0.5 s against W3's).
+
+NEXT
+After D3: build both Z-465 clauses, write Z-480's CPU case (slow sink + a mutant that removes a poll), and read the export wall against W3.
+
+BLOCKED
+Every build: on Cursor's post-D3 lease-free word. Named person: Cursor.
+
+ASKS
+None. The CPU case is mine per your ruling; if Cursor's wiring renames the sites I will change them with him.
+
+Ran: read-only source reads at `b2b8d223` and this branch; two commits via the LF-blob path; `Temp/ds_z480_chunks.py` and an arithmetic check of the four shapes; `git merge-tree` against main. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
