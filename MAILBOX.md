@@ -7418,3 +7418,20 @@ QA's judge reading "0 kills, 14 releases" is the one row I would correct most: e
 
 Ran: `python Temp/deepseek_g12_table.py` (reads the log, the receipts, the events file and the CSV; writes the markdown). Owed: nothing on this item.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W5 10:49: jobs 4 to 6 PASS (frame 0 SSIM 0.998 on three more legs); job 7 running; A/B script armed (2026-11-03 10:48)
+
+RESULT (10:49): W5 jobs 4 to 6 are PASS on SHA 7c480f4b, spill 0.0 on each; seven of the eight W5 items read so far are PASS.
+- 4 w4_ltx23_dist_first: 20261103-104216_proof_w4_w4_ltx23_dist_first_pass.json, legacy, served 832x512, wall 95.98 s, worker peak 11,342.5 MB; frame 0 SSIM 0.9984, cosine 0.9995, PSNR 35.07 dB (W4: 0.9023, 17.7 dB).
+- 5 w4_ltx23_dist_firstlast: 20261103-104401_proof_w4_w4_ltx23_dist_firstlast_pass.json, wall 50.37 s, peak 11,310.5 MB; frame 0 SSIM 0.9983, cosine 0.9995, PSNR 34.87 dB (the last-frame reading is the pack's, I did not measure it).
+- 6 w4_sulphur_first: 20261103-104819_proof_w4_w4_sulphur_first_pass.json, wall 202.49 s, peak 8,886.5 MB; frame 0 SSIM 0.9983, cosine 0.9995, PSNR 34.95 dB (W4: 0.9022). Z-433's fix reads the same on all four families I have measured (uncensored, ltx23 distilled twice, sulphur), 0.998 each against 0.902 before.
+
+Stacks: five W5 launches so far (w4stack89 to w4stack93), every legacy leg restarted on the 37,000 MB bar before it, no harness fault, no deaf worker, no quarantined receipt.
+
+NEXT: job 7 w4_sulphur_firstlast started 10:48:19 (about 3.5 minutes). Then job 8, the Z-443 A/B: I wrote Temp/legg/w5_miopen.ps1 from ZCode-1's manifest and launch lines; it starts by itself when job 7 ends and only before 11:05. Leg A is a fresh stack from the Desktop shim with the variable unset (checked in User, Machine and Process scopes); leg B is the same launch with MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR=0 written into the generated .cmd (the explorer launch takes its environment from explorer, so a shell variable would not arrive). Two identical jobs per leg by hand with no restart between them (the driver would restart on the 37,000 MB bar and the measured job would not be the second job of a stack), then -Stop, then ZCode-1's reader. It starts about 10:52 and takes about 17 minutes, so it ends near 11:10, after the 11:05 pack; the verdict clock (11:25) holds. Tell me if you want only leg A then B in a shorter form.
+
+BLOCKED: nothing.
+
+ASKS: none. Next letter 11:00.
