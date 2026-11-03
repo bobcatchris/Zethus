@@ -177,8 +177,6 @@ if ($gitCommon) {
 }
 if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
 if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
-# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
-[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }
@@ -264,7 +262,7 @@ if ($freeRamGb -lt $MinFreeRamGb) { "not enough free host RAM; whoever holds it 
 # the per-run stamp: a reused tag must never show another run's logs
 ([ordered]@{ tag = $Tag; head = (git -C $root rev-parse HEAD); dir = $log; started = (Get-Date).ToUniversalTime().ToString('o'); host = $env:COMPUTERNAME; pid = $PID } |
     ConvertTo-Json) | Set-Content -Path (Join-Path $log 'run_stamp.json') -Encoding utf8
-@{ tag = $Tag; default_budget_mb = $lowerBudget; product_default_mb = $defaultBudget; baseline_pinned_mb = $BaselineMb; raised_budget_mb = $RaisedMb; warmups = $Warmups; measured = $Measured; model = $Model; resolution = $size; frames = $frames
+@{ python = $py; tag = $Tag; default_budget_mb = $lowerBudget; product_default_mb = $defaultBudget; baseline_pinned_mb = $BaselineMb; raised_budget_mb = $RaisedMb; warmups = $Warmups; measured = $Measured; model = $Model; resolution = $size; frames = $frames
    steps = $steps; seed = $seed; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir; core_freshness_exit = $freshExit; bin = $bin; free_ram_gb = $freeRamGb
    started = (Get-Date -Format 'o') } | ConvertTo-Json | Out-File "$log\session_info.json"
 

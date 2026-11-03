@@ -39,9 +39,6 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 Set-Location $root
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
-# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
-[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 # The shared checkout: the one place the card's lease lives (tools\ops\gpu_lease.py keeps Temp\gpu.lock under ITS OWN tree, so a
 # lease taken with a worktree's copy would be a private file nobody else sees) and the one HIP set the swarm's device work runs
 # on (one binary lineage, rebuilt from main at each drain). Run from the main checkout it is $root.
@@ -51,6 +48,7 @@ if ($gitCommon) {
     if (-not [IO.Path]::IsPathRooted($gitCommon)) { $gitCommon = Join-Path $root $gitCommon }
     $mainRoot = Split-Path (Resolve-Path $gitCommon).Path -Parent
 }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
 $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }
@@ -104,7 +102,7 @@ if ($freshExit -ne 0 -and -not $AllowStaleCore) {
 $freeRamGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 "free host RAM: $freeRamGb GB (the session wants at least $MinFreeRamGb)"
 if ($freeRamGb -lt $MinFreeRamGb) { "not enough free host RAM; whoever holds it has to let go first (or lower -MinFreeRamGb, knowingly)"; exit 6 }
-@{ tag = $Tag; adapter = $Adapter; adapter_path = $adapterFile.FullName; weight = $Weight; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir
+@{ python = $py; tag = $Tag; adapter = $Adapter; adapter_path = $adapterFile.FullName; weight = $Weight; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir
    core_freshness_exit = $freshExit; bin = $bin; free_ram_gb = $freeRamGb; started = (Get-Date -Format 'o') } | ConvertTo-Json | Out-File "$log\session_info.json"
 
 python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"

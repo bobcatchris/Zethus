@@ -66,8 +66,6 @@ if ($gitCommon) {
 }
 if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $mainRoot 'backend\.venv\Scripts\python.exe' }
 if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
-# Z-264: the session names the interpreter it ran under, so a receipt names it without anyone reading a process list (msg-157 section 5).
-[pscustomobject]@{ script = $MyInvocation.MyCommand.Name; tag = "$Tag"; python = $py; started = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $log 'session_info.json')
 $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }
@@ -132,7 +130,7 @@ if ($freshExit -ne 0 -and -not $AllowStaleCore) {
 $freeRamGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
 "free host RAM: $freeRamGb GB (the session wants at least $MinFreeRamGb)"
 if ($freeRamGb -lt $MinFreeRamGb) { "not enough free host RAM; whoever holds it has to let go first (or lower -MinFreeRamGb, knowingly)"; exit 6 }
-@{ tag = $Tag; default_budget_mb = $defaultBudget; warmups = $Warmups; measured = $Measured; reference = $Reference; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir
+@{ python = $py; tag = $Tag; default_budget_mb = $defaultBudget; warmups = $Warmups; measured = $Measured; reference = $Reference; head = (git -C $root rev-parse HEAD); ckpts = $CkptsDir
    core_freshness_exit = $freshExit; bin = $bin; free_ram_gb = $freeRamGb; started = (Get-Date -Format 'o') } | ConvertTo-Json | Out-File "$log\session_info.json"
 
 python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
