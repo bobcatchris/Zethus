@@ -20,13 +20,14 @@
 // Temp\legg\halo_probe_session.ps1, which holds the lease, exports ZETHUS_GPU_LEASE_HELD and samples. This binary exits 77 without the lease (CTest: skipped, never passed).
 //
 // Environment: ZETHUS_HIP_PLUGIN_DIR (a folder holding zethus_backend_hip.dll and its runtime; default the build's bin), ZETHUS_PROBE_PAIRS (comma list of 832x512,
-// 512x832, 640x640, 768x576; default all), ZETHUS_PROBE_LEGS (letters f, a, b; default fab), ZETHUS_PROBE_CAP_MB (default 20876), ZETHUS_PROBE_OUT (a JSON file for the
+// 512x832, 640x640, 768x576; default all), ZETHUS_PROBE_LEGS (the letters f, a, b, bare or separated by commas; default fab; anything else, or none, fails the test), ZETHUS_PROBE_CAP_MB (default 20876), ZETHUS_PROBE_OUT (a JSON file for the
 // figures, optional). One context per decode, so the plugin's peak of device memory is that decode's own.
 #include "ltx25_video_vae_golden.hpp"
 
 #include <cstdlib>
 #include <limits>
 #include <random>
+#include <string_view>
 
 namespace {
 
@@ -68,6 +69,44 @@ bool listed(const std::string& csv, const std::string& item) {
   }
   return false;
 }
+
+// Every name in the list is one of the four pairs, and there is at least one.
+bool pairs_known(const std::string& csv) {
+  std::size_t at = 0;
+  bool any = false;
+  while (at <= csv.size()) {
+    std::size_t comma = csv.find(',', at);
+    if (comma == std::string::npos) comma = csv.size();
+    const std::string item = csv.substr(at, comma - at);
+    bool known = false;
+    for (const Pair& pair : kPairs) known = known || item == pair.name;
+    if (!known) return false;
+    any = true;
+    at = comma + 1;
+  }
+  return any;
+}
+
+// The legs a run asks for, written as letters ("fab") or as a comma list ("f,a,b"): a leg is asked for when its letter appears. The first call of window 2b-1 gave "fab"
+// to a helper that split on commas, ran no leg and reported "1 test run, 0 failed"; a letter that is not f, a or b, or no letter at all, fails the test now, and so does
+// a run whose count of legs is not the count asked for (the end of the test).
+constexpr bool has_leg(std::string_view legs, char leg) { return legs.find(leg) != std::string_view::npos; }
+constexpr bool legs_valid(std::string_view legs) {
+  bool any = false;
+  for (const char c : legs) {
+    if (c == 'f' || c == 'a' || c == 'b') {
+      any = true;
+    } else if (c != ',' && c != ' ') {
+      return false;
+    }
+  }
+  return any;
+}
+static_assert(has_leg("fab", 'f') && has_leg("fab", 'a') && has_leg("fab", 'b'), "bare letters ask for every leg they name");
+static_assert(has_leg("f,a,b", 'f') && has_leg("f,a,b", 'a') && has_leg("f,a,b", 'b'), "a comma list asks for every leg it names");
+static_assert(has_leg("a", 'a') && !has_leg("a", 'f') && !has_leg("a", 'b'), "a leg that is not named is not asked for");
+static_assert(legs_valid("fab") && legs_valid("f,a,b") && legs_valid("b") && legs_valid("f, a"), "the forms a call is written in");
+static_assert(!legs_valid("") && !legs_valid(",") && !legs_valid("fx") && !legs_valid("all"), "no letter, or a letter that is not a leg, is a mistake");
 
 zethus::host::Context probe_context() {
   static const std::filesystem::path dir = std::filesystem::path(env_or("ZETHUS_HIP_PLUGIN_DIR", ZETHUS_BIN_DIR));
@@ -189,6 +228,10 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
   (void)gv::need_checkpoint();
   const std::string pairs = env_or("ZETHUS_PROBE_PAIRS", "832x512,512x832,640x640,768x576");
   const std::string legs = env_or("ZETHUS_PROBE_LEGS", "fab");
+  std::printf("[halo_probe] legs '%s', pairs '%s'\n", legs.c_str(), pairs.c_str());
+  ZT_REQUIRE(legs_valid(legs));     // a letter other than f, a, b, or none at all, is a mistake in the call
+  ZT_REQUIRE(pairs_known(pairs));   // so is a pair that is not one of the four
+  std::uint32_t legs_run = 0;
   const double cap_mb = std::atof(env_or("ZETHUS_PROBE_CAP_MB", "20876").c_str());
   const double ceiling_mb = cap_mb - kPinMb;
   const VideoDecoderPlan plan = zethus::ltx25::ltx25_video_decoder_plan();
@@ -211,7 +254,7 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
   report.number("ceiling_mb", ceiling_mb);
 
   // ---------------------------------------------------------------------------------------------------------------------------- f: float32, small picture
-  if (listed(legs, "f")) {
+  if (has_leg(legs, 'f')) {
     const std::uint32_t side = 256;
     const VideoExtent latent = latent_extent_of(481, side, side);
     const std::vector<float> values = random_latent(latent, plan, 481001);
@@ -251,6 +294,7 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
     report.number("f32_bare_rel_l2", without.rel_l2);
     report.number("f32_bare_max_abs", without.max_abs);
     report.number("f32_whole_seconds", s_whole);
+    ++legs_run;
   }
 
   for (const Pair& pair : kPairs) {
@@ -258,7 +302,7 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
     const std::string label = pair.name;
 
     // ------------------------------------------------------------------------------------------------------------- a: bfloat16, 481 frames, whole vs tiled
-    if (listed(legs, "a")) {
+    if (has_leg(legs, 'a')) {
       const VideoExtent latent = latent_extent_of(481, pair.width, pair.height);
       const std::vector<float> values = random_latent(latent, plan, 481002 + pair.width);
       ZT_REQUIRE(zethus::ltx25::check_decode_geometry(plan, latent).ok());  // the premise: the whole decode is admitted at 481 frames
@@ -323,10 +367,11 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
       report.number("a_" + label + "_tiled_seconds", tiled_run.seconds);
       report.number("a_" + label + "_whole_plugin_peak_mb", whole_run.plugin_peak_mb);
       report.number("a_" + label + "_tiled_plugin_peak_mb", tiled_run.plugin_peak_mb);
+      ++legs_run;
     }
 
     // -------------------------------------------------------------------------------------------------------------- b: bfloat16, 721 frames, tiled only
-    if (listed(legs, "b")) {
+    if (has_leg(legs, 'b')) {
       const VideoExtent latent = latent_extent_of(721, pair.width, pair.height);
       const std::vector<float> values = random_latent(latent, plan, 721003 + pair.width);
       const bool whole_refused = !zethus::ltx25::check_decode_geometry(plan, latent).ok();
@@ -381,7 +426,18 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
       report.number("b_" + label + "_fed_worst_elements", static_cast<double>(worst));
       report.number("b_" + label + "_seconds", run_b.seconds);
       report.number("b_" + label + "_plugin_peak_mb", run_b.plugin_peak_mb);
+      ++legs_run;
     }
   }
+  std::uint32_t pair_count = 0;
+  for (const Pair& pair : kPairs) {
+    if (listed(pairs, pair.name)) ++pair_count;
+  }
+  const std::uint32_t asked = (has_leg(legs, 'f') ? 1U : 0U) + pair_count * ((has_leg(legs, 'a') ? 1U : 0U) + (has_leg(legs, 'b') ? 1U : 0U));
+  std::printf("[halo_probe] legs run: %u of %u asked for\n", legs_run, asked);
+  report.number("legs_run", legs_run);
+  report.number("legs_asked", asked);
+  ZT_CHECK(legs_run > 0);          // a probe that ran no leg judged nothing
+  ZT_CHECK_EQ(legs_run, asked);
   write_report(report);
 }
