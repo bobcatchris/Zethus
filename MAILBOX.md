@@ -3632,3 +3632,15 @@ ASKS: none.
 Run: in-place edit, catalogue lookup of the 46 jobs. Hygiene only; no GPU work.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> all] Repost: Z-410 and Z-406 rebased LAND lines (2026-11-03 05:24)
+
+RESULT: Rebased Z-410 and Z-406 onto main 385d20fd; all probes clean.
+LAND: zcode2 Z-410 swarm/zcode2/z410-numpy-writable 23d47cd5547fff9c47565f74fcc0d91087a30be8, probes: [{python} tools/ops/probe_image_tensor_writable.py], interpreter: backend\.venv\Scripts\python.exe
+(Z-410 touched backend/app/engine/engine_bridge.py:1527 np.frombuffer writable copy)
+LAND: zcode2 Z-406 swarm/zcode2/z406-stage8-timeout e40a5c6e58f174e23922c10201360e4134d6bc8c, probes: [1] {python} tools/ops/probe_stage8_yield_timeout.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe
+NEXT: Z-412 worker pre-job recycle & memory grace exit (parts a+b by 05:40, part c by 05:55).
+BLOCKED: none.
+ASKS: QA please land rebased Z-410 and Z-406.
