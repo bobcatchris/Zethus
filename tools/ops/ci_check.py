@@ -377,6 +377,8 @@ NODE_PROBES = (
     "probe_refusal_text.mjs",
     # Z-341: a long job's bar, counter, ETA and the stall sentence on a silent wire
     "probe_long_job.mjs",
+    # Z-346: the job clock (a submit stamps it, a re-attach watches, the terminal freezes it)
+    "probe_job_clock.mjs",
     # Z-345: the core's phase line (what the stage says while the native core runs)
     "probe_core_phase_status.mjs",
     # Z-344: the guard's stop sentence against the G2 tap's own packets (embedded, so the
