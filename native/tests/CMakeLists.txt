@@ -901,6 +901,45 @@ if(ZETHUS_ENABLE_CUDA)
         TIMEOUT 7200)
   endforeach()
 
+  # The LTX 2.5 tests that judge one way of holding the weights against another on the real files, not against goldens (ported from
+  # ltx25_<name>_hip_test.cpp): the joint forward of the real checkpoint with the model holding its blocks made-anew, resident, streamed ahead and
+  # host-fed (the velocities must be the same bits, a cancel must come back within a block), and the text conditioning head's four ways of holding
+  # its weights (the same bits, and what the pipeline's "text_encode" phase costs). Skipped (exit 77) without the lease or the files.
+  foreach(cuda_stream joint_stream text_head)
+    zethus_add_test(cuda_ltx25_${cuda_stream}_test
+        SOURCES models/cuda_ltx25_${cuda_stream}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 3600)
+  endforeach()
+
+  # Low-rank adapters on the NVIDIA card (the CUDA half of Z-179 item 4): the synthetic block suite of ltx25_adapter_test (the branch behind every layer
+  # of a block against the same block with the adapter merged into its weights) and the adapter cases of ltx25_joint_test (filter "adapters": the model
+  # with adapters on each kind of layer against the same model merged, and every way the model holds its blocks giving the same bits, so the factors
+  # really queued on the copy stream and swapped at the activation). The same sources and tolerances as the HIP builds, a CUDA macro choosing the
+  # plugin. No checkpoint; skipped (exit 77) without the lease. The official adapters' tests (ltx25_adapter_real, ltx25_adapter_stream) need the LTX
+  # 2.3 LoRA files, which are not on this machine. CTest passes ARGS adapters; native/tools/run_gpu_check.py does not pass ARGS, so give it
+  # `--test cuda_ltx25_joint_adapter_test --filter adapters` (without the filter the mock-oriented cases of the joint binary run on the device too).
+  zethus_add_test(cuda_ltx25_adapter_test
+      SOURCES models/ltx25_adapter_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_adapter_test PRIVATE ZETHUS_ADAPTER_TEST_CUDA=1)
+
+  zethus_add_test(cuda_ltx25_joint_adapter_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS adapters
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_joint_adapter_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
   # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
   # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
   # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own

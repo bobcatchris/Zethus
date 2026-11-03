@@ -2,9 +2,11 @@
 // vocoder and the spatial upscaler through the pipeline runner, on the card, with the transformer streamed block by block through the copy
 // stream (ABI 1.10) and the device memory counted by the plugin itself (ABI 1.16).
 //
-// What this is, and is not. It is a bring-up run of the whole route on a real device: the text conditioning is SYNTHETIC (the Gemma encoder runs
-// outside the core and is not on this machine's side of the project), so there is no reference the latents or the clip can be held against, and
-// nothing here says the picture is right. What it holds is what can be held without one:
+// What this is, and is not. It is a bring-up run of the whole route on a real device: the text conditioning is SYNTHETIC by default (the Gemma encoder
+// runs outside the core, in the engine's Python worker), so there is no reference the latents or the clip can be held against, and nothing here says
+// the picture is right. With ZETHUS_TEST_LTX_TEXT the conditioning is a real prompt's states, staged by the engine's own encoder: the clip is then
+// prompt-driven and a person can judge it against the prompt, but there is still no reference to hold the latents against. What it holds is what
+// can be held without one:
 //   * the run succeeds (the runner itself refuses to export a decode with a non-finite pixel or sample, so a clip that exists is finite),
 //   * the size comes out as the family rounds it, the clip has the frames asked for and is not empty, both stage latents are written,
 //   * a second run of the same job gives byte-identical latents (the kernels and cuBLAS are deterministic on this cell, and the resident/stream
@@ -17,6 +19,11 @@
 //   ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES   (default 512 x 320, 17 frames: the family's smallest)
 //   ZETHUS_TEST_LTX_RUNS                        (default 2: the repeat is the determinism gate)
 //   ZETHUS_TEST_LTX_RESIDENT_MB                 (default 0: every pass streams every block)
+//   ZETHUS_TEST_LTX_TEXT                        (default: the synthetic states below) a staged-text safetensors file as the gateway's hybrid
+//                                               pre-stage writes it (hidden_states [tokens, 3840, 49] f32 + attention_mask), i.e. the
+//                                               engine's own Gemma encoder's states for a real prompt; the determinism gate still applies
+//   ZETHUS_TEST_LTX_SEED                        (default 1234)
+//   ZETHUS_TEST_LTX_KEEP / _NAME                (default: nothing kept) a directory, and a file stem, the clip of the last run is copied to
 // Skipped without the checkpoint files, the CUDA plugin, or the lease-gated runner.
 #include <algorithm>
 #include <chrono>
@@ -85,6 +92,11 @@ std::uint32_t env_u32(const char* name, std::uint32_t fallback) {
 // A staged-text file of synthetic hidden states: the pipeline conditions on them as it would on the Gemma encoder's, and the denoise that
 // follows is the production one. Sixteen real tokens, front-padded by the reader to the engine's fixed length.
 std::filesystem::path staged_text_file() {
+  // a real prompt's states, staged by the engine's own encoder (ZETHUS_TEST_LTX_TEXT), instead of the stand-in below
+  if (const char* real = std::getenv("ZETHUS_TEST_LTX_TEXT"); real != nullptr && *real != '\0') {
+    std::printf("  text conditioning: the staged states of %s\n", real);
+    return std::filesystem::path(real);
+  }
   vae_test::Lcg rng(20261103);
   const std::uint32_t tokens = 16;
   const std::size_t n = static_cast<std::size_t>(tokens) * kTextSourceDim * kTextLayers;
@@ -150,7 +162,7 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
     job.height = height;
     job.frames = frames;
     job.fps = fields.fps;
-    job.seed = 1234;
+    job.seed = env_u32("ZETHUS_TEST_LTX_SEED", 1234);
     job.stage_1_sigmas = stage_1;
     job.stage_2_sigmas = stage_2;
     job.text = &text.value();
@@ -227,6 +239,24 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
         ZT_CHECK_EQ(facts[i].bytes, first_facts[i].bytes);
       }
       std::printf("  latents identical across run 1 and run %u\n", run_no + 1);
+    }
+
+    // Keep the clip of the last run, with the numbers that made it, where the caller can open it (the build tree's scratch is not a place to look).
+    if (run_no + 1 == runs) {
+      const char* keep = std::getenv("ZETHUS_TEST_LTX_KEEP");
+      if (keep != nullptr && *keep != '\0') {
+        const char* stem_env = std::getenv("ZETHUS_TEST_LTX_NAME");
+        const std::string stem = (stem_env != nullptr && *stem_env != '\0') ? stem_env : "ltx25_distilled";
+        std::error_code ec;
+        std::filesystem::create_directories(keep, ec);
+        const std::filesystem::path target = std::filesystem::path(keep) / (stem + ".mp4");
+        std::filesystem::copy_file(result->output_file, target, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+          std::printf("  could not keep the clip at %s: %s\n", target.string().c_str(), ec.message().c_str());
+        } else {
+          std::printf("  clip kept at %s (%llu bytes)\n", target.string().c_str(), static_cast<unsigned long long>(result->file_size_bytes));
+        }
+      }
     }
   }
 }

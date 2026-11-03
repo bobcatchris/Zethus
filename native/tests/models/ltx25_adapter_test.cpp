@@ -4,7 +4,7 @@
 // how much an adapter changes the answer (a branch that was dropped, or applied to the wrong input, would show). The wrapping weight sources that
 // name the layers by the checkpoint's own spelling are checked on fakes. The joint model's own layers (cross attention, the heads) and the
 // streamed forward are in ltx25_joint_test. No checkpoint. Built a second time with ZETHUS_ADAPTER_TEST_HIP (ltx25_adapter_hip_test) the same
-// cases run on the AMD plugin, under the GPU lease, with the same tolerances: the branch is two GEMMs and an accumulating third, and a device that
+// cases run on the AMD plugin, and with ZETHUS_ADAPTER_TEST_CUDA (cuda_ltx25_adapter_test) on the NVIDIA plugin, under the GPU lease, with the same tolerances: the branch is two GEMMs and an accumulating third, and a device that
 // rounded or ordered them differently from the host would show here before the real checkpoint is involved.
 #include <algorithm>
 #include <array>
@@ -53,8 +53,10 @@ std::vector<float> random_floats(Lcg& rng, std::size_t n, double scale) {
   return out;
 }
 
-#ifdef ZETHUS_ADAPTER_TEST_HIP
+#if defined(ZETHUS_ADAPTER_TEST_HIP)
 constexpr const char* kPluginName = "hip";
+#elif defined(ZETHUS_ADAPTER_TEST_CUDA)
+constexpr const char* kPluginName = "cuda";
 #else
 constexpr const char* kPluginName = "mock";
 #endif

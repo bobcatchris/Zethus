@@ -118,8 +118,11 @@ bool same_bits(std::span<const float> a, std::span<const float> b) {
 // ZETHUS_JOINT_TEST_HIP (ltx25_joint_adapter_hip_test, run with the filter "adapters") puts the cases that carry low-rank adapters on the AMD
 // plugin, under the GPU lease: the mock queues its "asynchronous" uploads on the calling thread, so the order in which a standby set of
 // adapter factors reaches the card, and the swap that makes it the live set, can only be judged on a device whose copies truly overlap the run.
-#ifdef ZETHUS_JOINT_TEST_HIP
+// ZETHUS_JOINT_TEST_CUDA (cuda_ltx25_joint_adapter_test, the same filter) does the same on the NVIDIA plugin.
+#if defined(ZETHUS_JOINT_TEST_HIP)
 constexpr const char* kPluginName = "hip";
+#elif defined(ZETHUS_JOINT_TEST_CUDA)
+constexpr const char* kPluginName = "cuda";
 #else
 constexpr const char* kPluginName = "mock";
 #endif
