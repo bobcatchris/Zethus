@@ -48,7 +48,11 @@ def scan(root: Path, skip: set[str] | None = None) -> list[tuple[str, int, str, 
         if not base.is_dir():
             continue
         for path in base.rglob("*.py"):
-            if any(part in skip for part in path.parts):
+            try:
+                rel_parts = path.relative_to(root).parts
+            except ValueError:
+                rel_parts = path.parts
+            if any(part in skip for part in rel_parts):
                 continue
             try:
                 tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
@@ -126,7 +130,11 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    assert "_stop" in INTRINSIC, "INTRINSIC must include '_stop'"
+    assert {"backend", "tools", "native/tools"}.issubset(set(SCOPE)), "SCOPE must include backend, tools, native/tools"
     root = Path(args.root).resolve()
+    py_files = [p for s in SCOPE for p in (root / s).rglob("*.py") if not any(part in SKIP_DIRS for part in (p.relative_to(root).parts if p.is_relative_to(root) else p.parts))]
+    assert len(py_files) >= 50, f"scanned file floor breached: {len(py_files)} < 50"
     hits = scan(root)
     for path, line, cls, name in hits:
         print(f"[HIT] {path}:{line} class {cls} assigns `{name}`, which threading.Thread uses itself")

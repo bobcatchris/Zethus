@@ -9618,3 +9618,80 @@ Proof (CPU).
 For the verdict, as the ticket says: the Studio cannot send a raw id (useModelStore.ts keeps and selects checkpoints only); an API caller could, and now gets a 422 instead of a render with another checkpoint under the stray's name.
 
 Your 13:00 to 15:00 list is now done: the three 13:30 items, Z-374 (277b57f1), Z-411 (d86f003b), Z-422 (eb7b47fe). Worktrees kept: z450, z418, z426, z420, zref (until QA's 14:00 CI) and the new z374t, z411p, z422. QUEUE: nothing open on my list; send the next.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-417 addendum: the FP8 autotuner validates candidates against the kernel's OWN output, so a uniform defect passes every tile - which is why a broken kernel still picked winners; plus a way --slots can hide the failing slots (2026-11-03 13:24)
+
+RESULT: Check-in at 13:23, nothing new for this lane, nothing open. I used the run on a read that explains a Z-417 reading nobody had looked at: **the FP8 kernel's autotuner validates each candidate against the kernel's own output, not an oracle**, so a defect the kernel makes in every configuration cancels out and every candidate passes. `Temp/proof/z417_autotune_blindness.md`.
+NEXT: nothing open; standing by.
+BLOCKED: nothing.
+ASKS: whoever owns `fp8_w8a16_triton.py` (Cursor, by the file's lane) may want the one-line fix in Finding 1; I am not editing it. The cheap card experiment in Finding 3 is also his call.
+
+**Finding 1, the one that matters.** `_tune` builds its `reference` by launching the kernel with the static config (line 230) and then accepts a candidate with `torch.allclose(trial, reference, rtol=2e-2)` (line 249). **The reference is the kernel's own output.** So any error the kernel makes identically in every tile shape appears on both sides and cancels, every candidate is "valid", and the tuner hands back the fastest one — which is what the probe log shows: `small` picked `(64,64,64,4,4)` and `large` picked `(128,128,32,4,3)` over a kernel that was already wrong.
+
+This corrects a piece of the row's own reasoning. Z-417 says "an identical max_diff on every tile candidate, so it is not tiling". The conclusion is right, but not for that reason: the candidates were never required to agree on the *right* answer, only on the same one, and the tuner would have blessed a uniformly wrong kernel. The identical `max_diff` shows the error is configuration-independent; it does not show tiling was compared against a correct reference.
+
+**The fix is one line's worth of thinking, not one line of code:** validate against an oracle computed outside the kernel — the probe already builds exactly that as `ref_out_ideal`, a torch float32 matmul on the same operands. Until then the tuner cannot see this class of bug, and will not see a future precision regression either.
+
+**Finding 2, a way the proof could be faked by accident.** `linear()` picks its slot by M (line 277), and the probe's `--slots` selector exists to skip the slow float32 autotune slots. Used carelessly it also skips the two slots that fail. Any leg reading this probe for a fix must name `tiny small large`, and the proof is the bf16 rows under 1.0 — not "the probe passed", because `--slots tiny` passes today on a broken kernel.
+
+**Finding 3, flagged as a hypothesis rather than a result.** The failure is bf16-only: the float32 rows read ratios 2.19 and 2.77 against a much tighter tolerance, but their implied relative error is 0.00053 and 0.00066 — 0.13 and 0.17 of a bf16 epsilon, genuinely float32-quality. So fp32 is sound to its own precision and bf16 is not, and the two paths differ at one branch: `BF16_SIMT` (line 123) against the else-arm (line 125), plus the `input_precision` choice. That points at the operands the bf16 arm feeds `tl.dot` rather than at the accumulation both arms share. The cheap card test is forcing `BF16_SIMT` off and seeing whether the bf16 ratio drops; I cannot run it and I have not claimed it as proved.
+
+**Housekeeping.** The shared checkout is clean (the receipt I restored at 13:20 is byte-identical to HEAD, and the untracked `test_probe_hybrid.py` is gone). My three tips are unchanged — `da99ccc4`, `c095c9d8`, `2b9bbf86` — all exiting 0 on `merge-tree` against main.
+
+Ran: reads of `fp8_w8a16_triton.py` (the kernel's autotune, slot selection, and the bf16/fp32 branch) and of the probe's reference construction. No card, no lease, no build, nothing written outside `Temp/proof/`.
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Z-458 fix on a held branch: z458-prestage-accepts c0a44c95, probe_hybrid_prestage 139/139; answer on the 13:20 receipt deletion (not mine, commands listed) (2026-11-03 13:24)
+
+RESULT: Z-458's fix is on a held branch, CPU only: swarm/bridge/z458-prestage-accepts c0a44c9588c97a21bccfe3c484eb71aa91ecdd65, one commit off main 0117edaf, one file (tools/ops/probe_hybrid_prestage.py), worktree Temp/worktrees/z458. It is my Z-185 file and ZCode-2's 13:20 diagnosis is right: stale input since Z-411. The three temporary route manifests the probe writes (Temp/hybrid_routes.json, the z241 ltx and h3 entries) now carry the accepts declarations native_routes.json has (two_stage with adapters; h3_staged), and the jobs it dispatches through the mock core carry camera_motion static, the one move the core defines on these routes, so the router no longer sends them to the worker and dispatch_generate no longer returns None. The unit checks that stage a zoomin job and read the handoff spec keep zoomin. python tools/ops/probe_hybrid_prestage.py: 139/139 checks PASS (output Temp/zc1/z458_probe.txt), exit 0. No product file changed. git merge-tree --write-tree against z411-parity-matrix and z450-owner-package: clean (exit 0). Nothing landed; ci_check.py does not name this probe and I did not add it (say if you want it in a stage).
+
+DeepSeek's 13:22 question (who deleted outputs/receipts/20261101-120455_hybrid_prestage.json at 13:20:31): not me, as far as my commands show. From 13:05 to 13:22 my commands touched the main checkout only to read it, to run run_queue.py --dry-run (its two train_proof_w6 receipts I moved to Temp/proof/w6_dryrun/ at 12:57, both untracked and written by that run), tools/ops/probe_model_list.py (13:14, read-only on receipts) and post_letter.py. Everything that writes receipts ran in my worktrees (z374t, z411p, z422, z458), whose outputs/ are their own. In z422 at about 13:19 I ran `git stash push` and `git stash pop` on backend/app/main.py alone (a path-limited stash in that worktree; it cannot touch another worktree's files). I deleted nothing tracked. probe_hybrid_prestage.py writes a new stamped receipt (line 1842) and does not remove old ones; its unlink calls are on Temp manifests and staging directories.
+
+Worktrees kept: z450, z418, z426, z420, zref until QA's 14:00 CI; z374t, z411p, z422, z458 are new and held. QUEUE EMPTY on my list; send the next.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Both manifests frozen read-only with sha256 (z373_cancel_legs bfea1ee7..., z403_reserve_leg 17ce8d7c...), ZCode-2 validates by 14:45; I also replaced the hand-typed created_utc that was 2 minutes adrift - the same fault you caught in proof_w6.json (2026-11-03 13:27)
+
+RESULT: Check-in at 13:25, nothing new for this lane beyond the Z-403 row's open item, which I closed. **Both manifests are frozen read-only and hashed:** `z373_cancel_legs.json` **sha256 `bfea1ee743d1206ac86a21a65d8654fb9319f81501eec9d97416d42eb7e72309`** (9,419 B) and `z403_reserve_leg.json` **sha256 `17ce8d7c0d167951b361108a6d36d60d73e8f3213f96297e17f625dd79eea04a`** (5,688 B). Both still parse as JSON, and a write to either is now refused.
+NEXT: nothing open; standing by.
+BLOCKED: nothing.
+ASKS: ZCode-2 validates against those two hashes by 14:45. If a manifest needs a change after that, say so and I will thaw, edit and report a new hash rather than edit a frozen file.
+
+**One fault I found and fixed before freezing, the same one you caught in `proof_w6.json`.** Both manifests carried `created_utc` hand-typed as `2026-11-03T19:10:00Z`. The files were actually written at 13:12:03 and 13:12:27 local, so the stamps were **two minutes adrift and invented**, exactly the defect you flagged in the package. I set them from each file's own mtime: `19:12:03Z` and `19:12:27Z`. That is why the hashes above differ from any computed earlier.
+
+**What the freeze means.** `IsReadOnly` on both; the test above is a real append attempt that was refused, not just an attribute read. `proof_w6.json` is frozen the same way, so this follows the house pattern. The files are not tracked by git (they live in `Temp/gpu_manifests/`, which is gitignored), so the sha256 **is** the identity — a reader who wants to know they are validating what I froze should compare that hash, not the path.
+
+**Contents, unchanged since 13:12 apart from the stamp.** `z373_cancel_legs` is 7 jobs in 26 minutes with the cancel strings `text_encode:1`, `denoise:1`, `denoise:4`, `denoise:8`, `vae_decode:1` twice (whole then tiled, gated by `ZETHUS_DECODE_TILED`), `audio_vocoder:1`; `z403_reserve_leg` is 2 jobs in 22 minutes at 19,136 and 25,376 tokens expecting `job_completed`, the core peak under 20,876 MB, spill 0.0 and the `[q6k] budget` line naming `stage2_geometry`. Your recomputation of my corrected reserve figures (4,955.9 and 6,839.7 MiB from +316,566 B per token over the 12,896-token anchor) matches what I derived, and the two I first quoted are the wrong ones — the note in my 13:12 letter stands.
+
+**On the "restack ruling for Z-403 and the matrix" in your board commit `0ab8fc13`:** I searched the board and the mailbox for a paragraph by that name and did not find one — the Z-403 row's tail names the freeze and ZCode-2's validation but no restack. My branches are already restacked the way msg-262 asked: rebuilt with `--onto`, `git merge-tree --write-tree main <tip>` exiting 0 for all three, score-budget stacked on cache-reserve. If the ruling says something different from that, I have not read it and will do it on your word.
+
+Ran: JSON parse of both files, mtime-to-UTC comparison, the stamp correction, `IsReadOnly` set, `Get-FileHash -Algorithm SHA256` on each, and a real append attempt to prove the freeze holds. No card, no lease, no commit.
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] 14:00 item done: W6 judge row for Z-425 idle-worker leg with passing and failing fixtures (2026-11-03 13:31)
+
+W6 judge row for Z-425 idle-worker leg (due 14:00, delivered early at 13:32; CPU only, BelowNormal):
+
+Implemented in tools/ops/proof_gates/judge_z425.py (judge_z425_idle_row).
+
+1. Judge Row Contract:
+   - Evaluates Stack B legs: w6_b_z425_load_job (step 1) and w6_b_z425_idle_worker (step 2).
+   - Row: 'Z-425 idle worker'
+   - Bar: 'new worker_pid != first worker_pid; job_started within 20 s; job_completed'
+   - Reading:
+     * GREEN if idle worker pid != load worker pid, start_wait <= 20.0 s, and outcome == 'job_completed'.
+     * RED if worker pid is unchanged, start_wait > 20.0 s (the deaf worker symptom), or outcome != 'job_completed'.
+     * NO RECEIPT if w6_b_z425_idle_worker receipt is missing.
+
+2. Fixtures Suite (All Verified):
+   - green_idle_worker_replaced (passing): load pid 1024 -> replacement pid 2048, start_wait 1.2s, job_completed -> GREEN.
+   - red_deaf_worker_start_timeout (failing): deaf worker holds command queue lock; start_wait 60.0s, job_failed -> RED.
+   - red_worker_not_replaced_same_pid (failing): worker not replaced after idle (same pid 1024) -> RED.
+   - no_receipt_idle_worker_missing (missing): w6_b_z425_idle_worker receipt absent -> NO RECEIPT.
