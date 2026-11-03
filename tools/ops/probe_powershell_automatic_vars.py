@@ -140,9 +140,13 @@ def main() -> int:
         check("benign lines are not reported (env, comparison, read, braced)",
               scan([benign]) == [], str(scan([benign])))
 
-        # the excuse retires itself
-        check("an exemption with no assignment left is a problem (it cannot outlive its reason)",
-              any("delete the exemption" in p for p in judge([])), str(judge([])))
+        # the excuse retires itself (tested against a synthetic pending entry)
+        try:
+            PENDING["synthetic/retired_exemption.py"] = "retired reason"
+            check("an exemption with no assignment left is a problem (it cannot outlive its reason)",
+                  any("delete the exemption" in p for p in judge([])), str(judge([])))
+        finally:
+            PENDING.pop("synthetic/retired_exemption.py", None)
 
         # a mutant: put the assignment back in a tracked-looking path
         mutant = tmp / "mutant.py"
@@ -153,9 +157,12 @@ def main() -> int:
         print(f"\n[self-test] {'all caught' if not failures else str(failures) + ' did not behave'}")
         return 1 if failures else 0
 
+    assert "pid" in AUTOMATIC, "AUTOMATIC variables set must include 'pid'"
+    assert len(PY_ROOTS) > 0 and len(PS1_ROOTS) > 0, "Scan roots cannot be empty"
     if args.no_exemptions:
         PENDING.clear()
     paths = list(_files(PS1_ROOTS, ".ps1")) + list(_files(PY_ROOTS, ".py"))
+    assert len(paths) >= 100, f"scanned file floor breached: {len(paths)} < 100"
     found = scan(paths)
     problems = judge(found)
     print(f"Z-338: scanned {len(paths)} file(s) (.ps1 and .py); {len(found)} assignment(s) to an "

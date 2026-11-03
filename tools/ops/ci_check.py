@@ -540,20 +540,25 @@ def check_powershell_automatic_vars():
     if not probe.is_file():
         log("probe_powershell_automatic_vars.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
         return False
-    try:
-        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                             capture_output=True, text=True, timeout=PS_AUTOMATIC_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        log(f"probe_powershell_automatic_vars.py: exceeded {PS_AUTOMATIC_TIMEOUT_S} s and was killed", ok=False)
-        return False
-    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
-    if res.returncode != 0:
-        log(f"probe_powershell_automatic_vars.py: exit {res.returncode}", ok=False)
-        for line in tail[-12:]:
-            print(f"       {line}")
-        return False
-    log(f"probe_powershell_automatic_vars.py: {tail[-1] if tail else 'exit 0'}")
-    return True
+    failed = False
+    for extra in ([], ["--self-test"]):
+        label = "probe_powershell_automatic_vars.py" + (" --self-test" if extra else "")
+        try:
+            res = subprocess.run([sys.executable, str(probe), *extra], cwd=str(ROOT),
+                                 capture_output=True, text=True, timeout=PS_AUTOMATIC_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            log(f"{label}: exceeded {PS_AUTOMATIC_TIMEOUT_S} s and was killed", ok=False)
+            failed = True
+            continue
+        tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+        if res.returncode != 0:
+            log(f"{label}: exit {res.returncode}", ok=False)
+            for line in tail[-12:]:
+                print(f"       {line}")
+            failed = True
+        else:
+            log(f"{label}: {tail[-1] if tail else 'exit 0'}")
+    return not failed
 
 
 def check_thread_internal_names():
@@ -569,20 +574,25 @@ def check_thread_internal_names():
     if not probe.is_file():
         log("probe_thread_internal_names.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
         return False
-    try:
-        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                             capture_output=True, text=True, timeout=PS_AUTOMATIC_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        log(f"probe_thread_internal_names.py: exceeded {PS_AUTOMATIC_TIMEOUT_S} s and was killed", ok=False)
-        return False
-    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
-    if res.returncode != 0:
-        log(f"probe_thread_internal_names.py: exit {res.returncode}", ok=False)
-        for line in tail[-12:]:
-            print(f"       {line}")
-        return False
-    log(f"probe_thread_internal_names.py: {tail[0] if tail else 'exit 0'}")
-    return True
+    failed = False
+    for extra in ([], ["--self-test"]):
+        label = "probe_thread_internal_names.py" + (" --self-test" if extra else "")
+        try:
+            res = subprocess.run([sys.executable, str(probe), *extra], cwd=str(ROOT),
+                                 capture_output=True, text=True, timeout=PS_AUTOMATIC_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            log(f"{label}: exceeded {PS_AUTOMATIC_TIMEOUT_S} s and was killed", ok=False)
+            failed = True
+            continue
+        tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+        if res.returncode != 0:
+            log(f"{label}: exit {res.returncode}", ok=False)
+            for line in tail[-12:]:
+                print(f"       {line}")
+            failed = True
+        else:
+            log(f"{label}: {tail[0] if tail else 'exit 0'}")
+    return not failed
 
 
 # Z-264 (msg-155 section 6): a launcher or session script must not carry a machine path. The
