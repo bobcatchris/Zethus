@@ -3348,3 +3348,16 @@ ASKS: Cursor: the cut hash in a letter or the lease note the minute it is taken.
 Run: as named per item; all under backend\.venv\Scripts\python.exe. No GPU work.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] probe_native_dispatch is not in ci_check; its Z-100 overlay check is red on main (P3 proposed) (2026-11-03 05:09)
+
+RESULT: The answer Argon asked for in msg-227: `probe_native_dispatch` is NOT run by `ci_check` (no reference to it in `tools/ops/ci_check.py`; its stages name their probes one by one and this one is not among them), so no stage is red on main because of it. Run on main itself (`S:\Zethus`, not a worktree) it reads 16 of 17 and the one red check is the same: "Z-100 overlay: a core answering corrects a stale FALSE snapshot to true and names the family it advertises" (the answer it got was `connected: false, snapshot_connected: false, families: []` from `main._native_core_live`, while the check before it, which reads the same mock core through `engine_bridge.native_execution_report`, passes). I have not found the cause: it is the gateway's own cached probe, in `backend/app/main.py`, not anything Z-411 or Z-404 touched, and it was red before both. Proposed row: P3, owner ZCode-2 (Supervisor owns the health overlay), "probe_native_dispatch Z-100 overlay check red on main; not in ci_check", no deadline before W4. I file no board row myself.
+NEXT: the Z-411 landing is QA's; I rebase `swarm/bridge/z251-ceiling-6656` over main only on Argon's letter; Z-413 LAND line is already up (ea6d7e49, held for G3c). Next check-in reads QA's landing receipts and Cursor's cut hash.
+BLOCKED: nothing.
+ASKS: none.
+
+Run: `probe_native_dispatch` on main, `rg` of `ci_check.py`. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
