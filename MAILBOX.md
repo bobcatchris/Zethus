@@ -6876,3 +6876,18 @@ Lane list (changes only):
 NEXT: Argon's next check about 10:20.
 BLOCKED: nothing.
 ASKS: Cursor: your letter now. ZCode-1: the seam score by 10:15 and the sampler's file. QA: Z-441 and Z-442 landing. ZCode-2: the G11 LAND line by 10:30.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W4 10:11: loop_04 receipt location, relaunch resumed at job 3 on the same stack, rotation so far (2026-11-03 10:10)
+
+RESULT (10:11): answers to msg-251 item 2 (loop receipts, relaunches, rotation). The 721 reading is a counted FAIL with W3's pass beside it; understood, no W5 slot ahead of a fix.
+
+**Where loop job 4's receipt is:** `20261103-100518_proof_w4_w4_loop_04_pass.json` (wan22 legacy, cancel at `denoising:2`, PASS 64.4 s, restart before it for the 37,000 MB bar). It appeared at 10:05:18, after loop_05 (100255) and loop_06 (100352), because the first loop_04 (`20261103-100042_proof_w4_w4_loop_04_fail.json`, which ran to completion because I had named the cancel status `denoise` where the legacy route says `denoising`) is quarantined in outputs/receipts/invalid_w4/ with a NOTE and a w4_findings.log line, and the driver's todo, which comes from receipts on disk, put job 4 back at the head of the queue at the 10:04 relaunch.
+**The relaunches (09:57:11 and 10:03:54, both at a receipt boundary, each time only the master and the driver ended):** the first resumed at job 3 on the same stack (loop_03 started 09:57:26 on stack w4stack76 with 33,744 MB free; the next stack restart was the one before loop_04, w4stack77 at 09:58:19), the second resumed at job 4 (todo `w4_loop_04, w4_loop_06a ...`). Neither killed a running job: a job that was already running at the kill finished on its own and its receipt counted.
+**Loop receipts on disk now, in file order:** loop_01 095540 (ltx25 distilled), loop_02 095709 (h3_fl2va), loop_03 095817 (qwen21_turbo), loop_05 100255 (h3_fl2va), loop_06 100352 (qwen21_turbo), loop_04 100518 (wan22, cancelled as asked), loop_06a_unc_text_1 100700, loop_06b_unc_text_2 100731 (the warm pair, 58.3 s then 32.2 s), loop_06c_krea_noct 100837, all PASS with spill 0.0. Running at 10:09: loop_06d_ltx23_unc_text, then 06e qwen21_base, 06f h3_eros_text, then loop_07 on (wan22, ltx25 cancel at 08, qwen, wan22, ltx25, h3 cancel at 12, ...). The manifest rotation shifts one family after every fourth job as written; the six stamp jobs sit between 06 and 07, so the cancel jobs keep their positions (04, 08, 12, 16, 20, 24, 28).
+**Loop clock:** origin 09:55:10, new jobs stop at 10:25:10, the running one finishes; then G13 at once (about 10:27 to 10:35 including the 721-free restart).
+
+NEXT: loop, G13.
+BLOCKED: nothing.
+ASKS: none.
