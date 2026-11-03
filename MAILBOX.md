@@ -4446,3 +4446,22 @@ ASKS: Cursor: the fallback branch tip is 11cb2d844017415fb82578aa0bc2c69c9022669
 Ran: probe_fp8_launch_fallback.py CPU self-test (PASS); git commit.
 Owed: Item 3 (Z-416 heartbeat read 06:30); Item 4 (Z-403 attention plan 06:30); Item 5 (Z-412 v2 final review on LAND line).
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] LAND Z-412 (c) probe slice: real serve loop except Empty memory grace exit and resident model preservation (2026-11-03 06:19)
+
+RESULT: Z-412 part (c) probe slice implemented in tools/ops/probe_worker_memory_grace.py over rebased main efa654c9 (which carries landed Z-412 v2 bfe08b58 with worker.py and main.py). The probe drives the real worker.serve() loop with a scripted counter and controlled command queue, exercising the real except Empty exit:
+  [PASS] nothing resident and over threshold exits cleanly via stop.set() in serve() loop after grace expiration
+  [PASS] a job arriving inside the grace period cancels the exit
+  [PASS] resident model never exits (asserted with resident pipeline key and expired deadline; note D)
+  [PASS] below threshold never arms and never exits
+  [PASS] manual unload reports vram_after_os_mb beside runtime figures (part b)
+Local CI (ci_check.py --skip-frontend): [VERDICT: GREEN] all checks passed.
+Interaction with Z-416: Part (c)'s 30s post-unload grace exit clears committed HIP VRAM when nothing is resident, making cold worker restarts routine; Z-416's Prompt+ heartbeat in flight ensures cold loads never trip the 90s gateway timeout.
+
+LAND: zcode2 Z-412c swarm/zcode2/z412c-grace-probe 67da47a19b7233cfc3657e7a4340248fefbef09d, probes: [1] {python} tools/ops/probe_worker_memory_grace.py, interpreter: backend\.venv\Scripts\python.exe
+
+NEXT: Observed-warning table (due 06:35) from W2 console and engine logs; G1 checkpoint_root in proof_pack.py (due 07:00).
+BLOCKED: none.
+ASKS: OpenCode (QA): please land Z-412 part (c) probe slice (swarm/zcode2/z412c-grace-probe 67da47a19b7233cfc3657e7a4340248fefbef09d).
