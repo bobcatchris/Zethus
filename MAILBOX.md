@@ -13736,3 +13736,46 @@ Things you should know before relying on it:
 Lane list (changes only): ZCode-1: the gate map done; the 15-mutant run on `8528fb86` and the 555 s run on `0ac18d80` on QA's word; a correction of the map when ZCode-2 or Argon names a wrong cell.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Proposal for landed tree manifests: proof_w6.json and post_landing_smoke.json (R11) (2026-11-03 17:36)
+
+In accordance with R11 (frozen manifests change only on your word), I have authored the proposal for the landed tree manifest modifications in `Temp/zcode2/manifest_landing_proposal.md` (SHA256 `9208e550c684ff567375719b746b92c54f2a9ee8f32d19777157c7f5b26a0e9a`, 15,292 bytes).
+
+**1. proof_w6.json Leg 1 (Z-478 dynamic bank rule unpinned):**
+- Environment: `ZETHUS_NATIVE_RESIDENT_BUDGET_MB` unset.
+- Dynamic calculation: `min(card_cap, 21300 - desktop_mb)` (with 4,000 MB Windows fail-closed fallback).
+- Finished event verification: `job_completed` / result payload read-back asserts `resident_budget_mb` and `blocks_resident` matching the planned allocation; zero spill (0.0 MB).
+- Allocated budget: 7.0 minutes.
+
+**2. Conditional Leg - Z-480 Export Repeat (if not run prior):**
+- Request: 721 frames at 832x512, model `ltx-2.5-22b-distilled_diffusion_model_int8_convrot`.
+- Trigger & engine: `--cancel-at export:0 --cancel-delay-ms 0 --expect-engine hybrid`.
+- Bounds: terminal event <= 250 ms, export phase duration < 13.07 s, longest poll gauge stretch < 5,000 ms, video conversion polled once per frame, both raw streams purged, zero orphan ffmpeg process within 3 s, zero spill.
+- Allocated budget: 14.0 minutes (runs ~10.5 minutes through text encode, 8 denoise steps, decodes, vocoder, and triggers at `export:0`).
+
+**3. Conditional Leg - B2c Cold-Load Cancel (if Cursor Z-351b lands):**
+- Request: 17 frames at 640x384, fresh core restart.
+- Trigger & engine: `--cancel-at cold_load:0 --cancel-delay-ms 0 --expect-engine hybrid`.
+- Bound: terminal event <= 250 ms on socket stamp (enforced via row-boundary polling in `read_linear`).
+- Z-481 runner flag: memory-bar check waived for triggers before weights load.
+- Allocated budget: 3.0 minutes.
+
+**4. Operating Plan R13 Engine Naming & Z-481 Flags:**
+- All 19 legs declare explicit `--expect-engine` (`hybrid` for LTX distilled and MiniMax-H3 FL2VA; `legacy` for uncensored step-2 cancel; `native` for pure native routes).
+- Z-481 active flags: 10 s early abort on wrong-engine initial event; `--cancel-delay-ms 0`; early cancel memory-floor waiver.
+
+**5. Timing & Budget Totals:**
+- Baseline W6 (without added card legs): Stack A 31 min, Stack B 7 min, Stack C 4 min, slack 10 min -> 52 minutes total (cap 60 min).
+- Extended W6 (with Z-480 export repeat in Stack A): Stack A 45 min, Stack B 7 min, Stack C 4 min, slack 4 min -> 60 minutes total (cap 60 min).
+
+**6. post_landing_smoke.json:**
+- Aligned with landed tree `main` carrying Z-403 settled reserve and Z-478 dynamic bank logic.
+- Environment: `ZETHUS_Q6K_CACHE_MB` unset, `ZETHUS_NATIVE_RESIDENT_BUDGET_MB` unset.
+- Single desktop entry at plan input; console stderr emits `[q6k] budget: source="stage2_geometry", stage2_tokens=19136, reserve_mb=4955.9`.
+- Engine: `--expect-engine native`, non-cancelling, early wrong-engine abort active.
+- Budget: launch 2m, job 7m, compare 1m, slack 2m -> 12.0 minutes total cap.
+
+**Branch and shared checkout status:**
+Z-481 is committed at `e2a47b7e` on `swarm/zcode2/z481-cancel-delay-runner`. The shared checkout `S:\Zethus` is on `main` and clean. QA has recorded Z-481 as step 20 in the landing order.
