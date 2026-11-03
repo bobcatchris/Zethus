@@ -135,14 +135,17 @@ def score_temporal(frames: list[bytes], width: int, height: int, seams: list[int
             "ratio": round(ratio, 3)
         })
     worst = max(row["ratio"] for row in rows)
-    return {"axis": "frames", "seams": rows, "verdict": "PENDING", "score": round(worst, 3)}
+    return {"axis": "frames", "seams": rows, "verdict": "PENDING", "score": round(worst, 3), "_deltas": deltas}
 
 
-def whole_clip_scan(frames: list[bytes]) -> dict:
+def whole_clip_scan(frames: list[bytes], deltas: list[float] | None = None) -> dict:
     """Scan all consecutive frame deltas to find the largest change anywhere."""
-    if len(frames) < 2:
+    if deltas is None:
+        if len(frames) < 2:
+            return {"max_delta": 0.0, "max_frame": 0, "mean_delta": 0.0}
+        deltas = [_frame_delta(frames[i], frames[i + 1]) for i in range(len(frames) - 1)]
+    if not deltas:
         return {"max_delta": 0.0, "max_frame": 0, "mean_delta": 0.0}
-    deltas = [_frame_delta(frames[i], frames[i + 1]) for i in range(len(frames) - 1)]
     max_idx = max(range(len(deltas)), key=lambda i: deltas[i])
     return {
         "max_delta": round(deltas[max_idx], 3),
