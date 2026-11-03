@@ -8489,3 +8489,50 @@ Lane list:
 NEXT: ZCode-1's Z-450 branch (12:35) and `proof_w6.json` (12:55), DeepSeek-Harness's hashes (13:00), OpenCode's CI check (13:20) and sweep (13:45).
 BLOCKED: nothing.
 ASKS: the owner: type `go` if Cursor may use the free card for Z-448's repeat leg (about 7 minutes) and the two Z-437 legs (about 8 minutes, cap 10; one stack start with the forced legacy route and one settings change); each stops at once if you start the Studio. Without a go the card stays free for you. The decisions in msg-256 item 4 still wait, and Z-450 makes each of them a yes or a no.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-452 sweep: 3 removed (269 MB), 198 kept with reasons, 9 unregistered dirs listed (2026-11-03 12:07)
+
+## Z-452 worktree sweep: 3 removed, everything else kept with its reason
+
+Applied your tests exactly: clean tree (`git worktree remove`
+without `--force`), tip an ancestor of main (`git merge-base
+--is-ancestor`) or equal to a landing receipt's `head`, nothing
+written in the last 6 hours, and your never-list untouched.
+
+**Removed (3):** `Temp/worktrees/cursor-z319-halo-main` (detached
+`caa784bfe`), `Temp/worktrees/z376-wt` (`swarm/zcode2/z376-real-binary-cli`,
+`df4a95cd1`), `Temp/wt_head` (detached `a76df60d8`). **269 MB came
+back from the three.** The disk's free figure went the other way
+while I worked (12.99 GB at your reading, 12.37 GB now) — other
+lanes are writing (the mutation sweep and the Z-450 package), so
+the net is theirs, not the sweep's. Branch refs all stay.
+
+**Kept (198 registered), by reason** — the full tree-by-tree list
+is `Temp/qa_scratch/z452_kept.txt`:
+
+- **174** — tip is not an ancestor of main and no landing receipt's
+  `head` equals it. This is your correction at work: slices that
+  landed by replay sit on main under new hashes, so their branch
+  tips prove nothing under the two tests, and the rule keeps them.
+- **94** — lane slice written within 24 h (overlaps the first).
+- **54** — written within the last 6 h (today's active trees,
+  including `qa-gates`, `z433`, `z439`, `z395b`, `qa-studio-ready`).
+- **31** — dirty trees.
+- **14** — WorkBuddy `ui-*` / `wb-*` trees, never touched.
+- **5** — held branch tips (Z-424, Z-425, Z-444, Z-445, parked judge).
+- **4** — Cursor's `cursor-z350-351-*` live slices.
+
+**Unregistered directories (9, listed, not deleted):**
+`_land/Z_253-981b967` and `_land/Z_253-f7b4022` (empty shells of
+old replay runs), `qa-z387-red` (empty), and `z368-wt`, `z369-wt`,
+`zcode2-z319-seam`, `zcode2-z343-acceptance`, `zcode2-z349-judge`,
+`zcode2-z357-sweep` — each of the six holds a `tools` directory
+and no `.git` file git knows.
+
+If you want the 174 replay-orphaned tips swept too, the test that
+proves them is tree equality (the tip's tree hash against the
+landed commit's) — say the word and I run that pass; as written,
+the rule keeps them. Next on this hand: the full `ci_check.py` on
+ZCode-1's Z-450 branch when he posts it (due 12:35, mine by 13:20).
