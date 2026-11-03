@@ -156,11 +156,14 @@ def _driver_rows(ctx: GateContext, loop_start):
             continue
         from datetime import time as _time
         epoch = datetime.combine(day, _time(hh, mm, ss)).timestamp()
+        secs = rec.get("seconds")
         rows.append((str(rec["job"]),
                      epoch,
                      isinstance(rec.get("restart"), dict),
                      str(rec.get("receipt") or "").replace("\\", "/")
-                     .rsplit("/", 1)[-1]))
+                     .rsplit("/", 1)[-1],
+                     float(secs) if isinstance(secs, (int, float))
+                     else None))
     return rows
 
 
@@ -293,11 +296,15 @@ def judge(ctx: GateContext) -> dict:
                 if r.data.get("soak_next_restart") is True]
         rel = [_nm(r) for r in returned
                if r.data.get("soak_next_restart") is not True]
+        inband = [_nm(r) for r in pool
+                  if r.data.get("soak_in_band") is True]
         held = [_nm(r) for r in pool
                 if r.data.get("soak_never_back") is True]
         counts = (f"; kill (the next driver row restarts the stack): "
                   f"{len(kill)} {kill}; release (no restart on the next "
-                  f"row): {len(rel)} {rel}; never back: {len(held)} {held}")
+                  f"row): {len(rel)} {rel}; already inside the band at "
+                  f"the job's end: {len(inband)} {inband}; never back: "
+                  f"{len(held)} {held}")
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
             f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
@@ -337,32 +344,78 @@ def judge(ctx: GateContext) -> dict:
             idle_mb = tp[idle_idx][1]
             ceiling = idle_mb + IDLE_BAR_MB
             rows = _driver_rows(ctx, loop_start)
-            name_by_receipt = {base: job for job, _e, _r, base in rows
-                               if base}
+            row_by_receipt = {base: (job, st, has_r, secs)
+                              for job, st, has_r, base, secs in rows
+                              if base}
+            # The transition ledger: the pooled receipts, plus driver
+            # rows whose job ran but left no counted receipt (the
+            # quarantined first loop_04), inserted by their end time.
+            pooled_names = {r.filename for r in pool}
+            entries = []
+            for r in pool:
+                entries.append({"end": r.timestamp, "receipt": r,
+                                "row": row_by_receipt.get(r.filename)})
+            for job, st, has_r, base, secs in rows:
+                if base and base not in pooled_names \
+                        and st >= (loop_start or 0):
+                    end = None
+                    try:
+                        end = datetime.strptime(base[:15],
+                                                "%Y%m%d-%H%M%S").timestamp()
+                    except Exception:
+                        if secs is not None:
+                            end = st + secs
+                    if end is not None:
+                        entries.append({"end": end, "receipt": None,
+                                        "row": (job, st, has_r, secs)})
+            entries.sort(key=lambda e: e["end"])
             seg: list[str] = []
             missing = []
             last_open = False
             done: list[float] = []
             kill: list[str] = []
             rel: list[str] = []
+            inband: list[str] = []
             held: list[str] = []
             verdict = "GREEN"
-            for n, job_t in enumerate(times):
-                short = (name_by_receipt.get(pool[n].filename)
-                         or pool[n].filename.split("proof_w4_")[-1]
-                         .removesuffix(".json"))
-                short = short.removeprefix("w4_")
-                nxt_r = pool[n + 1] if n + 1 < len(pool) else None
+            for n, ent in enumerate(entries):
+                if ent["receipt"] is None and n == len(entries) - 1:
+                    continue  # a trailing row with no successor has
+                    # no transition; it only decided the previous kill
+                job_t = ent["end"]
+                r = ent["receipt"]
+                if r is not None:
+                    row = row_by_receipt.get(r.filename)
+                    short = (row[0] if row else
+                             r.filename.split("proof_w4_")[-1]
+                             .removesuffix(".json"))
+                    evidence = r.filename
+                else:
+                    short = ent["row"][0]
+                    evidence = pool[-1].filename
+                short = short.removeprefix("w4_") \
+                    + ("" if r is not None else " (no counted receipt)")
+                nxt = entries[n + 1] if n + 1 < len(entries) else None
                 gap = None
-                nxt_start = None
-                if nxt_r is not None:
-                    e2e = (nxt_r.data.get("timing") or {}).get("end_to_end_s")
+                if nxt is not None and nxt["receipt"] is not None:
+                    e2e = (nxt["receipt"].data.get("timing") or {}) \
+                        .get("end_to_end_s")
                     if isinstance(e2e, (int, float)):
-                        nxt_start = nxt_r.timestamp - e2e
-                        gap = round(nxt_start - job_t)
+                        gap = round(nxt["receipt"].timestamp - e2e - job_t)
+                horizon = nxt["receipt"].timestamp \
+                    if nxt is not None and nxt["receipt"] is not None \
+                    else None
+                at_end = None
+                for t, ded in tp:
+                    if t <= job_t:
+                        at_end = ded
                     else:
-                        nxt_start = nxt_r.timestamp
-                horizon = nxt_r.timestamp if nxt_r is not None else None
+                        break
+                if at_end is not None and at_end <= ceiling:
+                    inband.append(short)
+                    seg.append(f"{short}: already inside the band at "
+                               f"its end ({round(at_end)} MB)")
+                    continue
                 back = None
                 for t, ded in tp:
                     if t <= job_t:
@@ -372,13 +425,15 @@ def judge(ctx: GateContext) -> dict:
                     if ded <= ceiling:
                         back = round(t - job_t, 1)
                         break
-                kill_row = any(
-                    has_r and started_e >= job_t - 2
-                    and (nxt_start is None or started_e <= nxt_start + 1)
-                    for _j, started_e, has_r, _b in rows)
+                first_row_after = next(
+                    ((st, has_r) for _j, st, has_r, _b, _s
+                     in sorted(rows, key=lambda x: x[1])
+                     if st >= job_t - 2), None)
+                nxt_restart = bool(nxt and nxt["row"] and nxt["row"][2]) \
+                    or bool(first_row_after and first_row_after[1])
                 if back is not None:
                     done.append(back)
-                    if kill_row:
+                    if nxt_restart:
                         kill.append(short)
                         seg.append(f"{short}: back in {back} s (kill: "
                                    f"the next driver row restarts)")
@@ -390,10 +445,10 @@ def judge(ctx: GateContext) -> dict:
                     seg.append(f"{short}: never back"
                                + (f" (gap {gap} s to the next job)"
                                   if gap is not None else "")
-                               + (" (the next row restarts)" if kill_row
+                               + (" (the next row restarts)" if nxt_restart
                                   else " (no restart; held)"))
-                    if nxt_r is not None:
-                        missing.append(pool[n].filename)
+                    if nxt is not None:
+                        missing.append(evidence)
                     else:
                         last_open = True
             if missing:
@@ -405,12 +460,13 @@ def judge(ctx: GateContext) -> dict:
                 f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
                 f"of the pre-loop idle sample, before the next job",
                 f"pre-loop idle sample={round(idle_mb)} MB (adapter "
-                f"dedicated, desktop included); {len(done)} of "
-                f"{len(times)} jobs back inside the band, slowest "
-                f"{max(done) if done else '-'} s; kill (the next driver "
-                f"row restarts the stack): {len(kill)} {kill}; release "
-                f"(no restart on the next row): {len(rel)} {rel}; never "
-                f"back: {len(held)} {held}; transitions: "
+                f"dedicated, desktop included); {len(done)} returns "
+                f"owed and made, slowest {max(done) if done else '-'} s; "
+                f"kill (the next driver row restarts the stack): "
+                f"{len(kill)} {kill}; release (no restart on the next "
+                f"row): {len(rel)} {rel}; already inside the band at "
+                f"the job's end: {len(inband)} {inband}; never back: "
+                f"{len(held)} {held}; transitions: "
                 + "; ".join(seg),
                 verdict, pool[-1].filename,
                 "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
@@ -546,8 +602,9 @@ FIXTURES: list[dict[str, Any]] = [
              "soak_idle_mb": 195.8, "soak_next_restart": True},
             _job("20261103-095709_proof_w4_w4_loop_02_pass.json",
                  "2026-11-03T09:57:09Z", "job_l2", between=320.0),
-            _job("20261103-095800_proof_w4_w4_loop_03_pass.json",
-                 "2026-11-03T09:58:00Z", "job_l3", between=310.0),
+            {**_job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                    "2026-11-03T09:58:00Z", "job_l3"),
+             "soak_in_band": True},
             {**_job("20261103-095900_proof_w4_w4_loop_04_pass.json",
                     "2026-11-03T09:59:00Z", "job_l4"),
              "soak_never_back": True, "soak_private_growth_pct": 1.5},
@@ -556,10 +613,11 @@ FIXTURES: list[dict[str, Any]] = [
         "expected_text": [
             "kill (the next driver row restarts the stack): 1 "
             "['loop_01_pass']",
-            "release (no restart on the next row): 2 ['loop_02_pass', "
-            "'loop_03_pass']",
+            "release (no restart on the next row): 1 ['loop_02_pass']",
+            "already inside the band at the job's end: 1 "
+            "['loop_03_pass']",
             "never back: 1 ['loop_04_pass']"],
-        "description": "One restart row between two jobs, none between the others: kill 1, release 2, held 1; the row stays RED (Argon 10:46)",
+        "description": "One restart row between two jobs, none between the others: kill 1, release 1, one already in band, one held; the row stays RED (Argon 10:46, DeepSeek's split)",
     },
     {
         "name": "red_field_flipped",
