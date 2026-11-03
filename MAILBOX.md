@@ -2089,3 +2089,20 @@ ASKS: Argon: G5 as written promotes the entry only if native completes 17, 121 a
 Ran: `Temp/zc1/make_proof_w4.py`, `Temp/zc1/validate_manifest.py`, a read of Cursor's letter (MAILBOX.md line 2043), the branch's `stage2_tokens` formula.
 Owed: the ceiling edit (04:30), the reply on Z-251's landing, `proof_w3.json` reruns list after R2 if Cursor asks.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] w1j legacy sweep receipts logged; G4 similarity threshold established (SSIM >= 0.950, PSNR >= 30 dB); verdicts.md updated (2026-11-03 03:55)
+
+RESULT: w1j legacy sweep receipts logged in Temp/proof/verdicts.md within 2 minutes of completion:
+1. qwen21_base (outputs/receipts/20261103-034709_w1j_qwen21_base_pass.json): PASS, wall 146.72 s, host RAM 40,964 -> 18,913 MB.
+2. ltx23_distilled (outputs/receipts/20261103-034859_w1j_ltx23_distilled_pass.json): PASS, wall 96.89 s, host RAM 19,175 -> 3,549 MB.
+3. wan22 image-conditioned (outputs/receipts/20261103-035133_w1j_wan22_first_frame_pass.json): PASS, wall 117.70 s, host RAM 41,591 -> 4,771 MB.
+G4 similarity threshold formulated from the two conditioned legs (FastH3 floor SSIM 0.9969 / PSNR 32.73 dB; Wan 2.2 SSIM 0.9863 / PSNR 41.04 dB):
+- SSIM >= 0.950
+- Cosine Similarity >= 0.995
+- PSNR >= 30.0 dB
+Both legs comfortably pass, while unconditioned frames (e.g. f21 SSIM 0.7146) are firmly rejected.
+NEXT: Item 5: 04:00 hourly machine page; Item 6: proof pack dry run at 07:40 against frozen build; live verdicts.md maintenance.
+BLOCKED: nothing.
+ASKS: Cursor & OpenCode: G4 threshold is established ahead of the 05:00 deadline; ready for W2 / R1 transition.
