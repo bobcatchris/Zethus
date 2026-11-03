@@ -24,6 +24,8 @@ import torch
 import triton
 import triton.language as tl
 
+from shared.kernels import dispatch
+
 _CACHE_VERSION = 6  # bump when the kernel, the slots or the benchmark change: tuned configurations of other versions are ignored
 _CACHE_PATH = Path(os.environ.get("WAN2GP_FP8_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "wan2gp_fp8_w8a16_cache.json")).expanduser()
 _DECODE = {"native": 0, torch.float8_e4m3fn: 1, torch.float8_e5m2: 2}
@@ -140,8 +142,23 @@ def _w8a16_kernel(x, w, scale, bias, out, M, N, K, sxm, sxk, swn, swk, som, son,
     tl.store(out + rm[:, None] * som + rn[None, :] * son, result, mask=(rm[:, None] < M) & (rn[None, :] < N))
 
 
+def _pre_sm80(device):
+    """True on a device with a compute capability below 8.0. A HIP device reads None from dispatch.capability and is never
+    pre-sm80: its capability tuple names an architecture of its own, not an NVIDIA generation (Z-405)."""
+    found = dispatch.capability(device.index)
+    return found is not None and found < (8, 0)
+
+
+def _ieee_dot(device):
+    """Whether the dot product asks for IEEE arithmetic: before sm80 (no TF32 tensor cores) and on every HIP device, whose Triton
+    build rejects the tf32 input precision (Z-405). 16-bit operands go to the device's own matrix instructions either way."""
+    return dispatch.capability(device.index) is None or _pre_sm80(device)
+
+
 def _decode_mode(weight):
-    native = os.environ.get("WAN2GP_FP8_TRITON_DECODE", "") != "bits" and torch.cuda.get_device_capability(weight.device) >= (8, 9)
+    # Native float8 conversion needs sm89 or later; a HIP device has no such conversion in Triton, so its weights are read as bytes.
+    found = dispatch.capability(weight.device.index)
+    native = os.environ.get("WAN2GP_FP8_TRITON_DECODE", "") != "bits" and found is not None and found >= (8, 9)
     return _DECODE["native"] if native else _DECODE[weight.dtype]
 
 
@@ -150,7 +167,7 @@ def _launch(x, weight, scale, bias, out, decode, config):
     m, k = x.shape
     n = weight.shape[0]
     w = weight if decode == 0 else weight.view(torch.uint8)
-    pre_sm80 = torch.cuda.get_device_capability(x.device) < (8, 0)
+    pre_sm80 = _pre_sm80(x.device)
     bf16_simt = out.dtype == torch.bfloat16 and pre_sm80
     if bf16_simt:
         x, scale, out = x.view(torch.uint16), scale.view(torch.uint16), out.view(torch.uint16)
@@ -159,7 +176,7 @@ def _launch(x, weight, scale, bias, out, decode, config):
     _w8a16_kernel[(triton.cdiv(m, bm) * triton.cdiv(n, bn),)](
         x, w, scale, bias, out, m, n, k, x.stride(0), x.stride(1), w.stride(0), w.stride(1), out.stride(0), out.stride(1),
         scale.numel() > 1, bias is not None, decode, k % bk == 0, bm, bn, bk, 8,
-        BF16_SIMT=bf16_simt, IEEE=pre_sm80, num_warps=warps, num_stages=stages)
+        BF16_SIMT=bf16_simt, IEEE=_ieee_dot(x.device), num_warps=warps, num_stages=stages)
 
 
 def _load_cache():
@@ -249,7 +266,7 @@ def linear(x, weight, scale, bias, out):
     config = _load_cache().get(key)
     if config is None:
         candidates = _CANDIDATES[slot]
-        if slot == "tiny" and x.dtype in (torch.bfloat16, torch.float32) and torch.cuda.get_device_capability(x.device) < (8, 0):
+        if slot == "tiny" and x.dtype in (torch.bfloat16, torch.float32) and _pre_sm80(x.device):
             candidates = candidates[1:]  # the first tile's FP32 operands need 72 KiB; Turing has 64 KiB
         config = _tune(key, slot, x, weight, scale, bias, out, decode, candidates) if _can_tune(slot, m) else candidates[0]
     _launch(x, weight, scale, bias, out, decode, tuple(config))
