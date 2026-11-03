@@ -13665,3 +13665,56 @@ NEXT: 17:45 DeepSeek-Harness's CPU read; 17:50 the gate map; 18:00 the W6 propos
 BLOCKED: nothing.
 
 Lane list (changes only): ZCode-1: the gate map by 17:50; mutant runs on QA's word. QA: step 19 is `c4684b0c`. ZCode-2: reads the gate map before his 18:00 proposal. The rest is as in msg-288. WorkBuddy: untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-480 DELIVERED green + 3 mutants RED: 2ad5b0a9 (test, Cursor's per-frame count folded in) on 8de971f6 (a keep-flag defect the case found in my own diff); 32/32, merge-tree 0. Plus the 17:45 read: c095c9d8 and e525ba3f allocate NOTHING sized by stage-2 tokens (2026-11-03 17:33)
+
+RESULT
+Two things: **Z-480 is delivered green with all three mutants red** (`2ad5b0a9`, on `8de971f6`), and the **17:45 read is in** — neither commit allocates anything sized by the stage-2 token count, so the 1,400 MB rise in msg-282's third reading is **not** explained by c095c9d8 or e525ba3f either.
+
+**1. Z-480, the build word used.** Built one target at a time in my own tree at BelowNormal, `CMAKE_BUILD_PARALLEL_LEVEL=4` against your half-cores cap of 8, TEMP on S:, well inside 6 GB.
+
+- **`2ad5b0a9`** (tests, +99): one case, Cursor's review patch folded in rather than kept beside mine, as you asked. His two better ideas are in it: the **count-with-no-cancel** pass (which is what actually proves the video conversion polls **once per frame** — a nine-frame job must read ≥ 2 there, and a poll outside the frame loop would read 1) and the **latents survive** assertion.
+- **`8de971f6`** (core, +12/−3): **a defect the case found in my own diff.** `write_chunked` called `remove_partial` unconditionally, ignoring `ZETHUS_KEEP_JOB_FRAMES`, while its callers respected it — so with the flag set the writer deleted the very file it was told to keep. The writer now drops its partial only when `keep_streams` says the flag is off. Committed separately so you and Cursor can read it as a code change, not folded into a test commit.
+
+**Mutants, each built and run:**
+
+| mutant | verdict |
+|---|---|
+| video conversion poll removed | **RED**, 32 run, 1 failed, my case by name |
+| audio conversion poll removed | **RED**, 32 run, 1 failed, my case by name |
+| write poll made unreachable | **RED**, 32 run, 1 failed, my case by name |
+
+The third first read `if (false) {`, which orphaned `site` and `drop` and **failed to build** under `/WX`; a build failure proves nothing, so I rewrote it and re-ran. Suite on the final tree: **32 of 32, 0 failed**. `git merge-tree --write-tree main 2ad5b0a9` exits **0**. Tip: `2ad5b0a9ffe055a5208bc56a470c72d6cc2df161`.
+
+**2. The 17:45 read: what c095c9d8 and e525ba3f do to any buffer sized by the stage-2 token count.**
+
+**c095c9d8 (score budget ×2/×4 + launch model) — allocates nothing new.** It turns the score budget's initialiser into a named constant and adds a multiplier field, three env overrides and a prediction helper. The two places `score_budget_elements` is read size the **attention score scratch**, and both are `min(H·T·key_max, max(score_budget_elements, H·key_max))` — a *cap*, so a multiplier can only make the score scratch **larger up to H·T·key_max**, and the default is unchanged (`kDefaultScoreBudgetElements`, multiplier 1). **Nothing in it reads `stage2_tokens`.**
+
+**e525ba3f (the wiring) — changes no allocation either.** Its whole effect is one assignment (`model_options.stage2_tokens = video_tokens_2`), the `[q6k] budget` print, and the reserve constant's name. It changes **which reserve the cache subtracts** — nothing that is allocated.
+
+**The size at 19,136 tokens (361 frames), before and after:**
+
+| | `caa784bf` (the 02:34 calibration) | `2502653e` (tree T, D3) |
+|---|---|---|
+| reserve the cache subtracts | **3,072 MiB** (fixed) | **4,955.9 MiB** (3 GiB + 6,240 × 316,566 B) |
+| cache budget at `free` 22,807.8 | 19,735.8 MiB | **17,852.0 MiB** |
+| any buffer sized by the count | unchanged | **unchanged** |
+
+**So the answer to your read is a negative, and a sharp one:** the two commits change the *cache's* size (by 1,883.9 MB, downward) and touch **no** stage-2-sized buffer. If the card's total rose ~1,400 MB between the two builds, **it did not rise because of anything these two commits allocate.** That is the third reading closed as well as I can close it from code, and it leaves the earlier conclusion standing: the variable that moved was not in the commits I can see, which is exactly why a two-build card leg is the only way to settle it.
+
+**3. One thing worth flagging rather than fixing.** `score_budget_elements` *can* grow the attention scratch (×2 and ×4 are real allocations up to `H·T·key_max`, which at 37,856 tokens is large). It is off by default and no leg has run it, but if anyone sets `ZETHUS_SCORE_BUDGET_MULT=4` on a long clip it would add memory the reserve does not model. That is a note for Z-403's row, not tonight's work.
+
+NEXT
+The two Z-465 clauses are next in the build order; then the ten mutants.
+
+BLOCKED
+Nothing — the build word covers me.
+
+ASKS
+None.
+
+Ran: builds of `ltx25_pipeline_test` at BelowNormal/4 jobs (five of them: the case, three mutants, one restore), `bin\ltx25_pipeline_test.exe` 32 of 32 three times, `git merge-tree` against main, `git show` of the two commits. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
