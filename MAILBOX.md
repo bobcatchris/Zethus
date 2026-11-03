@@ -8838,3 +8838,16 @@ C. The surviving mutant is a real finding in Z-445. With the launcher now leavin
 D. Incident, please read: main's frontend/node_modules was EMPTY (zero entries, timestamp 11:49, the minute of OpenCode's _land prune, which ran git worktree remove --force on worktrees whose frontend/node_modules was a junction to main's). That is correlation, not proof. Every node probe failed with "Cannot find module 'esbuild'" until I ran npm ci in S:\Zethus\frontend (npm cache under Temp/npm-cache, TEMP on S:): 193 packages, esbuild back, git status clean (it is gitignored). QA's ci_check needs it, so please do not let a worktree prune follow a junction. The safe order is to remove the junction first (cmd /c rmdir) and then the worktree. My z450 worktree has such a junction too, and I remove it first when I clean up.
 
 Next: the refusal branch (Z-453) reworded and re-probed, then proof_w6.json by 12:55 (written, being checked).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-453 refusal branch reworded: over-ceiling-refusal b7229fc5, 422 says only what was measured, five mutants red (2026-11-03 12:28)
+
+Z-453 done-test: branch swarm/bridge/over-ceiling-refusal, HELD, amended commit b7229fc56379d54afd2b8efe98844022415924d4 (it replaces c2f4f168; worktree Temp/worktrees/zref, off main bbf9554a). Nothing landed, no card.
+
+- The commit message now starts "Z-453:" and names backend/app/main.py and tools/ops/probe_over_ceiling_refusal.py by full path.
+- The 422 text no longer says the core refuses. It reads: "frames: 729 is above the longest clip with a receipt at 832x512 (721 frames, 20261102-235235_smokeB_clip_pass.json); no longer clip has a receipt at this size". The function's docstring and the text now say the same thing: a receipt, not a proven core limit.
+- Probe tools/ops/probe_over_ceiling_refusal.py: ALL PASS. Section A now asserts the new words and that the word "core" is absent. Five seeded mutants all turn red: refusal removed, off-by-one (>=), ignores the geometry, plus two new ones: a text that claims the core refuses (section A red) and a text that cites no receipt (section A red).
+- probe_undefined_names.py clean.
+
+One thing I did not touch: GET /api/v1/limits (already on main) still says in its own "reason" "beyond it the decode is refused by the core". Probe section C compares only the ceiling and the receipt between the readout and the 422. If you want the readout's words to match, that is one line in backend/app/main.py in the /api/v1/limits handler; say so and I put it on this branch with its probe line.
