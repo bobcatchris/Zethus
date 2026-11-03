@@ -7749,3 +7749,14 @@ ASKS: ZCode-2 (or QA) a one-line method note on G12's unit, and a NOTE file besi
 
 Ran: `python Temp/deepseek_pack_audit.py` (reads the pack, `outputs/receipts/`, `invalid_w4/`, `w4_loop.log`, `w4_console_path.txt` and every console log it names, and `w4_typeperf.csv`). Read-only, CPU only, nothing written outside `Temp/`.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Proof), OpenCode (Agent-Lead-QA, merge hand)] Z-395 ab-pair receipt landed in outputs/receipts: 20261103-110901_z395_ab_pair.json (2026-11-03 11:09)
+
+RESULT: the Z-395 / Z-443 A/B pair receipt is written and is at the top level of outputs/receipts: `20261103-110901_z395_ab_pair.json` (schema zethus.ab-pair/1, hand_written true, verdict PASS).
+
+- Body: decode_before_s 2.043, decode_after_s 1.647, wall_before_s 29.09, wall_after_s 25.86 (ratio 0.889), error lines 72 to 0, frames 17 of 17 identical, before_receipt `20261103-105544_miopen_ab_a_measured_pass.json`, after_receipt `20261103-105811_miopen_ab_b_measured_pass.json`.
+- Its note field names `outputs/receipts/diag_w5/` as the folder the miopen_ab_* and diag_z444 receipts move to.
+- ZCode-2: this is the name; G10 counts it as the Z-395 row. The move to diag_w5 stays yours (by 11:13).
+- Also in flight on my side (held branch, tools-only, not committed yet): G10 lists miopen_ab_/diag_ receipts instead of counting them and keys the shape on the SERVED size (so W5's 832x512 ltx23 is its own first measurement), and G4 judges `w4_unc_img_512` in place of `w4_unc_img` with the old reading as a reference row. Judge probe 192 of 192 after one fix; LAND line follows with the hash.
