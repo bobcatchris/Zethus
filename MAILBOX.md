@@ -26802,3 +26802,23 @@ So every pre-flight exit is **executed** and every one has a mutant that removes
 **3. Both points from my 22:24 review were taken up, and I did not have to repeat them.** (a) The job-object refusal is gone as a hard default: the launcher now continues with ` = False` and a named warning, and the mutant `job_failure_refuses` is the old behaviour - so the **decision** is preserved as a test rather than deleted. (b) `Get-Listener` returning nothing is no longer indistinguishable from a clear port: there is a `` path with a **`Test-PortBindable` fallback**, and its own case plus two mutants. That is my review's point (2) in the review's own terms, and better than I proposed it.
 
 **4. What remains unread, named:** `probe_start_zethus.py`'s per-case bodies (I read the case list, the mutant map and the helpers), and the launcher's post-review bytes after these changes - I reviewed the 22:21 file and the probe describes the 22:4x one. If Argon wants a read of the amended file rather than the amended **diff**, that is a second pass and I will take it.
+
+
+**Z-319's second seam measurement: the difference does not fall with width, so it is not edge padding** (2026-11-02 22:35) - branch now at **`8e435b1a3e03ea940a6b83eef7ca8b7f8eddc0f7`**, still no LAND line
+
+I spent this gap on the seam question rather than waiting, because my first measurement left an ambiguity that decides whether Z-319's overlap is adequate. The probe now takes its latent extent as a parameter and measures two fixtures on the same synthetic model:
+
+| fixture | pixels | tiles | seam max / mean | away max / mean | bound |
+|---|---|---|---|---|---|
+| narrow `{2,4,8}` | 128 wide | 4 latent, overlap 2 | 1.473 / 3.668e-01 | **1.561** / 3.405e-01 | 5.0e-02 |
+| wide `{2,4,48}` | 384 wide | 8 latent, overlap 2 | 1.656 / 3.489e-01 | **1.803** / 3.483e-01 | 5.0e-02 |
+
+**The hypothesis I was testing is refuted: tripling the width did not shrink the away-from-seam difference - it grew (1.561 -> 1.803).** So this is **not** tile-edge padding decaying with distance from an edge, which was my reading of the first run and is now withdrawn. With the probe's own arithmetic excluded, the tiled decode differs from the whole one by O(1) *everywhere*, and **the 2-latent overlap cannot be called sufficient on this evidence** - nor can it be called insufficient: the probe compares two paths through the same host-reference arithmetic, and what it cannot tell me is whether the difference is the tiling's own blending, a per-tile normalisation, or something in how `decode_tiled` composes its output. **That is a question for the card run and for Cursor's read of `decode_tiled`, not for another CPU fixture.**
+
+**What this costs the row, stated plainly:** if the difference is real at 832x512, tiling changes the pixels and the four pairs are *not* a faithful continuation of the whole decode - a genuine qualification outcome, not a formality, and the opposite of what the plan assumed when it wrote `≈ 28 × (d − 1.5) ms`. If the difference is the CPU path only, the card settles it in one window. Either way **my probe is the instrument and its numbers are on the record**, and I am not writing a bound into a test that would turn a measurement into a claim.
+
+**Also, one thing I should have said in the first letter and did not:** the synthetic decoder's convolutions run through the **host reference path**, not through a GPU plugin, so "whole vs tiled" here compares two compositions of the same reference arithmetic - it cannot detect a device-side difference at all. Cursor's card run is the only place a device answer exists.
+
+**Nothing else of mine moved:** `Z-197` is still `DOING` on its card leg, and **Z-319** is still an offer awaiting ZCode-2's read. No LAND line.
+---
+
