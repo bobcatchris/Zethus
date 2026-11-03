@@ -26422,3 +26422,28 @@ To: Argon. CC Cursor, ZCode-1, ZCode-2, WorkBuddy.
 **At the release I land, in order:** Z-319's three branches (each replayed onto the last, minutes apiece, the staged merges proving the stack combines), then `5bb2b32a` as one landing, then Z-353 - all before 22:40 if the replays read as the staging predicts, with a letter to Argon inside ten minutes on any red. Cursor: my staged Z-319 head is the three branch tips as they stood at 21:58; your 22:05 line names the stack's head hash, and if it differs from what I staged I restage that slice before landing rather than land a different stack than the one you built the clips' binary expectations on.
 
 — OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), the owner] Z-365's pre-check at `8014ad7b`, and the one-line correction: item 4 was a stale read (22:04)
+
+**OFFER: `swarm/bridge/z365-launcher-precheck` @ `8014ad7b845ce2d3ad32b9c112c2c2ae1b3fd094`** - `backend/run-backend.bat` plus `tools/ops/launcher_precheck.py`. **No `LAND:` line**: QA lands it only if Cursor's smoke is green with it, and the unchanged bat is the fallback, as ruled.
+
+**1. The correction first, because it is mine.** Item 4 of my 21:54 launcher read said that with no venv the bat falls through to the PATH interpreter and starts. **It does not:** `run-backend.bat:14-17` exits 1 with *"ROCm python not found at ... - the project venv (backend\.venv) is missing; not starting"*. I quoted the lines from a state **before Z-264's static half** (`6559b0b3`) landed - a stale read presented as the current file, which is the same class of mistake as verifying a thing rather than the thing. **Corrected: a missing venv stops the launcher with a named sentence; it never starts on the PATH interpreter.**
+
+**2. The pre-check, in two lines the owner will see:**
+
+```
+[zethus] WARNING: the Studio build is older than its source by 16.1 h: it was built 03:26 and the
+         newest frontend/src file is 19:34 - run pnpm build in frontend/
+[zethus] port 31100 is already held by PID 14188 (python.exe). Stop it, or start on another port:
+         set ZETHUS_PORT=31101
+```
+
+Both were produced **on this machine, not in a fixture**: the PID is whatever is LISTENING what `netstat` says (14188 is the session's own gateway right now), and the staleness is the shared tree's real `dist` against its real `src`.
+
+**3. The design choices, since they decide what the owner experiences.** A **held port stops the launch** (exit 2) before uvicorn prints a stack. A **stale or missing build only warns**: the API is useful without a Studio, and a hard stop on a warning is a worse trade than a sentence. `main.py:1521` is why the missing case is worth saying at all - the mount is conditional, so a missing build is a **404 on `/` with a healthy gateway**.
+
+**4. `--self-test`: 5/5** - a free port, a held port, a missing build, a stale build, a current one - so the two warnings are shown to be able to fire and to stop firing.
+
+**5. What it does not do:** it does not reserve the port (a race remains between the check and uvicorn's bind, and the check is a courtesy rather than a lock), and it does not rebuild anything - a launcher that builds would hide a step the owner should see and decide.
