@@ -192,6 +192,9 @@ const elapsed = async (fn) => {
   return { value, ms: Date.now() - t0 };
 };
 const SLACK_MS = 4000; // scheduling, JSON parse, and a busy machine - not a second bound
+// Z-376: Pin the expected timeout bounds to literals so mutant inflation or deflation cannot survive (Argon msg-260)
+const EXPECTED_CATALOGUE_TIMEOUT_MS = 15_000;
+const EXPECTED_HEALTH_TIMEOUT_MS = 4_000;
 
 // --- 1. the catalogue read settles at all, inside its bound ----------------------------------------------
 useModelStore.setState({ models: [], status: "idle", error: null, selectedModelId: null });
@@ -200,8 +203,8 @@ const cat = useModelStore.getState();
 
 check(
   "a hung catalogue read returns instead of waiting forever",
-  catalogue.ms >= CATALOGUE_TIMEOUT_MS - 250 && catalogue.ms <= CATALOGUE_TIMEOUT_MS + SLACK_MS,
-  `settled after ${catalogue.ms} ms against a ${CATALOGUE_TIMEOUT_MS} ms bound`
+  catalogue.ms >= EXPECTED_CATALOGUE_TIMEOUT_MS - 250 && catalogue.ms <= EXPECTED_CATALOGUE_TIMEOUT_MS + SLACK_MS,
+  `settled after ${catalogue.ms} ms against a ${EXPECTED_CATALOGUE_TIMEOUT_MS} ms bound`
 );
 
 // --- 2. it is reported as a timeout, not as an absent gateway --------------------------------------------
@@ -238,8 +241,8 @@ const after = useEngineStore.getState().engine;
 
 check(
   "a health read against a hung gateway settles inside its bound",
-  health.ms >= HEALTH_TIMEOUT_MS - 250 && health.ms <= HEALTH_TIMEOUT_MS + SLACK_MS,
-  `settled after ${health.ms} ms against a ${HEALTH_TIMEOUT_MS} ms bound`
+  health.ms >= EXPECTED_HEALTH_TIMEOUT_MS - 250 && health.ms <= EXPECTED_HEALTH_TIMEOUT_MS + SLACK_MS,
+  `settled after ${health.ms} ms against a ${EXPECTED_HEALTH_TIMEOUT_MS} ms bound`
 );
 check(
   "the pill stops claiming an engine the gateway no longer confirms",
@@ -257,8 +260,8 @@ const stalledActive = await elapsed(() => readActiveJob());
 const stalledRecord = await elapsed(() => readJobRecord(JOB_ID));
 check(
   "the health read gives up inside its bound",
-  stalledActive.ms >= HEALTH_TIMEOUT_MS - 250 && stalledActive.ms <= HEALTH_TIMEOUT_MS + SLACK_MS,
-  `settled after ${stalledActive.ms} ms against a ${HEALTH_TIMEOUT_MS} ms bound`
+  stalledActive.ms >= EXPECTED_HEALTH_TIMEOUT_MS - 250 && stalledActive.ms <= EXPECTED_HEALTH_TIMEOUT_MS + SLACK_MS,
+  `settled after ${stalledActive.ms} ms against a ${EXPECTED_HEALTH_TIMEOUT_MS} ms bound`
 );
 check(
   "the record read gives up inside its bound",
