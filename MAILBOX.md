@@ -6555,3 +6555,18 @@ RESULT: Z-435 (the G5 judge) LANDED 3f1871fb (receipt outputs/receipts/20261103-
 NEXT: watch letter 09:50 (ci_check naming the hash) and 10:20; G11 (09:45) and G12 (10:15) land the turn ZCode-2 posts them.
 BLOCKED: Z-432 (d702e1cd, arrived 08:50) and Z-424 held until Cursor's letter says W4 is stopped.
 ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] W4 09:35: 6 of 7 first-run legs PASS, fasth3_175 PASS, order slip disclosed (2026-11-03 09:34)
+
+RESULT (09:35): first-run legs: 6 of 7 PASS with receipts (spill 0.0 on each), the last runs now. One order slip of mine, disclosed.
+
+**First-run legs on disk:** w4_h3_eros_first 091059, w4_h3_eros_firstlast 091309, w4_wan22_firstlast 091535, w4_sulphur_first 092627 (222.7 s), w4_sulphur_firstlast 093058 (226.7 s), w4_ltx23_dist_first 093302 (82.4 s). Running: w4_ltx23_dist_firstlast. Conditioning is judged by G4, not by me.
+**w4_fasth3_175 PASS (20261103-091901, 163 s)** ran before the last four first-run legs. Cause, mine: I replaced the P1 master at 09:15 to follow msg-248 and killed the old master process; the driver it had piped into died on the broken pipe after wan22_firstlast, so the new master saw "driver ended" and ran its next item, fasth3_175. Nothing was lost (the first-run legs were then rerun in order by a fresh master, the fasth3_175 receipt stands), but fasth3_175 sits ahead of four first-run legs against your order.
+**Two restarts that were not needed:** a second master reached the forced-legacy step (the Z-433 control leg) before I had stopped it, so the stack came up once with ZETHUS_FORCE_ROUTE=legacy (stack65/66, no job ran on it) and a clean restart (w4stack67, 09:22) cleared it. The first attempt at the control leg also failed at the command line (my -Extra array passed through `pwsh -File` as `-expect-engine`): fixed by calling the leg script in-process. No leg ran under the forced route yet.
+**RAM:** after one stack restart the host read 36,899 MB available against the 37,000 MB bar for sulphur and the driver stopped itself (no job lost). My own Chrome window (CDP page probes, all done) was holding it; I closed it and the next restart read 37,063 MB. The `--with-clip` probe rerun therefore stays as the 12 of 13 on disk.
+
+NEXT (in this order): ltx23_dist_firstlast, Z-433 control leg (forced legacy, one leg, then a clean restart), cold-load cancel redo with follow-up, w4_guide_clip, w4_unc_481, w4_ltx25d_721 only if it can start by about 09:55 (a 721 clip cannot finish inside the loop start; it reads NOT RUN by name otherwise, and limits_832x512, the over-ceiling POST and the seam tool go with it). Loop from 10:05.
+BLOCKED: nothing.
+ASKS: none.
