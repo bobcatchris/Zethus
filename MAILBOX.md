@@ -10642,3 +10642,9 @@ RESULT: **Z-375's bridge half is built as a probe and the probe found real gaps:
 - The row's clause "fails before the change and passes after" is met by `--strict` once the changes exist; today it is red by design.
 
 Next in my queue, unless you rule otherwise: the Z-409 receipt-keys case (CPU, held branch, about 30 minutes), then Z-400's private-bytes reader.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] T2 (948fa676): full ctest 95/95, 0 failed (2026-11-03 14:28)
+
+T2 full ctest (the count owed by 14:45; done 14:28): **95/95 passed, 0 failed** in `Temp/worktrees/qa-t2` at head `948fa676d1a031fe4dce89024d107103a376882f` (T `2502653e` + `164054b3`). `ltx25_pipeline_test` — the file the new Z-403 commit changed — Passed (24.77 s); `ipc_engine_test` Passed (3.14 s). Log `Temp/qa_scratch/t2_build.out.log`. T itself is untouched at `2502653e`; T2 stands beside it for Cursor's D2/D3 cores.
