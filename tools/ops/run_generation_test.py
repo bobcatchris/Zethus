@@ -978,7 +978,15 @@ async def run(args) -> int:
         return out
 
     poll_task: asyncio.Task | None = None
-    while time.time() - t_dispatch < args.timeout:
+    try:
+        from .gpu_yield import yield_paused_seconds
+    except Exception:
+        try:
+            from tools.ops.gpu_yield import yield_paused_seconds
+        except Exception:
+            yield_paused_seconds = lambda: 0.0
+    p0 = yield_paused_seconds()
+    while (time.time() - t_dispatch) - max(0.0, yield_paused_seconds() - p0) < args.timeout:
         await asyncio.sleep(0.5)
         mine = [e for e in events if e.get("job_id") == job_id]
         latest = next((e for e in reversed(mine) if e["event"] in TERMINAL), None)

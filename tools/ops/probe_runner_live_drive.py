@@ -212,10 +212,16 @@ def drive(runner: Path, tag: str, scenario: str = "complete", extra: tuple = ())
     stub = Stub(scenario)
     base = stub.start()
     try:
-        proc = subprocess.run(
+        try:
+            from tools.ops.gpu_yield import run_command_excluding_yield
+        except ImportError:
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from tools.ops.gpu_yield import run_command_excluding_yield
+        proc = run_command_excluding_yield(
             [sys.executable, str(runner), "--base", base, "--model", "z339-stub", "--resolution", "256x192",
              "--frames", "17", "--steps", "2", "--tag", tag, "--timeout", "90", "--wait-ready", "30", *extra],
-            cwd=str(ROOT), capture_output=True, text=True, timeout=420)
+            cwd=ROOT, timeout_s=420, capture_output=True, text=True)
     finally:
         stub.stop()
     return proc, sorted((ROOT / "outputs" / "receipts").glob(f"*_{tag}_*.json"))

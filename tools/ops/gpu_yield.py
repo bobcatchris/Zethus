@@ -178,11 +178,30 @@ class Yielder:
         self._expired = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._yield_file: Path | None = None
 
     # -- starting ----------------------------------------------------------------------------------------
+    def _publish_state(self) -> None:
+        if self._yield_file is not None:
+            try:
+                data = {
+                    "paused_s": round(self.paused_total(), 3),
+                    "pauses": self._pauses,
+                    "reasons": list(dict.fromkeys(self._reasons))[:5],
+                    "expired": self._expired,
+                }
+                self._yield_file.write_text(json.dumps(data) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+
     def launch(self, argv, **popen_kw) -> subprocess.Popen:
         if psutil is None:
             raise RuntimeError("psutil is missing: the command cannot be guarded")
+        env = dict(popen_kw.get("env") or os.environ)
+        self._yield_file = self.temp / f"gpu_yield_{os.getpid()}_{time.time_ns()}.json"
+        env["ZETHUS_GPU_YIELD_FILE"] = str(self._yield_file)
+        popen_kw["env"] = env
+        self._publish_state()
         if os.name == "nt":
             popen_kw["creationflags"] = popen_kw.get("creationflags", 0) | CREATE_SUSPENDED
             self.proc = subprocess.Popen(argv, **popen_kw)
@@ -259,6 +278,7 @@ class Yielder:
         self._pauses += 1
         self._reasons.append(reason)
         self.log(f"paused: {reason}")
+        self._publish_state()
 
     def _end(self) -> None:
         held, self._held = self._held, {}
@@ -273,6 +293,7 @@ class Yielder:
                 self._paused_s += took
                 self.log(f"resumed after {took:.1f} s")
             self._paused_at, self._counted = None, False
+        self._publish_state()
 
     def _suspend_tree(self) -> None:
         """Suspend the root, then everything under it; look again until a pass finds nothing new (a child spawned meanwhile)."""
@@ -322,8 +343,14 @@ class Yielder:
             self._thread.join(timeout=10)
         with self._mutex:
             self._end()
-            return {"pauses": self._pauses, "paused_s": round(self._paused_s, 2), "reasons": list(dict.fromkeys(self._reasons))[:5],
+            res = {"pauses": self._pauses, "paused_s": round(self._paused_s, 2), "reasons": list(dict.fromkeys(self._reasons))[:5],
                     "expired": self._expired, "max_wait_s": self.max_wait, "poll_s": self.poll, "temp": str(self.temp)}
+            if self._yield_file is not None:
+                try:
+                    self._yield_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return res
 
 
 # ------------------------------------------------------------------------------------------------- the library call
@@ -387,6 +414,51 @@ def run_held(argv, *, temp: Path, poll: float = DEFAULT_POLL_S, max_wait: float 
     elif not result["timed_out"]:
         result["exit"] = proc.returncode
     return result
+
+
+def yield_paused_seconds() -> float:
+    """Return total seconds gpu_yield held this process tree (Z-406)."""
+    sim = os.environ.get("ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S")
+    sim_val = float(sim) if sim else 0.0
+
+    env_file = os.environ.get("ZETHUS_GPU_YIELD_FILE")
+    if env_file:
+        p = Path(env_file)
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                return float(data.get("paused_s", 0.0)) + sim_val
+            except Exception:
+                pass
+    return sim_val
+
+
+def run_command_excluding_yield(cmd: list[str], cwd: Path | str, timeout_s: float, **popen_kw) -> subprocess.CompletedProcess:
+    """Run command with a timeout that excludes seconds held under gpu_yield (Z-406)."""
+    t0 = time.monotonic()
+    p0 = yield_paused_seconds()
+    if popen_kw.get("capture_output"):
+        popen_kw.pop("capture_output")
+        popen_kw["stdout"] = subprocess.PIPE
+        popen_kw["stderr"] = subprocess.PIPE
+    if "text" not in popen_kw and "universal_newlines" not in popen_kw:
+        popen_kw["text"] = True
+
+    proc = subprocess.Popen(cmd, cwd=str(cwd), **popen_kw)
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.25)
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            paused = max(0.0, yield_paused_seconds() - p0)
+            running_s = (time.monotonic() - t0) - paused
+            if running_s > timeout_s:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                stdout, stderr = proc.communicate()
+                raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout, stderr=stderr)
 
 
 # ------------------------------------------------------------------------------------------------- the command line

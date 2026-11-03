@@ -498,8 +498,18 @@ def check_runner_live_drive():
         log("probe_runner_live_drive.py: probe file missing (the gate names its probes; a renamed probe is a failure, not a skip)", ok=False)
         return False
     try:
-        res = subprocess.run([sys.executable, str(probe)], cwd=str(ROOT),
-                             capture_output=True, text=True, timeout=RUNNER_LIVE_DRIVE_TIMEOUT_S)
+        try:
+            from tools.ops.gpu_yield import run_command_excluding_yield
+        except ImportError:
+            try:
+                from gpu_yield import run_command_excluding_yield
+            except ImportError:
+                if str(ROOT) not in sys.path:
+                    sys.path.insert(0, str(ROOT))
+                from tools.ops.gpu_yield import run_command_excluding_yield
+        res = run_command_excluding_yield([sys.executable, str(probe)], cwd=ROOT,
+                                          timeout_s=RUNNER_LIVE_DRIVE_TIMEOUT_S,
+                                          capture_output=True, text=True)
     except subprocess.TimeoutExpired:
         log(f"probe_runner_live_drive.py: exceeded {RUNNER_LIVE_DRIVE_TIMEOUT_S} s and was killed", ok=False)
         return False
