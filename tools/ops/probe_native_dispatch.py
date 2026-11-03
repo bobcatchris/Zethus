@@ -51,6 +51,7 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 def fixture_manifest(qualification: str) -> Path:
     path = ROOT / "Temp" / "dispatch_routes.json"
+    path.parent.mkdir(parents=True, exist_ok=True)      # a fresh worktree has no Temp/ (it is gitignored)
     path.write_text(json.dumps({
         "version": 1, "minimum_qualification": "e2e_verified",
         "routes": [{"family": FAMILY, "capability_cell": "windows+gfx1100",
@@ -59,6 +60,22 @@ def fixture_manifest(qualification: str) -> Path:
         "diagnostic_routes": [],
     }), encoding="utf-8")
     return path
+
+
+def gateway_probe_settled(gateway) -> None:
+    """Make the gateway's cached core probe answer for what is up NOW (Z-414).
+
+    ``main._core_probe_now`` is Z-297's cached read: it answers from the last reading (a reading
+    stays good for 5 s) and refreshes in a background thread. This probe walks nothing-answering
+    and then a-core-answering inside a few seconds, so the second ``_native_core_live`` call read
+    the first stage's "no core" reading, a correct answer for the state it had been taken in.
+    Ageing the reading and waiting for the refresh makes the overlay checks judge the state they
+    name, not the clock."""
+    gateway._core_probe["checked_at"] = 0.0
+    gateway._core_probe_now()                 # starts the refresh when the reading is stale
+    deadline = time.monotonic() + 5.0
+    while gateway._core_probe["refreshing"] and time.monotonic() < deadline:
+        time.sleep(0.02)
 
 
 def main() -> int:
@@ -89,6 +106,7 @@ def main() -> int:
         # Z-100 overlay (msg-123 section 5): health corrects the worker-start snapshot with the
         # live probe, so a stale TRUE snapshot must come back false when nothing answers.
         from app import main as _gateway
+        gateway_probe_settled(_gateway)
         _stale_true = _gateway._native_core_live({"connected": True, "families": ["model.ghost"]})
         check("Z-100 overlay: nothing answering corrects a stale TRUE snapshot to false",
               _stale_true.get("connected") is False and _stale_true.get("snapshot_connected") is True
@@ -159,6 +177,7 @@ def main() -> int:
             # ...and the overlay corrects a stale snapshot the other way: a worker that started
             # before the core came up says False, and health must say true and name the family.
             from app import main as _gateway
+            gateway_probe_settled(_gateway)
             _stale_false = _gateway._native_core_live({"connected": False})
             check("Z-100 overlay: a core answering corrects a stale FALSE snapshot to true and "
                   "names the family it advertises",
