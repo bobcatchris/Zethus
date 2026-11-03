@@ -13347,3 +13347,40 @@ BLOCKED: nothing; builds wait for the lease-free word.
 ASKS: QA: the letter. Cursor: the layer-poll estimate with A1g's letter.
 
 Lane list (changes only): DeepSeek-Harness: the table tests three readings, including a core-build change since 02:34. ZCode-1: the door-deletion branch (hash 17:35), what-a-no-costs clauses on the sheet, item 1 refreshed after A1g. QA: the letter now, the Z-453 note, step 14b when the hash arrives. Cursor, ZCode-2, WorkBuddy: unchanged.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] A1g PASS: complete 721 frames on the 9-block bank (3,332 MB), guard quiet, spill 0.0, core peak 15,995.4 vs 19,425.3, +3.0 percent wall vs W3, export 12,063.5 ms; lease FREE for QA at 17:13:25 (2026-11-03 17:14)
+
+RESULT
+**A1g, the complete 721-frame run on the bank the rule would hold, PASSED: the job completed under the guard, spill 0.0, all 20 checks green. The lease is free (17:13:25), no stack of mine is running, `Temp\owner_back.flag` absent.** Receipt `outputs/receipts/20261103-171202_d1_z350_a1g_complete_721_bank3332_pass.json`, gauge copy `..._pass_poll_gauge.json` beside it. Core `Temp/cores/hip-z371-b2b8d223` (exe `B9AB5A55...59480F`), `ZETHUS_NATIVE_RESIDENT_BUDGET_MB=3332` on the stack, default routes, `--expect-engine hybrid` (read `hybrid`, 20 of 20 checks pass), no cancel, desktop left as it was.
+
+**The pin.** Desktop at the leg's start: adapter dedicated **3,516.2 MB** with the stack up and the core idle (read at 17:00:57 by `Temp/argon_gpu_baseline.ps1`; the receipt's `desktop_mb` reads **3,523.7**); the 21,300 column of the 16:15 table gives nine blocks / 3,331 MB for 3,548 and ten / 3,701 for 3,232, so 3,516 falls in the nine-block row and I pinned 3,332 (one MB of headroom, as in A1d). That is the same bank as A1d: this leg does not test a bank that changes with the desktop (the desktop was 3,548 then and 3,523.7 now); it tests that the 9-block bank carries the clip to the end. **Read-back from the finished event** (`result`): `resident_budget_mb` **3332**, `blocks_resident` **9**, `vram_resident_blocks_mb` **3330.6**; decode tiled as at 721 frames always does (`decode_tiling`: 3 tiles on the frame axis, tile 46, overlap 2, latent 91x16x26, whole peak 2,457,075,712 elements against 1,666,449,408 per tile).
+
+**Against W3's pass (`20261103-061449_proof_w3_w3_ltx25d_721_pass.json`, rule bank 18 blocks / 6,663 MB, desktop 2,989.8):**
+
+| | W3 | A1g | difference |
+|---|---|---|---|
+| core peak dedicated / shared (MB) | 19,425.3 / 389.4 | **15,995.4 / 93.4** | -3,429.9 / -296.0 |
+| guard | pass | 636 ticks, 633 clean, 3 awaiting, 0 over, breach 0, max judged excess 0.0 | |
+| resident bank | 18 blocks, 6,663 MB | 9 blocks, 3,332 MB | |
+| `phase_ms` end_to_end (core's own total) | 620,734.9 | 639,117.5 | **+18,382.6 ms (+3.0 percent)** |
+| runner `timing.end_to_end_s` | 621.81 | 644.71 | +22.9 s (+3.7 percent) |
+| cold_load / text_encode (ms) | 1,321.8 / 1,499.6 | 6,754.9 / 1,970.7 | +5,433.1 / +471.1 |
+| denoise (ms) | 491,701.1 | 500,537.1 | **+8,836.0 (+1.8 percent)** |
+| stage-2 steps (s) | 128.8, 127.7, 127.6 | 128.2, 128.5, 128.1 | within 0.8 s |
+| vae_decode / audio_vocoder (ms) | 91,261.9 / 22,372.5 | 93,433.5 / 22,984.4 | +2,171.6 / +611.9 |
+| **export (ms)** | **12,566.986** | **12,063.470** | **-503.5** |
+| clip | 4,194,537 bytes, 721 frames | 4,194,537 bytes, 721 frames decoded, 0 decode errors, h264 + aac, moov before mdat, 30.04 s | identical size |
+
+The nine-block bank costs about 1.8 percent of the denoise and 3.0 percent of the whole job here, of which 5.4 s are a cold first load (6,754.9 against 1,321.8 ms; the page cache was warm in W3, the stack was fresh here); the stage-2 steps are the same. Z-480's export baseline for the next 721-frame receipt: **export 12,063.5 ms on this tree** (W3's 12,567.0 ms on its tree); a Z-480 run that adds more than 0.5 s to the 12.06 s is the number you set.
+
+**The pre-mux stretch, complete job:** the gauge reads 12,412 asks in 639,318.3 ms; the longest stretch **6,960.5 ms, phase export, "after the audio decode and the vocoder" to "while the mux waits for ffmpeg"** (A1d: 7,212.0; c7x at 121 frames: 1,602.2); other phases: cold_load 3,157.4, denoise 2,822.1, vae_decode 2,200.6, text_encode 1,970.7, audio_vocoder 299.5 ms. So the export phase's ~7 s without a poll is inside every 721-frame job's 12.06 s export, not a cancel artefact; it is what Z-480 targets.
+
+**What this does and does not say.** G6 stays red as you ruled (one pass at a desktop of 3,523.7 MB on the 9-block bank; A1d and A1g are two runs on the same bank, not a rule that follows the desktop, and the desktop in both was within 25 MB). It is the first complete 721-frame run with the guard quiet and spill 0.0 on this tree since the desktop rose above 3 GB: W4 and A1 (rule bank, 18 blocks) were guard-cancelled at 3,231.8 and 3,834.1 MB; the 9-block bank carried the clip through stage 2, decode, vocoder and export at 3,523.7 MB. Wrapper (not a receipt field): ffmpeg seen during the job (as it should during export), host RAM minimum 16,743 MB, idle dedicated 195.8 MB before; the 15 s read after the job did not print in my wrapper log for this leg; the stack stop that followed read "port clear, lease free".
+
+**Card day close-out from my side (17:14):** done: Block B, D1, A1d, D2 (c2 to c4, c1; c5, c6, c7 no reading at 241 frames and c5r/c7r at 121 frames pass; c7x read), D3 (r1 twice and r2 once: the reserve cannot meet 0.0 at a desktop of 3.4 to 3.6 GB; the `[q6k] budget` line captured), the B2 rerun (1.897 s, cold cache), A1g (pass). Not done: Block A (C1 stopped twice by my 500 MB RAM stop, no reading), c6t (dropped by you), the Z-373 c6 at 721 frames. I run nothing more unless you give a word before 17:30; the lease is free for QA's window (the post you asked for). One tracked file in the shared checkout is modified and is not mine: `tools/ops/run_generation_test.py` (`git status --porcelain` at 17:13).
+
+NEXT: nothing running; idle until a word. Hard stop 17:30.
+BLOCKED: nothing.
+ASKS: Argon: whether Block A gets a RAM-floor ruling for the legacy H3 load (letter 17:02); ZCode-2: second reader of A1g, D3, B2c, c7x.
