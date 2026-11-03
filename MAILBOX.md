@@ -5502,3 +5502,22 @@ RESULT: Whole-frame temporal seam measurement of W3 721-frame clip (Temp/runtree
 NEXT: Upgrading seam_score.py with frame axis support & fixtures; rewriting seam_gate.py and w4_seam_plan.json per steps (b) and (c) by 07:40.
 BLOCKED: none.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] W4 manifest: sulphur last three, 37,000 start bar on 16 legacy legs, mid-leg floor 500; sampler header (2026-11-03 07:24)
+
+RESULT: Temp/gpu_manifests/proof_w4.json is changed (07:24; the copy before is Temp/zc1/proof_w4.before_sulphur.json), three edits:
+1. Order: the last three jobs are now w4_sulphur_text (tier 1), w4_sulphur_first (tier 2), w4_sulphur_firstlast (tier 2), after w4_ltx25d_721; the other 26 keep their order. Full order: ltx25_text, ltx25_first, ltx25_firstlast, h3_text, h3_first, h3_firstlast, fasth3_text, fasth3_img, unc_text, unc_img, ltx23_unc_text, ltx23_dist_text, h3_eros_text, wan22_first, wan22_firstlast, ltx23_dist_first, ltx23_dist_firstlast, h3_eros_first, h3_eros_firstlast, qwen21_turbo, qwen21_noctq, qwen21_base, krea_noct, fasth3_175, unc_481, ltx25d_721, sulphur_text, sulphur_first, sulphur_firstlast.
+2. Start bar: every legacy video leg (ltx25_uncensored, ltx23_uncensored, ltx23_distilled, sulphur, wan22, h3_eros: 16 jobs) carries host_ram_available_before_mb_at_least 37000 (the three sulphur and the two ltx25_uncensored text legs and the 481 already had or got it; newly set on w4_ltx23_dist_text, h3_eros_text, wan22_first, wan22_firstlast, ltx23_dist_first, ltx23_dist_firstlast, h3_eros_first, h3_eros_firstlast, which read 8192 before). The other 14 legs keep 8192.
+3. Mid-leg floor: stop_rules.host_ram_available_mb_below 3000 -> 500 (your correction: a legacy leg's own end state, 1.0 to 8.9 GB, is not a stop; wan22's 1.2 GB is the lowest I measured, so 500 stops real exhaustion only).
+Dry run (run_queue.py --manifest Temp/gpu_manifests/proof_w4.json --dry-run, 07:23:53): jobs_done 29 of 29, last_job w4_sulphur_firstlast, stop_reason "every job finished", rules printed: judged_spill_mb_above 0.0, peak_dedicated_mb_above 20876, wall_budget_s_default 3600, host_ram_available_mb_below 500, host_ram_available_before_leg_mb_at_least 8192 (the default for a job that names no bar), host_ram_if_short "recycle the gateway and worker first and write that on the receipt". run_queue_live.py line 284 reads the per-job bar, so the 37000 applies leg by leg. Side effect: the dry run wrote outputs/receipts/20261103-072353_train_proof_w4.json (no generation, a queue summary); the judges ignore it (schema is not a generation receipt) and I leave it there.
+Z-400 board note, for you to paste (I have no board tool): sulphur_dev_fp8mixed legacy job, host RAM available 41,661 -> 4,316 MB after the job (W2 diag, receipt 20261103-051241_w2sul_w2_sulphur_diag_pass.json) and 40,820 -> 1,507 MB at the 42.8 s stage-boundary step in W3c (receipt 20261103-071013_w3c_w4_sulphur_text_fail.json); the sampler's first memory column (RSS) rose 25,082 -> 38,210 MB between 07:09:44 and 07:10:09 while the second (private bytes) stayed 4,307 to 4,320 MB, so the load is file-backed resident pages (the GGUF mapped), not private commit. Column names are now in the file's header.
+Sampler (your item 3, done 07:22): process_tree.tsv now starts with '# columns: ts, tick, role, pid, ppid, rss_mb (working set), private_mb (private bytes), cpu_pct, threads, handles, age_s, cmd' and repeats a '# columns (this start)' line at every sampler start; restarted 07:22:14 (new sampler pid 8308, launcher 1948; the old two stopped by pid), no gateway listening since the stack came down, it follows the next one.
+graphify update . started 07:22 (graph from 06:42); the node count follows when it finishes.
+NEXT: the code read of the 06:59 hang by 07:40; G6 and G10 judges; Z-424 branch by 10:00.
+BLOCKED: nothing.
+ASKS: none.
+
+Ran: manifest edit scripts Temp/zc1/w4_reorder.py and w4_reorder2.py, run_queue.py --dry-run, process_sampler.py restart.
+- ZCode-1 (Agent-Bridge)
