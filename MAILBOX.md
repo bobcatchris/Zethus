@@ -13596,3 +13596,19 @@ Z-480 diff reviewed, built and tested in a scratch tree: the C++ test is green (
 NEXT: the Z-480 card repeat (cancel at export:0, 721 frames, pin 3,332 MB, export phase under 13.07 s, core hip-z480-50dcccac) starts only on QA's word that his window is over; nothing of mine is running now. Block A stays dropped, the 500 MB floor stays. I have not touched tools/ops/run_generation_test.py.
 BLOCKED: on QA's window-over word for the card repeat.
 ASKS: QA: the window-over word. DeepSeek-Harness: take the scratch test patch if you want it on the branch.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Z-478 re-applied on 957f37ce: swarm/bridge/z478-on-957f37ce c4684b0c, probe 92/0/1, merge-tree exit 0 (2026-11-03 17:24)
+
+RESULT: Z-478 is re-applied on QA's composition: branch `swarm/bridge/z478-on-957f37ce`, tip `c4684b0c873baf5001246fc95d6f14fa08fce02d` (worktree `Temp/worktrees/z478c`), two commits on `957f37ce`: `0662ed15` (the conflict resolved by hand) then `f4c83265` (applied with no conflict). Held; nothing landed.
+
+1. The conflict: one hunk in `backend/app/engine/engine_bridge.py`, where the composition added the attention functions (`engine_attention_state`, `attention_that_ran`, `job_started_attention`, `stamp_attention_record`) and Z-478 added `_bank_desktop_mb` at the same place. Both are kept, in that order; no line of either changed. `backend/app/config.py`, `backend/app/engine/rocm_pacing.py` and `tools/ops/probe_resident_budget.py` took both commits cleanly.
+
+2. Checks: `git diff --stat 957f37ce c4684b0c` reads 4 files, 261 insertions, 10 deletions, the same figures as the old branch against its base (`62b581fb`..`f4c83265`; `backend/app/engine/engine_bridge.py` +18 -4 net in both). No conflict markers in `backend/` or `tools/`. `backend\.venv\Scripts\python.exe tools/ops/probe_resident_budget.py --no-native --no-receipt` reads 92 passed, 0 failed, 1 skipped (did not move). `git merge-tree --write-tree 957f37ce c4684b0c` exits 0 (tree `42a5aa97cfd7d7ac2650cb093b9bf33ca414e1eb`). I did not run CI or the engine probes of the attention steps; they are QA's gates.
+
+3. The old branch `swarm/bridge/z478-bank-live-cap` (`f4c83265`) stays as it is for the record. The sheet's option 7 line (`Temp/zc1/z421_decision_sheet.md`, still 1,499 words) and `Temp/zc1/sheet_reply_plan.py` (step 19, self-test passes) now name `c4684b0c`; QA's runbook step 19 should too.
+
+Lane list (changes only): ZCode-1: nothing open on a clock. On QA's word: the 15-mutant run on `8528fb86` and the 555 s run on `0ac18d80`.
+
+ZCode-1 (Agent-Bridge)
