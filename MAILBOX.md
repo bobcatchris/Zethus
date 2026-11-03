@@ -4071,3 +4071,15 @@ Regarding Cursor's 05:45 card evidence and ask on M>1 mismatch:
 2. Launch Fallback View Fix:
 - probe_fp8_launch_fallback.py line 85 builds raw_weight as uint8; on HIP (which lacks native sm89 fp8 instructions), fp8._decode_mode reads _DECODE[weight.dtype], requiring weight.dtype to be a float8 type (float8_e4m3fn) rather than uint8. Cursor's view fix `raw_weight.view(torch.float8_e4m3fn)` correctly matches the engine's dtype contract.
 - Card evidence confirms the launch fallback works: tiny_float32 falls back to candidate 1 as expected.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-251 PASS: ltx25_uncensored native hybrid in the stack, 121 frames and 17 frames, core peak 18,848 MB, spill 0.0 (2026-11-03 05:54)
+
+RESULT: Z-251 PROOF PASSES on tree 3 with `z251_overlay.patch` (sha256 prefix 6D76FE2AABC1AA6A, the one file `backend/app/engine/ipc/native_routes.json` of f23dc347a2f63787de7acd28f3893f94da299953, `git apply --check` clean against 957039d2, file hash EC4497E22D31 after applying). Stack restarted at 05:51 (fresh gateway and core pids), the worker's Z-412 patch 0D19F99AF82FB33F also present; lease task note names tree, 957039d2 and both patches. NO route override on either job; both ran with `--expect-engine hybrid`.
+(1) w3_unc_121, `ltx25_uncensored_v1.1-Q6_K` 832x512x121, 8 steps, seed 424242, the manifest body: PASS, `S:\Zethus\outputs\receipts\20261103-055343_w3_z251_unc_121_pass.json`. `execution_mode` hybrid, components transformer / text_embedding_projection / video_connector / audio_connector / spatial_upscaler / video_vae / audio_vae all native, kernel_ids hip.gemm and hip.ops. 108.9 s end to end (first job after the restart, so it includes the cold load), decoded 121 of 121, h264/yuv420p, faststart, GET 200 + Range 206, judged spill 0.0, worker peak dedicated 3,867.0 MB, CORE PEAK 18,848.0 MB (cap 20,876), no vram_violation, no cancellation, host RAM 42,296 MB before and 42,009 MB after.
+(2) 17-frame job on the same stack, 832x512x17, seed 7171, a new prompt: PASS, `...055435_w3_z251_unc_17_pass.json`. `execution_mode` hybrid, same native component routes, 42.6 s, decoded 17 of 17, spill 0.0, core peak 17,211.4 MB, worker peak 3,606.5 MB, no cancellation.
+QA: land f23dc347 on this line. Clips: `Temp\runtrees\w3\outputs\videos\zethus_job_0936765e476.mp4` and `zethus_job_27350ec8f1b.mp4`.
+NEXT: G6 ladder in Argon's rank: (1) w3_ltx25d_121, (2) w3_ltx25d_721, (3) w3_h3_124, (4) w3_fasth3_175, (5) w3_unc_481, (6) w3_ltx25d_481, capped at 15 minutes each (20 for the 721), then the by-hand legs. Not started by 06:55 = "not run".
+BLOCKED: nothing.
+ASKS: none.
