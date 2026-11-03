@@ -73,23 +73,6 @@ def _shape(d: dict) -> tuple:
     return (q.get("resolution"), q.get("frames"))
 
 
-def _warmth(d: dict) -> tuple:
-    """G10's warmth class (first denoise step at least 8 times the median of the later ones), read from ``raw_denoise_step_times_ms``
-    when the receipt carries them. The legacy receipts' ``denoise_step_times_s`` are running means (w1b1: 32.43, 17.31, 12.28 ...
-    over raw 32.43, 2.19, 2.21 s), which flatten a cold first step to a ratio of 4.7 and read it warm; the raw list reads it cold
-    (ratio 14.4). A receipt without raw steps falls back to ``bridge_support.warmth``."""
-    raw = rget(d, "timing.raw_denoise_step_times_ms")
-    vals = [num(x) / 1000.0 for x in raw if num(x) is not None] if isinstance(raw, list) else []
-    if len(vals) >= 3:
-        rest = sorted(vals[1:])
-        mid = len(rest) // 2
-        med = rest[mid] if len(rest) % 2 else (rest[mid - 1] + rest[mid]) / 2
-        if med > 0:
-            ratio = vals[0] / med
-            return ("cold" if ratio >= bs.COLD_FIRST_STEP_RATIO else "warm"), vals[0], ratio
-    return bs.warmth(d)
-
-
 def _clean(ctx, r, overrides) -> bool:
     return _pass(r) and r.data.get("job_id") not in overrides
 
@@ -201,13 +184,13 @@ def _ltx_wall(ctx, jobs, overrides):
         return [missing(nm, bar0, "no counted PASS receipt of the leg")]
     r = good[0]
     mine = bs.job_s(r.data)
-    cls = _warmth(r.data)[0]
+    cls = bs.warmth(r.data)[0]
     floor = bs.anchor_floor(ctx)[0]
     pool = [e for e in bs.earlier_measurements(ctx, r.data, r.timestamp, floor) if e.data.get("job_id") not in overrides]
     if not pool:
         return [missing(nm, bar0, "no earlier PASS receipt of this model, shape, route and conditioning at or after the anchor floor")]
     val = None if mine is None else f"{mine:.2f} s (end to end {bs.wall_s(r.data):.2f} s, class {cls})"
-    same = [e for e in pool if cls is None or _warmth(e.data)[0] == cls]
+    same = [e for e in pool if cls is None or bs.warmth(e.data)[0] == cls]
     rows = []
     if not same:
         rows.append(crit(nm, f"first measurement of class {cls} (no earlier receipt of that class from the floor on)", val, True if mine is not None else None, r.filename))
@@ -219,7 +202,7 @@ def _ltx_wall(ctx, jobs, overrides):
                          None if mine is None else mine <= bar, r.filename))
     w2 = [e for e in pool if W2_LABEL in e.filename]
     if w2:
-        ref = "; ".join(f"{e.filename} {bs.job_s(e.data):.2f} s {_warmth(e.data)[0]}" for e in w2)
+        ref = "; ".join(f"{e.filename} {bs.job_s(e.data):.2f} s {bs.warmth(e.data)[0]}" for e in w2)
         rows.append(crit("w4_ltx25_text: W2 reference rows (no bar)", "printed with their warmth class; the anchor is the first job of a session, not a W2 receipt",
                          ref, True, w2[0].filename))
     return rows
@@ -294,8 +277,8 @@ def _unc_rows(ctx, jobs, overrides):
     note = ("ruling (Argon msg-249 09:38 B): read like for like by warmth class; geometry caveat: legacy receipts record no served size "
             "(the native core serves a multiple of 64), so a gap is a note until Z-433 lands")
     for cls in ("cold", "warm"):
-        nat = [r for r in legs if _warmth(r.data)[0] == cls]
-        leg = [r for r in leg17 if _warmth(r.data)[0] == cls]
+        nat = [r for r in legs if bs.warmth(r.data)[0] == cls]
+        leg = [r for r in leg17 if bs.warmth(r.data)[0] == cls]
         rows.append(_pair(f"832x480 x 17, {cls} class", min(nat, key=lambda r: bs.job_s(r.data)) if nat else None, leg[0] if leg else None, note))
     # 832x512 x 121: W2's pair, the lowest clean measurement of each route (B8 items 1 and 3)
     shape121 = ("832x512", 121)

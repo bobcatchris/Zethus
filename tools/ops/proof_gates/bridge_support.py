@@ -254,12 +254,20 @@ def warmth(data: dict) -> tuple[str | None, float | None, float | None]:
     """(class, first denoise step in s, first step over the median of the rest). The class is 'cold' when the first denoise step is at
     least 8 times the median of the steps after it (kernel warm-up on a fresh worker: 16.97 s against 0.5 s steps, ratio 34), else 'warm'
     (a second job on the same worker: 2.0 s, ratio 3.9). (None, None, None) when the receipt carries no usable step times: its warmth is
-    unreadable and G10 keeps its old rule for it. Not read from dispatch_to_started_s or worker_recycled_prejob: a cold job had a dispatch
-    of 0.18 s (the 04:52 receipt)."""
-    steps = rget(data, "timing.denoise_step_times_s")
-    if not isinstance(steps, list):
-        steps = rget(data, "timing.step_times_s")
-    vals = [num(s) for s in steps if num(s) is not None] if isinstance(steps, list) else []
+    unreadable and G10 keeps its old rule for it. Not read from dispatch_to_started_s or worker_recycled_prejob: a cold job had a
+    dispatch of 0.18 s (the 04:52 receipt).
+
+    The steps are read from ``timing.raw_denoise_step_times_ms`` when the receipt carries them (Argon B19q(65), 09:56): the legacy
+    receipts' ``denoise_step_times_s`` and ``step_times_s`` are running means (w1b1: 32.43, 17.31, 12.28 ... over raw 32.43, 2.19,
+    2.21 s), which flatten a cold first step to a ratio of 4.7 and read it warm; the raw list reads it 14.4, cold. A receipt without
+    the raw list falls back to ``denoise_step_times_s``, then ``step_times_s``, as before."""
+    raw = rget(data, "timing.raw_denoise_step_times_ms")
+    vals = [num(s) / 1000.0 for s in raw if num(s) is not None] if isinstance(raw, list) else []
+    if len(vals) < 3:
+        steps = rget(data, "timing.denoise_step_times_s")
+        if not isinstance(steps, list):
+            steps = rget(data, "timing.step_times_s")
+        vals = [num(s) for s in steps if num(s) is not None] if isinstance(steps, list) else []
     if len(vals) < 3:
         return None, None, None
     rest = sorted(vals[1:])
