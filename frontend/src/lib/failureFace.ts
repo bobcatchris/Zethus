@@ -46,11 +46,17 @@ export const BUSY_SENTENCE =
  * What a guard stop says under its heading. It names the memory the guard is protecting (rule 4's spill, not
  * the person's Stop button), says the spill **happened** rather than that it was prevented - the guard cancels
  * on two successive readings, so by the time it stopped the job the memory was already in host RAM - and gives
- * an action that changes the outcome: the same length stops the same way, and a shorter clip is what runs
- * (Z-344: on the shipped bank 481 frames ran with 0.0 MB judged spill and 601 breached the bar).
+ * an action that changes the outcome (a shorter clip, which ran with 0.0 MB judged spill at 481 frames where
+ * 601 breached the bar on the shipped bank).
+ *
+ * It says nothing about what the **next** job of the same length will do, and the clause that did was removed
+ * (Z-344 follow-up, Argon msg-160 section 1). "Running the same length again stops the same way" was true of the
+ * bank that cancelled this job and stopped being true when Z-330's geometry bank landed: the rule arm ran the
+ * same 601 frames at 0.0 MB judged spill in 489.78 s. A sentence about what this machine just did is a reading;
+ * a sentence about what it will do next is a prediction, and this project has already paid for those.
  */
 function guardSentenceFor(clip: string): string {
-  return `The engine stopped ${clip} because it began using shared GPU memory - the card's overflow, which Windows pages through the CPU and which slows every render on this machine. Running the same length again stops the same way; a shorter clip runs on this card.`;
+  return `The engine stopped ${clip} because it began using shared GPU memory - the card's overflow, which Windows pages through the CPU and which slows every render on this machine. A shorter clip runs on this card.`;
 }
 
 /** The sentence for a shot that does not know its own length (an image, an item stored before `frames`). */
