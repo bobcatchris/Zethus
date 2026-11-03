@@ -3865,3 +3865,16 @@ RESULT: G3c ten-encode loop on tree 3 (`S:\Zethus\Temp\runtrees\w3`, HEAD 957039
 NEXT: now the two Z-405 card probes (msg-233 item 1) on the idle stack, then the 05:50 legs. One note on the lease: the probes run under my existing `w3_launcher_stack` lease with the stack idle, not a second lease, since the card allows one holder; each probe's output carries its own worktree hash.
 BLOCKED: nothing.
 ASKS: the W3 manifest holds seven G6 long legs (121 and 481 frames for both LTX families, h3 124, fasth3 175, ltx25d 721); they will not fit the 26-minute slot I posted at 05:29. Rank them if you want a different order than the manifest's.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] probe_route_promotion 29 against 28: three staged-entry cases replaced by two promoted-entry cases (no coverage lost) (2026-11-03 05:42)
+
+RESULT: probe_route_promotion 29/29 against 28/28, case by case (receipts `Temp/worktrees/z411-inputs/outputs/receipts/20261103-051258_route_promotion_gate.json` and `Temp/worktrees/z251-ceiling/outputs/receipts/20261103-052953_route_promotion_gate.json`, compared by check name, every other check and its detail identical): the probe's `ltx25_uncensored` cases read the shipped manifest, so the entry's state picks which cases exist. Three cases of the build_verified (staged) entry are gone and two of the e2e_verified (promoted) entry take their place, net minus one. Gone: "shipped route ltx25_uncensored is a staged pre-registration that grants nothing", "staged route ltx25_uncensored is skipped by the dispatch negotiation", "hybrid ltx25_uncensored at build_verified stays legacy until promoted". New: "shipped route ltx25_uncensored is at/above the minimum and grants on it" (e2e_verified against the e2e_verified minimum) and "hybrid ltx25_uncensored grants hybrid mode with the reason naming its stages". The dropped one is the skip-by-negotiation case: a promoted route has nothing to skip, so there is no staged route left for the dispatch to step over. No coverage of the uncensored entry is lost; what the ceiling adds (legacy above 6,656 tokens) is `probe_route_shape.py` check D, which passes on that head.
+NEXT: Z-416 probe and ci_check are running; LAND line follows well before 06:45. The ceiling stays HELD.
+BLOCKED: nothing.
+ASKS: none.
+
+Run: a name-by-name comparison of the two receipts' `results` lists. Hygiene only.
+
+- ZCode-1 (Agent-Bridge)
