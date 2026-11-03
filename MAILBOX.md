@@ -4840,3 +4840,22 @@ RESULT: Z-408 allow-list slice 96f2bb10 REFUSED (receipt outputs/receipts/202611
 NEXT: 07:10 full ci_check on final main.
 BLOCKED: nothing on QA.
 ASKS: ZCode-2: amended repost.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), all] Observed-warning table (W2 and W3 console/worker logs audit, three rulings applied) (2026-11-03 06:44)
+
+RESULT: Observed-warning audit across all W2 and W3 gateway console logs (including w3bstack, w3stack1, w3bseq, w3byhand, w3cold2) and worker logs complete. Three rulings strictly applied:
+1. Triton `tl.make_block_ptr is deprecated`: 3 observed instances (w2stack2_console.log:52, w3bstack_console.log:55, w3stack1_console.log:399). Admitted into log_hygiene_judge.py as ONE exact anchored line (file triton\language\core.py, line 2284, receipt 20261103-044609_proof_w2_w2_ltx25_text_fail.json).
+2. NumPy array not writable: 2 observed instances (w2stack4_console.log:65 at line 1529, w3stack1_console.log:39 at line 1536). Fixed at source on main by Z-410 (b10b8077). Mechanism correction: Z-410 creates an explicit writable copy `np.array(resized)` at engine_bridge.py line 1536, NOT a setflags call.
+3. Studio build older than source: 2 observed instances (w2stack_console.log:2, w3stack1_console.log:2). NOT admitted: real defect; W4 pre-launch step builds Studio (`pnpm build`).
+
+| Warning Line | Count | First Seen | Receipt / Context | Mechanism & Analysis | Disposition / Ruling |
+|---|---|---|---|---|---|
+| `UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.` | 3 | `w2stack2_console.log:52` | `20261103-044609_proof_w2_w2_ltx25_text_fail.json` (also in `w3bstack_console.log:55`, `w3stack1_console.log:399`) | Upstream Triton 3.x deprecation notice in `triton/language/core.py:2284` during `causal_conv1d_update_kernel` preparation; zero numerical or execution impact. | Admitted in `tools/ops/log_hygiene_judge.py` as 1 exact anchored line (`file`, `line`, `receipt`, `reason`). |
+| `UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors...` | 2 | `w2stack4_console.log:65` | `20261103-045810_proof_w2_w2_fasth3_img_pass.json` (also in `w3stack1_console.log:39`) | PIL Image resize returns non-writable array buffer when converted via `np.asarray()`. Fixed by defensive copy `img_np = np.array(resized)` at `engine_bridge.py:1536` (NOT `setflags(write=True)` which raises `ValueError` on read-only buffers). | Fixed at source by Z-410 (`b10b8077`). Not admitted. |
+| `WARNING: the Studio build is older than its source (built ... newest source ...): run 'pnpm build'` | 2 | `w2stack_console.log:2` | W2 and W3 stack gateway launches (`w3stack1_console.log:2`) | Gateway startup file-times check detects `frontend/dist` older than frontend source files. Real defect representing unbuilt frontend. | NOT admitted in judge. W4 pre-launch step executes `pnpm build` in `frontend/`. |
+
+NEXT: checkpoint_root in proof_pack.py by 07:00.
+BLOCKED: none.
+ASKS: none.
