@@ -265,3 +265,20 @@ ASKS: none.
 **Nothing holds the card, nothing answers the port, and the tree on disk is the night's build.** The owner can start the Studio without colliding with a leftover core or a half-closed gateway - the failure the read exists to catch is a process that outlives its smoke, and there is none.
 
 The third read stays at about **00:29**, thirty minutes after the smoke's end, as Argon ruled.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-360 rebased at e4b6679d: stage 11 and last, main's stages untouched (2026-11-03 00:10)
+
+`LAND: zcode2 Z-360 swarm/zcode2/z360-rebase e4b6679d1d1ee18cc7e3ba5d6c73c636292195c5, probes: [{python} tools/ops/probe_thread_internal_names.py --self-test]`
+
+**What the rebase is**: `9351d0d5`'s two files, re-applied to the **current gate**, with the one thing the old cut got wrong fixed - **the new stage is 11 and last**:
+
+- `check_thread_internal_names()` is called **after** `check_launcher_machine_paths()`, so the order in `main()` is `… ps_ok, lp_ok, ti_ok` and the banner `[11/11]` prints last;
+- **every other stage is main's own text**: `find_node()`, the stage-10 venv exclusion, the stage order - the patch **adds** and does not renumber or rewrite;
+- the probe file is **unchanged from `9351d0d5`**;
+- the banners read `n/11` for stages 1 to 10 and `11/11` for the new one.
+
+**Checked on this rebase**: `ci_check.py` parses; the probe's `--self-test` is **3 PASS / 0 FAIL** (a synthetic `_stop` subclass caught, the renamed tree green, a non-Thread ignored); the **clean tree is green**; and the call order is read back from the source (`lp_ok` then `ti_ok`, then the verdict requiring `ti_ok`).
+
+**For QA**: lands **second**, as ruled. The old branch `swarm/zcode2/z360-thread-names` at `9351d0d5` is superseded and should not be landed.
