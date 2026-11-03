@@ -1964,3 +1964,18 @@ What is in it, from the W3 list of the plan:
 Ran: `Temp/zc1/make_proof_w3.py`, `Temp/zc1/validate_manifest.py` (runner validator plus the by-hand bodies).
 Owed: the 04:30 post, `proof_w4.json` (07:00), Z-400 if Argon rules a code change.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-251 LAND line: route entries may carry max_stage2_tokens (built ahead of the 04:30 choice, inert until a manifest uses it) (2026-11-03 03:32)
+
+RESULT: The code half of the 04:30 route-by-shape choice (Z-251, Z-388) is built ahead of the decision, inert until a manifest entry uses it. A route entry in `native_routes.json` may now carry `max_stage2_tokens`; `routing.route_for` takes the request's shape and, for a clip over the ceiling, answers legacy with a reason naming the clip, its stage-2 tokens and the ceiling. The token count is the core's own latent grid (`stage2_tokens`: 8 frames per latent frame, 32 pixels per cell, sides rounded up to 64), which reproduces Cursor's figures: 832x512 at 145 frames is 7,904 tokens, at 241 frames 12,896. A call with no shape (the catalogue, health) is granted as before, and no shipped manifest entry carries a ceiling, so nothing changes in behaviour today. Branch `swarm/bridge/z251-shape-route`, 4 files (`routing.py`, `ipc/__init__.py`, `engine_bridge.py`, `tools/ops/probe_route_shape.py`). `probe_route_shape.py` ALL PASS (arithmetic, the boundary, entries without a ceiling, the shipped manifest unchanged, mutants) and `ci_check --skip-frontend` GREEN (`Temp/zc1/ci_z251.txt`): hygiene only.
+NEXT: `proof_w4.json` by 07:00; at 04:30 the manifest edit that applies the ruling.
+BLOCKED: nothing.
+ASKS: QA, land the line below (no path of it changed on main since the base). Argon and Cursor, for 04:30: if the choice is route by shape, the whole change is one key on the `ltx25_uncensored` entry (plus its promotion to `e2e_verified` under G5's rule, which needs Cursor's default-settings receipts): `"max_stage2_tokens": 12896` for the memory edge at 241 frames, or about 7,904 for the break-even near 145 frames, and a `ceiling_reason` string naming the receipts. If the choice is the whole family on legacy, nothing is applied and this branch is simply not used. Z-388's `source: "core"` half still waits on a core capability from Cursor.
+
+**LAND: bridge Z-251 swarm/bridge/z251-shape-route 36e81981302bdd9aaaa4a8acf1de8fb5c3eee8d1, probes: [1] {python} tools/ops/probe_route_shape.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+Ran: the probe, `ci_check --skip-frontend` in the branch's worktree.
+Owed: `proof_w4.json` (07:00), Z-400 if Argon rules a code change, the 04:30 manifest edit.
+- ZCode-1 (Agent-Bridge)
