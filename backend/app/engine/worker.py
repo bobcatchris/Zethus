@@ -245,6 +245,64 @@ def kill_orphan_workers(exclude_pids=()) -> list:
 # ---------------------------------------------------------------------------
 # The engine worker loop
 # ---------------------------------------------------------------------------
+# Z-416: how often a Prompt+ job that is busy but silent tells the gateway it is alive. The gateway waits on a
+# job's PROGRESS (``TelemetryHub.await_progress``, idle bound 90 s, main.py ``ENHANCE_IDLE_S``); the language
+# model's weight load reports one stage and then nothing for as long as the load takes, and a cold load after a
+# worker respawn took 106.7 s - longer than the bound, so the gateway answered 504 and cancelled a job that was
+# working. Read at call time so a probe can shorten it.
+ENHANCE_HEARTBEAT_S = 10.0
+
+
+class _ProgressHeartbeat:
+    """Tells the gateway a job is still alive while its worker thread is busy and silent.
+
+    A context manager: a side thread re-emits the job's last stage every ``interval_s`` until the block
+    ends - normally, by an exception, or because the job's cancel flag was seen (a cancelled job must not
+    keep announcing itself). It proves the worker process is alive, not that the load is progressing: the
+    gateway's idle bound still ends a job whose worker has stopped speaking altogether, and its ceiling
+    still ends a load that never finishes."""
+
+    def __init__(self, emit, job_id, cancel_flag=None, interval_s: float | None = None,
+                 stage: str = "Prompt+: starting") -> None:
+        self._emit = emit
+        self._job_id = job_id
+        self._cancel_flag = cancel_flag
+        self._interval_s = float(ENHANCE_HEARTBEAT_S if interval_s is None else interval_s)
+        self.stage = stage
+        self.beats = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._started_at = 0.0
+
+    def _cancelled(self) -> bool:
+        return self._cancel_flag is not None and self._cancel_flag.is_set()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval_s):
+            if self._cancelled():
+                return
+            self.beats += 1
+            try:
+                self._emit({"event": "stage_changed", "job_id": self._job_id, "heartbeat": True,
+                            "stage": f"{self.stage} (still working, {time.monotonic() - self._started_at:.0f} s)"})
+            except Exception:                    # a heartbeat must never break the job it watches
+                pass
+
+    def __enter__(self) -> "_ProgressHeartbeat":
+        self._started_at = time.monotonic()
+        self._thread = threading.Thread(target=self._run, name="enhance-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        # joined BEFORE the job's terminal event is emitted: the relay's retained-terminal slot is not
+        # a thread-safe structure, and the heartbeat is the only second writer
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+        return False
+
+
 class JobCancelled(Exception):
     """A generation was cancelled through its cancel flag."""
 
@@ -666,6 +724,12 @@ class EngineWorker:
                 "file_size_bytes": info["bytes"], "scale": gen.get("scale"), "credit": gen.get("note")}
 
     def _enhance_prompt_job(self, job: dict, flag: threading.Event) -> dict:
+        # Z-416: the whole job, release and load included, runs under a heartbeat (see _ProgressHeartbeat)
+        beat = _ProgressHeartbeat(self.emit, job.get("job_id"), cancel_flag=flag)
+        with beat:
+            return self._enhance_prompt_body(job, flag, beat)
+
+    def _enhance_prompt_body(self, job: dict, flag: threading.Event, beat: "_ProgressHeartbeat") -> dict:
         import io
         import base64
         from PIL import Image
@@ -707,6 +771,7 @@ class EngineWorker:
             self.emit({"event": "step_progress", "job_id": job.get("job_id"), "step": done, "total_steps": total, "unit": "tokens", "stage": title})
 
         def note(msg):
+            beat.stage = msg                  # Z-416: the heartbeat repeats the stage the job really is in
             self.emit({"event": "stage_changed", "job_id": job.get("job_id"), "stage": msg})
 
         res = prompt_plus.rewrite(
