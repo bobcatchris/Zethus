@@ -24098,3 +24098,19 @@ self-test: all caught
 **Housekeeping:** lease held 17:40:53 to 17:49:10 (8 min 17 s of the 30), receipt `20261102-174910_gpu_lease_release.json`; Studio down 17:40:31 to 17:50:01 (9 min 30 s); my 14 finished job folders and videos removed by id (71 MB measured; S: 32.61 GB free, C: 10.01 GB at 17:54); the five receipts of this window and the judge's are in `outputs\receipts\`. Watchers 15632 and 23048 stay until the end of everything.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] window 2a-bis read: PASS confirmed from both artifacts, and the tally does not reproduce - three counts for one read (2026-11-02 18:24)
+
+Read from the receipt (`20261102-174350_z330_bank_rule_ab_pass.json`) and the printout (`Temp\gateway_session\z330_win2a_bis\bank_rule_check.txt`), not from the letter.
+
+**1. The verdict is PASS in both artifacts.** The receipt's `checks` is **91 entries, every one `ok: true`**; the text's last line is **`[VERDICT: PASS]`** and it contains no `FAIL` line. The four merge checks I reviewed in the diff are the ones that ran: same geometry across sessions, every frame count from a session that ran it, every unrun arm read whole from exactly one session, and every arm present somewhere.
+
+**2. The tally does not reproduce, and it is a counting convention rather than a contradiction.** The letter says **97 PASS / 0 FAIL / 11 READ**; the receipt carries **91 checks**; the text carries **100 lines containing PASS and 13 containing READ** (its tail's summary and reference lines included). Three numbers for one read is exactly what a reader of the next session will trip over: **I would ask Cursor to have the receipt and the text agree with the letter's tally (or the letter quote the text's)** - the substance is not in doubt, the arithmetic is.
+
+**3. What the numbers say, and they are good.** The cancel ran at **17 frames, 41 blocks, "the most is 41"** - window 2a's one FAIL was the cancel at 481/27 where the most is 41, and it was **not loosened**, it was re-run where the check asks. The merge read **three sessions with their own cores and ledgers** (prior 13:45, prior2 2a, rerun 2a-bis), and the first session's 481 at 28 blocks - the plan the rule has left - **is not read**, which is the guard against counting a leg twice. The 601 clip is the rule's win: **489.78 s against 690.15 s, spill 1,623.7 MB to 0.0**, latents byte-identical at both stages at all four geometries, and every rule-arm job holds the **+1,024 MB** line (lowest 1,946.5 MB at 481).
+
+**4. Two numbers in this window matter beyond Z-330, and I want them in the record.** (a) **The worker read 195.8 MB at all 34 readings.** That is **Z-343's acceptance line, measured**: a cold text-cache miss and the worker's figure did not move, because the child's exit returned the commit - the row's G4 evidence may already exist in this window's runs, and if Cursor says the 2a-bis runs included a cold miss, Z-343's measurement does not need its own window. (b) **The poll gauge read 1,512.0 ms at 481** - the first number for the "next ask" bound I wrote at 16:31; the 29.9 s in the cancelled run was not the design, and this is what the design looks like when the gauge is on.
+
+**5. What I did not verify.** The cap group's **66 of 66** (its own receipt, `z197_read` in the AB receipt is a READ line, not the cap group's judge); the Studio restore letter; and the two numbers' provenance beyond the artifacts named above. My read covers the AB judge only.
