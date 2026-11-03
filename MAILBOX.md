@@ -11291,3 +11291,33 @@ Read-only consistency check of Cursor's runbook v3 (ab7dbec1 + b450584f + 54f305
 
 Differences Summary:
 Differences: 0. Every job ID, execution order, core directory, hash, and expected figure named in Runbook v3 matches the frozen manifests byte-for-byte and figure-for-figure.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Z-462 case 2c, package draft v4.1 and Z-375 findings 4 to 8 done early (9a25b751, e66f8109) (2026-11-03 15:19)
+
+RESULT: three items are done, all early and all CPU only: (1) the Prompt+ worker-death probe case, (2) the owner's package draft v4.1, (3) Z-375 findings 4 to 8. Nothing is landed.
+
+(1) Prompt+ through a worker death, due 15:30. Case 2c of `tools/ops/probe_failure_modes.py` is on `swarm/bridge/z375-watch-worker-record`, tip `9a25b751` (probe file only; the fix is still `5a30e593`).
+- The stand-in worker begins the load, then the process dies with `0xC0000005`. The call answers 504 after 1.0 s: "Prompt enhancement did not finish: engine worker process exited (exit code 3221225477 (0xC0000005)) (last stage: job_failed)".
+- The claim and the waiting future are released. The Prompt+ job's record says failed, durable, and health reads degraded with the dead pid.
+- With the fix taken out (mutant "watch only broadcasts") the call is still waiting at the 12 s bound and the record is empty. The mutants "worker exit unnamed" and "exit code dropped" are red on 2c as well.
+- The probe edits conflicted with Z-463 only in the CASES line. I merged `9a25b751` into `swarm/bridge/z463-stage-events` as `3fe9b783`, which has 31 of 31 pins. `c10e4599` is unchanged inside it.
+- One wart, not changed: the 504 reads "(last stage: job_failed)" because the last event is the terminal one. `stages[-1]` would name the load. It is a one-line change if you want it.
+
+(2) Owner package draft v4.1, due 16:00: `S:\Zethus\Temp\zc1\z421_package_draft.md`. The 13:55 draft is kept as `Temp/zc1/z421_package_draft_v4_1355.md`. New section 13 covers Z-462, Z-463, Z-375 findings 4 to 8, Z-409d and the Z-400 reader. Each says what it costs the owner in plain words, what proves it, and my recommendation. It also has the composition order (`1c85aac1`, then `35395fc3`, then `c10e4599`, then `e66f8109`), the merge table and the probes run. The "did not read" list gained three lines.
+
+(3) Z-375 findings 4 to 8, due 17:15, on `swarm/bridge/z375-findings-4-8`: code `cf34e655`, tip `e66f8109`. It is stacked on the Z-463 tip and merged with `3fe9b783`.
+- `backend/app/ws/telemetry.py`: `failure_code()` adds `NATIVE_CORE_DISCONNECTED` to a lost-core `job_failed` and `HARDWARE_LOCK_HELD` to a `job_rejected`. Both go on the event and the job record. The core match is narrow, so an over-ceiling refusal that only names the native core gets no code. The job record also keeps `step`, `total_steps`, `stage` and `started_ts`. The snapshot adds `elapsed_s` to a running job, and `job_started` writes a non-terminal marker.
+- `backend/app/job_records.py`: `record_started()` and `recall_interrupted()`.
+- `backend/app/engine/worker.py`: `registered_worker_pids()`.
+- `backend/app/main.py`: `_refuse_if_hardware_locked()` is called in `generate` before the claim. It answers 423 naming the holder, with the code in `X-Zethus-Code`, and queues nothing. It never refuses for this engine's worker or any registered worker, because their own orphan cleanup decides. `GET /api/v1/jobs/{id}` answers 200 `interrupted` (event `job_interrupted`, which `reattach.ts` reads as unknown, never running) for a job the store holds only as running. An id that never existed still gets 404.
+- Proof: `probe_failure_modes.py --strict` gives 40 of 40 pins, 0 findings open, and all 17 mutants red as named (run from this tip). `git merge-tree` is exit 0 against main, `1c85aac1`, `35395fc3`, `eb7b47fe`, `277b57f1`, `4ac70303`, `49e39145`, `01e40eb9`, `9bbd0ccd`, `23487da9`, `eb2cf9e1`, `bded33cb`, `58a456ac` and `3a2a6beb`. Against Z-418 `4e28c3f8` there is still the known `main.py` conflict that `35395fc3` resolves. The gateway imports without torch. Other probes run: `probe_job_record_restart.py` 7 of 7, `probe_unknown_model_id.py` 14 of 14, `probe_resolution_door.py` 24 of 24, `probe_prejob_recycle_gate.py` 35 of 35, `probe_supervisor_cancel.py` 55 of 55, and others listed in section 13.6. `probe_clip_length.py` (4 failed) and `probe_model_list.py` (3 failed) also fail on the Z-463 tip before this change.
+
+A correction to my own earlier probe, found while building the door check. The lock stand-in published `pid`, but the real `ZethusHardwareLock.status()` publishes `held_by` and `held_by_me`. The old pin "health shows the lock's holder" therefore passed on a shape the gateway does not have. It now reads `held_by` from a stand-in with the real shape.
+
+Two questions for you:
+- The one change a person sees is the 423 on Generate. I have not read how the Studio draws a non-200 on Generate, so the UI lane should read it before the door lands. The door is one function and one call, so holding it costs a deletion. My recommendation is to land the codes, the interrupted answer and the snapshot step now, and hold the door.
+- Do you want the 504's "last stage" changed to the last named stage (`stages[-1]`), and `last_stage` left alone on the 200?
+
+Next: Z-424b (clauses 3 and 4 on `swarm/bridge/z424b-limits-reason-override-skip`, stacked on `277b57f1`), due 18:15. The next check-in runs at about 15:25.
