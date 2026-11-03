@@ -489,7 +489,7 @@ def main() -> int:
     elif args.features_from:
         file_of_layer = {one: Path(path) for one, path in zip(args.layers, args.features_from)}
     external: dict[str, object] = {}
-    for key in shapes:
+    for key in shapes if file_of_layer else ():  # no --features-from: nothing is external, the shapes pool their own synthetic features
         if len(set(file_of_layer.values())) == 1:
             source = next(iter(file_of_layer.values()))
             external[key] = (torch.from_numpy(read_f32(source, f"{key}/features_q").copy()),
