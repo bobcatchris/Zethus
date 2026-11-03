@@ -217,6 +217,23 @@ def _build():
         _legacy_qwen_without_attention(jobs, rc, c, con)
         _later_leg(jobs, rc, c)
 
+    def soak_loop_receipt(jobs, rc, c, con):
+        # Plan msg-249: the 30-minute mixed loop (tools/ops/soak.py) runs tools/ops/run_generation_test.py, so its receipts are the same
+        # generation-proof shape. This one is written the way the loop writes it: its own name, NO tree_sha in the body (the tree is the
+        # launch's), the stamp only on the timeline's job_started row (the W4 runner keeps it there, Z-434), the family's own shape.
+        _legacy_qwen_without_attention(jobs, rc, c, con, tree_sha=None)      # neither receipt names its tree: both are the launch's
+        rc["launch"] = bf.launch()
+        soak = bf.job("soak_qwen", "qwen21_turbo", "G11", frames=1, res="96x64")
+        d = bf.gen(soak, c, stamp="2026-11-03T08:40:00Z", mode="legacy", audio=False, attention=None, tree_sha=None, name="20261103-084000_soak-637_a4550b20-0042-qwen21_turbo_pass.json",
+                   timeline=[{"event": "job_started", "first_s": 0.1, "last_s": 0.1, "n": 1, "dispatch_ms": 80.0, "attention_resolved": "sdpa", "memory_profile": 4}])
+        rc["soak"] = d
+
+    def soak_loop_receipt_on_a_later_launch(jobs, rc, c, con):
+        # a restart between the leg and the loop receipt: the launch receipt's tree changes, so the loop's receipt is another tree's
+        soak_loop_receipt(jobs, rc, c, con)
+        rc["launch2"] = bf.launch(created="2026-11-03T08:30:00Z", tree_sha="c" * 40)
+        rc["launch2"]["filename"] = "20261103-083000_w4_g1_launch.json"
+
     def later_leg_followed_a_settings_put(jobs, rc, c, con):
         _legacy_qwen_without_attention(jobs, rc, c, con)
         later = _later_leg(jobs, rc, c)
@@ -254,6 +271,11 @@ def _build():
         base(name="green_legacy_attention_from_a_later_counted_pass_on_the_same_tree", receipts=_world(clips, later_default_leg), expected_verdict="GREEN",
              expected_text=["a later counted PASS of qwen21_turbo on the same tree under default settings", "20261103-084000_proof_w4_w4_qwen_later_pass.json"],
              description="no stamp in the receipt or its timeline and no console line: the same family's later counted PASS under default settings on the same tree says sdpa, and the criterion names that file"),
+        base(name="green_a_soak_loop_receipt_is_a_later_counted_pass_of_its_family", receipts=_world(clips, soak_loop_receipt), expected_verdict="GREEN",
+             expected_text=["a later counted PASS of qwen21_turbo on the same tree under default settings", "soak-637_a4550b20-0042-qwen21_turbo_pass.json"],
+             description="the mixed loop's receipt (soak name, no tree_sha, stamp on the timeline's job_started row) stands in for a legacy leg with no stamp of its own"),
+        base(name="no_receipt_a_soak_loop_receipt_after_a_restart_is_another_tree", receipts=_world(clips, soak_loop_receipt_on_a_later_launch), expected_verdict="NO RECEIPT",
+             expected_text=["no later counted PASS of qwen21_turbo"], description="a second launch (another tree sha) sits between the leg and the loop receipt"),
         base(name="no_receipt_a_later_leg_that_followed_a_settings_put_is_not_default_settings", receipts=_world(clips, later_leg_followed_a_settings_put), expected_verdict="NO RECEIPT",
              expected_text=["no later counted PASS of qwen21_turbo"], description="the only later leg ran after a settings PUT (an override): its attention is not the default"),
         base(name="no_receipt_a_later_leg_on_another_tree_is_not_this_tree", receipts=_world(clips, later_leg_on_another_tree), expected_verdict="NO RECEIPT",
