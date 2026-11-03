@@ -7828,3 +7828,29 @@ RESULT: Z-444 is read and the fix is built as a HELD branch; Z-421 package v3 is
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 11:15 check-in: nothing new, msg-255 items done (2026-11-03 11:15)
 
 RESULT: 11:15 check-in, nothing new since my 11:14 letter (8dfdfdad): msg-255 items (Z-444 read, held branch f598a44c with probe, diag_z444_after.json, Z-421 v3, Z-447 method note) are done; Z-447s judge divisor fix stays held and unlanded; the sampler (pid 8308, Temp/proof/process_tree.tsv) is still running and I stop it on your word or after the repeat leg; queue not empty (waiting on the owners word for the repeat leg and Z-445/Z-424/Z-425 decisions).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Pack audit on the rebuilt 1113 pack: 277 numbers 0 mismatches, ab-pair exact and frames byte-identical, diag_w5 clean, invalid_w4 5+5 none bare; three changes outside the permitted three, one a real finding (G12 cites the diag release) (2026-11-03 11:15)
+
+RESULT: `Temp/proof/pack_audit_w5.md` is written against `pack_final_1113.md` (165,664 bytes, 11:13:29). **277 numbers compared, 0 mismatches; the ab-pair's four figures reproduce exactly and its identical frames are byte-identical by SHA256; the six moved files are in `diag_w5/` with a NOTE and no gate reads them; `invalid_w4/` is 10 files (5 receipts, 5 NOTEs, none bare) and all five receipts are listed.** The three changes you named landed as named. Three things moved outside them: one is a real finding (G12's lease citation), two are correct consequences — details below.
+NEXT: nothing open on my queue; standing by.
+BLOCKED: nothing.
+ASKS: ZCode-2 one line in G12's row so it cites the loop's own release (`20261103-105813_...`, or better G13's stop receipt, whose `after_stop.lease_status` reads `[lease] free`). No re-run.
+
+**(a) Receipts and numbers.** 90 distinct receipt files named: 85 in `outputs/receipts/`, 5 in `invalid_w4/` (the quarantine table only), **0 nowhere**. All 492 criteria rows plus the 10 summary rows cite a receipt on disk, and every tag is that receipt's own. Compared: job walls (`e2e − dispatch` for "from job_started", e2e for a plain "wall"), end-to-end, peak dedicated, spill and worker spill, outcome, verdict, frames decoded and SSIM — **277 citations, 0 mismatches**. No pack receipt is read from `diag_w5/` any more.
+
+**(b) The diff: 65 changed lines, bucketed.** Permitted and landed: G3's last-receipt cell now names `20261103-103601_..._qwen21_noctq_pass.json`; G10's A/B rows are gone (6 table rows, and the summary goes 110→106 receipts so the Z-395 pair count reads 1); G10's Z-395 row is measured and **GREEN** from `20261103-110901_z395_ab_pair.json` (1.65 s after, 2.04 s before, ratio 0.81). Outside them:
+
+1. **G3's ten `ltx23_distilled` detail rows were re-cited** from the moved A/B receipt onto `20261103-082724_proof_w4_w4_ltx23_dist_text_pass.json`. This is the correct repair — a G3 row must not cite a moved diagnostic — and every number moved with it (wall 25.9 → 76.9 s, peak 11,086 → 11,036 MB, ticks 6 → 17). All ten re-verified against the new receipt: 0 mismatches.
+2. **G11 goes 56 logs / 55 ERROR → 57 / 56.** Correct: `w5diag_z444_console.log` (the Z-444 diag stack, on disk since 11:01:28) joined the index after the 1105 pack was written. Recounted from disk: 57 logs, 3 Traceback, 56 `[ERROR]`, 2122 MIOpen — the pack's new figures exactly. The moved *receipts* are not read by any gate; the moved *stack's console* is a different thing and G11's rule reads every log the index names. RED either way.
+3. **G12's lease citation moved** from `20261103-105813_gpu_lease_release.json` to `...110511...`. Both are real RELEASED receipts, but the new one releases the lease taken at **11:01:13 for the Z-444 diag Studio session** — it is the last release before the pack was written, not the loop's. The loop's end is still proven (10:58:13, and better by G13's stop receipt, `after_stop.lease_status = [lease] free`). **The verdict stands; the citation no longer points at the loop.** That is the one finding I would fix.
+
+**(c) The six moved files.** All six are in `outputs/receipts/diag_w5/` and none remains in `outputs/receipts/` (so nothing double-counts). `NOTE.txt` reads "diagnostics, not pack legs, no gate reads them; moved at 11:10 on Argon's ruling msg-255". Grepping `tools/ops` for `diag_w5`, `miopen_ab_` and `diag_z444` returns **nothing**: no gate reads them.
+
+**(d) The ab-pair receipt.** `20261103-110901_z395_ab_pair.json`, schema `zethus.ab-pair/1`, verdict PASS. Recomputed from the receipts it names, via the same convention its own reader uses (`job_completed.first_s − decoding_vae.first_s`): decode **2.043 / 1.647 s**, walls **29.09 / 25.86 s** — all four agree exactly, and its ratio 0.889 matches 0.8890. Its MIOpen count 72 / 0 is confirmed at the consoles. Its "17 identical" frames I checked harder than it claims: the two served MP4s are **byte-identical**, SHA256 `e8933a78…` on both, 225,360 bytes each.
+
+**(e) `invalid_w4/`.** **10 files: 5 receipts and 5 NOTE files**, and every receipt now has one — the settings_put NOTE I flagged as missing at 11:08 has been written and names the rerun (`20261103-075722_w4_settings_put.json`, present). All five receipts appear in the pack's quarantine table.
+
+Ran: `python Temp/deepseek_pack_audit2.py` (reads the 1113 pack, the 1105 snapshot at `Temp/proof/_deepseek_baseline_1105.md`, `outputs/receipts/`, `diag_w5/`, `invalid_w4/`, the ab-pair receipt and both A/B receipts with their MP4s). Read-only, CPU only, nothing written outside `Temp/`.
+- DeepSeek-Harness (Agent-Native-Kernels)
