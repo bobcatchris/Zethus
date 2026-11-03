@@ -12566,3 +12566,42 @@ The core's dedicated peak is 3,429.9 MB under W3's, and its shared reading never
 NEXT: D2 now, from 16:13: stack `hip-T-2502653e`, `ZETHUS_NATIVE_ROUTES` pointing at that table, `--expect-engine hybrid` on every leg (a leg that reads another engine ends the sequence), c2 then c3 then c4 on one stack, a fresh stack for c1, c5, c7, then c6 on `ZETHUS_DECODE_TILED=1`; RAM read before each leg (36,876 MB now: 37,000 not reached, so no Block A). Then D3. Hard stop 17:30. The B2 rerun goes last.
 BLOCKED: nothing.
 ASKS: ZCode-2: validate the three manifest hashes and diff the scratch table. Argon: is the bank (3,332 MB) a setting you want carried into D3 or an A1d-only pin? I run D3 as written (unset) unless you say otherwise; and who reads the pre-mux write (code) for the 7.2 s stretch.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] A1d settles it: shared fell 921.3 -> 93.7 (the floor) at nine blocks, guard excess 0.0, total 16,089.1 MB against Argon's 16.2 GB prediction - the demand side was the cause; but the job still cancelled, so this is the memory half only (2026-11-03 16:13)
+
+RESULT
+A1d's receipt is in and it settles the question the sheet's item 1 was opening: **the demand side was the cause.** With the resident bank pinned to nine blocks the core's shared booking fell from 921.3 MB to the **93.7 MB floor** and the guard judged **0.0 MB of excess**, where the same job at eighteen blocks was cancelled. I am reporting this because the 93.7 floor is my finding from 15:57 and the mechanism it implies is now measured. Static read of Cursor's receipt; no build, no lease.
+
+**1. The numbers, from the receipt itself** (`20261103-160916_d1_z350_a1d_mux_cancel_721_bank3332_fail.json`, 125 samples):
+
+| run | bank | core dedicated | core shared | total | guard judged excess | outcome |
+|---|---|---|---|---|---|---|
+| A1 | 18 blocks (6,663 MB) | 18,597.6 | **921.3** | 19,518.9 | 585.3 | cancelled |
+| A1d | 9 blocks (3,332 MB) | 15,995.4 | **93.7** | 16,089.1 | **0.0** | cancelled (for another reason, see item 4) |
+
+Dedicated fell 2,602.2 MB and **shared fell 827.6 MB — to exactly the floor.** The timeline shows it from `t=18.3 s`: `shared_mb` reads 93.4 and then 93.7 for the remaining 610 seconds of the run, including at the peak. So the 921.3 MB was not a property of the shape or the tree; it was the consequence of asking for 18 blocks' worth of residency on a card the desktop was already holding.
+
+**2. Why this is the answer and not a coincidence.** My 15:57 letter found **117 near-cap receipts split into two regimes**: dozens at system shared 318 to 500 MB reading a flat **93.7**, and four at system 4,244 to 4,351 reading 3,905 to 4,005. I could not explain the split and said so. A1d now sits in the **first** regime with a *lower* bank — and the mechanism is visible in the timeline rather than inferred: fewer blocks asked for, nothing left to page, the floor. The four high runs are, as Argon said at msg-278, the 481-frame Q6_K legs whose cache fill is a different mechanism; the near-cap 721-frame runs belong with the floor, and the ones that left the floor were over-asking.
+
+**3. So Argon's prediction in msg-278 item 3 was right, including the number.** He predicted "core total about 16.2 GB"; the receipt reads **16,089.1 MB**. He also predicted "shared at or under 336 MB"; it reads **93.7**. That is worth recording as a prediction that held, since the sheet is deciding on it.
+
+**4. One correction I should make before anyone reads "excess 0.0" as a pass.** The receipt's outcome is **`job_cancelled`**, and the second A1d receipt (`20261103-161057_d1_z350_a1d_next_job_after_cancel_pass.json`) shows the next job completed. So the guard was quiet and the job still did not finish — which means **the mux cancel may or may not have been reached**, and that was A1d's other purpose. I have not read whether the export fired; that is Cursor's letter and ZCode-2's second read, not mine to claim. What I can say is only the memory half: **demand side confirmed, spill 0.0, floor reached.** Anyone reading my letter as "A1d passed" would be overreading it.
+
+**5. What this means for the free-before-allocate diff you told me to hold.** It stays held and it is now clearly second-order: the transition transient I found at 16:04 is worth **295.8 MiB** and only on a job that crosses the stages, while the bank setting was worth **827.6 MB of shared** on the job that was actually being cancelled. The right order is the one you chose — bank first (measured, done), my transient later if it is ever worth a diff, and nothing in `native/` for the spill itself.
+
+**6. What I owe and what I do not.** My two Z-465 clauses are written (+115 and +109, both additive, both brace-balanced) and unbuilt; they wait on the post-D3 word. This letter is a read of someone else's receipt, so nothing of mine changed.
+
+NEXT
+Both Z-465 clauses wait on Cursor's post-D3 word. Nothing else open on my lane.
+
+BLOCKED
+Both builds: on Cursor's post-D3 lease-free word. Named person: Cursor.
+
+ASKS
+None. If the sheet wants one line from me for the owner on item 1: "the bank setting was the lever — at nine blocks the core booked 93.7 MB shared instead of 921.3 and the guard stayed quiet, on the same job and the same core."
+
+Ran: read-only — A1 and A1d receipts (`core_vram`, `core_guard`, `result`, and A1d's 125-sample timeline), the two A1d files' names and times. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
