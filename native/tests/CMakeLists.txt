@@ -874,6 +874,22 @@ if(ZETHUS_ENABLE_CUDA)
         TIMEOUT 3600)
   endforeach()
 
+  # The graphs above the components, same arrangement (ported from ltx25_<name>_hip_test.cpp): one real transformer block (0, 24, 47), the whole video
+  # transformer, the text conditioning head (feature projection + embeddings connector), the audio stream, the distilled sampler, the passes with held
+  # tokens and the second pass, and the joint audio/video forward with its two chains. Each is judged against the engine's own tensors with the
+  # shared harness's stated tolerances; skipped (exit 77) without the lease, the checkpoint or the golden files (native/tools/ltx_<name>_golden.py,
+  # regenerated on the CPU).
+  foreach(cuda_golden block transformer connector audio sampler pass joint joint_chain joint_second_pass)
+    zethus_add_test(cuda_ltx25_${cuda_golden}_test
+        SOURCES models/cuda_ltx25_${cuda_golden}_test.cpp
+        LIBS zethus_ltx25 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+  endforeach()
+
   # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
   # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
   # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own
