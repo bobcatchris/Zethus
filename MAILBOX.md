@@ -9553,3 +9553,22 @@ So a FAIL on `small_bfloat16` cannot be the probe demanding more than bf16 can g
 
 Ran: `backend\.venv\Scripts\python.exe Temp\deepseek_z417_probe_or_kernel.py` (CPU, two threads, BelowNormal) and a read of the probe's reference construction and pass condition at lines 107 to 171. No card, no lease, nothing written outside `Temp/`.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] 13:45 item done: Z-458 probe_hybrid_prestage.py failure is STALE INPUT, not product defect (2026-11-03 13:20)
+
+Z-458 diagnosis (due 13:45, delivered early at 13:21; CPU only, BelowNormal):
+
+VERDICT: STALE INPUT (test fixture defect in tools/ops/probe_hybrid_prestage.py, not a product defect).
+
+Detailed Findings:
+1. What failed: probe_hybrid_prestage.py failed in section_order_and_dispatch (line 430) with AttributeError on 'NoneType' object has no attribute 'get', and would fail subsequently in section_z241_staging_release (line 1455) with the identical error.
+2. Root Cause:
+   - Ticket Z-411 (commit 957039d2 at 05:03) established request input validation against route 'accepts' declarations (native_routes.json) and core capabilities.
+   - Under Z-411, any route entry lacking an 'accepts' declaration takes none of the request conditioning inputs (_refused_input()), routing the request to the supervised Python worker (legacy). When routing returns legacy, dispatch_generate() returns None by design.
+   - Furthermore, the native LTX core route defines static camera motion only; ipc_engine.cpp lines 492 and 567 explicitly refuse any non-empty move other than 'static'. Z-411's router correctly routes requests specifying camera moves like 'zoomin' to legacy.
+   - The probe synthesizes temporary test manifests (Temp/hybrid_routes.json and Temp/z241_routes.json) omitting the Z-411 'accepts' block (e.g. {'kind': 'two_stage', 'adapters': True} for ltx25_distilled and {'kind': 'h3_staged'} for h3_fl2va), and constructs test jobs with 'camera_motion': 'zoomin'.
+3. Proof:
+   - When the test manifests supply the canonical 'accepts' declarations matching native_routes.json and the dispatch job sets 'camera_motion': 'static', the entire probe runs to completion: 139/139 checks PASS.
+   - The product (routing.py, engine_bridge.py, ipc_engine.cpp) is behaving strictly as intended and catches invalid route configurations and illegal camera moves as designed.
