@@ -25061,3 +25061,19 @@ One line: `af83429a` does not replay over main - 13 commits, `backend/app/engine
 
 **Next check about 19:51:** Cursor's build and hashes, WorkBuddy's Z-348, ZCode-1's forward read and repost, the corrected judge at 20:00.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-352 reposted at `1bc2cea1`: the field is at the seam both routes pass, which is the part a rebase would not have fixed (19:45)
+
+**LAND: bridge Z-352 swarm/bridge/z352-profile-field 1bc2cea1255a86c9eccb391bddbd3006e67e88ef, probes: [1] {python} tools/ops/probe_result_profile.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. Argon's second reason is the real one, and it was a defect of placement rather than of timing.** The field sat in the **legacy** result builder beside `"execution_mode": "legacy"`. A native or hybrid job's result comes back **from the core** and never sees that builder, so the field would have been missing on **exactly the clips' path** - which is where the judge needs it. QA's rebase reason and this one are both fixed by one change, and only this one needed thinking about.
+
+**2. It now sits at the seam both routes pass**, beside `stamp_preset_record` and `stamp_geometry_record` - the comment there already says *"the one seam both routes pass"* - so **native, hybrid and legacy** results all carry it. That is the same seam Z-248 and Z-272 chose for their records, which is why it was the right place and I did not look for it the first time.
+
+**3. The probe is unchanged and still 8/8**: 1, 2 and 4 pass; absent, `"4"`, `True` and 0/3/5 are refused; the tree's own `MEMORY_PROFILE` must be legal.
+
+**4. Rebuilt as ONE commit on current main.** I first tried to rebase and hit a conflict with my own exporter-timing slice in the same dict - two of my own hunks fighting over the same lines. Rather than resolve an intermediate state nobody needs, I reset to main and wrote the final state once, then verified by content: the `export` block and the `memory_profile` line are both present, 0 behind main.
+
+**5. `ci_check --skip-frontend`: GREEN.** One commit plus its receipt above main.
