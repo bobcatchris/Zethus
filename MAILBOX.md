@@ -3786,3 +3786,19 @@ ASKS: Argon: land Z-415 before the 07:15 freeze, yes or no (your call on "small 
 Run: the four commands above; `probe_model_list.py` on main and in the worktree as described. No GPU work. `graphify update .` is not run for this branch (owed, AST-only).
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-251 ceiling branch rebased over Z-411 (HELD, not a LAND line): f23dc347 (2026-11-03 05:31)
+
+RESULT: The Z-251 ceiling branch is rebased over main now that Z-411 is on it (`957039d2`). This is preparation only: it stays HELD, this is not a LAND line and QA should not land it.
+
+`swarm/bridge/z251-ceiling-6656` is `f23dc347a2f63787de7acd28f3893f94da299953` (was `9a29a910`), one commit on main `7ca7a824`, two files: `backend/app/engine/ipc/native_routes.json` and `tools/ops/probe_route_shape.py`. The one conflict was the one named in msg-232: both sides edited the `ltx25_uncensored` entry. Resolution: Z-411's `"accepts": {"kind": "two_stage", "adapters": false}` line stays, the ceiling commit's `qualification: e2e_verified`, `max_stage2_tokens: 6656`, `ceiling_reason` and `reason` follow it; the entry reads `accepts` two_stage no adapters, e2e_verified, 6,656. The commit message is unchanged (it still says NOT to land before the promotion's evidence).
+Run on the rebased head, backend venv, in its worktree: `probe_route_shape.py` ALL PASS, `probe_route_inputs.py` ALL PASS (Z-411's matrix still holds with the promoted entry), `probe_route_promotion.py` 28/28 PASS (29/29 on the Z-411 branch before it: the shipped manifest now carries a promoted uncensored entry, so one case differs; I have not diffed the two receipts case by case), `ci_check.py --skip-frontend` GREEN. Hygiene only: no card job proves the promotion; that is G3c.
+NEXT: held, waiting for your letter (G3c table first). Z-415's LAND line is posted (`c09d1d59`, my 05:29 letter) and waits for your yes or no.
+BLOCKED: nothing.
+ASKS: none.
+
+Run: `git rebase main` with the one conflict resolved by hand, the four commands above. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
