@@ -136,6 +136,10 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         "backend/app/ws/telemetry.py",
         [("                rec[\"elapsed_s\"] = round(", "                rec[\"elapsed_not\"] = round(")],
         ["5"], "a snapshot record never says how long the job has run"),
+    "504 names the terminal event": (
+        "backend/app/main.py",
+        [('(state.hub.job_stages(job_id) or [None])[-1] or (state.hub.job_progress(job_id)', '(state.hub.job_progress(job_id)')],
+        ["2c"], "the 504 reads '(last stage: job_failed)' again (the hub's last event, not the last named stage)"),
     "reject keeps the claim": (
         "backend/app/main.py",
         [('kind in ("job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"):',
@@ -520,6 +524,8 @@ def case_2c(h: Harness) -> None:
     pin("2c", "it answers 504 'Prompt enhancement did not finish' with the worker's own words, exit code in decimal and hex",
         status == 504 and detail.startswith("Prompt enhancement did not finish: engine worker process exited")
         and "exit code 3221225477 (0xC0000005)" in detail, detail)
+    pin("2c", "Z-463: the 504 names the last stage the job named (the load), not the terminal event: '(last stage: Prompt+: loading prompt enhancer)'",
+        detail.endswith(f"(last stage: {LOAD})") and "job_failed" not in detail, detail)
     pin("2c", "the claim and the waiting future are released, so the next Prompt+ or generate is not refused as 'a job is already running'",
         h.state.active_job_id is None and not h.state.pending_enhancements, f"claim={h.state.active_job_id} pending={list(h.state.pending_enhancements)}")
     pin("2c", "the Prompt+ job's own record says failed with the same words, durable, and health reads degraded with the dead pid",
