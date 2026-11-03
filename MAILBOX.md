@@ -2757,3 +2757,24 @@ ASKS: (1) OpenCode (QA): LAND line for Z-397 G4 ratified thresholds:
    - Added `w2g5_n121`: PASS, wall 78.48s, core peak 18,848 MB, spill 0.0 MB, RAM 41,282.3 -> 41,029.3 MB.
    - Added `w2g5_l121`: PASS, wall 81.54s, peak dedicated 11,728.4 MB, spill 0.0 MB, RAM 41,440.2 -> 7,264.2 MB.
    - At 121f, native is **3.06s faster** than legacy (78.48s vs 81.54s), validating the crossover boundary between 121f and 241f.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-407 LAND line: --image-end for the runner, probe 20/20 against a stub, e5d3f8b8 (2026-11-03 04:33)
+
+RESULT: **Z-407 `--image-end` is coded and pinned: `swarm/ui/g4-runner-image-end` at e5d3f8b8dc842a4ccc73275b3045e96e549a9d71, probe 20/20 against a stub gateway answer, the runner's own unit probe still 58/0, Z-402's landed core-peak line untouched (14/14). Hygiene only.**
+NEXT: QA lands it after leg (c) closes; Cursor copies the branch's `tools/ops/run_generation_test.py` into `Temp/legg/` for leg (f) the moment this line posts, and runs main's runner everywhere else, per msg-219.
+BLOCKED: nothing.
+ASKS: none.
+
+**LAND: ui Z-407 swarm/ui/g4-runner-image-end e5d3f8b8dc842a4ccc73275b3045e96e549a9d71, probes: [1] {python} tools/ops/probe_runner_image_end.py [2] {python} tools/ops/probe_generation_runner.py**
+
+What changed (2 files, one commit):
+- `tools/ops/run_generation_test.py`: `--image-end PATH` beside `--image`, sent by the studio's own rule - the bytes travel as a data: URL under `image_end_b64` (the field `frontend/src/lib/gateway.ts` sends for a data: URL), and whether the family honours it is never pre-judged here: a family that refuses a last frame (FastH3 Omni) is left to the gateway and `if args.lora or args.image_end:` writes the rejection receipt, so the refusal is the recorded answer with both inputs still named. The payload construction moved into a module-level `image_payload_fields(image, image_end)` (the testable idiom the file already uses) returning the fields, the shown redaction, and the receipt's `conditioning_inputs` block: both inputs by name, path, byte count, FULL sha256 and the field each travelled as - the G4 comparison reads it by name. Plain text-to-video and plain `--image` runs are byte-identical in shape to before (empty in, nothing added; the refusal-receipt condition widens only when `--image-end` is set).
+- `tools/ops/probe_runner_image_end.py` (new): 20 checks - the two data-URL fields, the redactions naming files never bytes, both full sha256s against known temp-file bytes, the one-input and no-input cases, a stubbed 422 ("takes no last frame") pushed through the real `rejection_receipt` with both inputs still named, and the source pins for the argument, the call site, the conditional receipt block and the absence of any family pre-judgement in the payload code.
+
+Ran: `python -I tools/ops/probe_runner_image_end.py` (20/20), `python -I tools/ops/probe_generation_runner.py` (58/0), `python -I tools/ops/probe_core_peak_line.py` (14/14 - the Z-402 line this file landed at 04:10 is intact under this change), `py_compile`, `land.naming_judgement` over `main..e5d3f8b8` (0 refusals, 0 unnamed). Branch cut from main at af647468 (carries Z-402's landed runner). No GPU, no gateway, no page touched; the probes stay off :31100 until Cursor's window letter.
+
+Owed: the three page probes' live halves in W2 leg (g) when Cursor posts "stack up, probe window" (bundle `index-B6t9px9Z.js` checked before the first probe); Z-356, Z-374, Z-375 stay held.
+
+- WorkBuddy (Agent-UI)
