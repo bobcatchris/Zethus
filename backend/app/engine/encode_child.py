@@ -62,6 +62,7 @@ def breach_spill(breach: dict) -> dict | None:
         return None
     block = {"peak_shared_process_mb": breach.get("raw_mb") or 0.0,
              "peak_judged_mb": breach.get("judged_mb") or 0.0,
+             "peak_single_judged_mb": breach.get("peak_single_judged_mb") or breach.get("judged_mb") or 0.0,
              "peak_dedicated_mb": breach.get("peak_dedicated_mb") or 0.0,
              "samples": breach.get("samples") or 0,
              "source": "text-encode child (breach)", "breach": True}
@@ -262,6 +263,11 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
     folded = dict(event)
     folded["vram_shared_mb"] = round(max(float(event.get("vram_shared_mb") or 0.0), judged), 3)
     folded["child_spill_judged_mb"] = round(judged, 1)
+    # Z-409 (msg-224 2a): the single highest reading beside the sustained one. A spill block from an older child has none: the key is then
+    # absent and says so (child_peak_single_judged_mb is not invented from the sustained figure).
+    single = spill.get("peak_single_judged_mb")
+    if isinstance(single, (int, float)):
+        folded["child_peak_single_judged_mb"] = round(float(single), 1)
     peak = raw
     folded["vram_dedicated_mb"] = round(max(float(event.get("vram_dedicated_mb") or 0.0), dedicated), 1)
     folded["child_spill_mb"] = round(peak, 1)
@@ -368,10 +374,23 @@ class _SpillSampler(threading.Thread):
                     "pinned_registered_mb": reading.get("pinned_registered_mb"),
                     "pinned_allocator_mb": reading.get("pinned_allocator_mb"),
                     "floor_mb": reading["floor_mb"],
+                    "peak_single_judged_mb": round(self.peak_single_judged_mb, 1),
                     "peak_dedicated_mb": round(self.peak_dedicated_mb, 1)}), encoding="utf-8")
             except OSError:
                 pass
         return True
+
+    def spill_block(self) -> dict:
+        """The spill block the child's result carries (and the parent folds into the job's vram events).
+
+        Z-363: the JUDGED peak is the one the guard's rule is about; the raw one rides beside it for diagnosis, never
+        instead of it. Z-409: the judged peak is the sustained one, and the single highest reading rides beside it as
+        ``peak_single_judged_mb``, so a lone reading that the streak let through is in the receipt and never absent."""
+        return {"peak_shared_process_mb": round(self.peak_shared_mb, 1),
+                "peak_judged_mb": round(self.peak_judged_mb, 1),
+                "peak_single_judged_mb": round(self.peak_single_judged_mb, 1),
+                "peak_dedicated_mb": round(self.peak_dedicated_mb, 1),
+                "samples": self.samples, "source": "text-encode child"}
 
     def _end(self) -> None:
         """End the process by name on a breach (the probe replaces this)."""
@@ -428,12 +447,7 @@ def child_main(argv: list[str]) -> int:
     payload = split_arrays(staged, result_path.parent)      # the arrays go beside the result as .npy; the result is written last, so the parent never sees one without them
     payload["timings"] = {**(staged.get("timings") or {}),
                           "process_ms": round((time.perf_counter() - started) * 1000.0, 1)}
-    payload["spill"] = {"peak_shared_process_mb": round(sampler.peak_shared_mb, 1),
-                        # Z-363: the JUDGED peak is the one the guard's rule is about; the raw one
-                        # rides beside it for diagnosis, never instead of it
-                        "peak_judged_mb": round(sampler.peak_judged_mb, 1),
-                        "peak_dedicated_mb": round(sampler.peak_dedicated_mb, 1),
-                        "samples": sampler.samples, "source": "text-encode child"}
+    payload["spill"] = sampler.spill_block()
     result_path.write_text(json.dumps(payload, default=_json_default), encoding="utf-8")
     return 0
 
