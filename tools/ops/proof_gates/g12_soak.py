@@ -124,6 +124,46 @@ def _stack_launches(ctx: GateContext) -> list[float]:
     return sorted(out)
 
 
+def _driver_rows(ctx: GateContext, loop_start):
+    """(job, started epoch, has_restart, receipt basename) from the loop log.
+
+    A row's `restart` entry means the driver killed the stack before
+    that row's job; the kill belongs to the previous job's return.
+    """
+    log = ctx.shared_root / "Temp" / "proof" / "w4_loop.log"
+    if not log.is_file() or loop_start is None:
+        return []
+    day = datetime.fromtimestamp(loop_start).date()
+    rows = []
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return []
+    for line in lines:
+        brace = line.find("{")
+        if brace < 0:
+            continue
+        try:
+            rec = json.loads(line[brace:])
+        except Exception:
+            continue
+        started = rec.get("started")
+        if not rec.get("job") or not isinstance(started, str):
+            continue
+        try:
+            hh, mm, ss = (int(x) for x in started.split(":"))
+        except Exception:
+            continue
+        from datetime import time as _time
+        epoch = datetime.combine(day, _time(hh, mm, ss)).timestamp()
+        rows.append((str(rec["job"]),
+                     epoch,
+                     isinstance(rec.get("restart"), dict),
+                     str(rec.get("receipt") or "").replace("\\", "/")
+                     .rsplit("/", 1)[-1]))
+    return rows
+
+
 def _typeperf_samples(ctx: GateContext):
     """(epoch, dedicated_mb) for the 7900 XTX adapter, from the PDH CSV."""
     path = ctx.shared_root / "Temp" / "proof" / "w4_typeperf.csv"
@@ -244,22 +284,27 @@ def judge(ctx: GateContext) -> dict:
         betweens = [r.data.get("between_idle_mb") for r in pool
                     if isinstance(r.data.get("between_idle_mb"), (int, float))]
         worst_b = max(betweens) if betweens else None
+        def _nm(r):
+            return r.filename.split("proof_w4_")[-1].removesuffix(".json") \
+                .removeprefix("w4_")
         returned = [r for r in pool if isinstance(
             r.data.get("between_idle_mb"), (int, float))]
-        kill = [r.filename.split("proof_w4_")[-1].removesuffix(".json")
-                for r in returned if r.data.get("soak_restart_between") is True]
-        rel = [r.filename.split("proof_w4_")[-1].removesuffix(".json")
-               for r in returned if r.data.get("soak_restart_between") is not True]
-        counts = (f"; returns after a stack restart (a kill): {len(kill)} "
-                  f"{kill}; returns with no restart between (a release): "
-                  f"{len(rel)} {rel}")
+        kill = [_nm(r) for r in returned
+                if r.data.get("soak_next_restart") is True]
+        rel = [_nm(r) for r in returned
+               if r.data.get("soak_next_restart") is not True]
+        held = [_nm(r) for r in pool
+                if r.data.get("soak_never_back") is True]
+        counts = (f"; kill (the next driver row restarts the stack): "
+                  f"{len(kill)} {kill}; release (no restart on the next "
+                  f"row): {len(rel)} {rel}; never back: {len(held)} {held}")
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
             f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
             f"first idle={idle_ref} MB, worst between-jobs={worst_b} MB"
             f"{counts}" if worst_b is not None else None,
             "GREEN" if worst_b is not None
-            and worst_b <= idle_ref + IDLE_BAR_MB else "RED",
+            and worst_b <= idle_ref + IDLE_BAR_MB and not held else "RED",
             pool[-1].filename, "Fixture readings carried on the receipts"))
         tp = None
         times = []
@@ -291,23 +336,32 @@ def judge(ctx: GateContext) -> dict:
         else:
             idle_mb = tp[idle_idx][1]
             ceiling = idle_mb + IDLE_BAR_MB
-            launches = _stack_launches(ctx)
+            rows = _driver_rows(ctx, loop_start)
+            name_by_receipt = {base: job for job, _e, _r, base in rows
+                               if base}
             seg: list[str] = []
             missing = []
             last_open = False
             done: list[float] = []
             kill: list[str] = []
             rel: list[str] = []
+            held: list[str] = []
             verdict = "GREEN"
             for n, job_t in enumerate(times):
-                short = pool[n].filename.split("proof_w4_")[-1] \
-                    .removesuffix(".json")
+                short = (name_by_receipt.get(pool[n].filename)
+                         or pool[n].filename.split("proof_w4_")[-1]
+                         .removesuffix(".json"))
+                short = short.removeprefix("w4_")
                 nxt_r = pool[n + 1] if n + 1 < len(pool) else None
                 gap = None
+                nxt_start = None
                 if nxt_r is not None:
                     e2e = (nxt_r.data.get("timing") or {}).get("end_to_end_s")
                     if isinstance(e2e, (int, float)):
-                        gap = round(nxt_r.timestamp - e2e - job_t)
+                        nxt_start = nxt_r.timestamp - e2e
+                        gap = round(nxt_start - job_t)
+                    else:
+                        nxt_start = nxt_r.timestamp
                 horizon = nxt_r.timestamp if nxt_r is not None else None
                 back = None
                 for t, ded in tp:
@@ -318,21 +372,26 @@ def judge(ctx: GateContext) -> dict:
                     if ded <= ceiling:
                         back = round(t - job_t, 1)
                         break
-                end_t = job_t + back if back is not None else (
-                    horizon if horizon is not None else tp[-1][0])
-                restart = any(job_t < lt <= end_t for lt in launches)
+                kill_row = any(
+                    has_r and started_e >= job_t - 2
+                    and (nxt_start is None or started_e <= nxt_start + 1)
+                    for _j, started_e, has_r, _b in rows)
                 if back is not None:
                     done.append(back)
-                    seg.append(f"{short}: back in {back} s"
-                               + (", stack restart between" if restart
-                                  else ", no restart"))
-                    (kill if restart else rel).append(short)
+                    if kill_row:
+                        kill.append(short)
+                        seg.append(f"{short}: back in {back} s (kill: "
+                                   f"the next driver row restarts)")
+                    else:
+                        rel.append(short)
+                        seg.append(f"{short}: back in {back} s (release)")
                 else:
+                    held.append(short)
                     seg.append(f"{short}: never back"
                                + (f" (gap {gap} s to the next job)"
                                   if gap is not None else "")
-                               + (", stack restart between" if restart
-                                  else ", no restart"))
+                               + (" (the next row restarts)" if kill_row
+                                  else " (no restart; held)"))
                     if nxt_r is not None:
                         missing.append(pool[n].filename)
                     else:
@@ -348,10 +407,10 @@ def judge(ctx: GateContext) -> dict:
                 f"pre-loop idle sample={round(idle_mb)} MB (adapter "
                 f"dedicated, desktop included); {len(done)} of "
                 f"{len(times)} jobs back inside the band, slowest "
-                f"{max(done) if done else '-'} s; returns after a stack "
-                f"restart (a kill): {len(kill)} {kill}; returns with no "
-                f"restart between (a release): {len(rel)} {rel}; "
-                f"transitions: "
+                f"{max(done) if done else '-'} s; kill (the next driver "
+                f"row restarts the stack): {len(kill)} {kill}; release "
+                f"(no restart on the next row): {len(rel)} {rel}; never "
+                f"back: {len(held)} {held}; transitions: "
                 + "; ".join(seg),
                 verdict, pool[-1].filename,
                 "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
@@ -479,22 +538,28 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "Loop jobs complete or cancel as asked, spill 0.0, between-jobs readings close to the idle reference, private bytes up 2.1 percent, the stop names the lease free",
     },
     {
-        "name": "green_one_release_one_kill_return",
+        "name": "red_kill_release_held_from_rows",
         "since": FREEZE_STAMP,
         "receipts": [
             {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
                     "2026-11-03T09:55:40Z", "job_l1", between=300.0),
-             "soak_idle_mb": 195.8, "soak_restart_between": True},
-            {**_job("20261103-095709_proof_w4_w4_loop_02_pass.json",
-                    "2026-11-03T09:57:09Z", "job_l2", between=320.0),
-             "soak_private_growth_pct": 1.5},
+             "soak_idle_mb": 195.8, "soak_next_restart": True},
+            _job("20261103-095709_proof_w4_w4_loop_02_pass.json",
+                 "2026-11-03T09:57:09Z", "job_l2", between=320.0),
+            _job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                 "2026-11-03T09:58:00Z", "job_l3", between=310.0),
+            {**_job("20261103-095900_proof_w4_w4_loop_04_pass.json",
+                    "2026-11-03T09:59:00Z", "job_l4"),
+             "soak_never_back": True, "soak_private_growth_pct": 1.5},
             STOP],
-        "expected_verdict": "GREEN",
+        "expected_verdict": "RED",
         "expected_text": [
-            "returns after a stack restart (a kill): 1 ['w4_loop_01_pass']",
-            "returns with no restart between (a release): 1 "
-            "['w4_loop_02_pass']"],
-        "description": "One return followed a stack restart (a kill), one did not (a release); the row prints both counts with their loop job names (Argon 10:40)",
+            "kill (the next driver row restarts the stack): 1 "
+            "['loop_01_pass']",
+            "release (no restart on the next row): 2 ['loop_02_pass', "
+            "'loop_03_pass']",
+            "never back: 1 ['loop_04_pass']"],
+        "description": "One restart row between two jobs, none between the others: kill 1, release 2, held 1; the row stays RED (Argon 10:46)",
     },
     {
         "name": "red_field_flipped",
