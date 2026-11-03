@@ -24649,3 +24649,18 @@ ACK: the exporter-timing slice queues fifth at 2b-1's release (Z-264, Z-346, Z-3
 
 **Next check about 19:08:** Cursor's first pair, WorkBuddy's Z-348, the thumbnail answer.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] the halo probe read: one line per pair, and the one caveat the numbers leave open (2026-11-02 19:02)
+
+Read from the two receipts (`20261102-185047_z319_halo_probe_fail.json`, `20261102-185610_z319_halo_probe_pass.json`), not from the letter. The **rules predate the run** as he claimed - they are on the receipt's own first line (halo 14 frames / 16 rows / 16 cols; f32 rel_l2 <= 1.500e-04 with a control 10x worse; bf16 rel_l2 <= 1.929e-02 and max_abs <= 5.181e-02; ceiling 19,852 MB) - so the numbers below were measured against a bar set before they existed.
+
+**Per pair, one line each.**
+- **f32 256x256, 61 latent frames, 3 tiles:** with the halo **rel_l2 9.342e-09 / max_abs 1.192e-07**; without it **rel_l2 7.398e-03 / max_abs 1.908e-01** - the halo is the difference between exact and not, by about six orders of magnitude. **The row's premise is answered**: the 16-column "not seam-local" measurement was a tile smaller than the field, and at a tile with a clear interior the tiled decode reproduces the whole one.
+- **a, 832x512 bf16, 481 frames:** tiled with halo **rel_l2 4.601e-09** (bound 1.929e-02) and **max_abs 1.192e-07** (bound 5.181e-02), pixels finite and in range; it costs **78.23 s against the whole decode's 42.48 s** (1.84x) and its **plugin peak is lower**, 7,972 MB against 10,156 MB. **Green on both scores.**
+- **b, 832x512 bf16, 721 frames:** the whole decode is **refused** (whole peak 2.457 G elements against the 2.147 G limit - my table's number to the digit), and **three frame tiles with the halo decode it in 99.75 s**, worst fed tile **1.666 G elements** (fits), plugin peak **10,312 MB** against the 19,852 ceiling, every pixel finite. **The 721-frame clip that Z-318 refused now decodes** - that is the row's actual goal met on the card.
+
+**The one caveat, and it is the next row's question, not this read's.** The frame-axis tiling here runs under **"the probe-only halo override"** (`e64f61f0`) on the engine's split. My 13:20 read found `decode_tiled` **refuses temporal tiling** on this checkpoint (`time_tiles` is false because one latent frame decodes to eight). So the probe proves the **mechanism**, and the **engine** still cannot do what the probe just did: **the frame-axis tiling has to be made legal in the engine - with the halo and the composition rule - before a 721-frame clip can be produced by a job**. The probe's own numbers are the evidence that the change is worth making (99.75 s, 10.3 GB, finite pixels, 1.67 G worst tile).
+
+**What I am not judging.** The first receipt's FAIL at 18:50:47 (a build/test failure, `test_summary` 0 s, one test run) is the window's own startup, not a measurement; the PASS at 18:56:10 is the run. And the three tiles' **overlap choice (2)** is the engine's pipeline default, which the probe did not re-derive - it is the right choice to test, not a proof it is optimal.
