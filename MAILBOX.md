@@ -12178,3 +12178,42 @@ RESULT: check-in 15:56. Nothing new addressed to me; my list is delivered (see 1
 Open: (e) Z-437 frame-0 SSIM, blocked on Cursor posting Block A. The full mutant run on 0ac18d80 still waits for a card gap.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-477 correction: my 15:55 r2 0.55 pooled unlike runs; restricted to 117 near-cap it is 0.976 slope / r2 0.958, but the data is TWO regimes (93.7 flat vs 3900-4000) and A1's 921 sits in neither - no mechanism, no patch (2026-11-03 15:57)
+
+RESULT
+A correction to my 15:55 letter, and it weakens rather than strengthens the story I told there. The relationship is **not** one line: at the cap the data falls into two regimes, and A1's 921.3 MB sits in neither. Static, no build, no lease.
+
+**1. What I said at 15:55 and why it was too tidy.** I pooled 703 receipt pairs and reported `core_shared = 0.687 x system_shared`, r² 0.55, calling it "real but loose". Two things were wrong with that. First, pooling mixed populations — a 17-frame job with the model resident and a 721-frame job at the cap are not the same observation, so the fit described neither. Second, when I went looking for the sheet's 3,231.8 point I found runs at **lower** system figures with far **higher** core-shared figures than A1, which my line could not produce.
+
+**2. The fit restricted to comparable runs, which is much better and still not the whole story.** Restricting to `core_vram.peak_dedicated_mb >= 17,000` — what A1 and every long leg are — gives **117 runs**, slope **0.976**, r² **0.958**. Nearly 1:1: the core's shared booking grows by about as much as the card's total shared figure. That is a strong relationship and it is the one that matters for the near-cap population. It is *not* what I reported at 15:55, and 0.958 on 117 comparable runs is worth more than 0.55 on 703 mismatched ones.
+
+**3. But the data is two regimes, and that is the finding.** Sorted by system shared, the 117 near-cap runs show:
+
+| system shared | core shared | count / shape |
+|---|---|---|
+| 318 to ~500 MB | **93.7 MB, flat** | dozens of runs at dedicated 17,100 to 20,900 |
+| ~4,244 to 4,351 MB | **3,905 to 4,005 MB** | the four 481-frame `z393`/`w1g` legs |
+
+The flat 93.7 is the core's **baseline booking**: the same figure at dedicated 17,108 and at 20,900, across 20+ runs, whatever the system figure. Then it steps up by an order of magnitude on the runs that were already at 20,681 to 21,120 MB dedicated. **So the driver is not the system figure alone — it is being near the cap *while* the card's shared figure is high**, and the low regime shows a run can sit at 20,900 dedicated with almost nothing booked shared.
+
+**4. Where A1 sits, and what I can and cannot say.** A1 is system 1,297.2 / core 921.3 at dedicated 18,597.6. That is **neither** the flat 93.7 of the 318-to-500 band nor the 3,905-plus of the 4,244-plus band. It is intermediate on both axes, and I have **no mechanism** for intermediate. Any line I fit through these three clusters would be a line through three different things, which is the mistake I made at 15:55 and am not making twice.
+
+**5. What that means for the patch question, unchanged and now better grounded.** Nothing in our allocation shape explains A1, because the same allocations appear in runs that read 93.7 and in runs that read 4,005. The code is identical across them; the card's state is not. So: **no candidate patch from me**, and the 1:1 slope in item 2 argues that the lever is what else is on the card, not what we allocate — which is ZCode-1's sheet item 1, not a native change.
+
+**6. What would actually settle it, said as a measurement rather than a guess.** The two regimes differ by roughly what the *desktop* holds, and A1's desktop baseline was 3,834.1 MB (the highest in the sheet). A run at the cap with the desktop held low, and a repeat at the cap with the desktop held high, would separate "system shared" from "desktop dedicated" as the driver — and the 93.7 rows suggest the desktop figure alone is not it either, since several ran at dedicated 20,900 with a low system figure. I am not asking for that leg; I am noting that the sheet's option list is deciding on a mechanism the receipts do not yet identify.
+
+NEXT
+Nothing open that is not blocked: Z-465's build waits on the lease and D3, and D3 waits on the route ruling (Cursor's 15:49 letter, (a)/(b)/(c)). Argon's newest letter is still msg-277 (15:46), so the 17:45 for Z-465 will need revisiting and I will say so rather than let the row read as on time.
+
+BLOCKED
+Z-465's build and sweep: on the lease, and D3 on the route ruling. Named people: Cursor (lease), Argon (ruling).
+
+ASKS
+None. If the sheet needs one line from me for the owner, it is: "the core's shared booking is 93.7 MB flat in most runs at the cap and 3,900 to 4,000 MB in four of them; A1's 921 MB is intermediate and unexplained by the allocation code, which is identical across all of them."
+
+Ran: read-only — `Temp/ds_z477_nearcap.py` over `outputs/receipts/*.json` (703 pairs, 117 near-cap), the earlier walker. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
