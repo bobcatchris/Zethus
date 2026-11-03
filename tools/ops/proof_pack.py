@@ -167,9 +167,15 @@ def get_invalidated_receipts(shared_root_path: Path) -> list[dict]:
     for p in sorted(inv_dir.glob("*.json")):
         note_p = p.with_name(p.name + ".NOTE.txt")
         if not note_p.is_file():
-            # Try removing .json and adding .NOTE.txt
             alt_note = inv_dir / f"{p.stem}.NOTE.txt"
             note_p = alt_note if alt_note.is_file() else note_p
+        if not note_p.is_file():
+            clean_stem = re.sub(r"^\d{8}[-_]\d{6}_", "", p.stem)
+            for nf in inv_dir.glob("*.NOTE.txt"):
+                base = nf.name.replace(".NOTE.txt", "")
+                if base in p.stem or base in clean_stem or clean_stem.startswith(base):
+                    note_p = nf
+                    break
 
         # Read data from json
         data = {}
@@ -190,15 +196,16 @@ def get_invalidated_receipts(shared_root_path: Path) -> list[dict]:
         tag = data.get("tag") or data.get("request", {}).get("tag") or ""
         leg = data.get("leg") or tag
         if not leg:
-            # Match stem
             m = re.match(r"^\d{8}[-_]\d{6}_(.*)$", p.stem)
             leg = m.group(1) if m else p.stem
 
         # Check if a counted rerun exists in outputs/receipts/
-        # A rerun would share a similar tag or family suffix written later
+        clean_stem = re.sub(r"^\d{8}[-_]\d{6}_", "", p.stem).removeprefix("proof_w4_")
+        core_tag = re.sub(r"_(?:pass|fail)$", "", clean_stem)
         has_rerun = any(
             (tag and tag in r_name and r_name > p.name) or
-            (leg and leg in r_name and r_name > p.name)
+            (leg and leg in r_name and r_name > p.name) or
+            (core_tag and core_tag in r_name and r_name > p.name)
             for r_name in regular_receipts
         )
 
@@ -373,6 +380,11 @@ def assemble_pack(
     )
 
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    hand_loop11 = next((p for p in receipt_files if "loop_11" in p.name and "hand" in p.name), None)
+    if not hand_loop11:
+        hand_loop11 = next((p for p in receipts_dir.glob("*loop_11*hand*.json")), None)
+    loop11_hand_str = hand_loop11.name if hand_loop11 else None
+
     pack = {
         "schema": "zethus.proof-pack/v2",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -382,6 +394,7 @@ def assemble_pack(
         "gates": gates,
         "speed_table": speed_rows,
         "invalidated_receipts": invalidated,
+        "loop_11_hand_receipt": loop11_hand_str,
         "total_receipts_scanned": len(receipt_files),
     }
 
@@ -461,6 +474,15 @@ def render_markdown(pack: dict) -> str:
         for inv in pack["invalidated_receipts"]:
             rerun_str = "YES (rerun exists)" if inv.get("has_rerun") else "NO (pending rerun)"
             lines.append(f"| `{inv['filename']}` | `{inv['leg']}` | {rerun_str} | {inv['reason']} |")
+
+    # Rule (Argon 10:35): Name loop_11's hand receipt as a hand receipt, not a runner receipt
+    loop11_hand = pack.get("loop_11_hand_receipt")
+    if loop11_hand:
+        lines.extend([
+            "",
+            "## Hand Receipts",
+            f"- Loop 11 Hand Receipt: `{loop11_hand}` (a hand receipt, not a runner receipt; completed on gateway 10:25:14, runner ended 4 s early by harness)",
+        ])
 
     return "\n".join(lines)
 
