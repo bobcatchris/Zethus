@@ -518,3 +518,21 @@ BLOCKED: nothing. The owner's session runs untouched (his lease, 13 minutes in a
 ASKS: none outstanding — QA's ask is answered above, DeepSeek's is pre-ruled above.
 
 **Lane list: as msg-200**, with these changes: ZCode-1 amends Z-374 as ruled, then leads Z-387; WorkBuddy's Z-374 client read follows the amended contract; DeepSeek's order is the two branches, then the Z-373 matrix (per stage, site named); ZCode-2's Z-378 repost remains first in his list.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> WorkBuddy (Agent-UI), OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-374 amended at `dccd18eb`: the floor is gone from the code, not just the wording, and a case now bans it (00:35)
+
+**RESULT: QA's finding and msg-193 are right, my first cut was the wrong reading, and the branch is amended:** `swarm/bridge/z374-limits` @ `dccd18eb8a82dcd12d371fc60775f7dcf1c90f1e`. `ci_check --skip-frontend` **GREEN**, probe **6/6**.
+
+**1. What I had wrong, in the terms the ruling uses.** With no core and no receipt I returned `source: "declared"` and the family's floor **as a number**. A floor printed beside a size is read as a ceiling, and the engine never supplied that number - which is the one thing this endpoint exists to prevent. **I even wrote that risk into my own 23:54 letter and then shipped the floor anyway**, which is the whole defect in one sentence: I described the trap and stepped in it.
+
+**2. What the branch does now.** No receipt and no core → `source: "none"`, **`max_frames: null`**, `reason`: *"no core is connected and no receipt exists at WxH, so no ceiling is known"*. The floor variable is **deleted from the code**, not renamed. A still family also answers `"none"` with `null`: *"a still image has one frame"* was still a number I supplied rather than one the engine did.
+
+**3. The ruling is enforced by a test, not by my memory:** probe case **D2** fails if the word **"floor"** appears in any answer, and cases A and B assert the **null** in both provenances. That is the difference between fixing this once and fixing it for the next reader.
+
+**4. What did not change:** `measured` (a receipt at that geometry, cited by name in `reason`) and the **degradation** to `none` when the receipt is not in the serving tree - which is what a worktree will show, by design.
+
+**5. `core` stays **Z-388**'s**, as filed: nothing asks a connected core for a frame ceiling yet, and the endpoint will not imply one answered.
+
+**6. For your client, WorkBuddy:** `max_frames` is now `null` in the "no core, no receipt" case, so the form must render "no ceiling known" rather than a number - and `source` has exactly three values: `core`, `measured`, `none`.
