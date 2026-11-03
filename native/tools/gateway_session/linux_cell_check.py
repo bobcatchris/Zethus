@@ -51,8 +51,8 @@ import hashlib
 import json
 import math
 import re
-import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from array import array
@@ -283,6 +283,11 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         v.add(2, "the repository's own table carries this family's entry for this cell at the minimum or above",
               bool(entry) and rank(entry.get("qualification")) >= rank(repo_table.get("minimum_qualification")) and entry.get("mode") == "hybrid"
               and entry.get("hybrid_components") == ["text_encoder"], json.dumps(entry)[:200])
+        v.add(2, "the repository's entry sets the baseline's stage-2 ceiling and takes no adapters",
+              bool(entry) and entry.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling") and dig(entry, "accepts.adapters") is False,
+              f"{(entry or {}).get('max_stage2_tokens')} vs {bounds.get('stage2_tokens_ceiling')}, adapters {dig(entry or {}, 'accepts.adapters')}")
+        v.add(2, "the repository's route table is still the file the session ran under",
+              bool(tables.get("repo_routes_sha256")) and sha256_file(repo_table_path) == tables.get("repo_routes_sha256"), "")
         claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
         claim = json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
         v.add(2, "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
@@ -555,6 +560,22 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
 
 # ------------------------------------------------------------------------------------------------ the receipt
 
+def judge_identity(repo: Path) -> dict:
+    """Which judge wrote a verdict: this file's digest, and the commit and cleanliness of the tree it ran in. A record judged again later,
+    by a judge that has changed since the session, then says so in its receipt instead of passing as the session's own judge."""
+    def git(*args: str) -> str | None:
+        try:
+            done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    dirty = git("status", "--porcelain", "--untracked-files=no", "--", "backend", "native", "tools")
+    here = Path(__file__).resolve()
+    return {"file": str(here.relative_to(repo)) if here.is_relative_to(repo) else str(here), "sha256": sha256_file(here),
+            "commit": git("rev-parse", "HEAD"), "tree_dirty": None if dirty is None else bool(dirty)}
+
+
 def write_receipt(legs: dict, legs_path: Path, verdict: Verdict, readings: dict, references: dict, repo: Path) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     label = "pass" if not verdict.failed else "fail"
@@ -566,6 +587,7 @@ def write_receipt(legs: dict, legs_path: Path, verdict: Verdict, readings: dict,
         "code": {"commit": code.get("commit"), "branch": code.get("branch"),
                  "tree_dirty": bool(code.get("tracked_dirty_before") or code.get("tracked_dirty_after")),
                  "core_version": code.get("core_version"), "core_sha256": code.get("core_sha256"), "cuda_plugin_sha256": code.get("cuda_plugin_sha256")},
+        "judge": judge_identity(repo),
         "device": legs.get("card"), "gateway_python": legs.get("gateway_python"),
         "checks": {"total": len(verdict.checks), "failed": len(verdict.failed),
                    "failed_list": [f"[{c['group']}] {c['name']}: {c['detail']}" for c in verdict.failed],
@@ -727,6 +749,29 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
     return legs, refs, {}, session, repo
 
 
+REPO_ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
+REPO_CLAIM_REL = Path("native") / "qualification" / "ltx25_distilled_cuda.json"
+
+
+def repo_mode(legs: dict, session: Path) -> None:
+    """Turn the clean synthetic record into that of a session that read the repository's own tables: the entry and the claim are committed in the
+    fake repository, and the record names the table by its digest."""
+    repo = session.parent / "repo"
+    table_path = repo / REPO_ROUTES_REL
+    table = json.loads(table_path.read_text(encoding="utf-8"))
+    table["routes"].append(copy.deepcopy(legs["tables"]["added_route"]))
+    table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
+    claim_path = repo / REPO_CLAIM_REL
+    claim_path.parent.mkdir(parents=True, exist_ok=True)
+    claim = copy.deepcopy(legs["tables"]["added_claim"])
+    claim["note"] = "COMMITTED"
+    claim_path.write_text(json.dumps(claim, indent=2), encoding="utf-8")
+    digest = sha256_file(table_path)
+    legs["tables"] = {"source": "repo", "repo_routes_sha256": digest}
+    legs["code"]["routes_sha256_after"] = digest
+    legs["health_before"]["native_routes"]["manifest"] = REPO_ROUTES_REL.as_posix()
+
+
 def self_test() -> int:
     failures = 0
     scratch = REPO / "Temp"
@@ -741,6 +786,17 @@ def self_test() -> int:
                 print(f"  [{c['group']}] {c['name']}: {c['detail']}")
             return 1
         print(f"clean session: PASS ({len(verdict.checks)} checks)")
+
+        with tempfile.TemporaryDirectory(prefix="linux_cell_repo_", dir=scratch) as clean_tmp:
+            legs_r, refs_r, clips_r, session_r, repo_r = synthetic(Path(clean_tmp))
+            repo_mode(legs_r, session_r)
+            verdict_r, _ = judge(legs_r, session_r, refs_r, clips_r, repo_r)
+            if verdict_r.failed:
+                print("SELF-TEST FAIL: the clean synthetic session on the repository's own tables does not pass:")
+                for c in verdict_r.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session on the repository's own tables: PASS ({len(verdict_r.checks)} checks)")
 
         def job(legs_, jid):
             return next(j for j in legs_["jobs"] if j["id"] == jid)
@@ -919,9 +975,64 @@ def self_test() -> int:
             ("a core that held nine control sessions at once", mut_session_leak, "never held more than 4"), ("a refused control connection", mut_refused, "refused none"),
             ("a gateway that lost the core after a job", mut_core_not_seen, "saw a connected core"), ("a worker that reports an AMD card", mut_wrong_card, "derives from its report"),
         ]
-        for name, mutate, needle in mutants:
+        # The same faults, on a record of a session that read the repository's own tables (the permanent state of a promotion).
+        def edit_table(l, s, edit, keep_digest=True):
+            path = s.parent / "repo" / REPO_ROUTES_REL
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            edit(next(r for r in doc["routes"] if r["capability_cell"] == "linux+sm120+single"), doc)
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            if keep_digest:   # as if the session had run under the edited table; the digest of an edit made later is left stale
+                l["tables"]["repo_routes_sha256"] = l["code"]["routes_sha256_after"] = sha256_file(path)
+
+        def edit_claim(s, edit):
+            path = s.parent / "repo" / REPO_CLAIM_REL
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            edit(doc)
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+        def mut_repo_ceiling_raised(l, r, s):
+            edit_table(l, s, lambda e, d: e.__setitem__("max_stage2_tokens", 9000))
+
+        def mut_repo_ceiling_gone(l, r, s):
+            edit_table(l, s, lambda e, d: e.pop("max_stage2_tokens"))
+
+        def mut_repo_adapters(l, r, s):
+            edit_table(l, s, lambda e, d: e["accepts"].__setitem__("adapters", True))
+
+        def mut_repo_entry_gone(l, r, s):
+            edit_table(l, s, lambda e, d: d["routes"].remove(e))
+
+        def mut_repo_entry_low(l, r, s):
+            edit_table(l, s, lambda e, d: e.__setitem__("qualification", "build_verified"))
+
+        def mut_repo_table_edited_later(l, r, s):
+            edit_table(l, s, lambda e, d: e.__setitem__("reason", "edited after the session"), keep_digest=False)
+
+        def mut_repo_claim_low(l, r, s):
+            edit_claim(s, lambda d: d.__setitem__("state", "build_verified"))
+
+        def mut_repo_claim_other_cell(l, r, s):
+            edit_claim(s, lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+        def mut_repo_claim_gone(l, r, s):
+            (s.parent / "repo" / REPO_CLAIM_REL).unlink()
+
+        repo_mutants = [
+            ("a repository entry whose ceiling is above the baseline's", mut_repo_ceiling_raised, "stage-2 ceiling"),
+            ("a repository entry with no ceiling", mut_repo_ceiling_gone, "stage-2 ceiling"),
+            ("a repository entry that takes adapters", mut_repo_adapters, "stage-2 ceiling"),
+            ("a repository table with no entry for the cell", mut_repo_entry_gone, "carries this family's entry"),
+            ("a repository entry stamped below the minimum", mut_repo_entry_low, "carries this family's entry"),
+            ("a repository table edited after the session ran", mut_repo_table_edited_later, "still the file the session ran under"),
+            ("a repository claim below the minimum", mut_repo_claim_low, "carries this family's claim"),
+            ("a repository claim for another cell", mut_repo_claim_other_cell, "carries this family's claim"),
+            ("no repository claim file", mut_repo_claim_gone, "carries this family's claim"),
+        ]
+        for name, mutate, needle, on_repo_tables in [(*m, False) for m in mutants] + [(*m, True) for m in repo_mutants]:
             with tempfile.TemporaryDirectory(prefix="linux_cell_mut_", dir=scratch) as mut_tmp:
                 legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp))
+                if on_repo_tables:
+                    repo_mode(legs2, session2)
                 mutate(legs2, refs2, session2)
                 verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
                 hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
@@ -930,7 +1041,7 @@ def self_test() -> int:
                     print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                 else:
                     print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants)} faults, {failures} not caught")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 
 
