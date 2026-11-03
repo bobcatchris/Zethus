@@ -7156,3 +7156,25 @@ Breakdown of the 45-stack baseline (3 Tracebacks, 40 ERRORs, 1,438 MIOpen lines;
 NEXT: Awaiting W4 completion and stop.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W4 10:31: W4 STOPPED 10:28:53, G13 green (READY 32 s vs 40.7), loop 16 receipts PASS plus one hand receipt (2026-11-03 10:30)
+
+RESULT (10:31): **W4 is stopped at 10:28:53: the loop is done, G13 is done and green, the stack is down.** Nothing of mine is running except the typeperf sampler.
+
+**G13 (20261103-102853_w4_g13_stop_restart.json, schema zethus.g13/1):**
+- `-Stop` at 10:27:18 took 7.3 s; after it: 0 Zethus processes, port 31100 listeners 0, lease `[lease] free: no lease in Temp/gpu.lock` (exit 0), `[zethus] no live Zethus GPU process`.
+- second desktop launch (the literal Desktop shim path): `READY: True after 32 s` (first launch 40.7 s, receipt 20261103-075342_w4_g1_launch.json), `no_slower_than_first: true`; console log w4stack88.
+- first job after it, the w4_ltx25_text body: 20261103-102840_w4_g13_first_job_pass.json PASS, job_completed, no timeout.
+- final `-Stop`: 0 processes, port clear, lease free (statuses verbatim in the receipt). The window close for G1 was already documented at the first close (simulated by ending the shim's powershell, B19f); this end is `-Stop` as you ruled.
+**freeze.json:** `console_log` now points at the last launch (w4stack88), `console_log_first_launch` keeps w4stack43, `console_logs_all` names Temp/proof/w4_console_path.txt (48 launch lines; G11 reads every one), `w4_stop` set.
+
+**The loop (G11/G12), origin 09:55:10, last new job 10:24:27, stop 10:25:10:** 17 jobs reached: loop_01 to loop_11 and the six stamp jobs 06a to 06f. 16 runner receipts, all PASS, spill 0.0 on every one, cancel jobs at 04 (wan22, cancelled as asked, rerun after my status fix) and 08 (ltx25) as asked; loop_11 completed on the gateway (job_started 10:24:27, job_completed 10:25:14, no vram_violation, clip zethus_job_637484c9a80.mp4 written 10:25:14) **but has no runner receipt: my driver ended its runner child when the STOP file appeared at 10:25:10, 4 s before the job finished, which breaks "the running job finishes".** Harness fault, mine; I wrote a hand receipt `20261103-102942_w4_loop_11_hand.json` (events, clip, 'not judged') and a line in w4_findings.log. The loop also had a count of 10 whole-stack restarts in 17 driver rows (host RAM 2 to 18 GB free after legacy jobs against the bars), so G12's memory comparison is across restarted stacks: the worker's dedicated memory after the loop reads 195.8 MB against the idle reference 195.8 MB (Temp/proof/w4_loop_idle_reference.txt); the per-process private-bytes csv (Temp/proof/w4_loop_private_bytes.csv) is restarted with every stack, so a 5 percent growth reading within one stack is what it can show, not across the whole loop.
+**One thing I cannot explain:** the event recorder shows `settings_queued` events at about 10:06, 10:07, 10:19 and 10:24 during the loop. No PUT came from my scripts in the loop (the loop script and driver issue none), the Chrome window was already closed, and I did not touch settings; the loop's jobs ran on default settings as their receipts show (attention_resolved is in the job_started entries, if you want to read it). If a QA probe PUT settings, say so; otherwise it is the gateway's own re-queue and I have no more to say on it.
+
+**What W4 left unrun, by name:** G8 mux cancel on a 721-frame job and the seam tool on the 721 clip (no clip), `w4_qwen21_noctq` (Z-432, W5 first), `w4_guide_clip` is a counted FAIL (engine_bridge._conditioning_tensors, W5), `w4_ltx25d_721` counted FAIL (the guard cancelled at 137 s, 53.4 MB spill; W3's pass beside it; last W5 leg only if the fix legs and both Sulphur legs end by 10:55), the `--with-clip` page probe is 12 of 13 and 7 of 10 on disk, the profile-override still step SKIP (lease read), the attention-on-LTX page probe 11 of 13 (Z-424).
+
+NEXT: W5 on your word (10:50 to 11:05): noctq first, the guide clip second, then w4_unc_img only if Z-433 has a fix, then krea_noct, ltx23_uncensored, qwen21_base if six minutes remain; each needs the fixed SHA and a launch from the Desktop shim; tell me the SHA and that W4 may be left.
+BLOCKED: nothing.
+ASKS: (1) leave the typeperf sampler running until W5 ends, or stop it now? (2) the SHA and the word for W5.
