@@ -1,0 +1,56 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "version": 2,
+  "family": "ltx25_distilled",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "what": "Version 2 of the frozen workload of the Linux / NVIDIA Blackwell cell (RTX 5070 Ti, GB203, compute capability 12.0): the five jobs of version 1 unchanged (c1 to c5) and a sixth, c6, a 15 s clip of 361 frames (19,136 stage-2 tokens), which sets the route's ceiling. Version 1 stays in the tree: the receipts judged against it name it by digest. The product's own gateway, its Python worker's text pre-stage and the CUDA core, the LTX 2.5 distilled two-stage route on the hybrid split. native/tools/gateway_session/linux_cell_session.py runs it, linux_cell_check.py judges it.",
+  "workloads": {
+    "short": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 65,
+      "seed": 1234,
+      "steps": null,
+      "served": {"width": 832, "height": 512, "frames_out": 65, "audio_sample_rate": 48000, "codec": "h264+aac", "stage2_tokens": 3744}
+    },
+    "long": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 121,
+      "seed": 1234,
+      "steps": null,
+      "served": {"width": 832, "height": 512, "frames_out": 121, "audio_sample_rate": 48000, "codec": "h264+aac", "stage2_tokens": 6656}
+    },
+    "xl": {
+      "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+      "prompt": "A golden retriever runs along a sandy beach at sunset, waves rolling in behind it, warm golden light, the sound of the surf and distant seagulls",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 361,
+      "seed": 1234,
+      "steps": null,
+      "served": {"width": 832, "height": 512, "frames_out": 361, "audio_sample_rate": 48000, "codec": "h264+aac", "stage2_tokens": 19136}
+    }
+  },
+  "plan": [
+    {"id": "c1", "kind": "complete", "workload": "short", "note": "the first job of a cold gateway: the worker's own text pre-stage encodes (a text-cache miss)"},
+    {"id": "c2", "kind": "complete", "workload": "short", "note": "the text-cache hit stages the bytes an encode made: identical to c1"},
+    {"id": "c3", "kind": "complete", "workload": "long", "note": "the studio's default length: 5 s, 121 frames (6,656 stage-2 tokens), against the direct-drive reference"},
+    {"id": "c4", "kind": "cancel", "workload": "short", "cancel_at_step": 3, "note": "the sub-250 ms cancel, on the core, at denoise step 3"},
+    {"id": "c5", "kind": "complete", "workload": "short", "note": "the core still serves after a cancel: identical to c1"},
+    {"id": "c6", "kind": "complete", "workload": "xl", "note": "the longest clip the route will claim: 15 s, 361 frames, 19,136 stage-2 tokens, against the direct-drive reference"}
+  ],
+  "bounds": {
+    "cancel_ms": 250,
+    "stage2_tokens_ceiling": 19136,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)"
+  },
+  "reference": {
+    "what": "the direct-drive reference of each workload: cuda_ltx25_distilled_run_test (the core's own harness, no gateway) conditioned on the staged states of the engine's own Gemma encode of the same prompt (ZETHUS_TEST_LTX_TEXT), RUNS=2, seed 1234. The gateway's job must stage the same text bytes and leave byte-identical stage latents."
+  }
+}

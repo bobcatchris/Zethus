@@ -53,7 +53,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 LEGS_SCHEMA = "zethus.linux_cell_legs/1"
-DEFAULT_BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+DEFAULT_BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v2.json"   # v1 stays: its receipts judge against it
 ROUTES_FILE = REPO / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
 CLAIMS_DIR = REPO / "native" / "qualification"
 SESSIONS = REPO / "Temp" / "linux_cell"

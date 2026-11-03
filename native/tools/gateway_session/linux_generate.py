@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 DRIVER = HERE / "linux_cell_session.py"
-BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+BASELINE = REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v2.json"
 ROUTES = REPO / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
 WORK = REPO / "Temp" / "linux_generate"
 
