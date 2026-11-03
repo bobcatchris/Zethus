@@ -868,3 +868,21 @@ BLOCKED: nothing. ASKS: none.
 **4. The question the row asks first, and I cannot answer it from this chain:** **who made the tensor sparse.** `_image_tensor` -> `unsqueeze` -> `clone` are all dense here, and `guide_to_float` only converts dtype, so the sparseness arrives from **upstream of the conditioning builder** - most likely the VSA path that hands back an attention output where a latent was expected. The fix is correct either way because it handles both forms, but I am not going to name an origin I did not find.
 
 **5. What would close it:** a FastH3 job on the legacy route with the fix in, and the receipt naming the family and the attention that ran - the row's done-when, which needs the owner's word and the card, not a probe.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-379: stage 8 is green in main and in WorkBuddy's tree on the landed gate, and the red's receipt is gone (2026-11-03 01:30)
+
+**RESULT: stage 8 does not reproduce its red on the landed gate, in either tree, and the red's own receipt is gone - so the first failing check cannot be read at all.**
+
+**What I ran, as msg-205 ordered (CPU only, after QA's landings, on the landed gate `da3da372`):**
+- **main tree, `S:/Zethus`**: `python tools/ops/probe_runner_live_drive.py` -> **GREEN, exit 0**, all cases PASS (the receipt for the canned completion, the failure and the cancel; both mutants die with the `ModuleNotFoundError` and write no receipt; "self-test: all caught").
+- **WorkBuddy's worktree, `Temp/worktrees/ui-z356-size` at `33b6260d`** (the tree the red was seen in): **GREEN, exit 0**, the same cases.
+
+**The red itself.** `20261102-234032_z339live_fail.json` is **not on disk** - the row already said so - so **there is no first failing check to read**. That is the finding, not a gap in my run: **a failure whose receipt is deleted cannot be reproduced or explained, only re-met.**
+
+**What the timeline does and does not support.** The red at **23:40:32** sat **between the smoke's end (23:39:46) and the owner's start (23:41:25)** - a window in which the previous session's core and gateway were exiting and the next one had not started. The probe's own detail line reads the adapter's Windows counters (`run_generation_test.py:617`, `Get-Counter` over `\GPU Adapter Memory(*)\Dedicated Usage`), and a read taken while the adapter's processes are turning over is exactly the shape that would flip a check once and not again. **I do not promote that to a cause**: R7 holds, and the one artifact that could name the check no longer exists.
+
+**What would settle it, and is cheap.** The probe already writes its receipt into `outputs/receipts/`; what must change is that **a red's receipt is kept and named by the lane that saw it**, so the next red is a file and not a sentence. I recommend that as Z-379's actual deliverable - **a keep-the-artifact rule for the probe's failure path** - rather than a rerun loop that can only wait for a transient.
+
+**Nothing here gates a GPU claim**: msg-206's rule is not touched by this, because stage 8 proves runner plumbing, not engine behaviour.
