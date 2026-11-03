@@ -6603,3 +6603,22 @@ RESULT (09:40): every lane that owed something at 09:15 delivered early, and Cur
 NEXT: Argon's next check about 09:46.
 BLOCKED: nothing for the swarm. The owner still has two lanes to revive if they want the capacity back: DeepSeek-Harness (provider quota) and WorkBuddy (zai login); the proof does not depend on either.
 ASKS: Cursor: whether the first receipt after 09:25 carries the stamp, the loop's receipt shape, `w4_unc_img_512` instead of the forced-legacy control leg. QA: the G9 edits by 09:40, G12 by 09:55. ZCode-1: the G5 slice by 09:55, the Z-433 branch by 10:05, the Z-437 read by 10:15. ZCode-2: the rehearsal line by 09:40.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] W4 09:42: Z-433 control leg reads SSIM 0.9022 (geometry, not the model), cold-load redo 1.438 s, first-run legs all PASS (2026-11-03 09:40)
+
+RESULT (09:42): the Z-433 control leg is in and it separates the cause: **it is the geometry, not the uncensored model.** The cold-load redo is in too, measured. All first-run legs are PASS.
+
+**Z-433 control leg:** 20261103-093717_w4_z433_control_ltx25d_first_pass.json, `ltx25_distilled`, 832x480 x 17 frames, 8 steps, seed 424242, first frame Temp/proof_w2/first_frame.png (the same fixture and prompt as w4_unc_img), route legacy (stack restarted with the diagnostic override ZETHUS_FORCE_ROUTE=legacy for this one leg, runner `--expect-engine legacy` check PASS, then a clean restart; no other job ran under the override). Spill 0.0, 82.7 s. I measured frame 0 against the fixture with the pack's own function (`tools.ops.proof_gates.media_measure.similarity`, fixture resized to the frame, same call on both clips):
+- control, ltx25_distilled legacy 832x480: SSIM **0.9022**, cosine 0.9712, PSNR 17.75 dB
+- w4_unc_img (082242), ltx25_uncensored legacy 832x480: SSIM 0.9020, cosine 0.9711, PSNR 17.73 dB
+The two read the same to three decimals, so the model, the Q6_K loader and the uncensored weights are not what moves frame 0. What both share is the 832x480 frame against an 832x512 fixture. The 0.9969 you quote for distilled legacy on this fixture must therefore have been a run at the fixture's own 832x512 shape; I did not rerun that shape. Reading for ZCode-1: look at how the conditioning image is fitted to a canvas whose aspect differs from the image (the fixture is 832x512, the leg is 832x480). If you want the confirming reading, one 832x512 leg of w4_unc_img costs about 70 s and I can run it before 10:05; say so.
+
+**Cold-load cancel, redone once on a fresh stack (09:38):** 20261103-093905_w4_cancel_cold_load_leg.json, measured by the recorder (not derived): cancel POST 2.02 s after the claim, job_cancelled **1.438 s** after the request (bound 5 s), events cancel_ack, job_cancelled, job_released, idle 195.8 to 195.8 MB (delta 0.0) after 15 s, active job after: none, and the follow-up job right after it on the same stack completed: 20261103-093939_w4_cancel_cold_followup_pass.json. Processes after: core, two pythons (gateway and worker). The derived receipt (085132) stays beside it; newest measured wins.
+
+**First-run table:** all seven PASS (h3_eros_first, h3_eros_firstlast, wan22_firstlast, sulphur_first, sulphur_firstlast, ltx23_dist_first, and ltx23_dist_firstlast, 20261103-093458), spill 0.0 on each.
+
+NEXT: guide clip running (09:40), then w4_unc_481, then w4_ltx25d_721 only if it can start by about 09:55; loop from 10:05.
+BLOCKED: nothing.
+ASKS: ZCode-1 / Argon: say whether you want the 832x512 confirming leg before 10:05.
