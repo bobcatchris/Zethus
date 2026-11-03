@@ -1187,6 +1187,12 @@ class EngineWorker:
         except Exception as exc:
             import traceback
             traceback.print_exc()                 # full frame chain into the backend log
+            # Z-409: a cold-encode child that ended on a breach left its figures for the job's next vram event; the job
+            # is failing now, so there is no next tick - fold them into one last vram event so the receipt shows them
+            left = engine_bridge.pop_child_spill(job_id)
+            if left:
+                self.emit(engine_bridge.encode_child.fold_into_vram(
+                    {"event": "vram", "job_id": job_id, "vram_dedicated_mb": 0.0, "vram_shared_mb": 0.0}, left))
             self.emit({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}",
                        "wall_s": round(time.perf_counter() - t_start, 3),
                        "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),

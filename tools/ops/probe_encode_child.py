@@ -151,9 +151,9 @@ def main() -> int:
               "breached the shared GPU memory bar" in message and "1234.5" in message, message[:150])
 
     # K. the sampler's rule is the guard's: the JUDGED figure and the streak, not one reading
-    check("K. the breach shape is the WORKER's own rule: ONE judged reading over the bar "
-          "(worker.py:458), not a streak",
-          encode_child.BREACH_STREAK == 1, f"streak {encode_child.BREACH_STREAK}")
+    check("K. the breach shape is the core guard's: TWO successive judged readings over the bar (Z-409), "
+          "not one reading a counter lag can fake",
+          encode_child.BREACH_STREAK == 2, f"streak {encode_child.BREACH_STREAK}")
 
     # L-M-O-N. the child's sampler, which no probe ever ran to its end: every other check here drives a fake child. The first cold prompt on the hybrid route since
     # the sampler landed (2026-11-02 20:17, clip 1 of the owner's four) found two defects in it: run() imported `config` from the wrong package, so the thread died on

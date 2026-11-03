@@ -161,17 +161,18 @@ def main() -> int:
     child_ends_breach = bool(breach_exit) and bool(
         re.search(r"(os\._exit|sys\.exit|raise\s+SystemExit|return)\s*\(?\s*BREACH_EXIT", child_src))
     parent_names_breach = bool(re.search(r"BREACH_EXIT|breach\.get\(|breached the shared GPU memory bar", child_src))
-    # D3 is the number, not merely the path (Argon msg-158 section 4): the child must end the encode on ONE judged reading,
-    # the rule the in-process encode ran under (worker.py:458), and a streak of three would be a quieter guard than the one
-    # it replaced. The pin reads the constant AND that the sampler compares its streak against it, so a return to 3 is red.
+    # D3 is the number, not merely the path: the child ends the encode on TWO successive judged readings (Argon msg-221, Z-409:
+    # one reading cancelled a clean job on a counter lag), the core guard's own shape; one reading is the lag that failed W2 and a
+    # streak of three is a quieter guard than the core's. The pin reads the constant AND that the sampler compares its streak
+    # against it, so a return to 1 or a move to 3 is red.
     streak = re.search(r"BREACH_STREAK\s*=\s*(\d+)", child_src)
-    uses_streak = bool(re.search(r"self\.streak\s*>=\s*BREACH_STREAK", child_src))
-    check("Z-343 D3: the breach takes ONE judged reading, the worker's own rule (worker.py:458)",
-          bool(streak) and streak.group(1) == "1" and uses_streak,
+    uses_streak = bool(re.search(r"self\.streak\s*(>=|<)\s*BREACH_STREAK", child_src))
+    check("Z-343 D3: the breach takes TWO successive judged readings, the core guard's own shape (Z-409)",
+          bool(streak) and streak.group(1) == "2" and uses_streak,
           f"BREACH_STREAK = {streak.group(1) if streak else 'absent'}; the sampler compares against it: {uses_streak}")
-    check("Z-343 D3 mutant: the same predicate on a streak of three reads False",
-          not (bool(streak) and streak.group(1) == "3" and uses_streak),
-          "a 3 would be a quieter guard than the encode it replaces, so the pin must not accept it")
+    check("Z-343 D3 mutant: the same predicate on a streak of one or of three reads False",
+          not any(value == "2" and uses_streak for value in ("1", "3")),   # the pin's own predicate, fed a 1 and a 3
+          "a 1 is the counter lag that failed W2 (Z-409) and a 3 is a quieter guard than the core's, so the pin must not accept either")
 
     check("Z-343 D2: a spill can END the encode (a live guard) and the end is named",
           bool(child_ends_breach and breach_write and parent_names_breach),

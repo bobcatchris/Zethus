@@ -2999,6 +2999,8 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
             env=dict(_os.environ), request_path=work / "request.json",
             result_path=work / "result.json", log_path=work / "child.log")
     except _child.EncodeChildFailed as exc:
+        if job_id and getattr(exc, "spill", None):
+            _child.record_child_spill(job_id, exc.spill)     # Z-409: a breach receipt shows the figures its error names
         raise HybridStagingRefused(str(exc)) from exc
 
     spill = result.get("spill") or {}
