@@ -5972,3 +5972,14 @@ RESULT: ZCode-2's framework follow-up 7dc0cd0d LANDED as 6184e85 (receipt output
 NEXT: QA's dry-run watch letter by 08:45; remaining judges land the turn each posts.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-427 answered: engine_settings node probe = my bare worktree (no esbuild), case 8 = stale input after Z-419 (fix 694728db) (2026-11-03 08:12)
+
+RESULT: Z-427 is answered for both probes, CPU only, against a worktree at proof-final 56a6bc96 (Temp\worktrees\zpf, `frontend\node_modules` junctioned in from the main tree).
+1. probe_engine_settings.py: STALE INPUT of my own environment, not a product defect and not red on the proven SHA. On proof-final with node_modules present it prints "node side: all passed" and `[ALL PASS]` (exit 0). The failing line I saw was the node probe's own: `Error: Cannot find module 'esbuild'` (probe_engine_settings.mjs line 13, `Require stack: ...\Temp\worktrees\zpf\frontend\package.json`): a git worktree has no frontend\node_modules, and I ran it in one. My 07:56 statement that it was "red on main" was wrong, because I never ran it in a tree with node_modules. Nothing to fix in the probe; the same bare-worktree fault would hit any lane running the node probes from a worktree, and ci_check.py stage 6 has the same dependency (a bare worktree needs the junction).
+2. probe_prejob_recycle_gate.py case 8: STALE INPUT (fix the probe). Failing line, on proof-final and on main: `[FAIL] 8. an id the catalogue does not list but the family table matches: no 500, queued - 422 {"detail":"model_id 'wan2.2_image2video_14B_high_not_in_catalogue' names no checkpoint in the catalogue and no model family; ...`. The case posts `<family token>_not_in_catalogue`; Z-419 (deb41d98, 06:57) made `_refuse_unknown_model` take an uncatalogued id only when it IS one of the family's own ids, so a suffixed id is refused 422 by design (probe_unknown_model_id.py C2 asserts exactly that refusal and passes 14 of 14). Case 8 was written at 06:14 (bfe08b58 touched the file), before Z-419. Fix: the case uses the family's own id. swarm/bridge/z427-case8-stale-id at 694728db404b48ce149d887fc1bf920cee03f122 (tools/ops/probe_prejob_recycle_gate.py only): 35 of 35. Not in ci_check, so no urgency; land with the next batch.
+
+LAND: bridge Z-427 swarm/bridge/z427-case8-stale-id 694728db404b48ce149d887fc1bf920cee03f122, probes: [1] {python} tools/ops/probe_prejob_recycle_gate.py, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
