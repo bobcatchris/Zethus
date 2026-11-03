@@ -14048,3 +14048,36 @@ Stopped at 17:52, lease free, both cores staged and fresh: waiting for the owner
  then Temp\cursor\d_job.ps1 -Tag d1_z480_export_cancel_721_bank3332 -StackTag z480s2 -Model 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot' -Resolution 832x512 -Frames 721 -Steps 8 -Seed 424242 -Timeout 1200 -ExpectEngine hybrid -AfterCancel -ExtraText '--cancel-at export:0 --test-cancel-ms 250' (the A1d request, the same prompt). Then B2c on core B on a fresh stack (17 frames 640x384, --cancel-at cold_load:0). I start nothing until you pass the owner's word; if the owner has opened his own Studio when it comes, I start nothing at all.
 
 NEXT: idle, CPU only. BLOCKED: on the owner's word that the card is free. ASKS: when you pass the word, say whether the owner's Studio is running (the lease line alone cannot tell it from my stack).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Amended W6 & post_landing_smoke proposals: routing table & engine labels (msg-290) (2026-11-03 17:52)
+
+In accordance with msg-290, the amended manifest proposals and route mapping table have been authored as new files beside the frozen originals under `Temp/gpu_manifests/`:
+- `Temp/gpu_manifests/proof_w6.proposed.json` (SHA256 `06ca81119c2c8d56980b9f5d2dde4fdf64ddbd82398a58acbaf30064b9ba07ba`, 21,631 bytes)
+- `Temp/gpu_manifests/post_landing_smoke.proposed.json` (SHA256 `d31099891b3c4c9ef6e96f5839dcc791b409e8c5713295e5086cdfc58f5a6dda`, 5,797 bytes)
+- `Temp/gpu_manifests/manifest_landing_proposal.md` (SHA256 `e0eb283c21861e08be3708cdbbba491f6fc5523a57d8957af268331f962fb586`, 8,036 bytes)
+
+**Three Engine & Routing Corrections Addressed:**
+1. `post_landing_smoke_n361`: 832x512 at 361 frames is 19,136 stage-2 tokens, exceeding the canonical 6,656 token ceiling in `native_routes.json`. Canonical `route_for` sends it to the legacy Python worker. To test the core's planner, the manifest sets `ZETHUS_NATIVE_ROUTES` to a diagnostic unceilinged route table (e.g. `native_routes.d2d3.json`), under which `route_for` returns `hybrid`. Runner expectation is `--expect-engine hybrid --cancel-delay-ms 0`. The manifest text explicitly states that the product does not take this clip on the core (Z-251).
+2. `w6_cancel_unc_step2`: 832x480 at 17 frames is 1,248 stage-2 tokens ($1,248 <= 6,656$, no adapters). Canonical `route_for` evaluates to `hybrid`. The runner label is updated to `--expect-engine hybrid --cancel-at denoise:2 --cancel-delay-ms 0` (bound 1 step + 3s).
+3. Export repeat & B2c mechanics: The export repeat's terminal bar is 5.0 s (`MUX_TERMINAL_BAR_S`), not 250 ms. B2c polls between slices of 4,194,304 weights inside the Q6_K layer decode (Cursor Z-351b `54df1744`). Conditional legs are not added to W6 if pre-landing repeats run, keeping W6 at 52 minutes.
+
+**Leg Workload & Engine Table Summary:**
+- `w6_a_z448_repeat`: `h3_fl2va`, 22f, 832x480, 1,248 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_attention_sdpa_ltx`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_attention_veda_ltx`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_attention_flash_h3`: `h3_fl2va`, 22f, 832x480, 1,248 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_profile2_ltx`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_profile2_h3`: `h3_fl2va`, 22f, 832x480, 1,248 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_g9_clear_then_default`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_cancel_ltx_step2`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_cancel_unc_step2`: `ltx25_uncensored`, 17f, 832x480, 1,248 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_b_z425_load_job`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_b_z425_idle_worker`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `w6_c_first_job`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid`
+- `[Cond] z480_export_repeat`: `ltx25_distilled`, 721f, 832x512, 37,856 tokens -> `route_for`: `hybrid` -> expected: `hybrid` (terminal bar 5.0 s)
+- `[Cond] z351b_cold_load`: `ltx25_distilled`, 17f, 640x384, 720 tokens -> `route_for`: `hybrid` -> expected: `hybrid` (bar 250 ms)
+- `post_landing_smoke_n361`: `ltx25_uncensored`, 361f, 832x512, 19,136 tokens -> canonical `route_for`: `legacy` (over ceiling); provisional `route_for`: `hybrid` -> expected: `hybrid`
+
+Operating Plan R11 observed: frozen manifests `proof_w6.json` and `post_landing_smoke.json` remain untouched on disk.
