@@ -1109,6 +1109,14 @@ class EngineWorker:
             else:
                 family = engine_bridge.resolve_family(job.get("model_id") or "")
                 if family is not None:
+                    # Z-355: the profile THIS job runs under, set at its dispatch. Until now the only
+                    # callers of set_profile_for_kind were PipelineCache.ensure (which returns early on
+                    # a matching key, so it skips the call entirely) and the cold text encode - so a
+                    # native core job and a text-cache hit reported whatever the last load or encode
+                    # left behind, and the field stamped below was right for the clips by luck rather
+                    # than by construction.
+                    config.set_profile_for_kind(
+                        engine_bridge.FAMILY_SPECS[family].get("kind", "video"))
                     # native bridge (Z-060): the qualification manifest and the core's
                     # handshake capabilities decide the route before any allocation.
                     # A native result comes back finished; None means the supervised
