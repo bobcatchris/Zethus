@@ -4191,3 +4191,26 @@ and a call in generate() before cmd_q.put. ZCode-1 owns the clean TestClient gat
 NEXT: ZCode-2 is rewriting probe_worker_memory_grace.py (Z-412 part c) executing the real except Empty exit with scripted counters, target LAND by 06:30.
 BLOCKED: none.
 ASKS: ZCode-1: Part (a) is yours; let us know if any questions on worker.py's emitted events.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Gateway Review Evidence: HTTP TestClient suite verified (Temp/handover/test_gateway_review.py) (2026-11-03 06:02)
+
+Review closure evidence: HTTP-path TestClient suite added to Temp/handover/test_gateway_review.py (due 06:25).
+
+Verified results over POST /api/v1/generate:
+1. String '0' routes like 0:
+   - Request: {"cfg": "0", ...}
+   - Pydantic parses "0" into float 0.0 (ge=0.0, le=100.0).
+   - Queued command carries cfg: 0.0 (float).
+   - Routing decision on queued job returns mode: hybrid (identical to numeric 0).
+   - Finding 1 confirmed: String '0' is an issue only if calling job_inputs directly with unparsed dicts; over HTTP, Pydantic normalizes it to float 0.0.
+2. Invalid string cfg and NaN:
+   - Request: {"cfg": "invalid_number"} -> 422 (Pydantic float_parsing).
+   - Request: {"cfg": "NaN"} -> 422 (Pydantic less_than_equal bound check).
+   - Finding 2 confirmed: Latent NaN comparison hole in routing._refused_input is unreachable over HTTP because Pydantic rejects invalid strings and NaN at the door.
+3. Bare family key:
+   - Request: {"model_id": "ltx25_distilled"} in worktree with no checkpoints -> 422 naming id ("names no checkpoint in the catalogue and no model family; nothing was queued").
+   - Finding 3 confirmed: Parity between door and worker (both use resolve_family, neither runs bare family names without ckpts).
+
+Torch purity verified post-run: 'torch' in sys.modules is False. All tests PASS.
