@@ -244,11 +244,13 @@ def judge(ctx: GateContext) -> dict:
             None, "NO RECEIPT", first.filename if first else None,
             "The W4 page receipt carries no such check"))
     else:
+        is_ok = cost.get("ok") is True
+        val_str = "ok" if is_ok else f"ok=False, detail={str(cost.get('detail'))[:60]!r}"
         criteria.append(Criterion(
             "The shot names the rewrite's cost",
             f"the page check '{COST_CHECK}' reads ok",
-            f"ok={cost.get('ok')}, detail={str(cost.get('detail'))[:60]!r}",
-            "GREEN" if cost.get("ok") is True else "RED", first.filename,
+            val_str,
+            "GREEN" if is_ok else "RED", first.filename,
             "Z-387: the page line '<n> words - rewritten in <s> s'"))
 
     # -- a call while a clip renders (either source satisfies the row) ---
