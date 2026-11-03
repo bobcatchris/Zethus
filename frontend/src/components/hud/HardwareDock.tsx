@@ -16,6 +16,7 @@ export function HardwareDock() {
   const telemetry = useZethusStore((s) => s.telemetry);
   const metrics = useEngineStore((s) => s.metrics);
   const model = useEngineStore((s) => s.model);
+  const hardware = useEngineStore((s) => s.hardware);
   // One list for every surface (lib/telemetryPhase): a job on the native core runs in phases this dock does
   // not name, and while one runs the Unload button must not be offered - it would release the pipeline the
   // job is using.
@@ -49,6 +50,7 @@ export function HardwareDock() {
         stepTime={telemetry?.step_time_s ?? 0}
         metrics={metrics}
         model={model}
+        hardware={hardware}
         onUnload={handleUnload}
         isUnloading={isUnloading}
       />

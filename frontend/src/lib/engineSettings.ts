@@ -106,6 +106,53 @@ export function describeBackend(hardware: HardwareInfo | null): string {
   return `${vendor} · ${name}`;
 }
 
+/**
+ * The card the status pill names until the worker has said which one it found: the RX 7900 XTX this studio was
+ * first drawn for, and the 20.8 GB (21,280 MB) the memory guard holds that card to.
+ */
+export const DEFAULT_CARD_NAME = "RX 7900 XTX";
+export const DEFAULT_VRAM_BUDGET_MB = 21280;
+
+/** "NVIDIA GeForce RTX 5070 Ti" -> "RTX 5070 Ti", "AMD Radeon RX 7900 XTX" -> "RX 7900 XTX": the vendor and the family word are the pill's noise. */
+export function cardShortName(hardware: HardwareInfo | null): string {
+  const device = (hardware?.device ?? "").trim();
+  if (!device) return DEFAULT_CARD_NAME;
+  const short = device.replace(/^(NVIDIA|AMD)\s+/i, "").replace(/^(GeForce|Radeon)\s+/i, "").trim();
+  return short || DEFAULT_CARD_NAME;
+}
+
+/**
+ * The dedicated memory the pill measures against, in MB. A card that is not an AMD one is measured against the cap the
+ * worker reports for it (an RTX 5070 Ti is held to 13.1 GB, not to 20.8). An AMD card keeps the studio's own 20.8 GB, and
+ * so does a machine whose worker has not reported yet: that figure is the one the AMD documents quote, and reading the
+ * worker's cap there would move a number nobody asked to move.
+ */
+export function vramBudgetMb(hardware: HardwareInfo | null): number {
+  const cap = hardware?.vram_cap_mb ?? null;
+  const vendor = (hardware?.vendor ?? "").toUpperCase();
+  return vendor !== "" && vendor !== "AMD" && cap !== null && cap > 0 ? cap : DEFAULT_VRAM_BUDGET_MB;
+}
+
+/** "20.8", "13.1": a budget in GB with one decimal, the way the pill prints it. */
+export function budgetGb(budgetMb: number): string {
+  return (budgetMb / 1024).toFixed(1);
+}
+
+/** How far above the budget the pill's gauge turns amber (the 7900 XTX's 20.8 GB -> 21.8 GB tight margin, 1,040 MB). */
+export const VRAM_TIGHT_MARGIN_MB = 1040;
+
+/**
+ * The architecture the diagnostics flyout and the settings popover name. The RX 7900 XTX keeps the names the studio
+ * was drawn with; any other card says what the worker found (device and driver backend), because "Navi 31 - gfx1100"
+ * on an RTX 5070 Ti is a label that lies.
+ */
+export function cardArchLabels(hardware: HardwareInfo | null): { flyout: string; tag: string } {
+  const device = hardware?.device ?? "";
+  if (!hardware || !device || device.includes("7900 XTX")) return { flyout: "Navi 31 - gfx1100", tag: "gfx1100" };
+  const backend = hardware.backend ?? "";
+  return { flyout: backend ? `${device} - ${backend}` : device, tag: backend || "gpu" };
+}
+
 /** The label the settings button shows for the active profile ("Profile 4"). */
 export function activeProfileLabel(settings: EngineSettings): string {
   return profileShortName(settings.memory_profile);

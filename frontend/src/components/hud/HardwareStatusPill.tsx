@@ -2,6 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, PowerOff, ShieldCheck } from "lucide-react";
 import { counterLabel } from "@/lib/develop";
 import {
+  budgetGb,
+  cardArchLabels,
+  cardShortName,
+  vramBudgetMb,
+  VRAM_TIGHT_MARGIN_MB,
+  type HardwareInfo,
+} from "@/lib/engineSettings";
+import {
   modelBadgeOf,
   vramRetentionSuspected,
   vramViewsLabel,
@@ -23,9 +31,6 @@ import { cn } from "@/lib/utils";
  * and a flyout note explains the gap as WDDM segment retention rather than leaving a number that looks wrong.
  */
 
-/** Dedicated memory the studio holds itself to, in MB (20.8 GB). */
-const VRAM_BUDGET_MB = 21280;
-
 /** How a carried-forward OS reading reads: measured now, carried forward, or never measured. */
 function osFreshnessWord(source: VramOsSource): string {
   if (source === "live") return "measured now";
@@ -43,6 +48,7 @@ export function HardwareStatusPill({
   model,
   onUnload,
   isUnloading = false,
+  hardware = null,
 }: {
   isGenerating: boolean;
   /** Telemetry phase: names what the counter counts (layers while loading, tiles while decoding). */
@@ -57,6 +63,11 @@ export function HardwareStatusPill({
   /** Manual Unload GPU action (Z-164). */
   onUnload?: () => void;
   isUnloading?: boolean;
+  /**
+   * The card the worker found (GET /api/v1/system/health): its name, and the cap the memory guard holds it to. Until
+   * the worker has reported, the pill reads as the RX 7900 XTX it was drawn for (lib/engineSettings DEFAULT_*).
+   */
+  hardware?: HardwareInfo | null;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -65,7 +76,11 @@ export function HardwareStatusPill({
   const tflops = metrics.tflops;
   const isPagingViolated = sharedVramMb > 0.0;
   const vramGb = (dedicatedVramMb / 1024).toFixed(1);
-  const gaugePct = Math.min(100, (dedicatedVramMb / VRAM_BUDGET_MB) * 100);
+  const budgetMb = vramBudgetMb(hardware);
+  const budgetLabel = budgetGb(budgetMb);
+  const cardName = cardShortName(hardware);
+  const arch = cardArchLabels(hardware);
+  const gaugePct = Math.min(100, (dedicatedVramMb / budgetMb) * 100);
   const views = vramViewsLabel(metrics);
   const retention = vramRetentionSuspected(metrics);
   const badge = modelBadgeOf(model);
@@ -97,7 +112,7 @@ export function HardwareStatusPill({
         <span className="hw-dot" aria-hidden="true" />
         <span className="hw-text">
           <span className="hw-name-row">
-            <span className="hw-name">RX 7900 XTX</span>
+            <span className="hw-name">{cardName}</span>
             {badge !== null && (
               <span
                 className={cn("hw-model", `is-${badge.tone}`)}
@@ -118,7 +133,7 @@ export function HardwareStatusPill({
               </>
             ) : (
               <>
-                {vramGb}/20.8 GB - {sharedVramMb.toFixed(1)} MB spill
+                {vramGb}/{budgetLabel} GB - {sharedVramMb.toFixed(1)} MB spill
               </>
             )}
           </span>
@@ -134,14 +149,14 @@ export function HardwareStatusPill({
         <div role="dialog" aria-label="Hardware diagnostics" className="hw-flyout">
           <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
             <span className="font-semibold text-[var(--text)]">Hardware Diagnostics</span>
-            <span className="text-[10px] text-[var(--text-3)]">Navi 31 - gfx1100</span>
+            <span className="text-[10px] text-[var(--text-3)]">{arch.flyout}</span>
           </div>
 
           {/* VRAM breakdown: the bar reads the effective figure; the two views behind it are named below */}
           <div className="space-y-1.5">
             <div className="flex justify-between text-[var(--text-3)]">
               <span>Dedicated VRAM</span>
-              <span className="text-[var(--text)]">{vramGb} GB / 20.8 GB</span>
+              <span className="text-[var(--text)]">{vramGb} GB / {budgetLabel} GB</span>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
               <div
@@ -149,7 +164,7 @@ export function HardwareStatusPill({
                   "h-full rounded-full transition-all",
                   isPagingViolated
                     ? "bg-red-500"
-                    : dedicatedVramMb > 22320
+                    : dedicatedVramMb > budgetMb + VRAM_TIGHT_MARGIN_MB
                       ? "bg-amber-400"
                       : "bg-emerald-400"
                 )}
