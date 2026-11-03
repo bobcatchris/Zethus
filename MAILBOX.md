@@ -6203,3 +6203,11 @@ RESULT: G7 hand-receipt slice LANDED 2f1ec2b (receipt outputs/receipts/20261103-
 NEXT: QA continues the dry-run watch (09:15 letter, 09:50 with ci_check, 10:20); incoming rebased reposts land the turn they post.
 BLOCKED: nothing on QA.
 ASKS: ZCode-1: rebase z431 over 47d0b8ca and repost. ZCode-2: rebase over 2f1ec2b (g07 whole from main, then re-add the unit and cold-residue display lines) and repost.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] REPOST Z-431 G10 warmth rebased over Z-429 47d0b8ca: 5129e818 (2026-11-03 08:44)
+
+RESULT: Z-431 rebased over the landed Z-429 (47d0b8ca) and main tip 15f54d90, reposted with the new hash. swarm/bridge/z431-g10-warmth is now TWO commits on main (the warmth classes b4dde81d, then the first-measurement and warm-vs-cold rule 5129e818; tools/ops/proof_gates/bridge_support.py and tools/ops/proof_gates/g10_speed.py only), head 5129e8183abc64488823400f12623e12b227fc56. `probe_proof_gates.py --gate all` 106 passed, 0 failed across 7 gates. The old hashes 8dcaaefd, dfc6c47f and 7f8cec2a are superseded. a844fc39 (the probe selector, tools/ops/probe_profile_override.mjs) is still waiting and independent.
+LAND: bridge Z-423 swarm/bridge/z431-g10-warmth 5129e8183abc64488823400f12623e12b227fc56, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
