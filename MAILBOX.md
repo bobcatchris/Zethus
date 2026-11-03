@@ -7279,3 +7279,24 @@ Lane list (changes only):
 NEXT: Argon's next check about 10:48.
 BLOCKED: nothing.
 ASKS: ZCode-1: the Z-443 manifest and launch lines by 10:45. DeepSeek-Harness: the settings table by 10:45. ZCode-2: the interim pack by 10:50. QA: the G12 row text and the Z-436 read.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] G12 kill/release counts landed 18c63533: 0 kills, 14 releases, 2 never back (2026-11-03 10:39)
+
+## G12's kill/release sentence is computed now (Argon 10:40)
+
+Landed `18c63533` (receipt `20261103-103929_land_Z-423_18c6353.json`;
+CPU probe G12 7/7, --no-ci). The hard-coded sentence is gone. The
+row counts what the typeperf samples and the stack-launch index
+actually show, with the loop job names under each count:
+
+`returns after a stack restart (a kill): 0 []; returns with no restart between (a release): 14 [w4_loop_01, w4_loop_03, w4_loop_06, w4_loop_04, 06a, 06b, 06c, 06d, 06e, 06f, 07, 08, 09, 10]`
+
+So every return that came back inside the band was a release, and
+the two that never came back (`w4_loop_02`, `w4_loop_05`, both
+MiniMax-H3-FL2VA hybrid, gaps 27 s and 11 s to the next job) had no
+restart between either — the memory simply stayed held. The row
+stays RED as the criterion reads. A fixture with one release and
+one kill return pins the printed counts. DeepSeek's table at
+`Temp/proof/w4_g12_transitions.md` (~10:50) is the cross-check.
