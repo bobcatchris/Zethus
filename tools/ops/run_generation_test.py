@@ -801,16 +801,38 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
             row = rows[key] = {"event": key[0], "status": key[1], "phase": key[2], "first_s": offset, "last_s": offset, "n": 0}
         row["last_s"] = offset
         row["n"] += 1
+        if e.get("event") == "job_completed" and isinstance(e.get("result"), dict):
+            # Z-426: the attention the finished job reports (core, wire, engine or manifest) and where the word came from, on the row of the
+            # terminal event, so a receipt's timeline answers "what ran" without the result block or the gateway console
+            for field in ("attention_resolved", "attention_source"):
+                if e["result"].get(field) not in (None, "", {}):
+                    row[field] = e["result"][field]
         if e.get("event") == "job_started":
             if isinstance(e.get("dispatch_ms"), (int, float)):
                 row["dispatch_ms"] = e["dispatch_ms"]
             # Z-434: what the worker stamped on the job's first event (worker.py line 1219, Z-132; Worker.emit adds memory_profile to every
             # event). The proof judges read these so a legacy receipt can say which attention and profile ran without the gateway console.
-            for field in ("attention_resolved", "memory_profile", "settings_applied"):
+            for field in ("attention_resolved", "attention_source", "memory_profile", "settings_applied"):
                 if e.get(field) not in (None, "", {}):
                     row[field] = e[field]
     ordered = sorted(rows.values(), key=lambda r: (r["first_s"], str(r["event"])))
     return [{k: v for k, v in r.items() if v is not None} for r in ordered]
+
+
+# What a finished job's result hands up to the top of its receipt, beside the result block that already holds all of it.
+# Z-371: ``decode_tiling`` is the core's own account of how the video decode was cut (axis, tile size, overlap, tile count; Cursor's
+# b2b8d223, native/core/src/ipc_engine.cpp), copied as the core wrote it. A result WITHOUT the key (an older core, a legacy job, the
+# hybrid path whose decode is the gateway's) leaves the receipt WITHOUT it, so a judge reads "no reading" and never mistakes the gap for
+# "one piece"; a key that is present with a null value is copied as null. The Python side assumes no key inside it.
+CARRIED_RESULT_KEYS = ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text", "decode_tiling")
+
+
+def carry_result_fields(receipt: dict, result: dict) -> dict:
+    """Copy CARRIED_RESULT_KEYS from the job's terminal result to the receipt's top level, never over a key the receipt already has."""
+    for k in CARRIED_RESULT_KEYS:
+        if k in result and k not in receipt:
+            receipt[k] = result[k]
+    return receipt
 
 
 def host_ram() -> dict:
@@ -1196,9 +1218,7 @@ async def run(args) -> int:
     result = (terminal or {}).get("result") or {}
     receipt["result"] = result
     if result:
-        for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text"):
-            if k in result and k not in receipt:
-                receipt[k] = result[k]
+        carry_result_fields(receipt, result)
         if "timing" in result and isinstance(result["timing"], dict):
             for tk, tv in result["timing"].items():
                 receipt["timing"][tk] = tv

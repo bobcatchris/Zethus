@@ -3388,6 +3388,72 @@ def normalise_clip_duration(result, family: str | None, job: dict | None = None)
     return result
 
 
+def engine_attention_state() -> str | None:
+    """What the legacy engine itself holds as its attention backend (``offload.shared_state["_attention"]``), or None.
+
+    Read from the module the worker already prepared; nothing is imported or prepared here, so the gateway stays torch-free and a
+    process that never ran the engine answers None."""
+    offload = _modules.get("offload")
+    state = getattr(offload, "shared_state", None)
+    value = state.get("_attention") if isinstance(state, dict) else None
+    return str(value) if value else None
+
+
+def attention_that_ran(family: str | None, result: dict | None = None, staged: dict | None = None, *,
+                       legacy: bool = False) -> tuple[str | None, str]:
+    """The attention a finished job reports, and where the word came from (Z-426, Z-436 option A).
+
+    The receipt says what ran, never what the Studio picked. In order:
+      core      the core's own report (``result["attention"]["ran"]``), the answer on a promoted H3 job where the wire mode is "auto";
+      wire      the mode the pre-stage put on the wire (a hybrid H3 job without a core report);
+      engine    (``legacy=True``, a job the supervised Python worker ran) the legacy engine's own state after the job,
+                ``offload.shared_state["_attention"]``: the loader sets veda, vsa or flash and nothing else in the legacy engine reads the
+                Studio's pick, so a pick of sdpa or sage is not what ran there;
+      manifest  the family's manifest ``attention_modes`` when the core reported none: the Studio's resolution if the family declares
+                it, else the family's first declared mode (the native LTX manifest declares sdpa only, so a Veda pick there ran sdpa);
+      studio    a family with no report, no engine state and no manifest list: the Studio's resolution, and the source says so.
+    """
+    core = (result or {}).get("attention") if isinstance(result, dict) else None
+    ran = core.get("ran") if isinstance(core, dict) else None
+    if ran:
+        return str(ran), "core"
+    wire = (staged or {}).get("attention_mode")
+    if wire:
+        return str(wire), "wire"
+    if legacy:
+        state = engine_attention_state()
+        if state:
+            return state, "engine"
+    manifest = family_manifest(family) if family else None
+    declared = [str(m) for m in ((manifest or {}).get("attention_modes") or [])]
+    if declared:
+        pick = config.attention_for(family)
+        return (pick if pick in declared else declared[0]), "manifest"
+    return (config.attention_for(family) if family else None), "studio"
+
+
+def job_started_attention(family: str | None, frames: int | None = None) -> dict:
+    """What the ``job_started`` event says about attention (Z-426): the Studio's resolution for the family, marked as exactly that.
+
+    It is the pre-job answer to "what will the Studio's choice mean for this family", not a report of what ran; the report is the finished
+    result's ``attention_resolved`` with its ``attention_source``. The field is kept (the receipts' timeline and the page read it) and
+    the source is named beside it, so the two are never mistaken for each other."""
+    if not family:
+        return {}
+    return {"attention_resolved": config.attention_for(family, frames=frames), "attention_source": "studio"}
+
+
+def stamp_attention_record(result: dict | None, family: str | None, staged: dict | None = None, *, legacy: bool = False) -> dict | None:
+    """Put the attention that ran on a finished result, with its source, unless the result already carries one (Z-426).
+
+    The one seam both routes pass: the native dispatch calls it with the pre-stage's record, the worker calls it with ``legacy=True`` for a
+    job the supervised Python worker ran. ``attention_source`` is core, wire, engine, manifest or studio (see :func:`attention_that_ran`)."""
+    if isinstance(result, dict) and result.get("attention_resolved") in (None, ""):
+        attention, source = attention_that_ran(family, result, staged, legacy=legacy)
+        result["attention_resolved"], result["attention_source"] = attention, source
+    return result
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3573,9 +3639,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # reports what ran, e.g. "flash"; the field promises the resolution); a hybrid
         # job without a core report falls back to the staged wire mode, and a pure
         # native one to the family resolution.
-        core_attention = (result or {}).get("attention") or {}
-        ran = core_attention.get("ran") if isinstance(core_attention, dict) else None
-        result.setdefault("attention_resolved",
-                          ran or (staged or {}).get("attention_mode")
-                          or config.attention_for(family))
+        # Z-426 / Z-436 (option A): attention_that_ran names the report it took; the Studio's pick is the last resort and a family whose
+        # manifest declares its modes never gets a mode outside them.
+        stamp_attention_record(result, family, staged)
     return stamp_geometry_record(stamp_preset_record(result, job), job)

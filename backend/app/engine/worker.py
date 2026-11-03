@@ -1219,8 +1219,7 @@ class EngineWorker:
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
                        # the >=100f sparse gate at the job-time resolution site
-                       **({"attention_resolved": config.attention_for(job_family, frames=job.get("frames"))}
-                          if job_family else {}),
+                       **engine_bridge.job_started_attention(job_family, job.get("frames")),
                        # Z-183/P0-5: the memory manager's state as the job starts (warm: the
                        # previous load's manager and budgets; cold: loaded false)
                        "memory_manager": engine_bridge.memory_manager_stamp(),
@@ -1262,6 +1261,9 @@ class EngineWorker:
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)
+                    # Z-426: a legacy-engine job carried no attention at all; the engine's own state after the job goes on the result (a
+                    # native or hybrid result already carries what the core or the pre-stage said, and setdefault leaves it)
+                    engine_bridge.stamp_attention_record(result, family, legacy=True)
                     # Z-352: the memory profile this job ran under, at the seam BOTH routes pass -
                     # `set_profile_for_kind` writes the global at the job's start (engine_bridge.py
                     # :1413 for a family job, :2913 for the text-only encode) and the worker runs one
