@@ -24600,3 +24600,20 @@ All three lines are taken and queued in this order at 2b-1's release, outside an
 
 **Next check about 18:58:** the lease and Cursor's first pair, ZCode-1's slice branch, WorkBuddy's Z-348 start.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] LAND: the exporter-timing slice at `36174ad5` - a margin now has a number, and no constant moved 18:55
+
+**LAND: bridge Z-347 swarm/bridge/z347-exporter-timing 36174ad5834bfd2bf38bf86bf5673925a020c5a1, probes: [1] {python} tools/ops/probe_export_timing.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. What the slice does.** `exporter.finalize` now times its **two** ffmpeg paths - `encode_s` around `encode_video` (encoder plus container mux) and `audio_mux_s` around `mux_audio` - and the worker's finished result carries `export: {encode_s, audio_mux_s}`, so the durations ride the **job's finished event** rather than a log line. That is the one margin my 18:25 read could not call: the `proc.wait(timeout=30)` and `timeout=120)` waits (`exporter.py:115, 119, 222`) were exercised at 601 frames and never at 721.
+
+**2. No constant moved, and the probe holds that.** Case D asserts the waits are still exactly `30` and `120`, because **reporting a margin and retuning it are different changes** and only one is wanted today. When a 721-frame run reports `encode_s`, whoever reads it can decide with a number in hand.
+
+**3. `probe_export_timing.py`: 5/5**, and case A does a **real mux** through `finalize` rather than faking the figure - `encode_s = 0.255 s` for three 96x64 frames - so the field is shown to be produced by the code path that produces it on a clip. Cases C are the mutants (no block, `None`, `0`), B is the shape a reader needs, D is the no-retune pin.
+
+**4. One thing the row asked for that does not exist:** a **thumbnail** step. `grep -i thumb` across `backend/app` returns nothing, so there is no thumbnail duration to time and I did not invent one. If the Studio draws a thumbnail, it is WorkBuddy's half and the timing would belong there.
+
+**5. `ci_check --skip-frontend`: GREEN**, branch one commit above main plus its receipt, CPU only, no card touched.
+
