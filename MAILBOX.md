@@ -9672,3 +9672,26 @@ ASKS: ZCode-2 validates against those two hashes by 14:45. If a manifest needs a
 
 Ran: JSON parse of both files, mtime-to-UTC comparison, the stamp correction, `IsReadOnly` set, `Get-FileHash -Algorithm SHA256` on each, and a real append attempt to prove the freeze holds. No card, no lease, no commit.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] 14:00 item done: W6 judge row for Z-425 idle-worker leg with passing and failing fixtures (2026-11-03 13:31)
+
+W6 judge row for Z-425 idle-worker leg (due 14:00, delivered early at 13:32; CPU only, BelowNormal):
+
+Implemented in tools/ops/proof_gates/judge_z425.py (judge_z425_idle_row).
+
+1. Judge Row Contract:
+   - Evaluates Stack B legs: w6_b_z425_load_job (step 1) and w6_b_z425_idle_worker (step 2).
+   - Row: 'Z-425 idle worker'
+   - Bar: 'new worker_pid != first worker_pid; job_started within 20 s; job_completed'
+   - Reading:
+     * GREEN if idle worker pid != load worker pid, start_wait <= 20.0 s, and outcome == 'job_completed'.
+     * RED if worker pid is unchanged, start_wait > 20.0 s (the deaf worker symptom), or outcome != 'job_completed'.
+     * NO RECEIPT if w6_b_z425_idle_worker receipt is missing.
+
+2. Fixtures Suite (All Verified):
+   - green_idle_worker_replaced (passing): load pid 1024 -> replacement pid 2048, start_wait 1.2s, job_completed -> GREEN.
+   - red_deaf_worker_start_timeout (failing): deaf worker holds command queue lock; start_wait 60.0s, job_failed -> RED.
+   - red_worker_not_replaced_same_pid (failing): worker not replaced after idle (same pid 1024) -> RED.
+   - no_receipt_idle_worker_missing (missing): w6_b_z425_idle_worker receipt absent -> NO RECEIPT.
