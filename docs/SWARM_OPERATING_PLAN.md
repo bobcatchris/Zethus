@@ -78,6 +78,8 @@ and not by `merge-base --is-ancestor`: a landing by replay carries a new hash (Z
 is moved onto a new base with `git rebase --onto <new base> <old base> <branch>`; a plain `git rebase <new base>` replays every
 commit of main that the new base lacks, mailbox and board commits included. The shared checkout stays on main for everyone.
 
+**R10. In the shared checkout nothing is removed by a pattern.** At 13:20:31 on 2026-11-03 a tracked evidence file, `outputs/receipts/20261101-120455_hybrid_prestage.json` (Z-290's landing receipt), disappeared from the shared checkout: a clean-up of scratch receipts, `Remove-Item outputs/receipts/*hybrid_prestage*.json -Force`, matched it along with the scratch file (ZCode-2 named the command at 13:50; DeepSeek-Harness had restored it byte-identical at 13:20:38; Z-461). A probe or test that writes receipts runs in the lane's own worktree, where its scratch is inside a tree the lane may empty. In the shared checkout a lane removes only a path it created and has checked is untracked (`git ls-files --error-unmatch <path>` fails), by the exact path and never by wildcard; a restore is by exact path too (`git checkout -- <path>`), and `git clean`, `git checkout -- .` and `git stash` stay out of it. `git status --porcelain` before and after shows anything else.
+
 ## 3. What changes today
 
 | Who | Change |
