@@ -369,6 +369,13 @@ NATIVE_BANK_MARGIN_MB = 256.0            # kept between the plan and the cap
 NATIVE_BANK_COST_UP_MB = 444.0           # what one more block costs the card
 NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB    # what one block fewer is trusted to give back
 NATIVE_BANK_DEMAND = ((1248, 13465.4), (25376, 20780.4), (31616, 22386.1))   # (stage-2 video tokens, counted peak MB with 28 blocks held), ascending
+# Z-478 (Argon msg-278): the plan above sizes the bank against the card's FIXED cap, but what the OS can give a job is the card less what the desktop holds at that
+# minute. W4 (desktop 3,231.8 MB) and A1 (3,834.1 MB) read the same core total (dedicated plus shared, 19,518.9 MB): the core asked for the same memory and Windows had
+# less to give, and A1 spilled further (core shared peak 921.3 MB against 645.4). So a job that is given the desktop's live figure at its start plans against
+# min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - desktop): 22,100 MB is the lowest local total (dedicated plus desktop) at which a spill read (W4). With no figure (a counter
+# that could not be read, a non-Windows host) the plan is exactly what it was. The desktop share is the adapter's dedicated total less this process's and the core's own
+# (`rocm_pacing.desktop_dedicated_mb`); the plan records it (`desktop_mb`) and the cap it started from (`card_cap_mb`).
+NATIVE_BANK_LOCAL_TOTAL_MB = 22100.0
 
 
 def _ltx_stage2_tokens(frames, resolution) -> int:
@@ -395,17 +402,28 @@ def _bank_demand_mb(tokens: int) -> float:
     return points[i][1] + slopes[i] * (tokens - points[i][0])
 
 
-def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> dict:
+def native_bank_live_cap_mb(cap_mb, desktop_mb=None) -> float:
+    """The cap a job's bank is planned against (Z-478): the card's cap, or what is left of NATIVE_BANK_LOCAL_TOTAL_MB once the desktop's live share is taken, whichever
+    is lower. `desktop_mb` None (no reading) leaves the cap as it is; a negative or absurd reading is not trusted below 0 MB of cap, and the answer is never above `cap_mb`."""
+    cap = float(cap_mb)
+    if desktop_mb is None:
+        return cap
+    return max(0.0, min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - max(0.0, float(desktop_mb))))
+
+
+def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None, desktop_mb=None) -> dict:
     """The resident bank budget for one native job and how it was reached: {"rule", "budget_mb", ...}. `rule` is "flat" (the flat figure: an explicit
-    environment value, or a family with no demand curve) or "geometry" (the job's own plan: tokens, reference_peak_mb, cap_mb, blocks, budget_mb).
-    `resolution` is the size the core serves ("WxH"); `cap_mb` defaults to the card's cap this process knows (the worker's, once it has probed the card)."""
+    environment value, or a family with no demand curve) or "geometry" (the job's own plan: tokens, reference_peak_mb, cap_mb, card_cap_mb, desktop_mb, blocks, budget_mb).
+    `resolution` is the size the core serves ("WxH"); `cap_mb` defaults to the card's cap this process knows (the worker's, once it has probed the card).
+    `desktop_mb` (Z-478) is the desktop's live share of the card at this job's start; given, the plan's `cap_mb` is native_bank_live_cap_mb of it."""
     flat = NATIVE_RESIDENT_BUDGET_MB
     if NATIVE_RESIDENT_BUDGET_PINNED:
         return {"rule": "flat", "budget_mb": flat, "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"}
     if family not in NATIVE_BANK_FAMILIES:
         return {"rule": "flat", "budget_mb": flat, "why": f"no demand curve for family {family!r}"}
     tokens = _ltx_stage2_tokens(frames, resolution)
-    cap = float(VRAM_DEDICATED_CAP_MB if cap_mb is None else cap_mb)
+    card_cap = float(VRAM_DEDICATED_CAP_MB if cap_mb is None else cap_mb)
+    cap = native_bank_live_cap_mb(card_cap, desktop_mb)
     reference = _bank_demand_mb(tokens)
     over = reference - (cap - NATIVE_BANK_MARGIN_MB)           # MB the reference bank's peak sits above the plan; negative: room
     ceiling_blocks = int(NATIVE_BANK_CEILING_MB // NATIVE_BANK_BLOCK_MB)
@@ -421,13 +439,15 @@ def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: 
     why = "the job's own demand against the card's cap"
     if adapters and budget > flat:
         budget, blocks, why = flat, int(flat // NATIVE_BANK_BLOCK_MB), "the job carries adapters: never more than the flat figure"
-    return {"rule": "geometry", "family": family, "tokens": tokens, "reference_peak_mb": round(reference, 1), "cap_mb": cap,
-            "blocks": blocks, "budget_mb": int(budget), "why": why}
+    if desktop_mb is not None and cap < card_cap:
+        why += f"; the desktop holds {float(desktop_mb):.1f} MB, so the cap is {cap:.1f} of the card's {card_cap:.1f}"
+    return {"rule": "geometry", "family": family, "tokens": tokens, "reference_peak_mb": round(reference, 1), "cap_mb": cap, "card_cap_mb": card_cap,
+            "desktop_mb": None if desktop_mb is None else round(float(desktop_mb), 1), "blocks": blocks, "budget_mb": int(budget), "why": why}
 
 
-def native_resident_budget_mb(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> int:
+def native_resident_budget_mb(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None, desktop_mb=None) -> int:
     """The budget, in MB, the gateway sends the core for this job (0 sends nothing). See native_resident_budget_plan."""
-    return min(max(0, int(native_resident_budget_plan(family, frames, resolution, adapters, cap_mb)["budget_mb"])), 0xFFFFFFFF)
+    return min(max(0, int(native_resident_budget_plan(family, frames, resolution, adapters, cap_mb, desktop_mb)["budget_mb"])), 0xFFFFFFFF)
 
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------

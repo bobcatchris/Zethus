@@ -3462,6 +3462,15 @@ def stamp_attention_record(result: dict | None, family: str | None, staged: dict
     return result
 
 
+def _bank_desktop_mb(family: str):
+    """The desktop's live share of the card (MiB) for a job of `family`'s bank plan, or None: no demand curve for the family, an explicit budget pinned by the owner,
+    or a counter that cannot be read (Z-478). The one place the bank plan's live input is read, so a probe can replace it."""
+    if config.NATIVE_RESIDENT_BUDGET_PINNED or family not in config.NATIVE_BANK_FAMILIES:
+        return None
+    from . import rocm_pacing
+    return rocm_pacing.desktop_dedicated_mb()
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3586,8 +3595,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                  flush_policy=policy)
         job = {**job, **staged}
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
+    # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
-                                                   adapters=bool(job.get("loras")))
+                                                   adapters=bool(job.get("loras")), desktop_mb=_bank_desktop_mb(family))
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
