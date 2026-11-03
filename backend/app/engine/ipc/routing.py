@@ -58,6 +58,112 @@ def stage2_tokens(width: int, height: int, frames: int) -> int:
     return ((int(frames) - 1) // 8 + 1) * cells(width) * cells(height)
 
 
+# ---------------------------------------------------------------------------
+# What a native route accepts (Z-411)
+# ---------------------------------------------------------------------------
+# The core refuses, AFTER routing, any request input its route does not define (native/core/src/ipc_engine.cpp,
+# validate_two_stage_job and validate_h3_job): a job the gateway sent native with a first frame died as a
+# JobRejected, on the default distilled route, after the text pre-stage had been paid. A route entry therefore
+# declares what the native route takes (``accepts``: its ``kind`` and, for the two-stage kind, whether the family
+# applies adapters) and ``route_for`` sends a job carrying anything else to the Python worker WITH the reason,
+# naming the first input the core would refuse (in the core's own order). A job the route does accept is untouched:
+# a native route still never silently downgrades.
+#
+# ``job_inputs`` reads the request exactly where ``ZethusCoreClient._generate_spec`` reads it, so "the request carries
+# it" and "the core is sent it" are one test. tools/ops/probe_route_inputs.py pins the tables below against the
+# core's source text.
+INPUT_LABELS = {
+    "image_start": "a first frame (image_start)",
+    "image_end": "a last frame (image_end)",
+    "mask": "a mask",
+    "base_image": "a base image",
+    "guide_frames": "guide frames",
+    "loras": "LoRAs",
+    "cfg": "a cfg",
+    "denoising_strength": "a denoising strength",
+    "camera_motion": "a camera move",
+    "format": "an export format",
+}
+# The first-refused order per route kind is the order the core checks them in.
+ROUTE_INPUT_ORDER = {
+    "two_stage": ("cfg", "denoising_strength", "image_start", "image_end", "mask", "base_image", "guide_frames", "loras",
+                  "camera_motion", "format"),
+    "h3_staged": ("mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format"),
+}
+# H3 conditions on the first and last frame through the latents the gateway stages after the route is decided
+# (hybrid_prestage), so those two inputs are the route's own and it never refuses them.
+_CONDITIONING = ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras")
+
+
+def job_inputs(job: dict | None) -> dict | None:
+    """The request inputs the core would be sent, normalised for the route decision, or None when there is no job.
+
+    Mirrors ``native_client.ZethusCoreClient._generate_spec`` field for field."""
+    if not isinstance(job, dict):
+        return None
+
+    def number(key):
+        value = job.get(key)
+        try:
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return float("nan")
+
+    return {
+        "image_start": bool(job.get("image_b64") or job.get("image_path")),
+        "image_end": bool(job.get("image_end_b64") or job.get("image_end_path")),
+        "mask": bool(job.get("mask_png")),
+        "base_image": bool(job.get("base_image_url")),
+        "guide_frames": bool(job.get("guide_frames")),
+        "loras": bool(job.get("loras")),
+        "cfg": number("cfg") if job.get("cfg") else None,
+        "denoising_strength": number("denoising_strength"),
+        "camera_motion": str(job.get("camera_motion") or ""),
+        "format": str(job.get("format") or "h264"),
+    }
+
+
+def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
+    """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
+
+    An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker."""
+    accepts = entry.get("accepts") or {}
+    kind = accepts.get("kind")
+    order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
+    adapters = bool(accepts.get("adapters"))
+    staged_frames = kind == "h3_staged"
+    for name in order:
+        if name in ("image_start", "image_end") and staged_frames:
+            continue
+        if name == "loras" and adapters:
+            continue
+        value = inputs.get(name)
+        if name in _CONDITIONING:
+            if not value:
+                continue
+            core = ("conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route" if kind == "h3_staged"
+                    else "conditioning inputs (images, guides, mask) are not defined by this route" if adapters
+                    else "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route")
+            return name, INPUT_LABELS[name], core
+        if name == "cfg":
+            if value is not None and abs(value - 1.0) > 1e-9:
+                core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")
+                return name, f"a cfg of {value:g}", core
+        elif name == "denoising_strength":
+            if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
+                core = ("denoising_strength is not defined by this route" if staged_frames
+                        else "denoising_strength is not defined by the text-to-video route")
+                return name, f"a denoising strength of {value:g}", core
+        elif name == "camera_motion":
+            move = value.strip().lower()
+            if move and move != "static":
+                return name, f"the camera move '{move}'", f"the camera move '{move}' is not defined by this route"
+        elif name == "format":
+            if value and value not in ("mp4", "h264"):
+                return name, f"the export format '{value}'", f"the route produces mp4 (h264) only, not '{value}'"
+    return None
+
+
 def hybrid_stages(entry: dict | None) -> tuple[list[str], list[str]]:
     """(pre-stage, post-stage) component lists of one hybrid route entry, in manifest order.
 
@@ -326,7 +432,8 @@ def reset_core_caps_cache() -> None:
 
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
               core_capabilities: dict[str, str] | None = None,
-              manifest_path: str | None = None, shape: dict | None = None) -> RouteDecision:
+              manifest_path: str | None = None, shape: dict | None = None,
+              inputs: dict | None = None) -> RouteDecision:
     """Where one generation request runs, with the reason it runs there.
 
     ``core_capabilities`` is the connected core's handshake capability map;
@@ -340,6 +447,10 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     may carry ``max_stage2_tokens``: a clip whose :func:`stage2_tokens` is larger runs on the Python worker
     with the reason naming both numbers, and a call that passes no shape is granted as before (the catalogue
     and health ask about a family, not a clip).
+
+    ``inputs`` is :func:`job_inputs` of the request when the caller has one (Z-411). An input the entry's
+    ``accepts`` declaration does not take sends the job to the Python worker, with the reason naming the first
+    input the core would refuse; a call that passes none is granted as before.
     """
     manifest_path = manifest_target(manifest_path)
     manifest = load_manifest(manifest_path)
@@ -391,6 +502,13 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
+    if inputs:
+        refused = _refused_input(entry, inputs)
+        if refused is not None:
+            name, carries, core_says = refused
+            base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
+                           f"(the core would refuse it: {core_says}); the supervised Python worker runs it")
+            return base
     cap = entry.get("max_stage2_tokens")
     if cap is not None and shape:
         try:

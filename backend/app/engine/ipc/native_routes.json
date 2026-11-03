@@ -24,6 +24,7 @@
       "hybrid_components": [
         "text_encoder"
       ],
+      "accepts": {"kind": "two_stage", "adapters": true},
       "qualification": "e2e_verified",
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
     },
@@ -34,6 +35,7 @@
       "hybrid_components": [
         "text_encoder"
       ],
+      "accepts": {"kind": "two_stage", "adapters": false},
       "qualification": "build_verified",
       "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K) pre-registration: same hybrid split as ltx25_distilled (Gemma text pre-stage in the worker, DiT and decode on the core); below the minimum until its own e2e receipt"
     },
@@ -46,6 +48,7 @@
         "video_vae",
         "audio_vae"
       ],
+      "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
       "reason": "MiniMax H3 FL2VA hybrid proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
     },
@@ -58,6 +61,7 @@
         "video_vae",
         "audio_vae"
       ],
+      "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
       "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). Promotion by msg-119 on the owner's order; production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
     }

@@ -2411,14 +2411,21 @@ def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
 # (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 and 4)
 # ---------------------------------------------------------------------------
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
-              core_capabilities: dict[str, str] | None = None, shape: dict | None = None) -> "RouteDecision":
+              core_capabilities: dict[str, str] | None = None, shape: dict | None = None,
+              inputs: dict | None = None) -> "RouteDecision":
     """Where one request runs — the native core or the supervised Python worker — with the reason.
 
     Policy comes from ``ipc/native_routes.json`` plus the connected core's advertised capabilities;
     the decision is data, so promotion and rollback are manifest edits, never code (plan section 3.4).
     """
     from .ipc import route_for as _route_for
-    return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape)
+    return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape, inputs=inputs)
+
+
+def _job_inputs(job: dict) -> dict | None:
+    """What the request carries that a native route may not define (Z-411): the route decision's ``inputs``."""
+    from .ipc import job_inputs
+    return job_inputs(job)
 
 
 def _job_shape(job: dict, family: str | None) -> dict | None:
@@ -3443,7 +3450,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         if force_route() is None and production_route_for(family, hardware) is not None:
             core_capabilities = connected_core_capabilities()
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
-                         core_capabilities=core_capabilities, shape=_job_shape(job, family))
+                         core_capabilities=core_capabilities, shape=_job_shape(job, family),
+                         inputs=_job_inputs(job))
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
     if decision.mode == "legacy":
         return None
