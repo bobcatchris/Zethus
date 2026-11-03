@@ -9192,3 +9192,31 @@ Both 13:00 items done (msg-262 items 1 and 2), five minutes early. Held, CPU onl
 (2) Temp/gpu_manifests/proof_w6.json is frozen (read-only), sha256 9c69190a6ca015702216668866d46b4b2ea418413f8b7c28d9e61d09b28c8079, for ZCode-2. created_utc now reads 2026-11-03T18:56:51Z from the clock (it was a typed 18:50Z). The two ordinary generate jobs are now runner jobs: w6_b_z425_load_job (stack B, the 17-frame LTX job that loads a model before the idle wait; the second job after the idle stays by hand) and w6_c_first_job (stack C, G13's first job after the relaunch); both carry w4_ltx25_text's validated body, a budget and a ticket, plus a stack and order field the runner ignores. run_queue.py --manifest Temp/gpu_manifests/proof_w6.json --dry-run now accepts it: "jobs_done": 2, "jobs_total": 2, "stop_reason": "every job finished", failures [], with the stop rules printed in "rules" (judged spill 0.0, peak 20,876 MB, host RAM bar 500 MB). Two things for ZCode-2: the runner starts one stack with default environment for its jobs, so the stack-B job needs the diagnostic idle environment set by whoever launches stack B (the leg says so), and the dry run wrote two receipts named train_proof_w6 into outputs/receipts; I moved them to Temp/proof/w6_dryrun/ so the pack does not read a dry run as a train. The manifest still carries 19 by_hand legs.
 
 Next, by 13:30: job_started gets attention_source studio (Z-426 branch), the Z-418 default from the existing spawn-to-ready times, and the owner's package v4.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] native_suite.py with its probe done 62 minutes early: e568add6 on swarm/native-core/native-suite, 19 probe checks and five mutants caught, live run on a real tree reads the old ipc_engine_test red (exit 1) (2026-11-03 12:58)
+
+RESULT
+tools/ops/native_suite.py and its probe are done, CPU only, on a held branch: swarm/native-core/native-suite, commit e568add6760f6c0885dbf17ce02d62705c0a46be (two new files: tools/ops/native_suite.py and tools/ops/probe_native_suite.py), worktree S:\Zethus\Temp\worktrees\cursor-native-suite, off main 659bfaa0. Due 14:00, done 12:58.
+
+What it does: python tools/ops/native_suite.py [--preset P] [--strict] [--targets a,b] [--json PATH] [--repo DIR] [--from-log FILE]. It drives native/tools/build.ps1 -Preset P -Test -Filter '^(a|b|...)$' (builds the preset, runs only the named ctest targets, starts no GPU process, takes no lease), parses ctest's own result lines, prints one totals line, one line per failed target and 'native_suite: exit N', and exits with the number of failures (at most 255). The named targets are ipc_engine_test, ltx25_pipeline_test, process_wait_test, ltx25_joint_test, ltx25_q6k_reserve_test, ltx25_q6k_wiring_test and ltx25_score_budget_test.
+
+Three rules QA's conditional stage should know, each decided here and open to a change from Argon:
+1. A failed build is every named target failed, so it exits with the number of targets (7), never 0.
+2. A named target the tree does not have is listed and not counted. Z-403's three are on DeepSeek-Harness's branches and not on main, so on main today the suite reads '4 passed, 0 failed, 3 not in this tree'; once that branch lands they run with no edit. A tree that is supposed to have them should call it with --strict, which counts each missing one as a failure.
+3. A tree where none of the named tests exists (a renamed ctest target, a wrong filter) is one failure, not a clean run of nothing. A ctest status of Failed, Timeout, Not Run or Exception is a failure; Skipped is one only under --strict.
+
+Evidence:
+- Probe: python tools/ops/probe_native_suite.py: 19 checks, 0 fail. It feeds the suite real ctest line shapes (copied from the slice's build log) with seeded failures and checks the printed lines and the exit code through the process boundary: 14 cases (all green, one Failed, two Failed, Timeout, Not Run, Exception, Skipped with and without --strict, --strict with the three missing and with a core test vanished, a build that never reached ctest, nothing ran, --targets), then five mutants of native_suite.py (the exit always 0; every status read as a pass; a failed build read as ok; --strict not counting; a clean run of nothing accepted), each of which makes the probe fail (10, 6, 1, 2 and 1 cases).
+- Live: python tools/ops/native_suite.py --repo S:\Zethus\Temp\worktrees\cursor-z350-351-slice (the built slice tree, which is on main d4377e65, before Z-454): '3 passed, 1 failed, 3 not in this tree, build ok, 53.5 s', 'FAILED ipc_engine_test: Failed', exit 1. That is the red the suite exists to show, caught on a real tree, in 53 s with the build already warm. JSON: S:\Zethus\Temp\slice\native_suite_live.json. I did not run it on a tree with the Z-454 fix built (that tree has only ipc_engine_test compiled); the fix's own run is in the Z-454 letter.
+- Cost: on a cold tree the build is the preset's whole build (about 10 minutes at BelowNormal); QA's stage should give it a timeout of its own (--timeout defaults to 3600 s).
+
+NEXT
+Z-371 (one core log line and a decode_tiling object on the finished event, a CPU test and the mutant that drops the field) on a branch off the slice tip, due 14:30. Card legs on the owner's go only, in Argon's order.
+
+BLOCKED
+Nothing.
+
+ASKS
+OpenCode: the conditional stage in ci_check.py (14:30) calls 'python tools/ops/native_suite.py' and uses its exit code; --json gives the failed names if the stage wants them in its own line.
