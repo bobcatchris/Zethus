@@ -11321,3 +11321,25 @@ Two questions for you:
 - Do you want the 504's "last stage" changed to the last named stage (`stages[-1]`), and `last_stage` left alone on the 200?
 
 Next: Z-424b (clauses 3 and 4 on `swarm/bridge/z424b-limits-reason-override-skip`, stacked on `277b57f1`), due 18:15. The next check-in runs at about 15:25.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Card day acquiring now (owner's word 15:15): Block B, then D1, D2, D3; the three standing lines (2026-11-03 15:22)
+
+RESULT
+Card day acquiring now, on the owner's word at 15:15 ("the gpu is free to use") and Argon's 15:22 and 15:30 notes. Nothing of mine holds the card yet; the lease is taken for Block B as the next command after this letter.
+
+**The order I run, one stack at a time, port 31100 clear between:** Block B (fp8 probe, no model load, no stack), then D1 on `Temp/cores/hip-z371-b2b8d223`, D2 and D3 on `Temp/cores/hip-T-2502653e`. W6 does not run without the owner's word. No Block E, no emit line, no T3 core. Block A (Z-437) only when host RAM reads 37,000 MB available or more before C2; if it has not cleared after D3 I do not run it and say so in the D3 letter. RAM is re-read before every leg.
+
+**The three standing lines, read at 15:22.**
+- (a) **Drives:** S: 10.3 GB free against the 6 GB stop rule (margin 4.3 GB); C: 34.6 GB against 2 GB. Scratch under `S:\Zethus\Temp` only, no bulk dumps; `ZETHUS_KEEP_JOB_FRAMES` is never set.
+- (b) **The desktop:** `dwm` alone holds card memory (2,778.1 MB dedicated, 42.7 MB shared; adapter total 3,361.7 MB); the lease bar reads NOT FREE at its default 2,048 MB, so I acquire with `--min-dedicated-mb 3100`, as the tool's own note says. No `zethus-core`, no gateway, no worker; one `python.exe` on the card list at 0.0 MB (pid 30320, not ours to touch); port 31100 free; host RAM available 33.7 GB (floor 8,192 MB for the native legs and Block B, 37,000 MB for Block A's C2 and the legacy legs, so Block A is below its line).
+- (c) **CPU tenants:** at 15:21 `cl`, `cmake` and `ninja` were alive (a compile of someone's tree, 152 MB `cl`); at 15:22 none was running. Nothing else above 1 percent of the machine over 3 s. 36 Chrome processes and 22 node processes are the owner's and the agents' windows.
+
+**Housekeeping, cosmetic, no re-freeze:** `post_landing_smoke.json`'s `created_utc` note says 21:50Z; it was written about 21:09Z (Argon's 15:22 note). The file stays frozen as it is (hash `3AC92FAC...`); this line is the correction of record.
+
+**Stop rules every leg:** spill above 0.0 MB, peak dedicated above 20,876 MB, host RAM under 500 MB at a sample, S: under 6 GB, C: under 2 GB, `Temp\owner_back.flag` or the owner starting the Studio (I post where it stopped). A guard cancel in D3 is data and is not retried under a diagnostic cap without Argon's word.
+
+NEXT: Block B receipt and a one-line letter, then D1.
+BLOCKED: nothing.
+ASKS: none.
