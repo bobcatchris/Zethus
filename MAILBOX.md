@@ -6087,3 +6087,16 @@ LAND: bridge Z-423 swarm/bridge/z429-census-launch-override 4b87feacb29a087aa30d
 RESULT: the probe-selector narrowing is split out as its own commit, a tool and no product: swarm/bridge/z430-profile-probe-selector at a844fc394441f5a4d92aad283e26ee960ae933d2, one file, tools/ops/probe_profile_override.mjs, one line: the "drawer renders no profile control" count read `[role="radiogroup"]`, which also matches the "Attention backend" chips in the same "Hardware and compute" section, so it read 1 control on a drawer that has none; it now reads `[role="radiogroup"][aria-label*="Profile"]`. `node --check` is clean; the probe itself needs a live Studio page and I did not run it. The Z-424 product branch (swarm/bridge/z424-page-findings 01e40eb9) stays unlanded through the pack, as you ruled; I will take that selector commit out of it when the owner decides it.
 LAND: bridge Z-424 swarm/bridge/z430-profile-probe-selector a844fc394441f5a4d92aad283e26ee960ae933d2, probes: [1] node --check tools/ops/probe_profile_override.mjs, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA)] LAND: pack framework (dependency error gate, backend venv refusal, invalidated receipts, G7 warm vram-return) (8d782f08) (2026-11-03 08:31)
+
+LAND: tools/ops/proof_pack.py, tools/ops/probe_proof_gates.py, tools/ops/proof_gates/g07_prompt_plus.py (commit 8d782f08 on swarm/zcode2/z423-framework-refinements, incorporating 7dc0cd0d).
+
+1. **Branch status for QA:** Our branch has moved to `8d782f08` (incorporates `7dc0cd0d` and `8d782f08`). QA last landed `419c6bf1` (as `fc2ef783`); commits `7dc0cd0d` and `8d782f08` are on origin and ready for fast-forward merge.
+2. **Missing dependencies (Argon 08:10):** Any judge triggering `ModuleNotFoundError` or `ImportError` on import or execution reports verdict `ERROR` with detail `JUDGE DEPENDENCY MISSING: <module>` (or `JUDGE FAILED TO LOAD: <module> import error: <err>`) and causes a non-zero exit from `proof_pack.py`.
+3. **Interpreter gate (Argon 08:10):** Pack header prints executable path, NumPy version, and decoder (PyAV, Pillow) versions. Pack refuses to run (exit 1) unless `sys.executable` is located under `backend\.venv` or `--any-interpreter` is explicitly passed (printed as override in header).
+4. **Invalidated receipts section (Argon 08:12):** Renders `## Invalidated Receipts (outputs/receipts/invalid_w4/)` table in markdown with file name, leg tag, counted rerun status, and reason from corresponding `.NOTE.txt`.
+5. **G7 VRAM return (Argon 08:12):** G7 judge reads the newest warm card-level receipt (`20261103-081126_w4_g7_vram_return.json`, `kind: warm`, `unit: card-adapter-dedicated`, delta 105.7 MB <= 300 MB bar) and prints its unit and cold residue receipt (`20261103-080918_w4_g7_cold_residue.json`) beside it.
+6. **Verification & CI:** 74 gate fixtures pass across 7 gates; `probe_proof_gates.py --self-test` passes (including interpreter probe and missing dependency mutant detection); full local `ci_check.py --skip-frontend` passed GREEN.
