@@ -70,7 +70,7 @@ import {
   sizePresetById,
   sizePresetFor,
 } from "@/lib/clipLength";
-import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
+import { attentionChipLabel, attentionHint, platformAttention } from "@/lib/engineSettings";
 import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   CFG_REFUSAL,
@@ -270,6 +270,8 @@ export function InspectorDeck({
   const engineSettings = useEngineStore((s) => s.settings);
   const setAttention = useEngineStore((s) => s.setAttention);
   const attentionModes = useEngineStore((s) => s.attentionModes);
+  // What Auto resolves to on this card, so the Auto chip can name the backend it will really run (Z-389).
+  const attentionPlatform = platformAttention(engineSettings.hardware);
 
   // --- Model card + catalogue (reads the shared model store) ---
   const models = useModelStore((s) => s.models);
@@ -1605,20 +1607,25 @@ export function InspectorDeck({
               <span>Attention Mode</span>
             </div>
             <div className="chips" role="radiogroup" aria-label="Attention backend">
-              {attentionModes().map((modeOpt) => (
-                <button
-                  key={modeOpt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={engineSettings.attention === modeOpt.id}
-                  aria-label={attentionChipLabel(modeOpt.id)}
-                  title={`${attentionChipLabel(modeOpt.id)} - ${attentionHint(modeOpt.id)}`}
-                  onClick={() => void setAttention(modeOpt.id)}
-                  className={cn("tool sm", engineSettings.attention === modeOpt.id && "on")}
-                >
-                  {attentionChipLabel(modeOpt.id)}
-                </button>
-              ))}
+              {attentionModes().map((modeOpt) => {
+                // The family and the platform travel into the label: an LTX checkpoint's Auto must never read
+                // Veda (Z-389), and the chip is where the owner reads the selection.
+                const label = attentionChipLabel(modeOpt.id, family, attentionPlatform);
+                return (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={engineSettings.attention === modeOpt.id}
+                    aria-label={label}
+                    title={`${label} - ${attentionHint(modeOpt.id)}`}
+                    onClick={() => void setAttention(modeOpt.id)}
+                    className={cn("tool sm", engineSettings.attention === modeOpt.id && "on")}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </section>
 

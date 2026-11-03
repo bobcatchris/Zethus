@@ -154,11 +154,33 @@ export function pendingNote(settings: EngineSettings): string | null {
 // Auto will really do before a job runs; `probe_attention_telemetry_ui.mjs` pins the two against each other.
 // -----------------------------------------------------------------------------------------------------------
 
-/** The chip label for one backend id. An id this build does not know is shown as the wire sent it. */
-export function attentionChipLabel(id: string): string {
+/** A resolved backend's short name, for the Auto chip that has to say what Auto picked. */
+const ATTENTION_SHORT_NAME: Readonly<Record<string, string>> = {
+  veda: "Veda",
+  vsa: "VSA",
+  flash: "Flash",
+  sage: "Sage",
+  sdpa: "SDPA",
+};
+
+/**
+ * The chip label for one backend id. An id this build does not know is shown as the wire sent it.
+ *
+ * Z-389: the Auto chip printed "Auto (Veda on H3)" on every model, because the label was H3's resolution with
+ * no family in hand. On an LTX GGUF checkpoint that put the word Veda on the lit chip of a panel whose Auto
+ * resolves to flash (`GET /api/v1/families` says flash for every LTX family), and the owner read it as Veda
+ * having been selected for him. A label may name a backend only when the family and the platform in hand
+ * resolve to it: with a platform it prints what Auto resolves to *here*, and with neither it says "Auto" and
+ * claims nothing. The sentence under the chips (`attentionResolutionNote`) carries the longer version.
+ */
+export function attentionChipLabel(id: string, family?: string | null, platform?: string): string {
   switch (id) {
-    case "auto":
-      return "Auto (Veda on H3)";
+    case "auto": {
+      if (platform === undefined) return "Auto";
+      const resolved = resolveAttention("auto", family ?? null, platform);
+      const short = ATTENTION_SHORT_NAME[resolved];
+      return short === undefined ? "Auto" : `Auto (${short} here)`;
+    }
     case "veda":
       return "Veda (Sparse)";
     case "vsa":
@@ -300,7 +322,9 @@ export function attentionModeRefused(family: string | null | undefined, mode: st
 export function attentionRefusalNote(family: string | null | undefined, mode: string): string | null {
   if (!attentionModeRefused(family, mode)) return null;
   const declared = (family !== null && family !== undefined ? CORE_DECLARED_ATTENTION[family] : undefined) ?? [];
-  const names = declared.map(attentionChipLabel).join(", ");
+  // An arrow, not the bare function: `map` would hand the label helper an index as its second argument, which
+  // is now the family (Z-389).
+  const names = declared.map((mode) => attentionChipLabel(mode)).join(", ");
   return `${attentionChipLabel(mode)} is not a mode ${family} declares: its manifest offers ${names} only, so the core cannot run it there. The legacy loader runs the family's own path whatever is chosen here.`;
 }
 
@@ -356,5 +380,8 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
       ? `Auto resolves to ${label} on ${family} on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
       : `Auto resolves to ${label} on ${family}.`;
   }
-  return `Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, ${attentionChipLabel(platform)} everywhere else.`;
+  // No checkpoint, so there is no resolution for *this* selection to report: the table is what Auto does per
+  // family, and it says so rather than opening with "Auto resolves to Veda" (Z-389 - on an empty panel that
+  // read as a claim about the next job).
+  return `No checkpoint selected: Auto resolves per family - Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, ${attentionChipLabel(platform)} everywhere else.`;
 }

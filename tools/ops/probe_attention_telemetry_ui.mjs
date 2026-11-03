@@ -94,7 +94,7 @@ const show = (v) => JSON.stringify(v);
 // A. The attention selector (Z-134)
 // -----------------------------------------------------------------------------------------------------------
 console.log("== the four chips ==");
-check("auto reads 'Auto (Veda on H3)'", lib.attentionChipLabel("auto") === "Auto (Veda on H3)", lib.attentionChipLabel("auto"));
+check("auto names no backend with no family and no platform in hand", lib.attentionChipLabel("auto") === "Auto", lib.attentionChipLabel("auto"));
 check("veda reads 'Veda (Sparse)'", lib.attentionChipLabel("veda") === "Veda (Sparse)", lib.attentionChipLabel("veda"));
 check("flash reads 'Flash (Dense)'", lib.attentionChipLabel("flash") === "Flash (Dense)", lib.attentionChipLabel("flash"));
 check("sdpa reads 'SDPA'", lib.attentionChipLabel("sdpa") === "SDPA", lib.attentionChipLabel("sdpa"));
@@ -127,7 +127,7 @@ check(
 check(
   "the chips the panel shows for this machine are the four the ticket names",
   show(offered.map((id) => lib.attentionChipLabel(id))) ===
-    show(["Auto (Veda on H3)", "Veda (Sparse)", "Flash (Dense)", "SDPA"]),
+    show(["Auto", "Veda (Sparse)", "Flash (Dense)", "SDPA"]),
   show(offered.map((id) => lib.attentionChipLabel(id)))
 );
 // VSA is a real backend the worker can run, so it appears exactly when the machine reports it - the same rule
@@ -173,9 +173,9 @@ check("the platform kernel is read from the health, not assumed", lib.platformAt
 check("flash wins when the health reports it", lib.platformAttention(hw) === "flash");
 check("nothing reported means sdpa, the portable one", lib.platformAttention(null) === "sdpa");
 check(
-  "the note names the H3 resolution under auto",
+  "with no checkpoint the note reads as a table of families, not as this selection (Z-389)",
   lib.attentionResolutionNote(settings) ===
-    "Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, Flash (Dense) everywhere else.",
+    "No checkpoint selected: Auto resolves per family - Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, Flash (Dense) everywhere else.",
   String(lib.attentionResolutionNote(settings))
 );
 check(
@@ -285,6 +285,95 @@ check(
   String(lib.attentionResolutionNote({ ...settings, attention: "sdpa" }, "wan22"))
 );
 check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
+
+// -----------------------------------------------------------------------------------------------------------
+// Z-389: the Auto chip named Veda on an LTX checkpoint
+// -----------------------------------------------------------------------------------------------------------
+// The owner's Studio, read live at 00:40 to 00:47 on 2026-11-03: `GET /api/v1/settings` attention "auto",
+// `GET /api/v1/families` defaults.attention "flash" for ltx25_distilled, ltx25_uncensored, ltx23_distilled and
+// ltx23_uncensored, health's `hardware.attention_modes` ["auto","veda","flash","sdpa"]. The lit chip still read
+// "Auto (Veda on H3)", because the label was H3's resolution with no family in hand. The three layers are kept
+// apart here: the family the gateway sends, the backend Auto resolves to, and the words the chip prints.
+console.log("\n== Z-389: an LTX checkpoint never reads Veda ==");
+const platform = lib.platformAttention(hw);
+check("the live card's platform backend is flash, as the worker probes it", platform === "flash", platform);
+
+// The ids are the ones the owner can pick. The two GGUF files are pinned to disk so this list cannot drift into
+// a name that no longer exists; the two distilled ids come from the live `/api/v1/models` read above.
+const LTX_MODELS = [
+  ["ltxv23_uncensored_v1.4_Q6_K", "ltx23_uncensored", "ckpts/ltx_video/ltx_2_3/ltxv23_uncensored_v1.4_Q6_K.gguf"],
+  ["ltx25_uncensored_v1.1-Q6_K", "ltx25_uncensored", "ckpts/ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf"],
+  ["ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "ltx25_distilled", null],
+  ["ltx-2.3-22b-distilled_diffusion_model_quanto_int8", "ltx23_distilled", null],
+];
+// `ckpts/` is gitignored, so a fresh worktree has the directory absent rather than empty. A missing directory is
+// an environment, and it says so; a directory that exists without the file is a stale id, and it reds.
+const ckptDir = path.join(root, "ckpts", "ltx_video");
+const ggufRows = LTX_MODELS.filter(([, , file]) => file !== null);
+if (!fs.existsSync(ckptDir)) {
+  console.log("SKIP  the GGUF checkpoints this section is about are on disk   (no ckpts/ in this tree)");
+} else {
+  check(
+    "the GGUF checkpoints this section is about are on disk",
+    ggufRows.every(([, , file]) => fs.existsSync(path.join(root, file))),
+    show(ggufRows.filter(([, , file]) => !fs.existsSync(path.join(root, file))).map(([id]) => id))
+  );
+}
+check(
+  "the gateway sends a family for every LTX id, so no layer here has to guess one",
+  LTX_MODELS.every(([, family]) => typeof family === "string" && family.startsWith("ltx")),
+  show(LTX_MODELS.map(([, family]) => family))
+);
+
+/** Every LTX model whose Auto would resolve to a sparse backend, or whose Auto chip names one. */
+const sparseOnLtx = (cardPlatform) =>
+  LTX_MODELS.filter(([, family]) => {
+    const resolved = lib.resolveAttention("auto", family, cardPlatform);
+    const label = lib.attentionChipLabel("auto", family, cardPlatform);
+    return resolved !== "flash" || /veda|vsa/i.test(label);
+  }).map(([id]) => id);
+
+check(
+  "no LTX model resolves Auto to a sparse backend, and none prints one",
+  sparseOnLtx(platform).length === 0,
+  show(sparseOnLtx(platform))
+);
+// The teeth: this is the mutant Argon named. A card whose platform resolution says veda must red every LTX row,
+// or the check above is measuring nothing.
+check(
+  "the mutant: a platform that resolves veda reds every LTX model",
+  sparseOnLtx("veda").length === LTX_MODELS.length,
+  show(sparseOnLtx("veda"))
+);
+for (const [id, family] of LTX_MODELS) {
+  const label = lib.attentionChipLabel("auto", family, platform);
+  check(`${id}: the lit Auto chip reads '${label}' and names no sparse path`, !/veda|vsa/i.test(label), label);
+}
+check(
+  "the note under the chips says flash on an LTX family",
+  lib.attentionResolutionNote({ ...settings, hardware: hw }, "ltx25_uncensored") ===
+    "Auto resolves to Flash (Dense) on ltx25_uncensored.",
+  String(lib.attentionResolutionNote({ ...settings, hardware: hw }, "ltx25_uncensored"))
+);
+// The H3 families keep their own names - the fix is family-awareness, not silence.
+check("H3 still names its backend: 'Auto (Veda here)'", lib.attentionChipLabel("auto", "h3_eros", platform) === "Auto (Veda here)", lib.attentionChipLabel("auto", "h3_eros", platform));
+check("FastH3 names VSA, not Veda", lib.attentionChipLabel("auto", "h3_fasth3_omni", platform) === "Auto (VSA here)", lib.attentionChipLabel("auto", "h3_fasth3_omni", platform));
+// A family with no hardware read yet resolves to nothing, so the chip must not name a backend on the strength of
+// the family alone.
+check("a family without a hardware read claims nothing", lib.attentionChipLabel("auto", "h3_eros") === "Auto", lib.attentionChipLabel("auto", "h3_eros"));
+// The label only helps if the chips hand it the family. Pin both sites, since either one alone reproduces Z-389.
+const deckChipSrc = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+const hwChipSrc = readSrc(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"));
+check(
+  "the panel's chip passes the selected family into the label",
+  /attentionChipLabel\(modeOpt\.id, family, attentionPlatform\)/.test(deckChipSrc),
+  "InspectorDeck's chip no longer passes the family"
+);
+check(
+  "the drawer's chip passes the selected family into the label",
+  /attentionChipLabel\(option\.id, family, attentionPlatform\)/.test(hwChipSrc),
+  "HardwareSettings' chip no longer passes the family"
+);
 
 // Z-290: `validate_h3_job` refuses an explicit mode outside its family's declared list by name
 // (`native/core/src/ipc_engine.cpp:558-566`), and `wire_attention_mode` in `h3_hybrid.py` rewrites only
@@ -397,7 +486,9 @@ check(
 
 console.log("\n== the panel writes the setting to the gateway ==");
 const hardwareSrc = readSrc(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"));
-check("the panel renders the chip label helper", /attentionChipLabel\(option\.id\)/.test(hardwareSrc));
+// Z-389: the label is built once per chip from the selected family and the card's platform, and both the text
+// and the title read that one value - a title built from a different call is how the two drift apart.
+check("the panel renders the chip label helper, with the family in hand", /attentionChipLabel\(option\.id, family, attentionPlatform\)/.test(hardwareSrc) && /const label = attentionChipLabel\(/.test(hardwareSrc));
 check("pressing a chip calls the store's setAttention", /onClick=\{\(\) => void setAttention\(option\.id\)\}/.test(hardwareSrc));
 check("the panel states what auto resolves to", /attentionResolutionNote\(settings, family\)/.test(hardwareSrc));
 // Z-290: a chip the selected family's core cannot run is disabled and says why, instead of being offered as a
@@ -408,7 +499,7 @@ check(
 );
 check(
   "its title carries the refusal sentence, not the generic hint",
-  /title=\{refusal \?\? `\$\{attentionChipLabel\(option\.id\)\} - \$\{attentionHint\(option\.id\)\}`\}/.test(hardwareSrc)
+  /title=\{refusal \?\? `\$\{label\} - \$\{attentionHint\(option\.id\)\}`\}/.test(hardwareSrc)
 );
 check(
   "a persisted choice that cannot run is called out under the chips",

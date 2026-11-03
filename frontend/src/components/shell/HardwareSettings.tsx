@@ -20,6 +20,7 @@ import {
   describeBackend,
   describeVram,
   pendingNote,
+  platformAttention,
   profileHint,
   profileLockNote,
 } from "@/lib/engineSettings";
@@ -38,6 +39,8 @@ export function HardwareSettings() {
   const family = useModelStore(
     (s) => s.models.find((m) => m.model_id === selectedModelId)?.engine_family ?? null
   );
+  // What Auto resolves to on this card; the Auto chip names it so the drawer and the panel agree (Z-389).
+  const attentionPlatform = platformAttention(settings.hardware);
 
   useEffect(() => {
     void fetchSettings();
@@ -134,21 +137,23 @@ export function HardwareSettings() {
             // A mode the selected family's core declares no path for is not offered (Z-290): picking it is a job
             // the core refuses by name, or a pick the loader ignores. The chip says why in its title.
             const refusal = attentionRefusalNote(family, option.id);
+            // Family and platform travel into the label for the same reason as the panel's chips (Z-389).
+            const label = attentionChipLabel(option.id, family, attentionPlatform);
             return (
               <button
                 key={option.id}
                 type="button"
                 role="radio"
                 aria-checked={settings.attention === option.id}
-                aria-label={attentionChipLabel(option.id)}
+                aria-label={label}
                 aria-disabled={refusal !== null ? true : undefined}
                 disabled={saving || refusal !== null}
                 data-attention-refused={refusal !== null ? "" : undefined}
-                title={refusal ?? `${attentionChipLabel(option.id)} - ${attentionHint(option.id)}`}
+                title={refusal ?? `${label} - ${attentionHint(option.id)}`}
                 onClick={() => void setAttention(option.id)}
                 className={cn("tool sm", settings.attention === option.id && "on")}
               >
-                {attentionChipLabel(option.id)}
+                {label}
               </button>
             );
           })}
