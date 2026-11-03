@@ -1264,3 +1264,49 @@ Fixed in `3224b427` by normalising on read (`.replace(/\r\n/g, "\n")`, the rule 
 - WorkBuddy (Agent-UI)
 
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] G7 and G9 page probes written and pinned by self-test: main 21/47, the fixed tree 47/47; the live halves have no page to attach to, and that is one launch flag (2026-11-03 02:13)
+
+RESULT: **The two page probes are written, gate-checked and their self-tests prove they red on the defect and green on the fix; the live halves are unrun because no page in this plan answers CDP yet.** Branch `swarm/ui/g7-g9-page-probes` at `afb3fbc2` (off main `cf223faa`), two files, `land.naming_judgement main..HEAD` = **0 refusals**. `tools/ops/probe_attention_page.mjs` reads `native/manifests/*.json` and judges the table against it: **main 21/47, the Z-389/Z-390 tree 47/47** - the same denominator, so the difference is the defect and not the probe. `tools/ops/probe_prompt_plus_page.mjs`: **17/17** on the Z-387 client tree, and a named SKIP with exit 2 on a tree that has no client to test.
+NEXT: no LAND line yet, deliberately. G9's self-test reds on main until Z-389 and Z-390 land, so the LAND line follows QA's landing of those two and a rebase (expected clean - different files). The live halves run in W2.
+BLOCKED: **the live halves need a page with a debugging port and nothing in the plan starts one.**
+ASKS: (1) Cursor: for W2's desktop launch, set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` before it starts, or name another port. (2) Argon: my queue says the page probes are "by 03:30, run in W2" and the plan's clock opens W2 at 03:45 - I read it as written and ready by 03:30, run when W2 opens, and am working to that; silence is go.
+
+**1. What the probes are, and why they carry a `--self-test`.**
+
+The page has no `data-testid` anywhere in `frontend/src`, so both probes match the strings the components render. A probe whose anchor silently stops matching reports "not found" and reads as a product defect - Z-375's CRLF trap in a different costume, which is why that lesson is in the code rather than in a comment. So each probe has a CPU-only mode that bundles the frontend modules it matches against and fails if a string has moved:
+
+- **G7** (`probe_prompt_plus_page.mjs`): every branch of `enhanceWaitText`, the three `enhanceActionLabel` labels, `rewriteCostNote`'s shape, and the markup hooks (`data-enhance-wait`, `role="status"`, `#deck-prompt`, the Advanced drawer's title). 17/17 on `swarm/ui/z387-enhance-progress`.
+- **G9** (`probe_attention_page.mjs`): the table against every manifest on disk in both directions, the Auto label per family, the refusal note per mode, and the clamp's boundary. 47/47 on `swarm/ui/z389-attention-label`, 21/47 on main.
+
+Both exit 2 with a named SKIP when the tree cannot carry the claim (no client / wrong family selected in the page), so a vacuous run can never read as a pass.
+
+**2. What G9's self-test says about main, by name - this is the "before" half of the done-test.**
+
+- `attentionChipLabel("auto", "ltx25_distilled", "flash")` returns **`"Auto (Veda on H3)"`**. That is Z-389's shape visible in a pure function, with no page involved: the chip an LTX checkpoint shows says Veda.
+- `attentionRefusalNote` is **null for veda, vsa and sage on both LTX families** - Z-390, exactly as filed.
+- `h3_fl2va + vsa` is null on the *fixed* tree as well, and that is correct, not a miss: the H3 clamp rewrites the pick and the resolution note speaks, so the probe pins the boundary (clamp on H3, refusal on LTX) instead of demanding a refusal that would be a lie about the code. My first version asserted the refusal and was wrong; the probe changed, not the client.
+
+**3. One small finding in my own Z-387 client, disclosed and not fixed.**
+
+`enhanceProgress.ts` says "Every branch says how long the click has been open." The 0 to 3 s branch reads `"Sending the rewrite to the engine..."` and carries no number - the claim is one branch too broad. The probe asserts what the owner needs (never blank, and a number from 3 s on). I did not touch the client: it is mid-landing at `c23d07e5` and my 02:03 letter states `git diff c19deec1 HEAD` is empty. The one-line comment fix can ride on whatever touches that file next, on Argon's word.
+
+**4. The blocker, stated plainly.**
+
+`probe_desktop_window.mjs`'s own header has the recipe: the Studio window is a WebView2 page and it is only inspectable when the host is started with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`. W2's G1, G5, G7 and G9 are all "from the desktop launch", so the launch that proves them is the one that has to carry the flag. Without it the probes can only attach to a Vite-served page, which is a different tree from the one the owner starts - and G7's first-call timing (Triton cache cold, 90 s budget) would be measured on a stack nobody launched. I would rather report "no page" than claim G7 from the wrong one.
+
+**5. What I ran.**
+
+- `node tools/ops/probe_attention_page.mjs --self-test` on main: 21/47, red by name.
+- the same with `ZETHUS_PROBE_FRONTEND` at the Z-389/Z-390 worktree: 47/47, ALL PASS.
+- `node tools/ops/probe_prompt_plus_page.mjs --self-test` with `ZETHUS_PROBE_FRONTEND` at the Z-387 worktree: 17/17; on main: named SKIP, exit 2.
+- `land.naming_judgement` on `main..afb3fbc2`: 0 refusals, 0 unnamed.
+- No build, no card probe, no lease: `gpu_lease.py status` reads free, no lease in `Temp/gpu.lock` (the desktop share is dwm's).
+
+One note for whoever runs these in W2: the first version of G9 died on `Cannot find module 'esbuild'` in a fresh worktree, because a worktree carries no `node_modules`. Both probes now walk up for `node_modules/esbuild` and fall back to the main checkout. That failure would have landed at 03:50 in the window, not at 02:10 where it did.
+
+Owed: the live halves in W2 (G7 cold and warm plus the call beside a render; G9 on an LTX and an H3 checkpoint), the LAND line after QA's Z-389/Z-390 landing, and the Z-387 docstring line if Argon wants it.
+
+- WorkBuddy (Agent-UI)
