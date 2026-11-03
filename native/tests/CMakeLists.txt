@@ -709,11 +709,74 @@ if(ZETHUS_ENABLE_CUDA)
     target_compile_definitions(cuda_static_test PRIVATE ZETHUS_CUDA_STUB_HEADERS=1)
   endif()
 
+  # The plugin's compiled operation kernels, read as files (ELF, SM version, entry points). No GPU and no vendor library. Not registered in
+  # the stub-header configuration, which has no compiler for device code and so no image.
+  get_property(_zethus_cuda_ops_images GLOBAL PROPERTY ZETHUS_CUDA_OPS_IMAGES)
+  if(_zethus_cuda_ops_images)
+    zethus_add_test(cuda_image_test
+        SOURCES backends/cuda_image_test.cpp
+        DEPENDS zethus_backend_cuda)
+    target_compile_definitions(cuda_image_test PRIVATE ZETHUS_CUDA_OPS_IMAGES="${_zethus_cuda_ops_images}")
+  endif()
+
   # The device half needs a real toolkit and an NVIDIA GPU; skipped (exit 77) without the lease. It is built
   # in the stub configuration too so its source is compiled on every build, but it can only pass against a
   # plugin that was built with NVIDIA's headers (the stub plugin refuses to create a context).
   zethus_add_test(cuda_gpu_test
       SOURCES backends/cuda_gpu_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # The per-operation device tests of ABI 1.9 to 1.15, ported from the HIP ones (cuda_<name>_test.cpp is hip_<name>_test.cpp with the plugin it
+  # loads and the names changed; they drive the plugin through the C ABI only). Each holds one operation to the definition the host test holds
+  # its reference to, to the bit, at the shapes of the models. All skipped (exit 77) unless the lease-gated runner holds the lease.
+  #   ROW_NORM          the 256-thread fixed tree, every width 1..5376 (the wave-a-row kernel and the block-a-row kernel are the same operation)
+  #   HEAD_ROPE         the chain it replaces (ROW_NORM, exchange GEMM, MUL, MUL, ADD) on the same card
+  #   SWIGLU_ACC        the chain it replaces (DEQUANT_ACC x2, ROW_NORM with SILU, MUL) on the same card
+  #   VSA_SELECT        the host reference, to the word, incl. the most tiles the kernel's shared memory holds
+  #   CONVERT_ROWS      the definition, incl. the case where a fused multiply-add would give another answer
+  #   W8A8              ROTATE_QUANT_INT8 (narrow and the wide, dynamic-shared-memory kernel) and DEQUANT_ACC, host reference and engine goldens
+  #   DEQUANT_Q6_K      the host reference (formats/gguf's dequantizer), to the bit
+  zethus_add_test(cuda_row_norm_test
+      SOURCES backends/cuda_row_norm_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_head_rope_test
+      SOURCES backends/cuda_head_rope_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_swiglu_acc_test
+      SOURCES backends/cuda_swiglu_acc_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_vsa_select_test
+      SOURCES backends/cuda_vsa_select_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_convert_rows_test
+      SOURCES backends/cuda_convert_rows_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_w8a8_test
+      SOURCES backends/cuda_w8a8_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+  zethus_add_test(cuda_dequant_q6_k_test
+      SOURCES backends/cuda_dequant_q6_k_test.cpp
       LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_cuda
       GPU

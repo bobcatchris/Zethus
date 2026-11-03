@@ -19,6 +19,7 @@
 #include <system_error>
 
 #include "gemm_conformance_cases.hpp"
+#include "ops_conformance.hpp"
 #include "vendor_modules.hpp"
 #include "zethus/runtime/paths.hpp"
 
@@ -87,6 +88,75 @@ constexpr zethus_gemm_type_combo kExpectedCombos[] = {
   }
 ZT_CONFORMANCE_STATIC_CASES(ZT_CUDA_STATIC_CASE)
 ZT_CONFORMANCE_INT32_CASES(ZT_CUDA_STATIC_CASE)
+
+// The ABI operations: the shared static rules (what a descriptor must say to be accepted, refused or unsupported, and that a dead
+// context is an InvalidHandle), none of it needing a device.
+ZT_CONFORMANCE_OP_STATIC_CASES(ZT_CUDA_STATIC_CASE)
+
+// ---------------------------------------------------------------------------------------------- what the kernels cover
+
+// Answered statically: float32 and bfloat16 storage for activations and for vectors, in every combination, for every operation the
+// plugin answers. Float16 is not implemented and is refused by name, never converted; a request beyond 32-bit indexing is refused,
+// never split. (The same three checks the HIP plugin's static test makes.)
+ZT_TEST(cuda_ops, float32_and_bfloat16_are_accepted_in_every_combination) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
+  for (const zethus_op_kind kind : ::zethus::conformance::op_detail::kAllKinds) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      for (const DType aux : {DType::F32, DType::BF16}) {
+        zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
+        d.dtype = static_cast<zethus_dtype>(act);
+        if (d.aux_dtype != 0) d.aux_dtype = static_cast<zethus_dtype>(aux);
+        ::zethus::conformance::op_detail::expect_check(f, d, kOk, ::zethus::conformance::op_label(kind));
+      }
+    }
+  }
+  expect_no_vendor_module();
+}
+
+ZT_TEST(cuda_ops, float16_is_not_implemented_and_is_never_converted) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
+  const zethus_dtype f16 = static_cast<zethus_dtype>(DType::F16);
+  for (const zethus_op_kind kind : ::zethus::conformance::op_detail::kAllKinds) {
+    zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
+    d.dtype = f16;
+    ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "F16");
+    d = ::zethus::conformance::op_detail::valid_desc(kind);
+    if (d.aux_dtype != 0) {
+      d.aux_dtype = f16;
+      ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "F16");
+    }
+  }
+  expect_no_vendor_module();
+}
+
+ZT_TEST(cuda_ops, a_tensor_beyond_32_bit_indexing_is_refused_not_split) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
+  constexpr std::int64_t kMost = 0x7fffffff;  // 2^31 - 1 elements, the most a kernel indexes
+  zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_GELU_TANH);
+  d.rows = 1;
+  d.cols = kMost;
+  ::zethus::conformance::op_detail::expect_check(f, d, kOk, "GELU_TANH on 2^31 - 1 elements");
+  d.cols = kMost + 1;
+  ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, "GELU_TANH on 2^31 elements", "32 bits");
+  // The limit is on the largest tensor of the operation, not on the one the descriptor names.
+  d = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_HEADS_SPLIT);
+  d.rows = 1 << 16;
+  d.heads = 1 << 8;
+  d.head_dim = 1 << 8;  // x is 2^32 elements
+  ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, "HEADS_SPLIT on 2^32 elements", "32 bits");
+  expect_no_vendor_module();
+}
+
+// Attention and the tile-order operations have no CUDA kernel at all yet (the HIP plugin carries them as their own code objects): the plugin
+// says that by name, and the shared suite does not require them of it (their static cases belong to the attention and tile-order runners).
+ZT_TEST(cuda_ops, an_operation_with_no_cuda_kernel_says_so) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
+  for (const zethus_op_kind kind : {ZETHUS_OP_SCATTER_GATED, ZETHUS_OP_TILE_SCORES}) {
+    const zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
+    ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "no kernel");
+  }
+  expect_no_vendor_module();
+}
 
 // ------------------------------------------------------------------------------------------ the plugin itself
 
