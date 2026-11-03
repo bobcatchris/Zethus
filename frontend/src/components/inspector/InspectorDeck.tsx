@@ -71,6 +71,7 @@ import {
   sizePresetFor,
 } from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
+import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   CFG_REFUSAL,
   GUIDES_REFUSAL,
@@ -353,6 +354,10 @@ export function InspectorDeck({
 
   const [showAdvancedPrompt, setShowAdvancedPrompt] = useState(false);
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
+  // Z-387: how long the open rewrite has been waiting, and whether this session has run one before. Both are
+  // the Studio's own facts; the gateway's bounds are not, which is why no line here names one.
+  const [enhanceElapsedMs, setEnhanceElapsedMs] = useState(0);
+  const [enhanceFirstAttempt, setEnhanceFirstAttempt] = useState(true);
   const [enhanceMode, setEnhanceMode] = useState<"text" | "text_image">("text");
   const [enhanceError, setEnhanceError] = useState<string | null>(null);
   // The rewrite waits here until it is accepted (Z-159). It is deliberately not written into the prompt
@@ -379,6 +384,18 @@ export function InspectorDeck({
   // A rewrite of text the field no longer holds: the card says so, and the re-run control offers itself
   // instead of sitting there looking like it is still describing what is on screen (Z-161).
   const enhanceStale = draftIsStale(enhanceDraft, prompt);
+
+  // The wait's clock, running only while the call is open. Half-second ticks: the line prints whole seconds, so a
+  // one-second timer would sometimes sit a beat behind the number it just printed.
+  useEffect(() => {
+    if (!isEnhancingPrompt) {
+      setEnhanceElapsedMs(0);
+      return;
+    }
+    const started = Date.now();
+    const id = window.setInterval(() => setEnhanceElapsedMs(Date.now() - started), 500);
+    return () => window.clearInterval(id);
+  }, [isEnhancingPrompt]);
 
   const handleEnhance = async (enhanceModeChoice: "text" | "text_image") => {
     if (!prompt.trim() && enhanceModeChoice === "text") return;
@@ -409,6 +426,9 @@ export function InspectorDeck({
       // The button comes back whatever happened, including a throw from the call itself (Z-161): the only
       // thing that may leave it disabled is a call still in flight.
       setIsEnhancingPrompt(false);
+      // The first-click warning is spent once a click has run, whatever it returned (Z-387): it describes a
+      // cold load, and after one attempt the kernel cache is warm whether the answer was good or a 504.
+      setEnhanceFirstAttempt(false);
     }
   };
 
@@ -1065,6 +1085,19 @@ export function InspectorDeck({
                     Save prompt
                   </button>
                 </div>
+
+                {/* Z-387: a rewrite in flight says how long it has been open. A spinner alone was the whole
+                    defect - two minutes of a dead button is indistinguishable from a hang. */}
+                {isEnhancingPrompt && (
+                  <p className="deck-note" role="status" data-enhance-wait>
+                    {enhanceWaitText(enhanceElapsedMs, enhanceFirstAttempt)}
+                  </p>
+                )}
+                {!isEnhancingPrompt && firstUseWarning(enhanceFirstAttempt) !== null && (
+                  <p className="deck-note" data-enhance-first-use>
+                    {firstUseWarning(enhanceFirstAttempt)}
+                  </p>
+                )}
 
                 {savePromptStatus && (
                   <p className="deck-note" style={{ color: "var(--accent, #10b981)" }}>
