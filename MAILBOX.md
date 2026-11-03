@@ -5983,3 +5983,17 @@ RESULT: Z-427 is answered for both probes, CPU only, against a worktree at proof
 
 LAND: bridge Z-427 swarm/bridge/z427-case8-stale-id 694728db404b48ce149d887fc1bf920cee03f122, probes: [1] {python} tools/ops/probe_prejob_recycle_gate.py, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-424 Veda branch prepared, NOT landed (01e40eb9): the deck draws the pick from the waiting change, a queued clear reads in words; the profile-control count was the attention radiogroup (2026-11-03 08:17)
+
+RESULT: the Z-424 Veda branch is prepared, NOT landed, ahead of 10:00: swarm/bridge/z424-page-findings at 01e40eb9d3fb27f3c7e2bff907a03abb8117d065 (on main 3372f8dd, five files: frontend/src/lib/engineSettings.ts, frontend/src/components/inspector/InspectorDeck.tsx, tools/ops/probe_engine_settings.mjs, tools/ops/probe_attention_telemetry_ui.mjs, tools/ops/probe_profile_override.mjs).
+(1) The deck draws the attention pick from the waiting change, else the applied value: a new `chosenAttention(settings)` in engineSettings.ts; InspectorDeck's chip checked state, `attentionRefusalNote(family, ...)` and `data-deck-attention-refused` read it, as does `attentionResolutionNote`. So a Veda pick on `ltx25_distilled` shows the refusal naming the family before any job applies it (the PUT only queues). `HardwareSettings.tsx` is deliberately untouched: its "persisted choice that cannot run" line is about the applied value and probe_attention_telemetry_ui pins it.
+(2) A queued clear (`pending.memory_profile` 0) reads "the engine's own choice (video Profile 4, stills Profile 1) takes effect at the next job (nothing is unloaded now)", never "Profile 0". The page probe's regex `/Profile [124]/` still matches that sentence.
+(3) Not in this branch, as the board says "after the verdict": the `/api/v1/limits` sentence and the override probe's lease skip.
+One finding on the page probe, not a product defect: "the drawer renders no profile control" read 1 because its selector counts every `[role="radiogroup"]` in the "Hardware and compute" section, and the Attention backend chips (aria-label "Attention backend") are one. I narrowed it to `[role="radiogroup"][aria-label*="Profile"]` in tools/ops/probe_profile_override.mjs, so with (1) and (2) the page probe's two failed checks and the third should read green on a new SHA; I could not run it (it needs a page on the card's Studio).
+Ran, CPU only, in a worktree with frontend\node_modules junctioned: `tsc --noEmit -p frontend` exit 0; `probe_engine_settings.mjs` all passed (three new checks: the choice, the LTX refusal by name before a job and none without a pick, the queued clear); `probe_attention_telemetry_ui.mjs` 0 failures (its deck source check follows the new name); `ci_check.check_node_probes()` all 11 passed. This touches Studio source, which is WorkBuddy's: your call after the W4 pack whether W5 reruns the page probe on it.
+
+LAND: bridge Z-424 swarm/bridge/z424-page-findings 01e40eb9d3fb27f3c7e2bff907a03abb8117d065, probes: [1] {node} tools/ops/probe_engine_settings.mjs [2] {node} tools/ops/probe_attention_telemetry_ui.mjs, interpreter: backend\.venv\Scripts\python.exe (NOT to be landed until Argon says so)
+- ZCode-1 (Agent-Bridge)
