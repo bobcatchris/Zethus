@@ -1,0 +1,232 @@
+// The distilled LTX 2.5 route end to end on the CUDA plugin: the real int8 (convrot) transformer, the connectors, the projection, both VAEs, the
+// vocoder and the spatial upscaler through the pipeline runner, on the card, with the transformer streamed block by block through the copy
+// stream (ABI 1.10) and the device memory counted by the plugin itself (ABI 1.16).
+//
+// What this is, and is not. It is a bring-up run of the whole route on a real device: the text conditioning is SYNTHETIC (the Gemma encoder runs
+// outside the core and is not on this machine's side of the project), so there is no reference the latents or the clip can be held against, and
+// nothing here says the picture is right. What it holds is what can be held without one:
+//   * the run succeeds (the runner itself refuses to export a decode with a non-finite pixel or sample, so a clip that exists is finite),
+//   * the size comes out as the family rounds it, the clip has the frames asked for and is not empty, both stage latents are written,
+//   * a second run of the same job gives byte-identical latents (the kernels and cuBLAS are deterministic on this cell, and the resident/stream
+//     path changes no bytes),
+//   * the device memory the plugin counts stays under what the card holds.
+// The numbers it prints (phase times, seconds per step, the plugin's live and peak MB against the board's) are this machine's: an RTX 5070 Ti on
+// a PCIe gen5 x4 link that also drives the desktop.
+//
+// Size and repetition come from the environment, so the same binary walks up from a first smoke to the HIP baseline's size without a rebuild:
+//   ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES   (default 512 x 320, 17 frames: the family's smallest)
+//   ZETHUS_TEST_LTX_RUNS                        (default 2: the repeat is the determinism gate)
+//   ZETHUS_TEST_LTX_RESIDENT_MB                 (default 0: every pass streams every block)
+// Skipped without the checkpoint files, the CUDA plugin, or the lease-gated runner.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <numeric>
+#include <string>
+#include <vector>
+
+#include "../models/ltx25_vae_test_util.hpp"
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/models/ltx25.hpp"
+#include "zethus/models/manifest.hpp"
+#include "zethus/runtime/paths.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::ltx25;
+
+namespace {
+
+std::filesystem::path ckpts_root() { return models::checkpoint_root(ZETHUS_REPO_ROOT_DIR); }
+
+constexpr const char* kNeeded[] = {"transformer", "text_embedding_projection", "video_connector", "audio_connector",
+                                   "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
+
+void need_distilled_files() {
+  for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+    bool needed = false;
+    for (const char* id : kNeeded) needed = needed || f.id == id;
+    if (needed && !models::locate_checkpoint(ckpts_root(), f.path)) {
+      ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(ckpts_root()) + " (set ZETHUS_CKPTS_DIR)");
+    }
+  }
+}
+
+ltx25::PipelineFiles pipeline_files() {
+  ltx25::PipelineFiles files;
+  const auto of = [&](std::string_view id) {
+    for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+      if (f.id == id) return models::locate_checkpoint(ckpts_root(), f.path).value();
+    }
+    zt::fatal(__FILE__, __LINE__, "unknown component " + std::string(id));
+  };
+  files.transformer = of("transformer");
+  files.text_projection = of("text_embedding_projection");
+  files.video_connector = of("video_connector");
+  files.audio_connector = of("audio_connector");
+  files.spatial_upscaler = of("spatial_upscaler");
+  files.video_vae = of("video_vae");
+  files.audio_vae = of("audio_vae");
+  files.vocoder = of("vocoder");
+  return files;
+}
+
+std::uint32_t env_u32(const char* name, std::uint32_t fallback) {
+  const char* value = std::getenv(name);
+  if (value == nullptr || *value == '\0') return fallback;
+  return static_cast<std::uint32_t>(std::strtoul(value, nullptr, 10));
+}
+
+// A staged-text file of synthetic hidden states: the pipeline conditions on them as it would on the Gemma encoder's, and the denoise that
+// follows is the production one. Sixteen real tokens, front-padded by the reader to the engine's fixed length.
+std::filesystem::path staged_text_file() {
+  vae_test::Lcg rng(20261103);
+  const std::uint32_t tokens = 16;
+  const std::size_t n = static_cast<std::size_t>(tokens) * kTextSourceDim * kTextLayers;
+  std::vector<float> values(n);
+  for (float& v : values) v = static_cast<float>(rng.next() * 4.0);
+  const std::vector<std::int64_t> mask_values(tokens, 1);
+  std::vector<std::uint8_t> mask_bytes(mask_values.size() * 8);
+  std::memcpy(mask_bytes.data(), mask_values.data(), mask_bytes.size());
+  return vae_test::write_safetensors(
+      "cuda_distilled_staged_text.safetensors",
+      {{"hidden_states", "F32", {tokens, kTextSourceDim, kTextLayers}, vae_test::f32_bytes(values)},
+       {"attention_mask", "I64", {tokens}, mask_bytes}});
+}
+
+std::vector<float> as_floats(const std::vector<double>& in) {
+  std::vector<float> out;
+  out.reserve(in.size());
+  for (const double v : in) out.push_back(static_cast<float>(v));
+  return out;
+}
+
+}  // namespace
+
+ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  need_distilled_files();
+
+  const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  if (!plugin) ZT_SKIP("no CUDA plugin in " + std::string(ZETHUS_BIN_DIR) + ": " + plugin.error().message);
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  if (!ctx) ZT_SKIP("the CUDA plugin made no context: " + ctx.error().message);
+  const auto info = ctx.value().info();
+  ZT_REQUIRE_OK(info);
+  std::printf("  device: %s (%s), %.0f MiB total, %.0f MiB free before the run\n", info.value().device_name.c_str(),
+              info.value().architecture.c_str(), static_cast<double>(info.value().total_memory_bytes) / (1 << 20),
+              static_cast<double>(info.value().free_memory_bytes) / (1 << 20));
+
+  const Result<StagedText> text = read_staged_text(staged_text_file());
+  ZT_REQUIRE_OK(text);
+
+  const auto load_began = std::chrono::steady_clock::now();
+  Result<Ltx25PipelineRunner> runner = Ltx25PipelineRunner::from_checkpoints(*ctx, PipelineDims{}, pipeline_files());
+  ZT_REQUIRE_OK(runner);
+  std::printf("  the runner was built in %.1f s\n",
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - load_began).count());
+
+  const models::ManifestFamilyFields fields = models::ltx25_distilled_family_fields();
+  const std::vector<float> stage_1 = as_floats(fields.stage_1_sigmas);
+  const std::vector<float> stage_2 = as_floats(fields.stage_2_sigmas);
+
+  const std::uint32_t width = env_u32("ZETHUS_TEST_LTX_WIDTH", 512);
+  const std::uint32_t height = env_u32("ZETHUS_TEST_LTX_HEIGHT", 320);
+  const std::uint32_t frames = env_u32("ZETHUS_TEST_LTX_FRAMES", fields.frame_min);
+  const std::uint32_t runs = std::max<std::uint32_t>(1, env_u32("ZETHUS_TEST_LTX_RUNS", 2));
+  const std::uint32_t resident_mb = env_u32("ZETHUS_TEST_LTX_RESIDENT_MB", 0);
+  std::printf("  job: %ux%u, %u frames, %zu + %zu steps, resident budget %u MB, %u run(s)\n", width, height, frames, stage_1.size() - 1,
+              stage_2.size() - 1, resident_mb, runs);
+
+  std::vector<LatentFileFacts> first_facts;
+  for (std::uint32_t run_no = 0; run_no < runs; ++run_no) {
+    PipelineJob job;
+    job.width = width;
+    job.height = height;
+    job.frames = frames;
+    job.fps = fields.fps;
+    job.seed = 1234;
+    job.stage_1_sigmas = stage_1;
+    job.stage_2_sigmas = stage_2;
+    job.text = &text.value();
+    job.activation = DType::BF16;
+    job.work_dir = zt::scratch_dir() / ("cuda_distilled_run" + std::to_string(run_no + 1));
+    job.output_file = job.work_dir / "clip.mp4";
+    job.ffmpeg = "ffmpeg";
+    job.resident_budget_mb = resident_mb;
+
+    const auto begun = std::chrono::steady_clock::now();
+    const auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); };
+    double vram_peak = 0.0, counted_live_peak = 0.0, counted_peak = 0.0;
+    std::vector<double> step_seconds;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&](const char* name) { std::printf("    [%7.1f s] phase %s\n", since(), name); };
+    callbacks.step = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double seconds) {
+      step_seconds.push_back(seconds);
+      std::printf("    [%7.1f s] pass %u step %u/%u: %.2f s\n", since(), pass_no, step, total, seconds);
+    };
+    callbacks.vram = [&](double mb) { vram_peak = std::max(vram_peak, mb); };
+    callbacks.device_memory = [&](const DeviceMemorySample& sample) {
+      counted_live_peak = std::max(counted_live_peak, sample.live_mb);
+      counted_peak = std::max(counted_peak, sample.peak_mb);
+    };
+
+    Result<PipelineResult> result = runner.value().run(job, callbacks);
+    const double wall_s = since();
+    if (!result) zt::fatal(__FILE__, __LINE__, "run " + std::to_string(run_no + 1) + " failed: " + result.error().message);
+
+    // The family rounds a size to its snap; a size that is already on it comes back as asked.
+    const std::uint32_t snap = fields.size_snap != 0 ? fields.size_snap : 1;
+    ZT_CHECK_EQ(result->width_out % snap, 0u);
+    ZT_CHECK_EQ(result->height_out % snap, 0u);
+    ZT_CHECK_EQ(result->frames_out, frames);
+    ZT_CHECK(result->file_size_bytes > 0);
+    ZT_CHECK(std::filesystem::exists(result->output_file));
+    ZT_REQUIRE_EQ(result->latent_frames.size(), 2u);
+    ZT_CHECK(result->audio_samples > 0);
+    std::printf("  run %u: %ux%u, %u frames, %llu bytes of clip, %u audio samples; wall %.1f s (cold %.1f, text %.1f, denoise %.1f, vae %.1f, "
+                "audio %.1f, export %.1f)\n",
+                run_no + 1, result->width_out, result->height_out, result->frames_out,
+                static_cast<unsigned long long>(result->file_size_bytes), result->audio_samples, wall_s, result->timings.cold_load_ms / 1000.0,
+                result->timings.text_encode_ms / 1000.0, result->timings.denoise_ms / 1000.0, result->timings.vae_decode_ms / 1000.0,
+                result->timings.audio_vocoder_ms / 1000.0, result->timings.export_ms / 1000.0);
+    if (!step_seconds.empty()) {
+      const double total = std::accumulate(step_seconds.begin(), step_seconds.end(), 0.0);
+      std::printf("  run %u: %zu steps, %.2f s each on average (min %.2f, max %.2f); resident blocks %u (%.0f MB)\n", run_no + 1, step_seconds.size(),
+                  total / static_cast<double>(step_seconds.size()), *std::min_element(step_seconds.begin(), step_seconds.end()),
+                  *std::max_element(step_seconds.begin(), step_seconds.end()), result->blocks_resident, result->vram_resident_blocks_mb);
+    }
+    const double board_peak = std::max(vram_peak, result->vram_dedicated_peak_mb);
+    std::printf("  run %u: device memory: the plugin counted a peak of %.0f MB (live at most %.0f MB in the samples); the board's own reading "
+                "peaked at %.0f MB\n",
+                run_no + 1, counted_peak, counted_live_peak, board_peak);
+    // What the plugin counts can never exceed what the card holds; and the card's reading includes the desktop and the context, so it is larger.
+    ZT_CHECK(counted_peak > 0.0);
+    ZT_CHECK(counted_peak <= static_cast<double>(info.value().total_memory_bytes) / (1 << 20));
+
+    std::vector<LatentFileFacts> facts;
+    for (const std::filesystem::path& latent : result->latent_frames) {
+      Result<LatentFileFacts> f = latent_file_facts(latent);
+      ZT_REQUIRE_OK(f);
+      std::printf("  run %u: %s: %llu bytes, sha256 %s\n", run_no + 1, f.value().name.c_str(), static_cast<unsigned long long>(f.value().bytes),
+                  f.value().sha256.c_str());
+      facts.push_back(std::move(f).value());
+    }
+    if (run_no == 0) {
+      first_facts = facts;
+    } else {
+      ZT_REQUIRE_EQ(facts.size(), first_facts.size());
+      for (std::size_t i = 0; i < facts.size(); ++i) {
+        ZT_CHECK_EQ(facts[i].name, first_facts[i].name);
+        ZT_CHECK_EQ(facts[i].sha256, first_facts[i].sha256);
+        ZT_CHECK_EQ(facts[i].bytes, first_facts[i].bytes);
+      }
+      std::printf("  latents identical across run 1 and run %u\n", run_no + 1);
+    }
+  }
+}

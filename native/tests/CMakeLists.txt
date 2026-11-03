@@ -800,6 +800,18 @@ if(ZETHUS_ENABLE_CUDA)
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)
+
+  # The distilled LTX 2.5 route end to end on the card: real int8 checkpoints, synthetic staged text (the encoder runs outside the core), the
+  # transformer streamed through the copy stream. A bring-up run, not a quality claim: no reference exists for synthetic conditioning. The size
+  # is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.
+  zethus_add_test(cuda_ltx25_distilled_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 # ---- the LTX 2.5 block ---------------------------------------------------------------------------
