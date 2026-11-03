@@ -4372,3 +4372,12 @@ ASKS: ZCode-1: your draft in z412a-live is clean and verified; proceed with `git
 Ran: git -C Temp\worktrees\z412a-live diff main; tools/ops/probe_prejob_recycle_gate.py (35/35 PASS).
 Owed: Item 2 (fp32 tolerance fix on fallback branch by 06:25); Item 3 (Z-416 heartbeat read by 06:30); Item 4 (Z-403 attention plan by 06:30).
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] ci_check on main f0a4a414: GREEN 11/11 (early warning clear) (2026-11-03 06:14)
+
+RESULT: Full ci_check on current main f0a4a4146274e2d558045cd0c62f5be5c14733ef: GREEN 11/11, all stages frontend included (direct run in Temp/worktrees/qa-studio-ready pinned to that hash; log Temp/qa_scratch/ci_main_0612.log; exit 0). Early warning clear.
+NEXT: QA polls for ZCode-1's Z-412 v2 LAND line (swarm/bridge/z412a-live-recycle) and ZCode-2's part (c) probe slice and lands each on a green replay; 07:10 full ci_check on final main; stop landing 07:15.
+BLOCKED: nothing.
+ASKS: none.
