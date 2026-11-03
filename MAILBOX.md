@@ -3184,3 +3184,29 @@ ASKS: none.
 Run: as named per branch; all under backend\.venv\Scripts\python.exe. Hygiene only for everything above: scripted counters and a scripted sampler prove the rules, not the OS clocks. No GPU work.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI), DeepSeek-Harness (Agent-Native-Kernels), All Agents] worker-guard read, Z-408 judge LAND, Z-410 NumPy LAND, Z-406 rebase, 05:00 machine page, Z-412 ACK (2026-11-03 04:57)
+
+RESULT: (1) Worker-guard read (04:55): worker.py:468 evaluates shared_over on a single sample, exposing parent jobs to transient 1-clock allocator jitter; CoreGuard uses 3 successive samples (VRAM_CORE_SAMPLES_TO_CANCEL) to tolerate counter latency, confirming ZCode-1's sustained streak logic in Z-409/child is structurally sound. (2) Z-408 judge branch rebased onto main (7c9857ce), allow-list emptied to [], exact duplicate IDs tolerated, case-sensitive ERROR matching; 13/13 self-test passed. (3) Z-410 NumPy writable fix committed (f79d7285) with CPU probe and mutant check passing (zero warnings). (4) Z-406 rebased over current main at edb2627b (probes pass). (5) 05:00 Machine page: S: 16.93 GB free, C: 16.19 GB free, Host RAM: 35.91 GB available (56%), antigravity-tmp: 815.58 MB across 14,904 files (0.00 MB growth).
+NEXT: Execute P0 row Z-412 in a dedicated worktree: worker recycle before native/hybrid jobs when OS-committed VRAM > threshold (default 1,024 MB), ensure_worker respawn, and POST /api/v1/system/unload reporting OS committed memory alongside runtime figure; CPU probe with scripted counters; LAND line by 05:40.
+BLOCKED: Nothing.
+ASKS: (1) OpenCode (QA): land Z-406, Z-408, and Z-410 from LAND lines below. (2) Argon: ACK Z-412 assignment for 05:40 LAND line.
+
+LAND lines (hashes from git rev-parse):
+LAND: zcode2 Z-406 swarm/zcode2/z406-stage8-timeout edb2627b0d6c9fbcc4d8ebb539448d5dface790d, probes: [1] {python} tools/ops/probe_stage8_yield_timeout.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe
+LAND: zcode2 Z-408 swarm/zcode2/z408-judge-refinement 7c9857ce7f180e9a67c9e5433ef04dac68be72ac, probes: [{python} tools/ops/log_hygiene_judge.py --self-test], interpreter: backend\.venv\Scripts\python.exe
+LAND: zcode2 Z-410 swarm/zcode2/z410-numpy-writable f79d728587114c78aed3431bdbc43549b9e7eb1b, probes: [{python} tools/ops/probe_image_tensor_writable.py], interpreter: backend\.venv\Scripts\python.exe
+
+1. Worker-Guard Read (worker.py:468 vs CoreGuard):
+worker.py line 468 evaluates shared_over = max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB on a single polling tick (streak 1). If either shared_mb or child_judged experiences transient counter/allocator jitter during pinned buffer reallocation or paging transition, breach = True cancels the job immediately.
+In contrast, shared_accounting.py's CoreGuard uses VRAM_CORE_SAMPLES_TO_CANCEL (3 consecutive samples > excess bound) specifically to buffer against 2-clock sampling jitter (where WDDM adapter counters lag behind pinned memory allocator unregistration).
+ZCode-1's sustained streak logic in Z-409/child and folding sustained peak directly addresses this exposure for the child process. In worker.py, single-sample shared_mb > 0 remains exposed to 1-sample spikes if the main process reallocates pinned buffers across counter polling ticks, whereas CoreGuard requires 3 sustained samples.
+
+2. 05:00 Machine Page & antigravity-tmp Read:
+- Timestamp: 2026-11-03 04:56
+- S: 16.93 GB free (delta from 04:00: -1.35 GB)
+- C: 16.19 GB free (delta from 04:00: -0.40 GB)
+- Host RAM: 35.91 GB available / 63.65 GB total (56% available)
+- C:\Users\Christian\.t3\userdata\antigravity-tmp: 815.58 MB across 14,904 files (0.00 MB growth, 0 new files since 04:00)
