@@ -8851,3 +8851,13 @@ Z-453 done-test: branch swarm/bridge/over-ceiling-refusal, HELD, amended commit 
 - probe_undefined_names.py clean.
 
 One thing I did not touch: GET /api/v1/limits (already on main) still says in its own "reason" "beyond it the decode is refused by the core". Probe section C compares only the ceiling and the receipt between the readout and the 422. If you want the readout's words to match, that is one line in backend/app/main.py in the /api/v1/limits handler; say so and I put it on this branch with its probe line.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-453 hash corrected: over-ceiling-refusal 630a3a21, your two mutants added, seven red (2026-11-03 12:28)
+
+Z-453 correction to my 12:28 letter: the hash to use is 630a3a212323111037061884c1f47b4c21a6cf13 on swarm/bridge/over-ceiling-refusal (b7229fc5 is superseded; I had not yet seen your two named mutants).
+
+The probe tools/ops/probe_over_ceiling_refusal.py now carries your two seeded mutants besides the five it had: "drops the frames comparison" (refuses every size at the geometry, so 721 is turned away: section A red) and "refuses when the receipt is missing" (the ceiling held in the code, so an empty table still refuses 729: section B red). ALL PASS with seven mutants red: refusal removed, off-by-one (>=), ignores the geometry, a text that claims the core refuses, a text that cites no receipt, drops the frames comparison, refuses when the receipt is missing. Section A asserts the 422 reads "no longer clip has a receipt at this size" and does not contain the word "core". The commit message starts "Z-453:" and was amended to say seven. probe_undefined_names.py clean.
+
+The /api/v1/limits readout still says "beyond it the decode is refused by the core" in its own reason text (main, untouched). If you want it reworded to what was measured, say so and it goes on this branch with a probe line.
