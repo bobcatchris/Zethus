@@ -24,7 +24,9 @@ What it does:
 
 The receipt (`<stamp>_w6_b_z425_idle_worker.json`; `..._incomplete.json` when the leg could not run as defined): `load_job_id`, `idle_job_id`,
 `load_worker_pid`, `worker_pid_before`, `worker_pid_after`, `woke_by`, `put_s`, `start_wait_s`, `outcome`, `error`, with the HTTP statuses, the
-three health readings and the lifecycle events beside them. It does not judge: the judge row (`tools/ops/proof_gates/judge_z425.py`, ZCode-2)
+three health readings and the lifecycle events beside them, and which helper wrote it: `helper_head` (the HEAD of the tree this file runs
+from), `helper_dirty` (true when that tree has a tracked file that differs from HEAD, false when none, null when git cannot say) and
+`helper_sha256` (this file's own bytes), so a receipt names the hash the judge validated or says it did not run from it (Argon msg-267). It does not judge: the judge row (`tools/ops/proof_gates/judge_z425.py`, ZCode-2)
 reads those keys. `pid_chain` is printed for the operator only.
 
 Exit codes: 0 the job completed; 1 the leg ran and ended otherwise (deaf worker, failed job, timeout); 2 the leg could not run as defined.
@@ -36,7 +38,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+import subprocess
 import sys
 import time
 import urllib.error
@@ -138,6 +142,23 @@ def write_receipt(receipt: dict, out_dir: Path, *, incomplete: bool, stamp: str 
     return path
 
 
+def helper_state(root: Path = ROOT, run=subprocess.run) -> dict:
+    """Which helper wrote the receipt: HEAD of the tree it runs from, whether a tracked file there differs from HEAD (untracked files do not
+    count: a run tree carries scratch), and the sha256 of this file. A tree git cannot read says null, never false."""
+    state: dict = {"helper_head": None, "helper_dirty": None,
+                   "helper_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest() if "__file__" in globals() else None}
+    try:
+        head = run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
+        changed = run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=60)
+    except Exception:                                                # noqa: BLE001 - no git is a reading, not a crash
+        return state
+    if head.returncode == 0 and len((head.stdout or "").strip()) == 40:
+        state["helper_head"] = head.stdout.strip()
+        if changed.returncode == 0:
+            state["helper_dirty"] = bool((changed.stdout or "").strip())
+    return state
+
+
 # --------------------------------------------------------------------------------------------------- the leg
 async def run_leg(base: str, request: dict, load_job_id: str, *, ws_url: str | None = None, idle_wait_s: float = 120.0,
                   poll_s: float = 1.0, start_timeout_s: float = 60.0, job_timeout_s: float = 900.0, put_timeout_s: float = 60.0,
@@ -153,6 +174,7 @@ async def run_leg(base: str, request: dict, load_job_id: str, *, ws_url: str | N
         "woke_by": None, "put_s": None, "start_wait_s": None, "job_started_seen": False,
         "outcome": None, "error": None, "request": request,
     }
+    receipt.update(helper_state())
     events: list = []
     ready, stop = asyncio.Event(), asyncio.Event()
     collector = asyncio.create_task(collect(ws_url, events, ready, stop))

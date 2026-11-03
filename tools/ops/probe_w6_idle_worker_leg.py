@@ -16,6 +16,8 @@ What this proves (CPU):
      after != before is false; the job still completes (the judge row decides, not the helper)
   D  a PUT that answers 503: no POST is sent, `woke_by` null, `outcome` `put_failed_http_503`, exit 2, the file is named `_incomplete`
   E  not the leg: a stack that is not idle with a live worker reads exit 2 and sends nothing; a worker that never exits reads exit 2 and sends nothing
+  G  the receipt names its helper: `helper_head` is the 40-character HEAD of the tree it runs from, `helper_dirty` is false on a clean tree, true when a
+     tracked file differs from HEAD, false again with only an untracked file, null (never false) when git cannot say, and `helper_sha256` is the file's own
   F  mutants turn it red: the start wait taken from the PUT's send (A), the replacement pid read from the pre-PUT health (A), no cancel after the
      deaf stop (B), `after != before` always true (C), the PUT's status ignored and the POST sent anyway (D)
 
@@ -339,6 +341,34 @@ def section_e(mod, scratch, quiet=False) -> bool:
     return bool(ok)
 
 
+def section_g(mod, scratch, quiet=False) -> bool:
+    import subprocess
+    repo = scratch / f"repo_{time.time_ns()}"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+    git("init", "-q")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    git("add", "a.txt")
+    git("-c", "user.email=p@example.invalid", "-c", "user.name=probe", "commit", "-q", "-m", "first")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    clean = mod.helper_state(repo)
+    ok = check(clean["helper_head"] == head and len(head) == 40 and clean["helper_dirty"] is False,
+               "G. a clean tree: helper_head is its 40-character HEAD and helper_dirty is false", str(clean)[:90], quiet)
+    (repo / "scratch.bin").write_text("x", encoding="utf-8")
+    ok &= check(mod.helper_state(repo)["helper_dirty"] is False, "G. an untracked file does not make the tree dirty (a run tree carries scratch)", "", quiet)
+    (repo / "a.txt").write_text("two\n", encoding="utf-8")
+    dirty = mod.helper_state(repo)
+    ok &= check(dirty["helper_dirty"] is True and dirty["helper_head"] == head, "G. a tracked file that differs from HEAD makes it dirty, HEAD unchanged", str(dirty)[:90], quiet)
+    nogit = mod.helper_state(scratch / "not_a_repo_at_all")
+    ok &= check(nogit["helper_head"] is None and nogit["helper_dirty"] is None, "G. a folder git cannot read says null, never false", str(nogit)[:90], quiet)
+    own = mod.helper_state()
+    ok &= check(own["helper_sha256"] and len(own["helper_sha256"]) == 64, "G. the helper's own sha256 is recorded", str(own["helper_sha256"])[:16], quiet)
+    r = drive(mod, Scenario(), scratch)["receipt"]
+    ok &= check(isinstance(r.get("helper_head"), str) and len(r["helper_head"]) == 40 and isinstance(r.get("helper_dirty"), bool) and r.get("helper_sha256"),
+                "G. a receipt written through main() carries helper_head, helper_dirty and helper_sha256", f"{str(r.get('helper_head'))[:12]}, dirty {r.get('helper_dirty')}", quiet)
+    return bool(ok)
+
+
 def mutate(old: str, new: str) -> types.ModuleType:
     assert SOURCE.count(old) == 1, (SOURCE.count(old), old[:60])
     return module_from(SOURCE.replace(old, new), "w6_idle_worker_leg_mutant")
@@ -355,6 +385,7 @@ try:
     section_c(real, scratch)
     section_d(real, scratch)
     section_e(real, scratch)
+    section_g(real, scratch)
 
     print("-- mutants: each must turn its section red --")
     m1 = mutate("receipt[\"start_wait_s\"] = start_wait\n", "receipt[\"start_wait_s\"] = round(started[\"_t\"] - t_put_send, 3) if started is not None else start_wait\n")
@@ -369,6 +400,12 @@ try:
     check(not section_c(m4, scratch, quiet=True), "F. MUTANT [after != before always true] turns C red")
     m5 = mutate("if not 200 <= put_status < 300:", "if False:")
     check(not section_d(m5, scratch, quiet=True), "F. MUTANT [the PUT's status ignored, the POST sent anyway] turns D red")
+    m6 = mutate("state[\"helper_dirty\"] = bool((changed.stdout or \"\").strip())", "state[\"helper_dirty\"] = False")
+    check(not section_g(m6, scratch, quiet=True), "F. MUTANT [helper_dirty always false] turns G red")
+    m7 = mutate("state[\"helper_head\"] = head.stdout.strip()", "state[\"helper_head\"] = None")
+    check(not section_g(m7, scratch, quiet=True), "F. MUTANT [helper_head not recorded] turns G red")
+    m8 = mutate("\"--porcelain\", \"--untracked-files=no\"", "\"--porcelain\"")
+    check(not section_g(m8, scratch, quiet=True), "F. MUTANT [untracked files counted as dirty] turns G red")
 finally:
     shutil.rmtree(scratch, ignore_errors=True)
     if scratch_parent.is_dir() and not any(scratch_parent.iterdir()):
