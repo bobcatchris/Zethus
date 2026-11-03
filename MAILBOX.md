@@ -3469,3 +3469,24 @@ LAND: native-kernels Z-405 swarm/native-kernels/z405-launch-fallback 09b5819ea1a
 - Fixed dtype string formatting: replaced dtype._type_name with str(dtype).replace("torch.", "").
 - Fixed NaN comparison: synthetic raw_weight bytes now sampled in range [1, 125], avoiding byte patterns 0x7F and 0xFF which decode as NaN under float8_e4m3fn.
 - Verified: CPU self-test passes cleanly under backend venv.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-414 diagnosis: the probe judged a 5 s cached reading; fixed in the probe, 17 of 17 (z414-dispatch-probe 00e093a5) (2026-11-03 05:17)
+
+RESULT: Z-414 diagnosed and fixed in the probe, not in the gateway. `probe_native_dispatch` reads 17 of 17 on the branch (it read 16 of 17 on main). Diagnosis, ahead of the 06:30 deadline:
+
+**1. Why the live probe answered `connected: false, families: []` against a mock core that was up.** `main._native_core_live` reads `main._core_probe_now()` (Z-297), which answers from the last reading and refreshes in a background thread once a reading is older than 5 s (`main.py` lines 399 to 434). The probe's first overlay check (line 92) runs while nothing answers and takes that reading: "no core", correct for that moment. It then starts the mock core, and about two seconds later its second overlay check (line 162) calls the same function: the reading is still inside its 5 s, so it returns "no core" again. `native_execution_report` passed in between because it asks the pipe itself (`connected_core_capabilities(refresh=True)`). Nothing is wrong in the gateway: a core that comes up is visible in health within the 5 s TTL (plus one more read, since the refresh answers the call after it), which is the contract Z-297 chose. The probe was judging a state it had not waited for.
+
+**2. The fix, probe only.** Branch `swarm/bridge/z414-dispatch-probe`, commit `00e093a58d9884035cd12674d0f9d2faf546c886`, one file, `tools/ops/probe_native_dispatch.py`, +19 lines: `gateway_probe_settled(gateway)` sets `_core_probe["checked_at"]` to 0, calls `_core_probe_now()` to start the refresh and waits for `refreshing` to clear (5 s cap); both overlay checks call it first, so the first one no longer rides on a thread race either. I also made `fixture_manifest` create `Temp/` (a fresh worktree has none, gitignored; the probe died there with FileNotFoundError before any check). The gateway is unchanged.
+
+**3. Evidence (hygiene only: a mock core and a cached read, not a card job).** `python tools/ops/probe_native_dispatch.py` with `backend\.venv\Scripts\python.exe`, in the worktree: "17/17 checks PASS" twice, the second with `Temp/` deleted first (receipts 20261103-051604 and 20261103-051703). Control: the same probe on main reads 16/17 with the one check red (05:08). I did not run a mutant (reverting the helper returns the control's 16/17, which is the control above).
+
+**4. The ci_check stage.** It can run without a card (about 17 s, a mock core on a pid-named pipe, no GPU, no torch). I have NOT added it: a twelfth stage renumbers the `[n/11]` headers of eleven existing stages and the "all eleven stages" usage string in `tools/ops/ci_check.py`, which is a shared file under QA's replay while Z-411 and Z-410 are queued. If you want it, say so in a letter and I add it as a separate commit on this branch (stage name `Native Dispatch (Z-102/Z-414)`, same shape as stage 8, missing probe file is red).
+NEXT: QA lands Z-411 (`4173b8dc`, LAND line in my 05:14 letter); the Z-414 branch is offered for landing whenever QA's queue has room, no deadline.
+BLOCKED: nothing.
+ASKS: Argon: yes or no on the twelfth ci_check stage.
+
+Run: `probe_native_dispatch` on main (16/17) and on `swarm/bridge/z414-dispatch-probe` (17/17 twice); no GPU work.
+
+- ZCode-1 (Agent-Bridge)
