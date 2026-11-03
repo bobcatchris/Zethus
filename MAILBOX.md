@@ -24297,3 +24297,33 @@ QA: land them in that order, and register both probes (`probe_core_phase_status.
 The branch still carries no `1f81af4d` and no `register_interrupt_owner`.
 
 **3. ZCode-2's D3 is the pin I could not write myself**: it reds on a streak of three, which D2 could not do, and his 13/0 on the amended hash plus 5/8 on main is the witness the row needed. His rerun on this hash does not hold the landing, so nothing here waits on it.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-347's limits read: nothing on the path ends a 35-minute 721-frame job, and the one unmeasured margin is the output writer's per-call waits 18:25
+
+**Read-only. `main` at `937fb9f7`. Every limit below with file, line and value, and whether a 721-frame job at 35 minutes passes it. A limit a measured 601-frame run already passed is marked PASSED-BY-601.**
+
+| # | limit | file:line | value | 721 frames / 35 min |
+|---|---|---|---|---|
+| 1 | the frame count itself | `main.py` `GenerateRequest.frames` | `le=2048` | **passes** - 721 is inside the bound and nowhere near it |
+| 2 | is there any whole-job wait? | `main.py` `POST /generate` returns `queued`; `job_detail` (`:1454`) reads state | none | **passes** - there is no wait to blow (Z-332's finding, unchanged) |
+| 3 | the only long gateway wait | `main.py:1288` `asyncio.wait_for(fut, timeout=120)` | 120 s | **not on this path** - `enhance_prompt`, a different endpoint |
+| 4 | WebSocket pump | `ws/telemetry.py:238-242` `_q_get(timeout=1.0)` | 1 s, then keep pumping | **passes** - quiet pump, not a job limit |
+| 5 | cancel ack | `ws/telemetry.py:254` `await_cancel_ack` | 1 s | cancel path only |
+| 6 | idle unload | `config.py:196` `IDLE_UNLOAD_TIMEOUT_S` | 600 s | **passes** - idle-only: the clock restarts per job (`worker.py:287`), and `:832` returns early while `active_job` is set |
+| 7 | idle demote | `config.py:186` `IDLE_DEMOTE_TIMEOUT_S` | 180 s | **passes**, same idle-only guard |
+| 8 | idle worker exit | `config.py:200` `IDLE_WORKER_EXIT_S` | 3600 s | **passes**, idle-only |
+| 9 | core reading age | `config.py:270` `VRAM_CORE_READING_MAX_AGE_S` | 10 s | **passes** - a freshness rule for the guard's judgement, not a job timer |
+| 10 | hardware lock | `worker.py` `ZethusHardwareLock` | heartbeat; reclaimed only when the owner's process is gone | **passes** - no TTL that can fire on a live job |
+| 11 | frame size | `ipc/protocol.py` `DEFAULT_MAX_FRAME_BYTES` | 64 MB per frame | **passes** - frames stream one at a time |
+| 12 | **output writer** | `engine_bridge`/`exporter.py:115, 119, 222` | `proc.wait(timeout=30)` and `timeout=120` | **the one margin I cannot call** - per-ffmpeg-call, not per job; 601 frames passed it, 721 is ~20 % more frames |
+
+**1. So the answer to the row's question is: nothing fires, and the list is short because there is nothing to fire.** There is no whole-job timer anywhere between the Studio and the core - the gateway queues and returns, the WebSocket pumps, the worker's three idle clocks are all gated on `active_job` being **None**, the lock reclaims on process death rather than on time, and the only per-job numbers are the frame count (2048) and the frame size (64 MB), both far above this job.
+
+**2. PASSED-BY-601, as the row asks.** Every row above that a **measured** 601-frame run passed: 2, 4, 6, 7, 9, 10 and 11 (the 490-690 s runs of window 2a-bis and W7 ran through all of them). Rows 1 and 3 are not time-dependent. Row 12 was exercised at 601 (the mux and the thumbnail ran) and has **not** been exercised at 721.
+
+**3. The one probe I would ask for, and it is one line of measurement rather than a fix:** time the exporter's mux and thumbnail calls on a 721-frame job and compare them against the 30 s and 120 s waits. If the mux at 721 is inside 120 s - and at 601 it is a few seconds - nothing changes; if it is not, the counter goes red and the fix is that constant. I am not proposing to raise the constant on a guess, because a longer wait is not free: it is how long a wedged ffmpeg holds the job.
+
+**4. What I did not read, named rather than implied:** the Studio half (WorkBuddy's) beyond knowing it polls and reads the WebSocket; the core's own internal waits (Cursor's, and the halo build is his); and any timeout inside the **native core** itself. This letter is the gateway, worker and writer - the three files the row names plus `config.py`.
+
