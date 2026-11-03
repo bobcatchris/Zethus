@@ -45,7 +45,8 @@ def main() -> int:
 
     body_path = Path(args.body)
     body = body_path.read_text(encoding="utf-8")
-    if "### [" in body:
+    import re as _re
+    if _re.search(r"^### \[", body, _re.MULTILINE):
         print("refused: the body already carries a `### [` header; pass only the letter text", file=sys.stderr)
         return 2
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
