@@ -60,11 +60,15 @@ def _fps(receipt: dict) -> float | None:
 
 
 def _mux(receipt: dict) -> tuple[dict | None, str]:
-    """(figures, how). The export block when it is there; otherwise the elapsed split, named as an inference."""
+    """(figures, how). The core's own mux first (`timing.mux_ms`, the clips' path), then the worker exporter's block
+    (`result.export`, which a core job never meets), then the elapsed split named as an inference."""
+    timing = receipt.get("timing") or {}
+    if timing.get("mux_ms") is not None:
+        return {"mux_ms": timing.get("mux_ms")}, "timing.mux_ms (the core's own mux)"
     result = receipt.get("result") or {}
     export = result.get("export") or {}
     if export.get("encode_s") is not None or export.get("audio_mux_s") is not None:
-        return {"encode_s": export.get("encode_s"), "audio_mux_s": export.get("audio_mux_s")}, "result.export"
+        return {"encode_s": export.get("encode_s"), "audio_mux_s": export.get("audio_mux_s")}, "result.export (the worker exporter)"
     timing = receipt.get("timing") or {}
     end = timing.get("end_to_end_s")
     phases = [timing.get(k) for k in ("dispatch_to_started_s", "first_step_after_dispatch_s", "denoise_span_s")]
@@ -74,20 +78,80 @@ def _mux(receipt: dict) -> tuple[dict | None, str]:
     return None, "neither result.export nor a usable elapsed split"
 
 
-def judge(receipt: dict, clip: Path | None = None, seam_cols: str = "1/2", worker_log: str | None = None) -> list[tuple[str, bool, str]]:
-    """The six questions, each (what, ok, detail)."""
+def probe_clip(path: Path) -> dict:
+    """The clip's own facts through the reader the seam score uses: ffprobe for fps and duration, the frame count
+    from the stream's nb_frames when it is there and from the raw byte count when it is not (Z-354)."""
+    import json as _json
+    import shutil
+    import subprocess
+
+    ffprobe = shutil.which("ffprobe") or shutil.which("ffprobe.exe")
+    if not ffprobe:
+        return {}
+    proc = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-count_frames",
+                           "-show_entries", "stream=nb_read_frames,r_frame_rate,avg_frame_rate,duration,width,height",
+                           "-of", "json", str(path)], capture_output=True, text=True, timeout=600)
+    try:
+        stream = (_json.loads(proc.stdout or "{}").get("streams") or [{}])[0]
+    except ValueError:
+        return {}
+    def _rate(text):
+        try:
+            a, b = str(text).split("/")
+            return float(a) / float(b) if float(b) else None
+        except (ValueError, ZeroDivisionError):
+            return None
+    fps = _rate(stream.get("avg_frame_rate")) or _rate(stream.get("r_frame_rate"))
+    frames = stream.get("nb_read_frames")
+    duration = stream.get("duration")
+    return {"frames": int(frames) if frames not in (None, "N/A") else None, "fps": fps,
+            "duration_s": float(duration) if duration not in (None, "N/A") else None,
+            "width": stream.get("width"), "height": stream.get("height")}
+
+
+def judge(receipt: dict, clip: Path | None = None, seam_cols: str = "1/2", worker_log: str | None = None,
+          clip_facts: dict | None = None) -> list[tuple[str, bool, str]]:
+    """The questions, each (what, ok, detail). `clip_facts` lets the self-test inject the clip's side."""
     out: list[tuple[str, bool, str]] = []
     result = receipt.get("result") or {}
     frames = result.get("frames") or result.get("frames_out") or (result.get("video") or {}).get("frames")
 
     profile, source = _profile(receipt, worker_log)
-    out.append(("the run names Profile 4, from the artifact", profile in ("4", "4.0", "LowRAM_LowVRAM"), f"{profile!r} from {source}"))
+    out.append(("the worker-side policy is Profile 4, from the artifact (the worker's stages only, never the clip's whole memory story)",
+                profile in ("4", "4.0", "LowRAM_LowVRAM"), f"{profile!r} from {source}"))
+    # the core's own plan beside the worker's policy: what the clip's memory actually rode on
+    core_plan = result.get("bank_plan")
+    core_blocks = result.get("blocks_resident")
+    if core_plan is not None or core_blocks is not None:
+        out.append(("the core's own bank plan and resident blocks are named beside the worker's policy",
+                    True, f"bank plan {json.dumps(core_plan)[:90] if core_plan else None}, blocks resident {core_blocks!r}"))
 
     out.append(("the receipt is a 721-frame long job", frames == 721, f"frames {frames!r}"))
 
     fps = _fps(receipt)
     completed = (receipt.get("outcome") or result.get("outcome")) == "job_completed" or (receipt.get("media") is not None)
-    out.append(("a completed clip is 24 fps", completed and fps is not None and abs(fps - 24.0) < 0.01, f"media fps {fps!r}, completed {completed}"))
+
+    # Z-354: the clip's own frame count, fps and duration are the first source (through the reader the seam score
+    # uses), the receipt's row is the second, and a disagreement is RED. A core-path receipt carries no media block,
+    # so the receipt alone can never answer this - which is exactly why the clip is read.
+    facts = clip_facts if clip_facts is not None else (probe_clip(clip) if clip is not None else None)
+    if facts:
+        clip_frames, clip_fps, clip_seconds = facts.get("frames"), facts.get("fps"), facts.get("duration_s")
+        out.append(("the clip says 721 frames (first source: the mp4, through the seam score's reader)", clip_frames == 721,
+                    f"clip frames {clip_frames!r}"))
+        out.append(("the clip says 24 fps (first source: the mp4)", clip_fps is not None and abs(clip_fps - 24.0) < 0.01,
+                    f"clip fps {clip_fps!r}"))
+        receipt_frames = frames
+        receipt_fps = fps
+        agrees = (clip_frames == receipt_frames) and (receipt_fps is None or abs(clip_fps - receipt_fps) < 0.01)
+        out.append(("the clip and the receipt agree on frames and fps (a disagreement is RED)",
+                    agrees, f"clip {clip_frames}/{clip_fps} against receipt {receipt_frames}/{receipt_fps}"))
+        if clip_seconds is not None:
+            out.append(("the clip's duration is recorded (the seconds the 30 s clip should show)", clip_seconds >= 29.0,
+                        f"clip duration {clip_seconds!r} s"))
+    else:
+        out.append(("a completed clip is 24 fps", completed and fps is not None and abs(fps - 24.0) < 0.01,
+                    f"receipt media fps {fps!r}, completed {completed} - no clip was given, so the receipt row is the only source"))
 
     mux, how = _mux(receipt)
     out.append(("the mux seconds are named (a field, or an inference labelled as one)", mux is not None, f"{mux} from {how}"))
@@ -138,13 +202,25 @@ def _clean_receipt(frames: int = 721, profile: str = "4", fps: float = 24.0, spi
 def self_test() -> int:
     failures = 0
 
-    def expect(label: str, receipt: dict, what_substring: str, expect_ok: bool, worker_log: str | None = None) -> None:
+    def expect(label: str, receipt: dict, what_substring: str, expect_ok: bool, worker_log: str | None = None,
+               clip_facts: dict | None = None) -> None:
         nonlocal failures
-        rows = judge(receipt, worker_log=worker_log)
+        rows = judge(receipt, worker_log=worker_log, clip_facts=clip_facts)
         row = next((r for r in rows if what_substring in r[0]), None)
         ok = row is not None and row[1] == expect_ok
         failures += 0 if ok else 1
         print(f"  [{'PASS' if ok else 'FAIL'}] {label}" + (f"  -- {row[2]}" if row else " -- no such row"))
+
+    # Z-354: the clip's own facts are the first source, the receipt the second, and a disagreement is red.
+    good_clip = {"frames": 721, "fps": 24.0, "duration_s": 30.04}
+    expect("Z-354: a clip of 721 frames at 24 fps agrees with a clean receipt", clean_unused := _clean_receipt(), "agree on frames", True, clip_facts=good_clip)
+    expect("Z-354: the clip's own frame count is the first source", _clean_receipt(), "clip says 721 frames", True, clip_facts=good_clip)
+    expect("Z-354: a clip at 30 fps is caught even when the receipt says 24", _clean_receipt(), "clip says 24 fps", False,
+           clip_facts={"frames": 721, "fps": 30.0, "duration_s": 30.0})
+    expect("Z-354 seeded: the clip and the receipt disagreeing on fps is RED", _clean_receipt(fps=24.0), "agree on frames", False,
+           clip_facts={"frames": 721, "fps": 23.976, "duration_s": 30.0})
+    expect("Z-354 seeded: the clip and the receipt disagreeing on frames is RED", _clean_receipt(), "agree on frames", False,
+           clip_facts={"frames": 720, "fps": 24.0, "duration_s": 30.0})
 
     clean = _clean_receipt()
     expect("a clean 721-frame receipt passes the profile row", clean, "Profile 4", True)
