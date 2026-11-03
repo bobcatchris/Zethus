@@ -15,11 +15,13 @@
 //      Nothing in the rule is read from this run.
 //   b  bfloat16 at 721 frames at the pair's size, tiled only (the whole decode is refused: a tensor over the operations' element index): the tile list, the elements of
 //      every fed tile against the limit, the plugin's own peak of device memory against the decode phase's ceiling less the pin, the wall time, and that every pixel is finite.
-//   c  (Argon msg-188 2d; asked for by name, ZETHUS_PROBE_LEGS=c) a constant latent, every element 0.25, bfloat16 at 481 frames at the pair's size: the whole decode against the
-//      tiled decode at the split the chooser picks for the 721-frame clip of that size (the axis the clip runs) and at a columns split (two tiles, overlap 2). A constant field
-//      has no texture for a seam to hide in: with the plan's halo the tiled pixels are the whole decode's to rounding. Rule, named before the run: relative L2 <= 1e-6 on the
-//      two arms with the halo (the halo probe's random latents read 4.6e-9 at 481 frames); the whole decode must be finite and not flat, or there is nothing to compare. A third
-//      arm, the columns split with no halo, is the control and must read at least 1e-4: if it does not, the constant field cannot see a seam and the leg judged nothing.
+//   c  (Argon msg-188 2d; asked for by name, ZETHUS_PROBE_LEGS=c) a field that is the same at every latent frame (one seeded normal pattern over rows, columns and channels,
+//      repeated for every frame), bfloat16 at 481 frames at the pair's size: the whole decode against the tiled decode at the split the chooser picks for the 721-frame clip
+//      of that size (the axis the clip runs) and at a columns split (two tiles, overlap 2). The first form of this leg fed every element 0.25 and the real decoder returned
+//      exactly 0.0 for every pixel (step 0, 23:18, receipt 20261102-231834: whole decode range [0, 0], every arm 0 against 0, the control too), so a field that is constant in
+//      space judges nothing; a texture keeps the pixels non-flat. Rule, named before the run: relative L2 <= 1e-6 on the two arms with the halo (the halo probe's random
+//      latents read 4.6e-9 at 481 frames); the whole decode must be finite and not flat, or there is nothing to compare. A third arm, the columns split with no halo, is the
+//      control and must read at least 1e-4: if it does not, the field cannot see a seam and the leg judged nothing.
 //
 // The OS's view of the card (dedicated and shared memory of this process, sampled at 100 ms, and the judged spill) is the session's, not this binary's: run it through
 // Temp\legg\halo_probe_session.ps1, which holds the lease, exports ZETHUS_GPU_LEASE_HELD and samples. This binary exits 77 without the lease (CTest: skipped, never passed).
@@ -29,6 +31,7 @@
 // figures, optional). One context per decode, so the plugin's peak of device memory is that decode's own.
 #include "ltx25_video_vae_golden.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <limits>
 #include <random>
@@ -58,8 +61,8 @@ constexpr std::uint64_t kElementLimit = 2147483648ull;      // the operations' i
 constexpr double kF32RelL2 = gv::kChainRelL2;               // 1.5e-4
 constexpr double kControlFactor = 10.0;
 constexpr double kBf16NoiseMultiple = gv::kNoiseMultiple;   // 3
-constexpr float kConstantLatent = 0.25F;                    // leg c's field
-constexpr double kConstantRelL2 = 1e-6;                     // leg c's rule: tiled against whole on a constant field, to rounding
+constexpr std::uint64_t kFieldSeed = 481003;                // leg c's field: a seeded normal pattern, the same at every latent frame
+constexpr double kConstantRelL2 = 1e-6;                     // leg c's rule: tiled against whole on a field the same at every frame, to rounding
 constexpr double kConstantControlRelL2 = 1e-4;              // leg c's control: the same split with no halo must read at least this, or the field cannot see a seam
 
 std::string env_or(const char* name, const std::string& fallback) {
@@ -438,11 +441,16 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
       ++legs_run;
     }
 
-    // --------------------------------------------------------------------------------------------- c: bfloat16, a constant latent, 481 frames, whole vs tiled
+    // --------------------------------------------------------------------------------------------- c: bfloat16, a field the same at every latent frame, 481 frames, whole vs tiled
     if (has_leg(legs, 'c')) {
       const VideoExtent latent = latent_extent_of(481, pair.width, pair.height);
       const VideoExtent clip = latent_extent_of(721, pair.width, pair.height);
-      const std::vector<float> values(static_cast<std::size_t>(latent.positions()) * plan.latent_channels, kConstantLatent);
+      // one frame of seeded normal values, repeated at every latent frame (frame-major, then row, then column, channels innermost: the decoder's own layout)
+      VideoExtent one_frame = latent;
+      one_frame.frames = 1;
+      const std::vector<float> pattern = random_latent(one_frame, plan, kFieldSeed + pair.width);
+      std::vector<float> values(static_cast<std::size_t>(latent.positions()) * plan.latent_channels);
+      for (std::size_t f = 0; f < latent.frames; ++f) std::copy(pattern.begin(), pattern.end(), values.begin() + static_cast<std::ptrdiff_t>(f * pattern.size()));
       ZT_REQUIRE(zethus::ltx25::check_decode_geometry(plan, latent).ok());  // the premise: the whole decode is admitted at 481 frames
       // the split the 721-frame clip of this size runs: the chooser's own answer, applied to the shorter latent (tile sizes are in latent units, the same at any length)
       const DecodeChoice choice = zethus::ltx25::plan_tiled_decode(plan, clip, kOverlap, (20876ull - 1024ull) * 1024ull * 1024ull);
@@ -467,9 +475,9 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
       ZT_REQUIRE_OK(whole);
       const double s_whole = t_whole.elapsed();
       const Pixels whole_px = read_pixels(whole.value().pixels);
-      std::printf("[halo_probe] c %s bf16 constant %.2f, 481 frames, latent %ux%ux%u: whole %.2fs, pixels %zu, not finite %zu, range [%.3f, %.3f]; the clip's own split at 721 frames: "
+      std::printf("[halo_probe] c %s bf16 field the same at every frame (seed %llu), 481 frames, latent %ux%ux%u: whole %.2fs, pixels %zu, not finite %zu, range [%.3f, %.3f]; the clip's own split at 721 frames: "
                   "tile frames %u rows %u cols %u (overlap %u/%u/%u), %u tiles\n",
-                  label.c_str(), static_cast<double>(kConstantLatent), latent.frames, latent.height, latent.width, s_whole, whole_px.count, whole_px.not_finite, whole_px.min, whole_px.max,
+                  label.c_str(), static_cast<unsigned long long>(kFieldSeed + pair.width), latent.frames, latent.height, latent.width, s_whole, whole_px.count, whole_px.not_finite, whole_px.min, whole_px.max,
                   choice.tiling->tile_frames, choice.tiling->tile_rows, choice.tiling->tile_cols, choice.tiling->overlap_frames, choice.tiling->overlap_rows, choice.tiling->overlap_cols,
                   choice.tiles);
       ZT_CHECK(whole_px.not_finite == 0 && whole_px.max > whole_px.min);  // a whole decode that is NaN or flat leaves nothing to compare
@@ -481,7 +489,7 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
         ZT_CHECK(run.value().pixels.size() == whole.value().pixels.size());
         golden::Distance diff;
         if (run.value().pixels.size() == whole.value().pixels.size()) diff = golden::distance(run.value().pixels, whole.value().pixels);
-        std::printf("[halo_probe] c %s %s: tile frames %u rows %u cols %u, tiled %.2fs; constant field, tiled vs whole: rel_l2 %.3e (%s %.1e) max_abs %.3e peak %.3e\n", label.c_str(), arm.name,
+        std::printf("[halo_probe] c %s %s: tile frames %u rows %u cols %u, tiled %.2fs; same-every-frame field, tiled vs whole: rel_l2 %.3e (%s %.1e) max_abs %.3e peak %.3e\n", label.c_str(), arm.name,
                     arm.tiling.tile_frames, arm.tiling.tile_rows, arm.tiling.tile_cols, s_tiled, diff.rel_l2, arm.control ? "control, must be >=" : "rule <=",
                     arm.control ? kConstantControlRelL2 : kConstantRelL2, diff.max_abs, diff.peak);
         if (arm.control) {
