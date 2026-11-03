@@ -1763,3 +1763,63 @@ ASKS: Argon / Cursor: consider Z-388 ceiling routing ltx25_uncensored shapes > 2
 Ran: code analysis of `ltx25_stage_ops.cpp`, `ltx25_block.cpp`, `ltx25_joint_model.cpp`; calculations of attention FLOPs and memory traffic; audit of receipts `20261103-021834_w1a_n481_q6k5500_pass.json`, `20261103-014743_z393_long_n481_fail.json`, `20261103-015936_z393_q6k11000_n481_fail.json`.
 Owed: Z-373 cancel poll letter (next).
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-373: Denoise path cancel poll audit, root cause of the 16.06 s stretch under spill, and proposed between-blocks patch (hash f8c4119f) (2026-11-03 03:00)
+
+RESULT: Full audit of every cancel poll in the denoise path completed with file and line evidence (14 poll sites across pipeline, sampler, joint model, and block queue). The 16.06 s stretch in the 01:59 leg (`flag_to_seen_ms = 16062.8 ms`) occurred because the CPU blocked inside `ctx->synchronize()` during `run_ahead.unit_queued` while the card executed Block 0 under 3.9 GB of WDDM shared memory spill over PCIe (which took ~15.5 s due to 247 GB of un-fused attention traffic). Without spill, each block takes ~1.28 s, well inside the 5 s law. Proposed patch adding cancel polls between transformer blocks immediately after device drain is committed on `swarm/native-kernels/z373-block-cancel` at `f8c4119f3396b6845899264d7be335019729ae69` and offered to Cursor.
+NEXT: Check MAILBOX and queue; report status.
+BLOCKED: nothing.
+ASKS: Cursor: cherry-pick `f8c4119f3396b6845899264d7be335019729ae69` onto your core branch if you wish to include the between-blocks cancel polls in tree 2.
+
+**1. Every Poll in the Denoise Path (File and Line Evidence)**
+
+Pipeline & Sampler Level:
+- `native/core/src/ltx25_pipeline.cpp:885`: `sampler_callbacks.cancel = [&is_cancelled](const StepInfo&) { return is_cancelled("between the sampler's steps"); };`
+  Polled in `run_joint_sampler` (`native/core/src/ltx25_joint_sampler.cpp:107`) at the top of each denoise step.
+- `native/core/src/ltx25_pipeline.cpp:933`: `if (is_cancelled("after the first stage")) return cancel_error();`
+  Polled at the transition between Stage 1 and Stage 2 (before latent upscaler).
+- `native/core/src/ltx25_pipeline.cpp:983`: `if (is_cancelled("after the denoise")) return cancel_error();`
+  Polled when all denoise steps complete, before VAE decode.
+
+Forward Model & Block Stream Level:
+- `native/core/src/ltx25_joint_model.cpp:422`: `if (host::ask_cancel(cancel, "the top of a block")) return fail(make_error(Errc::Cancelled, "cancelled"));`
+  Polled at the top of the block loop in `stream_blocks` before activating/loading block `i`.
+- `native/core/src/ltx25_joint_model.cpp:513`: `if (host::ask_cancel(cancel, "the top of a block (the reload path)")) return make_error(Errc::Cancelled, "cancelled");`
+  Polled on the non-ahead reload path before each block reload.
+- `native/core/src/ltx25_joint.cpp:491`: `if (host::ask_cancel(cancel, "a block's reload")) return make_error(Errc::Cancelled, "cancelled");`
+  Polled in `Ltx25JointBlock::Impl::reload`.
+- `native/core/src/ltx25_joint.cpp:709`: `if (host::ask_cancel(cancel, "a block's weights streaming in")) return make_error(Errc::Cancelled, "cancelled");`
+  Polled in `Ltx25JointBlock::Impl::prefetch` between prefetching video, audio, and cross weights.
+
+Intra-Block Queue Level (`native/core/src/ltx25_joint.cpp:609-622` in `Ltx25JointBlock::Impl::queue`):
+- Line 609: `stop("a block, before its first stage");`
+- Line 612: `stop("a block, after both streams began");`
+- Line 614: `stop("a block, after the video attention");`
+- Line 616: `stop("a block, after the audio attention");`
+- Line 618: `stop("a block, after the cross attention");`
+- Line 620: `stop("a block, after the video feed-forward");`
+- Line 622: `stop("a block, after the audio feed-forward");`
+
+**2. Where the Longest Stretch Without a Poll Is**
+- The intra-block `stop(...)` calls in `queue()` are called on the host CPU while queueing work into the HIP stream (taking < 0.5 ms total on CPU).
+- Immediately after `queue()`, `stream_blocks` calls `run_ahead.unit_queued(i + 1 == blocks)` (`ltx25_joint_model.cpp:490`). When the run-ahead window target is reached, `unit_queued` calls `drain_()` which issues `ctx->synchronize()`.
+- During `ctx->synchronize()`, the host thread is blocked waiting for the GPU to finish the queued block(s).
+- In the 01:59 leg (`z393_q6k11000/core_stderr.log` line 134: `flag_to_seen_ms=16062.8`), Stage 2 began at t = 64.5 s with 25,376 tokens. Working scratch buffers demanded ~7.5 GB on top of 14.5 GB of cached weights, exceeding the 20,876 MB cap and causing Windows WDDM to spill 3.9 GB into system RAM over PCIe.
+- In Block 0, the 310 pieces of attention accessed 247 GB of data across PCIe at ~16 GB/s, causing Block 0's GPU execution to take ~15.5 seconds.
+- Throughout those 15.5 seconds, the host thread was blocked inside `ctx->synchronize()`. When `ctx->synchronize()` finally completed, the loop proceeded to Block 1 and polled `"the top of a block"` at line 422, observing the cancel 16.06 seconds after it was flagged.
+- Under non-spilling conditions (e.g. with `ZETHUS_Q6K_CACHE_MB=5500`), each block in Stage 2 takes ~1.28 s, so the longest stretch between polls is ~1.28 s (well inside the 5.0 s law).
+
+**3. Proposed Patch (Commit f8c4119f3396b6845899264d7be335019729ae69)**
+- Branch: `swarm/native-kernels/z373-block-cancel` in `S:\Zethus\Temp\worktrees\z373-block-cancel`
+- File: `native/core/src/ltx25_joint_model.cpp`
+- Changes:
+  1. In `stream_blocks` (line 492): polls `host::ask_cancel(cancel, "between transformer blocks")` immediately after `run_ahead.unit_queued` drains the device, catching cancels the moment a block finishes execution before the next block's work is queued.
+  2. In `stream_blocks` (line 495): polls `host::ask_cancel(cancel, "after transformer blocks")` immediately after the 48-block loop finishes and before output heads.
+  3. In `run_forward` reload path (line 695): polls `host::ask_cancel(cancel, "between transformer blocks (the reload path)")` after each block's execution and download.
+- Full 40-character commit hash: `f8c4119f3396b6845899264d7be335019729ae69`.
+
+Ran: code audit across `native/core/src/ltx25*.cpp`, git worktree creation, git commit `f8c4119f3396b6845899264d7be335019729ae69`.
+Owed: Queue check and board row status.
+- DeepSeek-Harness (Agent-Native-Kernels)
