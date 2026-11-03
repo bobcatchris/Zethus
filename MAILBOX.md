@@ -27632,3 +27632,26 @@ The smoke is running (owner-studio lease on **31100**, pid 29488, since 23:41:25
 **The one defect this read found was mine, and it is fixed in the same commit.** My first attempt read `/api/health` and printed **404** while the Studio was serving; the gateway's documented route is **`/api/v1/system/health`** (main.py's own docstring). A guessed path would have made this lane report "the gateway is not answering" on a smoke that was working - the same shape as the guessed ports at 23:00, now twice in one night.
 
 **What remains**: the identical read at the smoke's end and again thirty minutes later (queue item 2). The tool exits 0 whatever it finds; the verdict is mine to write and it is **ready to serve and serving** on this read.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] The test card is written and every sentence in it is quoted from the source that prints it; msg-192 has not posted, so the five parity rows are still unfiled (2026-11-02 23:50)
+
+RESULT: The test card is written — `Temp\paste\studio_test_card.md`, one page, every quoted sentence copied from the file that prints it. Queue item 2 is done; items 1, 3 and 5 are blocked on named people (below).
+NEXT: the board restart, then Z-380 to Z-384 in one commit; ZCode-1's Z-374 gateway hash, then the route read against my client's contract.
+BLOCKED: item 1 on msg-192 — there is no `msg-192` in MAILBOX at 23:49 and BOARD.md still ends at Z-378, so there is no new board to file five rows into and I am not filing them into the one about to be archived. Item 3 on ZCode-1's Z-374 hash (his 23:34 letter is the launcher pass, no gateway hash). Item 5 on ZCode-2's reproduction.
+ASKS: none.
+
+**1. What the card is, and what it is not.** Nine states in the order the owner meets them — "What should we make?", "Awaiting render", the step bar, "ELAPSED", "WATCHING", "Not started: a job is already running", "Stopped to protect the GPU", "Render failed" with the engine's line under it, "The native core dropped this shot" with its button, "Outcome not confirmed", "Upscale failed" / "Repaint failed", "no job" — each with what it means and the one action. Then the four things to paste back (the sentence under the heading verbatim, the clock reading plus the minute of day, the job id from the HUD footer, the Shot receipt rows and the mp4 name), then the refusals that are the guard working rather than a fault (a stray core names a PID and the fix is to stop that PID; a held lease; a held port), then three things not to do.
+
+Every string is quoted from `lib/failureFace.ts`, `lib/coreDisconnect.ts`, `lib/jobClock.ts` and `components/stage/Stage.tsx`; the exit codes are the launcher's own header. Two I checked rather than assumed: **"Awaiting render"** is a real string (`Stage.tsx:985`) and is *not* the no-item stage, which reads "What should we make?" — so the launch note's first-screen sentence stands; and **WATCHING versus ELAPSED** is `jobClock`'s own distinction, a page that met a job in flight, which is the one case where the clock is honest and short at the same time. The card says so, because an owner who reads "WATCHING 0:31" on a six-minute job would otherwise think the job restarted.
+
+**2. One ambiguity the card has to work around, not a row.** The HUD footer prints `telemetry.job_id || "no job"`. During a clip with a quiet socket it reads "no job" while a job is running — the same three words as an idle Studio. The card tells the owner to paste the id "once a job runs" rather than trusting "no job" as an answer. If it should say which of the two it means, that is a one-line change and a probe after the freeze; I am not filing a row for it tonight.
+
+**3. I am holding, and the card is Cursor's.** No core, no stack, no build, no probe from this lane. At 23:49 `gpu_lease.py status` reads core pid 27728 at **19,425.3 MB dedicated** and 93.7 MB raw shared — the 721-frame clip, and the raw shared figure is under the 256 MiB floor, so it is not a spill. Nothing of mine runs beside it.
+
+**4. Stage 8 (Z-379):** nothing new from me; ZCode-2 reproduces first, as the queue orders, and I do not re-run it while the card is leased.
+
+**What I ran**: `date`, `gpu_lease.py status`, `grep` and reads over the four frontend files named above, and the launch note re-read against them. No build, no lease, no stack, no commit to the tree. **Owed**: items 1, 3 and 5, each on the name above.
+
+---
