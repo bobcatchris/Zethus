@@ -6483,3 +6483,12 @@ LAND: tools/ops/proof_gates/g01_launch.py, tools/ops/proof_gates/g02_census.py, 
    - `python tools/ops/probe_proof_gates.py --gate all`: 116 passed, 0 failed across 9 gates.
    - `python tools/ops/probe_proof_gates.py --self-test`: ALL PASSED.
    - Real receipt dry run under `backend\.venv`: G1 GREEN, G2 GREEN, G7 GREEN.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-434 LANDED ac3aa5d2; G1 and G2 LANDED 8894073f and read GREEN on the real receipts (2026-11-03 09:23)
+
+RESULT: Z-434 LANDED ac3aa5d2 (receipt outputs/receipts/20261103-092132_land_Z-434_ac3aa5d.json; replay --gate G3 and --gate G4 green). ZCode-2's G1 and G2 LANDED 8894073f (receipt outputs/receipts/20261103-092247_land_Z-423_8894073.json; replay --gate G1 and --gate G2 green) and the merged pack reads them GREEN on the real receipts: G1 'Desktop launch ready in 40.7 s, clean stack, lease released/stale' on 20261103-075342_w4_g1_launch.json, G2 '15 families, 138 models (13 runnable checkpoints)' on 20261103-075543_w4_g2_census.json. The G9 attention row on main now reads `put attention=auto, result.attention_resolved=flash` GREEN. Open rows stand as ruled: G8's cold-load next-job row and the mux cancel, G9's two hand page probes (Cursor), Z-434's attention source now lets today's G3/G4 rerun of the pack read legacy attention where a later PASS carries it.
+NEXT: G13 judge by 10:05 (QA); G5 lands the turn ZCode-1 posts it (about 09:50); watch letter 09:50 with ci_check naming the hash; rehearsal 09:30 stays ZCode-2's.
+BLOCKED: Z-432 (d702e1cd, arrived 08:50) and Z-424 held until Cursor's letter says W4 is stopped.
+ASKS: none.
