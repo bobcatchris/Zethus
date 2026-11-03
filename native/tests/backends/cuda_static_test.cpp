@@ -163,6 +163,59 @@ ZT_TEST(cuda_ops, the_veda_operations_with_a_shared_descriptor_are_claimed) {
   expect_no_vendor_module();
 }
 
+// The attention operations (ABI 1.4). FLASH_ATTN is the plugin's own kernel (zethus_attn_kernels.cu); a well formed bf16 descriptor with heads of 128
+// is answered OK, and what the kernel is not written for is refused by name and never converted: a row stride that is not a multiple of 8 elements
+// (the kernel moves 16-byte pieces), a dtype other than bf16. VEDA_SPARSE_ATTN has no CUDA kernel yet, so it is answered Unsupported and says why
+// (its ABI definition is bit for bit; a backend answers with those bits or not at all). The full numerics are in cuda_attn_test.cpp, on the device.
+namespace {
+
+zethus_op_desc flash_descriptor(std::int64_t heads, std::int64_t rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_stride) {
+  zethus_op_desc d = ::zethus::host::make_op_desc();
+  d.kind = ZETHUS_OP_FLASH_ATTN;
+  d.dtype = static_cast<zethus_dtype>(DType::BF16);
+  d.rows = rows;
+  d.heads = heads;
+  d.head_dim = 128;
+  d.scalar = 0.12751743082459868;  // LOG2E / sqrt(128)
+  d.attn_batch = batch;
+  d.attn_key_rows = key_rows;
+  d.attn_row_stride = row_stride;
+  return d;
+}
+
+}  // namespace
+
+ZT_TEST(cuda_ops, the_dense_attention_is_claimed_and_what_its_kernel_is_not_written_for_is_refused_by_name) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(cuda_plugin(), false);
+  using ::zethus::conformance::op_detail::expect_check;
+  expect_check(f, flash_descriptor(2, 256, 256, 1, 0), kOk, "FLASH_ATTN, 2 heads, 256 x 256");
+  expect_check(f, flash_descriptor(4, 1, 1, 1, 0), kOk, "FLASH_ATTN, one row and one key");
+  expect_check(f, flash_descriptor(3, 333, 77, 2, 3 * 128 + 8), kOk, "FLASH_ATTN, a batch, ragged rows, a wider stride");
+  // The kernel moves 16-byte pieces of a row: a stride that is not a multiple of 8 elements cannot be read whole.
+  expect_check(f, flash_descriptor(2, 64, 64, 1, 2 * 128 + 4), kUnsupportedStatus, "FLASH_ATTN, a stride of 4 elements past the heads", "multiple of 8");
+  expect_check(f, flash_descriptor(2, 64, 64, 1, 2 * 128 + 1), kUnsupportedStatus, "FLASH_ATTN, a stride of 1 element past the heads", "multiple of 8");
+  // Only bf16 tensors: float32 and float16 are the ABI's well formed question and this kernel's "no".
+  zethus_op_desc f32 = flash_descriptor(2, 64, 64, 1, 0);
+  f32.dtype = static_cast<zethus_dtype>(DType::F32);
+  expect_check(f, f32, kUnsupportedStatus, "FLASH_ATTN on float32", "bf16");
+  zethus_op_desc f16 = flash_descriptor(2, 64, 64, 1, 0);
+  f16.dtype = static_cast<zethus_dtype>(DType::F16);
+  expect_check(f, f16, kUnsupportedStatus, "FLASH_ATTN on float16", "bf16");
+  // A grid extent is at most 65535: one block row per head.
+  expect_check(f, flash_descriptor(65536, 1, 1, 1, 0), kUnsupportedStatus, "FLASH_ATTN with 65536 heads", "65535");
+  // The sparse one: a well formed descriptor, no kernel.
+  zethus_op_desc veda = ::zethus::host::make_op_desc();
+  veda.kind = ZETHUS_OP_VEDA_SPARSE_ATTN;
+  veda.dtype = static_cast<zethus_dtype>(DType::BF16);
+  veda.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+  veda.rows = 256;
+  veda.heads = 2;
+  veda.head_dim = 128;
+  veda.scalar = 0.12751743082459868;
+  expect_check(f, veda, kUnsupportedStatus, "VEDA_SPARSE_ATTN", "VEDA_SPARSE_ATTN");
+  expect_no_vendor_module();
+}
+
 // ------------------------------------------------------------------------------------------ the plugin itself
 
 ZT_TEST(cuda_backend, describes_itself_as_the_nvidia_device_backend) {

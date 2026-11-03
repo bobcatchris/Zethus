@@ -163,6 +163,7 @@ std::vector<std::string> expected_kernels() {
 
 std::vector<Image> images() { return images_of(ZETHUS_CUDA_OPS_IMAGES); }
 std::vector<Image> veda_images() { return images_of(ZETHUS_CUDA_VEDA_IMAGES); }
+std::vector<Image> attn_images() { return images_of(ZETHUS_CUDA_ATTN_IMAGES); }
 
 Bytes load(const Image& image) {
   Bytes file(::zt::read_file(std::filesystem::path(image.path)));
@@ -243,6 +244,33 @@ ZT_TEST(cuda_image_veda, the_image_defines_every_tile_order_kernel_the_runner_la
     for (const std::string& name : wanted) IMAGE_CHECK(defined.count(name) == 1, image.architecture + ": no kernel '" + name + "'");
     for (const std::string& name : defined) {
       IMAGE_CHECK(listed.count(name) == 1, image.architecture + ": the Veda image defines '" + name + "', which this test and the runner do not know");
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the attention image
+// zethus_attn_kernels.cu: the kernel zethus_attn_cuda.cpp launches by name, written out here with no code shared with the runner. FLASH_ATTN is the
+// only attention kernel the CUDA plugin has so far; VEDA_SPARSE_ATTN is answered Unsupported by name and gets a kernel (and a name here) only once
+// it has been proven bit for bit on this hardware.
+std::vector<std::string> expected_attn_kernels() { return {"zethus_flash_fwd_bf16"}; }
+
+ZT_TEST(cuda_image_attn, the_build_produced_a_cubin_for_every_architecture_asked_for) {
+  const std::vector<Image> built = attn_images();
+  ZT_REQUIRE(!built.empty());
+  ZT_CHECK_EQ(built.size(), images().size());
+  check_cubins(built);
+}
+
+ZT_TEST(cuda_image_attn, the_image_defines_the_flash_kernel_the_runner_launches_and_no_other) {
+  const std::vector<std::string> wanted = expected_attn_kernels();
+  const std::set<std::string> listed(wanted.begin(), wanted.end());
+  ZT_CHECK_EQ(listed.size(), wanted.size());
+  for (const Image& image : attn_images()) {
+    const std::set<std::string> defined = kernel_symbols(load(image));
+    IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");
+    for (const std::string& name : wanted) IMAGE_CHECK(defined.count(name) == 1, image.architecture + ": no kernel '" + name + "'");
+    for (const std::string& name : defined) {
+      IMAGE_CHECK(listed.count(name) == 1, image.architecture + ": the attention image defines '" + name + "', which this test and the runner do not know");
     }
   }
 }

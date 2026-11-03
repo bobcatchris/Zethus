@@ -5,6 +5,7 @@
 //   zethus_ops_cuda.cpp      the ABI operations, launched from the device code in zethus_ops_kernels.cu
 //   zethus_veda_cuda.cpp     the Veda tile-order operations (gather, scatter, gated scatter, TripPool, tile scores), launched from
 //                            zethus_veda_kernels.cu
+//   zethus_attn_cuda.cpp     the attention operations of ABI 1.4 (the dense flash forward), launched from zethus_attn_kernels.cu
 #pragma once
 
 #include <cstddef>
@@ -23,8 +24,13 @@ std::unique_ptr<backend::GemmRunner> make_cublas_gemm_runner();
 // says why; nothing is substituted.
 std::unique_ptr<backend::OpRunner> make_cuda_op_runner();
 
+// The operation runner above behind the attention operations of ABI 1.4 (zethus_attn_cuda.cpp): FLASH_ATTN runs on the plugin's own
+// kernel, VEDA_SPARSE_ATTN is answered Unsupported by name (its ABI definition is bit for bit and has not been proven on this hardware).
+// Each attention kind is validated and run by that runner alone; nothing falls through to the one behind it.
+std::unique_ptr<backend::OpRunner> make_cuda_op_runner_with_attention();
+
 // The plugin's actual runner, the one CudaBackend::op_runner() returns: the Veda tile-order operations (ABI 1.5, 1.7, 1.8; zethus_veda_cuda.cpp)
-// first, then the operation image's runner above. Each kind the first claims is validated and run by it alone; nothing falls through.
+// first, then the attention runner above. Each kind the first claims is validated and run by it alone; nothing falls through.
 std::unique_ptr<backend::OpRunner> make_cuda_op_runner_all();
 
 // One compiled image of the plugin's own device code, for one GPU architecture ("sm_120"). The build compiles
@@ -44,5 +50,8 @@ std::span<const DeviceImage> ops_device_images() noexcept;
 // The Veda tile-order kernels (zethus_veda_kernels.cu): GATHER_TILES, SCATTER_TILES, SCATTER_GATED, TRIP_POOL and TILE_SCORES, their own image
 // because they are their own module of the Veda work.
 std::span<const DeviceImage> veda_device_images() noexcept;
+
+// The attention kernels (zethus_attn_kernels.cu): the dense flash forward of FLASH_ATTN. Compiled with -fmad=false (see the plugin's CMake).
+std::span<const DeviceImage> attn_device_images() noexcept;
 
 }  // namespace zethus::cuda

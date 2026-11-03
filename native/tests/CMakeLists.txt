@@ -713,12 +713,14 @@ if(ZETHUS_ENABLE_CUDA)
   # the stub-header configuration, which has no compiler for device code and so no image.
   get_property(_zethus_cuda_ops_images GLOBAL PROPERTY ZETHUS_CUDA_OPS_IMAGES)
   get_property(_zethus_cuda_veda_images GLOBAL PROPERTY ZETHUS_CUDA_VEDA_IMAGES)
+  get_property(_zethus_cuda_attn_images GLOBAL PROPERTY ZETHUS_CUDA_ATTN_IMAGES)
   if(_zethus_cuda_ops_images)
     zethus_add_test(cuda_image_test
         SOURCES backends/cuda_image_test.cpp
         DEPENDS zethus_backend_cuda)
     target_compile_definitions(cuda_image_test PRIVATE ZETHUS_CUDA_OPS_IMAGES="${_zethus_cuda_ops_images}"
-                                                       ZETHUS_CUDA_VEDA_IMAGES="${_zethus_cuda_veda_images}")
+                                                       ZETHUS_CUDA_VEDA_IMAGES="${_zethus_cuda_veda_images}"
+                                                       ZETHUS_CUDA_ATTN_IMAGES="${_zethus_cuda_attn_images}")
   endif()
 
   # The device half needs a real toolkit and an NVIDIA GPU; skipped (exit 77) without the lease. It is built
@@ -827,6 +829,15 @@ if(ZETHUS_ENABLE_CUDA)
   # with the same kept tiles. Synthetic data (nothing depends on the committed H3 goldens). Routing cases run without a GPU.
   zethus_add_test(cuda_veda_test
       SOURCES backends/cuda_veda_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # FLASH_ATTN of the CUDA plugin (zethus_attn_kernels.cu) through the C ABI, judged against the host reference and an exact double-precision
+  # softmax; the routing half needs no GPU. VEDA_SPARSE_ATTN is not in this plugin: the routing cases pin that it is refused by name.
+  zethus_add_test(cuda_attn_test
+      SOURCES backends/cuda_attn_test.cpp
       LIBS zethus_backend_host zethus_backend_kit
       DEPENDS zethus_backend_cuda
       GPU

@@ -151,6 +151,10 @@ zethus_cuda_device_image(ops SOURCE zethus_ops_kernels.cu FUNCTION ops_device_im
     DEPENDS "${_zethus_kernels_src}/zethus_conv_kernels.cuh" "${_zethus_kernels_src}/zethus_conv_args.h")
 # The Veda tile-order operations (ABI 1.5, 1.7, 1.8): moves, TripPool, the predictor's scores, the gated return.
 zethus_cuda_device_image(veda SOURCE zethus_veda_kernels.cu FUNCTION veda_device_images)
+# The attention operations (ABI 1.4). -fmad=false so that no multiply is silently fused into an add: the products the kernels want fused (the
+# exponent's scale * s - scale * m) are written __fmaf_rn, and the one operation that is defined bit for bit (VEDA_SPARSE_ATTN, not yet built here)
+# has to say which of its products are fused and which are not.
+zethus_cuda_device_image(attn SOURCE zethus_attn_kernels.cu FUNCTION attn_device_images FLAGS -fmad=false)
 
 # ---- the plugin ------------------------------------------------------------------------------------------------
 add_library(zethus_backend_cuda SHARED
@@ -160,8 +164,10 @@ add_library(zethus_backend_cuda SHARED
     "${_zethus_kernels_src}/zethus_gemm_cublas.cpp"
     "${_zethus_kernels_src}/zethus_ops_cuda.cpp"
     "${_zethus_kernels_src}/zethus_veda_cuda.cpp"
+    "${_zethus_kernels_src}/zethus_attn_cuda.cpp"
     "${ZETHUS_CUDA_OPS_IMAGES_CPP}"
-    "${ZETHUS_CUDA_VEDA_IMAGES_CPP}")
+    "${ZETHUS_CUDA_VEDA_IMAGES_CPP}"
+    "${ZETHUS_CUDA_ATTN_IMAGES_CPP}")
 target_include_directories(zethus_backend_cuda PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The runner translates between the ABI's descriptor and the kernels' arguments; the argument headers are in-tree.
 target_include_directories(zethus_backend_cuda PRIVATE "${_zethus_kernels_src}")
