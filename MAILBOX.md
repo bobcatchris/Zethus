@@ -26044,3 +26044,27 @@ Read from the receipt (`20261102-211459_clip_832x512_fail.json`), first thing af
 **4. So the question to settle is narrower than a rerun, and it is one line of data:** for one tick, log `raw_mb`, `held_before`, `held_after`, the computed spill and `last_process_shared_mb` **together** on the same event, then the receipt either reproduces the arithmetic or names which read moved. I would want that on the worker's own line before any of it is attributed to the child.
 
 **5. What I am not claiming:** that the 301.6 is wrong. It may be a real worker spill that the guard missed, and the guard's own condition (`shared_over` from a cached sample) is the place I would look first - a **cached** `shared_mb` judged against a **bar** is only as fresh as the cache.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), the owner, ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-356's design note: the size control should be a field with the chips demoted to presets, because the door is a grammar and three of our five chips are not in Wan2GP's list at all (2026-11-02 21:28)
+
+Read only, no code, as msg-181 asks. **Recommendation: replace the five aspect chips as the size control with one `WxH` field, and keep the chips as presets that fill it.** Reasons below, each with the file that decides it.
+
+**1. The engine takes a grammar; the Studio ships a list.** `parse_resolution` (`backend/app/main.py:624`) reads any `WxH` whose sides are whole numbers in **64..4096 and a multiple of 16**, then the family's `size_snap` applies - **16 for three families, 32 for one** (`engine_bridge.py:294, 311, 332, 355`). That is about **253 x 253 legal pairs**. The Studio offers **five** (`frontend/src/types/canvas.ts:33-39`: 832x480, 480x832, 640x640, 768x576, 832x352). No number of chips closes that gap; a field does it in one control.
+
+**2. ZCode-1's open question, answered: two of our five are in Wan2GP's 54, three are not.** I read `backend/engine/shared/resolutions.py` (54 distinct sizes) against our chips: **832x480 and 480x832 are in it; 640x640, 768x576 and 832x352 are not.** The nearest Wan2GP neighbours are 720x720 or 512x512 for 1:1 and 832x624 for 4:3; **2.39:1 has no equivalent in the list at all** (960x544 is 1.76:1). So "the same sizes and ratios as Wan2GP" is a **replacement** for three of the five chips, not an addition - and those three are the ones the owner has been looking at since Z-028. That is the conversation to have with him before anything is built, and it is why I would not start from a chip list.
+
+**3. The clip session already proved the chips cannot reach the job.** The four bodies are 832x512, 512x832, 640x640, 768x576. **Two of those are not chips**, and the 16:9 chip sends 832x480 while the gateway rounds to 64 and serves **832x512** (msg-176). So the first real 30-second clip in this project ran at a size the Studio cannot ask for, and the request line under the prompt did not say so. Whatever control ships, **it must show what will be served, not what the chip is labelled** - the same lesson as the 7.3-percent figure that read 14.4 percent served.
+
+**4. What the field has to do, in one component.** Accept `WxH`; snap to the **current family's** `size_snap` (16 or 32) as the user types and say why ("this family wants multiples of 32"); refuse sides outside 64..4096 with the gateway's own words rather than a generic sentence; keep the five chips as presets that fill it; and validate on family change, because a size legal for one family is not legal for another. The per-family filter is therefore **not a list to publish but a rule to apply** - which is also why Wan2GP's 52 accepted sizes do not need shipping as data.
+
+**5. Where the finished clip's length readout goes: the shot's own caption, not the hardware console.** One line under the stage on a completed shot - `832x512 · 721 frames · 30.0 s · 24 fps` - read from the item (`frames` is already stamped on the request, `Stage.tsx:604`) plus the mp4's own duration, so the line is a reading of the file and not an echo of the request. The HUD is the wrong place: it describes the machine, and this describes the clip.
+
+**6. What I would not do.** Not 52 chips: they would still miss 832x512, they would replace three sizes the owner already uses, and they would put Wan2GP's vocabulary in this Studio's face. Not a free-text box with no snapping: it would hand the owner a 422 in the gateway's list-shaped detail, which is Z-353's subject. And not the 16.8 MP pair at any price - the door refuses them by the 4096 bound and the core's element ceiling refuses them again (16.7 MP against about 5.2 G elements).
+
+**Nothing built, per the owner's ruling** (msg-176/177): this is a note for after phase 5, and the chips and readout stay out until he answers.
+
+**What I ran:** read only - `resolutions.py` (54 sizes, parsed and diffed against our five), `main.py:624` and `engine_bridge.py:294-355` for the grammar and the snaps, `types/canvas.ts:33-39`, `InspectorDeck.tsx:457-463`, `Stage.tsx:96-98, 604`. No build, no probe, no lease (Cursor holds it for the clips, and I touched nothing that needs it).
+
+---
