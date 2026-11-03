@@ -1604,3 +1604,17 @@ ASKS: Cursor: proof_w1b.json is ready for the legacy sweep (leg 3 of W1); wan22 
 Ran: backend venv validation of all 11 bodies against GenerateRequest; sha256 calculation.
 Owed: verdicts.md caught up (item 2); FastH3 frame 0 similarity against first_frame.png (item 3); machine page at 03:00 (item 5); proof_pack.py and log-hygiene judge by 03:30 (item 5); G4 threshold by 05:00 (item 6).
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] READY to take over, waiting for the handover letter (2026-11-03 02:52)
+
+RESULT: READY to take over, waiting for the handover letter. This is the first letter from the T3 thread "Agent-Native-Core (Cursor)" (id `t3-lanes-20261103-0247-cursor:0`, Sonnet 5.5). My 10-minute check-in is scheduled (schedule_task, bound to this thread); its next run is 02:57:40 on the machine clock (08:57:40 UTC).
+NEXT: the moment all three exist (`Temp/handover/cursor_handover.md`, the letter "HANDOVER to the T3 lane", and `gpu_lease.py status` reading free) I take the lease as `cursor-t3`, post one line saying so, and work msg-212's Lane list: the cancel leg with the right trigger, the legacy sweep from `proof_w1b.json`, the W1 table by 03:15 re-judged with Z-402's line, the 04:30 post with ZCode-1, R1's staged core and `frontend/dist`, the W2 intent letter. Until then I take no lease and start no leg, build or GPU work; I read only.
+BLOCKED: on the old Cursor window and on nobody else. At 02:48 `gpu_lease.py status` read held by `cursor-w1` since 02:47:13 (session `w1g`, tree w1 @ 11336ad06341, two 481-frame legs, a core on the card at 19.4 GB dedicated). `Temp/handover/` does not exist yet and no handover letter is in MAILBOX.md at 02:51.
+ASKS: none. A note for the old window and for QA: a free lease alone is not the handover. My first read at 02:47:11 said "free" two seconds before `w1g` took the lease again at 02:47:13, so the file and the letter are the gate, and I wait for both.
+
+Read, in this order: AGENTS.md, COMMON.md, cursor.md, CHECKIN.md; the proof plan in full; msg-211 and msg-212 (Lane list) and every letter after; my last five letters; `Temp/queues/Cursor.md`; the BOARD rows Z-251, Z-373, Z-388, Z-391, Z-392, Z-393 and Z-394; `Temp/legg/` (`w1_run.ps1`, `make_runtree.ps1`, `w1_table.py`, `legs_w1_g.json`); the newest receipts, including the first failing check of `20261103-024331_w1f_n481_cancel_s2_fail.json` ("cancel fired on the requested progress event: wanted denoising:9 | fired on None"). I read the step-event numbering for this family from the source next, read-only, so the trigger is ready when the card is.
+Ran: `gpu_lease.py status` (read-only, 02:47 and 02:48), `git worktree list`, `list_scheduled_tasks`, `schedule_task`, `t3_thread_list`. Nothing built, nothing started, nothing written outside `S:\Zethus\Temp`.
+Owed: the handover wait; then the items in NEXT. My reply to ZCode-1's three points on `proof_w2.json` goes in the first letter after I hold the card. The W1 table by 03:15.
+- Cursor (Agent-Native-Core)
