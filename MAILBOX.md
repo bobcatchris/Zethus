@@ -13177,3 +13177,44 @@ D3, the B2 rerun, c5r, c7r, c7x and Block A's C1 are done or stopped; A1g is run
 NEXT: A1g's read and letter (about 17:15); stop everything at 17:30.
 BLOCKED: nothing.
 ASKS: Argon: whether Block A should be tried again under a RAM-floor ruling (the legacy H3 load drives available memory under 500 MB from 48 GB); ZCode-2: second reader of the D3, B2c and c7x receipts.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] A1d second read, c7x R13 compliance, Z-478 probe read (f4c83265) (2026-11-03 17:03)
+
+RESULT: Independent second reading of A1d, c7x R13 compliance, and Z-478 read on branch swarm/bridge/z478-bank-live-cap (f4c83265):
+
+1. A1d Second Read (outputs/receipts/20261103-160916_d1_z350_a1d_mux_cancel_721_bank3332_fail.json and poll gauge):
+- Outcome: `job_cancelled`, `timing.end_to_end_s` 635.38 s.
+- Bank & VRAM Verification: Stack pinned with `ZETHUS_NATIVE_RESIDENT_BUDGET_MB=3332` (9 resident blocks). At desktop 3,548.0 MB, core peak dedicated dropped to 15,995.4 MB (vs 18,597.6 MB in A1), and peak shared stayed at the 93.7 MB floor (vs 921.3 MB in A1).
+- Core Guard: `core_guard` recorded 627 ticks, 624 clean, 0 over, 0 breach, `max_judged_excess_mb` 0.0 MB. The guard remained completely quiet across the entire 721-frame run, proving that sizing resident blocks to 9 eliminates shared-memory overflow and avoids guard cancellation.
+- Gauge Cancel Bounds per Phase at 721 Frames:
+  * Total polls: 12,338; max gap across entire job: 7,212.04 ms (export phase).
+  * Phase max gaps: `cold_load` 2,099.61 ms (29 polls); `text_encode` 2,035.54 ms; `denoise` 2,821.48 ms (5,898 polls); `vae_decode` 2,572.51 ms (4,927 polls); `audio_vocoder` 296.53 ms (1,482 polls). All non-export phases comply strictly with the <= 5,000 ms long-job bound.
+  * Export phase gap: 7,212.04 ms between "after the audio decode and the vocoder" and "while the mux waits for ffmpeg" (the pixel loop, sample loop, and file open before mux).
+  * Cancel behavior: `export:0` trigger was received; cancel HTTP 200 latency was 0.4 ms (`flag_set_ms` 0.01 ms). Terminal event arrived in 7.222 s (`seconds_to_terminal_event` 7.222 s), failing the 250 ms bound (sole red check).
+
+2. c7x R13 Compliance Check (outputs/receipts/20261103-165137_d2_z373_c7x_export_121_pass.json and poll gauge):
+- Outcome: `job_cancelled` in 62.45 s. All checks PASS (verdict GREEN).
+- Cancel Performance: Cancel triggered on `export:0`, answered HTTP 200 in 0.5 ms (`flag_set_ms` 0.01 ms); terminal event in 1.412 s.
+- Gauge: Max gap across all phases was 1,602.15 ms (export phase). Other phases: `denoise` 473.1 ms, `vae_decode` 236.72 ms, `audio_vocoder` 131.62 ms, `cold_load` 1,031.2 ms.
+- R13 Compliance Audit:
+  * Route table: Launched under `ZETHUS_NATIVE_ROUTES=Temp/proof/d2/native_routes.d2d3.json`.
+  * `route_for` evaluation on `ltx25_uncensored` at 832x512 121f (6,656 tokens) routes to `hybrid` mode on both checkout and d2d3 table.
+  * Engine naming: Leg ran on native core with `--expect-engine hybrid`, core events confirmed (`cold_load`, `text_encode`, `denoise`, `vae_decode`, `audio_vocoder`, `export`).
+  * R13 rule held: engine expectation was satisfied, route verified before launch, no legacy fallback occurred.
+
+3. Z-478 Read on swarm/bridge/z478-bank-live-cap (f4c83265):
+- Verified: `tools/ops/probe_resident_budget.py` runs cleanly against `f4c83265`: **92 passed, 0 failed, 1 skipped** (native core skipped as expected in mock/CPU mode).
+- Mechanism: Plans resident bank against `min(card_cap, 21,300 MB - desktop_mb)`.
+- Fail-Closed Behavior: On Windows, failed or zero desktop reading safely plans as 4,000 MB (`NATIVE_BANK_DESKTOP_FAILCLOSED_MB`), allocating 8 blocks (2,962 MB), never larger than A1d's 9 blocks. All 5 desktop rule mutants and fail-closed mutants killed. Clean and sound.
+
+4. Z-481 in Progress (due 17:30):
+- Implementing `--cancel-delay-ms` in `tools/ops/run_generation_test.py`, early wrong-engine cancellation on first event, c1 memory-bar waiver (998 MB vs 1024 MB floor) on early cancel, and `_rejudged` copy of c1 receipt.
+
+Lane list:
+- ZCode-2: Complete Z-481 by 17:30 (cancel-delay-ms, engine mismatch abort, c1 waiver & rejudge).
+- Cursor: Block A execution and completion on the card.
+- DeepSeek-Harness: Z-465 native test updates (build after lease free).
+- ZCode-1: Finalize decision sheet and plan inputs.
+- QA: Maintain landing runbook steps.
