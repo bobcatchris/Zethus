@@ -108,6 +108,22 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     rc, text = run(script, log(), "--targets", "ipc_engine_test,process_wait_test")
     out.append(("--targets narrows the run: two named, two passed, exit 0", rc == 0 and "2 passed, 0 failed, 0 not in this tree" in text, f"exit {rc}"))
 
+    # --require: the three core tests that exist on main must be in the tree, strict or not.
+    rc, text = run(script, log(), "--require")
+    out.append(("--require with the three present: exit 0, Z-403's three still only listed", rc == 0 and "4 passed, 0 failed, 3 not in this tree" in text and text.count("NOT IN THIS TREE") == 3, f"exit {rc}"))
+    rc, text = run(script, log(drop=("ltx25_joint_test",)))
+    out.append(("without --require a vanished core test is only listed: exit 0", rc == 0 and "NOT IN THIS TREE ltx25_joint_test" in text, f"exit {rc}"))
+    rc, text = run(script, log(drop=("ltx25_joint_test",)), "--require")
+    out.append(("--require: a vanished core test fails the run without --strict: exit 1, named once, not also listed as 'not in this tree'",
+                rc == 1 and text.count("FAILED ltx25_joint_test: required test not in this tree") == 1 and "NOT IN THIS TREE ltx25_joint_test" not in text, f"exit {rc}"))
+    rc, text = run(script, log(drop=("ltx25_joint_test", "ipc_engine_test")), "--require")
+    out.append(("--require: two vanished core tests: exit 2", rc == 2 and text.count("required test not in this tree") == 2, f"exit {rc}"))
+    rc, text = run(script, log(drop=("ltx25_joint_test",)), "--require", "--strict")
+    out.append(("--require with --strict counts a vanished core test once: exit 4 (it and Z-403's three)", rc == 4 and text.count("FAILED ltx25_joint_test") == 1, f"exit {rc}"))
+    rc, text = run(script, log(drop=("process_wait_test",)), "--require", "process_wait_test,ipc_engine_test")
+    out.append(("--require with its own list: a vanished process_wait_test fails: exit 1", rc == 1 and "FAILED process_wait_test: required test not in this tree" in text, f"exit {rc}"))
+    rc, text = run(script, log(drop=("ltx25_pipeline_test",)), "--targets", "process_wait_test", "--require")
+    out.append(("--require tests are read even when --targets did not name them: exit 1", rc == 1 and "FAILED ltx25_pipeline_test: required test not in this tree" in text, f"exit {rc}"))
     # A run the limit killed: ctest got as far as two results. The five targets with none are failures, said as such (not 'missing'), and the totals line says TIMED OUT.
     partial = log(drop=("process_wait_test", "ltx25_joint_test"), extra="[native_suite] timed out")
     rc, text = run(script, partial)
@@ -167,7 +183,9 @@ MUTANTS = (
     ("every ctest status counts as a pass", 'if status == "Passed":\n                continue', 'if True:\n                continue'),
     ("a failed build is read as ok", "if not self.build_ok:\n                out.append((t, \"not run: the build timed out", "if False:\n                out.append((t, \"not run: the build timed out"),
     ("--strict does not count missing tests", "if self.build_ok and self.strict:\n            out.extend", "if False:\n            out.extend"),
-    ("a clean run of nothing is accepted", "elif self.build_ok and not self.timed_out and not self.results:", "elif False:"),
+    ("--require is ignored", 'if self.build_ok and not self.strict and not self.timed_out:\n            # --require', 'if False:\n            # --require'),
+    ("a bare --require names nothing", 'const=",".join(DEFAULT_REQUIRED)', 'const=""'),
+    ("a required test the --targets did not name is not read", 'targets += tuple(t for t in required if t not in targets)', 'pass'),    ("a clean run of nothing is accepted", "elif self.build_ok and not self.timed_out and not self.results:", "elif False:"),
     ("the limit kills the driver and leaves its children", '["taskkill", "/F", "/T", "/PID", str(proc.pid)]', '["taskkill", "/F", "/PID", str(proc.pid)]'),
     ("a killed run is not flagged as timed out", 'return (text or "") + "\\n[native_suite] timed out\\n", True', 'return (text or "") + "\\n[native_suite] timed out\\n", False'),
     ("targets with no result after a kill count as missing", 'if self.timed_out:\n                    out.append((t, "timed out: no result', 'if False:\n                    out.append((t, "timed out: no result'),

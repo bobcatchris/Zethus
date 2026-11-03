@@ -4,7 +4,7 @@ Why it exists. `tools/ops/ci_check.py` has no native stage, so a red native test
 GREEN line. QA's conditional stage in `ci_check.py` calls this and nothing else. It starts no GPU process and takes no lease: it drives `native/tools/build.ps1 -Test -Filter`,
 which only compiles and runs the CPU tests (the GPU-labelled ones are excluded by the presets).
 
-Run:   python tools/ops/native_suite.py [--preset windows-msvc-release] [--strict] [--json PATH] [--targets a,b,...] [--repo DIR]
+Run:   python tools/ops/native_suite.py [--preset windows-msvc-release] [--strict] [--require [a,b,...]] [--json PATH] [--targets a,b,...] [--repo DIR]
 Judge a saved ctest output instead of building (what `probe_native_suite.py` does):   python tools/ops/native_suite.py --from-log ctest_output.txt
 
 Output, one line each:
@@ -14,7 +14,8 @@ Output, one line each:
   native_suite: exit <n>
 Exit: the number of failures, at most 255. A failed build is every named target failed ("not run: the build failed"), so it exits with the number of targets and never with 0.
 A named target the tree does not have (Z-403's three until that branch lands) is listed and not counted; `--strict` counts it, which is what a tree that is supposed to have
-them runs with. A target that ctest ran and reported anything but Passed is a failure (Failed, Timeout, Not Run, Exception, and Skipped in strict mode).
+them runs with. `--require` (bare: ipc_engine_test, ltx25_pipeline_test, ltx25_joint_test, the three on main) fails a run in which one of those is missing even without `--strict`, so a core
+test that was renamed or deleted cannot read as a clean run; QA's stage uses it until the slice and Z-403 have landed and `--strict` after. A target that ctest ran and reported anything but Passed is a failure (Failed, Timeout, Not Run, Exception, and Skipped in strict mode).
 """
 from __future__ import annotations
 
@@ -43,6 +44,9 @@ DEFAULT_TARGETS = (
     "ltx25_score_budget_test",
 )
 
+# The three that exist on main. `--require` makes a run in which one of them is missing a failure even without `--strict`: a renamed or deleted core test is otherwise only listed.
+DEFAULT_REQUIRED = ("ipc_engine_test", "ltx25_pipeline_test", "ltx25_joint_test")
+
 MAX_EXIT = 255
 
 # One ctest result line: "Test  #16: process_wait_test ..........   Passed    0.16 sec", "Test #19: ipc_engine_test ........***Failed    3.1 sec",
@@ -56,6 +60,7 @@ class Verdict:
     results: dict[str, str] = field(default_factory=dict)   # target -> ctest's status word(s)
     build_ok: bool = True
     strict: bool = False
+    required: tuple[str, ...] = ()   # targets whose absence is a failure even when not strict (--require)
     seconds: float = 0.0
     timed_out: bool = False   # the whole build-and-run hit its limit and was killed, tree and all
 
@@ -85,6 +90,9 @@ class Verdict:
         elif self.build_ok and not self.timed_out and not self.results:
             # Not one named test exists: a renamed ctest target or a wrong filter would otherwise read as a clean run of nothing.
             out.append(("(all named targets)", "none of them is in this tree: nothing ran"))
+        if self.build_ok and not self.strict and not self.timed_out:
+            # --require: a required test the tree does not have fails the run even when not strict (strict has counted every missing one above).
+            out.extend((t, "required test not in this tree (--require)") for t in self.missing if t in self.required)
         return out
 
     @property
@@ -108,9 +116,9 @@ def parse_ctest(text: str) -> dict[str, str]:
     return results
 
 
-def judge(text: str, targets: tuple[str, ...], build_ok: bool, strict: bool, seconds: float = 0.0, timed_out: bool = False) -> Verdict:
+def judge(text: str, targets: tuple[str, ...], build_ok: bool, strict: bool, seconds: float = 0.0, timed_out: bool = False, required: tuple[str, ...] = ()) -> Verdict:
     parsed = parse_ctest(text)
-    return Verdict(targets=targets, results={t: s for t, s in parsed.items() if t in targets}, build_ok=build_ok, strict=strict, seconds=seconds, timed_out=timed_out)
+    return Verdict(targets=targets, results={t: s for t, s in parsed.items() if t in targets}, build_ok=build_ok, strict=strict, required=required, seconds=seconds, timed_out=timed_out)
 
 
 def lines_of(v: Verdict) -> list[str]:
@@ -118,7 +126,7 @@ def lines_of(v: Verdict) -> list[str]:
            f"build {'ok' if v.build_ok else 'FAILED'}{', TIMED OUT' if v.timed_out else ''}, {v.seconds:.1f} s"]
     out += [f"FAILED {name}: {why}" for name, why in v.failed]
     if not v.strict:
-        out += [f"NOT IN THIS TREE {name} (listed, not counted; --strict counts it)" for name in v.missing]
+        out += [f"NOT IN THIS TREE {name} (listed, not counted; --strict counts it)" for name in v.missing if name not in v.required]
     out.append(f"native_suite: exit {v.exit_code}")
     return out
 
@@ -171,12 +179,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--preset", default=DEFAULT_PRESET)
     ap.add_argument("--targets", default=",".join(DEFAULT_TARGETS), help="comma-separated ctest names (default: the seven named in the module doc)")
     ap.add_argument("--strict", action="store_true", help="a named target the tree does not have counts as a failure")
+    ap.add_argument("--require", nargs="?", const=",".join(DEFAULT_REQUIRED), default="", metavar="a,b,...",
+                    help="these targets must be in the tree: one that is missing fails the run even without --strict (bare --require: " + ",".join(DEFAULT_REQUIRED) + ")")
     ap.add_argument("--json", metavar="PATH", help="also write the verdict as JSON")
     ap.add_argument("--repo", default=str(ROOT), help="the tree to build and test (default: the one this script is in)")
     ap.add_argument("--from-log", metavar="PATH", help="judge a saved ctest output; builds nothing (build is taken as ok unless the text says '[native_suite] build failed')")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds the whole build-and-run may take (default 3600)")
     args = ap.parse_args(argv)
     targets = tuple(t.strip() for t in args.targets.split(",") if t.strip())
+    required = tuple(t.strip() for t in args.require.split(",") if t.strip())
+    targets += tuple(t for t in required if t not in targets)   # a required test is run even if --targets did not name it
     if not targets:
         print("native_suite: no targets named", file=sys.stderr)
         return MAX_EXIT
@@ -184,10 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_log:
         text = Path(args.from_log).read_text(encoding="utf-8", errors="replace")
         timed_out = "[native_suite] timed out" in text
-        v = judge(text, targets, "[native_suite] build failed" not in text and (not timed_out or "[build] ctest" in text), args.strict, 0.0, timed_out)
+        v = judge(text, targets, "[native_suite] build failed" not in text and (not timed_out or "[build] ctest" in text), args.strict, 0.0, timed_out, required)
     else:
         text, build_ok, seconds, timed_out = build_and_run(Path(args.repo), args.preset, targets, args.timeout)
-        v = judge(text, targets, build_ok, args.strict, seconds, timed_out)
+        v = judge(text, targets, build_ok, args.strict, seconds, timed_out, required)
         if not build_ok:
             tail = [ln for ln in text.splitlines() if ln.strip()][-12:]
             print("native_suite: the build did not reach ctest; its last lines:")
@@ -197,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if args.json:
         Path(args.json).write_text(json.dumps({
-            "preset": args.preset, "repo": args.repo, "strict": args.strict, "build_ok": v.build_ok, "seconds": round(v.seconds, 1),
+            "preset": args.preset, "repo": args.repo, "strict": args.strict, "required": list(required), "build_ok": v.build_ok, "seconds": round(v.seconds, 1),
             "passed": v.passed, "failed": [{"name": n, "why": w} for n, w in v.failed], "missing": v.missing, "exit": v.exit_code,
         }, indent=2), encoding="utf-8")
     return v.exit_code
