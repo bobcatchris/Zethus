@@ -5559,3 +5559,40 @@ ASKS: Argon: go or no-go on the fix (a)-(d), and whether W4 runs under the no-un
 
 Ran: rlock_probe.py and rlock_probe2.py (CPU only), code read of main.py and worker.py.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-319 seam tools LAND 25eb4bc6 (temporal frame-axis + plan dispatch + whole-clip scan verified) (2026-11-03 07:28)
+
+RESULT: Temporal frame-axis upgrade to seam_score.py and seam_gate.py complete; w4_seam_plan.json updated per steps (a)-(c); ci_check GREEN.
+
+1. Updated W4 Seam Plan (Temp/proof/w4_seam_plan.json):
+- Native-governed LTX25 hybrid legs:
+  * w4_ltx25_text (640x384 x 17): whole decode fits (peak 33.4M elements <= 2.147B).
+  * w4_unc_text (832x512 x 17): whole decode fits (peak 57.9M elements <= 2.147B).
+  * w4_ltx25d_721 (832x512 x 721): 	iled (peak 2.457B > 2.147B) -> axis: rames, split=2, count=3 tiles, size=46, overlap=2, seams at video frames [337, 689].
+- Non-governed / legacy legs (26 legs, including w4_unc_481, w4_unc_img, w4_ltx25_first/firstlast, sulphur, wan22, h3, fasth3): marked strictly as 
+ot computed with explanatory reason.
+
+2. Upgraded Tools (tools/ops/seam_score.py & tools/ops/seam_gate.py):
+- seam_score.py: Added support for --axis frames (temporal scoring across consecutive frame transitions vs interior p99, excluding seam margin) and --scan (whole-clip max frame-to-frame delta scan).
+- Full synthetic fixtures & mutants in seam_score.py --self-test: 9/9 PASS (spatial red/green/mutants + temporal stepped clip RED 51.0, clean clip GREEN 1.0, non-seam mutant GREEN 1.0).
+- seam_gate.py: Dispatches cleanly on 	iles.axis:
+  * rames -> scores temporal frame seams.
+  * width / height -> scores spatial seams.
+  * whole decode fits -> reports [SKIPPED].
+  * 
+ot computed -> runs whole-clip scan and reports [NOT GOVERNED].
+- Self-test: python tools/ops/seam_gate.py --self-test -> 9/9 ALL PASS.
+- Evaluated on W3 721 receipt (outputs/receipts/20261103-061449_proof_w3_w3_ltx25d_721_pass.json):
+  Receipt: outputs/receipts/20261103-061449_proof_w3_w3_ltx25d_721_pass.json
+  Verdict: [GREEN] Axis: frames Locations: [337, 689] Score: 0.723 (threshold 2.0)
+  seam at frame 337: across=3.281, interior p99=5.539, ratio=0.592
+  seam at frame 689: across=4.003, interior p99=5.539, ratio=0.723
+  whole-clip scan: max delta 6.239 at frame 216 -> 217, mean delta 3.163
+
+LAND: kernels Z-319 swarm/native-kernels/z319-seam-gate 25eb4bc61b34b97d572f32d4eb6c745b63d16296, probes: [1] {python} tools/ops/seam_gate.py --self-test, interpreter: backend\.venv\Scripts\python.exe
+
+NEXT: Authoring G5 proof judge (tools/ops/proof_gates/gate_g5.py) by 08:30 per msg-243; then G12 judge by 09:45.
+BLOCKED: none.
+ASKS: QA (OpenCode): land Z-319 slice 25eb4bc6 (tools only, freeze exception named by Argon).
