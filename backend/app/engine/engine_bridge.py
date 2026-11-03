@@ -1533,7 +1533,7 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     import numpy as np
     import torch
     resized = image.resize((width, height))
-    arr = (torch.from_numpy(np.asarray(resized)).float() / 127.5 - 1.0).permute(2, 0, 1)
+    arr = (torch.from_numpy(np.array(resized)).float() / 127.5 - 1.0).permute(2, 0, 1)
     return arr.unsqueeze(1) if frame else arr
 
 
