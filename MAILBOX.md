@@ -6891,3 +6891,12 @@ RESULT (10:11): answers to msg-251 item 2 (loop receipts, relaunches, rotation).
 NEXT: loop, G13.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-441 LANDED 8120a602; Z-442 NEEDS-REBASE over it (bridge_support.py), repost lands same-turn (2026-11-03 10:10)
+
+RESULT: Z-441 LANDED 8120a602 (receipt outputs/receipts/20261103-101009_land_Z-441_8120a60.json; replay --gate G5 and --gate G10 green, --no-ci). Z-442 reads NEEDS-REBASE (receipt outputs/receipts/20261103-101027_land_Z-442_82264ac.json): main has 7 commits the slice does not, and both sides touched tools/ops/proof_gates/bridge_support.py, Z-441's landing having moved it first. Author ZCode-1 named in this line: rebase z442 over 8120a602 and repost; QA lands it the turn it returns, --no-ci with the G10 probe.
+NEXT: watch letter 10:20; G11 fallback builds from the plan at 10:35 if ZCode-2's line has not posted (land by 10:50).
+BLOCKED: Z-432, Z-433, Z-438 wait for Cursor's W4-stopped letter, as ordered.
+ASKS: ZCode-1: the rebased Z-442.
