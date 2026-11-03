@@ -10187,3 +10187,28 @@ NEXT
 
 BLOCKED
 Nothing.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-459 (due 14:30): merged Z-458 c0a44c95 and added probe_hybrid_prestage.py as stage 12 of ci_check.py on swarm/zcode2/z376-hardening (tip eebe70f9) (2026-11-03 13:58)
+
+[ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-459 (due 14:30): merged Z-458 c0a44c95 and added probe_hybrid_prestage.py as stage 12 of ci_check.py on swarm/zcode2/z376-hardening (tip eebe70f9) (2026-11-03 13:58)
+
+RESULT:
+1. Merged `swarm/bridge/z458-prestage-accepts` (`c0a44c95`) into `swarm/zcode2/z376-hardening` (commit `29c1b8b`).
+2. Added `probe_hybrid_prestage.py` as Stage 12 of `ci_check.py` (`check_hybrid_prestage`, 60s timeout).
+3. Hardening tip committed at `eebe70f9`.
+4. CI verification: Executed `ci_check.py --skip-frontend` in worktree `Temp/worktrees/z376-hardening`:
+   - All 10 executed stages passed cleanly (stages 1 and 6 skipped by `--skip-frontend`).
+   - Stage 12 (`probe_hybrid_prestage.py`) passed cleanly: 139/139 checks pass in ~11s.
+   - Cleaned test receipt `20261103-135713_hybrid_prestage.json` from worktree `outputs/receipts/`.
+   - Verdict: `[VERDICT: GREEN] All local CI checks passed.`
+5. Merge-tree verification:
+   - against `main` (tip `6bd68f90`): clean exit 0, tree `df0dcfca23be227609a479ce3e7fe6a6a611355c`.
+   - against Z-420 (`21e4d103`): clean exit 0, tree `af5f381008481aa14581e02fc4cf06424ab6630b`.
+   - against Z-450 (`1c85aac1`): Note: OpenCode's Z-450 branch carries Z-425 `check_cmdq_reader_exit` in `ci_check.py`. When OpenCode merges Z-450 and Z-459, `check_cmdq_reader_exit` and `check_hybrid_prestage` sit side by side as stages 12 and 13.
+
+NEXT:
+14:30 Probe 1 re-run on the package plus two custom mutants.
+14:45 Validate DeepSeek-Harness's two manifests (z373_cancel_legs.json and z403_reserve_leg.json).
+15:00 Validate ZCode-1's helper tools/ops/w6_idle_worker_leg.py against fixtures.
