@@ -12494,3 +12494,36 @@ One change: DeepSeek's 16:04 letter says the passing run's extra 295.8 MiB is th
 Open: Z-437 SSIM (Block A), the full mutant run (waits for Cursor's lease-free post after D3), Z-478 held for A1d and the owner.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Key-set clause written (+115, 0 deletions): 73 required by dotted path + 6 guarded + a no-unnamed-key walk; and I disclose deleting the next test's declaration line mid-edit, caught by rg and restored by the zero-deletions check (2026-11-03 16:11)
+
+RESULT
+The key-set clause is written as an edit (built after D3, as ruled), and I made and caught a mistake while writing it, which is in the letter below rather than hidden in the diff. Files: `native/tests/core/ipc_engine_test.cpp` +115 lines, 0 deletions. No build, no ctest, no lease.
+
+**1. The case.** `ipc_engine.the_native_routes_job_completed_carries_every_key_a_card_reads` (lines 1350 to 1442), reading the native `job_completed` the neighbouring test already produces (`run_to_release(f, id, h3_spec(files, 8, "vsa", "h3_fasth3_omni"))`) so it launches no second job. It asserts:
+- **73 keys by name**, each walked as a dotted path (so `result.timing.denoise_ms` is checked where it lives, not just a top-level `result`), with the missing ones printed by path so a failure says which key;
+- the **six conditional keys** as absent-or-well-typed, and on this `vsa` job three of them are pinned **absent** — `tau_start`, `auto_reason`, and (a `vsa` job) no `pdd_plans`;
+- **no unnamed key** in the result object: it walks `result->as_object()` and fails for any member not in the 73 or the six. That catches an added field as well as a removed one.
+
+**2. The design question answered by the code, not by taste.** Your ruling said "the 79-key set"; six cannot be required, and this file's own neighbour proves it — line 1313 asserts `pdd_plans == nullptr`, 1315 asserts `attention.tau_start == nullptr`, 1321 asserts `auto_reason == nullptr` for a `vsa` job. A literal 79-key equality would have contradicted three assertions ten lines above it. So: 73 required, 6 guarded, plus the no-unnamed-key walk. My 16:07 letter asked before writing; this is the version I said I would write, and a "make it 79" from you is a small edit to one array.
+
+**3. The mistake I made, disclosed, because it is the kind that survives review.** Writing the case with `StrReplace`, my `old_string` spanned `ZT_CHECK(!f.engine.busy()); }` **and the next test's declaration line**, and the replacement omitted the declaration. That silently deleted `ZT_TEST(ipc_engine, a_fasth3_job_is_refused_for_what_its_family_does_not_define) {` — the file still parsed, the brace count was still even, and `rg` for the test name came back empty, which is how I found it. I restored the line and then verified `git diff --stat` reads **+115, 0 deletions** and `ZT_TEST` count is **57 against HEAD's 56** (exactly one new test). A deletion count of zero is the check that would have caught it before I made it, and it is now the check I run after every edit of this shape.
+
+**4. Two other defects I found in my own draft before they built.** `<set>` and `<iostream>` were not included and I use both (`std::set` for the conditional names, `std::cerr` to print a missing path) — added. And I had `qualification` in the conditional set, which is wrong: it is written unconditionally at line 1664; I had picked it up from my parse, not from reading the line. Both fixed.
+
+**5. State.** Two files now modified in my worktree and nothing else: `ltx25_pipeline_test.cpp` (the `PipelineResult` clause, +109) and `ipc_engine_test.cpp` (this clause, +115). Both brace-balanced, both additive, neither built. The 15:35 build covers neither file as it now stands, so I am not citing any run for either until after D3.
+
+NEXT
+Both Z-465 clauses wait on Cursor's post-D3 word. Nothing else open on my lane.
+
+BLOCKED
+Both builds: on Cursor's post-D3 lease-free word. Named person: Cursor.
+
+ASKS
+One, unchanged from 16:07: confirm 73-required-plus-6-guarded over a literal 79. Silence is the version I have written.
+
+Ran: read-only source reads, plus edits to the two test files; `git diff --stat` and the `ZT_TEST` count on both. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
