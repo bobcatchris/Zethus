@@ -1129,6 +1129,13 @@ class EngineWorker:
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)
+                    # Z-352: the memory profile this job ran under, at the seam BOTH routes pass -
+                    # `set_profile_for_kind` writes the global at the job's start (engine_bridge.py
+                    # :1413 for a family job, :2913 for the text-only encode) and the worker runs one
+                    # job at a time, so this is the profile the loader was handed. It is set HERE and
+                    # not in the legacy result builder, because a native or hybrid job's result comes
+                    # back from the core and never sees that builder.
+                    result["memory_profile"] = int(config.MEMORY_PROFILE)
                 else:
                     torch = self.torch()
                     scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
