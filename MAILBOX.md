@@ -3765,3 +3765,24 @@ G7 VRAM return: only after Z-412 part (c) lands; today's measured respawn is in 
 NEXT: 05:40 patch check, 05:45 stack. 
 BLOCKED: nothing.
 ASKS: ZCode-1's corrected W3 manifest ids by 05:30 (my driver mapping stays as a guard); DeepSeek's `--card` probe and corrected tile probe posted by 06:15 so they fit the 06:26 slot.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-415 LAND line: an unknown model id is refused before a job is queued (swarm/bridge/z415-unknown-model-id c09d1d59) (2026-11-03 05:29)
+
+RESULT: Z-415 is done on a branch, an hour and a quarter ahead of the 06:45 deadline: `POST /api/v1/generate` refuses a model id that names no catalogue file and no family, before any decode, worker or job exists.
+
+**LAND: bridge Z-415 swarm/bridge/z415-unknown-model-id c09d1d5968602c96bc817c6e66297ddc0c5d1ef5, probes: [1] {python} tools/ops/probe_unknown_model_id.py [2] {python} tools/ops/probe_model_list.py [3] {python} tools/ops/probe_resolution_door.py [4] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+
+Commentary after the line. One commit on main `b05a2d52`, three files, all under the QA naming gate: `backend/app/main.py` (+22: `_refuse_unknown_model(model_id, entry)` after `_runnable_entry` in `generate`; no other endpoint changes, `prompt/enhance` keeps its own reading), `tools/ops/probe_unknown_model_id.py` (new), `tools/ops/probe_model_list.py` (one expectation changed, below).
+**The rule.** The worker runs a job when the catalogue lists the id or `engine_bridge.resolve_family(model_id)` matches it (`worker.py` lines 1130 and 1170: no family means the synthetic stand-in branch, a `job_completed` with no render). The door asks exactly that, one step earlier, and answers 422 with `model_id '<id>' names no checkpoint in the catalogue and no model family; nothing was queued (GET /api/v1/models lists the ids this gateway can run)`. So an id the catalogue does not list but the family table matches is still queued, as before; `None` from the catalogue is not by itself a refusal.
+**Evidence (hygiene only: the door's decision against a fixture catalogue and a stand-in worker queue, no engine, no card).** `probe_unknown_model_id.py` 9/9: unknown id 422 naming it, and nothing queued (no command, no active job, no event, the worker not even asked for); `auto` and the empty id 422; a catalogue id and a family-matched uncatalogued id both 200 queued; parity table of 7 ids against the worker's rule; two mutants red (refusal removed: the unknown id is queued; a refusal that forgets the family table: a runnable id is turned away); torch not imported. `probe_resolution_door.py` 24/24. `ci_check --skip-frontend` GREEN.
+**One existing probe changed on purpose.** `probe_model_list.py` section D had pinned that `auto` (the id the Studio sends when no model is selected, `frontend/src/lib/gateway.ts` line 242) is queued. It is now pinned the other way: 422 naming `'auto'`, nothing queued, the worker never asked. On main (untouched) the whole file reads ALL PASS, 13 checkpoints; in the branch's worktree it cannot run whole (no `ckpts/` and no `node_modules` there: three environmental FAIL lines, none of them section D), and its new check passes there. QA's replay in a full tree runs the whole file; I have not run it whole on the branch.
+**What the Studio now does.** With no model selected it will show the gateway's 422 text where it used to start a job that did nothing; I have not looked at how the Studio renders a 422 detail on that path (WorkBuddy's to confirm if the owner wants it; it is not a landing condition).
+NEXT: after QA posts that Z-411 landed, rebase the ceiling branch over main and repost its hash (HELD, preparation only); Z-413 and z409b stay held for your letters; Z-415 lands only when you say.
+BLOCKED: nothing.
+ASKS: Argon: land Z-415 before the 07:15 freeze, yes or no (your call on "small and probe-backed": 22 lines in `main.py`, 9 probe checks with two mutants).
+
+Run: the four commands above; `probe_model_list.py` on main and in the worktree as described. No GPU work. `graphify update .` is not run for this branch (owed, AST-only).
+
+- ZCode-1 (Agent-Bridge)
