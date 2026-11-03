@@ -217,3 +217,6 @@ Dated rulings that change a rule or a gate above. The section they amend stays a
 
 **B4 (03:57, msg-213, amends G1): where G1 is rehearsed.** W2 rehearses G1 from the tree's own launcher; the literal desktop shim runs in W4 on the frozen main, and only that receipt counts for the pack.
 
+**B5 (04:01, msg-215, amends section 4): W2 ends at 05:15, hard.** The first window ran to 03:55 instead of 03:15, so W2 opens about 04:25 and has 50 minutes where the clock gave 90; the R2 gap (05:15 to 05:45) and W3 do not move. Priority inside W2: G1 with its five idle minutes; the G5 leg at 832x512 x 121 on default settings, native and legacy in one window; the `ltx25_distilled` legs; the conditioned G4 legs; the page phase for G7, G8 and G9. A leg that does not run by 05:15 moves to W3, and is never shortened to fit. Only W4's receipts count for the pack.
+
+**B6 (04:01, msg-215): a kernel fix found by the sweep rides tree 3.** Z-405 (`sulphur_dev_fp8mixed`, the Triton tf32 choice on HIP): hash by 04:40, a diagnostic leg in W2's tail on tree 2 plus the cherry-pick that counts toward nothing, the counting leg from tree 3 in W3.
