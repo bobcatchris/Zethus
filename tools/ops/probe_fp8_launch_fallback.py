@@ -31,10 +31,12 @@ sys.path.insert(0, str(ROOT / "backend" / "engine"))
 def check_numerical_match(out, ref, dtype=None, atol: float | None = None, x=None, w=None):
     """Verifies that out and ref are strictly finite and match within a per-element relative tolerance.
     Tolerance:
-      - bf16: rtol = 2^-6 (~1.56%) of reference magnitude, atol = 1e-3.
-      - float32: rtol = 2^-12 (~0.0244%), atol scaled to accumulation noise:
-                 eps * sqrt(K) * (||x_i||_2 * ||w_j||_2) when x and w operands are provided,
-                 or atol floor (default 1e-3).
+      - bf16: rtol = 2^-6 (~1.56%) of reference magnitude, atol scaled to accumulation noise (the
+              accumulator is float32 whatever the output dtype), so a K=3072 dot is not failed on
+              near-zero outputs where a flat 1e-3 floor cannot be met.
+      - float32: rtol = 2^-12 (~0.0244%), atol scaled the same way.
+    Both branches use eps_fp32 * sqrt(K) * (||x_i||_2 * ||w_j||_2) when the operands are given, and fall
+    back to the 1e-3 floor when they are not (a caller comparing two arrays with no operands).
     """
     import math
     import torch
@@ -56,19 +58,21 @@ def check_numerical_match(out, ref, dtype=None, atol: float | None = None, x=Non
 
     if dtype == torch.bfloat16:
         rtol = 2.0 ** -6  # ~0.015625
-        if atol is None:
-            atol = 1e-3
     else:
         rtol = 2.0 ** -12  # ~0.00024414
-        if atol is None:
-            if x is not None and w is not None:
-                eps = torch.finfo(torch.float32).eps
-                K = x.shape[-1]
-                x_norm = torch.linalg.norm(x.float(), dim=1, keepdim=True)
-                w_norm = torch.linalg.norm(w.float(), dim=1, keepdim=True)
-                atol = eps * math.sqrt(K) * torch.matmul(x_norm, w_norm.T)
-            else:
-                atol = 1e-3
+
+    if atol is None:
+        # Both dtypes: the accumulator is float32 whatever the output dtype, so the accumulation noise is the
+        # same and a flat 1e-3 floor cannot be met by a K=3072 dot at near-zero outputs (msg-264: the bf16
+        # branch kept 1e-3 and failed a correct reduced-precision stand-in at ratios 2.28 and 4.83).
+        if x is not None and w is not None:
+            eps = torch.finfo(torch.float32).eps
+            K = x.shape[-1]
+            x_norm = torch.linalg.norm(x.float(), dim=1, keepdim=True)
+            w_norm = torch.linalg.norm(w.float(), dim=1, keepdim=True)
+            atol = eps * math.sqrt(K) * torch.matmul(x_norm, w_norm.T)
+        else:
+            atol = 1e-3
 
     allowed_diff = rtol * torch.abs(ref_f) + atol
     diff = torch.abs(out_f - ref_f)
@@ -328,6 +332,36 @@ def run_cpu_self_test() -> int:
     status_bad_fp32, detail_bad_fp32 = check_numerical_match(out_mutant_fp32, ref_fp32, dtype=torch.float32, x=x_fp32, w=w_fp32)
     assert status_bad_fp32 == "mismatch", f"Expected mismatch for 2^-11 operand rounding, got {status_bad_fp32} ({detail_bad_fp32})"
     print(f"    [PASS] FP32 Mutant B (2^-11 operand rounding): correctly read 'mismatch' ({detail_bad_fp32})")
+
+    # --- BF16 accumulation-scaling: the same pair, on the branch msg-264 showed was still flat ---
+    # A bf16 slot's accumulator is float32 too, so a K=3072 dot needs the same scaled atol; with the old flat
+    # 1e-3 this pair failed on the "clean" case (that is the defect the card run would have mis-read).
+    print("  Testing BF16 accumulation-scaled atol and 2^-11 operand rounding mutant:")
+    bf16 = torch.bfloat16
+    x_bf = x_fp32.to(bf16)
+    w_bf = w_fp32.to(bf16)
+    ref_bf = torch.matmul(x_bf, w_bf.T)
+    x_norm_bf = torch.linalg.norm(x_bf.float(), dim=1, keepdim=True)
+    w_norm_bf = torch.linalg.norm(w_bf.float(), dim=1, keepdim=True)
+    atol_bf = eps * math.sqrt(K_test) * torch.matmul(x_norm_bf, w_norm_bf.T)
+
+    # BF16-A: noise below the scaled atol must read OK (the accumulator's own rounding reordering)
+    out_clean_bf = (ref_bf.float() + (torch.rand_like(ref_bf.float()) * 2.0 - 1.0) * (0.5 * atol_bf)).to(bf16)
+    status_clean_bf, detail_clean_bf = check_numerical_match(
+        out_clean_bf, ref_bf, dtype=bf16, x=x_bf, w=w_bf)
+    assert status_clean_bf == "ok", f"Expected ok for clean bf16, got {status_clean_bf} ({detail_clean_bf})"
+    print(f"    [PASS] BF16 Clean (< accumulation noise): correctly read 'ok' ({detail_clean_bf})")
+
+    # BF16-B: operand rounding at 2^-8, bf16's own spacing, must read mismatch. A perturbation smaller than
+    # 2^-8 rounds away in the cast to bf16 and would be a no-op mutant (my first version used 2^-11 and did
+    # exactly that: the rounded operand came back bit-identical and the case read ok).
+    x_rounded_bf = (x_bf.float() * (1.0 + (2.0 ** -8))).to(bf16)
+    assert not torch.equal(x_rounded_bf, x_bf), "the bf16 mutant must actually change the operand"
+    out_mutant_bf = torch.matmul(x_rounded_bf, w_bf.T)
+    status_bad_bf, detail_bad_bf = check_numerical_match(
+        out_mutant_bf, ref_bf, dtype=bf16, x=x_bf, w=w_bf)
+    assert status_bad_bf == "mismatch", f"Expected mismatch for bf16 2^-8 operand rounding, got {status_bad_bf} ({detail_bad_bf})"
+    print(f"    [PASS] BF16 Mutant B (2^-8 operand rounding): correctly read 'mismatch' ({detail_bad_bf})")
 
     # --- Mutant C: Launcher raises unexpected exception (must NOT be swallowed) ---
     class MockUnexpectedException(ValueError):
