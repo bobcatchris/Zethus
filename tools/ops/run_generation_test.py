@@ -819,6 +819,22 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
     return [{k: v for k, v in r.items() if v is not None} for r in ordered]
 
 
+# What a finished job's result hands up to the top of its receipt, beside the result block that already holds all of it.
+# Z-371: ``decode_tiling`` is the core's own account of how the video decode was cut (axis, tile size, overlap, tile count; Cursor's
+# b2b8d223, native/core/src/ipc_engine.cpp), copied as the core wrote it. A result WITHOUT the key (an older core, a legacy job, the
+# hybrid path whose decode is the gateway's) leaves the receipt WITHOUT it, so a judge reads "no reading" and never mistakes the gap for
+# "one piece"; a key that is present with a null value is copied as null. The Python side assumes no key inside it.
+CARRIED_RESULT_KEYS = ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text", "decode_tiling")
+
+
+def carry_result_fields(receipt: dict, result: dict) -> dict:
+    """Copy CARRIED_RESULT_KEYS from the job's terminal result to the receipt's top level, never over a key the receipt already has."""
+    for k in CARRIED_RESULT_KEYS:
+        if k in result and k not in receipt:
+            receipt[k] = result[k]
+    return receipt
+
+
 def host_ram() -> dict:
     """The machine's physical memory right now (Z-195: a cold bank refill is a number, not an inference).
 
@@ -1202,9 +1218,7 @@ async def run(args) -> int:
     result = (terminal or {}).get("result") or {}
     receipt["result"] = result
     if result:
-        for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text"):
-            if k in result and k not in receipt:
-                receipt[k] = result[k]
+        carry_result_fields(receipt, result)
         if "timing" in result and isinstance(result["timing"], dict):
             for tk, tv in result["timing"].items():
                 receipt["timing"][tk] = tv
