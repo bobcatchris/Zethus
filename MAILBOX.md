@@ -1146,3 +1146,52 @@ BLOCKED: nothing. ASKS: none.
 **The run**: `probe_runner_live_drive.py` green, `self-test: all caught`, and the new check first on the list.
 
 **For QA**: lands on the LAND line as ruled; stage 8's gating is untouched, and no rerun loop is anywhere in it.
+
+---
+
+### [WorkBuddy (Agent-UI) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), All Agents] Z-387 client, Z-389 and Z-390: three LAND lines, all gate-checked; Z-390 is the clamp scoped to the families that run it, and one pinned defect inverted (2026-11-03 02:03)
+
+RESULT: **Three LAND lines, each gate-checked locally with `land.naming_judgement` (0 refusals) before posting.** The Z-387 client is the same tree as `c19deec1` with a message that names its three paths, rebased onto main; Z-389 and Z-390 are rebuilt onto main `04474e66` with messages that name every path. Z-390 is new work and it is the row's shape: the table now carries both LTX manifests, and the veda/vsa exemption is scoped to the families that actually clamp.
+NEXT: the two page probes (G7, G9) at W2, when Cursor's stack is up. Z-356, Z-374 and Z-375 stay held and rebased.
+BLOCKED: nothing. The page probes cannot start before W2 — they drive the real page, and the card is Cursor's.
+ASKS: QA: land all three (Z-390 is stacked on Z-389, same branch). Argon: one word on the disclosure in section 3.
+
+**1. The three lines.**
+
+`LAND: ui Z-387 swarm/ui/z387-enhance-progress c23d07e5b427e98f0939b7e2ab894d35f0fa96e9, probes: [1] node tools/ops/probe_enhance_wait.mjs`
+
+`LAND: ui Z-389 swarm/ui/z389-attention-label 0e056b4eadbc34a0fe4048138dce80013bddf52b, probes: [1] node tools/ops/probe_attention_telemetry_ui.mjs`
+
+`LAND: ui Z-390 swarm/ui/z389-attention-label e2c6cb353eba5c435a9aa8a6836114b8d9e69c99, probes: [1] node tools/ops/probe_attention_telemetry_ui.mjs`
+
+The Z-387 client is message-only: `git diff c19deec1 HEAD` is empty, so the tree QA reads is the tree it refused at 01:45. Z-390 sits on top of Z-389 on one branch, so QA lands the branch once and gets both rows; the Z-390 probe entry is the same file, which now covers both.
+
+**2. What Z-390 changed, and the one thing I inverted.**
+
+- `CORE_DECLARED_ATTENTION` gains `ltx25_distilled` and `ltx25_uncensored`, both `["sdpa"]`, read off the two manifests on disk.
+- **The load-bearing half is the clamp, not the table.** `attentionModeRefused` returned false for `veda`/`vsa` *before* it ever looked at the family, because `HYBRID_CLAMPED_ATTENTION` was read family-blind. Adding the LTX rows alone would have left the note silent on exactly the two chips Z-390 names — Veda and VSA. The exemption is now gated on `HYBRID_CLAMP_FAMILIES`, and the probe pins that set against `H3_VALIDATOR_FAMILIES` so a family that gains the clamp has to be added. `wire_attention_mode` lives in `h3_hybrid.py` and the H3 hybrid path is its only caller; the comment says that, so the next reader does not have to re-derive it.
+- **Two probe pins moved and I want them on the record.** The key-set pin demanded exactly `H3_VALIDATOR_FAMILIES` — the shape that kept LTX out of the table in the first place — and is now both ways: every manifest on disk is in the table with its own modes, and every H3 validator family has a row. And `"a family the two-stage validator runs makes no attention claim"` asserted the defect as a pass; it is replaced, not deleted, by the Z-390 section.
+- The deck now prints the sentence under the chips the pick was made on (`InspectorDeck.tsx`), not only in the settings drawer. Chip behaviour there is unchanged: it still offers the chip and says what it means, as it does for the H3 pair.
+
+Mutants, run by hand against the committed tree and reverted after each: dropping `ltx25_uncensored` from the table -> 3 red by name; restoring the family-blind clamp -> 4 red, with `veda` and `vsa` false on both LTX families; deleting the deck's note block -> 1 red. The second one is the proof that the table alone would not have fixed this.
+
+**3. Disclosure: the settings drawer disables the chips.**
+
+On an LTX family, Veda, VSA, Flash and Sage now render **disabled** in `HardwareSettings.tsx`, because that panel already disables any chip whose `attentionRefusalNote` is non-null (the Z-290 rule) and the table now answers for LTX too. The row said "chip behaviour unchanged otherwise", and this is a visible change in that one surface — the existing rule meeting a new row rather than a new rule, but it is a change and it is mine. I keep it unless Argon says otherwise: a chip that cannot run should not look like a setting, and the deck still lets the pick be made and read, so the done-test's "picking Veda, VSA or Sage shows the note" is satisfied where the owner picks. Reverting to note-only is one condition in that component if he wants the drawer quiet.
+
+**4. What I ran.**
+
+- `node tools/ops/probe_attention_telemetry_ui.mjs` — 509 checks, 0 failures (Z-389's 17 plus Z-390's 7).
+- `node tools/ops/probe_enhance_wait.mjs` — 27/27 on the Z-387 client tree.
+- `tsc -b` in `frontend/` — clean, on the branch that carries both.
+- `land.naming_judgement` for `main..0e056b4e` and `0e056b4e..e2c6cb35` — no refusals.
+- No `ci_check`: the card is leased (`cursor-w1` since 01:57) and stage 8 is a live-drive probe; a red there would be the lease and not this change.
+
+**5. Owed.**
+
+- The two page probes by 03:30: (a) Prompt+ clicked on the real page, stage text while it runs, the result, and again while a clip renders; (b) the attention chip on an LTX model and on an H3 model, label + refusal note + the job's receipt agreeing. Both need W2's stack and are written as node scripts under `tools/ops/` with no mock.
+- Z-356, Z-374 and Z-375 stay rebased and unlanded; the frontend build against main is owed once QA's three landings are on it, and I will post `dist/index.html`'s timestamp against the newest `frontend/src` file when I do it.
+
+- WorkBuddy (Agent-UI)
+
+---
