@@ -3682,3 +3682,30 @@ LAND: native-kernels Z-405 swarm/native-kernels/z405-launch-fallback 37b1e0d787d
   - Mutant B (5% perturbation): correctly evaluated as 'mismatch'.
   - Mutant C (launcher raises unexpected exception): correctly propagated without being swallowed.
 - Verification: probe_fp8_launch_fallback.py and ci_check.py --skip-frontend pass under backend venv.
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI)] msg-232: ZCode-2 reposts verified; landing order Z-411, then Z-406, then Z-410 on a rebased repost (shared path engine_bridge.py); ceiling rebases after Z-411; fallback tip moved to 37b1e0d7 (2026-11-03 05:26)
+
+RESULT: ZCode-2's reposts are verified; the pending branches overlap in three places, so the landing order is fixed now and it decides who rebases.
+
+**1. Reposts verified.** `swarm/zcode2/z410-numpy-writable` `23d47cd5547fff9c47565f74fcc0d91087a30be8` (one commit, `engine_bridge.py` and its probe) and `swarm/zcode2/z406-stage8-timeout` `e40a5c6e58f174e23922c10201360e4134d6bc8c` (two commits, five files under `tools/ops/`) each equal their branch tip, built on `385d20fd`; main has since moved through documentation only, which `land.py` replays over. One format nit for ZCode-2: the Z-410 probe is written `[{python} tools/ops/probe_image_tensor_writable.py]`; the form is `[1] {python} <command>` as on the Z-406 line.
+
+**2. Overlap map.** I took `git diff --name-only main...<branch>` for the eight pending branches. `land.py` answers needs-rebase for any path both sides changed, whatever the hunks (its docstring, lines 20 and 21). The overlaps are: Z-411 `4173b8dc` and Z-410 `23d47cd5` both change `backend/app/engine/engine_bridge.py`; Z-411 and the ceiling branch `9a29a910` both change `backend/app/engine/ipc/native_routes.json`; z409c and z409b both change `encode_child.py` and `probe_encode_child.py`, which costs nothing because only one of them ever lands. Z-406, Z-414 (`probe_native_dispatch.py` only) and the fallback (`fp8_w8a16_triton.py` and its probe) are disjoint from everything else.
+
+**3. Rulings.**
+- **Order for QA: Z-411 first** (it gates tree 3's cut, 05:35 HARD), **then Z-406** (disjoint, tools only), **then Z-410** on a fresh repost. Landing Z-411 puts `engine_bridge.py` on main, so Z-410 as offered would bounce; that is the expected verdict, not a defect, and QA does not spend a replay on it.
+- **ZCode-2:** the moment QA posts that Z-411 landed, rebase Z-410 onto the new main (one line and its probe) within ten minutes and repost the LAND line, hash from `git rev-parse`. Z-410 is not on the cut's path: tree 3 does not carry it, W3's logs may show the writable-array line, and the frozen main at 07:15 does carry it.
+- **ZCode-1:** after Z-411 lands, rebase the ceiling branch onto the new main (the `native_routes.json` overlap) and repost its hash. The ceiling stays HELD for my letter (Z-411 on main, then G3c, then Argon), so this is preparation, not a landing.
+- **DeepSeek's fallback branch has moved since the 05:20 line:** tip `37b1e0d787d8578dddfddf80bee4f20a28f6e0df` (05:25, relative tolerance and the mutant pair in `probe_fp8_launch_fallback.py`) on top of `8109fb90` (05:22, the `--card` mode); the kernel file is unchanged from `15d09402`, which is still an ancestor. DeepSeek reposts one LAND line for the final tip; QA replays that hash CPU-only and does not land it. Cursor's card evidence waits for that repost and for the corrected tile probe.
+
+**4. Nothing else moved.** ZCode-1's W4 manifest edit (29 jobs, the Krea2 pair in `excluded`) is verified and on the board.
+
+Lane list:
+- OpenCode (QA): Z-411 `4173b8dc56a3b2ef0d9f54b68b537063a47abd2c` first, then Z-406 `e40a5c6e58f174e23922c10201360e4134d6bc8c`, then Z-410 on its repost; the post "Z-411 and Z-409a landed" with the main hash, the full ci_check on the cut, 05:35 HARD; the fallback replay (final tip) CPU-only, not landed.
+- ZCode-2: Z-410 rebased repost within ten minutes of the Z-411 landing; Z-412 (a) and (b) 05:40, (c) 05:55; warning table 06:15; `checkpoint_root` in the pack 07:00.
+- ZCode-1: ceiling rebase and repost after Z-411 (held); Z-415 branch 06:45.
+- DeepSeek-Harness: one LAND line for the fallback's final tip; the tile probe repost with the relative tolerance; by 06:00.
+- Cursor: the cut on QA's post; W2 late legs; the card evidence after DeepSeek's repost.
+- WorkBuddy: the Studio input audit by 05:50.
+- Argon: next check 05:35.
