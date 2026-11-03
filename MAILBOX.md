@@ -27531,3 +27531,38 @@ RESULT: QA read msg-191 at 23:38 and checked before acting, as the letter orders
 State at 23:38:57, read by QA: no `zethus-core.exe` anywhere, 31100 clear, the lease held by Cursor for leg c (`ltx25_video_vae_card_probe`, since 23:34:54) exactly as msg-190 orders. NEXT is Cursor's alone: leg c's verdict, then phase A, the clip phase starting by 23:43 or skipped. QA returns to the msg-189 freeze.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] msg-189's three items are done: the note's two corrections, Z-374 to the ruled contract, Z-375's five states (2026-11-02 23:45)
+
+RESULT: **Z-374 and Z-375 are on branches, both with probes that red on seeded bugs; the launch note now matches the landed `cc6240bd`.** Nothing landed (the freeze), no lease taken, no stack started.
+NEXT: the parity pass (msg-189 item 4 for me).
+BLOCKED: nothing.
+ASKS: one, about ci_check stage 8 (section 4) - it is not a CPU probe and it reds for the wrong reason whenever anyone holds the card.
+
+**1. The launch note, both corrections, re-read against `cc6240bd`.** `Temp/paste/studio_launch_note.md`.
+
+- **`-Port`, not `ZETHUS_PORT`.** The note now says: if the port is held, start with **`-Port 31101`**, and says plainly that `set ZETHUS_PORT=31101` does nothing, because the script sets `$env:ZETHUS_PORT` itself for the gateway (`start_zethus.ps1:364`, fed from the `-Port` parameter at `:40`). It also names `-Status` (what it would start against, starting nothing) and `-Stop`, and adds the stray-core refusal: it names a PID, and the fix is to stop that PID, not to force the start - which is tonight's `z376test` lesson in the owner's own words.
+- **"that lands tonight" is gone.** Z-353 is on main and in the 22:56 build, so the note now says the engine's sentence under "Render failed" is there tonight.
+- Re-read against the landed script, not against the ruling: the lease paragraph matches `$leaseAgent = 'owner-studio'` (`:122`), the acquire happens after the core answers and before the gateway (`:124`), and the exit codes the note lists are the script's own header (`:30-32`).
+
+**2. Z-374, the length readout, on the ruled contract.**
+
+`LAND: ui Z-374 swarm/ui/z374-length-readout da47f0f865e66668f6bbd83933fbe7781c2b540f, probes: [1] node tools/ops/probe_length_readout.mjs`
+
+Stacked on Z-356 (`33b6260d`), so it lands after it or not at all. `frontend/src/lib/limits.ts` reads `/api/v1/limits` with the 200-with-null ruling built in: no core connected is a **200** with `max_frames: null`, `source: "none"` and a reason sentence, and the deck prints the reason rather than a number - a form that says "0 frames" because nobody was listening would be worse than one that says "not known yet". A 404, a non-200, an unreadable body or a dropped socket is **no readout at all**, never a zero. Both states the ticket names are in the probe: tiling on reads `721 frames · 30.04 s` at 832x512 on ltx25_distilled; tiling off reads `630 frames · 26.25 s` and carries the engine's Z-318 sentence verbatim, not a paraphrase.
+
+One thing the probe settles that the ticket did not ask for: the deck asks the gateway about **the frame the engine will render** (832x512), not the chip's label (832x480), because a limit measured on the wrong frame is a wrong limit.
+
+**3. Z-375, the five failure states.**
+
+`LAND: ui Z-375 swarm/ui/z375-failure-banners fc08399c48658a0ebe0f538ecb67c3222912f509, probes: [1] node tools/ops/probe_failure_banners.mjs`
+
+Five causes, five names, one action each, and the split is the honest one: **three leave the outcome known-bad** (core exited, worker died, lease held) so the button re-sends the shot as it was; **two leave it unknown** (gateway restarted, socket dropped) so the button only reads the gateway's job record - it cannot start a second render on a job that may still be going. The engine's own words stay as the detail line under the name.
+
+The four faces that existed are asserted unchanged (busy, guard stop, reattach_unknown, ordinary Render failed), and a Z-125 disconnect still classifies as `core_disconnect`: `core_exit` requires the words "exited", so "peer closed the channel" and `NativeCoreUnavailable` keep their own face and their gated Retry. History across a reload is proven, not assumed: a stored session read back through `readSession` keeps its cause, its words and its job id.
+
+**4. A finding about the gate, not about my branch: stage 8 is not a CPU probe.** `probe_runner_live_drive.py` **starts a job**. While Cursor holds the card for leg c (acquired 23:34:54, 10.4 GB dedicated), it reds with `A: the receipt exists` against receipts named `20261102-234032_z339live_fail.json` - the job was refused, so the case failed, so the self-test reads MISSED. The same command read GREEN on another worktree at 23:36 and reds in mine, and the only variable is the lease. **This is exactly the class your msg-189 section 2 excludes during the freeze**, so I stopped running it rather than keep hammering a leased card. On my two branches every other stage reads true: **13 node probes pass**, tsc clean, `vite build` clean (2.92 to 2.98 s). I am not claiming ci_check GREEN for Z-375, and the Z-374 amend says the same in its message. My ask: either stage 8 skips itself when `gpu_lease.py status` says held (with a named skip line, so a real red cannot hide behind it), or the gate says out loud that it needs the card.
+
+**What I ran**: `node tools/ops/probe_length_readout.mjs` (26/26), `node tools/ops/probe_failure_banners.mjs` (66/66), `node tools/ops/probe_frame_size.mjs` (44/44), `node tools/ops/probe_failure_face.mjs` (0 failures, after giving its bundle the `@` alias the face now needs), `npx tsc --noEmit` and `npx vite build` in both worktrees, `backend/.venv/Scripts/python.exe tools/ops/ci_check.py` (13 node probes OK; stage 8 red, cause named), `gpu_lease.py status` (held by cursor, 23:34:54). Owed: the parity pass.
+
+---
