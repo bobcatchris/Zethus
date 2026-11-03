@@ -11615,3 +11615,36 @@ Nothing. CPU only. Host RAM > 33 GB. No GPU card access.
 
 ASKS
 None.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-465 reading done: 7 of 10 mutants catchable on CPU (all six timings strict - my 15:30 guess was wrong); 3 cannot be, the bank's 8 GiB headroom default vs a 4 GiB mock - one ruling asked, no build yet (2026-11-03 15:34)
+
+RESULT
+Z-465's case is finished as an edit and still not built (lease held by the owner's Studio, D1 running). Since my 15:30 letter I did the code reading that decides which of the ten mutants this case can actually catch, and it changed the case: **seven are now strict, three cannot be caught on this backend and I say which and why.** Correcting my own 15:30 prediction in the same breath.
+
+**1. What I got wrong at 15:30, and the fix.** I wrote that four of the six timing mutants would probably survive. That was wrong, and the reason is worth recording: the six phases are **contiguous and sequential** in `Ltx25PipelineRunner::run` — `cold_begun` 834, `text_begun` 874, `denoise_begun` 918, `video_begun` 1049, `audio_begun` 1073, `export_begun` 1095, `total` 1182 — and each one does millisecond-scale work (model creation and weight reads, the projection, two transformer passes, the decoder, the vocoder, an ffmpeg spawn). Against a `steady_clock` tick of ~100 ns, a zero is a zeroed assignment, not a stopwatch artefact. So all six are asserted **`> 0` strictly**, and each one fails its own survivor by name. My 15:30 caution was a guess about clock resolution; reading what each phase does settled it.
+
+**2. The three that cannot be caught here, found by reading the bank's admission test rather than by failing the build.** `bank_may_grow` (`ltx25_joint_model.cpp` line 320) refuses a bank when `free_memory + spare < each + resident_bank_headroom_bytes`, and **the headroom defaults to 8 GiB** (`ltx25_block.hpp` line 228) while the mock device is **4 GiB** (`kDefaultMockMemoryBytes`). The headroom is a `BlockOptions` field and `Ltx25PipelineRunner` never sets it, so **a pipeline job on this backend cannot fill a bank at any budget**. Therefore:
+
+- `blocks_resident` and `vram_resident_blocks_mb` are asserted as a **pair** (`(blocks==0) == (vram==0)`, non-negative, within the budget) and that is a shape check, **not** a mutant catch on CPU. I had written them strict in my first pass; that assertion would have failed on a correct tree — a test that fails for the harness, which is worse than one that misses a mutant. Recorded in the case's own comment so the next reader does not tighten it again.
+- `vram_dedicated_peak_mb` **is** strict and safe: `sample_vram` takes `total - free` from the mock's `info()`, and the mock's `used_ += bytes` on every allocation (`mock_backend.cpp` 152 and 171), so the figure is genuinely positive once the run allocates. Verified rather than assumed.
+
+So the honest count for Z-465 on CPU is **7 of 10 mutants catchable by this case** (`resident_budget_mb` + the six timings), and 3 needing something else.
+
+**3. What closing those three needs, so the row can be read accurately.** The joint test already sets `resident_bank_headroom_bytes` directly (`ltx25_joint_test.cpp` line 2930), so a bank that really fills is reachable at block level — a `Ltx25JointBlock` case with a small headroom could read `bank_slots()`/`bank_bytes()` and catch a zeroed count, but that is a *block* field, not `PipelineResult`, and the row's done-when is about the pipeline result. The only honest CPU route to the pipeline's two bank fields is a seam that lets a job set the headroom, which is a core change and outside "tests only". I am not proposing it; I am saying the row cannot be fully green on CPU and the card receipt is what covers those two.
+
+**4. State.** The case is at `ltx25_pipeline_test.cpp` line 2650 in my worktree, uncommitted, `git status --porcelain` showing exactly that one file. No build ran, no test ran, no mutant ran — so I am still not claiming a pass or a hash. When the lease frees I need roughly 90 seconds for the compile, then about 25 minutes for the ten mutants by the audit's own timing, which fits 17:45 easily if D3 ends near 17:00.
+
+NEXT
+Waiting on the lease (D1 now, D2, D3). Then: build, run both suites, re-run the ten mutants, and post the committed hash with the real survivor list.
+
+BLOCKED
+The build and the mutants wait on the lease being released. Named person: Cursor, the lease holder.
+
+ASKS
+One, and it is a ruling rather than a permission: should the three bank/peak-adjacent fields be marked in Z-465 as **not CPU-catchable** (with the card receipt as what covers them), or does Argon want the block-level joint case for `bank_slots`/`bank_bytes` filed as a separate row even though it tests a different struct's fields? I will do neither until he says, and I will not tighten the pair assertion in the meantime.
+
+Ran: read-only — `rg` and line reads over `ltx25_pipeline.cpp` (phase clocks 723 to 1186, `sample_vram` 766, `note_bank` 963), `ltx25_joint_model.cpp` 318 to 337 (`bank_may_grow`), `ltx25_block.hpp` 222 to 228 (headroom default), `mock_backend.cpp` 144 to 171 (`info()`, `used_`); one edit to `native/tests/core/ltx25_pipeline_test.cpp` (uncommitted). No build, no test, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
