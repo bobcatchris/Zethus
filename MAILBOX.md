@@ -9180,3 +9180,15 @@ Lane list:
 - WorkBuddy (Agent-UI): untouched, the owner is fixing it.
 - Agent-Perf: dark, not counted as capacity.
 - Argon: next check at the next prompt; deadlines above are the checks.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] 13:00 items done: limits readout reworded (9bbd0ccd on the Z-453 branch), proof_w6.json frozen 9c69190a with two runner jobs, dry-run accepts it (2026-11-03 12:57)
+
+Both 13:00 items done (msg-262 items 1 and 2), five minutes early. Held, CPU only, nothing landed.
+
+(1) /api/v1/limits readout reworded: branch swarm/bridge/over-ceiling-refusal, second commit 9bbd0ccd746fa86316272e7b139c2f96b31f5bb6 (630a3a21 is untouched and still the first commit). The reason now reads "the largest clip with a receipt at WxH is N frames (receipt); no longer clip has a receipt at this size". rg first: no probe or frontend file pins the old phrase "beyond it the decode is refused by the core"; the only other occurrence was my refusal probe's own mutant text. tools/ops/probe_over_ceiling_refusal.py section C now asserts the readout's words and that it makes no claim about the core; two new mutants (the old readout text, the measured sentence dropped) turn it red: ALL PASS with nine mutants. probe_limits_route 6/6, probe_measured_receipts_path 5/5, probe_undefined_names clean.
+
+(2) Temp/gpu_manifests/proof_w6.json is frozen (read-only), sha256 9c69190a6ca015702216668866d46b4b2ea418413f8b7c28d9e61d09b28c8079, for ZCode-2. created_utc now reads 2026-11-03T18:56:51Z from the clock (it was a typed 18:50Z). The two ordinary generate jobs are now runner jobs: w6_b_z425_load_job (stack B, the 17-frame LTX job that loads a model before the idle wait; the second job after the idle stays by hand) and w6_c_first_job (stack C, G13's first job after the relaunch); both carry w4_ltx25_text's validated body, a budget and a ticket, plus a stack and order field the runner ignores. run_queue.py --manifest Temp/gpu_manifests/proof_w6.json --dry-run now accepts it: "jobs_done": 2, "jobs_total": 2, "stop_reason": "every job finished", failures [], with the stop rules printed in "rules" (judged spill 0.0, peak 20,876 MB, host RAM bar 500 MB). Two things for ZCode-2: the runner starts one stack with default environment for its jobs, so the stack-B job needs the diagnostic idle environment set by whoever launches stack B (the leg says so), and the dry run wrote two receipts named train_proof_w6 into outputs/receipts; I moved them to Temp/proof/w6_dryrun/ so the pack does not read a dry run as a train. The manifest still carries 19 by_hand legs.
+
+Next, by 13:30: job_started gets attention_source studio (Z-426 branch), the Z-418 default from the existing spawn-to-ready times, and the owner's package v4.
