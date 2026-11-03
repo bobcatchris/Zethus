@@ -96,7 +96,7 @@ def job(job_id, family, gate, frames=12, res="64x48", steps=8, tier=1, image=Fal
 
 def gen(j, clips, stamp="2026-11-03T08:10:00Z", name=None, wall=30.0, steps_s=None, spill=0.0, peak=15000.0, fps=24.0,
         audio=True, mode="hybrid", clip="good", blank_still=False, verdict="PASS", outcome="job_completed", error=None,
-        cond_image="cond", tree_sha="a" * 40, attention="flash", profile=4, **over):
+        cond_image="cond", tree_sha="a" * 40, attention="flash", profile=4, job_id=None, **over):
     rq0 = j["request"]
     frames, w, h = rq0["frames"], int(rq0["resolution"].split("x")[0]), int(rq0["resolution"].split("x")[1])
     still = frames == 1
@@ -114,7 +114,7 @@ def gen(j, clips, stamp="2026-11-03T08:10:00Z", name=None, wall=30.0, steps_s=No
               "audio": {"codec": "aac", "sample_rate": 48000, "layout": "stereo"} if audio else None,
               "duration_s": round(frames / fps, 3), "frames_decoded": frames, "decode_errors": []})
     st = steps_s or [20.0, 5.0, 4.0, 3.0, 2.9, 2.8, 2.7, 2.6]
-    d = {"receipt": "zethus.generation-proof/v1", "created": stamp, "request": rq, "outcome": outcome, "error": error,
+    d = {"receipt": "zethus.generation-proof/v1", "created": stamp, "job_id": job_id or f"zethus_job_{j['id']}", "request": rq, "outcome": outcome, "error": error,
          "timing": {"end_to_end_s": wall, "denoise_step_times_s": st, "step_times_s": st},
          "vram": {"cap_mb": CAP, "shared_limit_mb": 0.0, "peak_shared_spill_mb": spill, "worker_peak_shared_spill_mb": spill,
                   "peak_dedicated_mb": 3000.0},
@@ -138,3 +138,35 @@ def variant(items, kind, leg_id=None):
     """The one change a fixture makes to a world. ``items`` is a list of receipt dicts (flat) or {filename,data}."""
     out = copy.deepcopy(items)
     return out
+
+
+def console_log(name, lines, encoding="utf-16"):
+    """Write a gateway-console-shaped log under the fixture directory; returns its path. ``utf-16`` writes a byte-order mark."""
+    FIX_DIR.mkdir(parents=True, exist_ok=True)
+    p = FIX_DIR / name
+    p.write_bytes("\r\n".join(lines).encode(encoding) + ("\r\n".encode(encoding)))
+    return p
+
+
+def freeze(console=None):
+    return {"filename": "freeze.json", "data": {"tag": "proof-final", "console_log": str(console) if console else None}}
+
+
+def write_video(name, frames_fn, n, w=64, h=48):
+    """One fixture clip under FIX_DIR (written once); ``frames_fn(i)`` returns an (h, w, 3) uint8 array."""
+    import av
+    FIX_DIR.mkdir(parents=True, exist_ok=True)
+    p = FIX_DIR / name
+    if p.is_file() and p.stat().st_size > 0:
+        return p
+    c = av.open(str(p), "w")
+    st = c.add_stream("mpeg4", rate=24)
+    st.width, st.height, st.pix_fmt = w, h, "yuv420p"
+    st.bit_rate = 20_000_000
+    for i in range(n):
+        for pkt in st.encode(av.VideoFrame.from_ndarray(frames_fn(i), format="rgb24")):
+            c.mux(pkt)
+    for pkt in st.encode():
+        c.mux(pkt)
+    c.close()
+    return p

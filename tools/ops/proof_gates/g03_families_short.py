@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import re
 
-from .bridge_support import (NR, RED, GREEN, check_generation, crit, latest_census, load_manifest, match_leg, missing,
+import zlib
+
+from .bridge_support import (NR, RED, GREEN, attention_unshown, check_generation, crit, latest_census, load_manifest, match_leg, missing,
                              receipt_family, result, runnable_families)
 from . import bridge_fixtures as bf
 
@@ -67,18 +69,38 @@ def judge(ctx):
     head = (f"{len(set(done))} of {len(fams)} runnable families have a counted receipt" if fams is not None else "families unknown")
     if left:
         head += f"; left the sweep (not runnable in the census): {', '.join(left)}"
+    unshown = attention_unshown(criteria)
+    if unshown:
+        head += f"; could not show the attention that ran (B19a 7, receipt and console both silent): {', '.join(unshown)}"
     return result(GATE, NAME, PRIORITY, criteria or [missing("G3", "receipts", "nothing to judge")], head)
 
 
 # ---------------------------------------------------------------------------------------------------- fixtures
+def _console_lines(attention_line=True, misplaced=False):
+    lines = ["INFO:     127.0.0.1:14686 - \"GET /api/v1/jobs/zethus_job_w4_ltx_text HTTP/1.1\" 200 OK",
+             "INFO:     127.0.0.1:14686 - \"GET /api/v1/jobs/zethus_job_w4_qwen HTTP/1.1\" 200 OK"]
+    if attention_line and not misplaced:
+        lines.append("[probe +   3.1s] qwen21_turbo: transformer (attention sdpa)")
+    lines.append("INFO:     127.0.0.1:14690 - \"GET /api/v1/jobs/zethus_job_w4_qwen HTTP/1.1\" 200 OK")
+    lines.append("INFO:     127.0.0.1:14691 - \"GET /api/v1/jobs/zethus_job_w4_other HTTP/1.1\" 200 OK")
+    if misplaced:
+        lines.append("[probe +   9.1s] other: transformer (attention flash)")      # belongs to the next job, not to qwen's window
+    return lines
+
+
 def _world(clips, mutate=None):
     jobs = [bf.job("w4_ltx_text", "ltx25_distilled", "G3/G5", frames=12, res="64x48"),
             bf.job("w4_h3_text", "h3_fl2va", "G3/G5", frames=12, res="64x48"),
             bf.job("w4_qwen", "qwen21_turbo", "G3", frames=1, res="64x48")]
-    rc = {"ltx": bf.gen(jobs[0], clips), "h3": bf.gen(jobs[1], clips), "qwen": bf.gen(jobs[2], clips, mode="legacy", audio=False)}
+    rc = {"ltx": bf.gen(jobs[0], clips), "h3": bf.gen(jobs[1], clips),
+          # a legacy receipt carries no attention that ran (B19a 7): the console's line for its job id is the evidence
+          "qwen": bf.gen(jobs[2], clips, mode="legacy", audio=False, attention=None)}
+    console = {"lines": _console_lines(), "encoding": "utf-16", "present": True}
     if mutate:
-        mutate(jobs, rc, clips)
-    items = [bf.manifest(jobs), bf.census(["ltx25_distilled", "h3_fl2va", "qwen21_turbo"])]
+        mutate(jobs, rc, clips, console) if mutate.__code__.co_argcount >= 4 else mutate(jobs, rc, clips)
+    tag = zlib.crc32(("|".join(console["lines"]) + console["encoding"]).encode("utf-8"))
+    log = bf.console_log(f"g03_console_{tag:08x}.log", console["lines"], console["encoding"]) if console["present"] else None
+    items = [bf.freeze(log), bf.manifest(jobs), bf.census(["ltx25_distilled", "h3_fl2va", "qwen21_turbo"])]
     items += [v for v in rc.values() if v is not None]
     return items
 
@@ -122,8 +144,17 @@ def _build():
     def no_tree(jobs, rc, c):
         rc["qwen"]["data"].pop("tree_sha")
 
-    def not_runnable(jobs, rc, c):
-        pass
+    def no_console_line(jobs, rc, c, con):
+        con["lines"] = _console_lines(attention_line=False)
+
+    def no_console_log(jobs, rc, c, con):
+        con["present"] = False
+
+    def misplaced_line(jobs, rc, c, con):
+        con["lines"] = _console_lines(misplaced=True)
+
+    def utf8_console(jobs, rc, c, con):
+        con["encoding"] = "utf-8"
 
     base = lambda **kw: dict(since=bf.FREEZE, **kw)
     return [
@@ -145,6 +176,14 @@ def _build():
              description="duration 2.0 s for 12 frames at 24 fps"),
         base(name="red_wall_over_three_times_first_measurement", receipts=_world(clips, slow), expected_verdict="RED",
              description="40 s against a first measurement of 3 s"),
+        base(name="green_legacy_attention_read_from_a_utf8_console", receipts=_world(clips, utf8_console), expected_verdict="GREEN",
+             description="the same console log saved as UTF-8: the attention line is found either way"),
+        base(name="no_receipt_legacy_console_has_no_attention_line", receipts=_world(clips, no_console_line), expected_verdict="NO RECEIPT",
+             description="a legacy receipt with no attention and a console that never printed one for its job"),
+        base(name="no_receipt_legacy_no_console_log_named", receipts=_world(clips, no_console_log), expected_verdict="NO RECEIPT",
+             description="freeze.json names no console_log: the attention cannot be shown"),
+        base(name="no_receipt_attention_line_belongs_to_the_next_job", receipts=_world(clips, misplaced_line), expected_verdict="NO RECEIPT",
+             description="the only attention line sits after another job's id: it is not this leg's"),
         base(name="no_receipt_tree_sha_not_carried", receipts=_world(clips, no_tree), expected_verdict="NO RECEIPT",
              description="a receipt with no tree sha and no session receipt naming it"),
     ]

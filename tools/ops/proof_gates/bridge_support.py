@@ -246,6 +246,84 @@ def session_tree_sha(ctx: GateContext, r: Receipt) -> str | None:
     return None
 
 
+
+# ---------------------------------------------------------------------------------------------------- the console's attention line
+ATTENTION_WORDS = ("veda", "vsa", "flash", "sage", "sdpa", "auto")
+_ATTN_RE = re.compile(r"\battention\s*[:=]?\s*(" + "|".join(ATTENTION_WORDS) + r")\b", re.I)
+_JOB_RE = re.compile(r"zethus_job_\w+")
+
+
+def decode_log(raw: bytes) -> str:
+    """Our console logs are mixed encoding (B19a 7): UTF-16 where there is a byte-order mark (or the bytes are mostly NUL),
+    UTF-8 otherwise; a bad byte becomes a replacement character, never an error."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode("utf-8", errors="replace")
+    if raw and raw[:4000].count(0) > len(raw[:4000]) // 4:
+        return raw.decode("utf-16-le", errors="replace")
+    return raw.decode("utf-8", errors="replace")
+
+
+def freeze_info(ctx: GateContext) -> dict:
+    """``freeze.json`` (Temp/proof): a receipt-shaped item named freeze.json wins (fixtures), else the file."""
+    for r in ctx.receipts:
+        if r.filename == "freeze.json" and isinstance(r.data, dict):
+            return r.data
+    try:
+        return json.loads((Path(ctx.shared_root) / "Temp" / "proof" / "freeze.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def console_text(ctx: GateContext) -> tuple[str | None, str]:
+    """(text, why not): the gateway console log freeze.json names as ``console_log`` (written at the first W4 leg)."""
+    path = freeze_info(ctx).get("console_log")
+    if not path:
+        return None, "freeze.json names no console_log (Cursor writes it at the first W4 leg)"
+    p = Path(path)
+    if not p.is_absolute():
+        p = Path(ctx.shared_root) / p
+    try:
+        return decode_log(p.read_bytes()), ""
+    except OSError as exc:
+        return None, f"console_log {path} cannot be read: {exc.__class__.__name__}"
+
+
+def console_attention(ctx: GateContext, d: dict) -> tuple[str | None, str]:
+    """The attention the gateway console printed for the receipt's job id, and where it was read (B19a 7).
+
+    The window is the console from the first line that names the job to the first line that names a different job; the
+    first ``attention <mode>`` in it is the answer. (None, why) when there is no log, no job id, no job line or no line."""
+    text, why = console_text(ctx)
+    if text is None:
+        return None, why
+    job_id = d.get("job_id")
+    if not job_id:
+        return None, "the receipt has no job_id to find in the console"
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if job_id in ln), None)
+    if start is None:
+        return None, f"the console log never names {job_id}"
+    for i in range(start, len(lines)):
+        others = [m for m in _JOB_RE.findall(lines[i]) if m != job_id]
+        if i > start and others:
+            break
+        m = _ATTN_RE.search(lines[i])
+        if m:
+            return m.group(1).lower(), f"console line {i + 1}: {lines[i].strip()[:120]}"
+    return None, f"no attention line between {job_id}'s first console line ({start + 1}) and the next job's"
+
+
+def attention_unshown(criteria: list[Criterion]) -> list[str]:
+    """Labels of the legs whose 'receipt names what ran' row lacks the attention (for the verdict's headline)."""
+    out = []
+    for c in criteria:
+        if c.name.endswith(": receipt names what ran") and c.verdict == NR and "absent:" in (c.value or "") and \
+                "attention" in (c.value or "").split("absent:", 1)[1]:
+            out.append(c.name.rsplit(": receipt names what ran", 1)[0])
+    return out
+
 # ---------------------------------------------------------------------------------------------------- one generation
 def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | None, is_still: bool = False) -> list[Criterion]:
     """The G3 pass conditions for one receipt, each as a criterion with the value read from it."""
@@ -332,12 +410,19 @@ def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | Non
         cs.append(crit(f"{label}: wall", f"<= {WALL_FACTOR_ANCHOR:g} x first measurement {a:.1f} s ({anchor.filename})",
                        f"{w_s:.1f} s, ratio {w_s / a:.2f}", w_s <= WALL_FACTOR_ANCHOR * a, fn))
 
+    attn = rget(d, "result.attention_resolved") or (rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None)
+    attn_src, attn_why = ("the receipt", "") if attn else (None, "")
+    if not attn:
+        attn, attn_why = console_attention(ctx, d)
+        attn_src = "the gateway console" if attn else None
     carried = {"family": rget(d, "result.family"), "execution_mode": rget(d, "result.execution_mode") or d.get("execution_mode"),
-               "attention": rget(d, "result.attention_resolved") or (rget(d, "result.attention") if isinstance(rget(d, "result.attention"), str) else None),
+               "attention": attn,
                "memory_profile": rget(d, "result.memory_profile"), "tree_sha": d.get("tree_sha") or rget(d, "result.tree_sha") or session_tree_sha(ctx, r)}
     absent = [k for k, v in carried.items() if v in (None, "", "None")]
     cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha in the receipt",
                    ", ".join(f"{k} {fmt(v)}" for k, v in carried.items() if v not in (None, "", "None")) + (f"; absent: {', '.join(absent)}" if absent else ""),
                    None if absent else True, fn,
-                   detail=("the field is not in the receipt" if absent else "")))
+                   detail=((("attention: the receipt does not carry it and " + attn_why + "; ") if "attention" in absent else "")
+                           + ("the other absent fields are not in the receipt" if [a for a in absent if a != "attention"] else "")).strip("; ")
+                   if absent else (f"attention read from {attn_src}: {attn_why}" if attn_src == "the gateway console" else "")))
     return cs
