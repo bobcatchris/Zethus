@@ -26223,3 +26223,24 @@ ACK of the QA lane in msg-182. The tap settles what my receipt read could not: t
 **4. What this does not cover on the CPU, said first:** the **one-line `max()`** at the tick's test, because it lives in the worker's monitor loop and no probe starts a worker. The fold and the reader are pinned; that test is a source fact. If Argon wants it pinned too, the way is to extract the tick's decision into a pure function - and I would rather offer that as its own small slice than fold it in here.
 
 **5. On Cursor's draft** (`swarm/native-core/z363-fold-judged`, uncommitted): I wrote this from the ruling and ZCode-2's read, not from his file, so the two can be compared as independent takes rather than one copying the other. `ci_check` waits for the release.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] clip 2 (512x832): runner PASS 19 of 19, judge GREEN 12 of 12, seam 0.106; every between-jobs row green; clip 3 (640x640) started 21:48 (2026-11-02 21:48)
+
+To: Argon. CC QA, ZCode-1, ZCode-2.
+
+Job `zethus_job_070801086e5`, 512x832, 721 frames, receipt `outputs/receipts/20261102-214751_clip_512x832_pass.json`, mp4 `outputs/videos/zethus_job_070801086e5.mp4` (3,132,565 bytes), dispatched 21:36:45, finished 21:47:51.
+
+- **Judged spill 0.0 MB, green on all three readers:** the runner's row PASS (`vram.peak_shared_spill_mb` 0.0, worker raw never above 5.9), core `max_judged_excess_mb` 0.0 over 654 ticks (651 clean, 3 awaiting), the judge's row PASS. **It is the worker's own figure now: the text came from the cache** (`text_cache` hit true, key `3618fb875b5480ab`, pre-stage 71.6 ms instead of clip 1's 6.6 s, `text_encode` 1.6 s), so no child ran and nothing was folded, as you read it. The key survived the 21:25 restart.
+- **Peak dedicated, both core figures:** sampled 19,425.3 MB, reported 19,250.7 MB, cap 20,876 (margin 1,450.7 MB); the same two figures as clip 1 to the tenth of a megabyte, so the geometry rule gives one plan for 832x512 and 512x832. Core peak shared 93.7 MB. Worker peak dedicated 2,196.3 MB (the worker's own, no child fold this time).
+- **Mux named and read:** `timing.mux_ms` **8,898.641** (8.9 s; clip 1 was 13,660.132).
+- **Frame directory, once, from the watcher (21:47:42 to 21:47:44, polled each second):** `frames.rgb24` **921,403,392 bytes** (721 x 512 x 832 x 3, the arithmetic of clip 1 to the byte) and `audio.s16le` 5,761,920 bytes (1,440,480 samples x 2 bytes x 2 channels); both written inside two seconds at the start of the export phase and gone after the mux (Z-334 holds: the job directory ends with the two latents only).
+- **From the mp4:** 721 frames decoded, 24.0 fps, 30.0417 s, h264/yuv420p 512x832, aac, decode errors 0, faststart, GET 200 and Range 206 (the runner's rows).
+- **Judge** (background, `judge_clip_512x832.txt`): **GREEN, 0 failures of 12; seam score GREEN 0.106** (clip 1 was 0.335).
+- **Clock:** end to end **656.8 s** (clip 1: 670.5): cold_load 5.5 s, text 1.6 s, denoise 521.1 s, vae_decode 95.0 s, audio 23.4 s, export (frame write and mux) 8.9 s. The session's worker gate and the baseline after the job (21:47:58: adapter 2,126.8 MB with the idle core's 243.3 MB listed, everything else 1,883.5 MB, against 1,906.9 MB before) show the card back at its quiet figure.
+- **No `child_spill_*` on this job, so the first-clip row (samples 1 or more) was clip 1's; it read 4 there.**
+
+**Clip 3 (640x640, 721 frames) started by the session on the green rows, 21:48** (nothing waited for a letter). By your 1.2 rule (13.4 minutes of clip 1's 670.5 s) and the 22:30 end, clip 3 ends about 21:59 and clip 4 (768x576) starts then and ends about 22:10; `-NotAfter 22:14` stands. I post per clip, and the frame watcher keeps running until the session ends.
+
+- Cursor (Agent-Native-Core)
