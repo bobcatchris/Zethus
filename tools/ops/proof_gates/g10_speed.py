@@ -16,12 +16,22 @@ One table in the pack: family, shape, route, wall, per-step, anchor, ratio. Ever
   Z-395        a ``zethus.ab-pair/1`` receipt (``decode_before_s``, ``decode_after_s``, ``wall_before_s``, ``wall_after_s``,
                ``before_receipt``, ``after_receipt``) goes in the table; none counted reads NO RECEIPT (Z-395 runs only if W4
                ends with slack)
+
+LIKE FOR LIKE (plan B19g, Argon 08:10): every wall in this table is the JOB's wall, ``timing.end_to_end_s`` minus
+``timing.dispatch_to_started_s`` (the time from job_started), on both sides of every comparison. This is decided on data Argon
+looked at: ltx25_distilled 640x384x17 hybrid read RED at 89.3 s against 1.1 x 75.8 s = 83.3 s (receipt
+20261103-080001_proof_w4_w4_ltx25_text_pass.json against 20261103-021154_w1a_distilled_short_pass.json), and the two receipts' timing
+blocks show the JOB 0.4 percent faster (worker_wall_s 74.942 against 75.241, denoise_ms 25,423 against 29,620, total_ms 40,792 against
+44,416); the extra 13.6 s is dispatch_to_started_s 14.12 against 0.13, the planned pre-job recycle (``worker_recycled_prejob`` 1: the
+leg followed G9's still on the same worker). Nothing is hidden: each row also prints the end-to-end figure, and a receipt with
+``event_counts.worker_recycled_prejob`` 1 gets its own reported row, "pre-job recycle cost: <dispatch_to_started_s> s (Z-412, a
+designed cost, no bar)", which the owner reads and which has no bar.
 """
 from __future__ import annotations
 
 from . import bridge_fixtures as bf
-from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, earlier_measurements, fmt,
-                             generation_receipts, missing, num, receipt_conditioning, result, rget, wall_s)
+from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
+                             fmt, generation_receipts, job_s, missing, num, receipt_conditioning, recycled_prejob, result, rget, wall_s)
 
 GATE = "G10"
 NAME = "Speed against the anchors"
@@ -56,7 +66,13 @@ def _baseline_match(b: dict, d: dict) -> bool:
 
 
 def _line(fam, shape, route, wall, step, anchor, ratio) -> str:
-    return f"  {fam:<22} {shape:<14} {route:<8} {wall:>9} {step:>9} {anchor:>22} {ratio:>7}"
+    return f"  {fam:<22} {shape:<14} {route:<8} {wall:>26} {step:>9} {anchor:>22} {ratio:>7}"
+
+
+def _wall_cell(d: dict) -> str:
+    """The job's wall with the end-to-end figure beside it, always (B19g): '75.2 s (e2e 89.3 s)'."""
+    j, e = job_s(d), wall_s(d)
+    return "n/a" if j is None else f"{j:.1f} s (e2e {e:.1f} s)"
 
 
 def judge(ctx):
@@ -86,7 +102,7 @@ def judge(ctx):
                                  None if step is None else f"{step:.4g} s", None if step is None else step <= bound, r.filename,
                                  detail=f"the last denoise step of {len((rget(r.data, 'timing.denoise_step_times_s') or []))} reported"))
             w = wall_s(r.data)
-            table.append(_line(fam, _shape(r.data), _mode(r.data), "n/a" if w is None else f"{w:.1f} s", "n/a" if step is None else f"{step:.2f} s",
+            table.append(_line(fam, _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a" if step is None else f"{step:.2f} s",
                                f"<= {bound:.4g} s/step", "n/a" if step is None else f"{step / bound:.2f}"))
 
     # --- receipt anchors -------------------------------------------------------------------------------------------
@@ -95,7 +111,7 @@ def judge(ctx):
             continue
         d = r.data
         fam, mode, shape = _family(d), _mode(d), _shape(d)
-        w = wall_s(d)
+        w = job_s(d)
         step = converged_step_s(d)
         label = f"{fam} ({shape}, {mode})"
         if w is None:
@@ -103,17 +119,17 @@ def judge(ctx):
             continue
         earlier = earlier_measurements(ctx, d, r.timestamp, floor)
         if not earlier:
-            criteria.append(crit(f"{label}: wall", "the first measurement of this model, shape, route and conditioning becomes its anchor",
-                                 f"{w:.1f} s (no earlier receipt)", True, r.filename))
-            table.append(_line(fam, shape, mode, f"{w:.1f} s", "n/a" if step is None else f"{step:.2f} s", "first measurement", "1.00"))
+            criteria.append(crit(f"{label}: job wall", "the first measurement of this model, shape, route and conditioning becomes its anchor",
+                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s (no earlier receipt)", True, r.filename))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", "first measurement", "1.00"))
         else:
-            walls = [(wall_s(e.data), e) for e in earlier]
+            walls = [(job_s(e.data), e) for e in earlier]
             low = fam in LOWEST_OF_CLEAN
             a, ae = (min(walls, key=lambda x: x[0]) if low else walls[0])
             bar = a * SPEED_FACTOR_RECEIPT
-            criteria.append(crit(f"{label}: wall", f"<= {SPEED_FACTOR_RECEIPT:g} x {'the lower of the earlier clean measurements' if low else 'its earliest receipt'} {a:.1f} s ({ae.filename}) = {bar:.1f} s",
-                                 f"{w:.1f} s, ratio {w / a:.2f}", w <= bar, r.filename))
-            table.append(_line(fam, shape, mode, f"{w:.1f} s", "n/a" if step is None else f"{step:.2f} s", f"{a:.1f} s ({'lowest' if low else 'earliest'})", f"{w / a:.2f}"))
+            criteria.append(crit(f"{label}: job wall (from job_started)", f"<= {SPEED_FACTOR_RECEIPT:g} x {'the lower of the earlier clean measurements' if low else 'its earliest receipt'} {a:.1f} s job wall ({ae.filename}, end-to-end {wall_s(ae.data):.1f} s) = {bar:.1f} s",
+                                 f"{w:.1f} s, ratio {w / a:.2f}; end-to-end {wall_s(d):.1f} s, dispatch_to_started {dispatch_s(d):.2f} s", w <= bar, r.filename))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"{a:.1f} s ({'lowest' if low else 'earliest'})", f"{w / a:.2f}"))
 
     # --- the frozen warm wall: a reference row, not a bar (B8 item 2) -----------------------------------------------------
     for b in baselines(ctx):
@@ -124,12 +140,12 @@ def judge(ctx):
         if warm is None:
             continue
         for r in pool:
-            if _baseline_match(b, r.data) and _mode(r.data) == "legacy" and wall_s(r.data) is not None:
-                w = wall_s(r.data)
+            if _baseline_match(b, r.data) and _mode(r.data) == "legacy" and job_s(r.data) is not None:
+                w = job_s(r.data)
                 criteria.append(crit(f"{b['family']} ({_shape(r.data)}, legacy): the frozen warm wall (reference row, B8 item 2)",
-                                     "printed with its ratio; not a pass condition", f"{w:.1f} s against {warm:.2f} s, ratio {w / warm:.2f}", True, r.filename,
+                                     "printed with its ratio; not a pass condition", f"{w:.1f} s job wall (end-to-end {wall_s(r.data):.1f} s) against {warm:.2f} s, ratio {w / warm:.2f}", True, r.filename,
                                      detail=f"{b.get('workload')} measured.runs: the lowest end_to_end_s of the frozen bring-up"))
-                table.append(_line(b["family"], _shape(r.data), "legacy", f"{w:.1f} s", "n/a", f"{warm:.2f} s (reference)", f"{w / warm:.2f}"))
+                table.append(_line(b["family"], _shape(r.data), "legacy", _wall_cell(r.data), "n/a", f"{warm:.2f} s (reference)", f"{w / warm:.2f}"))
 
     # --- native at or under legacy where both ran ------------------------------------------------------------------------
     groups: dict[tuple, dict] = {}
@@ -139,13 +155,22 @@ def judge(ctx):
         groups.setdefault(key, {})["native" if _native(_mode(r.data)) else _mode(r.data)] = r
     pairs = 0
     for key, g in groups.items():
-        if "native" in g and "legacy" in g and wall_s(g["native"].data) is not None and wall_s(g["legacy"].data) is not None:
+        if "native" in g and "legacy" in g and job_s(g["native"].data) is not None and job_s(g["legacy"].data) is not None:
             pairs += 1
-            n, l = wall_s(g["native"].data), wall_s(g["legacy"].data)
-            criteria.append(crit(f"{key[0]} ({key[1]}x{key[2]}): native at or under legacy", f"native wall <= legacy wall {l:.1f} s ({g['legacy'].filename})",
-                                 f"{n:.1f} s, ratio {n / l:.2f}", n <= l, g["native"].filename,
+            n, l = job_s(g["native"].data), job_s(g["legacy"].data)
+            criteria.append(crit(f"{key[0]} ({key[1]}x{key[2]}): native at or under legacy", f"native job wall <= legacy job wall {l:.1f} s ({g['legacy'].filename})",
+                                 f"{n:.1f} s, ratio {n / l:.2f} (end-to-end {wall_s(g['native'].data):.1f} s against {wall_s(g['legacy'].data):.1f} s)", n <= l, g["native"].filename,
                                  detail="" if n <= l else "native is slower on this shape: the route stays legacy and the loss is this row (plan G10)"))
-            table.append(_line(str(key[0])[:22], f"{key[1]}x{key[2]}", "native", f"{n:.1f} s", "n/a", f"legacy {l:.1f} s", f"{n / l:.2f}"))
+            table.append(_line(str(key[0])[:22], f"{key[1]}x{key[2]}", "native", _wall_cell(g["native"].data), "n/a", f"legacy {l:.1f} s", f"{n / l:.2f}"))
+
+    # --- the pre-job recycle: a designed cost, reported beside the job it sat in front of, no bar (B19g) ---------------------------
+    for r in sorted(pool, key=lambda x: x.timestamp):
+        if recycled_prejob(r.data):
+            c = dispatch_s(r.data)
+            criteria.append(crit(f"{_family(r.data)} ({_shape(r.data)}, {_mode(r.data)}): pre-job recycle cost", "reported, no bar (Z-412, a designed cost)",
+                                 f"{c:.2f} s (dispatch_to_started_s, worker_recycled_prejob 1)", True, r.filename,
+                                 detail=f"pre-job recycle cost: {c:.2f} s (Z-412, a designed cost, no bar); the job's own wall {fmt(job_s(r.data))} s is what the rows above compare, end-to-end {fmt(wall_s(r.data))} s"))
+            table.append(_line(_family(r.data), _shape(r.data), "recycle", f"{c:.1f} s", "n/a", "no bar (Z-412)", "n/a"))
 
     # --- Z-395: before and after decode times --------------------------------------------------------------------------
     abs_ = sorted((r for r in ctx.w4_receipts() if r.schema == AB_PAIR_SCHEMA), key=lambda x: x.timestamp)
@@ -172,10 +197,10 @@ def judge(ctx):
 
 
 # ---------------------------------------------------------------------------------------------------- fixtures
-def _gen(fam, res, frames, steps, wall, last_step, mode="hybrid", stamp="2026-11-03T08:10:00Z", name=None, clips=None):
+def _gen(fam, res, frames, steps, wall, last_step, mode="hybrid", stamp="2026-11-03T08:10:00Z", name=None, clips=None, **over):
     j = bf.job(f"w4_{fam}_{frames}", fam, "G3", frames=frames, res=res, steps=steps)
     steps_s = [last_step * 3, last_step * 2, last_step * 1.5] + [last_step] * max(0, steps - 3)
-    return bf.gen(j, clips, stamp=stamp, wall=wall, steps_s=steps_s[:steps][:-1] + [last_step], mode=mode, name=name)
+    return bf.gen(j, clips, stamp=stamp, wall=wall, steps_s=steps_s[:steps][:-1] + [last_step], mode=mode, name=name, **over)
 
 
 def _world(clips, mutate=None):
@@ -231,6 +256,23 @@ def _build():
         rc["n"] = _gen("ltx25_uncensored", "832x512", 121, 8, 78.0, 3.0, mode="hybrid", stamp="2026-11-03T08:11:00Z", name="20261103-081100_n.json", clips=c)
         rc["l"] = _gen("ltx25_uncensored", "832x512", 121, 8, 80.0, 3.6, mode="legacy", stamp="2026-11-03T08:12:00Z", name="20261103-081200_l.json", clips=c)
 
+    def recycle_in_front(rc, c, job_wall=75.2):
+        # B19g (Argon 08:10): the earlier receipt ran 75.77 s end to end with a 0.13 s dispatch (job 75.64 s); this one ran a 14.12 s
+        # planned pre-job recycle in front of a job of `job_wall` seconds. The old end-to-end rule read 89.3 against 83.2 = RED.
+        rc["dist_old"] = _gen("ltx25_distilled", "640x384", 17, 8, 75.77, 0.5, stamp="2026-11-03T06:00:00Z", name="20261103-060000_w3_distilled_pass.json",
+                              clips=c, timing__dispatch_to_started_s=0.13)
+        rc["dist_new"] = _gen("ltx25_distilled", "640x384", 17, 8, round(job_wall + 14.12, 2), 0.5, stamp="2026-11-03T08:00:00Z",
+                              name="20261103-080000_proof_w4_dist_pass.json", clips=c, timing__dispatch_to_started_s=14.12,
+                              event_counts__worker_recycled_prejob=1)
+
+    def recycle_in_front_slow_job(rc, c):
+        recycle_in_front(rc, c, job_wall=75.64 * 1.15)
+
+    def dispatch_without_recycle(rc, c):
+        # a 14 s dispatch with no recycle event is still time before job_started, so it is not the job; the recycle row is not printed
+        recycle_in_front(rc, c)
+        rc["dist_new"]["data"]["event_counts"].pop("worker_recycled_prejob")
+
     def no_session(rc, c):
         rc["session"] = None
 
@@ -271,6 +313,13 @@ def _build():
              description="native 95 s against legacy 80 s on one shape"),
         base(name="green_native_under_legacy_on_the_same_shape", receipts=_world(clips, native_under_legacy), expected_verdict="GREEN",
              description="native 78 s against legacy 80 s"),
+        base(name="green_a_14_s_prejob_recycle_in_front_of_the_same_job_time_prints_the_recycle_row", receipts=_world(clips, recycle_in_front),
+             expected_verdict="GREEN", expected_text=["pre-job recycle cost: 14.12 s (Z-412, a designed cost, no bar)", "e2e 89.3 s"],
+             description="the 08:00 W4 shape: end to end 89.3 s against an earlier 75.8 s is the same job time with a 14.12 s recycle in front"),
+        base(name="red_the_same_recycle_and_a_job_15_percent_slower", receipts=_world(clips, recycle_in_front_slow_job), expected_verdict="RED",
+             expected_text=["pre-job recycle cost: 14.12 s"], description="job 87.0 s against 75.64 s (ratio 1.15, bar 1.1) with the recycle in front: RED, the recycle is reported and does not excuse it"),
+        base(name="green_a_dispatch_delay_without_a_recycle_event_is_not_the_job_and_prints_no_recycle_row", receipts=_world(clips, dispatch_without_recycle),
+             expected_verdict="GREEN", forbidden_text=["pre-job recycle cost"], description="dispatch_to_started_s 14.12 and no worker_recycled_prejob event: still read from job_started, no recycle row"),
         base(name="red_without_a_window_session_the_dev_era_receipt_is_the_anchor", receipts=_world(clips, no_session), expected_verdict="RED",
              description="no session receipt names the proof windows' runs, so the 10 s dev-era qwen is the earliest anchor and 31 s is 3.1x it"),
         base(name="no_receipt_z395_pair_absent", receipts=_world(clips, no_pair), expected_verdict="NO RECEIPT",

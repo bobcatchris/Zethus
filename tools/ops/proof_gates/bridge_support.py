@@ -203,6 +203,27 @@ def wall_s(data: dict) -> float | None:
     return num(rget(data, "timing.end_to_end_s"))
 
 
+def dispatch_s(data: dict) -> float:
+    """``timing.dispatch_to_started_s``: the time from the POST to job_started. It is ~0.1 s on a warm worker and 14 s when the
+    pre-job recycle (Z-412) put a fresh worker in front of the job. 0.0 when the receipt does not carry it."""
+    v = num(rget(data, "timing.dispatch_to_started_s"))
+    return v if v is not None and v > 0 else 0.0
+
+
+def job_s(data: dict) -> float | None:
+    """The job's own wall: ``end_to_end_s - dispatch_to_started_s``, the time from job_started (plan B19g, Argon 08:10). G10 compares
+    this on both sides, so a designed pre-job recycle in front of a job is reported beside it and never counted as the job being slow."""
+    e2e = wall_s(data)
+    if e2e is None:
+        return None
+    d = dispatch_s(data)
+    return e2e - d if 0.0 <= d < e2e else e2e
+
+
+def recycled_prejob(data: dict) -> bool:
+    return (num(rget(data, "event_counts.worker_recycled_prejob")) or 0) >= 1
+
+
 def converged_step_s(data: dict) -> float | None:
     """The last denoise step's time: the converged sample the baselines read (h3_cell_check: steps[-1])."""
     steps = rget(data, "timing.denoise_step_times_s")
@@ -229,7 +250,7 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
             continue
         if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
             continue
-        if receipt_conditioning(r.data) != receipt_conditioning(data) or wall_s(r.data) is None:
+        if receipt_conditioning(r.data) != receipt_conditioning(data) or job_s(r.data) is None:
             continue
         cands.append(r)
     cands.sort(key=lambda r: r.timestamp)

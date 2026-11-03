@@ -96,6 +96,15 @@ def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
         if actual != expected:
             problems.append(f"verdict mismatch: got '{actual}', expected '{expected}'")
 
+        # optional: text the rendered result must contain (a row a judge must print, not only the verdict it reaches)
+        shown = json.dumps(res, ensure_ascii=False, default=str)
+        for needle in fix.get("expected_text", []):
+            if needle not in shown:
+                problems.append(f"the result does not print {needle!r}")
+        for needle in fix.get("forbidden_text", []):
+            if needle in shown:
+                problems.append(f"the result prints {needle!r}, which it must not")
+
         if problems:
             if verbose:
                 print(f"  [FAIL] {fname}: {'; '.join(problems)}")
