@@ -41,8 +41,8 @@ set "TORCHINDUCTOR_CACHE_DIR=%ZETHUS_TEMP%\inductor-cache"
 set "MIOPEN_USER_DB_PATH=%ZETHUS_TEMP%\miopen-db"
 set "MIOPEN_CUSTOM_CACHE_DIR=%ZETHUS_TEMP%\miopen-cache"
 REM Z-420: the FP8 kernel (backend/engine/shared/kernels/fp8_w8a16_triton.py) keeps its autotune result in its own JSON file, which defaults to
-REM C:\Users\<user>\.triton\autotune\. Whether that file exists decides whether the Z-405 fallback runs, so it is pinned too.
-set "WAN2GP_FP8_TRITON_CACHE=%ZETHUS_TEMP%\triton-autotune\wan2gp_fp8_w8a16_cache.json"
+REM %USERPROFILE%\.triton\autotune\ (the user's profile folder, on the system drive). Whether that file exists decides whether the Z-405 fallback runs, so it is pinned too.
+set "WAN2GP_FP8_TRITON_CACHE=%ZETHUS_TEMP%\triton-autotune\fp8_w8a16_cache.json"
 if not exist "%TRITON_CACHE_DIR%" mkdir "%TRITON_CACHE_DIR%"
 if not exist "%TORCHINDUCTOR_CACHE_DIR%" mkdir "%TORCHINDUCTOR_CACHE_DIR%"
 if not exist "%MIOPEN_USER_DB_PATH%" mkdir "%MIOPEN_USER_DB_PATH%"

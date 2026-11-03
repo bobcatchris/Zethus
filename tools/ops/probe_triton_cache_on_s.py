@@ -148,6 +148,26 @@ check(re.search(rf'os\.environ\.get\(\s*"{VAR}"', KERNEL.read_text(encoding="utf
 print(f"   (for the record, not a check: the user's file {USER_FILE} is {'absent' if not USER_FILE.is_file() else str(USER_FILE.stat().st_size) + ' B'}; "
       "nothing here opens it, and moving or deleting it is the operator's step)")
 
+# -- H: one product file name (QA's 14:00 merge CI, Argon msg-266: the name the scan sees must not be the reference engine's) ----------------
+PRODUCT_NAME = "fp8_w8a16_cache.json"
+
+
+def names_agree(bat: str, ps1: str, floor: str | None, launcher_built: str | None) -> bool:
+    """The .bat's pin, the .ps1's pin and the worker's floor all end in the product file name, and none carries a banned brand term."""
+    ps1_name = re.search(rf'\$env:{VAR}\s*=\s*Join-Path[^\n]*"([^"\n]+\.json)"', ps1)
+    bat_name = re.search(rf'^\s*set\s+"{VAR}=[^"]*\\([^\\"]+\.json)"', bat, re.MULTILINE | re.IGNORECASE)
+    names = [ps1_name.group(1) if ps1_name else None, bat_name.group(1) if bat_name else None,
+             Path(floor).name if floor else None, Path(launcher_built).name if launcher_built else None]
+    return all(n == PRODUCT_NAME for n in names) and not any(term in str(n).lower() for n in names for term in ("wan2gp", "wangp"))
+
+
+check(names_agree(bat_text, ps1_text, clean.get("value"), built),
+      f"H: the .bat, the .ps1, the worker's floor and the launcher's built environment all say {PRODUCT_NAME} (no reference-engine name in it)")
+src_bridge = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+line = next((ln for ln in src_bridge.splitlines() if f'setdefault("{VAR}"' in ln), "")
+check("REFERENCE_ENGINE" in line and "wan2gp" not in src_bridge.replace(line, "").lower().split("def fp8_triton_cache_default")[1].split("def set_environment_defaults")[0],
+      "H: the one line that names the kernel's variable carries the REFERENCE_ENGINE marker, and the default's own lines carry no banned term")
+
 # -- G: mutants -------------------------------------------------------------------------------------------
 print("-- mutants: each must turn its section red --")
 mut_bat = re.sub(rf'^\s*set\s+"{VAR}=[^\n]*\n', "", bat_text, flags=re.MULTILINE)
@@ -155,11 +175,20 @@ red = not check(bat_sets_it(mut_bat), "", quiet=True) and not check(on_s(launche
 check(red, "G: MUTANT [variable dropped from run-backend.bat] turns A and C red")
 mut_ps1 = re.sub(rf'^\s*\$env:{VAR}[^\n]*\n', "", ps1_text, flags=re.MULTILINE)
 check(not check(ps1_sets_it(mut_ps1), "", quiet=True), "G: MUTANT [variable dropped from start_backend.ps1] turns B red")
-mut_home = re.sub(rf'(set\s+"{VAR}=)[^"]*"', r'\1%USERPROFILE%\\.triton\\autotune\\wan2gp_fp8_w8a16_cache.json"', bat_text)
+mut_home = re.sub(rf'(set\s+"{VAR}=)[^"]*"', r'\1%USERPROFILE%\\.triton\\autotune\\fp8_w8a16_cache.json"', bat_text)
 check(not check(on_s(launcher_env(mut_home)), "", quiet=True), "G: MUTANT [the launcher points at the user's profile] turns C red")
 home_pre = f"eb.fp8_triton_cache_default = lambda: {str(USER_FILE)!r}"
 check(not check(on_s(worker_default(pre=home_pre).get("value")), "", quiet=True), "G: MUTANT [the worker's floor points at the user's profile] turns D red")
 check(not check(on_s(worker_default(pre="eb._env_done = True").get("value")), "", quiet=True), "G: MUTANT [the worker's floor is skipped] turns D red")
+
+check(not check(names_agree(bat_text.replace(PRODUCT_NAME, "wan2gp_" + PRODUCT_NAME), ps1_text, clean.get("value"), built), "", quiet=True),
+      "G: MUTANT [the .bat names the reference engine's file] turns H red")
+check(not check(names_agree(bat_text, ps1_text.replace(PRODUCT_NAME, "other_cache.json"), clean.get("value"), built), "", quiet=True),
+      "G: MUTANT [the .ps1 names another file] turns H red")
+check(not check(names_agree(bat_text, ps1_text, (clean.get("value") or "").replace(PRODUCT_NAME, "wan2gp_" + PRODUCT_NAME), built), "", quiet=True),
+      "G: MUTANT [the worker's floor names the reference engine's file] turns H red")
+no_marker = line.replace("  # REFERENCE_ENGINE: the kernel's own variable name", "")
+check(not check("REFERENCE_ENGINE" in no_marker, "", quiet=True), "G: MUTANT [the marker removed from the variable's line] turns H red")
 
 print("ALL PASS" if not failures else f"FAILED: {failures}")
 sys.exit(1 if failures else 0)

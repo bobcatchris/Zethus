@@ -117,7 +117,7 @@ def fp8_triton_cache_default() -> str:
     """Z-420: where the FP8 kernel keeps its autotune JSON when the launcher did not say: under this tree's ``Temp`` (AGENTS.md rule 2),
     never the kernel's own default under the user's profile on C:. The launchers (backend/run-backend.bat, tools/ops/start_backend.ps1) pin
     the same path; this is the worker's own floor for any other way of starting it."""
-    return str(Path(__file__).resolve().parents[3] / "Temp" / "triton-autotune" / "wan2gp_fp8_w8a16_cache.json")
+    return str(Path(__file__).resolve().parents[3] / "Temp" / "triton-autotune" / "fp8_w8a16_cache.json")
 
 
 def set_environment_defaults() -> None:
@@ -126,7 +126,7 @@ def set_environment_defaults() -> None:
         return
     for key, value in _ROCM_ENV_DEFAULTS.items():
         os.environ.setdefault(key, value)
-    os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())
+    os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
     root = str(config.REFERENCE_ENGINE_ROOT)
     if root not in sys.path:
         sys.path.insert(0, root)
