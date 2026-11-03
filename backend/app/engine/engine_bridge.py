@@ -1565,7 +1565,9 @@ def _conditioning_tensors(end_image, guide_frames, width: int, height: int):
     (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`)."""
     import torch
     end = _image_tensor(end_image, width, height, frame=False) if end_image is not None else None
-    guide = (torch.stack([_image_tensor(frame, width, height, frame=True) for frame in guide_frames], dim=1)
+    # Z-438: each picture is (3, H, W); stacking them on dimension 1 gives (3, T, H, W). The old call stacked pictures that were
+    # already (3, 1, H, W) and produced (3, T, 1, H, W), which the pipelines' video reader rejects.
+    guide = (torch.stack([_image_tensor(frame, width, height, frame=False) for frame in guide_frames], dim=1)
              if guide_frames else None)
     return end, guide
 
