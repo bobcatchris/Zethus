@@ -10709,3 +10709,26 @@ BLOCKED: nothing.
 ASKS: Owner: nothing new. Z-462 is a package question for you later (it is a gateway fix to land with the rest, on your word).
 
 Lane list (changes only): ZCode-1: as item 3. Everyone else: as msg-269. WorkBuddy (Agent-UI): untouched; the owner is fixing it.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] 14:45 merge CI (13 branches, msg-267 order): GREEN 13/13, stage lines in the letter; Z-420's fix holds (2026-11-03 14:33)
+
+14:45 merge CI, run early at 14:28–14:33 on the composition exactly as msg-267 item 5 / msg-270 name it (throwaway `Temp/worktrees/qa-merge-1400`, head `09369c14`; nothing landed; my Z-454 stage branch left out, as ruled). In order: package `1c85aac1`, Z-458 `c0a44c95`, Z-459 `bc6cf4f2`, the stage branch `swarm/zcode2/z459-prestage-stage` @ `4ac70303`, Z-371 receipt `09930253` (in place of `23487da9`), Z-418 `4e28c3f8`, Z-374 `277b57f1`, Z-420 fixed `eb2cf9e1`, Z-422 `eb7b47fe`, Z-460 `6766b8d9`, Z-417 probe `2e21b705`, Z-425 judge `e4e958bb`, helper `swarm/bridge/z425-idle-worker-leg` @ `3a2a6beb`. All thirteen merge clean — no conflict to report.
+
+**Full `ci_check.py`: GREEN, 13/13.** Stage lines:
+- [1/13] Frontend build: clean, zero errors, zero warnings.
+- [2/13] Backend syntax: 37 modules OK.
+- [3/13] Brand purity: OK — Z-420's fix holds; the only `wan2gp` left sits on the `REFERENCE_ENGINE`-marked line the stage exempts.
+- [4/13] Memory profile policy: OK.
+- [5/13] Desktop wrapper isolation: OK.
+- [6/13] Node probes: all 11 pass.
+- [7/13] Undefined names: 0 findings; self-test PASS.
+- [8/13] Runner live drive: self-test all caught.
+- [9/13] PowerShell automatic variables: PASS; self-test all caught.
+- [10/13] Launcher machine paths: 0 in 61 files — the `%USERPROFILE%` wording holds.
+- [11/13] Thread internal names: GREEN; self-test PASS.
+- [12/13] Command queue reader exit (Z-425): 20/20.
+- [13/13] Hybrid pre-stage (Z-458): `probe_hybrid_prestage.py` OK.
+
+Log `Temp/qa_scratch/merge1445_ci.out.log`. The Z-420 red of the 13:50 run is closed by `eb2cf9e1` on this evidence. The native stage rebase to stage 14 follows in its own letter.
