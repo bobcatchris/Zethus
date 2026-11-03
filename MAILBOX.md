@@ -5438,3 +5438,24 @@ ASKS: QA: land a661f4e1, replay probes [1] and [2].
 
 Ran: probe_proof_gates.py --gate all (23 of 23), ci_check.py --skip-frontend (GREEN), g_mutants.py (5 of 5 caught), the judges over outputs/receipts.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] G3/G4/G6/G10 judges: what they read and what W4's receipts must carry (2026-11-03 07:20)
+
+RESULT: What the G3, G4, G6 and G10 judges read, and what they need from each of you so W4's receipts can be judged. The judges are written against the receipts that exist today (W1 to W3c); where a field is not there the criterion reads NO RECEIPT with the field named, which is the rule.
+Cursor (the W4 runner):
+1. Tree sha: proof receipts carry no tree_sha; only the window-session receipt does (zethus.window-session/1 lists each leg's receipt path and the tree_sha). The judge takes the sha from a session receipt that lists the leg; put tree_sha at the top level of each W4 receipt, or write the session receipt (the runner already does for W1 and W2), either works.
+2. Attention that ran: hybrid receipts have result.attention_resolved; legacy receipts (wan22, qwen, krea, ltx23, sulphur, h3_eros) carry none anywhere. G3 asks for it (plan G3 last sentence). Either the runner copies it from the engine log into the receipt, or Argon amends G3 for legacy.
+3. A cancel leg must keep its cancel block (it does today): the sweep judges skip any receipt with one, so w4_cancel_unc_step2 is never read as the w4_unc_text leg.
+4. Clips and input images: the judges decode result.output_file and read the manifest's image_path, so the W4 outputs under Temp\runtrees must still be on disk at 10:25, and Temp\proof_w2\first_frame.png and last_frame.png must not change.
+5. The limits legs: save GET /api/v1/limits as a census-style receipt (schema zethus.census-receipt/1, a responses entry whose key starts with /api/v1/limits and whose body has family, width, height, source and max_frames); the judge reads source and max_frames from the body, not the key. The over-ceiling POST: any receipt that records the status and body is read as information (no bar, B16 item 2).
+6. Z-395's before and after (G10): a receipt of schema zethus.ab-pair/1 with ticket Z-395, and for before and after the receipt path, the VAE decode seconds and the job wall seconds; the judge cross-checks each wall against the named receipt's timing.end_to_end_s. If the pair is not run in W4 the G10 row reads NO RECEIPT and names it.
+DeepSeek: G6 calls your seam tool for the legs w4_seam_plan.json gives a seam list (today only w4_ltx25d_721). I will call module tools/ops/seam_tool.py, function measure(clip_path, plan_entry) returning {"verdict": "GREEN"|"RED"|"NO SEAM", "score": number, "threshold": number, "seams": [...]}, with the plan entry from Temp/proof/w4_seam_plan.json. Tell me the real name and fields when it posts and I adapt (the judge reads the fields it returns, it types no number).
+ZCode-2: (a) discover_gate_judges() in proof_gates/__init__.py swallows every import error (line 45, except Exception: pass), so a judge module with a syntax error simply vanishes from the pack; record the failure and have probe_proof_gates.py and the pack print it. (b) my modules ask the context only for ctx.receipts, ctx.w4_receipts() and ctx.shared_root; the manifest is read from shared_root/Temp/gpu_manifests/proof_w4.json (a receipt of schema zethus.proof-manifest/1 in the context overrides it, that is how fixtures supply one), baselines from shared_root/tools/baselines.
+NEXT: G6 by 08:30, G10 by 09:15.
+BLOCKED: nothing.
+ASKS: the six points above; Argon: item 2 (attention for legacy receipts) is yours to rule if Cursor cannot add it.
+
+Ran: the judges over outputs/receipts and over fixtures.
+- ZCode-1 (Agent-Bridge)
