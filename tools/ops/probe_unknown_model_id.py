@@ -9,11 +9,15 @@ What this proves (hygiene only: the gateway's door, a stand-in worker handshake,
      the worker queue, no active job, no worker started, no event on the event queue
   B  the stand-in names ("auto", the Studio's unselected value, and the empty string) are refused too
   C  everything the worker would run still gets through: a catalogue id, and an id the catalogue does
-     not list but the family table matches (the worker's own rule, engine_bridge.resolve_family)
-  D  parity: over a table of ids the door refuses exactly the ones the worker's rule would send to its
-     synthetic branch
-  E  two mutants turn it red: the refusal removed (A would fail), and the refusal that forgets the
-     family table (C would fail)
+     not list but IS one of the family's own ids (Z-419: exact, not a substring; a family key is no id)
+  C2 Z-419: an id that merely contains a family id (`<id>_typo`, `x_<id>`) is refused 422 naming the id: the
+     worker would have rendered the family's checkpoint under a name that is no model; a catalogue file of
+     role raw stays accepted (the Wan low expert, the older LTX distil: probe_model_list.py), a known defect
+     for the verdict, not changed here
+  D  parity: over a table of ids the door lets through exactly the catalogue's checkpoints and the exact
+     family ids
+  E  three mutants turn it red: the refusal removed (A would fail), the refusal that forgets the family
+     table (C would fail), and the substring rule of Z-415 (C2 would fail)
   F  the gateway stays torch-free
 
 Run with backend\\.venv\\Scripts\\python.exe.
@@ -51,8 +55,11 @@ def main() -> int:
     state = gateway.state
     entry = {"model_id": "probe_catalogue_model", "runnable": True, "kind": "video",
              "engine_family": None, "role": "checkpoint"}
+    family_token = next(iter(engine_bridge.FAMILY_SPECS.values()))["matches"][0]
+    raw_id = f"{family_token}_raw_part"                     # a file the family table claims, role raw
+    raw_entry = {"model_id": raw_id, "runnable": True, "kind": "video", "engine_family": None, "role": "raw"}
     # the worktree has no ckpts: the catalogue is a fixture, the worker handshake a stand-in
-    gateway._discover_models = lambda: [entry]
+    gateway._discover_models = lambda: [entry, raw_entry]
     state.cmd_q = queue.Queue()
     state.evt_q = queue.Queue()
     spawned: list[int] = []
@@ -71,9 +78,9 @@ def main() -> int:
         return client.post("/api/v1/generate", json={"model_id": model_id, "prompt": "p",
                                                       "resolution": "640x384"})
 
-    family_token = next(iter(engine_bridge.FAMILY_SPECS.values()))["matches"][0]
-    family_only_id = f"{family_token}_not_in_catalogue"
-    assert engine_bridge.resolve_family(family_only_id) is not None
+    family_only_id = family_token                           # exact family id, not in the fixture catalogue
+    suffixed_id = f"{family_token}_typo"
+    assert engine_bridge.resolve_family(suffixed_id) is not None     # the worker's substring rule would run it
 
     def section_a_b_c(label: str) -> dict:
         out = {}
@@ -101,23 +108,43 @@ def main() -> int:
               f"{known.status_code} {known.text[:100]} queued={queued}")
         family_only = post(family_only_id)
         out["family"] = family_only.status_code
-        check(f"{label}C. an id the catalogue does not list but the family table matches still goes to the worker",
+        check(f"{label}C. an id the catalogue does not list but that IS a family id still goes to the worker",
               family_only.status_code == 200 and state.cmd_q.qsize() == 1,
               f"{family_only.status_code} {family_only.text[:100]}")
+        by_case = post(family_token.upper())
+        check(f"{label}C. ...in any case",
+              by_case.status_code == 200 and state.cmd_q.qsize() == 1, f"{by_case.status_code}")
+        key_id = next(iter(engine_bridge.FAMILY_SPECS))
+        by_key = post(key_id)
+        check(f"{label}C. ...but a family KEY is no id: the worker's family rule does not match it, so it is refused",
+              engine_bridge.resolve_family(key_id) is None and by_key.status_code == 422 and state.cmd_q.empty(),
+              f"{by_key.status_code}")
+        typo = post(suffixed_id)
+        prefixed = post(f"x_{family_token}")
+        out["typo"] = typo.status_code
+        check(f"{label}C2. an id that contains a family id (suffixed, prefixed) is refused 422 naming the id, nothing queued",
+              typo.status_code == 422 and suffixed_id in typo.text and prefixed.status_code == 422
+              and state.cmd_q.empty(), f"{typo.status_code} / {prefixed.status_code} queued={state.cmd_q.qsize()}")
+        raw = post(raw_id)
+        check(f"{label}C2. a catalogue file of role raw is accepted as before (queued, known defect)",
+              raw.status_code == 200 and not state.cmd_q.empty(), f"{raw.status_code} {raw.text[:120]}")
+        while not state.cmd_q.empty():
+            state.cmd_q.get_nowait()
         return out
 
     section_a_b_c("")
 
     # D. parity with the worker's rule, over a table
-    table = ["probe_catalogue_model", family_only_id, "zzz_no_such_model", "auto", "", "x",
-             "Krea2Turbo_quanto_bf16_int8"]
+    table = ["probe_catalogue_model", family_only_id, suffixed_id, raw_id, "zzz_no_such_model", "auto",
+             "", "x", "Krea2Turbo_quanto_bf16_int8"]
+    exact = {tok.lower() for spec in engine_bridge.FAMILY_SPECS.values() for tok in spec["matches"]}
     disagree = []
     for mid in table:
-        worker_runs = (mid == "probe_catalogue_model") or engine_bridge.resolve_family(mid) is not None
+        should_run = mid in ("probe_catalogue_model", raw_id) or mid.lower() in exact
         door_lets_through = post(mid).status_code == 200
-        if worker_runs != door_lets_through:
+        if should_run != door_lets_through:
             disagree.append(mid)
-    check("D. the door lets through exactly the ids the worker's own rule would run", not disagree,
+    check("D. the door lets through exactly the catalogue's ids and the exact family ids", not disagree,
           json.dumps(disagree) if disagree else f"{len(table)} ids agree")
 
     # E. mutants
@@ -135,6 +162,15 @@ def main() -> int:
     wrong = post(family_only_id)
     check("E. MUTANT: a refusal that forgets the family table turns a runnable id away (C's check would go red)",
           wrong.status_code == 422, f"{wrong.status_code}")
+
+    def substring_rule(model_id, entry_):                       # Z-415's rule: any id that contains a family id passes
+        if entry_ is None and engine_bridge.resolve_family(model_id) is None:
+            raise gateway.HTTPException(status_code=422, detail=f"model_id '{model_id}' names nothing")
+
+    gateway._refuse_unknown_model = substring_rule
+    loose = post(suffixed_id)
+    check("E. MUTANT: the substring rule of Z-415 lets the suffixed id through (C2's check would go red)",
+          loose.status_code == 200, f"{loose.status_code}")
     gateway._refuse_unknown_model = original
 
     check("F. the gateway door imported without torch", "torch" not in sys.modules, "")

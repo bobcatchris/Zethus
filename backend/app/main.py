@@ -167,12 +167,21 @@ def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
     (``engine_bridge.resolve_family``). An id that is neither made the worker take its synthetic
     stand-in branch, which completed with a ``job_completed`` event and no render - a job that
     looked like a success and tested nothing (two W2 receipts, 2026-11-03). This is the worker's
-    own rule asked one step earlier, so everything the worker would run still gets through: ``None``
-    from the catalogue is not by itself a refusal, ``resolve_family`` is the second half of the test."""
+    own rule asked one step earlier: ``None`` from the catalogue is not by itself a refusal, one of a
+    family's own ids is the second half of the test (a family KEY is no id: the worker's family rule does
+    not match it).
+
+    Z-419: the id never selects a file, only a family (the worker loads the family's ``files``), and
+    ``resolve_family`` is a substring test, so ``<token>_typo`` used to pass and rendered with the
+    family's checkpoint under a name nobody listed. An uncatalogued id now passes only when it IS one of
+    the family's own ids. A catalogued id is still accepted whatever its role (the Wan low expert and the
+    older LTX distil are raw files the family claims, probe_model_list.py); a raw file of another
+    family's shape is a known defect, not changed here."""
     if entry is not None:
         return
     from .engine import engine_bridge
-    if engine_bridge.resolve_family(model_id) is not None:
+    low = model_id.strip().lower()
+    if any(low in (tok.lower() for tok in spec["matches"]) for spec in engine_bridge.FAMILY_SPECS.values()):
         return
     shown = model_id if model_id.strip() else "(empty)"
     raise HTTPException(
