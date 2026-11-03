@@ -832,6 +832,9 @@ class GatewayState:
         self.watch_task: asyncio.Task | None = None
         self._pump_retire = threading.Event()       # Z-425: set when the queues the pump reads are replaced
         self.queue_generation = 0                   # Z-425: how many times the command and event queues were replaced
+        self.proc_started_at: float | None = None   # Z-418: time.monotonic() when the current worker process was started
+        self.unready_replacements = 0               # Z-418: workers stopped for not reporting ready since one last did
+        self.worker_note = ""                       # Z-418: the last such replacement, in words, for the 503 a request gets
         self.started_at = time.time()
 
     # ---- job bookkeeping (single active job, AGENTS.md Rule 1) --------------
@@ -856,25 +859,76 @@ class GatewayState:
     def worker_alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive()
 
+    async def _spawn_worker(self) -> None:
+        """Start a worker process on fresh queues (the body ensure_worker had inline until Z-418)."""
+        if self.proc is not None:
+            with contextlib.suppress(Exception):
+                self.proc.join(timeout=2)
+        kill_orphan_workers()
+        self.hub.state["worker"] = None
+        self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
+        if self.proc is not None:
+            await self._fresh_queues()              # Z-425: never hand a replacement the queues its predecessor died on
+        self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
+        self.proc.start()
+        self.proc_started_at = time.monotonic()
+        if self.pending_settings:                   # the dead worker's unread settings died with its queue: ask again
+            self.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **self.pending_settings})
+
+    def worker_ready_overdue(self) -> bool:
+        """Z-418: a worker process is alive, has not reported ready, and has had its whole start budget."""
+        budget = config.WORKER_READY_BUDGET_S
+        return bool(budget > 0 and self.worker_alive() and self.hub.state.get("worker") is None
+                    and self.proc_started_at is not None and time.monotonic() - self.proc_started_at >= budget)
+
+    async def replace_unready_worker(self) -> bool:
+        """Z-418: stop a worker that never reported ready and start one more. True if a replacement was started.
+
+        Once per start: a second worker that does not report inside its budget is left running and ``worker_note`` says so, because a
+        loop of kills would hide a worker that cannot start. The event line names the budget, the old pid and how long it had waited."""
+        if not self.worker_ready_overdue():
+            return False
+        if self.unready_replacements >= 1:
+            self.worker_note = (f"the engine worker did not report ready within {config.WORKER_READY_BUDGET_S:g} s and neither did the one "
+                                "that replaced it; it was left running, look at the gateway console")
+            return False
+        old = self.proc
+        waited = time.monotonic() - (self.proc_started_at or time.monotonic())
+        self.unready_replacements += 1
+        self.worker_note = (f"the engine worker (pid {old.pid}) did not report ready within {config.WORKER_READY_BUDGET_S:g} s, "
+                            "was stopped and a new one was started")
+        print(f"[worker] pid {old.pid} alive but not ready after {waited:.0f} s (budget {config.WORKER_READY_BUDGET_S:g} s): "
+              "stopped, starting one more", flush=True)
+        with contextlib.suppress(Exception):
+            old.terminate()
+            await asyncio.to_thread(old.join, 3)
+        if old.is_alive():
+            with contextlib.suppress(Exception):
+                old.kill()
+                await asyncio.to_thread(old.join, 3)
+        await self.hub.broadcast_json({"event": "worker_replaced", "reason": "not_ready", "old_pid": old.pid,
+                                       "waited_s": round(waited, 1), "budget_s": config.WORKER_READY_BUDGET_S, "ts": time.time()})
+        await self._spawn_worker()
+        return True
+
+    def unavailable_detail(self) -> str:
+        """The 503 text: the old sentence, and the reason by name when a not-ready worker was replaced (Z-418)."""
+        return "engine worker unavailable" + (f": {self.worker_note}" if self.worker_note else "")
+
     async def ensure_worker(self, timeout: float = 25.0) -> bool:
-        """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162)."""
+        """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162).
+
+        Z-418: a worker that is alive but has not reported ready within ``config.WORKER_READY_BUDGET_S`` of its start is stopped and
+        replaced once, here or in ``watch_worker``; the request that was waiting keeps waiting for the new one inside its own timeout."""
         if self.pump_task is None or self.pump_task.done():
             self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
         if self.worker_alive() and self.hub.state.get("worker") is not None:
+            self.unready_replacements, self.worker_note = 0, ""     # a worker reported ready: the next bad start gets its own retry
             return True
         if not self.worker_alive():
-            if self.proc is not None:
-                with contextlib.suppress(Exception):
-                    self.proc.join(timeout=2)
-            kill_orphan_workers()
-            self.hub.state["worker"] = None
-            self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
-            if self.proc is not None:
-                await self._fresh_queues()              # Z-425: never hand a replacement the queues its predecessor died on
-            self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
-            self.proc.start()
-            if self.pending_settings:                   # the dead worker's unread settings died with its queue: ask again
-                self.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **self.pending_settings})
+            await self._spawn_worker()
+        elif self.worker_ready_overdue():
+            await self.replace_unready_worker()
 
         # Await worker_ready from the hub
         t0 = time.monotonic()
@@ -882,7 +936,10 @@ class GatewayState:
             if not self.proc.is_alive():
                 return False
             if self.hub.state.get("worker") is not None:
+                self.unready_replacements, self.worker_note = 0, ""
                 return True
+            if self.worker_ready_overdue():
+                await self.replace_unready_worker()
             await asyncio.sleep(0.05)
         return self.proc.is_alive() and self.hub.state.get("worker") is not None
 
@@ -979,6 +1036,8 @@ class GatewayState:
                 job_id, self.active_job_id = self.active_job_id, None
                 await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id,
                                                "error": "engine worker process exited", "ts": time.time()})
+            if self.worker_ready_overdue() and not self.recycling:       # Z-418: no request needed to notice a worker that never starts
+                await self.replace_unready_worker()
 
 
 state = GatewayState()
@@ -1510,7 +1569,7 @@ async def generate(req: GenerateRequest):
         except engine_bridge.LoraRefused as exc:
             raise HTTPException(status_code=422, detail=f"loras: {exc}") from None
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1552,7 +1611,7 @@ ENHANCE_CEILING_S = 900.0
 @app.post("/api/v1/prompt/enhance")
 async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1658,7 +1717,7 @@ async def upscale(req: UpscaleRequest):
     (``fast4x``) of a still or a clip. Dispatches through the same one-job-at-a-time engine worker as generate."""
     input_path, image_path = plan_upscale(req, state.hub.job_status.get(req.job_id) if req.job_id else None)
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1674,7 +1733,7 @@ async def upscale(req: UpscaleRequest):
 async def cancel(req: CancelRequest):
     t0 = time.perf_counter()
     if not state.worker_alive():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     job = state.hub.job_status.get(req.job_id)
     if job is None and req.job_id != state.active_job_id:
         # hub state fills from worker events, which may not have landed yet for a just-queued

@@ -223,6 +223,11 @@ NATIVE_PREJOB_WORKER_RECYCLE_MB = int(os.environ.get("ZETHUS_NATIVE_PREJOB_WORKE
 PREJOB_PROBE_TIMEOUT_S = float(os.environ.get("ZETHUS_PREJOB_PROBE_TIMEOUT_S", "8.0"))
 # Z-412 (c): Grace period (seconds) before worker exits when nothing resident and OS dedicated memory > 1024 MB.
 POST_UNLOAD_WORKER_EXIT_GRACE_S = float(os.environ.get("ZETHUS_POST_UNLOAD_WORKER_EXIT_GRACE_S", "30.0"))
+# Z-418: how long a worker process may be alive without reporting ready before the gateway stops it and starts one more (once per start; a
+# second one that does not report either is left alone and every request says so by name). The budget counts from the process start, so a
+# cold start that imports the ROCm runtime on a cold file cache is inside it; no measurement of the slowest real start is behind the default
+# yet, so it is a knob. 0 disables the replacement (the old behaviour: wait for the process to die).
+WORKER_READY_BUDGET_S = float(os.environ.get("ZETHUS_WORKER_READY_BUDGET_S", "120.0"))
 
 
 
