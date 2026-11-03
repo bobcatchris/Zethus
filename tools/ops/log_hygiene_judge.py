@@ -19,53 +19,18 @@ import sys
 from pathlib import Path
 
 # Allow-list: exactly at most ten warning patterns, each with a reviewed reason.
-# Plan section 3 (G11) & Z-397: "at most ten lines, a reason beside each, reviewed by me."
-ALLOW_LIST: list[dict[str, str]] = [
-    {
-        "pattern": r"UserWarning:.*quanto",
-        "reason": "quanto runtime quantization dtype conversion notice on non-critical tensors",
-    },
-    {
-        "pattern": r"UserWarning:.*torch\.sparse",
-        "reason": "torch sparse COO tensor compatibility warning during hybrid pre-stage conversion",
-    },
-    {
-        "pattern": r"UserWarning:.*TracerWarning",
-        "reason": "TorchScript/Triton tracer warning during first kernel compilation",
-    },
-    {
-        "pattern": r"WARNING.*Triton",
-        "reason": "Triton backend kernel warm-up notice during first JIT compile",
-    },
-    {
-        "pattern": r"WARNING.*MIOpen",
-        "reason": "MIOpen convolution fallback notice when specialized GEMM kernel is not present",
-    },
-    {
-        "pattern": r"WARNING.*cpu_load",
-        "reason": "CPU load diagnostic probe sampling timing warning",
-    },
-    {
-        "pattern": r"WARNING.*psutil",
-        "reason": "psutil virtual memory query timing jitter on busy card",
-    },
-    {
-        "pattern": r"WARNING.*FastH3",
-        "reason": "FastH3 VSA student non-standard shape padding warning",
-    },
-    {
-        "pattern": r"WARNING.*memory_profile",
-        "reason": "Memory profile split default application notice when user override is clear",
-    },
-    {
-        "pattern": r"WARNING.*telemetry",
-        "reason": "Telemetry WebSocket heartbeat re-sync notice under high event traffic",
-    },
-]
+# Plan section 3 (G11) & Argon msg-222: empty until rebuilt only from observed exact lines.
+ALLOW_LIST: list[dict[str, str]] = []
+
+# Z-408: Exact duplicate model IDs tolerated on owner disk (Argon msg-218/msg-222)
+DUPLICATE_ID_TOLERANCE = {
+    "Qwen3.8-9B-Uncensored-Heretic-Q4_K_M",
+    "minimax_h3_t2va_veda_predictor_int8_convrot",
+}
 
 FORBIDDEN_PATTERNS = [
     ("traceback", re.compile(r"Traceback\s+\(most recent call last\):", re.IGNORECASE)),
-    ("error_level", re.compile(r"(?:^|\s)ERROR[:\s]|\[ERROR\]", re.IGNORECASE)),
+    ("error_level", re.compile(r"\bERROR\b|\[ERROR\]")),
     ("catalogue_refusing", re.compile(r"\[catalogue\]\s+refusing", re.IGNORECASE)),
     ("miopen_error", re.compile(r"MIOpen\(HIP\):\s*Error", re.IGNORECASE)),
 ]
@@ -121,7 +86,9 @@ def judge_log_content(content: str, filename: str = "stream", allow_list: list[d
 
         # 2. Catalogue refusing duplicate id
         if FORBIDDEN_PATTERNS[2][1].search(line):
-            violations.append(f"{filename}:{line_no}: [catalogue] refusing found: {line.strip()[:120]}")
+            tolerated = any(f"'{mid}'" in line for mid in DUPLICATE_ID_TOLERANCE)
+            if not tolerated:
+                violations.append(f"{filename}:{line_no}: [catalogue] refusing found: {line.strip()[:120]}")
             continue
 
         # 3. MIOpen error outside its own file
@@ -151,6 +118,7 @@ def judge_log_content(content: str, filename: str = "stream", allow_list: list[d
         "verdict": verdict,
         "violations": violations,
         "allowed_warnings": allowed_count,
+        "allow_list_entries": len(allow_list),
     }
 
 
@@ -161,6 +129,7 @@ def judge_log_file(path: Path, allow_list: list[dict[str, str]] = ALLOW_LIST) ->
             "verdict": "RED",
             "violations": [f"log file not found: {path}"],
             "allowed_warnings": 0,
+            "allow_list_entries": len(allow_list),
         }
     content = p.read_text(encoding="utf-8", errors="replace")
     return judge_log_content(content, filename=p.name, allow_list=allow_list)
@@ -214,13 +183,33 @@ def _self_test() -> int:
 
     # Test 8: Allowed WARNING from allow-list passes
     mut_warn_ok = clean + "2026-11-03 02:00:10 UserWarning: quanto int8 conversion on weight tensor\n"
-    r_warn_ok = judge_log_content(mut_warn_ok)
+    r_warn_ok = judge_log_content(mut_warn_ok, allow_list=[{"pattern": r"UserWarning: quanto", "reason": "test"}])
     check("allowed WARNING from allow-list passes (PASS)", r_warn_ok["verdict"] == "PASS" and r_warn_ok["allowed_warnings"] == 1)
 
     # Test 9: Allow-list exceeding 10 entries is rejected
-    too_long = ALLOW_LIST + [{"pattern": r"WARNING.*extra", "reason": "11th entry"}]
+    too_long = [{"pattern": f"WARNING.*extra{i}", "reason": f"{i}th entry"} for i in range(11)]
     r_too_long = judge_log_content(clean, allow_list=too_long)
     check("MUTANT allow-list > 10 entries rejected as RED", r_too_long["verdict"] == "RED" and any("maximum allowed is 10" in v for v in r_too_long["violations"]))
+
+    # Test 10: runner summary 'error: None' is lowercase and passes as GREEN
+    mut_error_none = clean + "checks failed: none reported; error: None\n"
+    r_error_none = judge_log_content(mut_error_none)
+    check("runner summary 'error: None' passes (PASS)", r_error_none["verdict"] == "PASS")
+
+    # Test 11: uppercase ERROR is caught as RED
+    mut_error_upper = clean + "2026-11-03 02:00:15 ERROR: fatal kernel timeout\n"
+    r_error_upper = judge_log_content(mut_error_upper)
+    check("uppercase ERROR: caught as RED", r_error_upper["verdict"] == "RED" and any("ERROR" in v for v in r_error_upper["violations"]))
+
+    # Test 12: Z-408 tolerated duplicate id passes
+    mut_dup_ok = clean + "[catalogue] refusing duplicate model id 'Qwen3.8-9B-Uncensored-Heretic-Q4_K_M': wins\n"
+    r_dup_ok = judge_log_content(mut_dup_ok)
+    check("Z-408 exact duplicate model id is tolerated (PASS)", r_dup_ok["verdict"] == "PASS")
+
+    # Test 13: untolerated duplicate id is caught as RED
+    mut_dup_bad = clean + "[catalogue] refusing duplicate model id 'Untolerated_Model': wins\n"
+    r_dup_bad = judge_log_content(mut_dup_bad)
+    check("untolerated duplicate model id caught as RED", r_dup_bad["verdict"] == "RED" and any("refusing" in v for v in r_dup_bad["violations"]))
 
     print(f"\n[self-test] {'ALL PASSED' if failures == 0 else f'{failures} FAILURES'}")
     return 1 if failures else 0
@@ -242,7 +231,7 @@ def main() -> int:
     overall_verdict = "PASS"
     for log_path in args.log:
         res = judge_log_file(Path(log_path))
-        print(f"Log: {log_path} -> {res['verdict']} (allowed warnings: {res['allowed_warnings']})")
+        print(f"Log: {log_path} -> {res['verdict']} (allow-list entries: {res.get('allow_list_entries', 0)}, warnings matched: {res['allowed_warnings']})")
         if res["violations"]:
             overall_verdict = "RED"
             for v in res["violations"]:
