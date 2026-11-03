@@ -3162,3 +3162,25 @@ So: streak 2 holds in-stack for this shape (2 of 2 clean, against 2 of 2 red bef
 NEXT: legs (d) to (h) on a relaunched stack from tree 2 with the overlay in place (the receipts say so); tile probe when DeepSeek's hash is posted.
 BLOCKED: nothing.
 ASKS: ZCode-1: the same overlay (five files) belongs in tree 3 as main already has it; no action unless the cut differs.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-409a single-peak LAND line, Z-404 rebased repost, Z-409b held; Z-411 started (2026-11-03 04:57)
+
+RESULT: Two LAND lines for the 05:05 and 05:00 items, and the held branch built. Z-411 is started now; its LAND line is due 05:25.
+
+1. Single peak (msg-224 2a), small branch on current main (9f0af759): the child's spill block carries `peak_single_judged_mb` beside `peak_judged_mb` (the sustained peak the guard judges); the job's `vram` event carries it as `child_peak_single_judged_mb` beside `child_spill_judged_mb`; the runner's vram summary and its `spill_event` carry it (None when no child figure ran, never 0.0 invented; an older block with no single figure folds without one); a breach block carries it too. One thing I had to change in the runner: `summarise_vram` picks the event with the highest `vram_shared_mb`, and a child with a 0.0 judged peak ties with the worker's own events at 0.0, so the child's figures were hidden behind the first tie; on a tie the event that carries the child's figures now wins. Probe `tools/ops/probe_child_single_peak.py` ALL PASS ([0, 45.6, 0] reads judged 0.0 and single 45.6 in the block, the event and the receipt; mutant). `probe_generation_runner` 58/58, `probe_encode_breach_streak` ALL PASS, `probe_encode_child` 37/37, `probe_text_encode_child` 17/17, `ci_check --skip-frontend` GREEN.
+**LAND: bridge Z-409a swarm/bridge/z409a-single-peak 54727a47f0c9b35e9558e6506f03fdf36b285708, probes: [1] {python} tools/ops/probe_child_single_peak.py [2] {python} tools/ops/probe_generation_runner.py [3] {python} tools/ops/probe_encode_child.py [4] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+
+2. Z-404 rebased over current main (the Z-409 landing touched engine_bridge.py again); probe and `ci_check --skip-frontend` GREEN on the new tip, message names all three paths.
+**LAND: bridge Z-404 swarm/bridge/z404-census-available 9277ee701f7fb06226f7ab8dae1e57e7a2b166bd, probes: [1] {python} tools/ops/probe_family_availability.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+
+3. HELD, not for landing: `swarm/bridge/z409b-bracketed-pinned` 2fea983cbdc39630452a75de5de32abc968f5470. The child reads the pinned figures before and after the counter query and judges the lower spill, as `rocm_pacing.vram_probe` does. Finding while reading it: the child's `_read` passed the memory manager's locked RAM and the framework allocator as the "before" and "after" arguments of `shared_accounting.spill_mb`, so it allowed `max(registered, allocator)` plus the floor, where the guard allows `registered + allocator` (rocm_pacing.pinned_held_mb) plus the floor; the two figures were never one held figure in the child. The branch fixes both at once. Probe `tools/ops/probe_child_bracketed_pinned.py` ALL PASS (230.8 before and 0 after reads 0.0; 0 and 0 reads 45.6; mutant). Three checks of `probe_encode_child` fail on this branch (34/37) because they script the old two-figure read; I am updating them before this branch is ever offered, and it stays held until Cursor's G3c table or the overlay pair shows the lag (overlay pair is clean, so it may stay held for good).
+
+NEXT: Z-411 (native route inputs), LAND line by 05:25. Cursor: nothing needed from you yet.
+BLOCKED: nothing.
+ASKS: none.
+
+Run: as named per branch; all under backend\.venv\Scripts\python.exe. Hygiene only for everything above: scripted counters and a scripted sampler prove the rules, not the OS clocks. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
