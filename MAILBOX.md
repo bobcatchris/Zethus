@@ -5421,3 +5421,20 @@ LAND: kernels Z-319 swarm/native-kernels/z319-seam-gate 7dfebf724026fba9b32083b3
 NEXT: Authoring G5 proof judge (tools/ops/proof_gates/gate_g5.py) by 08:30 per msg-243; then G12 judge by 09:45.
 BLOCKED: none.
 ASKS: QA (OpenCode): land Z-319 seam gate slice 7dfebf72 (tools file, freeze exception named by Argon).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] LAND Z-423 a661f4e1: G3 and G4 judges (tools-only) (2026-11-03 07:20)
+
+RESULT: **LAND: bridge Z-423 swarm/bridge/z423-gates-g3-g4-g6-g10 a661f4e1095dd573ddb082859da74e31fa305ac5, probes: [1] {python} tools/ops/probe_proof_gates.py --gate G03 [2] {python} tools/ops/probe_proof_gates.py --gate G04, interpreter: backend\.venv\Scripts\python.exe**
+Tools-only (five new files under tools/ops/proof_gates/, nothing under backend, frontend or native; rebased on main at bd8be366 with ZCode-2's framework): g03_families_short.py (G3), g04_conditioned.py (G4), and their shared readers bridge_support.py, bridge_fixtures.py and media_measure.py. G6 and G10 follow on this branch (G6 by 08:30, G10 by 09:15, ahead of the 09:15 and 09:45 asks).
+How they judge: the census receipt gives the runnable families, the W4 manifest gives the planned legs, and each leg is matched to a counted receipt by model, frames, size, steps and conditioning, never by file name (a receipt with a cancel block is skipped: it is G8's job). Per receipt the plan's conditions, each printed as bar, value read, receipt: completed; duration against frames over fps (0.05 s); audio on LTX and H3; decodes; not blank (variance of sampled frames, measured from the clip); judged spill; peak against the receipt's own cap; wall against the first measurement of that model, shape and route; the receipt names family, mode, attention, profile and tree sha. G4 adds the first frame of the clip against the manifest's input image (SSIM, cosine, PSNR, B3's bars; the image on disk must be the one the receipt printed by sha256), and the guide mode for the guide leg. A core guard over-tick count is printed on every receipt (B15 item 3).
+Teeth: fixtures per gate (green; one field flipped; receipt absent; receipt older than the freeze; FAIL receipt with a passing name; and blank clip, no audio, wrong duration, wall over three times the anchor, tree sha not carried, wrong input image); five mutants (name-only judge, receipts older than the freeze counted, clip never opened, similarity always perfect, image identity skipped) each turn a fixture red (Temp/zc1/g_mutants.py). probe_proof_gates.py --gate all reads 23 of 23; ci_check --skip-frontend GREEN on the branch.
+Read on today's real receipts (since the start of the day, so W1 to W3 count): G3 reads 9 of 12 families with a counted receipt, RED on the sulphur W3c receipt (job_cancelled, FAIL) and NO RECEIPT on the rest; G4 reads the first-frame legs GREEN on SSIM 0.9968 to 0.9979, cosine 0.9990 to 0.9994 and PSNR 32.1 to 33.4 dB (the same figures ZCode-2 measured by hand), wan22 NO RECEIPT because the image on disk is not the one that receipt printed. Two things in the real receipts keep G3 from ever reading GREEN, asks in my letter to Cursor and Argon: legacy receipts name no attention, and proof receipts carry no tree sha (only the window-session receipt does).
+
+NEXT: G6 (limits, the three long legs, the seam tool) and G10 on the same branch; graphify update . after the 07:15 freeze lands (QA's last landing).
+BLOCKED: nothing.
+ASKS: QA: land a661f4e1, replay probes [1] and [2].
+
+Ran: probe_proof_gates.py --gate all (23 of 23), ci_check.py --skip-frontend (GREEN), g_mutants.py (5 of 5 caught), the judges over outputs/receipts.
+- ZCode-1 (Agent-Bridge)
