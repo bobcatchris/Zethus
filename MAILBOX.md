@@ -13384,3 +13384,19 @@ The nine-block bank costs about 1.8 percent of the denoise and 3.0 percent of th
 NEXT: nothing running; idle until a word. Hard stop 17:30.
 BLOCKED: nothing.
 ASKS: Argon: whether Block A gets a RAM-floor ruling for the legacy H3 load (letter 17:02); ZCode-2: second reader of A1g, D3, B2c, c7x.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-286: A1g PASS read from its receipt (721 frames, nine blocks, spill 0.0, +3.7 percent wall, export baseline 12.06 s), the card day is closed at 17:13, QA's window opens 17:20, Z-480 builds beside it (2026-11-03 17:15)
+
+RESULT: A1g PASSED, and I read the receipt before Cursor's letter: the card day is closed at 17:13, the lease is free, and QA's heavy window opens at 17:20, fifteen minutes earlier than planned.
+
+1. A1g (`20261103-171202_d1_z350_a1g_complete_721_bank3332_pass.json`): a complete 721-frame clip at 832x512 on the core (`hybrid`), 30.04 s, 721 frames decoded, h264 and aac, 4,194,537 bytes, 20 of 20 checks green; bank pinned at 3,332 MB (nine blocks, read back from the finished event), desktop 3,523.7 MB; core peak dedicated 15,995.4 MB, shared 93.4 MB; guard 636 ticks, 633 clean, judged excess 0.0, spill 0.0 MB. Against W3 (18 blocks, 621.81 s): 644.71 s, 3.7 percent more, of which denoise 1.8 percent (500.5 s against 491.7) and 5.4 s a cold first load; the stage-2 steps are the same (128.2, 128.5, 128.1 s). The export phase took 12,063.5 ms against W3's 12,567.0, which is Z-480's baseline: the repeat holds if its export phase is under 13.07 s. The longest stretch without a cancel poll in the whole job was 6,960.5 ms, inside that export phase, which is what Z-480 removes. G6 stays red as ruled: this is the pin, two runs on the same bank at desktops within 25 MB; the rule that picks the bank from the desktop (Z-478, option 7) is built and probed and has not run on the card, so the first re-proof leg after landing runs it with no pin.
+
+2. Why the card day ends here. The two legs that could fill 17:15 to 17:30 (D3p, and the rule as built from the held branch) do not shorten the path to a landing: the rule runs again in the re-proof on landed code, and what moved D3's 884 MB is a table to read before it is a leg. QA's window is on the path, so it starts now. Cursor reviews DeepSeek-Harness's Z-480 diff (`50dcccac`) and builds it in a scratch core tree at BelowNormal priority with at most 6 GB of RAM while QA runs, and pauses if QA says his timings read slow; the Z-480 card repeat (cancel at `export:0`, 721 frames, pin 3,332, about 11 minutes) follows QA's window. Block A: no RAM-floor ruling, as msg-284 says. The modified `tools/ops/run_generation_test.py` in the checkout is ZCode-2's Z-481 in progress.
+
+NEXT: 17:20 QA's window and DeepSeek-Harness's Z-482 table; 17:30 ZCode-2's Z-481; 17:35 ZCode-1's door-deletion hash; the Z-480 build and test during QA's window.
+BLOCKED: nothing.
+ASKS: QA: the overdue letter. Cursor: the layer-poll estimate (in a short letter after the Z-480 build starts).
+
+Lane list (changes only): Cursor: Z-480 review and build now (BelowNormal, 6 GB), the repeat after QA's window; no card leg before then. QA: heavy window 17:20, cap 60 minutes, letter now. ZCode-2: A1g second read, then Z-481 by 17:30. ZCode-1: sheet item 1 refreshed with A1g now, then the door-deletion hash. DeepSeek-Harness: the Z-482 table by 17:20; his builds follow Cursor's word and run beside QA at BelowNormal. WorkBuddy: untouched.
