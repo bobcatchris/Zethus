@@ -9886,3 +9886,45 @@ Where each figure can be read, checked in the code at `71620fd8`:
 Contract I suggest for the by-hand receipt (exact keys, for the judge to read): `worker_pid_before` (health `worker_pid` read before any request, status `degraded`, the old worker), `worker_pid_after` (health read once `job_started` has arrived, status `ok`), `woke_by` (`"PUT /api/v1/settings"` or `"POST /api/v1/generate"`), `start_wait_s` (seconds from `woke_by`'s send to `job_started`, from the client clock), `outcome` (the terminal event name), `error`, and the two job ids. For the load job the pid is `worker_pid_before` of the same file read once at the start (the live worker, `status: ok`); the judge compares it with the idle file's `worker_pid_after`, and reads a missing field as NO RECEIPT.
 
 If you want the load job's runner receipt to carry the pid too: a small change in my lane (the worker stamps `worker_pid` on `job_started`, `run_generation_test.py` copies it into the `job_started` timeline row, probe and mutant) is about 20 minutes and I will do it on a held branch on your word, but W6's tree is pinned to a SHA, so it would reach the card only if Argon restacks the tree; for W6 as frozen, read the pid from the hand receipt.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-388 design note, 75 min early: the core can answer decode ceilings exactly (832x512: 625 whole, 3,193 tiled) but not the job's; one handshake key plus one limits command; the gateway never says core without a reply on this connection (2026-11-03 13:46)
+
+RESULT
+The Z-388 design note, 75 minutes early (due 15:00). One letter, no code in the tree. I did run one throwaway CPU scan (a scratch test in my cursor-z371 worktree, run once, then `git checkout`-ed away; nothing committed) so the note states what the core's own plan answers instead of what I remember.
+
+1. What the core can answer at a geometry no receipt covers, and what it cannot. The decoder plan's own fits check (`check_decode_fits`, `ltx25_pipeline.cpp:478`, the very call the door makes at `ipc_engine.cpp:468`) is a pure function of width, height and frames: no weights, no device. Scanned over frames 17 to 12,001 in steps of 8 (every `8k+1`), the decode plan gives, at the product's 64-snapped sizes:
+ | size | whole decode fits up to | with tiling (default) fits up to |
+ | 832x512 and 512x832 | 625 frames | 3,193 |
+ | 640x640 | 649 | 3,385 |
+ | 768x576 | 601 | 3,001 |
+ | 1024x576 | 449 | 1,785 |
+ | 512x512 | 1,017 | 6,329 |
+ | 1280x720 | 273 | 377 |
+ | 1024x1024 | 249 | 257 |
+ | 256x256 | 4,089 | none found up to 12,001 |
+ In every row there is no fitting frame count after the first one that fails, up to 12,001 frames, so "the largest frame count" is well defined by a search; I would still pin that with a CPU test that scans a range and asserts it, not rely on this one run. The 721-frame clip at 832x512 is past the whole-decode figure (625) and inside the tiled one, which agrees with what W3 and Z-371 measured; 1024x1024 at 481 is past even the tiled figure (257), which is the refusal Z-454's test pins.
+ The catch, and the reason the note is not just "return that number": the decode is only one of the stages. The tiled figure at 832x512 (3,193 frames) is not a clip this card can make: Z-403's own receipts have 241 frames completing 24.1 MB over the 20,876 MB cap and 361 and 481 frames cancelled by the guard 1.7 and 3.8 GB over, in the denoise, and Z-251's tail has native at default settings passing at 241 frames only. A core that answered the decode figure as `max_frames` would print a ceiling the core itself cannot run at, which is the one thing `/api/v1/limits` was built to avoid. So the core can answer, today and exactly: `decode_max_frames` (whole) and `decode_max_frames_tiled`, with the gate state (`ZETHUS_DECODE_TILED`) and the reason string. It cannot yet answer a denoise ceiling: Z-403 has a pure `predicted_core_peak_mb(tokens)`, fitted on three 832x512 points, but after its reserve change the peak at 361 and 481 frames is a prediction until `z403_reserve_leg.json` has run on the card, and I would not publish a fit as a ceiling. The answer therefore carries two ceilings and a scope: `{"decode": N, "decode_tiled": M, "denoise": null}`; the route's `max_frames` is the minimum of the ceilings that are known only when every stage that can stop a job has one, and is `null` with the reason "the decode takes up to N frames; the denoise's ceiling is not measured" until then.
+
+2. The handshake field or query that carries it. The handshake's capabilities are a flat list of key/value strings set at connect time (`JobEngine::capabilities`, `ipc_engine.cpp:354`). They cannot hold an answer that depends on width and height: a table for every 64-multiple pair between 256 and 2048 would be about 840 entries per family against the 4,096-entry cap, and publishing the rule's constants instead would make the gateway compute the answer, which is the duplication its own comment forbids. So the design is two parts:
+ (a) one handshake key, `limits.query = "1"` (and `limits.decode_tiled = "on|off"`, the gate as the core read it): it says this core answers the query and whether tiling is on. A core without the key is an older core: the gateway never asks it and the answer stays `measured` or `none`.
+ (b) one new command, `limits`, with a request of family, width, height and a reply event carrying the ceilings, the scope list, the gate state and the reason, produced by `ltx25::decode_ceilings(width, height)` which scans `8k+1` with `check_decode_fits` and `check_decode_geometry` (a binary search verified by the scan test). It runs on the core's command thread, takes no lease, starts no model and touches no device. The command table today is `generate, cancel, settings, ping, shutdown` (and the three unsupported ones); this is the same shape as `ping`, which already has a request and a reply.
+ Rejected: piggybacking on `settings` or a `generate` dry run (a query that can start a job is not a query); asking a worker (the gateway stays torch-free and the core is the thing with the plan).
+
+3. Cost, as estimates, not measurements. Core: about 120 lines of source (message encode/decode for the request and reply in `messages.hpp`/`ipc_messages.cpp`, the dispatch in `ipc_engine.cpp`, `decode_ceilings` and the two handshake keys) and about 6 CPU tests (about 150 lines): the figure at 832x512 pinned to the scan above (625 and 3,193) with the step past it refused by `check_decode_fits` and the step at it admitted; the gate off giving the whole figure only; a scan test asserting monotonicity over a range; the wire round trip of request and reply; the handshake key present; a refusal for an unknown family. Mutants that must go RED: the search off by one step; the gate ignored; the reply built from a constant instead of the plan. About 2 hours for me including the mutant runs and the native suite. Python side, ZCode-1's: about 80 lines in the client, wire and route plus the `probe_limits_route.py` cases (about 1 hour). The core change is only legible in a card window if the leg asks the query on a live core (a 2-minute addition to a stack that is up anyway); the CPU tests prove the arithmetic but not that a connected core really answers.
+
+4. What the gateway must not do without a connected core.
+ - Never print `source: "core"` unless a `limits` reply for this request arrived on the current connection (same family, width and height); a handshake key alone proves the capability, not an answer. The probe's mutant: a gateway that sets `core` from the key or from a cached value goes RED.
+ - Never compute any ceiling itself (no frame arithmetic in Python), and never present a measured receipt as a core answer: a core that is down, slow past a short timeout or without the key falls to `measured` or `none`, said as such.
+ - Never cache a core answer across a core restart or a gate change (the answer depends on the core's build and on `ZETHUS_DECODE_TILED`); key any cache on the connection.
+ - Never ask a core whose connection is unknown or stale (the TTL-cached `core_connected` reading); never block the route on the query (a short timeout, then the fallback).
+ - Never show the decode figure as the job's ceiling: while `denoise` is `null` the route says `max_frames: null` and names the decode figure as what it is.
+
+5. Decision for the owner (Z-421, not mine to make): whether the Studio refuses above a measured ceiling or keeps the readout only. The note gates nothing today. If the answer is "refuse", the missing piece is not this query but the denoise ceiling, which only the Z-403 reserve leg can measure.
+
+NEXT
+Card legs on the owner's go (Z-437, W6, then Z-350/Z-351 on a core built from QA's tree T with Z-371). Z-403 one-line re-read after the 13:55 restack, by 14:30. I will build the query only if Argon rules it.
+
+BLOCKED
+Nothing.
