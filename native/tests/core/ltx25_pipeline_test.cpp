@@ -1006,7 +1006,11 @@ ZT_TEST(ltx25_pipeline, a_cancel_lands_inside_a_forward_not_at_the_next_step) {
   std::uint32_t seen_steps = 0;
   PipelineCallbacks callbacks;
   callbacks.step = [&seen_steps](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++seen_steps; };
-  callbacks.cancelled = [&polls] { return ++polls > 6; };
+  // Z-351: the cold load's own asks (one before each layer the create reads) are not part of the count: this cancel is about a forward.
+  callbacks.cancelled = [&polls] {
+    if (host::current_poll_site != nullptr && std::string_view(host::current_poll_site) == "while the joint model's weights load") return false;
+    return ++polls > 6;
+  };
   Result<PipelineResult> done = runner.run(job, callbacks);
   ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
   ZT_CHECK_EQ(seen_steps, 0u);
@@ -1313,6 +1317,8 @@ ZT_TEST(ltx25_pipeline, a_cancelled_run_reports_its_exit_too) {
   std::vector<PipelineExit> exits;
   PipelineCallbacks callbacks;
   callbacks.cancelled = [&polls, &order] {
+    // Z-351: the cold load's own asks are not part of the count (see a_cancel_lands_inside_a_forward)
+    if (host::current_poll_site != nullptr && std::string_view(host::current_poll_site) == "while the joint model's weights load") return false;
     const bool yes = ++polls > 6;
     if (yes && order.empty()) order.push_back("cancel");
     return yes;
@@ -1546,6 +1552,95 @@ ZT_TEST(ltx25_pipeline, a_cancel_inside_a_component_ends_the_job_at_the_ask_that
     ZT_REQUIRE(in_phase != nullptr && in_phase->is_object());
     ZT_CHECK(in_phase->find("polls")->as_number().u64 >= 3U);
     ZT_CHECK(by_phase->find(leg.not_reached) == nullptr);
+  }
+}
+
+// Z-351: the cold load is asked about too. The joint model's create asks the job's cancel before each layer it reads (the head's layers of each stream and the cross
+// AdaLN heads), as "while the joint model's weights load", so a cancel that lands in the cold load is seen there, in its phase, with nothing after it made, and not
+// at the end of it (G5's gauge had read 6.8 s from the job's start to its first ask). The job says its own words, and the gauge says where.
+ZT_TEST(ltx25_pipeline, a_cancel_while_the_joint_models_weights_load_ends_the_job_in_the_cold_load) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path dir = zt::scratch_dir() / "pipeline_cold_load_cancel";
+  std::filesystem::create_directories(dir);
+  ZT_REQUIRE(std::getenv("ZETHUS_POLL_GAUGE") == nullptr);
+  const std::string_view site = "while the joint model's weights load";
+  // every layer the create reads is asked about first: the head's of each stream and the cross AdaLN heads of each
+  const std::uint32_t layers = static_cast<std::uint32_t>(2 * kHeadLinearCount + 2 * kCrossHeadLinearCount);
+
+  {
+    // the asks the create makes, counted by cancelling at the ask that follows the cold load
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here, site] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr) return false;
+      if (std::string_view(here) == site) ++asked_here;
+      return std::string_view(here) == "after the cold load";
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "cold_load_asked");
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asked_here, layers);
+  }
+
+  {
+    // a cancel that lands in the create: the third ask made from the place says yes
+    std::vector<std::string> phases;
+    std::uint32_t asked_here = 0, asked_after_yes = 0;
+    bool said_yes = false;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    callbacks.cancelled = [&] {
+      if (said_yes) {
+        ++asked_after_yes;
+        return true;
+      }
+      const char* here = host::current_poll_site;
+      if (here == nullptr || std::string_view(here) != site) return false;
+      if (++asked_here < 3U) return false;
+      said_yes = true;
+      return true;
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "cold_load_cancelled");
+    std::filesystem::remove_all(job.work_dir);
+    const std::filesystem::path gauge_file = dir / "cold_load.json";
+    std::filesystem::remove(gauge_file);
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    {
+      const ScopedEnv env("ZETHUS_POLL_GAUGE", gauge_file.string());
+      done = runner.run(job, callbacks);
+    }
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(done.error().message, std::string("the job was cancelled"));  // the job's own words, not the create's
+    ZT_CHECK(said_yes);
+    ZT_CHECK_EQ(asked_here, 3U);
+    ZT_CHECK_EQ(asked_after_yes, 0U);  // the create stopped at the yes, and so did the job
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string("cold_load")) != phases.end());
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string("text_encode")) == phases.end());
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+    ZT_CHECK(!std::filesystem::exists(job.output_file));
+
+    // and the gauge says where the cancel was seen, and that the create's asks were polls of the cold load
+    const json::Value doc = read_gauge(gauge_file);
+    const json::Value* seen = doc.find("cancel");
+    ZT_REQUIRE(seen != nullptr && seen->is_object());
+    ZT_CHECK_EQ(seen->find("site")->as_string(), std::string(site));
+    const json::Value* by_phase = doc.find("by_phase");
+    ZT_REQUIRE(by_phase != nullptr && by_phase->is_object());
+    const json::Value* in_phase = by_phase->find("cold_load");
+    ZT_REQUIRE(in_phase != nullptr && in_phase->is_object());
+    ZT_CHECK(in_phase->find("polls")->as_number().u64 >= 3U);
+    ZT_CHECK(by_phase->find("text_encode") == nullptr);
   }
 }
 

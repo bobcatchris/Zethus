@@ -847,8 +847,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   model_options.resident_bank_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
   result.resident_budget_mb = job.resident_budget_mb;
   ExitStamp exit_stamp(context_, callbacks);  // Z-267: destroyed after the model, so it can say what freeing the model cost
-  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options);
-  if (!model) return std::move(model).take_error();
+  // Z-351: the create asks the job's cancel before each layer, so a cancel in the cold load is seen there and not at the end of it; what the create
+  // calls a cancel is the job's own, as for every component below.
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options, component_cancel);
+  if (!model) return component_error(std::move(model).take_error());
   const ExitMark exit_mark(exit_stamp);  // destroyed before the model: the clock starts here
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();
