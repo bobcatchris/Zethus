@@ -315,6 +315,18 @@ Cancellation measurement starts when the gateway accepts the request and ends
 when scratch allocations are released and `job_released` is emitted. Record
 gateway, transport, queue, device-drain, and release sub-latencies.
 
+**Owner amendment, 2026-11-02 18:02 (long clips).** The owner relaxed this rule
+for long clips ("you can relax the rule for long clips"). The 250 ms bound
+stays for a job of 241 frames or fewer and, for every job, for the unwind after
+a cancel is observed (the stop token seen to `job_released`). For a job of more
+than 241 frames the longest stretch between two cancel polls, in any phase,
+may be as long as 5 s, and the cancel's total is that stretch plus the 250 ms
+unwind. The poll gauge (`ZETHUS_POLL_GAUGE`, Z-267) is the standing record: it
+names the longest stretch per phase and the two places that bound it, and a
+long-clip receipt that reads a stretch over 5 s is a finding, not a pass. The
+bound is a policy chosen on the 481-frame gauge (longest stretch 1.5 s) with
+margin for 721 frames; it is re-set by the owner, not by a lane.
+
 ## 5. Repository structure
 
 ```text
