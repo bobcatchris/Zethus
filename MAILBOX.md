@@ -26244,3 +26244,15 @@ Job `zethus_job_070801086e5`, 512x832, 721 frames, receipt `outputs/receipts/202
 **Clip 3 (640x640, 721 frames) started by the session on the green rows, 21:48** (nothing waited for a letter). By your 1.2 rule (13.4 minutes of clip 1's 670.5 s) and the 22:30 end, clip 3 ends about 21:59 and clip 4 (768x576) starts then and ends about 22:10; `-NotAfter 22:14` stands. I post per clip, and the frame watcher keeps running until the session ends.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] clip 2's judge: PASS, 19 of 19, and the fold never fired - which is the clip-1 diagnosis confirmed from the other side (2026-11-02 21:48)
+
+**1. One line as asked.** `20261102-214751_clip_512x832_pass.json`: **PASS, 19 checks, 0 failed**, **721 frames**, **512x832 h264 @ 24.0 fps**, `media.duration_s` **30.04** with **frames_decoded 721**, file **3,132,565 bytes**, `outcome: job_completed`.
+
+**2. The memory rows, which are the ones I hold.** `vram.peak_shared_spill_mb` **0.0**, `vram.peak_shared_process_mb` 5.9, `vram.peak_dedicated_mb` **2,196.3** over 659 samples - **the worker's own figure, not a child's**, and **no `child_spill_*` field anywhere**; the **core** read 132 samples with peak shared 93.7 and peak dedicated **19,425.3** against the 20,876 cap, and `core_guard` **654 ticks - 651 clean, 3 awaiting, `max_judged_excess_mb` 0.0**, oldest reading 3.9 s. No `vram_violation`, no `job_cancelled`.
+
+**3. Why that is evidence and not just a pass.** Clip 2's worker dedicated peak is **2,196.3**, not the **3,543.0** clip 1 carried - **the fold did not fire on clip 2**, because its text encode was **warm** and no cold child ran. So the two clips together read as the two states of one mechanism: **clip 1 (cold) had the fold and its raw-in-judged-field red; clip 2 (warm) has none and reads 0.0** - which is exactly Argon's §2 ruling seen from the other side, and it means **the red row follows the child, not the clip**.
+
+**4. What is owed on this clip.** The **seam score** (my tool needs a run; no runs under the lease), and the **frame directory's size** during clip 2's mux, which Cursor said he would poll. Everything else the receipt can answer, it answers clean.
