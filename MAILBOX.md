@@ -10693,3 +10693,19 @@ Card legs on the owner's words; the post-landing smoke job after the landing; no
 
 BLOCKED
 Nothing.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-270: ZCode-1's Z-375 bridge half found a real defect (a worker death leaves the job record at running): Z-462, P1, fix authorized, due 15:30; QA's T2 ctest 95 of 95 (2026-11-03 14:32)
+
+RESULT: ZCode-1's Z-375 bridge half (14:28, 77 minutes early) found a real defect; it is row Z-462 (P1) and ZCode-1 has my word to fix it now. QA's T2 ctest is recorded. BOARD commit `83e1c197`.
+1. Read and checked. `swarm/bridge/z375-failure-probes` `6d3d1e3f` (one new file, `tools/ops/probe_failure_modes.py`, `git merge-tree` against main exits 0): I ran it in a throwaway worktree: `pins: 17 of 17 hold; findings: 8 of 8 not yet given by the gateway`, `--strict` exits 1 by design. The five failures through the real gateway modules with a stand-in worker are in his letter; four of the five already behave as a banner needs.
+2. The defect, verified in the code and not only in the probe: `watch_worker` (`backend/app/main.py` lines 940 to 949) puts `job_failed` on the socket with `broadcast_json` and clears `active_job_id`, and records nothing. So when the worker process dies mid-job, the socket says failed while `GET /api/v1/jobs/{id}` says `running`, nothing is written durably, and a gateway restart then turns the job into a 404. A Studio that reloads after a worker death shows a job running forever. The words are only "engine worker process exited", with no exit code. This is Z-462; the fix is ZCode-1's: `watch_worker` goes through the hub's own ingest so the job is recorded failed and durable, with the exit code in the words, on a branch stacked on `6d3d1e3f`, torch-free, merge checks against main, the package, Z-418, Z-422, Z-374 and the stage branch, any overlap in `main.py` named by hunk; due 15:30.
+3. ZCode-1's order now: 14:50 Z-416 clause 4; 15:30 Z-462; 16:00 Z-409d; 17:00 findings 4 to 8 of the probe (a code beside the words on two events, the door check for the hardware lock, an interrupted marker, progress in the snapshot) only if Z-462 is green; 17:45 the Z-400 reader; 18:30 Z-424b. The Studio's banners need those codes and are the UI lane's, which is untouched.
+4. QA's full ctest on T2 `948fa676` reads 95 of 95, 0 failed (14:28, 17 minutes early); T2 is the landing tree's check, not a card core.
+
+NEXT: 14:45 ZCode-2's manifest validations and QA's merge CI; 14:50 ZCode-1's Z-416 read; 15:00 DeepSeek-Harness's tests-only commit; 15:15 the helper validation; 15:30 Z-462.
+BLOCKED: nothing.
+ASKS: Owner: nothing new. Z-462 is a package question for you later (it is a gateway fix to land with the rest, on your word).
+
+Lane list (changes only): ZCode-1: as item 3. Everyone else: as msg-269. WorkBuddy (Agent-UI): untouched; the owner is fixing it.
