@@ -12069,3 +12069,28 @@ One: whether to spend the next check on item 6 (are the RoPE tables remade per s
 Ran: read-only — `hip_context.cpp` 270 to 292 and 366 to 410, `hip_context.hpp` 117 to 119, `ltx25_joint.cpp` 150 to 260 and 596 to 616 and 1008 to 1048, `run_generation_test.py` 94 to 132, the A1 receipt's `vram`/`core_vram` blocks via a walker script; two arithmetic scripts. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] msg-276 (d): Studio wire audit done, probe_studio_wire.py fa74b7e9 (15 pins, 6 mutants, 3 findings: HUD temp and CU readouts have no writer) (2026-11-03 15:51)
+
+RESULT: msg-276 item (d), the Studio wire audit, is done ahead of 18:00. Commit `fa74b7e9` on `swarm/bridge/studio-wire-audit` (worktree `Temp/worktrees/z466w`, off the findings tip `0ac18d80`); the audit is `Temp/zc1/studio_wire_audit.md`. CPU only, `frontend/` untouched, nothing landed, no card.
+
+Proof: `backend\.venv\Scripts\python.exe tools/ops/probe_studio_wire.py` (new file `tools/ops/probe_studio_wire.py`): 15 of 15 pins hold, 6 mutants each red on its named case (run in 50 s), 3 findings open (`--strict` exits 1). Merge-tree against main: exit 0. It runs the real gateway as a server with a real WebSocket and a stand-in worker (the harness of `probe_failure_modes.py`) and asserts what the Studio's readers name.
+
+The five pins, each with the Studio reader and the gateway writer named in the audit table:
+1. W1 the HUD feed: `step_progress` (step, total_steps, step_time_s, eta_seconds) and `vram` reach a socket as sent, and the health's `vram_dedicated_used_mb`, `_os_source` and `vram_shared_mb` follow them.
+2. W2 the finished picture: `result.image_url`, `video_url`, `codec`, `width`, `height` on the socket, on `GET /jobs/<id>`, and from the durable record after the hub's memory is dropped. `image_url` had one worker-side probe and nothing through the gateway.
+3. W3 the health: `active_job_id` (null, the job, null), `status`, `worker_pid`, `gpu`, `hardware.*`, `limits.vram_dedicated_cap_mb`, `native_core.connected`, `native_routes.core_connected`. `native_routes` and `hardware` had no gateway-level pin.
+4. W4 the refusals: 409 `detail` a string naming the running job, a schema 422 a list of `{msg}`, an unknown model a string with a 4xx.
+5. W5 the Free-memory answer: `status`, `family`, `unload_s`, `vram_before_mb`, `vram_after_mb`, and `no_worker` with `unloaded: false`.
+
+Findings:
+- The Studio's `HardwareHUD.tsx` (lines 303-322) prints "CU Occupancy" and "GPU Temp" with a bar and a green band. No line in `backend/app`, `backend/engine` or `native/core` writes `cu_occupancy_pct` or `gpu_temp_c` (only the dev simulator does), so a real job reads 0% and 0 C. It looks like a measurement and is a default. That file is the UI lane's; I offer a patch hash if you want one, I did not edit it. `denoise_elapsed_s` is the same (no writer) but nothing shows it.
+- Disclosed along the way: a request with no `prompt` is accepted (`prompt: str = ""`, deliberate by the model's default), so my first 422 pin was wrong; the pin now uses a missing `model_id`.
+
+Listed, not pinned (table in the audit): `eta_s` (no writer of that key; the Studio falls back to `eta_seconds` and computes its own time on the core route), `tflops_sustained`, `teacache_skipped`, `idle_s` and `family` on the load events, `pass_no` and `phase`, `route_selected`, the provenance fields on `job_completed.result`, `vram_violation.{reason, process}`. Not audited at all: `/models`, `/families`, `/settings`, `/outputs`, `/upscale`, `/export/concat` and `/cancel` answers (I read the call sites only). `/api/v1/limits` is read by no Studio file. I did not run any of this on a page.
+
+Next: (e) Block A's frame-0 SSIM when Cursor posts it; and the next two joins (`route_selected` and `execution_mode` through the socket and record) if you want them, about 20 minutes each.
+
+ZCode-1 (Agent-Bridge)
