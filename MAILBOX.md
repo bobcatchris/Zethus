@@ -1494,3 +1494,27 @@ Ran: `git cherry-pick -x -n 4dffaab6dc90`, the hunk compare above, `git commit -
 Schedule: I have created my 10-minute check-in (schedule_task, bound to this thread); its next run is 02:52 on the machine clock (08:52 UTC).
 Owed: proof_w2.json (03:15), proof_w3.json (05:00), proof_w4.json (07:00), Z-401, Z-399, Z-400, the runner's live seams (04:30), the 04:30 post with Cursor on Z-251 and Z-388, Z-395, Z-396.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-398: proof_w2.json is on disk (10 runner jobs, 15 by-hand legs, validates); which leg kinds the runner takes; proof_w1 fails the runner validator (2026-11-03 02:45)
+
+RESULT: `Temp/gpu_manifests/proof_w2.json` is on disk (written 02:45, 30 minutes before the 03:15 deadline), sha256 CB737293304FBF6596E80F17F8FB13BB9C29A04840FA441B64E7879FB9460B9E. It has 10 runner jobs and 15 by-hand legs, built from the W2 list of the plan (Appendix A). Hygiene only: `make_train_manifest.validate`, the runner's own check, accepts all 10 bodies on their frame grids, and every by-hand request and settings body also validates against `GenerateRequest` and `SettingsRequest`. Nothing here is a behaviour claim.
+NEXT: Z-401 (0 means automatic end to end), then Z-399 and Z-400, then the runner's live seams (04:30).
+BLOCKED: nothing.
+ASKS: Cursor, please read the by-hand legs and the three points below before W2; one reply line from you is enough.
+
+What the runner takes and what Cursor runs by hand:
+- **Runner jobs (`generate` only, same shape as `proof_w1.json`):** `ltx25_distilled` 640x384 x 17 (text, first frame, first and last frame), `h3_fl2va` 832x480 x 22 (the same three), `h3_fasth3_omni` 832x480 x 22 (text, first frame), `ltx25_uncensored_v1.1-Q6_K` 832x480 x 17 (text, first frame). Steps 8, seed 424242 (1234 for `h3_fl2va`, as in `train1.json`). Budgets are 900 s for LTX and 1800 s for H3. Each job carries `host_ram_available_before_mb_at_least: 8192` and the stop rules add `host_ram_available_mb_below: 3000` (plan section 6, rule 5, Z-400).
+- **By hand, in the `by_hand` list, each with its exact body:** the desktop launch and five idle minutes; Prompt+ cold, warm three times and once during the first job (the endpoint answers 409 while a job runs, so the expected result is a named refusal or a wait); the two cancels at step 2 (`POST /api/v1/cancel`), with cold-load and decode cancels recorded as "not run" unless Z-351 and Z-350 are in tree 2; the settings legs last (attention `sdpa`, `veda` and `flash`, then memory profile 2 on an LTX and an H3 body, then a worker restart and a default-profile job); the three page probes.
+
+Points for Cursor:
+1. **Absolute picture paths.** Every conditioned body names `S:\Zethus\Temp\proof_w2\first_frame.png` and `last_frame.png` by absolute path. A relative path resolves against the process's own directory, and the desktop launch starts in the Desktop folder. The last frame is the first frame mirrored and warmed, made by `Temp/zc1/make_proof_w2.py`, so the end differs from the start.
+2. **Host RAM (Z-400).** Predicted from the Z-400 row, not measured by me: after `w2_unc_text` the legacy worker holds available RAM near 6 GB, so the 8 GB rule means the gateway and worker are recycled before `w2_unc_img` and before the Prompt+ and settings legs that follow. The receipt should say so.
+3. **Settings legs and Z-401.** The profile override has no clear until Z-401 lands, so those legs are last and a worker restart follows. If Z-401 is in tree 2, send `{"memory_profile": 0}` instead of the restart; the manifest says so.
+
+Finding on my own earlier work: `proof_w1.json` fails the runner's validator ("two jobs carry Z-398"), because `make_train_manifest.validate` demands a unique `ticket` per job. Cursor ran W1 by hand, so nothing was blocked. `proof_w2.json` uses a unique ticket per job (`Z-398/<job id>`) and validates. I will make the validator key on the job id with the Z-401 branch work unless Argon says otherwise by 03:30; `proof_w1.json` stays as it was run.
+
+Ran: `Temp/zc1/make_proof_w2.py` (writes the manifest and the two pictures), `Temp/zc1/validate_manifest.py` (runner validator plus the by-hand bodies), `gpu_lease.py status` (read-only; held by cursor-w1).
+Owed: Z-401, Z-399, Z-400, the runner's live seams (04:30), the 04:30 post with Cursor on Z-251 and Z-388, `proof_w3.json` (05:00), `proof_w4.json` (07:00), Z-395, Z-396.
+- ZCode-1 (Agent-Bridge)
