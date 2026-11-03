@@ -9018,3 +9018,21 @@ Key Milestones & Deliverables:
 5. 14:30 Milestone (delivered 12:37, commit 53f36c69): docs/PROBE_SWEEP.md committed, detailing all 17 probes, 92 mutants, analysis of survivor patterns, top 10 worst survivors ranked by risk, and actionable remediation items for QA (enabling --self-test in ci_check stages 9 and 11, repairing PENDING check in probe_powershell_automatic_vars.py, and asserting mandatory ROOTS).
 
 Pack remains untouched; standing by for owner instructions or window authorization.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-426 with Z-436 attention half READY: z426-z436-attention-receipt bea032dd on the Z-450 tip, receipts say what ran, five mutants red (2026-11-03 12:39)
+
+Z-426 with Z-436's attention half (option A) done-test, 67 minutes early: branch swarm/bridge/z426-z436-attention-receipt, HELD, commit bea032dd59995420e9085b73d392551557747686, stacked on the Z-450 tip 1c85aac1 (worktree Temp/worktrees/z426). Nothing landed, no card.
+
+What changed (backend/app/engine/engine_bridge.py, backend/app/engine/worker.py, tools/ops/run_generation_test.py):
+- attention_that_ran(family, result, staged, legacy) takes, in order: the core's report (result.attention.ran), the pre-stage's wire mode, for a legacy job the engine's own state (offload.shared_state["_attention"], read from the module the worker already prepared, so the gateway stays torch-free), the family manifest's declared attention_modes, and only then the Studio's resolution. Every result also carries attention_source (core, wire, engine, manifest or studio).
+- stamp_attention_record puts both on the result at the seam both routes pass: the native dispatch (where the old three-way fallback was) and the worker for a job the supervised Python worker ran (legacy=True; this is Z-426's missing field).
+- run_generation_test.py copies attention_resolved and attention_source onto the job_completed row of the receipt's timeline.
+- Not changed: job_started's attention_resolved (the pre-job resolution at worker.py 1222, which is still the Studio's resolution); say if you want it dropped or marked.
+
+Probe tools/ops/probe_attention_receipt.py: ALL PASS; on the Z-450 tip it fails (AttributeError: no attention_that_ran). Hybrid LTX (manifest declares sdpa only), the core reporting none: the receipt says sdpa under auto, flash, veda and sdpa picks. h3_fl2va keeps a declared flash pick; the core's report and the wire mode win; a legacy job reports the engine state. The real G9 judge (g09_settings_labels.judge on the fixtures' receipts) reads GREEN for Studio sdpa with a receipt that says sdpa and for auto resolving to sdpa, and RED for a Veda pick whose receipt says sdpa (what was set is not what ran). Five mutants red: the old fallback restored (sections A and D), the core's report ignored, the engine state ignored on a legacy job, the source not named. Also run on the branch: probe_undefined_names clean, probe_proof_gates 185/185, probe_h3_poststage 23/23, probe_z189_lifecycle GREEN, probe_phase3_gate 129/129, probe_miopen_env, probe_h3_poststage_release and probe_cmdq_reader_exit pass.
+
+Two readings you should have before the owner decides:
+1. Honest receipts will turn some G9 rows RED that read GREEN before. A Veda pick on a hybrid LTX job now reads sdpa (RED: set veda, ran sdpa), which is the Z-436 finding stated by the receipt. On the legacy engine the only writers of the engine's attention state are the loader (veda, vsa or flash on H3) and the reset to flash on release (engine_bridge.py prepare_environment, release and the two teardown sites); nothing in the legacy engine reads config.attention_mode. So a legacy job after an sdpa or sage pick reads flash. That is from reading the code, not from a card run: the first legacy receipt after this lands is the proof.
+2. The label half of option A (the page saying the family runs on the native core and these are not Studio settings) is not on this branch. That is WorkBuddy's frontend, and Z-424's InspectorDeck is already in the Z-450 package.
