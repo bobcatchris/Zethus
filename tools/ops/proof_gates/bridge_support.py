@@ -215,14 +215,15 @@ def converged_step_s(data: dict) -> float | None:
     return None
 
 
-def first_measurement(ctx: GateContext, data: dict, before_ts: float) -> Receipt | None:
-    """The earliest PASS generation receipt (any date) of the same model, shape and route, older than ``before_ts``."""
+def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_ts: float = 0.0) -> list[Receipt]:
+    """Every PASS generation receipt (any date, counted or not) of the same model, shape, route and conditioning older than
+    ``before_ts`` that has a wall, oldest first."""
     rq = data.get("request") or {}
     mode = rget(data, "result.execution_mode") or data.get("execution_mode")
     cands = []
     for r in generation_receipts(ctx, counted=False):
         q = r.data.get("request") or {}
-        if r.timestamp >= before_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
+        if r.timestamp >= before_ts or r.timestamp < floor_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
             continue
         if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
             continue
@@ -232,7 +233,34 @@ def first_measurement(ctx: GateContext, data: dict, before_ts: float) -> Receipt
             continue
         cands.append(r)
     cands.sort(key=lambda r: r.timestamp)
-    return cands[0] if cands else None
+    return cands
+
+
+def anchor_floor(ctx: GateContext) -> tuple[float, str]:
+    """Where G10's 'earlier receipt' pool starts: ``anchors_from`` in freeze.json (an ISO time) if Argon or Cursor wrote one, else
+    the first receipt a window-session receipt lists (the proof windows' own runs: W1 on, so the dev-era receipts before them,
+    z251 and z391 among them, are not anchors). (0.0, why) when there is neither."""
+    from datetime import datetime
+    fz = freeze_info(ctx).get("anchors_from")
+    if fz:
+        try:
+            return datetime.fromisoformat(str(fz).replace("Z", "+00:00")).timestamp(), "freeze.json anchors_from"
+        except ValueError:
+            pass
+    names = set()
+    for s in ctx.receipts:
+        if s.schema == "zethus.window-session/1":
+            for leg in s.data.get("legs") or []:
+                if isinstance(leg, dict) and leg.get("receipt"):
+                    names.add(str(leg["receipt"]).replace("\\", "/").rsplit("/", 1)[-1])
+    stamps = [r.timestamp for r in ctx.receipts if r.filename in names]
+    return (min(stamps), "the first receipt a window-session lists") if stamps else (0.0, "no window-session receipt: every earlier receipt is an anchor")
+
+
+def first_measurement(ctx: GateContext, data: dict, before_ts: float) -> Receipt | None:
+    """The earliest PASS generation receipt (any date) of the same model, shape and route, older than ``before_ts``."""
+    c = earlier_measurements(ctx, data, before_ts)
+    return c[0] if c else None
 
 
 def session_tree_sha(ctx: GateContext, r: Receipt) -> str | None:
