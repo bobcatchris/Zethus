@@ -1213,26 +1213,32 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                                    const char* site) -> Status {
       std::ofstream out(path, std::ios::binary | std::ios::trunc);
       if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
+      // a cancel or a failed write removes this stream's partial, unless ZETHUS_KEEP_JOB_FRAMES=1 asked for the streams to be
+      // kept: the flag means the same thing here as it does for the mux's success path, and a writer that ignored it would
+      // delete a file the operator asked to keep.
+      const auto drop = [&](const std::filesystem::path& at) {
+        if (!keep_streams.value()) remove_partial(at);
+      };
       const auto* bytes_at = static_cast<const char*>(data);
       for (std::size_t at = 0; at < bytes; at += kExportWriteChunkBytes) {
         // the job's own cancel; Result<Error> is implicit, so the lambda's Status return type takes it directly
         if (is_cancelled(site)) {
           out.close();
-          remove_partial(path);
+          drop(path);
           return make_error(Errc::Cancelled, "cancelled");
         }
         const std::size_t piece = std::min<std::size_t>(kExportWriteChunkBytes, bytes - at);
         out.write(bytes_at + static_cast<std::ptrdiff_t>(at), static_cast<std::streamsize>(piece));
         if (!out) {
           out.close();
-          remove_partial(path);
+          drop(path);
           return make_error(Errc::Io, "writing '" + path.string() + "' failed");
         }
       }
       out.flush();
       if (!out) {
         out.close();
-        remove_partial(path);
+        drop(path);
         return make_error(Errc::Io, "writing '" + path.string() + "' failed");
       }
       return {};
