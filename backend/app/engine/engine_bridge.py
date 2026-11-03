@@ -1872,7 +1872,14 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
     #   callback(step_idx, latent, force_refresh, read_state, override_num_inference_steps, pass_no,
     #            preview_meta, denoising_extra, progress_unit, status_prefix, progress_title)
     #   read_state=True        -> abort poll only (the pipeline's interrupt check)
-    #   step_idx < 0           -> announcement of a pass / phase and its length
+    #   step_idx < 0           -> announcement of a pass / phase and its length. CONSUMED HERE, not
+    #                             emitted: it sets `total_steps` for the pass that follows and resets
+    #                             the phase counters, and no event of its own reaches the wire. The
+    #                             Studio therefore learns a pass's length when its first step reports,
+    #                             which is why `step_progress` carries a PER-PHASE `total_steps` and
+    #                             why the reader (Z-341's `advanceJobProgress`) accumulates across
+    #                             passes. Emitting a `phase_start` event instead is a change to what
+    #                             the wire carries and to every reader of it, so it is not done here.
     #   progress_unit None     -> denoising step `step_idx` of the announced pass (2-stage models run two passes)
     #   progress_unit "layers" -> text-encoder layers, "tiles" -> VAE tiles, named by progress_title
     total_steps = [steps]
