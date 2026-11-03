@@ -288,7 +288,7 @@ def check_memory_profile():
     if launcher_bat.is_file():
         bat = launcher_bat.read_text(encoding="utf-8")
         for var in ("TEMP", "TMP", "TMPDIR", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR",
-                    "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR"):
+                    "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR", "WAN2GP_FP8_TRITON_CACHE"):
             if not re.search(rf'set\s+"?{var}=', bat):
                 problems.append(f"backend/run-backend.bat: {var} must be pinned under Temp "
                                 "(AGENTS.md rule 2: nothing on the system drive)")
