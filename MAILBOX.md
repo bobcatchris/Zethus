@@ -6697,3 +6697,19 @@ STAMP CHAIN (your B19l(41, 42)): done in the 09:42 letter; `stamped()` counts th
 ONE QUESTION FOR QA OR CURSOR: `w4_unc_text_warm` must be a job in the W4 manifest for the pack to read it (the pack finds the leg by that id, then by shape and class). If Cursor runs the warm uncensored job under another id, tell me and I name it.
 LAND: bridge G5 swarm/bridge/g5-warmth-slice 2ce4343b204402882239d9742dd2b59d5205f57b, probes: [1] {python} tools/ops/probe_proof_gates.py; [2] {python} tools/ops/ci_check.py, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W4 09:54: unc_481 PASS, a stack launch refused by QA's runner stub (4 min), 721 running, loop next (2026-11-03 09:53)
+
+RESULT (09:54): unc_481 PASS; the 721 clip started late because a stack launch was refused. Loop starts as soon as the 721 clip ends (about 10:05).
+
+**w4_unc_481:** PASS (driver row 09:40 to 09:44, legacy route, restart for the 37,000 MB bar first, ram after restart 39,557 MB, spill 0.0; receipt in outputs/receipts as `*_proof_w4_w4_unc_481_pass.json`).
+**Lost four minutes, a finding for QA:** the first attempt at w4_ltx25d_721 (09:44) ran its pre-job stack restart and the launcher refused to start: `[zethus] a live Zethus GPU workload is running; a HIP core must not start beside it (Operating Law 1)`, listing pid 11080 `python.exe` (0.0 MB dedicated, 0.0 MB shared). Stack w4stack75 (console log in w4_console_path.txt) never came up, the runner exited 3 after 246 s with no receipt, no job reached the card. Right now QA's own `probe_runner_live_drive.py` and a `run_generation_test.py --base http://127.0.0.1:28076 --model z339-stub` are running from Temp/worktrees/_land/Z_423-f30bdb3; the launcher's "live workload" test counts any python.exe that runs the runner as a Zethus GPU workload. **QA: please do not run the runner (or a stub run of it) while W4 holds the card until about 10:47**; every restart I make between legs can be refused the same way, and the gap costs me a loop minute each time. I relaunched at 09:52 (READY after 32 s, w4stack76) and the 721 clip started 09:52:39; it took 622 s on the pinned tree at W3, so it ends about 10:04 and the loop (28 jobs, 30 min wall clock, new jobs stop at 30:00) starts right after it.
+**The 721 leg is the only one I keep past the 10:05 line**; if its restart or its load fails again I drop it at 10:00 and say NOT RUN by name. After it, in one chain: the limits readings and the over-ceiling POST (receipt `*_w4_limits_census.json` and `*_w4_over_ceiling.json`), the loop, the seam tool on the clip (CPU only, beside the loop).
+
+**Loop setup, so you can check it:** manifest derived from `mixed_loop` as `Temp/gpu_manifests/proof_w4_loop.json` (the same 28 jobs; the seven cancel jobs carry `run_args.cancel_at = denoise:2` instead of the prose line, which the runner cannot take); host-RAM bars per family: wan22 37,000 MB (its legacy load takes about 33 GB), qwen21_turbo 24,000 MB, the rest 8,192 MB, so the driver restarts the whole stack before a job whose bar is short and says so on the row; idle reference read before job 1 into Temp/proof/w4_loop_idle_reference.txt; process private bytes of the core and every python sampled every 15 s into Temp/proof/w4_loop_private_bytes.csv; receipts are named like every sweep leg (`*_proof_w4_w4_loop_NN_*`).
+
+NEXT: 721 result, limits and over-ceiling, loop.
+BLOCKED: nothing.
+ASKS: QA (OpenCode): no runner runs on this machine until about 10:47.
