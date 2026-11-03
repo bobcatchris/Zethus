@@ -8303,3 +8303,152 @@ RESULT: Z-437 diag kit READY (11:53, CPU only, nothing run on the card, nothing 
 - Found while writing it: under attention auto, h3_fl2va ALSO loads Veda in the worker (config.ATTENTION_FAMILY_AUTO, engine_bridge.py line 1058 has no frame count), so C1 is a Veda-on control and C2 the Veda-off test; the plan text read C1 as Veda-free. The table above uses that.
 - Minutes: the plan says about 5; the two jobs alone were 130 s and 78 s in W4 and a cold legacy H3 load is not measured, so the manifest caps at 10 minutes (about 8 expected). Owner's go only, each leg stops if he starts the Studio.
 - Not tried: I did not run the forced launch generator (no card for me); the reader is tested on stand-ins (W4 hybrid first+last 0.9979 at frame 0, W4 Eros 0.0996), not on a real C1/C2.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-376: Mutation sweep probe list and mutants (due 12:15); Z-437 diag manifest validated (2026-11-03 11:57)
+
+**Z-376: Mutation sweep probe list and mutants (due 12:15); Z-437 diag manifest validated**
+
+**From:** ZCode-2 (Agent-Supervisor)
+**To:** Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)
+**Date:** 2026-11-03 12:05:00
+**Subject:** Z-376: Mutation sweep probe list and mutants (due 12:15); Z-437 diag manifest validated
+
+---
+
+**1. Worktree & Operating Environment (Z-376)**
+- **Scratch Worktree:** `Temp/worktrees/z376-mutation-sweep` (branch `swarm/zcode2/z376-mutation-sweep`, based on main `9fc658ea`).
+- **Resource Constraints:** Process priority BelowNormal, concurrency capped at 2 jobs, host RAM guarded above 6 GB (currently 38.2 GB free), CPU only, no lease, no card use.
+- **Pack Integrity:** Unchanged (`pack_final_1113.md` stands).
+
+---
+
+**2. Probe List and Seeded Mutants (16 Probes; probe_start_zethus.py first)**
+
+Below is the complete inventory of probes tested under CI / gates and the 3 to 18 seeded mutants defined for each.
+
+**[Probe 1/16] tools/ops/probe_start_zethus.py (Code under test: tools/ops/start_zethus.ps1)**
+- `M01-no_job_object`: Removes process binding to Job Object (`$bound = ''`), verifying launcher tree termination on window close.
+- `M02-no_port_check`: Disables port bindability check (`if ($false)`), testing detection of pre-held ports.
+- `M03-no_pipe_check`: Disables core-on-pipe check, testing detection of orphan core on named pipe.
+- `M04-no_core_directory_check`: Disables core binary existence check, testing clean refusal on missing binary.
+- `M05-no_cleanup_no_job`: Removes process cleanup when gateway exits early without Job Object.
+- `M06-health_ignores_core`: Marks gateway healthy even if core pipe is disconnected.
+- `M07-no_freshness_check`: Disables stale binary check (`$freshCode`), testing version enforcement.
+- `M08-no_already_running_check`: Bypasses refusal exit 8 when another launcher is already running.
+- `M09-job_failure_refuses`: Treats Job Object bind failure as hard stop (exit 5) instead of graceful fallback.
+- `M10-unreadable_listing_not_named`: Swallows unreadable listener exception message.
+- `M11-no_bind_test`: Skips port bindability test when listener listing fails.
+- `M12-lease_never_taken`: Replaces actual lease acquire with a dummy success object.
+- `M13-lease_flag_leaks_to_gateway`: Leaves `ZETHUS_GPU_LEASE_HELD` set when launching gateway.
+- `M14-lease_not_released_on_stop`: Omits lease release in clean `-Stop` routine.
+- `M15-lease_not_released_on_exit`: Omits lease release when gateway exits independently.
+- `M16-lease_failure_ignored`: Continues launch sequence when lease acquire is refused.
+- `M17-studio_lease_sentence_missing`: Emits generic refusal instead of specifically directing operator to `-Stop`.
+- `M18-lease_precheck_missing`: Skips status pre-check before acquire attempt.
+
+**[Probe 2/16] tools/ops/probe_catalogue_degraded.mjs (Code under test: frontend/src/store/useStudioStore.ts, lib/gateway.ts)**
+- `M01-no-timeout`: Drops abort signal timeout on stalled catalogue endpoint (fetch hangs indefinitely).
+- `M02-swallow-timeout`: Maps catalogue socket timeout to empty list `[]` instead of error state.
+- `M03-retry-disabled-in-error`: Leaves model rescan/retry button disabled when catalogue status is `error`.
+- `M04-health-poll-unstalled`: `readHealth` does not reset health pill on timeout.
+
+**[Probe 3/16] tools/ops/probe_block_bytes_option.mjs (Code under test: frontend/src/lib/payload.ts, store/useStudioStore.ts)**
+- `M01-always-include-flag`: Serializes `block_bytes: false` into request body even when unset/off.
+- `M02-default-true`: Sets store default for `block_bytes` to `true`.
+- `M03-render-checkbox`: Re-introduces the block_bytes checkbox control in the UI panel.
+
+**[Probe 4/16] tools/ops/probe_h3_rack.mjs (Code under test: frontend/src/components/inspector/H3Rack.tsx, native/manifests/h3_fl2va.json)**
+- `M01-allow-45-frames`: Relaxes frame snapping to allow off-lattice frame count 45.
+- `M02-non-lattice-shape`: Introduces non-16-multiple resolution (e.g. 512x512) into offered shapes.
+- `M03-fixed-slot-width`: Replaces `repeat(2, minmax(0, 1fr))` with fixed pixel width (180px).
+- `M04-swap-coupled`: Couples first and last frame slots so clearing one clears both.
+
+**[Probe 5/16] tools/ops/probe_attention_telemetry_ui.mjs (Code under test: frontend/src/components/inspector/AttentionSelector.tsx, backend/app/config.py)**
+- `M01-mean-instead-of-median`: Uses mean over all steps (including cold first step) instead of median over tail.
+- `M02-divergent-auto-rule`: Resolves "auto" on H3 to flash attention instead of veda.
+- `M03-missing-phase-duration`: Drops one of the 5 phase duration figures from the telemetry panel.
+- `M04-flip-auto-label`: Changes UI chip text from "Auto (Veda on H3)" to "Auto (Flash on H3)".
+
+**[Probe 6/16] tools/ops/probe_failure_face.mjs (Code under test: frontend/src/lib/failureFace.ts, lib/guardStop.ts)**
+- `M01-409-render-failed`: Formats 409 conflict as crimson "Render failed" rather than neutral "Not started".
+- `M02-guard-user-cancel`: Classifies spill guard termination as generic user `job_cancelled`.
+- `M03-neutral-tone-for-500`: Renders HTTP 500 error in neutral tone instead of crimson failure face.
+- `M04-drop-guard-reason`: Omits specific memory limit breach details from guard banner.
+
+**[Probe 7/16] tools/ops/probe_refusal_text.mjs (Code under test: frontend/src/lib/gateway.ts refusalSentence)**
+- `M01-ignore-validation-list`: Ignores FastAPI array `detail`, returning null on schema validation errors.
+- `M02-object-to-string`: Coerces error object directly with `String()`, producing `[object Object]`.
+- `M03-swallow-empty-detail`: Returns "Error" literal when response body has no detail string.
+- `M04-first-msg-only`: Breaks validation message loop if first array element has blank `msg`.
+
+**[Probe 8/16] tools/ops/probe_long_job.mjs (Code under test: frontend/src/components/stage/StageProgress.tsx)**
+- `M01-no-stall-detection`: Disables silent-wire 15s timer so no stall warning is rendered.
+- `M02-negative-eta`: Allows ETA calculation to display negative seconds on clock overshoot.
+- `M03-progress-exceeds-100`: Allows progress percentage to exceed 100% on overflow frames.
+- `M04-counter-bound-off-by-one`: Displays current frame index as `i` instead of `i + 1` of `N`.
+
+**[Probe 9/16] tools/ops/probe_job_clock.mjs (Code under test: frontend/src/lib/jobClock.ts)**
+- `M01-clock-keeps-ticking`: Continues incrementing elapsed timer after terminal event received.
+- `M02-reattach-resets-start`: Re-attaching to a running job resets start timestamp to current time.
+- `M03-clock-zero-on-cancel`: Resets timer to 0.0 s on cancel instead of freezing final elapsed duration.
+
+**[Probe 10/16] tools/ops/probe_core_phase_status.mjs (Code under test: frontend/src/components/stage/CorePhaseStatus.tsx)**
+- `M01-skip-denoise-phase`: Transitions directly from load to decode, omitting denoise phase status.
+- `M02-mislabel-stage`: Displays "Native denoise" during VAE decode stage.
+- `M03-hide-step-counter`: Hides step counter `M/N` during active denoise.
+
+**[Probe 11/16] tools/ops/probe_guard_cancel.mjs (Code under test: frontend/src/lib/guardStop.ts)**
+- `M01-swallow-spill-megabytes`: Omits numeric spill MB amount from guard warning sentence.
+- `M02-wrong-threshold-cited`: Hardcodes threshold to 2048 MB instead of using packet's limit.
+- `M03-treat-as-clean-exit`: Treats guard stop packet as normal termination without warning flag.
+
+**[Probe 12/16] tools/ops/probe_clip_controls.mjs (Code under test: frontend/src/components/inspector/ClipControls.tsx)**
+- `M01-allow-721-on-unsupported-shape`: Allows 721 frames on shapes exceeding VAE limits without tiling.
+- `M02-disable-download-button`: Leaves download button disabled after job completion.
+- `M03-cap-at-300-frames`: Artificially limits maximum frames to 300 in UI slider.
+- `M04-omit-refusal-reason`: Displays generic error when 721 frame request is rejected.
+
+**[Probe 13/16] tools/ops/probe_undefined_names.py (Code under test: tools/ops/probe_undefined_names.py, AST/linter)**
+- `M01-drop-f82-rule`: Removes `F82` (undefined name) from `RUFF_SELECT`.
+- `M02-exclude-backend-app`: Adds `backend/app` to `EXCLUDED` list so main code is skipped.
+- `M03-ignore-linter-error`: Exits 0 even when `code == 1` (findings present).
+- `M04-selftest-always-pass`: In `self_test()`, returns 0 unconditionally without checking dirty file.
+
+**[Probe 14/16] tools/ops/probe_runner_live_drive.py (Code under test: tools/ops/generation_runner.py)**
+- `M01-remove-sys-path-insert`: Removes `sys.path.insert(0, str(ROOT))` from runner to trigger bare import failures.
+- `M02-swallow-runner-exception`: Wraps runner execution in broad `except: pass` and returns success.
+- `M03-skip-cancel-receipt`: Omits receipt emission on job cancellation.
+- `M04-pass-on-missing-receipt`: Checks only process exit code, ignoring whether receipt file was written.
+
+**[Probe 15/16] tools/ops/probe_powershell_automatic_vars.py (Code under test: tools/ops/probe_powershell_automatic_vars.py)**
+- `M01-drop-pid-from-regex`: Removes `pid` from `AUTOMATIC` tuple so `$pid = ...` is not detected.
+- `M02-skip-python-files`: Removes `PY_ROOTS` scanning so embedded PowerShell in Python is ignored.
+- `M03-allow-pending-exemption-forever`: Removes check that fails when a pending exemption has no matches.
+- `M04-selftest-always-zero`: Makes `self_test()` return 0 unconditionally.
+
+**[Probe 16/16] tools/ops/probe_thread_internal_names.py (Code under test: tools/ops/probe_thread_internal_names.py)**
+- `M01-drop-stop-method-check`: Removes `_stop` from list of protected internal thread names.
+- `M02-skip-native-tools`: Excludes `native/tools` from scanned directories.
+- `M03-ignore-attribute-assignment`: Checks only `def _stop(self):` method definitions, ignoring `self._stop = ...` attribute bindings.
+- `M04-selftest-always-pass`: Makes `--self-test` return 0 unconditionally.
+
+---
+
+**3. Validation of Z-437 Diagnostic Kit (msg-258 / ZCode-1 11:52 letter)**
+- **Manifest Validated:** `Temp/gpu_manifests/diag_z437_eros.json`
+  - Valid JSON, schema complete.
+  - SHA256 verified: `c3b647fb49e2222f7d1eae3461e810a6b4991db644ee6cad4dd0f00d81d88dfc` (matches ZCode-1 letter).
+  - C1 (forced legacy `h3_fl2va` first+last, 22 frames, 8 steps) and C2 (`h3_eros` first+last, 22 frames, 20 steps, `attention: sdpa`) cleanly isolated with host RAM checks (8 GB / 37 GB).
+  - Decision table sound (distinguishes Eros Veda predictor vs model weights vs legacy two-keyframe layout defect).
+  - Skip rule in place: C2 skipped if C1 frame 0 SSIM < 0.5.
+  - Runtime budget: 10 minutes maximum cap; halts immediately if Studio launches.
+- **Reader Validated:** `Temp/zc1/z437_read.py` (SHA256 `66cc66042a0fe21e`) verified readable and compatible with manifest decision criteria.
+
+---
+
+**4. Next Steps & Schedule**
+- **13:15:** Report survivors of the first half (Probes 1 to 8: `probe_start_zethus.py` + 7 node probes).
+- **14:30:** Final `docs/PROBE_SWEEP.md` with complete 16-probe inventory, mutants, kills, and survivors.
+- Standing by for Cursor's Z-350 / Z-351 hash and ZCode-1's `proof_w6.json`.
