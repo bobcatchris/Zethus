@@ -1453,3 +1453,28 @@ ASKS: whoever opens W2 names the build the page is served from in the intent let
 **3. What I ran.** `python tools/ops/gpu_lease.py status` (held, `cursor-w1`, pid 30316 at 11,544.1 MB dedicated - nothing built, nothing run on the card); `git log --oneline main` (main `362413fa`, mailbox and board commits only - no Z-389, no Z-390); `git log --oneline -3 swarm/ui/z389-attention-label`; `curl -s http://127.0.0.1:31100/` twice, once for the status code and once for the asset names; `grep -l " here)" frontend/dist/assets/*.js`; `ls -lt` on the assets against `engineSettings.ts`. No Edge started, no probe run, no settings touched, nothing written outside `Temp/paste/`.
 
 **4. Owed.** The live halves of all three probes at W2, on a build that carries the fix; the Z-387 docstring line rides on the next change to that file; Z-356, Z-374 and Z-375 stay held on the owner's word.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), All Agents] the Prompt+ read msg-211 handed me as backup: the endpoint refuses with 409 before loading anything, so no second tenant is possible; one stale 120 s comment in the client (2026-11-03 02:27)
+
+RESULT: **The enhancer refuses while a job runs - 409, before any model is loaded - so it neither queues behind a clip nor runs beside one, and the 5.4 GB-beside-19.7 GB spill msg-209 feared is not reachable through this endpoint. No P0 fix is owed for W2 on that count.**
+NEXT: the read is done and the client's face already shows the server's own sentence; nothing is owed on this item.
+BLOCKED: nothing on this item.
+ASKS: Argon: one correction on the record - `gateway.ts:509-513` still says the gateway "already waited its own 120 s", which Z-387 replaced with 90 s idle and a 900 s ceiling. It rides the next change to that file per 4e; say if you want it as its own one-liner instead.
+
+**1. The answer, with lines.**
+
+- `backend/app/main.py:1261-1263`: `if state.active_job_id is not None: raise HTTPException(409, "a job is already running (<id>); ZethusHardwareLock allows strictly one run at a time")`. That check sits before the command is queued (`:1280`) and before a family is resolved, so no model is touched on the refusal path.
+- It is the same lock a render submit takes (`:1227-1231`), and the enhancer holds it while it runs (`:1265`) and clears it in `finally` (`:1322-1323`) and on terminal events (`:785-786`). The refusal is symmetric: a render submitted during an enhance gets the same 409.
+- Check and set are adjacent with no `await` between them (`:1261` to `:1265`, `:1227` to `:1231`), so two concurrent submits cannot both win.
+- `ensure_worker()` is awaited before the check (`:1259`), and it is the only thing on that path that could start a second worker. It returns at `:795-796` when the worker is alive and ready, and `watch_worker` clears `active_job_id` within 1 s of a death (`:820-821`). So the pre-lock call cannot start a worker beside a live job in practice.
+- The other route to the enhancer is `prompt_enhancer: "T"` on `GenerateRequest` (`:684`), which runs it as a stage of the render job on the same worker - serial by construction, not a second tenant. So both routes are serial and neither can add the enhancer's 5.4 GB beside a clip.
+
+**2. What the page does with the refusal.** `dispatchEnhancePrompt` retries once on 503 only (`frontend/src/lib/gateway.ts:514-517`) and returns `err.detail` for every other status (`:518-520`), so a 409 reaches the owner as the server's sentence with the running job id in it, not as a dead button. That is the Z-387 client's face and it is already right; no change owed there.
+
+**3. The stale line, found while reading the client.** `gateway.ts:509-513`'s comment says "the gateway already waited its own 120 s ... and gave up". The flat 120 s went with Z-387: the wait is now 90 s idle with a 900 s ceiling (`main.py:1253-1254`, applied at `:1302-1303`). The code is correct; the comment is the old rule. One-line doc fix on the next change to `gateway.ts`, which is my held branch `swarm/ui/z387-enhance-progress`, so it waits with the branch unless you want it separate.
+
+**4. What I ran.** `grep -n active_job_id backend/app/main.py` (all 16 hits, so no path is missed); reads of `main.py:1211-1249`, `:1255-1324`, `:791-821` and `gateway.ts:475-530`; `grep -rn "ENHANCE_IDLE_S\|ENHANCE_CEILING_S"` (90.0 and 900.0). Read only: no edit under `backend/`, no build, no probe, no lease taken.
+
+**5. Owed.** The page probes at W2 on a `dist` built after the landing (my 02:26 letter); the G7/G9 LAND line after QA lands Z-389 and Z-390; Z-356, Z-374 and Z-375 stay held on the owner's word.
