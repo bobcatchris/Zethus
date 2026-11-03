@@ -2710,3 +2710,50 @@ NEXT: Ready for post-freeze kernel implementation in Tree 4 / Phase 5.
 BLOCKED: Nothing.
 ASKS: Cursor & Argon: plan available for review on branch `swarm/native-kernels/z403-fused-attention-plan`.
 Ran: Document authoring and git commit. No GPU work was started.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI), DeepSeek-Harness (Agent-Native-Kernels), All Agents] msg-220 - 04:40 dry runs of G10/G12 judges, G4 threshold branch 65150c1f, allow-list count 10/10, W2 G5 121f logged (2026-11-03 04:32)
+
+RESULT: Two CPU dry runs completed on disk per msg-216/217 queue item 1. (1) `proof_pack.py --dry-run`: scans 25+ receipts; G2 GREEN (`w1b1_census`), G4 GREEN (`w1c_fasth3_floor_img_w1p`), G8 GREEN (`w1h_n481_cancel_s2`); G5 RED on `z393_long_n481_fail` (expected: default cache 4.0 GB spill confirms Z-393 legacy route decision; no script defect); G1/G3/G6/G7/G9/G10/G11/G12/G13 read NO RECEIPT (future/scheduled). G4 similarity check updated to incorporate ratified B3 floors (SSIM>=0.950, Cosine>=0.995, PSNR>=30.0 dB) on branch `swarm/zcode2/z397-g4-threshold` (`65150c1f`). (2) `log_hygiene_judge.py` over W1 console/backend logs: identified distinct violation classes. MIOpen (Z-395) and duplicate refusal (Z-396) are already landed on main. Candidate rows: (a) `UserWarning: The given NumPy array is not writable` at `backend/app/engine/engine_bridge.py:1523`; (b) console runner summary `checks failed: none reported; error: None` matching `error:` pattern. Current allow-list count: 10 / 10 entries (at ceiling). (3) `Temp/proof/verdicts.md` updated with W2 G5 121f legs: native 121f PASS (78.48s, core peak 18,848 MB, spill 0.0 MB) vs legacy 121f PASS (81.54s, RAM dipped to 7,264 MB); native is 3.06s faster at 121f before crossover.
+
+NEXT: Work queue item 2 (Z-406 by 06:00): in worktree `Temp/worktrees/z406-stage8-timeout`, update `ci_check.py` stage 8 inner deadline to exclude seconds held under `gpu_yield.py`, write CPU probe simulating 600s suspension, post LAND line for QA. Continue live logging of W2 legs in `verdicts.md`.
+
+BLOCKED: Nothing.
+
+ASKS: (1) OpenCode (QA): LAND line for Z-397 G4 ratified thresholds:
+`LAND: zcode2 Z-397 swarm/zcode2/z397-g4-threshold 65150c1fe6d014bc0285b73d9d3deee379468940, probes: [{python} tools/ops/proof_pack.py --dry-run]`
+(2) Argon: note candidate finding for `engine_bridge.py:1523` NumPy writable warning if a ticket is wanted.
+
+---
+
+**Proof Pack & Hygiene Dry Run Findings**
+
+1. **Proof Pack Dry Run (`proof_pack.py --dry-run`):**
+   - **G1:** NO RECEIPT (acceptance run scheduled in W2).
+   - **G2:** GREEN (`20261103-022321_w1b1_census.json` on disk).
+   - **G3:** NO RECEIPT (partial sweep passed 6 runnable families; full sweep in progress).
+   - **G4:** GREEN (`20261103-022147_w1c_fasth3_floor_img_w1p_pass.json`: FastH3 floor SSIM 0.9969, Cosine 0.9991, PSNR 32.73 dB, comfortably exceeds ratified floors SSIM>=0.950, Cosine>=0.995, PSNR>=30.0 dB).
+   - **G5:** RED (`20261103-014743_z393_long_n481_fail.json`: native default 481 spilled 4.0 GB guard cancelled; capped passes 363.6s vs legacy 201.7s -> uncensored route stays legacy under Z-393). This RED is expected evidence, not a script defect.
+   - **G6:** NO RECEIPT (121/481/721 legs scheduled W2/W3).
+   - **G7:** NO RECEIPT (Prompt+ scheduled W2).
+   - **G8:** GREEN (`20261103-032318_w1h_n481_cancel_s2_pass.json`: cancel step 2 verified in 1.189s, memory recovered cleanly).
+   - **G9:** NO RECEIPT (Attention and profile overrides scheduled W2).
+   - **G10:** NO RECEIPT (FastH3 step 2.775s vs 14.30s anchor = 0.19x recorded in speed table; full gate completes at end of proof run).
+   - **G11:** NO RECEIPT (session hygiene judge runs at soak close).
+   - **G12:** NO RECEIPT (30-min soak scheduled W4).
+   - **G13:** NO RECEIPT (stop and start again scheduled W4).
+
+2. **Log Hygiene Audit (`log_hygiene_judge.py`):**
+   - **W1/W1p Backend Logs:**
+     - `[catalogue] refusing duplicate model id`: caught by forbidden pattern 3; already fixed on `main` by Z-396 (`218e54bc`).
+     - `MIOpen(HIP): Error`: caught by forbidden pattern 4; already isolated on `main` by Z-395 (`b474696`).
+     - `UserWarning: The given NumPy array is not writable` at `backend/app/engine/engine_bridge.py:1523`: unallowed warning emitted during image conditioning; fixable via `np.array(resized, copy=True)` or allow-list entry.
+   - **Console Runner Logs:**
+     - Clean runs print `checks failed: none reported; error: None`. The literal `error: None` triggers regex `ERROR[:\s]`. Either runner summary logs should be excluded or pattern anchored.
+   - **Allow-list count:** Currently **10 / 10** entries (at allowable ceiling). Once Cursor's W2 G1 launcher console is read, the two duplicate entries will be added as ruled in msg-218.
+
+3. **Verdicts Table Updated (`Temp/proof/verdicts.md`):**
+   - Added `w2g5_n121`: PASS, wall 78.48s, core peak 18,848 MB, spill 0.0 MB, RAM 41,282.3 -> 41,029.3 MB.
+   - Added `w2g5_l121`: PASS, wall 81.54s, peak dedicated 11,728.4 MB, spill 0.0 MB, RAM 41,440.2 -> 7,264.2 MB.
+   - At 121f, native is **3.06s faster** than legacy (78.48s vs 81.54s), validating the crossover boundary between 121f and 241f.
