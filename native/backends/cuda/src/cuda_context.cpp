@@ -48,6 +48,12 @@ CudaContext::~CudaContext() {
   // Best effort, in dependency order; a destructor has nobody to report to.
   if (stream_ == nullptr) return;
   (void)cuda_.set_device(ordinal_);
+  (void)cuda_.stream_synchronize(stream_);  // a loaded module may not be unloaded under a kernel that is still running
+  if (driver_ != nullptr) {
+    for (auto& [key, image] : images_) {
+      if (image.module != nullptr) (void)driver_->module_unload(image.module);
+    }
+  }
   if (cublas_.handle != nullptr) (void)cublas_.api->destroy(cublas_.handle);
   (void)cuda_.stream_synchronize(stream_);
   (void)cuda_.stream_destroy(stream_);
@@ -73,6 +79,112 @@ Result<CublasHandle> CudaContext::cublas() {
   }
   cublas_ = CublasHandle{api.value(), handle};
   return cublas_;
+}
+
+Result<std::string> CudaContext::architecture() {
+  if (!architecture_.empty()) return architecture_;
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  int major = 0;
+  int minor = 0;
+  if (const cudaError_t e = cuda_.device_get_attribute(&major, cudaDevAttrComputeCapabilityMajor, ordinal_); e != cudaSuccess) {
+    return cuda_failure(cuda_, e, "cudaDeviceGetAttribute");
+  }
+  if (const cudaError_t e = cuda_.device_get_attribute(&minor, cudaDevAttrComputeCapabilityMinor, ordinal_); e != cudaSuccess) {
+    return cuda_failure(cuda_, e, "cudaDeviceGetAttribute");
+  }
+  architecture_ = strf("sm_%d%d", major, minor);
+  return architecture_;
+}
+
+Result<CUmodule> CudaContext::load_device_image(std::span<const DeviceImage> images) {
+  auto arch = architecture();
+  if (!arch) return std::move(arch).take_error();
+  const DeviceImage* match = nullptr;
+  std::string built;
+  for (const DeviceImage& image : images) {
+    if (!built.empty()) built += ", ";
+    built += image.architecture;
+    if (arch.value() == image.architecture) match = &image;
+  }
+  if (match == nullptr) {
+    // Never a different architecture's code: a cubin is native code for exactly one, the driver would refuse it, and the plugin carries no PTX
+    // to compile for this one behind the caller's back. A clear message beats the driver's.
+    return make_error(Errc::Unsupported,
+                      images.empty()
+                          ? strf("this build of zethus_backend_cuda carries no device code (it was configured against the stub headers or "
+                                 "with no architecture in ZETHUS_CUDA_OFFLOAD_ARCH); the device is %s",
+                                 arch.value().c_str())
+                          : strf("the device code of this build of zethus_backend_cuda was compiled for %s; this device is %s. Rebuild with "
+                                 "-DZETHUS_CUDA_OFFLOAD_ARCH=%s (a ;-separated list for several).",
+                                 built.c_str(), arch.value().c_str(), arch.value().c_str()));
+  }
+  auto driver = load_cuda_driver();
+  if (!driver) return std::move(driver).take_error();
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  CUmodule module = nullptr;
+  if (const CUresult e = driver.value()->module_load_data(&module, match->data); e != CUDA_SUCCESS) {
+    return driver_failure(*driver.value(), e, "cuModuleLoadData");
+  }
+  driver_ = driver.value();
+  return module;
+}
+
+Result<CUfunction> CudaContext::kernel(std::span<const DeviceImage> images, const std::string& name) {
+  // The list's address names the module: one list, one loaded module, however many kernels are asked for.
+  const void* const key = images.data();
+  auto image = images_.find(key);
+  if (image == images_.end()) {
+    Result<CUmodule> module = load_device_image(images);
+    if (!module) return std::move(module).take_error();
+    image = images_.emplace(key, LoadedImage{module.value(), {}}).first;
+  }
+  if (const auto known = image->second.functions.find(name); known != image->second.functions.end()) return known->second;
+
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  CUfunction function = nullptr;
+  if (const CUresult e = driver_->module_get_function(&function, image->second.module, name.c_str()); e != CUDA_SUCCESS) {
+    Error failure = driver_failure(*driver_, e, "cuModuleGetFunction");
+    failure.message = strf("the device image for %s has no kernel named '%s' (%s)", architecture_.c_str(), name.c_str(),
+                           failure.message.c_str());
+    if (e == CUDA_ERROR_NOT_FOUND) failure.code = Errc::Internal;  // the runner and the image disagree about a name: a bug, not a device fault
+    return failure;
+  }
+  image->second.functions.emplace(name, function);
+  return function;
+}
+
+Status CudaContext::launch(CUfunction function, std::uint32_t blocks, std::uint32_t threads, void** args) {
+  return launch(function, blocks, 1, 1, threads, 0, args);
+}
+
+Status CudaContext::launch(CUfunction function, std::uint32_t blocks_x, std::uint32_t blocks_y, std::uint32_t blocks_z,
+                           std::uint32_t threads, std::uint32_t shared_bytes, void** args) {
+  if (driver_ == nullptr) {
+    return make_error(Errc::Internal, "launch() called before any kernel was loaded: ask for the kernel through kernel() first");
+  }
+  if (Status current = make_current(); !current.ok()) return current;
+  // A launch may take 48 KB of dynamic shared memory as it is; more is a per-function opt-in, bounded by the device.
+  constexpr std::uint32_t kDefaultDynamicShared = 48u * 1024u;
+  if (shared_bytes > kDefaultDynamicShared) {
+    std::uint32_t& opted = dynamic_shared_[function];
+    if (shared_bytes > opted) {
+      if (const CUresult e = driver_->func_set_attribute(function, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                                         static_cast<int>(shared_bytes));
+          e != CUDA_SUCCESS) {
+        int limit = 0;
+        (void)cuda_.device_get_attribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, ordinal_);
+        Error failure = driver_failure(*driver_, e, "cuFuncSetAttribute(MAX_DYNAMIC_SHARED_SIZE_BYTES)");
+        failure.message += strf(": the kernel wants %u bytes of dynamic shared memory per block and the device allows %d", shared_bytes, limit);
+        return failure;
+      }
+      opted = shared_bytes;
+    }
+  }
+  if (const CUresult e = driver_->launch_kernel(function, blocks_x, blocks_y, blocks_z, threads, 1, 1, shared_bytes, stream_, args, nullptr);
+      e != CUDA_SUCCESS) {
+    return driver_failure(*driver_, e, "cuLaunchKernel");
+  }
+  return {};
 }
 
 Result<backend::ContextInfo> CudaContext::info() {

@@ -6,8 +6,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
 
 #include "zethus/backend/adapter.hpp"
+#include "zethus/cuda/runners.hpp"
 #include "zethus/cuda/vendor.hpp"
 
 namespace zethus::cuda {
@@ -41,13 +45,43 @@ class CudaContext final : public backend::DeviceContext {
   // Created on first use (the first call that loads cuBLAS) and bound to stream().
   Result<CublasHandle> cublas();
 
+  // For the operation runner: a kernel of the plugin's own device code. The image for this device's architecture ("sm_120": the
+  // compute capability, exactly) is loaded into the device's primary context the first time any of its kernels is asked for, and
+  // each kernel is looked up by name once. `images` is one of the plugin's embedded lists (ops_device_images()); a context keeps one
+  // loaded module per list, so a later image (attention, tile order) is its own list and not a search of the operation module for
+  // names it does not hold. A device whose architecture has no image is Unsupported, and the message names the architectures that
+  // were built. The handle belongs to the context and stays valid until it is destroyed.
+  Result<CUfunction> kernel(std::span<const DeviceImage> images, const std::string& name);
+
+  // Enqueues a kernel on stream() with a one-dimensional grid of `blocks` blocks of `threads` threads, or with a three-dimensional one
+  // and `shared_bytes` of dynamic shared memory. `args` holds the address of every argument, in order, as cuLaunchKernel wants it. The
+  // work is enqueued and not waited for; a failure of the work itself shows at the next synchronize or download, as the ABI says. A
+  // dynamic size above the 48 KB a launch may take by default opts the function in first (cuFuncSetAttribute), up to the device's own
+  // limit, which is read, never assumed.
+  Status launch(CUfunction function, std::uint32_t blocks, std::uint32_t threads, void** args);
+  Status launch(CUfunction function, std::uint32_t blocks_x, std::uint32_t blocks_y, std::uint32_t blocks_z, std::uint32_t threads,
+                std::uint32_t shared_bytes, void** args);
+
  private:
   CudaContext(const CudaRuntime& cuda, std::int32_t ordinal) : cuda_(cuda), ordinal_(ordinal) {}
+
+  struct LoadedImage {
+    CUmodule module{nullptr};
+    std::unordered_map<std::string, CUfunction> functions;
+  };
+
+  // "sm_120", from the device's compute capability; read the first time device code is needed.
+  Result<std::string> architecture();
+  Result<CUmodule> load_device_image(std::span<const DeviceImage> images);
 
   const CudaRuntime& cuda_;
   std::int32_t ordinal_;
   cudaStream_t stream_{nullptr};
   CublasHandle cublas_{};
+  const CudaDriver* driver_{nullptr};               // set with the first loaded image
+  std::string architecture_;
+  std::unordered_map<const void*, LoadedImage> images_;
+  std::unordered_map<CUfunction, std::uint32_t> dynamic_shared_;  // per function: the largest dynamic size opted in to so far
 };
 
 }  // namespace zethus::cuda

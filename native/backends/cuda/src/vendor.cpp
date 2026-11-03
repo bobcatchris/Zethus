@@ -28,6 +28,7 @@ std::mutex g_mutex;
 // Deliberately leaked: the vendor runtime is not unloaded, so nothing may run its teardown from a
 // static destructor at process exit.
 CudaRuntime* g_cuda = nullptr;
+CudaDriver* g_driver = nullptr;
 CublasApi* g_cublas = nullptr;
 
 void add_unique(std::vector<std::filesystem::path>& dirs, const std::filesystem::path& dir) {
@@ -149,8 +150,57 @@ Result<const CudaRuntime*> load_cuda_runtime() {
   ZETHUS_RESOLVE(*table, driver_get_version, "cudaDriverGetVersion");
   ZETHUS_RESOLVE(*table, get_error_name, "cudaGetErrorName");
   ZETHUS_RESOLVE(*table, get_error_string, "cudaGetErrorString");
+  // The door to the driver API (see CudaDriver). A runtime without it predates CUDA 12.5, and so predates Blackwell (12.8).
+  if (Status entry = resolve(*table, "cudaGetDriverEntryPointByVersion", table->get_driver_entry_point_by_version); !entry.ok()) {
+    return make_error(Errc::Unsupported,
+                      strf("the CUDA runtime %s does not export cudaGetDriverEntryPointByVersion (CUDA 12.5 or later): %s",
+                           path_to_utf8(path.value()).c_str(), entry.error().message.c_str()));
+  }
   g_cuda = table.release();
   return static_cast<const CudaRuntime*>(g_cuda);
+}
+
+Result<const CudaDriver*> load_cuda_driver() {
+  auto runtime = load_cuda_runtime();
+  if (!runtime) return std::move(runtime).take_error();
+  const CudaRuntime& cuda = *runtime.value();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_driver != nullptr) return static_cast<const CudaDriver*>(g_driver);
+  auto table = std::make_unique<CudaDriver>();
+  // Each entry is asked for at the CUDA version that introduced the signature written in vendor.hpp, so a later driver that adds a
+  // versioned variant (cuModuleGetGlobal_v2 and the like) still hands out the one this plugin declared.
+  struct Entry {
+    const char* symbol;
+    unsigned int since;
+    void** slot;
+  };
+  const Entry entries[] = {
+      {"cuModuleLoadData", 2000, reinterpret_cast<void**>(&table->module_load_data)},
+      {"cuModuleUnload", 2000, reinterpret_cast<void**>(&table->module_unload)},
+      {"cuModuleGetFunction", 2000, reinterpret_cast<void**>(&table->module_get_function)},
+      {"cuLaunchKernel", 4000, reinterpret_cast<void**>(&table->launch_kernel)},
+      {"cuFuncSetAttribute", 9000, reinterpret_cast<void**>(&table->func_set_attribute)},
+      {"cuFuncGetAttribute", 2020, reinterpret_cast<void**>(&table->func_get_attribute)},
+      {"cuGetErrorName", 6000, reinterpret_cast<void**>(&table->get_error_name)},
+      {"cuGetErrorString", 6000, reinterpret_cast<void**>(&table->get_error_string)},
+  };
+  for (const Entry& entry : entries) {
+    void* function = nullptr;
+    cudaDriverEntryPointQueryResult found = cudaDriverEntryPointSymbolNotFound;
+    if (const cudaError_t e = cuda.get_driver_entry_point_by_version(entry.symbol, &function, entry.since, cudaEnableDefault, &found);
+        e != cudaSuccess) {
+      return cuda_failure(cuda, e, "cudaGetDriverEntryPointByVersion");
+    }
+    if (found != cudaDriverEntryPointSuccess || function == nullptr) {
+      Error e = make_error(Errc::NotFound, strf("the CUDA driver does not export %s (since CUDA %u): query result %d", entry.symbol,
+                                                entry.since, static_cast<int>(found)));
+      e.vendor_api = "cudaGetDriverEntryPointByVersion";
+      return e;
+    }
+    *entry.slot = function;
+  }
+  g_driver = table.release();
+  return static_cast<const CudaDriver*>(g_driver);
 }
 
 Result<const CublasApi*> load_cublas() {
@@ -182,6 +232,24 @@ Error cuda_failure(const CudaRuntime& api, cudaError_t code, const char* entry_p
   const char* name = api.get_error_name != nullptr ? api.get_error_name(code) : nullptr;
   const char* text = api.get_error_string != nullptr ? api.get_error_string(code) : nullptr;
   e.message = strf("%s failed: %s (%s), cudaError_t %d", entry_point, name != nullptr ? name : "unknown",
+                   text != nullptr ? text : "no description", static_cast<int>(code));
+  e.vendor_api = entry_point;
+  e.vendor_code = static_cast<long long>(code);
+  return e;
+}
+
+Error driver_failure(const CudaDriver& api, CUresult code, const char* entry_point) {
+  Error e;
+  switch (code) {
+    case CUDA_ERROR_OUT_OF_MEMORY: e.code = Errc::OutOfMemory; break;
+    case CUDA_ERROR_NO_BINARY_FOR_GPU: e.code = Errc::Unsupported; break;
+    default: e.code = Errc::Device; break;
+  }
+  const char* name = nullptr;
+  const char* text = nullptr;
+  if (api.get_error_name != nullptr) (void)api.get_error_name(code, &name);
+  if (api.get_error_string != nullptr) (void)api.get_error_string(code, &text);
+  e.message = strf("%s failed: %s (%s), CUresult %d", entry_point, name != nullptr ? name : "unknown",
                    text != nullptr ? text : "no description", static_cast<int>(code));
   e.vendor_api = entry_point;
   e.vendor_code = static_cast<long long>(code);

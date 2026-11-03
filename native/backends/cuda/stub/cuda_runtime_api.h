@@ -46,9 +46,18 @@ enum cudaMemcpyKind {
 #define cudaStreamNonBlocking 0x01
 
 enum cudaDeviceAttr {
+  cudaDevAttrMaxSharedMemoryPerBlockOptin = 97,
   cudaDevAttrComputeCapabilityMajor = 75,
   cudaDevAttrComputeCapabilityMinor = 76
 };
+
+/* The driver API's entry points are fetched through the runtime (see zethus/cuda/vendor.hpp). */
+enum cudaDriverEntryPointQueryResult {
+  cudaDriverEntryPointSuccess = 0,
+  cudaDriverEntryPointSymbolNotFound = 1,
+  cudaDriverEntryPointVersionNotSufficent = 2
+};
+#define cudaEnableDefault 0x0
 
 cudaError_t cudaGetDeviceCount(int* count);
 cudaError_t cudaSetDevice(int device);
@@ -62,6 +71,8 @@ cudaError_t cudaMemcpyAsync(void* dst, const void* src, size_t count, enum cudaM
 cudaError_t cudaMemGetInfo(size_t* free_bytes, size_t* total_bytes);
 cudaError_t cudaRuntimeGetVersion(int* runtime_version);
 cudaError_t cudaDriverGetVersion(int* driver_version);
+cudaError_t cudaGetDriverEntryPointByVersion(const char* symbol, void** func_ptr, unsigned int cuda_version, unsigned long long flags,
+                                             enum cudaDriverEntryPointQueryResult* driver_status);
 const char* cudaGetErrorName(cudaError_t error);
 const char* cudaGetErrorString(cudaError_t error);
 

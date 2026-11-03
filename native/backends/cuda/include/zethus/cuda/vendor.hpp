@@ -1,4 +1,5 @@
-// The NVIDIA vendor stack as the CUDA plugin sees it: the CUDA runtime and cuBLAS.
+// The NVIDIA vendor stack as the CUDA plugin sees it: the CUDA runtime, the driver API entry points the runtime hands out,
+// and cuBLAS.
 //
 // Built the way the HIP plugin is (native/backends/hip/include/zethus/hip/vendor.hpp): the vendor headers
 // supply types and constants only, the plugin links no vendor import library, and each library is opened by
@@ -12,6 +13,10 @@
 //     than any known layout and only the name is read from it. The compute capability comes from
 //     cudaDeviceGetAttribute, which has a stable signature.
 //   - cuBLAS reports its version through cublasGetProperty, which needs no handle.
+//   - The plugin's own device code (zethus_ops_kernels.cu, built to a cubin) is loaded and launched through the driver API
+//     (cuModuleLoadData, cuLaunchKernel). Those entry points are not looked up in libcuda by a search of the plugin's own: the
+//     runtime hands them out by name (cudaGetDriverEntryPointByVersion), from the very driver library it loaded, so the plugin
+//     can never end up with a different libcuda than the runtime's, and there is one more place a stray copy cannot hide.
 //
 // Entry points are named after the vendor's own without the library prefix (cuda.malloc is cudaMalloc).
 #pragma once
@@ -23,6 +28,7 @@
 #include <vector>
 
 #include <cublas_v2.h>
+#include <cuda.h>
 #include <cuda_runtime_api.h>
 
 #include "zethus/runtime/dynlib.hpp"
@@ -45,6 +51,9 @@ struct CudaRuntime {
   cudaError_t (*mem_get_info)(std::size_t*, std::size_t*) = nullptr;
   cudaError_t (*runtime_get_version)(int*) = nullptr;
   cudaError_t (*driver_get_version)(int*) = nullptr;
+  // CUDA 12.5 and later; the runtime of any toolkit that knows Blackwell (12.8) exports it.
+  cudaError_t (*get_driver_entry_point_by_version)(const char*, void**, unsigned int, unsigned long long,
+                                                   enum cudaDriverEntryPointQueryResult*) = nullptr;
   const char* (*get_error_name)(cudaError_t) = nullptr;
   const char* (*get_error_string)(cudaError_t) = nullptr;
 };
@@ -65,6 +74,20 @@ using CublasGemmStridedBatchedExFn = cublasStatus_t (*)(
     long long int strideB, const void* beta, void* C, cudaDataType Ctype, int ldc, long long int strideC,
     int batchCount, cublasComputeType_t computeType, cublasGemmAlgo_t algo);
 
+// The driver API's module and launch entry points, written out for the same reason as the cuBLAS ones (a name in NVIDIA's headers
+// can be a macro that renames it for the per-thread default stream, and a decltype of such a name is the wrong thing to bind).
+struct CudaDriver {
+  CUresult (*module_load_data)(CUmodule*, const void*) = nullptr;
+  CUresult (*module_unload)(CUmodule) = nullptr;
+  CUresult (*module_get_function)(CUfunction*, CUmodule, const char*) = nullptr;
+  CUresult (*launch_kernel)(CUfunction, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                            unsigned int, CUstream, void**, void**) = nullptr;
+  CUresult (*func_set_attribute)(CUfunction, CUfunction_attribute, int) = nullptr;
+  CUresult (*func_get_attribute)(int*, CUfunction_attribute, CUfunction) = nullptr;
+  CUresult (*get_error_name)(CUresult, const char**) = nullptr;
+  CUresult (*get_error_string)(CUresult, const char**) = nullptr;
+};
+
 struct CublasApi {
   DynLib library;
   decltype(&cublasCreate_v2) create = nullptr;
@@ -81,6 +104,8 @@ struct CublasApi {
 // cached: the next call tries again. The libraries are never unloaded.
 Result<const CudaRuntime*> load_cuda_runtime();
 Result<const CublasApi*> load_cublas();
+// The driver entry points above, fetched through the runtime (which this loads first). Needs no context: nothing is called.
+Result<const CudaDriver*> load_cuda_driver();
 
 // Where vendor libraries are looked for, in order: ZETHUS_BACKEND_DLL_DIRS (path-list separated), then the
 // toolkit's own directories from CUDA_PATH / CUDA_HOME (bin and bin/x64 on Windows, lib64 on Linux) and on
@@ -92,6 +117,7 @@ std::vector<std::filesystem::path> vendor_search_directories();
 // Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.
 Error cuda_failure(const CudaRuntime& api, cudaError_t code, const char* entry_point);
 Error cublas_failure(const CublasApi& api, cublasStatus_t code, const char* entry_point);
+Error driver_failure(const CudaDriver& api, CUresult code, const char* entry_point);
 
 // "12.4" from the integer cudaRuntimeGetVersion() returns (12040).
 std::string format_cuda_version(int version);
