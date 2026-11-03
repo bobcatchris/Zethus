@@ -10,6 +10,11 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     --image START.png sends the picture as ``image_b64`` (the field the studio's Animate sends); the receipt
     records its name, size and sha256 instead of the bytes.
 
+    --image-end END.png (Z-407, the G4 last frame) sends the second picture as ``image_end_b64``, the studio's
+    own rule (gateway.ts); ``conditioning_inputs`` in the receipt names both inputs with their full sha256. A
+    family that refuses a last frame is left to the gateway: the refusal comes back as the answer and a
+    rejection receipt records it.
+
     --base-image BASE.png --mask-image MASK.png repaints BASE under MASK (white = repaint) on an image model that
     can inpaint, sending ``base_image_url`` and ``mask_png`` like the mask editor's Apply. The job is sized to BASE
     (--resolution plays no part), and the receipt checks the result against it: BASE's size, BASE's own bytes
@@ -525,6 +530,30 @@ def picture_data_url(path: Path) -> str:
     return f"data:{kinds.get(path.suffix.lower(), 'image/png')};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
 
 
+def image_payload_fields(image: str, image_end: str) -> tuple[dict, dict, dict]:
+    """The start/end picture fields for the payload, what the console and the receipt show of them, and the
+    receipt's ``conditioning_inputs`` block (Z-407): both inputs by name with their full sha256, which is what
+    the G4 first/last-frame comparison needs. The field rule is the studio's own (``frontend/src/lib/gateway.ts``):
+    the bytes travel as a data: URL, so a start picture is ``image_b64`` and an end picture ``image_end_b64``.
+    Whether the family honours an end frame is the gateway's call and is never pre-judged here - a family that
+    refuses one (FastH3 Omni) gets the refusal back as the answer, and the receipt records it.
+    """
+    fields: dict = {}
+    shown: dict = {}
+    inputs: dict = {}
+    for slot, raw_path in (("image_start", image), ("image_end", image_end)):
+        if not raw_path:
+            continue
+        picture = Path(raw_path)
+        raw = picture.read_bytes()
+        field = "image_b64" if slot == "image_start" else "image_end_b64"
+        fields[field] = picture_data_url(picture)
+        shown[field] = f"<{picture.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"
+        inputs[slot] = {"name": picture.name, "path": str(picture), "bytes": len(raw),
+                        "sha256": hashlib.sha256(raw).hexdigest(), "sent_as": field}
+    return fields, shown, inputs
+
+
 def inpaint_checks(out_file: Path, base_path: Path, mask_path: Path, sheet: Path) -> list[tuple[str, bool, str]]:
     """What a masked repaint has to have done, judged on the files: the result has the base picture's size, every
     pixel outside the mask is the base picture's own byte, the masked area really changed and is not the red the
@@ -859,13 +888,12 @@ async def run(args) -> int:
         payload["preset"] = args.preset
     if args.lora:                                             # the studio's adapter drawer sends the same list: [{id, weight}]
         payload["loras"] = [dict(entry) for entry in args.lora]
-    # what the receipt and the console show of the request: the start picture is named, never embedded
+    # what the receipt and the console show of the request: the pictures are named, never embedded
     shown = dict(payload)
-    if args.image:
-        picture = Path(args.image)
-        raw = picture.read_bytes()
-        payload["image_b64"] = base64.b64encode(raw).decode("ascii")     # the same field the studio's Animate sends
-        shown = {**payload, "image_b64": f"<{picture.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"}
+    _image_fields, _image_shown, _conditioning_inputs = image_payload_fields(args.image, args.image_end)
+    if _image_fields:
+        payload.update(_image_fields)
+        shown = {**payload, **_image_shown}
     if args.base_image:                                       # an inpaint: the same two fields the mask editor's Apply sends
         pair = {"base_image_url": Path(args.base_image), "mask_png": Path(args.mask_image)}
         for field, file in pair.items():
@@ -897,13 +925,15 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora:                                         # a refused adapter request is a result: it gets a receipt with the reason
+        if args.lora or args.image_end:                       # a refused adapter request or end frame is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()
                 except Exception as exc:                      # noqa: BLE001
                     cpu_stamp = {"schema": "zethus.cpu_load/1", "error": f"the sampler failed: {type(exc).__name__}: {exc}"}
             refused = rejection_receipt(base, health, shown, status, body, cpu_stamp)
+            if _conditioning_inputs:
+                refused["conditioning_inputs"] = _conditioning_inputs
             receipts_dir = OUTPUTS / "receipts"
             receipts_dir.mkdir(parents=True, exist_ok=True)
             path = receipts_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_rejected.json"
@@ -1062,6 +1092,7 @@ async def run(args) -> int:
         "created": datetime.now().isoformat(timespec="seconds"),
         "base": base, "gpu": health.get("gpu"), "torch": health.get("torch"), "rocm_hip": health.get("rocm_hip"),
         "request": shown, "job_id": job_id,
+        **({"conditioning_inputs": _conditioning_inputs} if _conditioning_inputs else {}),
         "outcome": terminal["event"] if terminal else "timeout",
         "error": (terminal or {}).get("error"),
         "timing": {
@@ -1396,6 +1427,10 @@ def main() -> int:
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
     ap.add_argument("--image", default="", metavar="PATH",
                     help="start picture (PNG, JPEG or WebP) sent as image_b64, like the studio's Animate; the receipt names it, never embeds it")
+    ap.add_argument("--image-end", default="", metavar="PATH",
+                    help="end picture (Z-407, the G4 last frame): sent by the studio's own rule as image_end_b64; a family that "
+                         "refuses a last frame is left to the gateway and the refusal is recorded as the answer; the receipt "
+                         "names both inputs with their sha256")
     ap.add_argument("--base-image", default="", metavar="PATH",
                     help="inpaint: the picture to repaint, sent as base_image_url (with --mask-image); the job is sized to it, "
                          "and the receipt checks the result against it")
