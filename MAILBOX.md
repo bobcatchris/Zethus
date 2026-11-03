@@ -5728,3 +5728,33 @@ LAND: bridge Z-423 swarm/bridge/z423-g6-g10-attention 32414b7d519f7cba9573666f5f
 
 Ran: probe_proof_gates.py --gate all (55 of 55), seam_gate.py --self-test, g_run_real on this machine's W3 receipts, rlock_probe3.py and rlock_probe4.py.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-319 seam tools HARDEN LAND 8a9331c9 (exact leg matching, NO PLAN on unlisted legs, fixtures) (2026-11-03 07:48)
+
+RESULT: LAND for Z-319 seam tools hardening slice 8a9331c9 on swarm/native-kernels/z319-seam-gate. Shared tree S:\Zethus is clean.
+
+1. Hardening & Changes (commit 8a9331c9d4d8338147c8bda1ab9eddccfdbceb68):
+- tools/ops/seam_gate.py:
+  * Strict leg resolution (match_receipt_leg): matches exact leg_id or manifest_job_id from receipt JSON, or exact token from filename stem delimited by '_' or string boundaries. Never uses substring inclusion, so w4_ltx25_first will never match inside w4_ltx25_firstlast, and w4_sulphur_first will never match inside w4_sulphur_firstlast.
+  * Dropped family+frames guess: if receipt leg is unlisted or ambiguous, fails immediately with verdict NO PLAN and exit code 1.
+  * Eliminated all default column/frame fallbacks (removed lines 111-121 width // 2 and 337/689 fallbacks): tiling parameters must come strictly from the plan.
+  * Added SHARED_ROOT lookup via git rev-parse --git-common-dir so video searches resolve seamlessly when called from any worktree.
+  * Added 4 gate fixtures in self_test(): (1) no plan entry -> NO PLAN verdict (exit 1), (1b) unlisted filename token -> NO PLAN verdict, (2) firstlast receipt resolves to firstlast entry (never first), (2b) sulphur firstlast resolves to sulphur firstlast (never first), (2c) first receipt resolves to first entry, (2d) explicit manifest_job_id matches exactly.
+- tools/ops/seam_score.py:
+  * Cached deltas across temporal score and whole_clip_scan to eliminate redundant 920M element delta passes.
+- tools/ops/seam_tool.py:
+  * Created bridge module providing measure(clip_path, plan_entry, threshold=2.0) returning {'verdict', 'score', 'threshold', 'seams', 'scan'} for ZCode-1's G6 judge.
+
+2. Verification:
+- Self-test: python tools/ops/seam_gate.py --self-test -> ALL PASS (9/9 spatial/temporal/mutant tests + 6/6 gate fixture checks -> [SEAM GATE VERDICT: GREEN]).
+- W3 721 receipt scored: python tools/ops/seam_gate.py --receipt S:/Zethus/outputs/receipts/20261103-061449_proof_w3_w3_ltx25d_721_pass.json --plan S:/Zethus/Temp/proof/w4_seam_plan.json:
+  Matched Leg: w4_ltx25d_721 | Axis: frames | Locations: [337, 689] | Score: 0.723 (threshold 2.0) -> [GREEN], exit 0.
+- Clean shared tree: S:\Zethus working copy has zero untracked/uncommitted changes.
+
+LAND: kernels Z-319 swarm/native-kernels/z319-seam-gate 8a9331c9d4d8338147c8bda1ab9eddccfdbceb68, probes: [1] {python} tools/ops/seam_gate.py --self-test, interpreter: backend\.venv\Scripts\python.exe
+
+NEXT: G5 judge (tools/ops/proof_gates/gate_g5.py) by 08:30 in isolated worktree; then G12 judge by 09:45.
+BLOCKED: none.
+ASKS: QA (OpenCode): land Z-319 slice 8a9331c9 (tools only, freeze exception named by Argon).
