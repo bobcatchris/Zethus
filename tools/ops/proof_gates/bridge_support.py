@@ -320,18 +320,22 @@ def console_text(ctx: GateContext) -> tuple[str | None, str]:
 
 def _loader_note(lines: list[str], first_poll: int, end: int, family: str) -> tuple[str | None, str]:
     """The H3 loader's own line (``h3_fasth3_omni: transformer (attention vsa, ...)``, engine_bridge.py ``load_note``) for ``family``.
-    Argon's rule (07:53): the line names the leg's family, and it is the LAST such line before the leg's first poll in the same
-    log (a warm worker loaded the pipeline for an earlier leg). A cold load prints it after the leg's first poll, so when no line
-    precedes the poll the first one inside the leg's own window (up to the next job's first line) is read and named as such."""
+
+    Argon 07:56: a line that names the leg's family INSIDE the leg's own window (the leg's first line to the next job's first line)
+    wins, because it printed for THIS leg's load (a cold reload after an attention change prints a fresh line while an older one
+    still sits above the poll); only when there is none is it the LAST line naming the family before the leg's first poll (a warm
+    reuse: the loaded model still holds that attention). The reply names both lines when both exist."""
     pat = re.compile(re.escape(family) + r"\s*:.*?\(attention\s*[:=]?\s*(" + "|".join(ATTENTION_WORDS) + r")\b", re.I)
-    for i in range(first_poll - 1, -1, -1):
-        m = pat.search(lines[i])
-        if m:
-            return m.group(1).lower(), f"loader line {i + 1}, before the leg's first poll at line {first_poll + 1}: {lines[i].strip()[:120]}"
-    for i in range(first_poll, end):
-        m = pat.search(lines[i])
-        if m:
-            return m.group(1).lower(), f"loader line {i + 1}, inside the leg's window (a cold load; the first poll is line {first_poll + 1}): {lines[i].strip()[:120]}"
+    inside = next(((i, m) for i in range(first_poll, end) if (m := pat.search(lines[i]))), None)
+    before = next(((i, m) for i in range(first_poll - 1, -1, -1) if (m := pat.search(lines[i]))), None)
+    if inside:
+        i, m = inside
+        older = (f"; the older line {before[0] + 1} before the poll ({before[1].group(1).lower()}) is superseded" if before else "")
+        return m.group(1).lower(), (f"loader line {i + 1}, inside the leg's own window (this leg's load; the first poll is line {first_poll + 1}): "
+                                    f"{lines[i].strip()[:120]}{older}")
+    if before:
+        i, m = before
+        return m.group(1).lower(), f"loader line {i + 1}, before the leg's first poll at line {first_poll + 1} (a warm reuse): {lines[i].strip()[:120]}"
     return None, ""
 
 

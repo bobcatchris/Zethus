@@ -117,7 +117,22 @@ def _world(clips, mutate=None):
     return items
 
 
+def _loader_priority_check():
+    """Argon 07:56: a fresh loader line inside the leg's window beats an older one before the poll. The probe compares verdicts only,
+    so the value itself is checked here and a wrong order makes the module fail to build, loudly."""
+    from .bridge_support import _loader_note
+    lines = ["[probe] h3_fl2va: transformer (attention sdpa)", "INFO: GET /api/v1/jobs/zethus_job_w4_h3_text 200",
+             "[probe] h3_fl2va: transformer (attention sage)", "INFO: GET /api/v1/jobs/zethus_job_w4_other 200"]
+    val, where = _loader_note(lines, 1, 3, "h3_fl2va")
+    if val != "sage" or "loader line 3" not in where or "older line 1" not in where:
+        raise RuntimeError(f"loader priority: read {val!r} ({where}); the line inside the window must win and name the older one")
+    val2, where2 = _loader_note(lines[:2] + lines[3:], 1, 2, "h3_fl2va")
+    if val2 != "sdpa" or "line 1" not in where2:
+        raise RuntimeError(f"loader priority: with no line inside the window the last one before the poll must be read, read {val2!r}")
+
+
 def _build():
+    _loader_priority_check()
     try:
         clips = bf._clips()
     except Exception as exc:                       # no av or numpy: the probe reports the module as failing, loudly
@@ -163,6 +178,12 @@ def _build():
             con["lines"] = _h3_lines(note, where) + qwen_lines
         return m
 
+    def h3_stale_and_fresh(jobs, rc, c, con):
+        rc["h3"] = bf.gen(jobs[1], c, mode="legacy", attention=None)
+        poll = "INFO:     127.0.0.1:14686 - \"GET /api/v1/jobs/zethus_job_w4_h3_text HTTP/1.1\" 200 OK"
+        con["lines"] = (["[probe +   3.1s] h3_fl2va: transformer (attention sdpa)", poll, "[probe +  44.0s] h3_fl2va: transformer (attention sage)"]
+                        + [ln for ln in _console_lines() if "w4_other" not in ln])
+
     def no_console_line(jobs, rc, c, con):
         con["lines"] = _console_lines(attention_line=False)
 
@@ -205,6 +226,8 @@ def _build():
              description="the only attention line sits after another job's id: it is not this leg's"),
         base(name="green_h3_legacy_attention_from_the_loader_line_before_the_poll", receipts=_world(clips, h3_legacy("before")), expected_verdict="GREEN",
              description="a legacy H3 leg: the loader line for h3_fl2va (attention veda) precedes the leg's first poll; the judge prints the line and its position"),
+        base(name="green_h3_fresh_loader_line_in_the_window_beats_a_stale_one_before_the_poll", receipts=_world(clips, h3_stale_and_fresh), expected_verdict="GREEN",
+             description="attention sdpa before the poll, attention sage inside the window: the module's build check asserts the value read is sage and names both lines"),
         base(name="green_h3_legacy_attention_from_a_cold_load_inside_the_window", receipts=_world(clips, h3_legacy("inside")), expected_verdict="GREEN",
              description="the loader line prints after the leg's first poll (a cold load) and before the next job's: read and named as inside the window"),
         base(name="no_receipt_h3_loader_line_names_another_family", receipts=_world(clips, h3_legacy("before", "h3_fasth3_omni: transformer (attention vsa)")), expected_verdict="NO RECEIPT",

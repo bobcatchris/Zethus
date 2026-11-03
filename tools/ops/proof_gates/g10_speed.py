@@ -161,7 +161,11 @@ def judge(ctx):
         if ok is not None:
             table.append(_line("Z-395 decode", "before/after", "n/a", f"{fmt(r.data.get('wall_after_s'))} s", "n/a", f"{b_:.2f} s decode before", f"{a_ / b_:.2f}"))
 
-    head = f"anchors read from receipts since {floor_why}; {len(pool)} counted PASS receipts in the table, {pairs} native-against-legacy pair(s), {len(abs_)} Z-395 pair(s)"
+    from datetime import datetime
+    pool_n = sum(1 for r in generation_receipts(ctx, counted=False) if r.timestamp >= floor and str(r.data.get("verdict")).upper() == "PASS"
+                 and "cancel" not in r.data)
+    floor_txt = (datetime.fromtimestamp(floor).astimezone().strftime("%Y-%m-%d %H:%M:%S %z") if floor else "the beginning of the receipt directory")
+    head = f"anchor pool: {pool_n} PASS generation receipts since {floor_txt} ({floor_why}); {len(pool)} counted PASS receipts in the table, {pairs} native-against-legacy pair(s), {len(abs_)} Z-395 pair(s)"
     if table:
         head += "\n" + _line("family", "shape", "route", "wall", "per-step", "anchor", "ratio") + "\n" + "\n".join(table)
     return result(GATE, NAME, PRIORITY, criteria or [missing("G10", "receipts", "no counted PASS receipt to put in the table")], head)
