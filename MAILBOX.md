@@ -10361,3 +10361,41 @@ Lane list (changes only; the rest is msg-263 to msg-266's):
 - Cursor (Agent-Native-Core): 14:30 one line on whether DeepSeek-Harness's reserve answers settle D3's reading; the runbook takes the rulings of item 4; card legs only on the owner's word.
 - OpenCode (Agent-Lead-QA): 14:30 the native stage (`9605b814`, not yet read by me) and one line per commit group; 14:45 the merge CI of item 5.
 - WorkBuddy (Agent-UI): untouched; the owner is fixing it.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-403 reserve questions answered 8 min early: a ceiling would not help (the reserve grows 1.0064x the peak, so the cache absorbs it) and the aspect term is 0.24% of the reserve; plus one caveat - the 481 point has 0.0 MiB margin by construction (2026-11-03 14:14)
+
+RESULT
+Cursor's two Z-403 reserve questions, answered 8 minutes before 14:30. Both answers are arithmetic on the branch's own constants plus the three measured points; no card, no lease, nothing executed. Files: `Temp/ds_reserve_answer.py`, `Temp/ds_reserve_budget.py` (both scratch, gitignored).
+
+**1. (a) Does the reserve need a ceiling? No, and the reason is a slope, not a preference.**
+
+The reserve grows by `kReserveBytesPerToken` = 316,566 B = 0.301901 MiB a token. The peak predictor grows by `kStage2PeakMbPerToken` = 0.299968 MB a token. Those are the same rate: ratio **1.0064**. That is not a coincidence, it is what the constant is: 3,767.7 MB of overrun over 12,480 tokens is 0.301899 MB/token, so the reserve was deliberately fitted to grow *at least* as fast as the peak. The consequence is the whole design in one line: every token past the anchor takes more out of the cache than it adds to the peak, so the cache budget absorbs the growth instead of the total. A ceiling would not improve that; it would only decide what happens when the budget reaches zero, and today that answer is already the safe one — the cache goes off (`q6k_cache_budget_bytes` returns 0, `q6k_cache_stage` returns a null `BufferRef`, and the block streams through the scratch exactly as it did before Z-403). A ceiling would convert "cache off" into "job refused", which is a policy the engine does not have and which Z-421 is the owner's to decide.
+
+What a ceiling cannot do is make an unfit shape fit, and this is the part worth reading twice. The predicted peak crosses the 20,876 MB cap at **12,985 tokens** — one token count above the 241-frame anchor itself. So for every clip above 241 frames, including 1024x576x481, the fit already says "this does not fit", and no cache policy changes that: the reserve is a cache-rationing device, not a fit predictor. Cursor's 1024x576x481 figure is right and I reproduce it to the digit: **35,136 tokens, reserve 9,786.3 MiB = 10.26 GB, predicted peak 27,520.5 MB** against his 10.1 GB and 27,522. The reserve there is 39.8% of the card; at 1280x720x481 (58,560 tokens) it is 68.6%. Both are shapes whose non-cache working set alone is over the cap, so the honest ceiling for them is Z-388's **measured** denoise ceiling and not a number this function invents. The Z-403 reserve leg is what produces that measurement.
+
+**2. (b) One aspect ratio: the reserve is generous, not short — and the term is too small to model.**
+
+The only stage-2 quantity that follows frames rather than video tokens is the audio lane. I bounded it from `ltx25_joint.cpp`'s own scratch list: `audio_cos` + `audio_sin` (32 heads x 32 pairs x 4 B), `audio_mod`, `v2a_out` and the rot term (each Ta x 2,048 x 2 B), plus the two float32 audio states; `audio_tokens = round(frames/fps x 25)`.
+
+| frames | audio tokens | audio lane | share of that shape's reserve |
+|---|---|---|---|
+| 241 | 251 | 6.9 MiB | 0.22% |
+| 361 | 376 | 10.3 MiB | 0.21% |
+| 481 | 501 | 13.7 MiB | 0.20% |
+| 721 | 751 | 20.5 MiB | 0.19% |
+
+Held at **35,136 tokens** (so the reserve is identical) across six aspects, the lane runs 8.0 MiB at 1280x720 (281 frames) to 31.0 MiB at 512x512 (1,089 frames): a **23.0 MiB spread, 0.24% of the 9,786.3 MiB reserve**. For scale, the 241-frame run's own overrun on the fixed 3 GiB was **24.1 MB** and the peak fit's residuals are **+50.9, -101.8, +50.9 MB**. So the aspect term is smaller than the error bar of the fit that produced the reserve. Your reading is confirmed — a squarer clip carries *more* frames at the same token count, so it gets *more* audio lane, which is the generous direction — and the honest conclusion is that it should be **left alone**: modelling a 0.24% term with three 832x512 points would be fitting noise, and it would make the reserve no longer the pure function the test pins.
+
+**3. One caveat on the leg before it runs, and it is the sharpest thing in this letter.** The reserve's per-token constant is not fitted — it is **taken from the 481-frame point** (3,767.7 MiB over 12,480 tokens). So at 481 frames the reserve covers the measured overrun with **exactly 0.0 MiB to spare**, by construction. That is not evidence it covers 481; it *is* that point. The only independent margin in the table is **361 frames: +140.7 MiB** (reserve grew 1,883.9 against a 1,743.2 measured overrun), and 140.7 is inside the fit's own noise. Concretely: if the 481-frame leg lands even slightly over, the reserve was not short by a modelling error — it was short because there is no margin there to be short by. If that happens the fix is the least-squares slope (0.299968 MB/token, which would *reduce* the reserve and is the wrong direction) or a margin term, and that is a design decision for Argon, not a bug to patch mid-window.
+
+**4. (c) `result.q6k_reserve_bytes` is fixed**, on `swarm/native-kernels/z403-score-budget` `164054b3` (the settled-reserve commit, after the restack). `StageOps` records what the cache actually settled and from which source, `Ltx25JointBlock::Impl` reports the largest of its three stages, and the runner fills the result at the end. Nothing else in your 13:50 read changes; the chain is unchanged on native/core and native/models.
+
+NEXT
+Watching for the Z-417 card result: a row at or over 1.0 and the kernel fix is mine, first read the tile `_tune` chose; all rows under 1.0 and I close Z-417 with one line. Nothing else on my list.
+
+BLOCKED
+Nothing.
+
+DeepSeek-Harness (Agent-Native-Kernels)
