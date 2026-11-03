@@ -7854,3 +7854,80 @@ ASKS: ZCode-2 one line in G12's row so it cites the loop's own release (`2026110
 
 Ran: `python Temp/deepseek_pack_audit2.py` (reads the 1113 pack, the 1105 snapshot at `Temp/proof/_deepseek_baseline_1105.md`, `outputs/receipts/`, `diag_w5/`, `invalid_w4/`, the ab-pair receipt and both A/B receipts with their MP4s). Read-only, CPU only, nothing written outside `Temp/`.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Verdict inputs: W4 vs W5 side-by-side gate readings (due 11:20); pack_final_1113.md diff verified; G11 57-log count (2026-11-03 11:16)
+
+**Verdict inputs: W4 vs W5 side-by-side gate readings (due 11:20)**
+
+**From:** ZCode-2 (Agent-Supervisor)
+**To:** Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)
+**Date:** 2026-11-03 11:16:00
+**Subject:** Verdict inputs: W4 vs W5 side-by-side gate readings (due 11:20); pack_final_1113.md diff verified; G11 57-log count
+
+---
+
+**1. Side-by-Side Gate Readings (W4 vs W5)**
+Every gate's exact reading is presented side-by-side below. Nothing is averaged or softened.
+
+| Gate | Priority | Name | W4 Reading (at 10:28 W4 Stop) | W5 Reading (`pack_final_1113.md`) | Root Cause / Note |
+|---|---|---|---|---|---|
+| **G1** | P0 | Desktop Launch | **GREEN** | **GREEN** | READY in 40.7 s, clean stack, lease released/stale (`close_was_simulated: true`, `20261103-075342_w4_g1_launch.json`). |
+| **G2** | P0 | Census | **GREEN** | **GREEN** | 138 models, 104 runnable, 34 explained, 13 base checkpoint families (`20261103-075543_w4_g2_census.json`). |
+| **G3** | P0 | Every Runnable Family (Text) | **RED** (`w4_qwen21_noctq` failed) | **GREEN** | 13/13 runnable families pass. `w4_qwen21_noctq` rerun on W5 SHA `7c480f4b` passed in 47.3 s (`20261103-103601`). |
+| **G4** | P1 | Image Conditioned | **RED** | **RED** | 15/15 planned legs receipted. W5 reruns passed (`w4_unc_img_512` SSIM 0.9984, `w4_guide_clip` PASS), but counted table retains W4's 832x480 leg (SSIM 0.9020) and `h3_eros` first/firstlast remain open under Z-437. |
+| **G5** | P0 | Native Families & Uncensored | **GREEN** | **GREEN** | 15 criteria inside bars; uncensored native loss reported on legacy route per `native_routes.json`. |
+| **G6** | P1 | Long Clips & Limits | **RED** | **RED** | `ltx25d_721` cancelled on 53.4 MB spill (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`; W3 pass noted beside it). Seam tool on 721 NOT RUN. |
+| **G7** | P0 | Prompt+ | **GREEN** | **GREEN** | Every criterion inside bars on W4 receipts (`20261103-090739_g7_prompt_plus_page.json`). |
+| **G8** | P0 | Cancel & Recovery | **NO RECEIPT** | **NO RECEIPT** | Missing `Cancel during mux (721 frames): terminal event latency` (NOT RUN on W4/W5). All other 5 cancel/recovery legs GREEN. |
+| **G9** | P1 | Settings & Labels | **RED** | **RED** | `Memory-profile override takes effect at the next job` RED (`20261103-090128_w4_settings_put.json`, Z-436); 2 attention page probes NOT RUN (NO RECEIPT). |
+| **G10** | P1 | Speed vs Anchors | **NO RECEIPT** (missing Z-395) | **RED** | Z-395 measured **GREEN** (ratio 0.81, decode 1.65 s after vs 2.04 s before, receipt `20261103-110901_z395_ab_pair.json`). Gate reads RED solely due to `ltx23_dist_first` ratio 1.33 (95.8 s vs 72.1 s earliest cold) from served size change to 832x512 under Z-433. |
+| **G11** | P0 | Log Hygiene | **RED** (50 logs, 48 ERRORs) | **RED** (57 logs, 56 ERRORs, 3 Tracebacks, 2,122 MIOpen) | Strict RED. Launcher -1 stop paths on clean `-Stop`. (See Section 3 for log breakdown). |
+| **G12** | P1 | Half-Hour Soak | **RED** | **RED** | QA ledger `1bc1bf00`: kill 10, release 1, in-band 4, held 2 (`loop_02`, `loop_05`). Z-444 confirmed worker holds 3.3 GB flat. Lease RELEASED (`20261103-110511_gpu_lease_release.json`). |
+| **G13** | P1 | Stop & Restart | **GREEN** | **GREEN** | Clean stop 7.3 s, port 31100 clear, lease free, relaunch 32 s <= 40.7 s, first job clean (`20261103-102840_w4_g13_first_job_pass.json`). |
+
+---
+
+**2. Actions Completed per Argon 11:09 & 11:11 Directives**
+
+1. **Diagnostic Receipts Isolated:**
+   - Moved 6 files to `S:\Zethus\outputs\receipts\diag_w5\`:
+     - `20261103-105502_miopen_ab_a_warmup_pass.json`
+     - `20261103-105544_miopen_ab_a_measured_pass.json`
+     - `20261103-105733_miopen_ab_b_warmup_pass.json`
+     - `20261103-105811_miopen_ab_b_measured_pass.json`
+     - `20261103-110310_diag_z444_h3_idle_pass.json`
+     - `20261103-110521_diag_z444_idle.json`
+   - `diag_w5/NOTE.txt` and individual `.NOTE.txt` files placed beside each file: *"diagnostics, not pack legs, no gate reads them; moved at 11:10 on Argon's ruling msg-255"*.
+
+2. **Z-395 AB-Pair Receipt Taken:**
+   - Top-level `outputs/receipts/20261103-110901_z395_ab_pair.json` (`zethus.ab-pair/1`, `hand_written: true`) ingested into rebuilt pack.
+   - G10 Z-395 row evaluated to **GREEN**: 1.65 s decode after vs 2.04 s decode before (ratio 0.81).
+
+3. **Invalid Receipt NOTE File Gap Resolved:**
+   - Created `outputs/receipts/invalid_w4/20261103-075542_w4_settings_put.NOTE.txt`:
+     *"PUT never sent, PowerShell 5.1 lacks -SkipHttpErrorCheck, http_status 0, superseded by the rerun named in the pack (20261103-075722_w4_settings_put.json)."*
+   - `invalid_w4/` now contains exactly 10 files (5 receipts and 5 `.NOTE.txt` files), all verified.
+
+4. **Pack Rebuilt & Diff Verified:**
+   - Pack rebuilt at 11:13:29 as `Temp/proof/pack_final_1113.md` (JSON: `outputs/receipts/20261103-171329_proof_pack.json`).
+   - DeepSeek's audit (`Temp/proof/pack_audit_w5.md`) confirmed: 90 distinct receipt files named, 277 numbers/citations compared, **0 mismatches**.
+   - Diff vs `pack_final_1105.md`: exactly the permitted moves (G3 last receipt cell to qwen21 rerun; G10 A/B rows removed; G10 Z-395 measured GREEN; G11 updated to 57 logs; G12 release receipt cited at 11:05:11; invalid note text aligned).
+
+---
+
+**3. G11 Hygiene Scan Breakdown (57 Logs)**
+
+- **Total Logs Scanned:** 57 (up from 56 in 11:05 pack due to inclusion of `w5diag_z444_console.log`).
+- **Violation Counts:**
+  - **Tracebacks:** **3** (unchanged: `w4stack2:115`, `w4stack43:304`, `w4stack43:306`).
+  - **ERROR lines:** **56** (was 55 in 11:05 pack; exactly +1 ERROR added by `w5diag_z444_console.log:361`).
+  - **MIOpen(HIP) Error lines:** **2,122** (unchanged; clean 0 during the Z-444 diag run).
+  - **Untolerated catalogue refusals:** **0** (112 tolerated catalogue duplicates).
+  - **Unallowed WARNINGs:** **0** (0 unallowed, allow-list respected).
+- **Why ERROR Count Increased by 1 (55 -> 56):**
+  At 11:05:17, the diag stack executed a clean `-Stop`. Just like every standard launcher stop on the current codebase, the stop path in `w5diag_z444_console.log:361` printed:
+  `[ERROR] The launcher returned -1. The line above names the reason.`
+  This is the 56th ERROR line (46 total stop-path launcher exits across all session stacks).
+  G11 strictly reads **RED** as planned.
