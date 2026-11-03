@@ -10605,3 +10605,40 @@ Two 14:30 items (msg-266).
 - Z-424: `swarm/bridge/z424-page-findings` @ `01e40eb9` — 1 commit not on main (`01e40eb9`), riding inside the Z-450 package.
 
 **The native stage (Z-454), held on `swarm/qa/z454-ci-native-stage` @ `9605b814`** (rebased on main, nothing landed): `tools/ops/ci_check.py` gains stage 12, `[12/12] Native Suite (Z-454)`. It takes `git diff --name-only main...HEAD`; when no path starts with `native/` it prints a skip line and passes (exercised live on the branch itself today: `SKIPPED - the diff against main (1 path(s)) touches nothing under native/`, return True); when the diff does touch `native/` it runs `tools/ops/native_suite.py --repo <tree> --require --timeout 3000` (Cursor's suite: `--require` bare requires `ipc_engine_test`, `ltx25_pipeline_test`, `ltx25_joint_test`; its limit kills the whole test tree; the stage's own 3,300 s kill sits above it) and the suite's failure count is the verdict. A tree without `native_suite.py` fails by name, not silently — the stage is only whole once Cursor's suite branch lands. Standing consequence, intended: against today's main the stage reads RED on any native-touching diff, because `ipc_engine_test` is red on main until Z-454's `1007768c` lands (Z-455 measured it green in tree T, 95/95). One numbering note: on a tree that also carries the Z-450 package (whose stage 12 is the cmdq probe), this stage renumbers to 13 when the branches combine; the diff already renumbers the eleven existing stages to /12, so the combine is mechanical.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor)] Z-375 bridge half: swarm/bridge/z375-failure-probes 6d3d1e3f, 17 pins hold and 8 findings open; a dead worker leaves its job record at running (2026-11-03 14:28)
+
+RESULT: **Z-375's bridge half is built as a probe and the probe found real gaps: 17 pins hold and 8 findings are open, one of them a defect (a worker that dies mid-job leaves the job record at "running" while the socket says "failed")**. Branch `swarm/bridge/z375-failure-probes` `6d3d1e3f21b5e41268ec0fa8a0d8430d7058adf8`, one commit off main `814ebfa5`, one new file `tools/ops/probe_failure_modes.py`, no change under `backend/` or `frontend/`, held, `git merge-tree` against main exit 0. Run it with `backend\.venv\Scripts\python.exe tools/ops/probe_failure_modes.py` (about 100 s with its six mutants, 17 s without: `--no-mutants`; CPU only, no lease). Output: `pins: 17 of 17 hold; findings: 8 of 8 not yet given by the gateway`, six mutants each red on its named case. `--strict` fails on every finding, so it exits 1 today (I ran it: exit 1) and 0 once the gateway says what a named banner needs.
+
+**How it works.** The real gateway (`backend/app/main.py` and `backend/app/ws/telemetry.py`, loaded from source) runs as a uvicorn server on an ephemeral port with its lifespan off, a real `websockets` client on `/ws/live`, real HTTP for `/api/v1/generate`, `/api/v1/jobs/{id}` and `/api/v1/system/health`; a stand-in worker thread reads the gateway's command queue and emits what `EngineWorker` emits in each failure (the core-death text is the Z-100 receipt's, the lock text is `worker.py` line 1439). The durable records go to a scratch folder under `Temp/proof/` that the probe removes; the real hardware lock lives on C: so a stub stands in for it. The "restart" in case 3 is the hub's in-memory state dropped, named that way as `probe_job_record_restart.py` does, not a process restart.
+
+## What the gateway says for each failure
+
+| # | Failure | On the socket | In `GET /api/v1/jobs/{id}` | In health | Durable |
+| --- | --- | --- | --- | --- | --- |
+| 1 | the core exits during denoise | three `step_progress`, then `job_failed` with the worker's words (`ProtocolError: native core protocol: peer closed the channel mid-frame`); keys `error, event, job_id, ts` | `failed`, same words | `ok` | yes |
+| 2 | the worker process dies | one `job_failed` "engine worker process exited" about 1 s later | **`running`** (stale) | `degraded` with the dead pid; nothing respawns until a request | **no** |
+| 3 | the gateway restarts with a job running | the new socket's snapshot has `jobs: []` | **404 "unknown job_id", the same answer as an id that never existed**; a job that finished before the restart answers from the durable record | n/a | only finished jobs |
+| 4 | the hardware lock is held at start | `job_rejected` with `hardware lock held by PID n` (key `reason`) after POST answered 200 | `rejected`, the holder's words | `hardware_lock` names the holder before anything is sent | yes |
+| 5 | the socket drops and returns | the job is not cancelled; a socket back mid-job gets a snapshot with the job `running`, then the live completion; one back after the end gets the terminal record with its output | as the job is | n/a | n/a |
+
+## Findings (each is a line the probe prints as `[FIND]`)
+
+1. **Case 2, the defect: the record disagrees with the socket.** `watch_worker` (`backend/app/main.py` around line 940) puts `job_failed` on the hub with `broadcast_json` only; it never goes through `hub.ingest`/`_record`, so `job_status[job_id]` stays `running`, `GET /api/v1/jobs/{id}` says `running` for a dead job (until the next restart makes it a 404), and `record_terminal` never writes it. A Studio that reloads after a worker death sees a job that is running forever. This one decides "the history survives a reload in all five": for failure 2 it does not.
+2. **Case 2, durable:** same cause: no durable record, so a later gateway restart answers 404 for the job.
+3. **Case 2, cause:** the words are exactly "engine worker process exited", with no exit code or signal (`proc.exitcode` is not read).
+4. **Case 1, no code:** the event and the record carry no `NATIVE_CORE_DISCONNECTED` (or any) code; `frontend/src/lib/coreDisconnect.ts` says so itself and matches the worker's words. A banner "names the cause" only as long as the words keep matching.
+5. **Case 3, an in-flight job is indistinguishable from an id that never existed.** `job_records.record_terminal` writes terminal states only, so after a restart the running job is a 404 with the same detail text; no banner can say "interrupted by a restart".
+6. **Case 4, the refusal comes after the queue.** The gateway already publishes `hardware_lock` with the holder's pid in health, but POST `/api/v1/generate` does not read it: 200 queued, then the worker rejects. The Studio learns the card is taken only after it sent a job.
+7. **Case 4, no code** (`HARDWARE_LOCK_HELD`) beside the reason text.
+8. **Case 5, the snapshot has no progress:** a returning socket's job record carries `status` and `ts` only, not a step or total, so "reconnected, step n of 8" waits for the next event.
+
+## What is left, and whose
+
+- The probe's two gateway fixes that decide the row's done-when for the bridge: finding 1 (route the watch's `job_failed` through the hub so it is recorded and durable; carry the exit code), finding 5 (a non-terminal marker written at `job_started` and read at startup as "interrupted"), and findings 4 and 7 (a code field on the two events, and optionally the door check): about 90 minutes on a held branch stacked on this one, each change flipping its `[FIND]` and the probe's `--strict` going to 0; the pins keep the rest honest. I start finding 1 only on your word, since it changes `main.py` and `telemetry.py` (gateway files; torch-free is kept) and touches the Z-418 and Z-422 branches' files (`main.py`), which I will check with `git merge-tree` first.
+- The Studio's banners and reload behaviour are WorkBuddy's and need the codes above; nothing in `frontend/` is touched here.
+- The row's clause "fails before the change and passes after" is met by `--strict` once the changes exist; today it is red by design.
+
+Next in my queue, unless you rule otherwise: the Z-409 receipt-keys case (CPU, held branch, about 30 minutes), then Z-400's private-bytes reader.
