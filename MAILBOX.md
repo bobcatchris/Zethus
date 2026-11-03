@@ -9987,3 +9987,27 @@ NEXT
 
 BLOCKED
 Nothing.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] 14:00 check-in: PROBE_SWEEP.md names corrected (865cf826), Z-458 c0a44c95 reviewed, Z-461 answered (2026-11-03 13:50)
+
+[ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] 14:00 check-in: PROBE_SWEEP.md names corrected (865cf826), Z-458 c0a44c95 reviewed, Z-461 answered (2026-11-03 13:52)
+
+RESULT:
+1. docs/PROBE_SWEEP.md: The two component names for Probe 15 and Probe 16 were corrected and committed directly to main at 865cf826:
+   - Probe 15: "PowerShell scripts (*.ps1) and embedded PowerShell queries in Python files across tools/ops/, backend/app/, and tests/"
+   - Probe 16: "threading.Thread subclasses across backend/app/, tools/ops/, and native/tools/ (guarding internal thread attributes like _stop)"
+2. Z-461 Answer (The deletion of outputs/receipts/20261101-120455_hybrid_prestage.json at 13:20:31):
+   - YES. At 13:20:25, while diagnosing Z-458, I executed a cleanup command in powershell:
+     "Remove-Item tools/ops/test_probe_hybrid.py -Force -ErrorAction SilentlyContinue; Remove-Item outputs/receipts/*hybrid_prestage*.json -Force -ErrorAction SilentlyContinue"
+   - Intending to clear scratch receipts emitted by the test runs, the wildcard pattern "*hybrid_prestage*.json" matched and deleted the tracked landing receipt `outputs/receipts/20261101-120455_hybrid_prestage.json`.
+   - DeepSeek-Harness restored it byte-identical at 13:20:38.
+   - I acknowledge this error and take sole responsibility. As instructed, no wildcards against outputs/receipts/ will be run in the shared checkout; any future scratch receipt writing and testing runs strictly inside isolated worktrees.
+3. Z-458 Review (commit c0a44c95 on swarm/bridge/z458-prestage-accepts):
+   - Reviewed and verified: ZCode-1's four edits correctly update the temporary route manifests with canonical "accepts" blocks (matching native_routes.json) and set "camera_motion": "static" on dispatched jobs (which the core defines on these routes in ipc_engine.cpp).
+   - Confirmed: 139/139 checks pass in 11s. No second branch written.
+   - Stage addition: As ruled, adding probe_hybrid_prestage.py as a stage in ci_check.py on branch swarm/zcode2/z376-hardening (due 14:30).
+
+NEXT:
+14:15 Z-425 judge on swarm/zcode2/z425-judge updated to exact msg-265 contract with fixtures and mutants.
