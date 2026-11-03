@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2149,4 +2150,102 @@ ZT_TEST(ltx25_pipeline, a_cancel_or_a_bound_during_the_runs_mux_ends_the_job_and
   ZT_CHECK(!std::filesystem::exists(bounded.job.output_file));
   ZT_CHECK(has(bounded.job, "frames.rgb24"));
   ZT_CHECK(has(bounded.job, "audio.s16le"));
+}
+
+// Z-480 (Argon msg-279 item 4b, msg-281): the export phase polls the job's cancel inside its two conversions and inside its two
+// writes, so a cancel arriving during the pixel conversion, the sample conversion or a 32 MiB chunk of either stream lands at that
+// poll instead of waiting for the mux's. The A1d gauge read 7,212.0 ms with no poll between "after the audio decode and the
+// vocoder" and "while the mux waits for ffmpeg", over the 5 s a job above 241 frames may go.
+//
+// Each case cancels at ONE of the four sites and asserts (a) the site was asked at least once, (b) the job ended Cancelled, and
+// (c) the streams are gone unless ZETHUS_KEEP_JOB_FRAMES=1 - the same cleanup rule the mux's own cancel follows.
+ZT_TEST(ltx25_pipeline, the_export_asks_the_cancel_inside_its_conversions_and_its_writes) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  // this case asserts the streams are gone, which is the default; a keep flag left set by another test would hide a leak
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sig_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sig_2{0.85F, 0.0F};
+
+  // the four sites the export now asks from, in the order the phase reaches them
+  const char* const sites[] = {
+      "while the export converts the video frames",
+      "while the export converts the audio samples",
+      "while the export writes the video stream",
+      "while the export writes the audio stream",
+  };
+
+  // A job with no cancel is asked at every site and answered "no": this counts the asks, and it is the assertion that the
+  // video conversion polls once per frame rather than once (Cursor's review, folded in at Argon's 17:27 word). The job's
+  // nine frames make "more than once" the bar; a single ask would mean the poll sits outside the frame loop.
+  {
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_counted");
+    std::filesystem::remove_all(job.work_dir);
+    std::map<std::string, int> counts;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&counts] {
+      ++counts[host::current_poll_site];
+      return false;
+    };
+    const Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE_OK(done);
+    for (const char* site : sites) ZT_CHECK(counts[site] >= 1);
+    if (counts[sites[0]] < 2) std::cerr << "the video conversion asked " << counts[sites[0]] << " time(s)\n";
+    ZT_CHECK(counts[sites[0]] >= 2);   // once per frame, so more than once on a nine-frame job
+  }
+
+  for (std::size_t which = 0; which < std::size(sites); ++which) {
+    const char* const site = sites[which];
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_" + std::to_string(which));
+    std::filesystem::remove_all(job.work_dir);
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here, site] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr) return false;
+      if (std::string_view(here) != site) return false;
+      ++asked_here;
+      return true;   // the first ask from this site says yes
+    };
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    if (asked_here == 0) std::cerr << "the export never asked at '" << site << "'\n";
+    ZT_CHECK(asked_here > 0);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    // a cancelled export leaves no media, and its streams go with it: the chunked writer removes its own partial and the
+    // caller removes the other (the mux's rule). asked_here > 0 is already asserted above, so these fail for real.
+    ZT_CHECK(!std::filesystem::exists(job.output_file));
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "frames.rgb24"));
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "audio.s16le"));
+    // and the latents the denoise wrote survive: a cancelled export loses the media, not the work before it
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+  }
+
+  // and the kept case keeps them. This cancels at the FIRST write poll, which is inside the writer after its file is opened,
+  // so the video stream exists on disk and the keep flag suppresses its removal. (Cancelling at the conversion site instead
+  // would leave nothing to keep: the writer has not opened a file yet, which is the correct order and not a defect.)
+  {
+    const ScopedEnv keep("ZETHUS_KEEP_JOB_FRAMES", "1");
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_kept");
+    std::filesystem::remove_all(job.work_dir);
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr || std::string_view(here) != "while the export writes the video stream") return false;
+      ++asked_here;
+      return true;
+    };
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(asked_here > 0);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    // the flag suppresses the removal, so the partial stream the writer had opened is still on disk
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "frames.rgb24"));
+  }
 }
