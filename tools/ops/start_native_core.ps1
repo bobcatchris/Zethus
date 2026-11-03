@@ -7,7 +7,9 @@
 #     earlier with an actionable build line, per Cursor's d4f3262 warning);
 #   * the host's own load verdict: `zethus-core.exe backends --json` must report every plugin loaded;
 #   * Operating Law 1 on -Backend hip: `gpu_lease.py status` must show no lease and no live Zethus
-#     GPU workload (the desktop compositor may hold the card; the bar to pass is printed).
+#     GPU workload (the desktop compositor may hold the card; the bar to pass is printed). Which cores are a
+#     workload is the lease tool's one classifier (holds_no_card, Z-377): a core started with --backend mock holds
+#     no card and is listed apart; a hip core, and a core whose --backend cannot be read, still refuse the start.
 #
 #   powershell -File tools\ops\start_native_core.ps1 [-PipeBase zethus-core] [-Backend mock|hip]
 #   powershell -File tools\ops\start_native_core.ps1 -RequireAbiMinor 4     # H3 flash/veda ops (ABI 1.4)

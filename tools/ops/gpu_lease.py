@@ -33,6 +33,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -171,6 +172,7 @@ $rows = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='python
             parent      = [int]$_.ParentProcessId
             process     = $_.Name
             commandline = if ($_.CommandLine) { $_.CommandLine.Substring(0, [Math]::Min(120, $_.CommandLine.Length)) } else { '' }
+            backend     = if ($_.CommandLine -match '--backend[= ]+"?([A-Za-z0-9_.-]+)') { $Matches[1] } else { '' }
         }
     }
 ConvertTo-Json -InputObject @($rows) -Compress
@@ -202,10 +204,35 @@ def zethus_workloads() -> list[dict]:
             out.append({"pid": int(row.get("pid") or 0),
                         "parent": int(row.get("parent") or 0),
                         "process": row.get("process") or "?",
-                        "commandline": row.get("commandline") or ""})
+                        "commandline": row.get("commandline") or "",
+                        "backend": str(row.get("backend") or "")})
         except (TypeError, ValueError):
             continue
     return out
+
+
+def core_backend(job: dict) -> str:
+    """The backend a zethus-core was started with, read from its own command line; "" when it cannot be read.
+
+    The listing carries the token read from the full command line; a row without it (a caller of an older shape) is read from the
+    command line it does carry, which is cut at 120 characters, so a long path can hide the token and the answer is then "".
+    """
+    name = str(job.get("backend") or "").strip().lower()
+    if name:
+        return name
+    match = re.search(r"--backend[= ]+\"?([A-Za-z0-9_.-]+)", str(job.get("commandline") or ""))
+    return match.group(1).lower() if match else ""
+
+
+def holds_no_card(job: dict) -> bool:
+    """Z-377: a zethus-core started with --backend mock holds no device memory, so it is not a GPU workload.
+
+    One stray mock core made the owner's launcher refuse with exit 6 at 23:29 on 2026-11-02, and made this tool refuse a lease. The
+    mock plugin is host arithmetic; it has no card context to share. Only a core whose backend is read as "mock" is let through: a hip core,
+    any other backend, and a core whose command line does not say (or says it past what the listing can read) still count, and every
+    other Zethus process (a gateway, a worker) counts whatever its arguments say.
+    """
+    return str(job.get("process", "")).lower().startswith("zethus-core") and core_backend(job) == "mock"
 
 
 def active_holders(holders: list[dict], min_dedicated: float, min_shared: float,
@@ -303,14 +330,17 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
     if lock and lock.get("pid"):
         ignore.add(int(lock["pid"]))
     busy = active_holders(holders, min_dedicated, min_shared, ignore)
-    workloads = zethus_workloads()
+    listed = zethus_workloads()
     # the identity signal, joined to the counters so a caller can see whether a Zethus workload is also
     # holding memory - and, when it is a cold worker, that it is holding almost none
     by_pid = {row["pid"]: row for row in holders}
-    for job in workloads:
+    for job in listed:
         row = by_pid.get(job["pid"]) or {}
         job["dedicated_mb"] = row.get("dedicated_mb", 0.0)
         job["shared_mb"] = row.get("shared_mb", 0.0)
+    # Z-377: a mock-backend core is listed apart; it blocks neither a lease nor a HIP core
+    workloads = [job for job in listed if not holds_no_card(job)]
+    mock_cores = [job for job in listed if holds_no_card(job)]
     # "everything on the card is the desktop shell" - the state in which a memory bar can never read FREE
     baseline_only = bool(busy) and all(row["process"].lower() in DESKTOP_SHELL for row in busy)
     suggestion = None
@@ -331,6 +361,7 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
         "thresholds": {"dedicated_mb": min_dedicated, "shared_mb": min_shared},
         "gpu_holders": holders[:12],
         "workloads": workloads,
+        "mock_cores": mock_cores,
         "baseline_only": baseline_only,
         "suggested_min_dedicated_mb": suggestion,
         "busy": busy,
@@ -383,6 +414,11 @@ def cmd_status(args) -> int:
                       f"{job['commandline'][:70]}")
         else:
             print("[zethus] no live Zethus GPU process")
+        mock_cores = payload.get("mock_cores") or []
+        if mock_cores:
+            print("[zethus] mock-backend core, no card memory (not a GPU workload: it blocks neither a lease nor a HIP core; stop it by PID when it is yours):")
+            for job in mock_cores:
+                print(f"         pid {job['pid']:>6} {job['process']:<14} {job['commandline'][:70]}")
         if payload.get("baseline_only"):
             largest = max(row["dedicated_mb"] for row in payload["busy"])
             print(f"[note] the only memory above the bar belongs to the desktop shell "
@@ -438,6 +474,12 @@ def cmd_acquire(args) -> int:
             {"pid": job["pid"], "process": job["process"], "dedicated_mb": job["dedicated_mb"]}
             for job in jobs
         ]
+    mocks = payload.get("mock_cores") or []
+    if mocks:
+        print("[note] a mock-backend core is alive; it holds no card memory and is left alone:")
+        for job in mocks:
+            print(f"          pid {job['pid']:>6} {job['process']:<14} {job['commandline'][:70]}")
+        lock["mock_cores_at_acquire"] = [{"pid": job["pid"], "process": job["process"]} for job in mocks]
     # Z-295: a live core the acquirer did not start is a refusal, not a note. R1 stops cores by PID, and a lease
     # does not stop a process - the 13:11 window's core was ended by the second holder's by-name cleanup.
     cores = [job for job in jobs if str(job.get("process", "")).lower().startswith("zethus-core")]

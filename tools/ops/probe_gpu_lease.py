@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -303,6 +304,114 @@ def main():
         adopted.adopt_core = 4242
         code = gl.cmd_acquire(adopted)
         check("Z-295 --adopt-core PID claims one's own survivor (exit 0)", code == 0 and gl.LOCK.exists(), f"exit {code}")
+        gl.zethus_workloads = lambda: []
+        clear_lock()
+
+        # Z-377: a zethus-core started with --backend mock holds no card. ONE classifier (holds_no_card) decides it for the
+        # payload, for the status text the HIP start's guard reads (start_native_core.ps1 matches "[zethus] live Zethus GPU
+        # process") and for acquire's foreign-core refusal, so one mutant of it has to turn all three. A core whose backend
+        # cannot be read still counts: the tool lets through only what it can prove harmless.
+        mock_core = {"pid": 5101, "parent": 1, "process": "zethus-core.exe", "backend": "mock",
+                     "commandline": "zethus-core.exe serve --pipe-base z377 --backend mock --plugin-dir S:\\x"}
+        hip_core = {"pid": 5102, "parent": 1, "process": "zethus-core.exe", "backend": "hip",
+                    "commandline": "zethus-core.exe serve --pipe-base zethus-core --backend hip --plugin-dir S:\\x"}
+        blind_core = {"pid": 5103, "parent": 1, "process": "zethus-core.exe", "backend": "",
+                      "commandline": "zethus-core.exe serve --pipe-base zethus-core"}
+        gateway = {"pid": 5104, "parent": 1, "process": "python.exe", "backend": "mock",
+                   "commandline": "python.exe -m uvicorn app.main:app --backend mock"}
+        guard_text = re.compile(r"\[zethus\] live Zethus GPU process", re.IGNORECASE)   # the line start_native_core.ps1 matches
+
+        def with_rows(rows):
+            gl.zethus_workloads = lambda: [dict(row) for row in rows]
+
+        def status_text():
+            buffer = io.StringIO()
+            args = type("StatusArgs", (), {"min_dedicated_mb": 2048.0, "min_shared_mb": 2048.0, "json": False})()
+            with contextlib.redirect_stdout(buffer):
+                gl.cmd_status(args)
+            return buffer.getvalue()
+
+        def acquire_with(rows, adopt=None):
+            clear_lock()
+            with_rows(rows)
+            args = Acquire()
+            if adopt:
+                args.adopt_core = adopt
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = gl.cmd_acquire(args)
+            return code, buffer.getvalue()
+
+        check("Z-377 core_backend reads --backend in either spelling and any case, and says nothing when absent",
+              [gl.core_backend({"commandline": c}) for c in ("zethus-core serve --backend mock", "zethus-core serve --backend=MOCK",
+                                                              'zethus-core serve --backend "hip"', "zethus-core serve")]
+              == ["mock", "mock", "hip", ""])
+        check("Z-377 a row's own backend field wins when the cut command line has lost the token",
+              gl.core_backend({"commandline": "x" * 120, "backend": "mock"}) == "mock"
+              and gl.core_backend({"commandline": "x" * 120}) == "")
+        check("Z-377 only a core read as mock holds no card (hip, an unreadable backend and a gateway whose arguments say mock all count)",
+              [gl.holds_no_card(job) for job in (mock_core, hip_core, blind_core, gateway)] == [True, False, False, False])
+
+        with_rows([mock_core])
+        payload = gl.status_payload(2048.0, 2048.0)
+        check("Z-377 a mock core alone is listed apart and is no workload",
+              payload["workloads"] == [] and [job["pid"] for job in payload["mock_cores"]] == [5101],
+              str(payload.get("workloads")) + str(payload.get("mock_cores")))
+        text_mock = status_text()
+        check("Z-377 status with only a mock core: the guard's line is absent, the core is named, the card reads as free of Zethus work",
+              guard_text.search(text_mock) is None and "no live Zethus GPU process" in text_mock and "mock-backend core" in text_mock
+              and "5101" in text_mock, text_mock[-300:])
+
+        native_src = (ROOT / "tools" / "ops" / "start_native_core.ps1").read_text(encoding="utf-8", errors="replace")
+        check("Z-377 the HIP start still judges by the status line pinned here (a change to either side has to change both)",
+              "live Zethus GPU process" in native_src and "lease] held" in native_src.replace(chr(92), ""))
+
+        for label, rows, expect in (("a hip core", [hip_core], [5102]),
+                                    ("a core whose backend cannot be read", [blind_core], [5103]),
+                                    ("a mock core beside a hip core", [mock_core, hip_core], [5102])):
+            with_rows(rows)
+            payload = gl.status_payload(2048.0, 2048.0)
+            text_live = status_text()
+            check(f"Z-377 status with {label}: the guard's line is present and only the real workload is listed",
+                  guard_text.search(text_live) is not None and [job["pid"] for job in payload["workloads"]] == expect,
+                  str([job["pid"] for job in payload["workloads"]]))
+
+        code, out = acquire_with([mock_core])
+        recorded = (gl.read_lock() or {}).get("mock_cores_at_acquire")
+        check("Z-377 acquire beside a mock core is granted (exit 0), says it was left alone, and records its pid on the lease",
+              code == 0 and gl.LOCK.exists() and "left alone" in out and recorded and recorded[0]["pid"] == 5101,
+              f"exit {code} recorded {recorded}")
+        code, out = acquire_with([hip_core])
+        check("Z-377 acquire beside a hip core is refused (exit 2) and names it", code == 2 and not gl.LOCK.exists() and "5102" in out,
+              f"exit {code}")
+        code, out = acquire_with([blind_core])
+        check("Z-377 acquire beside a core whose backend cannot be read is refused (exit 2)",
+              code == 2 and not gl.LOCK.exists(), f"exit {code}")
+        code, out = acquire_with([mock_core, hip_core])
+        refusal = out[out.find("[refused]"):] if "[refused]" in out else ""
+        check("Z-377 acquire beside a mock and a hip core is refused, and the refusal names the hip core only",
+              code == 2 and "5102" in refusal and "5101" not in refusal, refusal[:200])
+        code, out = acquire_with([hip_core], adopt=5102)
+        check("Z-377 --adopt-core still claims one's own hip core (exit 0)", code == 0 and gl.LOCK.exists(), f"exit {code}")
+
+        # The shared mutants: the classifier is the only thing that separates these outcomes, so replacing it must break them.
+        real_holds = gl.holds_no_card
+        try:
+            gl.holds_no_card = lambda job: False                                                   # the old behaviour: every core counts
+            code, out = acquire_with([mock_core])
+            check("Z-377 mutant (every core counts) refuses a mock core, so the grant case bites", code == 2, f"exit {code}")
+            with_rows([mock_core])
+            check("Z-377 mutant (every core counts) puts the guard's line back for a mock core, so the status case bites",
+                  guard_text.search(status_text()) is not None)
+            gl.holds_no_card = lambda job: str(job.get("process", "")).lower().startswith("zethus-core")   # every core is let through
+            code, out = acquire_with([hip_core])
+            check("Z-377 mutant (every core let through) grants beside a hip core, so the refusal case bites", code == 0, f"exit {code}")
+            gl.holds_no_card = lambda job: (str(job.get("process", "")).lower().startswith("zethus-core")
+                                            and gl.core_backend(job) in ("mock", ""))               # unreadable read as mock
+            code, out = acquire_with([blind_core])
+            check("Z-377 mutant (unreadable read as mock) grants beside a blind core, so the unreadable case bites", code == 0, f"exit {code}")
+        finally:
+            gl.holds_no_card = real_holds
         gl.zethus_workloads = lambda: []
         clear_lock()
 
