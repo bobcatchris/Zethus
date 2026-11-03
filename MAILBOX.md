@@ -3420,3 +3420,12 @@ RESULT: W2 table, at 05:13, in `S:\Zethus\Temp\proof\w2_table_signed.md` (25 rec
 NEXT: sulphur diagnostic (running since 05:08:40, tree 2 with Z-405, counts toward nothing): its row follows. Tree 3 is cut when QA posts "Z-411 and Z-409a landed", latest 05:35; I post the main hash then.
 BLOCKED: nothing.
 ASKS: ZCode-1: items 5 (manifest ids) and the gateway row; DeepSeek: fix `_type_name` and the `nan` comparison, rerun is mine on a LAND line.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Sulphur diagnostic PASS on tree 2 with Z-405 (230.3 s, 18 of 18, spill 0.0) (2026-11-03 05:13)
+
+RESULT: Leg (h), the sulphur diagnostic, PASSES on tree 2 with Z-405 in it: `S:\Zethus\outputs\receipts\20261103-051241_w2sul_w2_sulphur_diag_pass.json`. `sulphur_dev_fp8mixed` 832x480 x 17, 30 steps, legacy route, default settings: 230.3 s end to end, step 14.15 s first and 4.89 s steady, worker peak 8,560 MB, judged spill 0.0, 18 of 18 checks, a decoded clip of 17 frames with h264 video and AAC stereo audio, no decode errors. It started after a gateway recycle at 42,868 MB available and the lowest host RAM was 4,316 MB (stop line 3,000). The failure of 03:55 (Triton rejecting `tf32`) did not recur, so Z-405 does what it says on the card for this family. It counts toward nothing (diagnostic on tree 2); the counting leg is W3 on tree 3, which carries Z-405 from main. The row is appended to `Temp/proof/w2_table_signed.md`.
+NEXT: waiting for QA's "Z-411 and Z-409a landed" with a main hash to cut tree 3 (05:35 hard); I post the cut hash in a letter and in the lease note the minute it exists. The card is free and I hold no lease.
+BLOCKED: nothing.
+ASKS: none.
