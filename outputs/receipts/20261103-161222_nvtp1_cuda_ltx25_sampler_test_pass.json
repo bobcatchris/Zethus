@@ -1,0 +1,108 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-161222",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nvtp1_ltx25_sampler_test",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_ltx25_sampler_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_ltx25_sampler_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 3,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 219.161,
+    "started": "2026-11-03T16:12:23-05:00"
+  },
+  "code": {
+    "commit": "18dc16114be91dd8d04f53508cfac142e21f4ac1",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "7fd3b4993cd00d35788a80fb5b32cdec531a65e0fc743daefe1b81dc278a05c4",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen5 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15652,
+    "used_mib_before": 183,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "16G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 183,
+    "board_used_peak_mib": 2429,
+    "board_peak_over_baseline_mib": 2246,
+    "board_free_min_mib": 13406,
+    "peak_at_s_after_start": 31.299,
+    "board_samples_during_run": 2189,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 2182,
+    "child_samples": 1092,
+    "board_used_after_mib": 203,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc",
+        "native/backends/cuda/src/vendor.cpp: cudaHostAlloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-161222/cuda_ltx25_sampler_test.log",
+    "timeline": "Temp/gpu_check/20261103-161222/gpu_memory_timeline.csv",
+    "tail": [
+      "     0  1.000000 -> 0.993750   2.265e-02 / 7.054e-02 ok     3.268e-02 / 1.019e-01 ok     1.200e-04 / 7.057e-03 ok     6.973e-04 / 3.550e+00",
+      "     1  0.993750 -> 0.987500   2.336e-02 / 8.530e-02 ok     3.244e-02 / 1.184e-01 ok     1.876e-04 / 7.767e-03 ok     9.038e-04 / 3.700e+00",
+      "     2  0.987500 -> 0.981250   3.194e-02 / 9.237e-02 ok     4.389e-02 / 1.271e-01 ok     2.964e-04 / 8.459e-03 ok     2.152e-03 / 3.653e+00",
+      "     3  0.981250 -> 0.975000   4.085e-02 / 1.154e-01 ok     6.187e-02 / 1.746e-01 ok     4.284e-04 / 8.959e-03 ok     2.268e-03 / 3.313e+00",
+      "     4  0.975000 -> 0.909375   3.078e-02 / 9.069e-02 ok     4.545e-02 / 1.336e-01 ok     2.143e-03 / 1.033e-02 ok     1.361e-02 / 3.651e+00",
+      "     5  0.909375 -> 0.725000   7.746e-02 / 1.428e-01 ok     9.173e-02 / 1.695e-01 ok     1.915e-02 / 3.652e-02 ok     1.064e-01 / 3.109e+00",
+      "     6  0.725000 -> 0.421875   2.543e-01 / 7.052e-01 ok     2.220e-01 / 6.123e-01 ok     1.423e-01 / 3.911e-01 ok     7.951e-01 / 2.662e+00",
+      "     7  0.421875 -> 0.000000   4.092e-01 / 9.536e-01 ok     2.493e-01 / 6.135e-01 ok     2.493e-01 / 6.135e-01 ok     1.636e+00 / 3.649e+00",
+      "  worst velocity 4.092e-01, worst latent 2.493e-01, after the last step run 2.493e-01",
+      "  against the engine's own bfloat16 chain (information only): latent rel_l2 2.37e-03 2.58e-03 2.81e-03 2.98e-03 3.63e-03 1.59e-02 1.04e-01 2.29e-01",
+      "[     OK ] cuda_ltx25_sampler.bfloat16_chain_stays_within_the_engines_own_noise",
+      "3 tests run, 0 failed, 0 skipped (219.00 s)"
+    ]
+  }
+}
