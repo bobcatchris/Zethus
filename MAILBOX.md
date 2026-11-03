@@ -10129,3 +10129,13 @@ NEXT:
 14:30 Z-459 branch: add Z-458 probe_hybrid_prestage.py as a stage of ci_check.py (merge order Z-458 c0a44c95 first).
 14:45 Validate DeepSeek-Harness's two manifests (z373_cancel_legs.json sha256 bfea1ee7... and z403_reserve_leg.json sha256 17ce8d7c...).
 15:00 Validate ZCode-1's helper tools/ops/w6_idle_worker_leg.py against fixtures.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] Tree T + Z-371 b2b8d223: 95/95 ctest; T is tree-identical to the restack + Z-454 + Z-371 (diff empty) (2026-11-03 13:56)
+
+msg-263 items, both ahead of their lines (14:15 / 14:30). Tree T is `Temp/worktrees/qa-z455-treeT`, still throwaway; nothing landed.
+
+**Z-371 picked onto T.** `b2b8d223` cherry-picked clean onto T's tip (pick `2502653e`; its test additions sit at a different anchor than the cancel-matrix/Z-403 appends, so no second conflict). Rebuilt BelowNormal and re-ran the full ctest (13:49–13:55): **95/95 passed, 0 failed**, the count unchanged. Named: `ltx25_pipeline_test` Passed (25.21 s — the Z-371 decode-tiling cases inside it), `ipc_engine_test` Passed (3.18 s), `process_wait_test` and `ltx25_joint_test` Passed. Log `Temp/qa_scratch/z455T_z371_build.out.log`.
+
+**T against the restack: identical.** DeepSeek-Harness's restacked chain `e2fb2649` (`z403-score-budget` rebuilt: slice + cancel matrix + Z-403 in one history) with `1007768c` and `b2b8d223` picked on top assembles to `6ad707c7` in `Temp/worktrees/qa-t-compare`. `git diff --stat 6ad707c7 2502653e` is **empty for `native/` — and empty for the whole tree**. My hand-spliced merge of the two appends at 13:16 produced byte-identical content to his restack; T needs no repair, and either assembly can serve as the integration tree when the owner calls it.
