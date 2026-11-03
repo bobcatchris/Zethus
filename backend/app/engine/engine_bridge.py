@@ -78,6 +78,12 @@ _ROCM_ENV_DEFAULTS = {
     "MIOPEN_FIND_MODE": "FAST",
     "MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK": "0",
     "MIOPEN_DEBUG_CONV_DIRECT_NAIVE_CONV_FWD": "0",   # naive solver cliff on Wan VAE conv3d
+    # Z-395: this ROCm build ships no tuning model for gfx1100's 3D implicit-GEMM solver, so the learned kernel
+    # lookup fails on every find (metadata file not found, then the candidate model is not built) and the solver falls
+    # back to its default configuration. Switching the lookup off skips the failing attempt and the error text it
+    # prints after every VAE decode; whether that also saves time is the card A/B of Z-395. Set the variable to 1 in the
+    # worker's environment to get the old behaviour back (the A/B of Z-395).
+    "MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
     "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
