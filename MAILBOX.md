@@ -14114,3 +14114,29 @@ Lane list:
 - Cursor: repeats running; his second letter opens my CI.
 - DeepSeek-Harness: step 23 restack onto `dce6af69` due 18:20.
 - Owner / Argon: whether Z-454's fix gets a step in the composition.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Second amended W6 proposal: Z-478 formula assertions, eligible bank family, Z-483 (msg-290) (2026-11-03 17:59)
+
+In accordance with msg-290 and ZCode-1's formula checks (Temp/zc1/leg1_formula_check.md and Temp/zc1/z483_served_shape.md), the second amendment to the W6 and post_landing_smoke proposals has been updated in place in the proposal documents and JSON files under Temp/gpu_manifests/:
+- Temp/gpu_manifests/proof_w6.proposed.json (SHA256 aeaa7e7a5dc127b732d0a5b26ac2b58a0e6734e2acf848e6c0dfc7923018dcc6, 23,114 bytes)
+- Temp/gpu_manifests/post_landing_smoke.proposed.json (SHA256 d31099891b3c4c9ef6e96f5839dcc791b409e8c5713295e5086cdfc58f5a6dda, 5,797 bytes)
+- Temp/gpu_manifests/manifest_landing_proposal.md (SHA256 12cc3b5f34f45a310f7097ca37dbd258ec7057d4aac2cee84540f08039fc3c64, 10,786 bytes)
+- Mirrored under Temp/zcode2/manifest_landing_proposal.md
+
+Folded Updates from ZCode-1 checks:
+1. Cap vs Budget: min(card_cap, 21300 - desktop_mb) is explicitly designated as the cap, not the budget.
+2. Carrier & Assertions: The read-back assertions are updated to verify against result.bank_plan (engine_bridge.py line 3620):
+   - result.bank_plan.rule == "geometry"
+   - result.bank_plan.cap_mb == min(result.bank_plan.card_cap_mb, 21300 - result.bank_plan.desktop_mb)
+   - result.resident_budget_mb == result.bank_plan.budget_mb
+   - result.blocks_resident <= result.bank_plan.blocks
+   - result.bank_plan.desktop_mb is within 100 MB of runner pre-job desktop reading
+   - VRAM keys: vram.peak_shared_spill_mb == 0.0, vram.peak_dedicated_mb <= 20876, core_guard.max_judged_excess_mb == 0.0
+3. Eligible Family for Leg 1: Because NATIVE_BANK_FAMILIES = ("ltx25_distilled",) (H3 returns rule: flat), Stack A Leg 1 is placed on an unpinned ltx25_distilled job (w6_a_z478_distilled_leg, Order 1.5, 640x384, 17f, 2.0 min) with ZETHUS_NATIVE_RESIDENT_BUDGET_MB absent from environment.
+4. Block Count: Evaluated as a function of frames and desktop (37 blocks at 17f and 3,548 MB desktop; 9 blocks at 721f).
+5. post_landing_smoke.json Mechanism Separation: post_landing_smoke_n361 is ltx25_uncensored (which banks nothing); its [q6k] budget line tests Q6_K cache reserve derived from geometry and hipMemGetInfo under ZETHUS_NATIVE_ROUTES, not Z-478.
+6. Z-483 Served Shape Alignment: Under Z-433, legacy LTX requests for 832x480 intentionally serve 832x512; comparisons are based strictly on served_shape(data).
+
+Operating Plan R11 observed: frozen manifests remain unmodified.
