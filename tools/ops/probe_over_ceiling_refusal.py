@@ -10,8 +10,9 @@ What this proves (hygiene only: the gateway's door with a stand-in worker handsh
      refuses), and nothing was queued (no command, no active job, no worker asked for)
   B  the refusal is only where a receipt is cited: another geometry (832x480), a frames value of 0 or none, and a family that renders
      a single image are not refused; with an empty table (receipts absent in this tree) nothing is refused
-  C  parity: GET /api/v1/limits at 832x512 answers the same ceiling and names the same receipt as the 422
-  D  seven mutants turn it red: the refusal removed (A fails), an off-by-one refusal that turns 721 away (A fails), a refusal that
+  C  parity: GET /api/v1/limits at 832x512 answers the same ceiling and names the same receipt as the 422, and its reason says only what was
+     measured ("no longer clip has a receipt at this size", no claim about the core)
+  D  nine mutants turn it red (the last two on the readout's words): the refusal removed (A fails), an off-by-one refusal that turns 721 away (A fails), a refusal that
      ignores the geometry (B fails), a text that claims the core refuses (A fails), a text that cites no receipt (A fails), a refusal that drops the frames
      comparison (A fails), a refusal that stands without a receipt in the table (B fails)
   E  the gateway stays torch-free
@@ -121,6 +122,12 @@ def main() -> int:
     gateway._MEASURED_AVAILABLE = dict(TABLE)
     lim = client.get("/api/v1/limits", params={"model_id": ltx, "width": 832, "height": 512}).json()
     r = post(ltx, "832x512", 729)
+
+    def readout_in_measured_words(reason: str) -> bool:
+        return "no longer clip has a receipt at this size" in reason and "core" not in reason
+
+    check("C. the /api/v1/limits readout says only what was measured (the same words as the 422, no claim about the core)",
+          readout_in_measured_words(lim.get("reason", "")), lim.get("reason", ""))
     check("C. /api/v1/limits and the 422 name the same ceiling and the same receipt",
           lim.get("max_frames") == 721 and RECEIPT in lim.get("reason", "") and r.status_code == 422 and RECEIPT in r.text and "721" in r.text,
           f"limits max_frames={lim.get('max_frames')} source={lim.get('source')}; 422 text {r.text[:120]}")
@@ -179,6 +186,11 @@ def main() -> int:
             raise gateway.HTTPException(status_code=422, detail=f"frames: {frames} is above 721 at 832x512")
 
     mutant("refuses when the receipt is missing", refuses_without_receipt, section_b, "the empty table still refuses 729")
+
+    old_readout = ("the largest clip with a receipt at 832x512 is 721 frames (" + RECEIPT + "); beyond it the decode is refused by the core")
+    check("D. MUTANT [the readout still claims the core refuses] turns the C readout check red", not readout_in_measured_words(old_readout))
+    check("D. MUTANT [the readout drops the measured sentence] turns the C readout check red",
+          not readout_in_measured_words("the largest clip with a receipt at 832x512 is 721 frames (" + RECEIPT + ")"))
     gateway._MEASURED_AVAILABLE = real_table
 
     check("E. the gateway stayed torch-free", "torch" not in sys.modules, "torch in sys.modules" if "torch" in sys.modules else "")

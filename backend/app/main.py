@@ -1124,7 +1124,7 @@ def api_limits(model_id: str, width: int, height: int):
         if family.startswith(prefix) and w == width and h == height:
             return {"family": family, "width": width, "height": height, "max_frames": int(frames),
                     "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
-                               f"frames ({receipt}); beyond it the decode is refused by the core"),
+                               f"frames ({receipt}); no longer clip has a receipt at this size"),
                     "source": "measured",
                     "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
                     "snapped": snapped}
