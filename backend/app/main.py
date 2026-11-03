@@ -1602,7 +1602,9 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
         }
     except (RuntimeError, asyncio.TimeoutError) as exc:
         state.cmd_q.put({"cmd": "cancel", "job_id": job_id})
-        stage = (state.hub.job_progress(job_id) or {}).get("stage") or "no stage reported"
+        # Z-463: the last stage the job NAMED (`stages[-1]`), not its last event: a worker that dies or a job that is cancelled ends on a terminal
+        # event that names no stage, and the hub's progress record then reads 'job_failed'. `last_stage` on a 200 stays as it was (Argon's ruling).
+        stage = (state.hub.job_stages(job_id) or [None])[-1] or (state.hub.job_progress(job_id) or {}).get("stage") or "no stage reported"
         raise HTTPException(status_code=504,
                             detail=f"Prompt enhancement did not finish: {exc} (last stage: {stage})")
     except Exception as exc:
