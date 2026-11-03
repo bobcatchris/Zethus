@@ -109,16 +109,18 @@ def judge(ctx: GateContext) -> dict:
     ))
 
     # 4. Runnable checkpoints populated
+    runnable_models = [m for m in models if m.get("runnable")]
+    model_fams = {m.get("engine_family") for m in models if m.get("engine_family")}
     runnable_ckpts = [m for m in models if m.get("runnable") and m.get("role") == "checkpoint"]
     runnable_fams = {m.get("engine_family") for m in runnable_ckpts if m.get("engine_family")}
     ok_runnable = len(runnable_ckpts) > 0 and len(runnable_fams) >= 4
     criteria.append(Criterion(
         "Runnable checkpoints populated across runnable families",
         "runnable checkpoints > 0 across >= 4 families",
-        f"{len(runnable_ckpts)} checkpoints across {len(runnable_fams)} families",
+        f"{len(runnable_models)} runnable models ({len(runnable_ckpts)} base checkpoints across {len(runnable_fams)} families)",
         "GREEN" if ok_runnable else "RED",
         r.filename,
-        f"Runnable families: {sorted(list(runnable_fams))[:6]}"
+        f"Runnable families: {sorted(list(runnable_fams))[:6]}",
     ))
 
     verdict = compute_gate_verdict(criteria)
@@ -126,7 +128,11 @@ def judge(ctx: GateContext) -> dict:
     nrs = [c.name for c in criteria if c.verdict == "NO RECEIPT"]
 
     if verdict == "GREEN":
-        detail = f"G2 GREEN: Census verified by content: {fam_count} families, {model_count} models ({len(runnable_ckpts)} runnable checkpoints)"
+        detail = (
+            f"G2 GREEN: Census verified by content: {model_count} models, {len(runnable_models)} flagged runnable, "
+            f"{len(not_runnable)} not (all explained), {len(model_fams)} engine families among models, "
+            f"{fam_count} registered families (the {len(runnable_ckpts)} runnable checkpoints count distinct base family checkpoints)"
+        )
     elif reds:
         detail = f"G2 RED: failing criteria: {reds}"
     else:
