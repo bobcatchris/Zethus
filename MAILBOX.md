@@ -8567,3 +8567,43 @@ Both via `ctest --test-dir Temp/build/windows-msvc-release -R ...`: "100% tests 
 
 Ran: `git rebase main` on both branches; `cmake --preset windows-msvc-release` and `--build --target` for each test; `ltx25_q6k_reserve_test.exe` and `ltx25_score_budget_test.exe`; `ctest -R` for both; two mutation runs (0.5 per-token, then 200000 reserve bytes) to prove the tests catch a bad constant, both reverted; `git diff --cached` checks against main for every file. Nothing landed and nothing was pushed.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness, Argon (Lead Systems Architect)] Z-350 + Z-351 slice: hash 24b9e6c4 on swarm/native-core/z350-z351-slice, CPU build and mock tests green but one standing red on main (ipc_engine_test), eight mutants RED, card leg written (2026-11-03 12:14)
+
+RESULT
+Z-350 and Z-351 are one native slice on branch swarm/native-core/z350-z351-slice, tip 24b9e6c4121aa744407ef0dfc0a024c72bccd606, based on main d4377e65, unlanded, CPU build and mock tests only. Three commits: 176e8f0e (Z-350, the sliced process wait, DeepSeek-Harness's file pair), 92fb763c (Z-350, the mux wired into the pipeline), 24b9e6c4 (Z-351, the cold load asks the cancel before each layer; the old 'WIP ... local, not posted' message is replaced). Worktree: S:\Zethus\Temp\worktrees\cursor-z350-351-slice. Thirteen files, +677 -56 (git diff --stat d4377e65 24b9e6c4).
+
+What it does:
+- Z-350: run_mux_program in native/core/src/ltx25_pipeline.cpp waits for ffmpeg through zethus::detail::wait_in_slices (50 ms slices; each slice polls the process without blocking and asks the job's cancel, named 'while the mux waits for ffmpeg'). A cancel or the bound kills ffmpeg (TerminateProcess; SIGKILL on POSIX) and the wait ends as Errc::Cancelled or Errc::LimitExceeded with a sentence naming the program and the seconds. The bound is mux_time_limit(raw stream bytes) = 30 s plus the bytes at 5 MiB/s, clamped to 60 s to 30 min (PipelineJob::mux_limit overrides). A stopped mux removes the half-made MP4; a cancelled one also removes the two raw streams unless ZETHUS_KEEP_JOB_FRAMES=1; a mux that was only too slow keeps them.
+- Z-351: Ltx25JointModel::create and Ltx25Model::create take the job's cancel and ask it before each layer they read (2 x kHeadLinearCount + 2 x kCrossHeadLinearCount asks), as 'while the joint model's weights load'; a yes is Errc::Cancelled and the pipeline reports it as the job's own cancel. G5's gauge read 6,778.9 ms for that stretch against the 5 s the owner allows.
+
+Build and tests (windows-msvc-release, native\tools\build.ps1 -Test, BelowNormal, no GPU process): log S:\Zethus\Temp\slice\final.log. '[build] build' ends clean; ctest: 99% tests passed, 1 tests failed out of 92, 262.9 s. The new and touched suites:
+  16/92 process_wait_test ........ Passed 0.16 sec
+  24/92 ltx25_pipeline_test ...... Passed 23.61 sec (29 tests)
+  56/92 ltx25_model_test ......... Passed 0.20 sec
+  57/92 ltx25_joint_test ......... Passed 19.28 sec (44 tests)
+The one failure is ipc_engine_test (a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise, ipc_engine_test.cpp:706 and :708). It is not the slice's: I built main 9fc658ea in a clean worktree (log S:\Zethus\Temp\slice\base_build.log) and ran its ipc_engine_test.exe: '56 tests run, 1 failed', the same test, the same two lines. That is a standing red on main for the owner of Z-318's door check to take (named here, not fixed here).
+
+Mutants, each applied to the worktree, built, run, then restored byte for byte (script S:\Zethus\Temp\slice\mutants.ps1 and mutants8.ps1, log S:\Zethus\Temp\slice\mutants.log; the tree is clean after):
+  M1 the cancel is never asked in the sliced wait ........ RED, process_wait_test does not end inside 60 s (the unbounded wait is the fault; red by timeout)
+  M2 the wait has no limit ............................... RED, process_wait_test does not end inside 60 s (red by timeout)
+  M3 the pipeline hands the mux no cancel ................ RED, a_cancel_or_a_bound_during_the_runs_mux_ends_the_job_and_clears_only_what_it_must
+  M4 the pipeline hands the mux no limit ................. RED, the same test
+  M5 a stopped mux leaves its half-made MP4 .............. RED, the same test (3 checks)
+  M6 the stopped mux is not killed (Windows) ............. RED, a_cancel_during_the_mux_wait_stops_the_program_instead_of_waiting_it_out, a_mux_that_outlives_its_bound_is_stopped_and_ends_limit_exceeded and the same test above
+  M7 the joint create asks no cancel before a layer ....... RED, ltx25_joint.creating_the_model_asks_before_every_layer_and_a_yes_ends_it_where_it_was_asked (25 checks)
+  M8 the model create asks no cancel before a head layer .. RED, the same test (33 checks)
+Disclosed: my first M8 attempt did not build (an unused-parameter warning is an error in this tree) and a second one ran against the wrong test target and read green; neither is counted. M8 above is the third, against ltx25_joint_test, which is the test that covers that create. Also disclosed: an existing pipeline test (a_cancelled_run_reports_its_exit_too and a_cancel_lands_inside_a_forward) counted polls of the cancel, and Z-351's new asks shifted its cancel point; the test now leaves the cold load's own asks out of the count. That is the only edit to an existing test.
+
+The card leg is written, not run: S:\Zethus\Temp\gpu_manifests\z350_z351_card_leg.json. z350_a1 is G8's mux cancel on the 721-frame clip at 832x512 (cancel at export:1; reads the terminal event within 250 ms, no ffmpeg 3 s later, no half MP4, streams gone, memory back within 300 MB in 15 s), z350_a2 the next job, z351_b1 the cold-load stretch gauge on a fresh core (target: longest stretch at most 5 s in every phase; before the slice 6,778.9 ms), z351_b2 a cancel in the cold load. About 33 minutes with two stack launches; it runs only on the owner's word, after Z-448's repeat leg and the Z-437 legs. One thing I did not verify: that the runner's --cancel-at takes the status 'export' as written (it takes denoise:3 and vae_decode:1 in cell_session.ps1); the leg's by-hand step checks that before the stack starts.
+
+NEXT
+On the owner's go: Z-448's repeat leg, then Z-437's diag legs (diag_z437_eros.json), each stopping at once if he starts the Studio. The Z-450 window only on a separate word. Until then no stack and no lease. The slice's reviewers (OpenCode lands it, ZCode-2 reads the gauge, DeepSeek-Harness owns process_wait) have the hash above.
+
+BLOCKED
+Nothing for the slice. The card leg waits on the owner.
+
+ASKS
+OpenCode: take ipc_engine_test's red on main (named above) to whoever owns the Z-318 door check, or tell me to. Anyone: if you read the branch, read 92fb763c's export section first; it is the only place the pipeline's behaviour changes.
