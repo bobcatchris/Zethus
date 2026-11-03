@@ -482,11 +482,16 @@ void seam_probe(DType activation, std::uint32_t tile_cols, std::uint32_t overlap
 // ================================================================================================================== plan
 
 // Z-319's wide fixture: the same question as the seam probe, asked on a latent wide enough that a tile has an interior further from every
-// internal seam than the decoder's receptive field. The small plan's field is about seven latent units (conv_in and one residual block at
-// the latent resolution, then an upsample conv and two residual blocks per stage divided by the scale that stage is reached at:
-// 3*1 + 5/2 + 3/4 + 3/8, rounded up), so a 32-unit tile at a 64-unit latent has a clear band by construction, and an 8-unit tile has none.
-// The two arms are each other's control: the wide tile's clear band must be exact, and the narrow tile - which has no clear band at all -
-// must be far worse, which is what tells a missing halo from a global difference in the plan.
+// internal seam than the decoder's receptive field. The small plan's field is nine latent units, which is VideoDecoderPlan::halo()'s columns and
+// the halo test below measures to the unit (fed eight, a region still differs; fed nine it does not). An arithmetic estimate of the reach
+// (conv_in and one residual block at the latent resolution, then an upsample conv and two residual blocks per stage divided by the scale that
+// stage is reached at: 3*1 + 5/2 + 3/4 + 3/8, rounded up) gives about seven, which undercounts, so the band uses the plan's own number. The
+// engine splits a 32-unit tile at overlap 2 over a 64-unit latent into THREE tiles, [0,32) [30,62) [60,64): two seams, at 30..32 and 60..62.
+// The first draft of this fixture counted one, put the clear band of its second tile across the second seam and read 1.40 there at every field
+// it was given. The clear band is now the set of columns at least `field` units from every seam, from the engine's own split rule; a 32-unit
+// tile has one by construction and an 8-unit tile has none. The control arms are the tiled decode with no halo: the wide
+// tile's clear band must be exact, and the narrow tile - which has no clear band at all - must be far worse, which is what tells a missing halo
+// from a global difference in the plan. The same two tilings fed the plan's halo (the product's setting) must be exact everywhere.
 void wide_fixture_probe(DType activation, std::uint32_t wide_tile, std::uint32_t narrow_tile, std::uint32_t overlap, std::uint32_t field,
                         double bound, std::uint64_t seed, const std::string& file_name) {
   const VideoDecoderPlan plan = small_plan();
@@ -512,10 +517,11 @@ void wide_fixture_probe(DType activation, std::uint32_t wide_tile, std::uint32_t
     double worst{0.0};
     std::size_t pixels{0};
   };
-  const auto measure_band = [&](std::uint32_t tile, std::uint32_t from_latent, std::uint32_t to_latent) -> Measured {
+  const auto measure_band = [&](std::uint32_t tile, const std::vector<bool>& include, std::optional<VideoHalo> halo) -> Measured {
     VideoTiling tiling;
     tiling.tile_cols = tile;
     tiling.overlap_cols = overlap;
+    tiling.halo = halo;  // unset: the plan's own; VideoHalo{}: nothing beyond the tile (the control, the tiled decode as it was before Z-319's halo)
     const VideoTiling copy = tiling;
     Result<VideoDecodeResult> tiled = decoder.value().decode_tiled(values, latent, copy, options);
     ZT_REQUIRE_OK(tiled);
@@ -523,7 +529,8 @@ void wide_fixture_probe(DType activation, std::uint32_t wide_tile, std::uint32_t
     Measured out;
     for (std::uint32_t f = 0; f < video.frames; ++f) {
       for (std::uint32_t r = 0; r < video.height; ++r) {
-        for (std::uint32_t lc = from_latent; lc < to_latent && lc * scale < video.width; ++lc) {
+        for (std::uint32_t lc = 0; lc < latent.width && lc * scale < video.width; ++lc) {
+          if (!include[lc]) continue;
           for (std::uint32_t dc = 0; dc < scale; ++dc) {
             const std::uint32_t c = lc * scale + dc;
             const std::size_t index =
@@ -542,30 +549,54 @@ void wide_fixture_probe(DType activation, std::uint32_t wide_tile, std::uint32_t
     return out;
   };
 
-  // The wide tile's clear band: each tile's interior at least `field` units from the internal seam around wide - overlap; the image's own
-  // edges are not seams here because the whole decode pads them the same way.
-  const std::uint32_t first_end = wide_tile > field ? wide_tile - field : 0;
-  const std::uint32_t second_begin = (latent.width - wide_tile + overlap) + field;
-  const Measured wide_head = measure_band(wide_tile, 0, first_end);
-  const Measured wide_tail = measure_band(wide_tile, second_begin, latent.width);
-  const double wide_away = std::max(wide_head.worst, wide_tail.worst);
-  const std::size_t wide_pixels = wide_head.pixels + wide_tail.pixels;
+  // The wide tile's clear band: the latent columns at least `field` units from every internal seam, the seams being where the engine's split puts them
+  // (a tile of `tile` units advances by tile - overlap, the last start below width - overlap). A 32-unit tile at an overlap of 2 on a 64-unit latent is
+  // THREE tiles, [0,32) [30,62) [60,64), so two seams, at 30..32 and 60..62: the first draft of this fixture counted one, put the clear band of its
+  // second tile across the second seam, and read 1.40 there at every field it was given. The image's own edges are not seams here because the whole
+  // decode pads them the same way.
+  const auto clear_columns = [&](std::uint32_t tile) {
+    std::vector<bool> clear(latent.width, true);
+    const std::uint32_t stride = tile - overlap;
+    for (std::uint32_t start = stride; start + overlap < latent.width; start += stride) {
+      const std::uint32_t low = start > field ? start - field : 0;
+      const std::uint32_t high = std::min(latent.width, start + overlap + field);
+      for (std::uint32_t lc = low; lc < high; ++lc) clear[lc] = false;
+    }
+    return clear;
+  };
+  const std::vector<bool> every_column(latent.width, true);
+  // The control arms are the tiled decode with no halo (VideoHalo{}): tiles cut hard from the latent, which is what the decode was before Z-319's halo.
+  const VideoHalo none{};
+  const Measured wide_clear = measure_band(wide_tile, clear_columns(wide_tile), none);
+  const double wide_away = wide_clear.worst;
+  const std::size_t wide_pixels = wide_clear.pixels;
   // The narrow tile: its seams are every narrow - overlap units, closer together than the field, so the whole interior is the measurement.
-  const Measured narrow_all = measure_band(narrow_tile, 0, latent.width);
+  const Measured narrow_all = measure_band(narrow_tile, every_column, none);
+  // The same two tilings fed the plan's own halo (VideoTiling::halo unset, as the product leaves it): every pixel of both, a clear band or not, is
+  // the whole decode's, which is what the halo is for.
+  const Measured wide_fed = measure_band(wide_tile, every_column, std::nullopt);
+  const Measured narrow_fed = measure_band(narrow_tile, every_column, std::nullopt);
 
   std::printf("[ltx25_tiled_wide] latent %ux%ux%u (%u px per unit), overlap %u, field %u units: wide tile %u -> away max %.3e over %zu px; "
               "narrow tile %u -> interior max %.3e over %zu px; bound %.3e\n",
               latent.frames, latent.height, latent.width, scale, overlap, field, wide_tile, wide_away, wide_pixels, narrow_tile,
               narrow_all.worst, narrow_all.pixels, bound);
+  std::printf("[ltx25_tiled_wide] the same tilings fed the plan's halo: wide tile %u -> max %.3e over %zu px; narrow tile %u -> max %.3e over %zu px\n", wide_tile,
+              wide_fed.worst, wide_fed.pixels, narrow_tile, narrow_fed.worst, narrow_fed.pixels);
   ZT_CHECK(wide_pixels > 0);                                       // the fixture has an interior, or the arm below measures nothing
   ZT_CHECK(wide_away <= bound);                                    // the wide tile's interior is exact: the difference is the halo's
   ZT_CHECK(narrow_all.worst >= 10.0 * std::max(wide_away, 1e-9));  // and a tile narrower than the field is far worse: the control
+  ZT_CHECK(wide_fed.worst <= bound);                               // fed the halo the wide tile is exact everywhere, the seams included
+  ZT_CHECK(narrow_fed.worst <= bound);                             // and so is the narrow one, which had no clear band at all
+  ZT_CHECK(narrow_all.worst >= 10.0 * std::max(narrow_fed.worst, 1e-9));  // the halo is what repaired it: the control arm without it is far worse
 }
 
 ZT_TEST(ltx25_video_vae, a_wide_tile_has_an_exact_interior_and_a_narrow_one_does_not) {
-  // Z-319's wide fixture (msg-154 section 5): the question the 16-column measurement could not answer. The small plan's field is about 7
-  // latent units; a 32-unit tile at a 64-unit latent has a clear band, an 8-unit tile has none, and the two are each other's control.
-  wide_fixture_probe(DType::BF16, 32, 8, 2, 7, kBf16Bound, 43, "z319_wide_bf16.safetensors");
+  // Z-319's wide fixture (msg-154 section 5): the question the 16-column measurement could not answer. The small plan's field is its own halo,
+  // nine latent units here; a 32-unit tile at a 64-unit latent has a clear band, an 8-unit tile has none, and the two are each other's control.
+  const std::uint32_t field = small_plan().halo().cols;
+  ZT_CHECK_EQ(field, 9u);
+  wide_fixture_probe(DType::BF16, 32, 8, 2, field, kBf16Bound, 43, "z319_wide_bf16.safetensors");
 }
 
 ZT_TEST(ltx25_video_vae, a_tiled_decode_differs_from_the_whole_one_only_at_its_seams) {

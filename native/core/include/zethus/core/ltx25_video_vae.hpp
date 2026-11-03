@@ -210,6 +210,10 @@ struct VideoTiling {
   std::uint32_t overlap_rows{0};
   std::uint32_t tile_cols{0};
   std::uint32_t overlap_cols{0};
+  // The halo each tile is fed (Z-319). Unset, which is what every caller in the product leaves it and what plan_tiled_decode returns: the plan's own
+  // (VideoDecoderPlan::halo). A probe sets another to measure what a missing halo costs (the wide fixture's control arm) or what a smaller one buys; the
+  // gateway never does, and a tiling that sets less than the plan's halo decodes tile regions that differ from the whole decode's at their edges.
+  std::optional<VideoHalo> halo;
 };
 
 // ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)
@@ -230,9 +234,11 @@ struct DecodeChoice {
 // `check_decode_geometry`, found by halving one axis at a time - the columns first, then the rows, then the frames - and `overlap` latent
 // units at each seam. An axis shorter than twice the halo is not helped by a cut (a tile's fed slice is the whole axis, and fails alike), so
 // at the sizes the chooser is asked about the frames, the long axis, are what it ends up cutting. The bytes a tile's peak costs are judged
-// against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32.
+// against `peak_limit_bytes` as well (0: no bound), 4 bytes to an element as the decoder's activations are f32. `halo` is for a probe that asks what
+// the chooser said before the halo existed (VideoHalo{} feeds nothing beyond a tile): unset, the plan's own halo is used and the tiling returned
+// leaves VideoTiling::halo unset; given, the search and the tiling it returns both use it.
 DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap = 2,
-                               std::uint64_t peak_limit_bytes = 0);
+                               std::uint64_t peak_limit_bytes = 0, std::optional<VideoHalo> halo = std::nullopt);
 
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width

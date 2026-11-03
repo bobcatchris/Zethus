@@ -106,8 +106,25 @@ ZT_TEST(ltx25_tiled_decode, the_four_refused_pairs_are_tiled_in_time_and_every_f
     ZT_CHECK(choice.whole_peak > kLimit);                        // the whole decode is exactly what cannot run
     ZT_CHECK(choice.tile_peak <= kLimit);                        // every tile, as it is fed, is inside the operations' index
     ZT_CHECK(choice.tile_peak < choice.whole_peak);              // and the tiling is what bought that
-    ZT_CHECK(choice.tiles >= 2);
+    ZT_CHECK_EQ(choice.tiles, 3u);                               // with the halo: 3 tiles, so 2 seams
+    // Without the halo (VideoHalo{}: the chooser as it was before Z-319's halo) the smallest tiling that fits halves the columns, and the engine's own
+    // split of a halved axis at an overlap of 2 is three tiles, not two (a tile of ceil(L/2) units advances by tile - overlap, so two do not reach L):
+    // 3 tiles, 2 seams, the same count as with the halo. ZCode-2's table (17:40) counted the halving as 2 tiles and 1 seam; the engine's split is the
+    // count that counts. What the halo changes is the axis (the columns before, the frames now) and the work, not the number of seams.
+    const DecodeChoice bare = plan_tiled_decode(plan, latent, 2, 0, VideoHalo{});
+    ZT_CHECK(bare.fits);
+    ZT_CHECK(bare.tiling.has_value());
+    ZT_CHECK_EQ(bare.tiles, 3u);
+    if (bare.tiling) {
+      std::printf("[ltx25_tiled_decode] %s without the halo: %u tiles cut in columns (tile %u), worst %.3f G elements\n", pair.name, bare.tiles,
+                  bare.tiling->tile_cols, static_cast<double>(bare.tile_peak) / 1e9);
+      ZT_CHECK(bare.tiling->tile_cols != 0);
+      ZT_CHECK(bare.tiling->tile_rows == 0);
+      ZT_CHECK(bare.tiling->tile_frames == 0);
+      ZT_CHECK(bare.tiling->halo.has_value());                   // the tiling carries the halo it was planned with, so a decode of it agrees
+    }
     if (choice.tiling) {
+      ZT_CHECK(!choice.tiling->halo.has_value());                // the product's own leaves it unset: the plan's halo is read at the decode
       // A tile fed sixteen latent units beyond itself on each side is as wide as the whole axis when the axis has 26 columns or 26 rows
       // (the widest these pairs make is 26), so no spatial cut changes what is held: it is the frames, the long axis, that are cut.
       ZT_CHECK(choice.tiling->tile_frames != 0);

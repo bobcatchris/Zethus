@@ -152,7 +152,8 @@ FedTile fed_tile(const AxisIntervals& frames, std::size_t fi, const AxisInterval
 // row count (the expensive axis of a row-major step tensor) alone. What a tile costs is what it is fed: its own slice and the halo the plan's
 // convolutions reach (VideoDecoderPlan::halo) on every side that has a neighbour, so an axis not much longer than twice the halo gains little from
 // a cut and the search goes on to the next. Nothing here touches a device or the weights.
-DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes) {
+DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent, std::uint32_t overlap, std::uint64_t peak_limit_bytes,
+                               std::optional<VideoHalo> halo_override) {
   DecodeChoice choice;
   choice.whole_peak = plan.peak_elements(latent);
   const auto under = [peak_limit_bytes](std::uint64_t peak) {
@@ -164,7 +165,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
 
   // A tiled decode reports no stages and no step times, and time composes only when one latent frame decodes to one frame.
   const bool time_tiles = plan.output_extent(VideoExtent{1, 1, 1}).frames == 1;
-  const VideoHalo halo = plan.halo();
+  const VideoHalo halo = halo_override.value_or(plan.halo());
 
   const auto worst_tile = [&](const VideoTiling& tiling) -> std::optional<std::pair<std::uint64_t, std::uint32_t>> {
     const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(latent.frames, tiling.tile_frames, tiling.overlap_frames)
@@ -196,6 +197,7 @@ DecodeChoice plan_tiled_decode(const VideoDecoderPlan& plan, VideoExtent latent,
       const std::uint32_t size = ceil_div(length, split);
       if (size >= length) continue;
       VideoTiling tiling;
+      tiling.halo = halo_override;  // unset in the product: the decode then reads the plan's own halo, the one this search used
       const std::uint32_t seam = std::min(overlap, size - 1);
       if (axis == 0) {
         tiling.tile_cols = size;
@@ -630,7 +632,7 @@ struct VideoDecoder::Impl {
 
     // Every tile, as it is fed (its slice and the halo around it, VideoDecoderPlan::halo), must fit before anything runs: the tiling exists to keep the
     // largest tensor under the operations' index.
-    const VideoHalo halo = plan.halo();
+    const VideoHalo halo = tiling.halo.value_or(plan.halo());
     for (std::size_t fi = 0; fi < frames.size(); ++fi) {
       for (std::size_t ri = 0; ri < rows.size(); ++ri) {
         for (std::size_t ci = 0; ci < cols.size(); ++ci) {
