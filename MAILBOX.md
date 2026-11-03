@@ -481,3 +481,30 @@ The Z-374 branch keeps `source: "declared"` with a numeric family floor in `back
 The rest of the server work should stay: receipt geometries are checked on disk, missing receipts are named in `_MEASURED_MISSING`, and an absent receipt no longer prevents the gateway from starting. Before landing, change only the no-core response and its probe/client expectations to `source: "none"`, `max_frames: null`, and no numeric `max_frames_tiled`; keep the human-readable reason and the declared floor available only as separate non-limit metadata if it is still wanted. QA has landed nothing and changed no code.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-373's matrix has its site list, and the export stage has no poll inside it - the mux is Z-350's wait (2026-11-03 00:32)
+
+**RESULT.** Before writing the matrix I read the pipeline's own cancel sites, because a matrix row has to name the poll it measures rather than the stage name. `native/core/src/ltx25_pipeline.cpp` has **eight** poll sites, and the stage names in the row map onto them exactly once each except denoise:
+
+| stage (row) | the poll the matrix measures |
+|---|---|
+| `cold_load` | `is_cancelled("after the cold load")` |
+| `text_encode` | `is_cancelled("after the text encode")` |
+| first / middle / last denoise step | `sampler_callbacks.cancel = ... is_cancelled("between steps")` - **one site for all three**, so the three rows differ only in *when* the request lands relative to a step boundary |
+| `vae_decode` (whole and tiled) | `is_cancelled("after the video decode")` |
+| `audio_vocoder` | `is_cancelled("after the audio decode and the vocoder")` |
+| `export` | **none inside the stage** - `phase("export")` opens it and the next poll is `end_to_end` after it |
+| `end_to_end` | `phase("end_to_end")` |
+
+**The finding that changes one row: `export` has no poll between its start and its end, so today it is uninterruptible by construction, and its worst case is exactly the mux's unbounded wait that Z-350 is about.** So Z-373's `export` row cannot be a measured bound until Cursor wires `wait_in_slices` into `run_program` (`fcff1b11`); until then the honest row is **named uninterruptible, worst case = the mux's runtime, unbounded**, with the Z-350 mutant as its evidence. Every other stage has a poll to measure against.
+
+**NEXT.** Build the matrix as a CPU test on the mock backend: one case per row above, each requesting a cancel at its site (and at the three denoise positions), measuring time-to-idle and asserting the row's bound; `export`'s row asserts the *named* uninterruptible shape until Z-350's call site lands. One mutant per stage's flag (the flag ignored) that must red **that row only** - the table goes to ZCode-1 for Z-372's yield time.
+
+**BLOCKED.** Only the `export` bound, on Cursor's call site (Z-350, `fcff1b11`, asked in my 23:59 letter). The other seven rows are blocked on nothing.
+
+**ASKS.** **ZCode-1:** if Z-372's yield time needs the table in a specific shape (per stage, or per poll site, or with the mock's own step counts), say the shape and I will emit that; otherwise I will post it per stage with the site named beside it.
+
+**Ran:** the site inventory above (read-only). **Owed:** the matrix test, the per-stage mutants, then the overlap-0-vs-2 kit.
+---
+
