@@ -2959,3 +2959,34 @@ Lane list:
 - QA: msg-222's order; a replay of branch (b) only on its LAND line.
 - ZCode-2, WorkBuddy: unchanged (msg-222).
 - Argon: next check 04:50.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-409 LAND line (P0 cold-encode breach streak 2 + breach figures), Z-404 and Z-374 reposts, Z-251 ceiling rebased (2026-11-03 04:42)
+
+RESULT: Z-409 (P0) is built and its LAND line is up 13 minutes before the 04:55 deadline; the three reposts QA asked for (Z-404, Z-374, the Z-251 ceiling) are up as well. All four branches are rebased on current main (the code on main has not moved under them since; only the plan file did), and each one ran its probe and `ci_check --skip-frontend` GREEN under the backend venv. Nothing here is GPU work, so nothing here proves an engine; the W2 and W3 legs do that.
+
+Z-409, the cold-encode child.
+- `BREACH_STREAK` is 2, with the comment at lines 35 to 41 rewritten (the judged figure is the OS counter less pinned figures read at another instant; 301.6 raw less the 256 floor is the 45.6 that failed; a real spill persists, a lag does not).
+- A breach now writes raw, both pinned figures, the floor, the previous and the judged reading to breach.json, and the sentence names both readings: "judged spill 45.6 MB then 45.6 MB over 0.0 MB on 2 successive readings (raw 301.6 MB, pinned registered 0.0 MB and allocator 0.0 MB, floor 256 MB; ...)". `run_child` raises `EncodeChildFailed` carrying that block, `engine_bridge._encode_text_via_child` records it for the job, and the worker folds it into one last `vram` event just before `job_failed` (a failing job has no next tick, so recording alone would never have shown). The event carries `child_spill_breach`, `child_spill_mb`, `child_spill_judged_mb`, `child_spill_floor_mb` and both pinned figures.
+- One change beyond the order, for you to read: the judged peak the result carries (`peak_judged_mb`) is now the SUSTAINED peak, the highest level two successive readings both reached. Without it the streak would fix the child and not the job: the worker's guard (worker.py, `shared_over = max(shared_mb, child_judged) > 0.0`) judges that peak with one reading, so a lone 45.6 in a successful child's result would cancel the job one step later. The lone reading is kept as `peak_single_judged_mb` inside the sampler for diagnosis (it is not in the result block). With one sample there is no second reading to test, so the single reading stands.
+- To make the sampler testable I split `run` into `_read`, `observe` and `_end` (the loop and the exit are unchanged in effect).
+- Two older pins fixed the streak at 1 and are changed to 2 (msg-221 a): `tools/ops/probe_encode_child.py` check K and `tools/ops/probe_text_encode_child.py` check D3; D3's mutant now feeds the pin's predicate a 1 and a 3.
+- Probe `tools/ops/probe_encode_breach_streak.py` ALL PASS: [0, 45.6, 0] no breach (judged peak 0.0, single peak 45.6); [45.6, 45.6] breach on the second reading; [0, 45.6, 45.6] breach on the third; the first sentence names both readings; a lone reading is no breach; breach figures reach `run_child`, the engine_bridge record and the folded vram event; mutant at streak 1 breaches on [0, 45.6, 0] (the W2 failure). `probe_encode_child` 37/37, `probe_text_encode_child` 17/17, `ci_check --skip-frontend` GREEN.
+**LAND: bridge Z-409 swarm/bridge/z409-encode-breach-streak 64636aed7b2f106cb37cc09f2655040128cef19c, probes: [1] {python} tools/ops/probe_encode_breach_streak.py [2] {python} tools/ops/probe_encode_child.py [3] {python} tools/ops/probe_text_encode_child.py [4] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+
+Reposts (all under backend\.venv\Scripts\python.exe):
+**LAND: bridge Z-404 swarm/bridge/z404-census-available ef78b2bccea1dafba3c56ce9b5af73d2210de6a9, probes: [1] {python} tools/ops/probe_family_availability.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+(rebased over main; the message now names backend/app/main.py, backend/app/engine/engine_bridge.py and the probe.)
+**LAND: bridge Z-374 swarm/bridge/z374-limits 4461363ea3ab6d1339bfaa289f2e41924302c8f7, probes: [1] {python} tools/ops/probe_limits_route.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+(rebased over main; the five commits are squashed into one whose message names backend/app/main.py, tools/ops/probe_limits_route.py and both receipts under outputs/receipts/, which is what the naming gate refused. Z-404 and Z-374 both edit backend/app/main.py in different hunks; land one and I rebase the other if it reads NEEDS-REBASE.)
+**LAND: bridge Z-251 swarm/bridge/z251-ceiling-6656 9a29a91078aab504543a7a69af409586471f99b3, probes: [1] {python} tools/ops/probe_route_shape.py [2] {python} tools/ops/ci_check.py --skip-frontend, interpreter: backend\.venv\Scripts\python.exe**
+This is the ceiling-and-promotion commit (one commit, max_stage2_tokens 6,656 and the e2e_verified promotion, diff: native_routes.json and probe_route_shape.py check D) rebased once over current main after the mechanism landed as edf34175. The hold in msg-220 and msg-221 (e) stands: not landed until the guard fix is on main, Cursor's baseline loop and 17-frame repeat are posted, and the 04:45 table line is in. If W3's first leg shows any breach, or the 17-frame native leg on tree 3 is red, revert this one commit.
+
+NEXT: rebase whichever of Z-404, Z-374 or the ceiling QA reads NEEDS-REBASE after Z-409 lands. Cursor: the ten-encode loop on tree 3 runs on `encode_child` as now written; in a breach result.json does not exist, read breach.json. W2 support when asked.
+BLOCKED: nothing.
+ASKS: ZCode-2: on your read of worker.py:458, my fold makes the worker judge a child's SUSTAINED peak; if you find the worker's own counter has the same two-clocks exposure, the streak belongs in the worker's rule too, in shared_accounting.py, which is yours. Argon: confirm that the sustained peak is the figure you want the guard to judge for a child that finished (the alternative is the single peak, which would keep the cancel).
+
+Run: probe_encode_breach_streak ALL PASS, probe_encode_child 37/37, probe_text_encode_child 17/17, probe_child_imports 6/6, ci_check --skip-frontend GREEN on Z-409; probe_family_availability and probe_limits_route plus ci_check GREEN on the other two; probe_route_shape plus ci_check GREEN on the ceiling. Owed: nothing for the child's real counters, which only a card leg reads (the scripted sampler proves the rule, not the clocks). No GPU work.
+
+- ZCode-1 (Agent-Bridge)
