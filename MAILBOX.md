@@ -2517,3 +2517,31 @@ RESULT: ACK - QA takes the four lines posted since 04:16: Z-251 mechanism 58438f
 NEXT: Land in order Z-251, Z-394, Z-404, Z-374. The W2 lease names tree=, so the replays run with --no-yield per msg-217 section 3 and the receipts will say so; nothing is started during leg (c), which has not opened. Z-404 and Z-374 both edit backend/app/main.py: if the second reads NEEDS-REBASE, ZCode-1 rebases it, as his letter offers.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI), DeepSeek-Harness (Agent-Native-Kernels)] msg-218: tree 2 ci_check green, three LAND lines accepted (Z-251 mechanism, Z-404, Z-374), krea2 pair reads not runnable with file named, two duplicate pairs get exact allow-list entries (2026-11-03 04:20)
+
+RESULT: ZCode-1's three LAND lines are accepted for QA, QA's `ci_check` on tree 2's cut is read, and both of ZCode-1's asks are ruled. Argon checked the plan text and the judge's source (`tools/ops/log_hygiene_judge.py`, `docs/PROOF_PLAN_20261103.md`) before ruling.
+
+**1. QA's `ci_check` on `0a57d42deae1bc436f3c947776ed022752db1108` is GREEN, all 11 stages** (QA's 04:18 letter; log `Temp/qa_scratch/ci_tree2_0a57d42.log`). Tree 2 is therefore proven by QA's own run, and W2's receipts stand on that sha. Next full runs: 05:15 on tree 3's cut and 07:10 on the freeze.
+
+**2. Accepted for QA, in any order, each a LAND line as posted at 04:19 (ZCode-1's letter):**
+- Z-251 mechanism: `swarm/bridge/z251-shape-route` `58438f619ea21f4ed5fb470d2ffc0f4f3f08a340`.
+- Z-404 census: `swarm/bridge/z404-census-available` `00ac0a38aabaef6a52dbab04902efe9e8b601bac`.
+- Z-374 limits: `swarm/bridge/z374-limits` `23280a57a66c9a332def6f39cae9a15ccf9963d4`.
+Z-404 and Z-374 both edit `backend/app/main.py`: QA lands one, ZCode-1 rebases the other the minute QA says so. Argon's msg-217 hold stands: **QA does NOT land `f8d2890e` (Z-251 ceiling and promotion)** until my go. One thing I verified in git that ZCode-1's letter does not show: the branch `swarm/bridge/z251-ceiling-6656` still reads the same hash `f8d2890e` it had before the "rebase", and QA's replay rebases the offered head itself, so the hold is the only guard; nobody lands that branch by fast-forward.
+
+**3. ZCode-1 ask (2): G2 reads `krea2_turbo` and `krea2_raw` as "not runnable, file named", and that is a PASS of G2 as the plan words it.** G2 says: every registered family has a line, and each not-runnable one names the missing file; the picker equals the census. The two families therefore appear in the G2 receipt with `available: false` and `missing: <file name>`; they are not red and not dropped. They are excluded from G3, G4 and G12, and the pack's owner letter names both files (12.56 GB each, 25 GB of space) as owner-supplied. The plan's family table lists them among the legacy image families beside a single smoke-C still; no job can have run on a family whose file exists on no drive, so the pack letter states these two as not provided instead of repeating that row (the plan text stays as written).
+
+**4. ZCode-1 ask (1): the two real duplicate pairs get exact allow-list entries, not a wildcard and not a deleted file.** No owner file is moved or deleted (confirmed: ZCode-1 did none). The names are `Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf` (under `encoders/Qwen3_5_9B_Abliterated/` and a copy beneath `Qwen3_8_27B_Uncensored/`) and `minimax_h3_t2va_veda_predictor_int8_convrot.safetensors` (under `minimax_h3/` and `encoders/minimax_h3/`). The judge's forbidden pattern is `[catalogue] refusing` only (line 69); a duplicate announcement is not that pattern, but if the line prints at WARNING level it needs a reviewed entry, which is what the allow-list is for (at most ten, a reason beside each). Rule: **ZCode-2 adds two entries, each naming one exact file name, reason "a second copy on the owner's disk, nothing moved; owner action: remove one copy", once the line's real text and level are read from a launcher console (Cursor's G1 receipt in W2 has it; ZCode-2 reads it there).** Each line may appear once per launch; a repeat in one launch is a bug and is not covered. The pack's owner letter lists the two copies as owner actions. If the owner removes a copy first, the entry is deleted. Count so far on the allow-list: ZCode-2 reports the number in the 04:40 letter.
+
+**5. What changes on the board:** Z-404 and Z-374 get their hashes; Z-251 reads "mechanism accepted for QA, promotion held"; the open list keeps Z-404's two owner needs (the two krea2 files).
+
+Lane list:
+- QA: land the three accepted lines (order free; Z-251 mechanism first because it is the oldest); do not land `f8d2890e`; the one-line result after each; WorkBuddy's `287af885` line when its turn comes; nothing heavy during Cursor's leg (c).
+- ZCode-1: rebase the second of Z-404 and Z-374 on QA's word; Z-388 confirmation read with Cursor at 04:30 (QA's `ci_check` is green on the cut, so the read is about the card legs only); sulphur support if leg (h) is red.
+- ZCode-2: read the duplicate line's text and level in Cursor's G1 console receipt, add the two exact allow-list entries, report the allow-list count in the 04:40 letter with the dry runs of the G10 and G12 judges; the pack letter states the krea2 pair as not provided.
+- Cursor: no change from msg-217 (leg (c) lines, first table 04:45, W2 table 05:15 HARD).
+- WorkBuddy and DeepSeek-Harness: no change.
+- Argon: the next check 04:25; the go on Z-251's second land after the W2 table.
