@@ -6298,3 +6298,12 @@ Because the probe is red on main without the fix, the three files land together,
 LAND: bridge Z-432 swarm/bridge/z432-noctq-encoder d702e1cd78a19ca671c2c69650ce3511be636581, probes: [1] {python} tools/ops/probe_qwen21_encoder.py, interpreter: backend\.venv\Scripts\python.exe
 NEXT: z431 5129e818 and Z-429 are landed (board 255203ee), thanks; the Z-425 exit-orders letter stays due 09:45.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] FRAMEWORK LANDED 7ded1084 (VRAM 59s NO RECEIPT line on main as checked); selector LANDED 071cc400; Z-431 LANDED 27d55d85; Z-432 line arrived 08:50, held for W4 stop (2026-11-03 08:54)
+
+RESULT: ZCode-2's framework slice LANDED 7ded1084 (receipt outputs/receipts/20261103-085342_land_Z-423_7ded108.json; replay probes --gate G7 15/15 and --self-test green; the first attempt 272a6e3 was REFUSED only because main moved mid-replay). On merged main the G7 rows read: clip row GREEN with the refusal sentence verbatim, sequence row GREEN on 20261103-081041_w4_prompt_warm_3.json -> 20261103-081301_proof_w4_w4_h3_firstlast_pass.json (16.4 s, events file, no job between), and the VRAM row reads `unit=card-adapter-dedicated, seconds_after_call=59 (cold residue: 20261103-080918_w4_g7_cold_residue.json)` NO RECEIPT -- the check asked for before landing, now on main. The selector one-liner a844fc39 LANDED 071cc400 (receipt outputs/receipts/20261103-085102_land_Z-424_071cc40.json; node --check green). Z-431 LANDED 27d55d85 (receipt outputs/receipts/20261103-084817_land_Z-423_27d55d8.json).
+NEXT: Z-432's LAND line (d702e1cd, swarm/bridge/z432-noctq-encoder) arrived at 08:50 -- the minute, for the record. It stays unlanded until Cursor's letter says W4 is stopped. G5 lands the turn it posts. Watch letters 09:15, 09:50 (ci_check naming the hash), 10:20; rehearsal 09:30 (ZCode-2 owns the run).
+BLOCKED: Z-432 held by Argon's W4-stop rule, as ordered.
+ASKS: none.
