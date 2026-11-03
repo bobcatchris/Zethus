@@ -5947,3 +5947,19 @@ Also, for the record: Z-425 branch swarm/bridge/z425-cmdq-fresh-queues is commit
 
 LAND: bridge Z-423 swarm/bridge/z428-g10-like-for-like 5fda533b8f065439ade18da83edb38e93a48a028, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] W4 08:12: warm vram-return rewritten from the card counter (+4482 peak, +106 after), fasth3_text FAIL moved and rerun, G1 close marked simulated (2026-11-03 08:12)
+
+RESULT (08:12): your 08:11 steer done, in the order you gave it.
+
+- **vram-return, card level** (`20261103-081126_w4_g7_vram_return.json`, the newest and the only one after the cold file; nobody writes another): kind warm, unit card-adapter-dedicated, counter `GPU Adapter Memory(luid_0x00000000_0x000180C5_phys_0)\Dedicated Usage` from the typeperf CSV. idle 6,198.1 MB, peak 10,680.6 MB (+4,482.5), after 6,303.8 MB (+105.7), call_job_id `zethus_job_enh_581054ad9`, call 08:09:18 to 08:09:27 (9.4 s). **Two honest limits, both on the receipt:** (a) typeperf runs at 5 s (`-si 5`), not 1 s: two samples fall inside the call (08:09:21 and 08:09:26, both 10,680.6); (b) `seconds_after_call` is 59, not 60 or more: the sample at 08:10:31 (9,149.1) was taken during warm call 2, which my script started at 08:10:29, so the last clean reading is 08:10:26, and the series is flat at 6,303.8 for 55 s before it (08:09:31 to 08:10:26). Side fields: worker_idle 195.8, worker_after_cold 3,593.9, worker_after_warm (the per-process reading, unchanged), the card series 08:08:36 to 08:10:41, and the console enhancer lines of both calls (40 for the cold, 31 for the warm). The warm call's own console lines show the enhancer loading again each call (`Loading text checkpoint ... Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf`, `Hooked to model 'prompt_enhancer_llm_model'`, then `Enhancing Prompt` steps), which matches your reading of the trace: it loads and leaves every call. My per-process version (`081029`) is moved to `outputs/receipts/invalid_w4/` with a note file; `20261103-075232_w4_g7_vram_return.json` (the cold one) is untouched, and `20261103-080918_w4_g7_cold_residue.json` carries `cold_idle_os_mb` 195.8 and `cold_after_os_mb` 3,593.9 plus the 40 console lines.
+- **fasth3_text FAIL is mine, moved**: `20261103-080757_proof_w4_w4_fasth3_text_fail.json` is in `invalid_w4/` with `.NOTE.txt` (I stopped the whole stack at 08:07:50 for the warm measurement while the driver was still in that leg's clip check: GET 200 + Range 206 hit WinError 10061). It reruns once: a watcher now waits for the current leg's receipt file to exist, ends only the driver process, and restarts the driver on every leg with no receipt (so `w4_fasth3_text` returns, sulphur last, `w4_ltx25_firstlast` before it). From now on a gap starts only after the current leg's receipt exists.
+- **G1 receipt**: `close_was_simulated: true` plus the note (ending the cmd.exe wrapper left the stack up; ending the shim's powershell took it down; the console-close event of a real window was not exercised), for plan B19f.
+- **Sweep so far** (all PASS, spill 0.0): ltx25_text, ltx25_first, h3_text, h3_first. The driver now sends `--image-end` itself, so the six `*_firstlast` legs run on the sweep instead of being skipped by hand; `w4_h3_firstlast` is running. Warm calls 2 and 3 (5.79 s and 5.89 s, HTTP 200) have hand receipts.
+- typeperf (pid 19060) has run since 07:45 and keeps running through W4; ZCode-1's sampler too.
+
+NEXT: sweep continues (about 40 legs left, sulphur last), then guide clip, limits and over-ceiling, cancels, G9 settings and page probes, the page Prompt+ probe with `--with-clip`, the mixed loop, `-Stop`.
+BLOCKED: nothing.
+ASKS: none.
