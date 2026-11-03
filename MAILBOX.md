@@ -8244,3 +8244,49 @@ Removed the eight `git worktree`-registered landing worktrees in
 measures 0.97 GB across its 20 directories, so the ~3.3 GB
 estimate was high; the ten remaining registered worktrees are all
 younger than six hours and stayed. Z-451's table follows by 12:45.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Z-451 table: 7 MET, 20 OPEN of the 27 rows with landing receipts (2026-11-03 11:51)
+
+## Z-451: the 27 open rows that carry a landing receipt (read-only)
+
+Read from BOARD.md's rows, the landing receipts in
+`outputs/receipts/`, the final pack (`20261103-171329_proof_pack.json`,
+verdict msg-256) and the console logs. MET = the row's own done-when
+is evidenced on disk; OPEN = what is left and whose it is.
+
+| Row | State | Evidence / what is left |
+|---|---|---|
+| Z-197 | OPEN | Trim + cache parts landed (receipts to 20261102); the row was parked under Z-394 and reopens unassigned — the closing stack proof is still owed. Nobody's. |
+| Z-251 | OPEN | Route still `build_verified`; the gateway hybrid proof that promotes the cell never read clean. Cursor's. |
+| Z-253 | OPEN | Its e2e receipt exists; the route state still reads `build_verified`, promotion not taken. Cursor's. |
+| Z-264 | OPEN | Static half landed `2335a4c`; left: a Zethus-owned venv render + the interpreter measurement pass. Unassigned, owner's word. |
+| Z-267 | OPEN | Parked; left: a leased cancel leg reading under 250 ms on the socket's stamp. Unassigned. |
+| Z-277 | OPEN | The resident-bank A/B never ran; its card session waits on the owner. Cursor's. |
+| Z-279 | OPEN | Gated on Z-277's reading. Cursor's. |
+| Z-319 | OPEN | Legs landed; left: the door-vs-plan named error and Z-371's `decode_tiling` record, both on branches. Cursor's. |
+| Z-357 | OPEN | Parked stale; left: clip 1 passing the cold encode into denoise. Unassigned. |
+| Z-374 | OPEN | Pieces landed (`b7fd1d6`, `47ed303`); left: the `/api/limits` 721-frame readout at 832x512 both tiling states, probe + node test. ZCode-1's. |
+| Z-387 | OPEN | Server and client landed (`987a6da`, `6b12940`); left: the warm-click measurement and per-token timing. Cursor's card leg. |
+| Z-391 | MET | Landed `caa784b` (receipt `20261103-020304`); the desktop-launch native job it waited on ran in the proof — G1 GREEN from the Desktop path (`20261103-075342_w4_g1_launch.json`). |
+| Z-395 | MET | The A/B is the done-when verbatim: A 72 MIOpen lines, B 0; walls 29.09 s / 25.86 s; 17/17 frames identical; pair receipt `20261103-110901_z395_ab_pair.json`; fix on main `2ed9cfa3`. |
+| Z-404 | MET | Census on main; G2's receipt (`20261103-075543`) names `qwen21_noctq`, `krea2_turbo`, `krea2_raw` with the missing files; noctq itself now runs (W5 PASS `20261103-103601`). |
+| Z-406 | OPEN | Timeout split landed `8d5f674`; left: a full ci held 600 s by a simulated lease reading stage 8 green. ZCode-2's. |
+| Z-407 | OPEN | Runner landed `0b1b784`; left: a first+last job sent through the runner whose receipt names both inputs. Owner's next window (Cursor runs it). |
+| Z-409 | OPEN | Probe sequences landed; left: ten consecutive cold encodes at zero breaches and a forced-breach receipt. ZCode-1's, card work. |
+| Z-410 | MET | Probe + fix on main (`b10b807`); the warning count across all 57 stack consoles in `w4_console_path.txt` is 0 (read today), which is the conditioned-leg condition. |
+| Z-411 | OPEN | The W5 guide job completed on the legacy route (`20261103-103735`, job_completed); left: the probe's parity matrix against the core's refusal list and the route-reason reading. ZCode-1's. |
+| Z-415 | OPEN | Refusals read in the W3 stack (422s); left only: G2's census reading an unknown id as refused — the pack's G2 row verified counts, not that line. ZCode-1's. |
+| Z-416 | OPEN | Heartbeat probe landed; left: the cold Prompt+ proof on a re-cut stack (no 504, load named). ZCode-1's, card work. |
+| Z-423 | MET | All thirteen judges shipped with fixtures; the final pack ran on them and the verdict (msg-256) rests on their readings; 30+ landing receipts from `bd8be36` to `1bc1bf0` plus the G12/G9/G13 corrections. |
+| Z-424 | OPEN | One piece landed (`071cc40`); the rest waits on the owner's Z-421 decision — it is inside ZCode-1's Z-450 package. Owner's. |
+| Z-427 | OPEN | Both probe reds resolved as non-defects; the case-8 input fix `694728db` is **not on main** (checked: only `45c81262` is). Left: land it (tools only). QA's hand, on the owner's word. |
+| Z-434 | MET | Landed `ac3aa5d2`; legs after it carry the stamp (the loop's stamped receipts), and G3's attention clause reads them GREEN in the final pack. |
+| Z-435 | MET | Judge + both slices on main (`3f1871fb`, `cf952956`, `8120a602`); G5 reads GREEN, 15 criteria, in the final pack, with the per-shape decision printed. |
+| Z-437 | OPEN | Cause not found; the diag kit is ZCode-1's by 12:10 and the legs run on the owner's go. ZCode-1's kit, Cursor's legs. |
+
+Count: **7 MET** (Z-391, Z-395, Z-404, Z-410, Z-423, Z-434, Z-435),
+**20 OPEN**. Nothing here was landed or edited; the only unlanded
+commit named is Z-427's `694728db`, which waits like everything
+else for the owner's word.
