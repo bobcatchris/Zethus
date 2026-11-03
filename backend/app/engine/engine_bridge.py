@@ -3298,6 +3298,31 @@ def stamp_geometry_record(result, job: dict):
     return result
 
 
+def normalise_clip_duration(result, family: str | None, job: dict | None = None):
+    """Z-399: ``duration_s`` is the CLIP's length in seconds on every route.
+
+    The legacy worker and the H3 post-stage take it from the exporter (frames over fps). The native core
+    writes the job's WALL seconds under the same key (``ipc_engine.cpp`` writes ``wall_s`` there), so one
+    key meant two things by route. A result that comes back from the core is rewritten here, once, at the
+    seam it passes: the core's figure moves to ``native_wall_s`` and ``duration_s`` becomes frames over fps
+    (``frames_out`` as written, else ``frames``; the family's own fps, 0.0 for a still, as the exporter
+    writes it). Idempotent: a result that already carries ``native_wall_s`` is left alone, so a second
+    pass cannot read the clip's length as wall seconds. The core is not changed."""
+    if not isinstance(result, dict) or "native_wall_s" in result:
+        return result
+    wall = result.get("duration_s")
+    frames = result.get("frames_out") or result.get("frames")
+    fps = result.get("fps") or (job or {}).get("fps") or FAMILY_SPECS.get(family or "", {}).get("fps") or 0.0
+    if wall is not None:
+        result["native_wall_s"] = wall
+    try:
+        result["duration_s"] = round(int(frames) / float(fps), 3) if frames and float(fps) > 0 else (
+            0.0 if frames else None)
+    except (TypeError, ValueError):
+        result["duration_s"] = None
+    return result
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3434,6 +3459,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                      resident_budget_mb=bank_plan["budget_mb"])
     finally:
         client.close()
+    normalise_clip_duration(result, family, job)       # Z-399: the core's wall seconds leave `duration_s`
     if isinstance(result, dict):
         result["bank_plan"] = bank_plan      # what the rule worked out for this job, beside what the core says it ran with (resident_budget_mb)
     if decision.mode == "hybrid":
