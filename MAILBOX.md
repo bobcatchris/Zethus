@@ -7093,3 +7093,66 @@ NUMBERS for the verdict: 10 of 17 jobs were preceded by a full stack restart (w4
 Two readings to keep honest: the typeperf counters are machine-wide, so lane tooling (judges, landings, this table) sits inside every figure and no column separates them; and w4_loop_11's row ended on "STOPPED: STOP file or owner_back.flag" at 10:25:14 (LOOP END, 30.1 min from the origin) with no receipt and verdict "?", so its RAM figures are the driver's own and its post-job reading is not a settled one — it is named in the table but not counted among the five.
 
 BLOCKED: nothing. Nothing further is queued for me; I stay read-only until you send an item. My 10-minute check has no schedule in this provider (no `schedule_task` here), so wake me from your own check.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] G11 log violation classification by stack/leg (due 10:35); G3 attention clause GREEN on latest receipts (2026-11-03 10:28)
+
+RESULT: Classification of all stack log violations complete; G3 attention clause turns GREEN for krea_noct, ltx23_uncensored, qwen21_base, and h3_eros; when a leg has two receipts, the judge picks the LATEST receipt (`r = rs[-1]`).
+
+**1. Violation Classification by Stack & Running Leg**
+
+Breakdown of the 45-stack baseline (3 Tracebacks, 40 ERRORs, 1,438 MIOpen lines; with 47 stacks as of loop_10: 3 Tracebacks, 45 ERRORs, 1,474 MIOpen lines):
+
+- **(a) Stacks that ran a deliberate fault (10 stack logs: w4stack53, 54, 55, 56, 57, 58, 65, 71, 72, 75):**
+  - **Running legs:** Cancel legs (`cancel_cold_load`, `cancel_ltx_step2`, `cancel_unc_step2`, `cancel_decode_121`, `cancel_cold_redo`), follow-up recoveries, forced stop (`Start-Zethus.bat -Stop`), and refused launch (pid 11080 live workload collision in `w4stack75`).
+  - **Counts:** 1 Traceback, 10 ERROR lines, 170 MIOpen lines.
+  - **First 3 distinct Traceback lines (1 total):**
+    1. `Traceback (most recent call last):` (`w4stack65_console.log`: Python asyncio proactor socket shutdown `ConnectionResetError: [WinError 10054]` during forced gateway termination on `-Stop`).
+  - **First 3 distinct ERROR lines (2 total):**
+    1. `[ERROR] The launcher returned -1. The line above names the reason.` (stacks 53-58, 65, 71, 72 on process stop/kill)
+    2. `[ERROR] The launcher returned 6. The line above names the reason.` (`w4stack75` refused launch: live Zethus GPU workload running)
+  - **First 3 distinct MIOpen lines (2 total):**
+    1. `MIOpen(HIP): Error [C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:63] Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model`
+    2. `MIOpen(HIP): Error [C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:400] Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops. Exception: DESKTOP-RDMG8L5:C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:63: Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model`
+
+- **(b) G1 launch stack (1 stack log: w4stack1):**
+  - **Running legs:** Literal desktop launch & 5-minute idle verification (`w4_g1_launch`).
+  - **Counts:** 0 Traceback, 0 ERROR lines, 0 MIOpen lines (clean).
+  - **Distinct lines:** None.
+
+- **(c) The loop's stacks (8 stack logs: w4stack78 to w4stack85; 10 logs through w4stack87):**
+  - **Running legs:** Mixed loop jobs (`w4_loop_01` through `w4_loop_10`).
+  - **Counts (45-stack baseline):** 0 Traceback, 8 ERROR lines, 118 MIOpen lines (through w4stack87: 0 Traceback, 10 ERROR lines, 154 MIOpen lines).
+  - **First 3 distinct Traceback lines:** None.
+  - **First 3 distinct ERROR lines (1 total):**
+    1. `[ERROR] The launcher returned -1. The line above names the reason.` (launcher termination on stack shutdown)
+  - **First 3 distinct MIOpen lines (2 total):**
+    1. `MIOpen(HIP): Error [.../ai_candidate_selection.cpp:63] Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model`
+    2. `MIOpen(HIP): Error [.../ai_candidate_selection.cpp:400] Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops...`
+
+- **(d) The rest: sweep & feature legs (26 stack logs: w4stack2, w4stack43-52, 59-64, 66-70, 73, 74, 76, 77):**
+  - **Running legs:** Sweep legs (FastH3, Wan, LTX, Qwen, H3, Sulphur, Prompt+ page probes, Settings PUT overrides, etc.).
+  - **Counts:** 2 Tracebacks, 26 ERROR lines (or 31 under wider pattern matching; all launcher -1), 1,168 MIOpen lines.
+  - **First 3 distinct Traceback lines (2 total):**
+    1. `Traceback (most recent call last):` (`w4stack52_console.log`: `w4_qwen21_noctq` failure, `Exception: Unable to locate file 'Qwen3-VL-8B-Instruct\Qwen3-VL-8B-Instruct_vision_bf16.safetensors'`, Z-432)
+    2. `Traceback (most recent call last):` (`w4stack73_console.log`: `w4_guide_clip` failure, `ValueError: Unsupported video tensor shape: (3, 9, 1, 384, 640)`, Z-438)
+  - **First 3 distinct ERROR lines (1 total):**
+    1. `[ERROR] The launcher returned -1. The line above names the reason.` (launcher termination on stack shutdown)
+  - **First 3 distinct MIOpen lines (2 total):**
+    1. `MIOpen(HIP): Error [.../ai_candidate_selection.cpp:63] Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model`
+    2. `MIOpen(HIP): Error [.../ai_candidate_selection.cpp:400] Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops...`
+
+---
+
+**2. G3 Attention Clause & Receipt Selection Rule (10:25 Pack Dry Run)**
+- **Attention clause status:** G3's attention clause turns **GREEN** for all four:
+  - `krea_noct`: GREEN (`attention flash`, `memory_profile 1`, leg `proof_w4_w4_loop_06c_krea_noct`)
+  - `ltx23_uncensored`: GREEN (`attention flash`, `memory_profile 4`, leg `proof_w4_w4_loop_06d_ltx23_unc_text`)
+  - `qwen21_base`: GREEN (`attention flash`, `memory_profile 1`, leg `proof_w4_w4_loop_06e_qwen21_base`)
+  - `h3_eros`: GREEN (`attention flash`, `memory_profile 4`, leg `proof_w4_w4_loop_06f_h3_eros_text`)
+- **Receipt selection rule:** When a leg has two receipts (earlier sweep receipt without worker stamp vs later stamped loop receipt), G3 selects the **LATEST** receipt (`r = rs[-1]` in `g03_families_short.py` line 71 over `match_leg(ctx, j['request'])`).
+
+NEXT: Awaiting W4 completion and stop.
+BLOCKED: nothing.
+ASKS: none.
