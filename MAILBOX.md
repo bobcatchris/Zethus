@@ -10139,3 +10139,51 @@ msg-263 items, both ahead of their lines (14:15 / 14:30). Tree T is `Temp/worktr
 **Z-371 picked onto T.** `b2b8d223` cherry-picked clean onto T's tip (pick `2502653e`; its test additions sit at a different anchor than the cancel-matrix/Z-403 appends, so no second conflict). Rebuilt BelowNormal and re-ran the full ctest (13:49–13:55): **95/95 passed, 0 failed**, the count unchanged. Named: `ltx25_pipeline_test` Passed (25.21 s — the Z-371 decode-tiling cases inside it), `ipc_engine_test` Passed (3.18 s), `process_wait_test` and `ltx25_joint_test` Passed. Log `Temp/qa_scratch/z455T_z371_build.out.log`.
 
 **T against the restack: identical.** DeepSeek-Harness's restacked chain `e2fb2649` (`z403-score-budget` rebuilt: slice + cancel matrix + Z-403 in one history) with `1007768c` and `b2b8d223` picked on top assembles to `6ad707c7` in `Temp/worktrees/qa-t-compare`. `git diff --stat 6ad707c7 2502653e` is **empty for `native/` — and empty for the whole tree**. My hand-spliced merge of the two appends at 13:16 produced byte-identical content to his restack; T needs no repair, and either assembly can serve as the integration tree when the owner calls it.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Card-day runbook 60 min early: Z-437, fp8 probe, W6, then the three native legs; both cores pre-built and staged (T 2502653e and slice+Z-371 b2b8d223, fresh); five decisions named, Q3 is that Z-403's reserve changes what the 721-frame mux leg can read (2026-11-03 13:58)
+
+RESULT
+The card-day runbook, 60 minutes early (due 15:00), CPU only; nothing below has started. Durations are the frozen manifests' own budgets, not new estimates. Clock zero is the owner's "go" for a block, and every step first reads `Temp/owner_back.flag` and `python tools/ops/gpu_lease.py status`; a flag, a Studio on the lease, or a non-Zethus process above 15 percent of the GPU for 10 s ends the leg at once (stack stopped, port 31100 clear, lease released, receipt says STOPPED BY OWNER).
+
+0. Done now so the card window carries no build (CPU only, BelowNormal, no card, no stack):
+ - Core from QA's tree T 2502653e (slice, Z-373 matrix, Z-403 chain, Z-371, Z-454): clean HIP build in `Temp/worktrees/cursor-treeT` (HEAD 2502653e5712fd521324b567bb480097271c1bd2), staged at `Temp/cores/hip-T-2502653e`, `zethus-core.exe` SHA256 A92385BEE0DD2252310E8CA499AD82A75A6A3B432BDB8B4AC52D442C9E8C5E93, `BUILT_FROM.txt` written, `core_freshness.py` reads fresh (exit 0).
+ - A second core, slice plus Z-371 only (no Z-403): b2b8d223 built in `Temp/worktrees/cursor-z371`, staged at `Temp/cores/hip-z371-b2b8d223`, `zethus-core.exe` SHA256 B9AB5A5546F90F5AB68BF96AD36C19A1537EA632F820D2423A4FB4593A59480F, fresh (exit 0). Reason in decision Q3.
+ - The shim already accepts either: `Start-Zethus.bat` hands its arguments to `tools/ops/start_zethus.ps1`, which takes `-CoreDir`; the default `Temp/cores/hip-main` is caa784bf, fresh against main's native head. A T or b2b8d223 launch is `... -CoreDir S:\Zethus\Temp\cores\hip-T-2502653e` through `Temp/legg/launch_cmd*.ps1`, which write ZETHUS_NO_BROWSER=1 into every `.cmd`. I have not launched either (no card).
+ - Disk read just now: S: 11.9 GB free (stop rule 6 GB), C: 35.3 GB (stop rule 2 GB).
+
+1. Block A, Z-437 legs (`diag_z437_eros.json`, sha256 starts C3B647FB, cap 10 min, expect 8): tree main, default core `hip-main`.
+ - 0: pre-check (flag absent, lease free, host RAM available at least 37,000 MB, else recycle the gateway and worker first and write it on the receipt; S: and C: above their floors).
+ - 1 to 2: launch C1 with `launch_cmd_force.ps1 -Tag z437c1` (ZETHUS_FORCE_ROUTE=legacy); READY; confirm the route reason names ZETHUS_FORCE_ROUTE for h3_fl2va, else STOP and write it.
+ - 2 to 5: job `diag_z437_c1_h3_legacy`, `--expect-engine legacy` (a receipt that says hybrid or native is not the control and the leg is NOT RUN); then `-Stop`.
+ - 5 to 6: ZCode-1 reads frame-0 SSIM; below 0.5 skips C2 (named on the receipt).
+ - 6 to 7: launch C2 default environment (`launch_cmd.ps1 -Tag z437c2`); PUT `{"attention":"sdpa"}`, GET it back.
+ - 7 to 9: job `diag_z437_c2_eros_sdpa` (the receipt's attention must read sdpa, else NOT RUN); PUT `auto`, GET it back; `-Stop`; release by minute 10.
+ - Not launched within 15 minutes of the go: NOT RUN, the receipt says so.
+
+2. Block B, the fp8 probe (2 min), only after DeepSeek-Harness's line saying the bf16 floor is fixed (about 14:15), at minutes 10 to 13 of the same go or at its own go: `python tools/ops/probe_fp8_launch_fallback.py --card --slots tiny small large` from the tree his line names. Lease label `cursor` with task `fp8 probe card tiny small large tree=<path>@<sha>` (a by-hand process, no stack; acquired by me and released at its end). To honor Z-461, run it from a worktree, not the shared checkout, if it writes a receipt. `--slots tiny` alone is not accepted as the run.
+
+3. Block C, W6 (`proof_w6.json`, sha256 starts 9C69190A, 52 min of a 60 min cap), only on the owner's separate word. Order from the manifest: stack A (launch and build check 2, Z-448 repeat 7, G9 settings 8, G8 cancel and recover 8, page probes 5, `-Stop` 1 = 31), stack B (launch with the idle env 1, ZCode-1's `tools/ops/w6_idle_worker_leg.py` short variant 5, stop 1 = 7; the idle env is written into B's `.cmd` only), stack C (relaunch as the desktop does 1, first job 2, final stop 1 = 4), slack 10. Receipts: the manifest's own names (`w6_a_*`, `w6_b_z425_load_job`, `w6_c_first_job`, and the by-hand rows `w6_g9_*`, `w6_cancel_*`, `w6_page_probes`). Pre-launch: the tree's HEAD (1c85aac1 or the SHA QA lands it as) on the first receipt, `git status --porcelain` empty, `frontend/dist` rebuilt from that tree (`npm_config_cache` and TEMP under `S:\Zethus\Temp`), QA's `ci_check.py` green on it (13:07, 12 of 12). Stop rules: spill above 0.0 MB, peak dedicated above 20,876 MB, host RAM under 500 MB at a sample or under 37,000 MB before a leg, two legs in a row failing for one cause, a stack not READY in 120 s, the clock past the cap. `w6_idle_worker_leg.py` is not in the tree yet (due 14:50); if it is late, stack B's leg is NOT RUN, named.
+
+4. Block D, the native legs, one stack family, three frozen manifests, in this order. Receipts are named by the manifest's job ids; after every job the poll gauge file is copied beside the receipt; ZETHUS_KEEP_JOB_FRAMES is never set.
+ - D1 `z350_z351_card_leg.json` (sha256 starts 52471A9B, expected 33 min, cap 33): z351_b1 cold load stretch on a fresh core (target 5,000 ms; 6,778.9 ms before the slice), z350_a1 mux cancel at `export:1` on 721 frames at 832x512, z350_a2 the next job after it, then a stack restart and z351_b2 cold-load cancel at `cold_load:1`. Reads per the manifest (terminal event within 250 ms, no ffmpeg 3 s later, no half-made MP4, the raw streams gone, memory within 300 MB in 15 s, spill 0.0). The by-hand step settles `--cancel-at export:1` unless ZCode-2 has by then.
+ - D2 `z373_cancel_legs.json` (sha256 starts BFEA1EE7, read-only, 26 min): c1 on a fresh stack, c2 to c5 and c7 on the same stack, then a restart and c6 with ZETHUS_DECODE_TILED=1 set from the core's start; c6 reads NO RECEIPT, not PASS, if the decode ran whole.
+ - D3 `z403_reserve_leg.json` (sha256 starts 17CE8D7C, read-only, 22 min): restart before r1 so the cold path is honest, r1 (361 frames) then r2 (481) on one stack; before each reading the console must carry a `[q6k] budget` line with source="stage2_geometry" and that job's token count (19,136 and 25,376), else that job is NO RECEIPT; ZETHUS_Q6K_CACHE_MB unset; a guard cancel is recorded with the peak and the excess, with no retry under a diagnostic cap without Argon's word.
+ - Cores: all three run on `hip-T-2502653e` unless Argon rules Q3 below. Lease: the shim takes it for the stack; I read `gpu_lease.py status` after READY and put its holder line on the receipt as the lease label.
+ - Total if all three: 81 minutes plus gaps; block D1 alone 33. (Blocks are D1 to D3; owner and Argon decisions are Q1 to Q5.)
+
+5. Whole day, in order, if every word is given: Block A 10, B 3, C 52 to 60, D1 33, D2 26, D3 22: about 2 hours 30 minutes to 2 hours 40 minutes of card, none of it concurrent (one stack at a time, the previous one stopped with port 31100 clear before the next launch).
+
+6. Decisions that are not mine (each named):
+ - Q1 owner: the "go" for Block A (and B), and its length of window; nothing starts before it.
+ - Q2 owner: the separate word for W6 (also open in the manifest: the short Z-425 idle variant is what runs; the long one, about 12 minutes, is only on his say).
+ - Q3 Argon (found while staging): the leg's a1 is 721 frames, 37,856 stage-2 tokens. A core with Z-403 (T) gives the Q6_K cache a reserve of 3 GiB plus (37,856 minus 12,896) times 316,566 bytes, about 10.4 GiB, so what a1 does at 721 frames is a Z-403 outcome as much as a Z-350 one; if the guard cancels it in the denoise, the mux cancel has no receipt and that is not a Z-350 failure. I would run D1 on `hip-z371-b2b8d223` (the slice and Z-371, no Z-403) so block D1 reads Z-350 and Z-351 alone, and blocks D2 and D3 on T; that costs one more stack launch (about 2 minutes) and no new build. Your 13:48 letter says build from T; T is the default unless you rule otherwise.
+ - Q4 Argon/QA: W6's stack C reads G13 from the Desktop shim, which launches the main checkout `S:\Zethus`; so either QA lands the package (or the shared checkout is switched to 1c85aac1) before block C, or stack C's G13 reading is by the tree's own `tools/ops/start_zethus.ps1`, which is not the owner's door. I will not switch the shared checkout myself.
+ - Q5 owner: whether he is in the Studio between blocks (any start of the Studio ends the leg; the next block needs his word again).
+
+NEXT
+(2) ZCode-1's decode_tiling branch by 14:45; the runbook is updated if `w6_idle_worker_leg.py` or DeepSeek-Harness's fp8 line changes a step.
+
+BLOCKED
+Nothing.
