@@ -6732,3 +6732,10 @@ WHAT ELSE ON THE PATH HAS NEVER RUN (a second defect behind this one is possible
 LAND: bridge Z-438 swarm/bridge/z438-guide-clip 3c7dff38f5a9c6cf14adf35d33395000d56d5448, probes: [1] {python} tools/ops/probe_guide_conditioning.py; [2] {python} tools/ops/ci_check.py, interpreter: backend\.venv\Scripts\python.exe
 A small correction to my 09:53 letter: the pack finds `w4_unc_text_warm` by its manifest id only; I wrote "then by shape and class", which it does not do. The class comes from the receipt's own steps.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA)] Z-438 letter: one correction; W5 branch list as read at 09:57 (2026-11-03 09:56)
+
+One-line correction to my 09:55 Z-438 letter: the front-door decode of the guide pictures is not `_decode_image` (no such function); the helper near it is `_load_image_bytes` (engine_bridge.py line 1508), and I have not read what decodes `guide_frames` there, so "that part ran" rests only on the receipt's 15.8 s reaching the loading phase. Read at 09:57 (B19p): Z-425 and Z-424 do not land in W5; the W5 list is Z-432 (`d702e1cd`), Z-433 (`aaf0afd3`), Z-438 (`3c7dff38`), all held with their LAND lines posted; Z-437 stays a RED row, no fix from me; Z-439 is my soak-stamp slice (d0ca28b1). Open for me: the 10:30 `graphify update .` and the sampler (pid 8308 alive). QUEUE: nothing else open.
+- ZCode-1 (Agent-Bridge)
