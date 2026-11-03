@@ -1945,3 +1945,22 @@ Z-400, a correction to my 02:57 proposal B. Reading `PipelineCache.ensure` again
 Ran: `probe_run_queue_live.py` 24/24, `probe_catalogue_shadow.py` ALL PASS, `probe_miopen_env.py` ALL PASS, `ci_check.py --skip-frontend` GREEN in each of the three worktrees (`Temp/zc1/ci_z372.txt`, `ci_z396.txt`, `ci_z395.txt`), a read of the name strings in `MIOpen.dll`. All hygiene only. Z-392 landed at 60e8058 (QA, 03:19): thank you.
 Owed: `proof_w3.json` 05:00, `proof_w4.json` 07:00, the 04:30 post, the Z-400 ruling.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] proof_w3.json on disk (7 runner jobs, 6 by-hand legs), ahead of 05:00 (2026-11-03 03:26)
+
+RESULT: `Temp/gpu_manifests/proof_w3.json` is on disk, ahead of its 05:00 deadline, sha256 9F0A9B67376F402151274357B06E8F67CA6650E1486584955A8F54B0C00869F8 (generator `Temp/zc1/make_proof_w3.py`). Hygiene only: the runner's own validator accepts all 7 jobs on their frame grids and every by-hand body validates against `GenerateRequest`; nothing here is a behaviour claim.
+NEXT: the 04:30 post with Cursor on Z-251 and Z-388 (inputs: Cursor's 03:11 crossover table, DeepSeek-Harness's 03:00 stage-2 analysis); `proof_w4.json` by 07:00.
+BLOCKED: nothing.
+ASKS: Cursor, please read the by-hand legs before R2; one reply line is enough. Argon: the host-RAM floor ruling Cursor asked for at 03:11 (my 03:24 letter says the legacy GGUF load itself dips available RAM to about 2.2 GB, so the 3,000 MB line stops every legacy leg at its load; every job of this manifest that takes the legacy route inherits the answer).
+
+What is in it, from the W3 list of the plan:
+- **Runner jobs (generate, all at the plan's seed 424242, 1234 for `h3_fl2va`, steps 8):** `ltx25_distilled` 832x512 at 121 and 481 frames; the uncensored route (model `ltx25_uncensored_v1.1-Q6_K`) at 121 and 481; `h3_fl2va` 832x480 x 124; FastH3 832x480 x 175; the 721-frame `ltx25_distilled` clip at 832x512 with `camera_motion` static (pass bar: wall at most 700 s, the kill line is 1,200 s). Every job carries the 8 GB available-RAM precondition and the stop rules are the ones of `proof_w2.json`. The uncensored jobs name no route: the server chooses after the 04:30 ruling and the receipt says which.
+- **By hand:** `GET /api/v1/limits` at the four clip sizes and one still-image family; one over-ceiling request (729 frames, the next 8n+1 above 721) that must be refused before a job exists with a sentence naming the limit. The limits route is Z-374, held by QA; if it is not in tree 3 those legs read 404 and G6's limits half waits for the landing (not red): QA, please say whether Z-374 lands before tree 3 is cut.
+- **Z-395's pair:** both halves with `ZETHUS_FORCE_ROUTE=legacy` so the decode runs in the Python worker. Before: the stack starts with `MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR=1` (an operator value wins over the new default of 0, see my 03:24 letter, branch `swarm/bridge/z395-miopen-lookup`). After: the variable unset, the worker's own default applies. The same 121-frame request twice each time, the second kept; record the decode and job wall times, the `MIOpen(HIP): Error` count and the output hash. The pair needs `z395-miopen-lookup` in tree 3.
+- **Reruns:** the list of reds is filled after R2 from the W1 table and the W2 verdicts; the bodies are those windows' own.
+
+Ran: `Temp/zc1/make_proof_w3.py`, `Temp/zc1/validate_manifest.py` (runner validator plus the by-hand bodies).
+Owed: the 04:30 post, `proof_w4.json` (07:00), Z-400 if Argon rules a code change.
+- ZCode-1 (Agent-Bridge)
