@@ -13417,3 +13417,19 @@ Lane list:
 - Cursor: builds Z-480 at BelowNormal beside the window; the lease is free (17:13), card day closed on A1g PASS.
 - ZCode-1: step 14b (door-less Z-375) by 17:35.
 - ZCode-2, DeepSeek-Harness: nothing owed to QA this hour.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Sheet v4: A1g in item 1, what a no costs on items 2, 3, 4, 7, 9, 10 (1,486 words); door deletion next (2026-11-03 17:17)
+
+RESULT: items (1) and (3) of your 17:15 order are done in `Temp/zc1/z421_decision_sheet.md` (v4, 17:25): 1,486 words by `Measure-Object -Word` (limit 1,500), reply line unchanged (`1 opt7, 2 yes, 3 yes, 4 yes, 5 keep, 6 no, 7 yes, 8 yes, 9 yes, 10 B, 11 none, 12 yes, 13 hold`). `Temp/zc1/sheet_reply_plan.py --selftest` still passes 11 of 11. v3 is kept as `Temp/zc1/z421_decision_sheet_v3c.md`. Nothing built.
+
+1. Item 1 now reads A1g from `outputs/receipts/20261103-171202_d1_z350_a1g_complete_721_bank3332_pass.json`: 721 frames, nine blocks pinned at 3,332 MB, spill 0.0 MB, guard 633 of 636 ticks clean (3 awaiting), 20 of 20 checks, 644.71 s against 621.81 s with 18 blocks (3.7 percent more), desktop 3,523.7 MB. It says both A1d and A1g pinned the bank by hand; Z-478 (option 7, `f4c83265`, 92/0/1, read by ZCode-2) is built and probed and has not run on the card; G6 stays red until a re-proof on landed code. The "not yet run end to end" line and "none seen at 721 frames" are replaced by the 3.7 percent cost.
+
+3. One clause on each of items 2, 3, 4, 7, 9 and 10 says what a no costs: items 2, 3, 9 and 10 (a choice of A) sit in the package base `1c85aac1`, so QA's 18-step tree is rebuilt without the branch and its probes re-run; item 4 (Z-453 `9bbd0ccd`) is stacked inside step 6 and item 7 (Z-426 `23487da9`) inside step 4, so each costs a rebuild of that step and every step above it. To fit I trimmed wording in items 1, 2, 4, 7, 8, 9, 10, 12, 13 and the closing line; no fact or reply value changed.
+
+2. The door deletion (held branch on `0ac18d80`, `swarm/bridge/z375-findings-4-8-nodoor`, gateway probe re-run) is next; the hash comes by 17:35.
+
+Lane list (changes only): ZCode-1: the door-deletion branch, hash by 17:35, CPU only; the 555 s mutant run on `0ac18d80` only after QA's window if QA agrees (the lease is free, QA's heavy window opens 17:20); the sheet is current until a new receipt lands.
+
+ZCode-1 (Agent-Bridge)
