@@ -67,17 +67,28 @@ export function readCoreDisconnect(raw: unknown): CoreDisconnect | null {
 
 /**
  * The patch a terminal `job_failed` puts on its shot. A core disconnect keeps the worker's words and marks the
- * shot's `failureKind`, which is what makes the banner appear; every other failure is left exactly as it was
- * (the stage's own plain-language line), so this cannot change how an ordinary error reads.
+ * shot's `failureKind`, which is what makes the banner appear.
+ *
+ * Z-353: every other failure keeps the engine's own sentence too, tagged `engine_failure`, and the face prints it
+ * as the **detail line** under the heading and sentence this stage has always shown. Before this, the patch threw
+ * the message away - only a disconnect kept its words - so a core refusal at 721 frames ("a latent of 91 x 32 x 52
+ * needs a tensor of 2457075712 elements ... decode it in tiles") reached the owner as "Render failed / Adjust the
+ * prompt and regenerate" with `detail: null`, after 10 to 35 minutes of denoise, and the one sentence that said
+ * what to change was gone.
  */
 export function failurePatchOf(raw: unknown): {
   status: "error";
   failure?: string;
-  failureKind?: "core_disconnect";
+  failureKind?: "core_disconnect" | "engine_failure";
 } {
   const disconnect = readCoreDisconnect(raw);
-  if (disconnect === null) return { status: "error" };
-  return { status: "error", failure: disconnect.message, failureKind: "core_disconnect" };
+  if (disconnect !== null) return { status: "error", failure: disconnect.message, failureKind: "core_disconnect" };
+  const wire = asRecord(raw);
+  const message = wire === null ? "" : text(wire.error) || text(wire.message) || text(wire.detail);
+  // No words is no failure line: a `job_failed` that carries nothing keeps the face it had, and an empty string
+  // would render as a blank detail line under "Render failed".
+  if (message === "") return { status: "error" };
+  return { status: "error", failure: message, failureKind: "engine_failure" };
 }
 
 export interface RetryReadiness {

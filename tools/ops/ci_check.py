@@ -384,6 +384,10 @@ NODE_PROBES = (
     # Z-344: the guard's stop sentence against the G2 tap's own packets (embedded, so the
     # gate does not depend on a Temp file surviving)
     "probe_guard_cancel.mjs",
+    # Z-353: the four 30 s clips - can the Studio ask for 721 frames at each size, what a refused
+    # request says, and does a finished clip play and download. Written for Z-348 and ungated until
+    # Z-353, which is the difference between a probe and a comment.
+    "probe_clip_controls.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 

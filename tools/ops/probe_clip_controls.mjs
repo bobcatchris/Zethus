@@ -168,15 +168,20 @@ const coreSentence =
   "2457075712 elements, more than the operations index (2147483647); decode it in tiles";
 const patch = M.failurePatchOf({ error: coreSentence });
 check("the patch marks the shot failed", patch.status === "error");
-check("the core's own sentence is NOT kept on the shot", patch.failure === undefined,
-  patch.failure === undefined ? "dropped" : `kept: ${patch.failure.slice(0, 40)}`);
-check("it is not classified as a core disconnect", patch.failureKind === undefined);
+// Z-353 fixed what this probe was written to observe. It used to read "the core's own sentence is NOT kept on the
+// shot" and "there is no detail line to read" - the two findings that became the row. They are inverted here
+// rather than deleted, so a regression puts the sentence back in the bin and this probe says so by name.
+check("the core's own sentence is kept on the shot (Z-353)", patch.failure === coreSentence,
+  patch.failure === undefined ? "dropped again" : `kept: ${patch.failure.slice(0, 40)}`);
+check("it is classified as an engine failure, not a core disconnect", patch.failureKind === "engine_failure",
+  String(patch.failureKind));
 const face = M.failureFaceOf({ failureKind: patch.failureKind, failure: patch.failure, action: null });
 check("the face heads 'Render failed'", face.heading === "Render failed", face.heading);
 check("the face is crimson", face.tone === "crimson");
-check("the sentence blames the prompt", face.sentence === "The engine rejected this shot. Adjust the prompt and regenerate.",
+check("the sentence is unchanged (still the stage's own words)", face.sentence === "The engine rejected this shot. Adjust the prompt and regenerate.",
   face.sentence);
-check("there is no detail line to read", face.detail === null);
+check("the core's sentence is printed in the detail line (Z-353)", face.detail === coreSentence,
+  face.detail === null ? "no detail line" : `detail: ${String(face.detail).slice(0, 40)}`);
 
 console.log("\n4. the decoder's element limit against each shape at 721 frames");
 const header = fs.readFileSync(path.join(root, "native", "core", "src", "ltx25_vae_kit.hpp"), "utf8");

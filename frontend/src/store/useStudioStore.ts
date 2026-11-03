@@ -104,7 +104,7 @@ export interface StudioItem {
    * spill guard stopped (Z-307); both get a neutral face whose wording lives in `lib/failureFace.ts`. Unset for
    * every other failure.
    */
-  failureKind?: "core_disconnect" | "reattach_unknown" | "busy" | "vram_violation";
+  failureKind?: "core_disconnect" | "reattach_unknown" | "busy" | "vram_violation" | "engine_failure";
   /**
    * Gateway job id this shot was dispatched under, kept while it renders and while it reads as interrupted, so
    * a page load can ask the gateway what became of the job (Z-043, `lib/reattach.ts`). Dropped once the shot is

@@ -19,7 +19,7 @@
  */
 
 /** The kinds this module gives a face of their own. `core_disconnect` is the banner's (Z-125), not this face's. */
-export type FailureKind = "core_disconnect" | "busy" | "vram_violation";
+export type FailureKind = "core_disconnect" | "busy" | "vram_violation" | "engine_failure";
 
 export interface FailureFace {
   /** The one line above the sentence. */
@@ -122,11 +122,25 @@ export function failureFaceOf(item: {
 
   const upscale = item.action === "upscale";
   const inpaint = item.action === "inpaint";
+  const heading = upscale ? "Upscale failed" : inpaint ? "Repaint failed" : "Render failed";
+  const plainSentence = upscale
+    ? DEFAULT_SENTENCES.upscale
+    : inpaint
+      ? DEFAULT_SENTENCES.inpaint
+      : DEFAULT_SENTENCES.render;
+  if (item.failureKind === "engine_failure") {
+    // Z-353: an ordinary job failure keeps the face this stage has always shown and puts the engine's own
+    // sentence **under** it. The heading and the sentence are unchanged on purpose - "Render failed / Adjust the
+    // prompt and regenerate" is still true, and it is what a failure with no words keeps - while the line beneath
+    // is the only thing that says what to change: a core refusal at 721 frames names the latent, the element count
+    // and the fix ("decode it in tiles"), and it used to be dropped before it reached the screen.
+    return { heading, tone: "crimson", sentence: plainSentence, detail };
+  }
   return {
-    heading: upscale ? "Upscale failed" : inpaint ? "Repaint failed" : "Render failed",
+    heading,
     tone: "crimson",
     // the gateway's words when it gave any, which is what the stage showed before this module existed
-    sentence: detail ?? (upscale ? DEFAULT_SENTENCES.upscale : inpaint ? DEFAULT_SENTENCES.inpaint : DEFAULT_SENTENCES.render),
+    sentence: detail ?? plainSentence,
     detail: null,
   };
 }

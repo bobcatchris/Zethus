@@ -60,6 +60,7 @@ async function bundle(entry) {
 
 const face = await bundle(path.join(frontend, "src", "lib", "failureFace.ts"));
 const guard = await bundle(path.join(frontend, "src", "lib", "guardStop.ts"));
+const core = await bundle(path.join(frontend, "src", "lib", "coreDisconnect.ts"));
 
 const readSrc = (rel) => fs.readFileSync(path.join(frontend, "src", rel), "utf8");
 
@@ -183,6 +184,74 @@ console.log("--- behaviour: the face and the guard's record ---");
 for (const [name, ok, extra] of faceChecks(face)) check(name, ok, extra);
 for (const [name, ok, extra] of guardChecks(guard)) check(name, ok, extra);
 
+// ---- Z-353: the four kinds, end to end ----------------------------------------------------------------
+// The row's question is what the OWNER reads, so these checks join the two halves that decide it: the patch the
+// terminal event writes (`coreDisconnect.failurePatchOf`) and the face the stage renders (`failureFaceOf`). A
+// probe that stopped at either half would pass while the sentence was still thrown away between them.
+const CORE_REFUSAL =
+  "JobFailed: the native pipeline failed: LTX 2.5 video decoder: a latent of 91 x 32 x 52 needs a tensor of 2457075712 elements, more than the operations index; decode it in tiles";
+const BUSY_DETAIL = "a job is already running (job 3f2a)";
+const GUARD_REASON = "shared GPU memory spill: 812.4 MB (limit 0.0 MB)";
+const REATTACH_NOTE =
+  "the job record read timed out after 4000 ms. Whether this shot finished is unknown, so nothing here was changed.";
+
+/** The four kinds as the stage shows them, from a module pair. */
+function fourKinds(patchModule, faceModule) {
+  const ordinaryItem = { id: "s1", ...patchModule.failurePatchOf({ error: CORE_REFUSAL }) };
+  const busyItem = { id: "s2", status: "error", failureKind: "busy", failure: BUSY_DETAIL };
+  const guardItem = { id: "s3", status: "error", failureKind: "vram_violation", failure: GUARD_REASON, frames: 721 };
+  const reattachItem = { id: "s4", status: "error", failureKind: "reattach_unknown", failure: REATTACH_NOTE };
+  return {
+    ordinaryItem,
+    ordinary: faceModule.failureFaceOf(ordinaryItem),
+    busy: faceModule.failureFaceOf(busyItem),
+    guard: faceModule.failureFaceOf(guardItem),
+    reattach: faceModule.failureFaceOf(reattachItem),
+  };
+}
+
+function fourKindChecks(patchModule, faceModule = face) {
+  const k = fourKinds(patchModule, faceModule);
+  return [
+    [
+      "ordinary: the patch keeps the engine's sentence as the shot's failure",
+      k.ordinaryItem.failure === CORE_REFUSAL,
+      String(k.ordinaryItem.failure).slice(0, 60),
+    ],
+    ["ordinary: the patch tags it engine_failure", k.ordinaryItem.failureKind === "engine_failure", String(k.ordinaryItem.failureKind)],
+    ["ordinary: the heading is unchanged ('Render failed')", k.ordinary.heading === "Render failed", k.ordinary.heading],
+    ["ordinary: the face is still crimson", k.ordinary.tone === "crimson", k.ordinary.tone],
+    [
+      "ordinary: the sentence is unchanged (the stage's own words, not the engine's)",
+      k.ordinary.sentence === BEFORE.render,
+      k.ordinary.sentence,
+    ],
+    [
+      "ordinary: the core's sentence is printed in the detail line",
+      k.ordinary.detail === CORE_REFUSAL,
+      String(k.ordinary.detail).slice(0, 60),
+    ],
+    ["409: the busy face is unchanged", k.busy.heading === "Not started: a job is already running" && k.busy.tone === "neutral" && k.busy.detail === BUSY_DETAIL],
+    ["409: the busy sentence is Z-310's, verbatim", k.busy.sentence === face.BUSY_SENTENCE, k.busy.sentence],
+    ["guard: the stop face is unchanged", k.guard.heading === "Stopped to protect the GPU" && k.guard.tone === "neutral" && k.guard.detail === GUARD_REASON],
+    ["guard: the sentence still names the clip", k.guard.sentence.includes("721-frame"), k.guard.sentence],
+    ["reattach: the unknown-outcome face is unchanged", k.reattach.heading === "Outcome not confirmed" && k.reattach.tone === "neutral" && k.reattach.detail === null],
+    ["reattach: the shot's own note is still the sentence", k.reattach.sentence === REATTACH_NOTE],
+    [
+      "an ordinary failure with no words keeps the face it had (no blank detail line)",
+      face.failureFaceOf(patchModule.failurePatchOf({})).detail === null &&
+        face.failureFaceOf(patchModule.failurePatchOf({})).sentence === BEFORE.render,
+    ],
+    [
+      "a disconnect is still read as a disconnect, not as an engine failure",
+      patchModule.failurePatchOf({ error: "The native core disconnected." }).failureKind === "core_disconnect",
+    ],
+  ];
+}
+
+console.log("--- behaviour: the four kinds end to end (Z-353) ---");
+for (const [name, ok, extra] of fourKindChecks(core)) check(name, ok, extra);
+
 console.log("--- pins: the wiring that needs a browser to run ---");
 const gatewaySrc = readSrc(path.join("lib", "gateway.ts"));
 const stageSrc = readSrc(path.join("components", "stage", "Stage.tsx"));
@@ -303,6 +372,24 @@ check(
   "mutant: the marks not cleared -> the outcome pin goes red",
   pinAppOutcome(appSrc) && !pinAppOutcome(outcomeMutant),
   "the pin's own predicate no longer discriminates"
+);
+
+// M8 (Z-353): the patch drops the engine's sentence again - the defect this row exists for. The mutant is the
+// real `coreDisconnect.ts` with the ordinary-failure return put back to what it was, and it is judged by the same
+// end-to-end checks, so a green here means the sentence's route to the screen is what is being measured.
+const m8 = await mutatedModule(
+  path.join("lib", "coreDisconnect.ts"),
+  // one line, not two: a two-line anchor would have to guess the file's line endings (this tree checks out CRLF)
+  '  return { status: "error", failure: message, failureKind: "engine_failure" };',
+  '  return { status: "error" };',
+  (m) => fourKindChecks(m)
+);
+check(
+  "mutant: the sentence dropped -> the ordinary checks go red",
+  m8 !== null &&
+    m8.includes("ordinary: the patch keeps the engine's sentence as the shot's failure") &&
+    m8.includes("ordinary: the core's sentence is printed in the detail line"),
+  m8 === null ? "mutant not built" : `still green: ${m8.join(", ") || "nothing"}`
 );
 
 console.log("");
