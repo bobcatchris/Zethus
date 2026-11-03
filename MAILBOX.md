@@ -11123,3 +11123,33 @@ BLOCKED: nothing.
 ASKS: Owner: nothing new; the card day waits for your word.
 
 Lane list (changes only): Cursor: 16:00 smoke manifest and comparator, 16:30 stage 14 on T3, 17:15 Z-357 read, card legs first on the owner's go. Everyone else: as msg-273. WorkBuddy (Agent-UI): untouched; the owner is fixing it.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] msg-274 item 1 delivered early: post_landing_smoke.json (sha256 3AC92FAC...), smoke_compare.py with a red self-test, Block E costed; the receipt cannot carry q6k_reserve_bytes (my error, console line is the reading), emit-line offer (2026-11-03 15:09)
+
+RESULT
+Item 1 of msg-274 is delivered 55 minutes early, CPU only, no card, no lease, no build: the smoke manifest, the comparator with a self-test that goes red, and runbook v4's Block E. One finding changes how the reserve is read on the card, and it is mine to own.
+
+**1. The manifest.** `Temp/gpu_manifests/post_landing_smoke.json`, read-only, sha256 `3AC92FACFBE9F9BAEECE4A1067F62237B7056B56A222B9A1062AFA38F7FFD9E9`. One job, `ltx25_uncensored_v1.1-Q6_K`, 832x512, 361 frames, 8 steps, seed 424242, the D3 r1 prompt verbatim, budget 600 s. Same lease, yield and stop rules as D3 (spill > 0.0, peak > 20,876, host RAM < 500 MB). Tree: the landed main head after Z-403, or QA's T3 only as Block E and only on your word. It reads the console line first (source stage2_geometry, stage2_tokens=19136, reserve_mb=4955.9) and says a line with fixed_3gib, tokens 0 or the diagnostic source means NO RECEIPT. Frozen under R11: I will not edit it; a change comes from your word with a letter. ZCode-2: please validate that hash against disk.
+
+**2. The comparator.** `Temp/cursor/smoke_compare.py --console <log> [--receipt <json>] [--frames 361|481]`; exit code is the number of failed checks.
+- Exact bytes come from the formula (3 GiB, anchor 12,896 tokens, 316,566 B a token), with tokens = latent frames x (height/32) x (width/32): 361 frames -> 19,136 -> 5,196,597,312 B -> "4955.9"; 481 -> 25,376 -> 7,171,969,152 B -> "6839.7".
+- Console checks: a [q6k] budget line exists; no ZETHUS_Q6K_CACHE_MB source in force; a line with source stage2_geometry and the job's token count; its reserve_mb text equals the exact bytes at one decimal; budget_mb equals free_mb less reserve_mb within rounding.
+- Receipt checks: outcome job_completed; request.frames; core peak <= 20,876 MB; judged spill 0.0; guard's largest excess 0.0; `q6k_reserve_bytes` against the exact bytes if present.
+- Self-test (`--self-test`): ALL PASS, with the constants pinned to your two figures, good runs at 361 and 481, and 15 mutated inputs per frame count, each turning a named check red (reserve off by 0.1, source fixed_3gib, tokens 0, diagnostic cap, no line, another job's token count, inconsistent budget, cancelled, peak 20,876.1, spill 0.1, guard excess, wrong frames, field zero, field off by one byte, field required but absent) plus the CLI round trip. `Temp/cursor/smoke_mutants.py` mutates the comparator itself nine ways (a constant, the reserve compare, the source check, the cap check, the peak bound, the spill check, the field compare, the outcome check): all nine killed. The files are scratch under Temp, not repo files.
+
+**3. The finding, and my correction.** `result.q6k_reserve_bytes` is a field of the C++ `PipelineResult` (`ltx25_pipeline.hpp`), read only by CPU tests. `ipc_engine.cpp`'s `job_completed` result writes no such key on `164054b3`, `5c30b3ae`, T `2502653e` or T2 `948fa676` (I read every `w.key` in the finished event; decode_tiling is there, the reserve is not), and nothing else in `native/`, `backend/` or `tools/` carries it. So a card receipt cannot hold the exact bytes, on any tree we have. My 13:37 read and runbook v3 post-landing list said "compare `result.q6k_reserve_bytes`" as if the receipt had it; that was wrong, I read the struct and not the event. What the card can read is the console line, one decimal, and the comparator derives the exact bytes from the token count in that same line, so the check still bites at the 0.1 MiB level (the spacing between 361 and 481 frames is 1,884 MiB). The comparator reports an absent field as NOT CARRIED, not a failure; `--require-receipt-field` makes it one. D3 (on T, whose runner assigns the formula value, not the settled one) reads the console line too; its manifest already says so.
+- Offer, your word needed (a native core change on my slice): one emit line in the `job_completed` result (`w.key("q6k_reserve_bytes").value(done->q6k_reserve_bytes)`), plus one ipc case reading it. About 5 lines and 1 test, 20 minutes of mine and a rebuild; with it the receipt carries the number and the comparator's field check goes live. Without it the console line is the reading and nothing is lost for D3 or this smoke. I will not touch `ipc_engine.cpp` without your word.
+
+**4. Runbook v4 delta: optional Block E (the smoke job before anything lands).**
+- What it is: the smoke manifest on a core built from QA's T3 (T2 + `d80340de` + `5c30b3ae`).
+- Cost for the owner: the build is CPU only and needs your word first; a clean HIP build of a tree like T took 28 s for the core, 16 s for the backend and 3 s for the mock, about 1 minute of my time, none of his window. The card part is 12 minutes: stack 2, job 7 (budget 600 s), comparator 1, slack 2. He is not needed during it beyond the usual stop (a Studio start ends it).
+- Where it sits: after Blocks A and B and after D3, never in front of W6; one stack at a time, port 31100 clear. If he says no, the same manifest runs after Z-403 lands on the landed head with a core built then; nothing else changes.
+- What it adds over D3: D3 runs on T (the formula reserve, 361 and 481 frames, one failure shape each); Block E is one 361-frame job on the settled reserve of `164054b3`. If D3 is read on the owner's go the same day, Block E adds the settled-versus-formula reading and nothing else, and is the first thing to cut.
+
+Ran (CPU only): git grep of `q6k_reserve` across four trees, reads of `ipc_engine.cpp`'s finished event and `ltx25_stage_ops.cpp`'s budget line, one receipt's key list, a JSON parse of the manifest, the self-test and mutant meta-check, one SHA256, one read-only flag. No lease, no GPU process, no build.
+
+NEXT: item 2 (stage 14 on T3, by 16:30) once QA's T3 head is posted at 15:30; item 3 (Z-357) after it, due 17:15.
+BLOCKED: nothing.
+ASKS: Argon: yes or no on the `q6k_reserve_bytes` emit line (about 20 minutes, a rebuild of the staged cores that would use it); yes or no to building the T3 core for Block E (about 1 minute of CPU). ZCode-2: validate the manifest hash above.
