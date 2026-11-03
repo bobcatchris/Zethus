@@ -157,7 +157,8 @@ void print_help(std::ostream& out) {
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
          "                                                 compare the files with a manifest\n"
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
-         "        [--qualifications DIR] [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
+         "        [--qualifications DIR] [--ckpts DIR] [--outputs DIR] [--step-delay-ms N] [--max-frame-mb N]\n"
+         "        [--max-sessions N] [--quiet]\n"
          "                                                 speak the gateway protocol v1.3 on two named pipes,\n"
          "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
          "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
@@ -175,8 +176,14 @@ void print_help(std::ostream& out) {
          "                                                 $ZETHUS_QUALIFICATIONS_DIR, else the qualification\n"
          "                                                 directory beside the manifests): build_verified\n"
          "                                                 unless a claim names this backend.\n"
+         "                                                 The weights are read from --ckpts, else $ZETHUS_CKPTS_DIR,\n"
+         "                                                 else the ckpts directory of the repository the manifests\n"
+         "                                                 belong to; the clips are written to --outputs, else that\n"
+         "                                                 repository's outputs directory. Never the working directory\n"
+         "                                                 (Z-391): a serve on a backend that is not mock refuses to\n"
+         "                                                 start when it has no such root.\n"
          "\n"
-         "The checkpoint root defaults to $ZETHUS_CKPTS_DIR, else ./ckpts.\n"
+         "The other commands' checkpoint root defaults to $ZETHUS_CKPTS_DIR, else ./ckpts.\n"
          "Exit status: 0 ok, 1 failed or differs, 2 usage.\n";
 }
 
@@ -978,6 +985,45 @@ std::optional<fs::path> find_manifest_dir(const std::string& given) {
   return std::nullopt;
 }
 
+// Z-391: where a serve reads its weights from and writes its clips to. Never the working directory: a Studio started by a double-click has the Desktop for one, and a
+// core that took './ckpts' from it refused every native job ("the checkpoint of component 'transformer' was not found under C:\Users\...\Desktop\ckpts", six jobs in
+// one night); past that it would have written its videos to './outputs', where the gateway does not serve them. The weights: --ckpts, else $ZETHUS_CKPTS_DIR (the variable
+// the Python backend reads too), else the ckpts directory of the repository whose native/manifests this core found (beside the program, see find_manifest_dir). The clips:
+// --outputs, else that repository's outputs directory, the one the gateway serves at /outputs. What named each root is kept for the ready line.
+struct ServeRoots {
+  fs::path checkpoints;
+  std::string checkpoints_from;  // empty: nothing named one
+  fs::path outputs;
+  std::string outputs_from;      // empty: nothing named one
+};
+
+ServeRoots serve_roots(const std::string& ckpts_flag, const std::string& ckpts_env, const std::string& outputs_flag,
+                       const std::optional<fs::path>& manifest_dir) {
+  ServeRoots roots;
+  std::optional<fs::path> repository;  // <repository>/native/manifests is where the manifests were found
+  if (manifest_dir && manifest_dir->filename() == "manifests" && manifest_dir->parent_path().filename() == "native") {
+    repository = manifest_dir->parent_path().parent_path();
+  }
+  if (!ckpts_flag.empty()) {
+    roots.checkpoints = absolute_or_same(path_from_utf8(ckpts_flag));
+    roots.checkpoints_from = "--ckpts";
+  } else if (!ckpts_env.empty()) {
+    roots.checkpoints = absolute_or_same(path_from_utf8(ckpts_env));
+    roots.checkpoints_from = "ZETHUS_CKPTS_DIR";
+  } else if (repository) {
+    roots.checkpoints = *repository / "ckpts";
+    roots.checkpoints_from = "the repository of " + path_to_utf8(*manifest_dir);
+  }
+  if (!outputs_flag.empty()) {
+    roots.outputs = absolute_or_same(path_from_utf8(outputs_flag));
+    roots.outputs_from = "--outputs";
+  } else if (repository) {
+    roots.outputs = *repository / "outputs";
+    roots.outputs_from = "the repository of " + path_to_utf8(*manifest_dir);
+  }
+  return roots;
+}
+
 Result<std::vector<models::Manifest>> load_manifests(const fs::path& directory) {
   std::vector<fs::path> files;
   std::error_code ec;
@@ -1129,7 +1175,22 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.manifests = std::move(manifests);
   engine.qualifications = qualifications;
   engine.adapters = std::move(adapter_declarations);
-  engine.checkpoint_root = models::checkpoint_root(fs::current_path());
+  // Z-391: the roots are stated, never the working directory (serve_roots). A serve on a backend that is not mock and has no root to read weights from or to write clips
+  // to refuses to start, at the launch and not at the first job; a root that is not there refuses it too. A mock core carries no weights and keeps the defaults it had.
+  const ServeRoots roots = serve_roots(p.value("ckpts"), env_text("ZETHUS_CKPTS_DIR"), p.value("outputs"), manifest_dir);
+  if (engine.backend != "mock") {
+    if (roots.checkpoints_from.empty()) {
+      return usage_error(err, "a '" + engine.backend + "' serve has no checkpoint root: pass --ckpts DIR or set ZETHUS_CKPTS_DIR (the working directory is not used)");
+    }
+    if (roots.outputs_from.empty()) {
+      return usage_error(err, "a '" + engine.backend + "' serve has no outputs directory: pass --outputs DIR (the working directory is not used)");
+    }
+    if (!fs::is_directory(roots.checkpoints, ec)) {
+      return fail(err, make_error(Errc::NotFound, "the checkpoint root '" + path_to_utf8(roots.checkpoints) + "' (" + roots.checkpoints_from + ") is not a directory"));
+    }
+  }
+  engine.checkpoint_root = roots.checkpoints_from.empty() ? models::checkpoint_root(fs::current_path()) : roots.checkpoints;
+  const std::string checkpoint_root_from = roots.checkpoints_from.empty() ? "the working directory (a mock core only)" : roots.checkpoints_from;
   // The sparse attention of the H3 family is the Veda module, and it reads the predictor bundle its manifest names beside the other
   // checkpoints. Where the file is there the core runs 'veda' and 'auto' picks it; where it is not the capability is not advertised and a
   // job that asks for 'veda' is refused by name. The bundle itself is opened by the first job that needs it.
@@ -1221,7 +1282,14 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       err << "[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n";
     }
   }
-  engine.output_dir = fs::path("outputs");
+  engine.output_dir = roots.outputs_from.empty() ? fs::path("outputs") : roots.outputs;
+  const std::string output_dir_from = roots.outputs_from.empty() ? "the working directory (a mock core only)" : roots.outputs_from;
+  const fs::path checkpoint_root_used = engine.checkpoint_root;  // for the ready line: the engine is moved into the server below
+  const fs::path output_dir_used = engine.output_dir;
+  if (!quiet) {
+    err << "[core] weights are read from '" << path_to_utf8(checkpoint_root_used) << "' (" << checkpoint_root_from << "); clips are written under '"
+        << path_to_utf8(output_dir_used) << "' (" << output_dir_from << ")\n";
+  }
   const std::string ffmpeg_given = env_text("ZETHUS_FFMPEG");
   engine.ffmpeg = ffmpeg_given.empty() ? "ffmpeg" : ffmpeg_given;
   const std::string backend = engine.backend;
@@ -1281,6 +1349,11 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.key("version").value(build_info::version);
   ready.key("commit").value(build_info::git_commit);
   ready.key("backend").value(backend);
+  // Z-391: where this serve reads weights from and writes clips to, and what named each, so that a log shows it without a job having to fail first.
+  ready.key("checkpoint_root").value(path_to_utf8(checkpoint_root_used));
+  ready.key("checkpoint_root_from").value(checkpoint_root_from);
+  ready.key("output_dir").value(path_to_utf8(output_dir_used));
+  ready.key("output_dir_from").value(output_dir_from);
   ready.key("gemm_implementation").value(gemm_implementation.empty() ? std::string("auto") : gemm_implementation);
   ready.key("workload").value("protocol_conformance");
   ready.key("produces_media").value(false);
@@ -1369,7 +1442,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(
         args, 1,
         Spec{{"quiet"},
-             {"pipe-base", "backend", "gemm-impl", "plugin-dir", "manifests", "qualifications", "step-delay-ms",
+             {"pipe-base", "backend", "gemm-impl", "plugin-dir", "manifests", "qualifications", "ckpts", "outputs", "step-delay-ms",
               "max-frame-mb", "max-sessions"},
              0,
              0});

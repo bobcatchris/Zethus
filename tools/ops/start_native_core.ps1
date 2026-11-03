@@ -164,8 +164,16 @@ if ($Backend -eq "hip") {
 # Launched detached with NO stream redirection: `Start-Process -NoNewWindow -Redirect*` blocks in some
 # hosts, and the authoritative readiness signal is the client answering on the pipe base anyway.
 $env:TEMP = $scratch; $env:TMP = $scratch; $env:TMPDIR = $scratch
-$cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin-dir", $PluginDir)
-$proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -PassThru -WindowStyle Hidden
+# Z-391: the core is started from the repository, with the two roots it works under stated. A Studio started by a double-click has the Desktop for its working directory,
+# and a core that inherited it read its weights from Desktop\ckpts and refused every native job ("the checkpoint of component 'transformer' was not found"). The weights are
+# $env:ZETHUS_CKPTS_DIR when that is set (the variable the gateway reads too), else <repo>\ckpts; the clips go to <repo>\outputs, the directory the gateway serves at /outputs.
+$ckptsRoot = if ($env:ZETHUS_CKPTS_DIR) { $env:ZETHUS_CKPTS_DIR } else { Join-Path $repo "ckpts" }
+$outputsRoot = Join-Path $repo "outputs"
+if ($Backend -ne "mock" -and -not (Test-Path -LiteralPath $ckptsRoot -PathType Container)) {
+    throw "the checkpoint root '$ckptsRoot' is not a directory; the core would refuse to start on it (set ZETHUS_CKPTS_DIR to the directory that holds the checkpoints)"
+}
+$cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin-dir", $PluginDir, "--ckpts", "`"$ckptsRoot`"", "--outputs", "`"$outputsRoot`"")
+$proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -WorkingDirectory $repo -PassThru -WindowStyle Hidden
 Write-Host "[start] $exe $($cliArgs -join ' ') (pid $($proc.Id), scratch $scratch)"
 
 # R1 (Argon msg-122): record the PID this start owns, one registry per pipe base, so
