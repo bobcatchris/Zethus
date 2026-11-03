@@ -201,8 +201,9 @@ def judge(ctx: GateContext) -> dict:
                                       None, "NO RECEIPT", None,
                                       "No W4 cancel receipt during VAE decode (Z-351 leg)"))
 
-    # -- cold load (derived receipt counts for latency and memory only) --
-    cold = derived[-1] if derived else (coldload_gen[-1] if coldload_gen else None)
+    # -- cold load: the newest cold-load leg receipt speaks -----------------
+    leg_pool = sorted(derived + coldload_gen, key=lambda r: r.timestamp)
+    cold = leg_pool[-1] if leg_pool else None
     if cold is None:
         for name in ("Cancel during cold load: terminal event latency",
                      "After the cold load cancel: memory back at idle within 15 s",
@@ -214,29 +215,42 @@ def judge(ctx: GateContext) -> dict:
         d = cold.data
         bound = d.get("bound_s")
         term = d.get("request_to_terminal_s")
+        is_derived = d.get("derived") is True
+        marker = "derived: true; " if is_derived else ""
         criteria.append(Criterion(
             "Cancel during cold load: terminal event latency",
             f"request to terminal at most {bound} s",
-            f"derived: true; request_to_terminal_s={term}, bound_s={bound}, "
+            f"{marker}request_to_terminal_s={term}, bound_s={bound}, "
             f"terminal_event={d.get('terminal_event')}",
             "GREEN" if isinstance(term, (int, float))
             and isinstance(bound, (int, float)) and term <= bound else "RED",
             cold.filename,
-            "The derived receipt counts for this row (B19l(44))"))
+            "The leg receipt counts for this row (B19l(44))"))
         criteria.append(Criterion(
             "After the cold load cancel: memory back at idle within 15 s",
             f"delta at most {IDLE_BAR_MB:.0f} MB",
-            f"derived: true; idle_before={d.get('idle_before_mb')}, "
+            f"{marker}idle_before={d.get('idle_before_mb')}, "
             f"after_15s={d.get('after_15s_mb')}, delta_mb={d.get('delta_mb')}",
             "GREEN" if isinstance(d.get("delta_mb"), (int, float))
             and d["delta_mb"] <= IDLE_BAR_MB else "RED",
-            cold.filename, "Worker dedicated memory from the leg log"))
-        criteria.append(Criterion(
-            "After the cold load cancel: the next job completes",
-            "a job_completed receipt after it on the same gateway session",
-            None, "NO RECEIPT", cold.filename,
-            "The derived receipt's next-job row stays open until Cursor's "
-            "redo puts a follow-up job right after it (B19l(44))"))
+            cold.filename, "Worker dedicated memory from the leg"))
+        if is_derived:
+            criteria.append(Criterion(
+                "After the cold load cancel: the next job completes",
+                "a job_completed receipt after it on the same gateway session",
+                None, "NO RECEIPT", cold.filename,
+                "The derived receipt's next-job row stays open until the "
+                "redo puts a follow-up job right after it (B19l(44))"))
+        else:
+            follow = _gen_after(gens, cold.timestamp)
+            criteria.append(Criterion(
+                "After the cold load cancel: the next job completes",
+                "a job_completed receipt after it on the same gateway session",
+                f"{follow.filename} (outcome "
+                f"{follow.data.get('outcome')})" if follow else None,
+                "GREEN" if follow else "NO RECEIPT",
+                follow.filename if follow else cold.filename,
+                "The redo leg's own follow-up job, completed after it"))
     else:
         criteria += _rows_for_cancel(
             ctx, cold, "cold load", COLDLOAD_TERMINAL_BAR_S,
@@ -410,5 +424,26 @@ FIXTURES: list[dict[str, Any]] = [
                      if "mux" not in r["filename"]],
         "expected_verdict": "NO RECEIPT",
         "description": "The real W4 shape: the derived cold-load receipt counts for latency and memory, its next-job row stays NO RECEIPT, and the mux cancel is absent (NOT RUN)",
+    },
+    {
+        "name": "green_redo_cold_leg_with_followup",
+        "since": FREEZE_STAMP,
+        "receipts": [r for r in GREEN_SET
+                     if r["filename"] != "20261103-085132_w4_cancel_cold_load_leg.json"]
+        + [{
+            "filename": "20261103-093905_w4_cancel_cold_load_leg.json",
+            "created": "2026-11-03T09:39:05Z", "receipt": "zethus.cancel-leg/1",
+            "leg": "cold_load", "request_to_terminal_s": 1.438, "bound_s": 5,
+            "terminal_event": "job_cancelled", "idle_before_mb": 195.8,
+            "after_15s_mb": 195.8, "delta_mb": 0.0,
+        }, {
+            "filename": "20261103-093939_w4_cancel_cold_followup_pass.json",
+            "created": "2026-11-03T09:39:39Z",
+            "receipt": "zethus.generation-proof/v1",
+            "outcome": "job_completed", "execution_mode": "hybrid",
+            "job_id": "job_redo_follow",
+        }],
+        "expected_verdict": "GREEN",
+        "description": "The 09:39 redo shape: a measured (not derived) cold-load leg supersedes the derived one and its follow-up completes",
     },
 ]
