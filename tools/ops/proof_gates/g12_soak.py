@@ -244,11 +244,20 @@ def judge(ctx: GateContext) -> dict:
         betweens = [r.data.get("between_idle_mb") for r in pool
                     if isinstance(r.data.get("between_idle_mb"), (int, float))]
         worst_b = max(betweens) if betweens else None
+        returned = [r for r in pool if isinstance(
+            r.data.get("between_idle_mb"), (int, float))]
+        kill = [r.filename.split("proof_w4_")[-1].removesuffix(".json")
+                for r in returned if r.data.get("soak_restart_between") is True]
+        rel = [r.filename.split("proof_w4_")[-1].removesuffix(".json")
+               for r in returned if r.data.get("soak_restart_between") is not True]
+        counts = (f"; returns after a stack restart (a kill): {len(kill)} "
+                  f"{kill}; returns with no restart between (a release): "
+                  f"{len(rel)} {rel}")
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
             f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
             f"first idle={idle_ref} MB, worst between-jobs={worst_b} MB"
-            if worst_b is not None else None,
+            f"{counts}" if worst_b is not None else None,
             "GREEN" if worst_b is not None
             and worst_b <= idle_ref + IDLE_BAR_MB else "RED",
             pool[-1].filename, "Fixture readings carried on the receipts"))
@@ -287,6 +296,8 @@ def judge(ctx: GateContext) -> dict:
             missing = []
             last_open = False
             done: list[float] = []
+            kill: list[str] = []
+            rel: list[str] = []
             verdict = "GREEN"
             for n, job_t in enumerate(times):
                 short = pool[n].filename.split("proof_w4_")[-1] \
@@ -315,6 +326,7 @@ def judge(ctx: GateContext) -> dict:
                     seg.append(f"{short}: back in {back} s"
                                + (", stack restart between" if restart
                                   else ", no restart"))
+                    (kill if restart else rel).append(short)
                 else:
                     seg.append(f"{short}: never back"
                                + (f" (gap {gap} s to the next job)"
@@ -336,12 +348,13 @@ def judge(ctx: GateContext) -> dict:
                 f"pre-loop idle sample={round(idle_mb)} MB (adapter "
                 f"dedicated, desktop included); {len(done)} of "
                 f"{len(times)} jobs back inside the band, slowest "
-                f"{max(done) if done else '-'} s; transitions: "
+                f"{max(done) if done else '-'} s; returns after a stack "
+                f"restart (a kill): {len(kill)} {kill}; returns with no "
+                f"restart between (a release): {len(rel)} {rel}; "
+                f"transitions: "
                 + "; ".join(seg),
                 verdict, pool[-1].filename,
-                "Read from Temp/proof/w4_typeperf.csv, 5 s samples; a "
-                "return that follows a stack restart is a kill, not a "
-                "release (Z-444 carries the finding)"))
+                "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
 
     # -- private bytes grow by less than 5 percent -------------------------
     if source == "marker":
@@ -464,6 +477,24 @@ FIXTURES: list[dict[str, Any]] = [
         "receipts": GREEN_SET + [STOP],
         "expected_verdict": "GREEN",
         "description": "Loop jobs complete or cancel as asked, spill 0.0, between-jobs readings close to the idle reference, private bytes up 2.1 percent, the stop names the lease free",
+    },
+    {
+        "name": "green_one_release_one_kill_return",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
+                    "2026-11-03T09:55:40Z", "job_l1", between=300.0),
+             "soak_idle_mb": 195.8, "soak_restart_between": True},
+            {**_job("20261103-095709_proof_w4_w4_loop_02_pass.json",
+                    "2026-11-03T09:57:09Z", "job_l2", between=320.0),
+             "soak_private_growth_pct": 1.5},
+            STOP],
+        "expected_verdict": "GREEN",
+        "expected_text": [
+            "returns after a stack restart (a kill): 1 ['w4_loop_01_pass']",
+            "returns with no restart between (a release): 1 "
+            "['w4_loop_02_pass']"],
+        "description": "One return followed a stack restart (a kill), one did not (a release); the row prints both counts with their loop job names (Argon 10:40)",
     },
     {
         "name": "red_field_flipped",
