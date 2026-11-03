@@ -15,12 +15,17 @@
 //      Nothing in the rule is read from this run.
 //   b  bfloat16 at 721 frames at the pair's size, tiled only (the whole decode is refused: a tensor over the operations' element index): the tile list, the elements of
 //      every fed tile against the limit, the plugin's own peak of device memory against the decode phase's ceiling less the pin, the wall time, and that every pixel is finite.
+//   c  (Argon msg-188 2d; asked for by name, ZETHUS_PROBE_LEGS=c) a constant latent, every element 0.25, bfloat16 at 481 frames at the pair's size: the whole decode against the
+//      tiled decode at the split the chooser picks for the 721-frame clip of that size (the axis the clip runs) and at a columns split (two tiles, overlap 2). A constant field
+//      has no texture for a seam to hide in: with the plan's halo the tiled pixels are the whole decode's to rounding. Rule, named before the run: relative L2 <= 1e-6 on the
+//      two arms with the halo (the halo probe's random latents read 4.6e-9 at 481 frames); the whole decode must be finite and not flat, or there is nothing to compare. A third
+//      arm, the columns split with no halo, is the control and must read at least 1e-4: if it does not, the constant field cannot see a seam and the leg judged nothing.
 //
 // The OS's view of the card (dedicated and shared memory of this process, sampled at 100 ms, and the judged spill) is the session's, not this binary's: run it through
 // Temp\legg\halo_probe_session.ps1, which holds the lease, exports ZETHUS_GPU_LEASE_HELD and samples. This binary exits 77 without the lease (CTest: skipped, never passed).
 //
 // Environment: ZETHUS_HIP_PLUGIN_DIR (a folder holding zethus_backend_hip.dll and its runtime; default the build's bin), ZETHUS_PROBE_PAIRS (comma list of 832x512,
-// 512x832, 640x640, 768x576; default all), ZETHUS_PROBE_LEGS (the letters f, a, b, bare or separated by commas; default fab; anything else, or none, fails the test), ZETHUS_PROBE_CAP_MB (default 20876), ZETHUS_PROBE_OUT (a JSON file for the
+// 512x832, 640x640, 768x576; default all), ZETHUS_PROBE_LEGS (the letters f, a, b, c, bare or separated by commas; default fab, c is asked for by name; anything else, or none, fails the test), ZETHUS_PROBE_CAP_MB (default 20876), ZETHUS_PROBE_OUT (a JSON file for the
 // figures, optional). One context per decode, so the plugin's peak of device memory is that decode's own.
 #include "ltx25_video_vae_golden.hpp"
 
@@ -53,6 +58,9 @@ constexpr std::uint64_t kElementLimit = 2147483648ull;      // the operations' i
 constexpr double kF32RelL2 = gv::kChainRelL2;               // 1.5e-4
 constexpr double kControlFactor = 10.0;
 constexpr double kBf16NoiseMultiple = gv::kNoiseMultiple;   // 3
+constexpr float kConstantLatent = 0.25F;                    // leg c's field
+constexpr double kConstantRelL2 = 1e-6;                     // leg c's rule: tiled against whole on a constant field, to rounding
+constexpr double kConstantControlRelL2 = 1e-4;              // leg c's control: the same split with no halo must read at least this, or the field cannot see a seam
 
 std::string env_or(const char* name, const std::string& fallback) {
   const char* value = std::getenv(name);
@@ -94,7 +102,7 @@ constexpr bool has_leg(std::string_view legs, char leg) { return legs.find(leg) 
 constexpr bool legs_valid(std::string_view legs) {
   bool any = false;
   for (const char c : legs) {
-    if (c == 'f' || c == 'a' || c == 'b') {
+    if (c == 'f' || c == 'a' || c == 'b' || c == 'c') {
       any = true;
     } else if (c != ',' && c != ' ') {
       return false;
@@ -105,6 +113,7 @@ constexpr bool legs_valid(std::string_view legs) {
 static_assert(has_leg("fab", 'f') && has_leg("fab", 'a') && has_leg("fab", 'b'), "bare letters ask for every leg they name");
 static_assert(has_leg("f,a,b", 'f') && has_leg("f,a,b", 'a') && has_leg("f,a,b", 'b'), "a comma list asks for every leg it names");
 static_assert(has_leg("a", 'a') && !has_leg("a", 'f') && !has_leg("a", 'b'), "a leg that is not named is not asked for");
+static_assert(has_leg("fabc", 'c') && !has_leg("fab", 'c') && legs_valid("c") && legs_valid("f,c"), "leg c is asked for by name and is not part of the default");
 static_assert(legs_valid("fab") && legs_valid("f,a,b") && legs_valid("b") && legs_valid("f, a"), "the forms a call is written in");
 static_assert(!legs_valid("") && !legs_valid(",") && !legs_valid("fx") && !legs_valid("all"), "no letter, or a letter that is not a leg, is a mistake");
 
@@ -428,12 +437,71 @@ ZT_TEST(ltx25_video_vae_card, the_halo_is_exact_on_the_card_and_the_real_size_de
       report.number("b_" + label + "_plugin_peak_mb", run_b.plugin_peak_mb);
       ++legs_run;
     }
+
+    // --------------------------------------------------------------------------------------------- c: bfloat16, a constant latent, 481 frames, whole vs tiled
+    if (has_leg(legs, 'c')) {
+      const VideoExtent latent = latent_extent_of(481, pair.width, pair.height);
+      const VideoExtent clip = latent_extent_of(721, pair.width, pair.height);
+      const std::vector<float> values(static_cast<std::size_t>(latent.positions()) * plan.latent_channels, kConstantLatent);
+      ZT_REQUIRE(zethus::ltx25::check_decode_geometry(plan, latent).ok());  // the premise: the whole decode is admitted at 481 frames
+      // the split the 721-frame clip of this size runs: the chooser's own answer, applied to the shorter latent (tile sizes are in latent units, the same at any length)
+      const DecodeChoice choice = zethus::ltx25::plan_tiled_decode(plan, clip, kOverlap, (20876ull - 1024ull) * 1024ull * 1024ull);
+      ZT_REQUIRE(choice.fits && choice.tiling.has_value());
+      VideoTiling by_columns;
+      by_columns.tile_cols = (latent.width + 1) / 2;
+      by_columns.overlap_cols = kOverlap;
+      VideoTiling bare = by_columns;
+      bare.halo = VideoHalo{};  // nothing fed beyond a tile: the control
+      struct Arm {
+        const char* name;
+        VideoTiling tiling;
+        bool control;
+      };
+      const Arm arms[] = {{"clip_split", *choice.tiling, false}, {"columns", by_columns, false}, {"columns_no_halo", bare, true}};
+      zethus::host::Context ctx = probe_context();
+      double load_seconds = 0.0;
+      zethus::Result<VideoDecoder> decoder = gv::make_decoder(ctx, DType::BF16, load_seconds);
+      ZT_REQUIRE_OK(decoder);
+      Seconds t_whole;
+      zethus::Result<zethus::ltx25::VideoDecodeResult> whole = decoder.value().decode(values, latent);
+      ZT_REQUIRE_OK(whole);
+      const double s_whole = t_whole.elapsed();
+      const Pixels whole_px = read_pixels(whole.value().pixels);
+      std::printf("[halo_probe] c %s bf16 constant %.2f, 481 frames, latent %ux%ux%u: whole %.2fs, pixels %zu, not finite %zu, range [%.3f, %.3f]; the clip's own split at 721 frames: "
+                  "tile frames %u rows %u cols %u (overlap %u/%u/%u), %u tiles\n",
+                  label.c_str(), static_cast<double>(kConstantLatent), latent.frames, latent.height, latent.width, s_whole, whole_px.count, whole_px.not_finite, whole_px.min, whole_px.max,
+                  choice.tiling->tile_frames, choice.tiling->tile_rows, choice.tiling->tile_cols, choice.tiling->overlap_frames, choice.tiling->overlap_rows, choice.tiling->overlap_cols,
+                  choice.tiles);
+      ZT_CHECK(whole_px.not_finite == 0 && whole_px.max > whole_px.min);  // a whole decode that is NaN or flat leaves nothing to compare
+      for (const Arm& arm : arms) {
+        Seconds t;
+        zethus::Result<zethus::ltx25::VideoDecodeResult> run = decoder.value().decode_tiled(values, latent, arm.tiling);
+        ZT_REQUIRE_OK(run);
+        const double s_tiled = t.elapsed();
+        ZT_CHECK(run.value().pixels.size() == whole.value().pixels.size());
+        golden::Distance diff;
+        if (run.value().pixels.size() == whole.value().pixels.size()) diff = golden::distance(run.value().pixels, whole.value().pixels);
+        std::printf("[halo_probe] c %s %s: tile frames %u rows %u cols %u, tiled %.2fs; constant field, tiled vs whole: rel_l2 %.3e (%s %.1e) max_abs %.3e peak %.3e\n", label.c_str(), arm.name,
+                    arm.tiling.tile_frames, arm.tiling.tile_rows, arm.tiling.tile_cols, s_tiled, diff.rel_l2, arm.control ? "control, must be >=" : "rule <=",
+                    arm.control ? kConstantControlRelL2 : kConstantRelL2, diff.max_abs, diff.peak);
+        if (arm.control) {
+          ZT_CHECK(diff.rel_l2 >= kConstantControlRelL2);  // the control must see the seam it was given
+        } else {
+          ZT_CHECK(diff.rel_l2 <= kConstantRelL2);
+        }
+        report.number("c_" + label + "_" + arm.name + "_rel_l2", diff.rel_l2);
+        report.number("c_" + label + "_" + arm.name + "_max_abs", diff.max_abs);
+        report.number("c_" + label + "_" + arm.name + "_seconds", s_tiled);
+      }
+      report.number("c_" + label + "_whole_seconds", s_whole);
+      ++legs_run;
+    }
   }
   std::uint32_t pair_count = 0;
   for (const Pair& pair : kPairs) {
     if (listed(pairs, pair.name)) ++pair_count;
   }
-  const std::uint32_t asked = (has_leg(legs, 'f') ? 1U : 0U) + pair_count * ((has_leg(legs, 'a') ? 1U : 0U) + (has_leg(legs, 'b') ? 1U : 0U));
+  const std::uint32_t asked = (has_leg(legs, 'f') ? 1U : 0U) + pair_count * ((has_leg(legs, 'a') ? 1U : 0U) + (has_leg(legs, 'b') ? 1U : 0U) + (has_leg(legs, 'c') ? 1U : 0U));
   std::printf("[halo_probe] legs run: %u of %u asked for\n", legs_run, asked);
   report.number("legs_run", legs_run);
   report.number("legs_asked", asked);
