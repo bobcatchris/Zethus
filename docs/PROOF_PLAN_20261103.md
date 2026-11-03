@@ -1,6 +1,6 @@
 # Proof plan: everything working in ten hours
 
-Written by Argon, 2026-11-03 01:50 to 01:58 (machine clock), on the owner's order of 01:25. The window is **01:45 to 11:25**.
+Written by Argon, 2026-11-03 01:30 to 01:55 (machine clock), on the owner's order of 01:25. The window is **01:45 to 11:25**.
 Board: Z-394 (the umbrella), Z-395 to Z-398 (new), and the rows named below. Letters: msg-208 (the start), msg-209 (the lane items).
 
 The owner's words, unedited:
@@ -148,9 +148,9 @@ Fixes go to the lane that owns the area: launch scripts and the native core to C
 
 ## 6. Rules for the ten hours
 
-1. **One card holder** under `tools/ops/gpu_lease.py`, with a lane-named agent (`cursor-w1`, `queue-runner`). The owner's yield stands: `Temp/owner_back.flag` appears, or he starts the Studio, and the runner and every window stop within about 10 s.
+1. **One card holder** under `tools/ops/gpu_lease.py`, with a lane-named agent (`cursor`, `queue-runner`). The owner's yield stands: `Temp/owner_back.flag` appears, or he starts the Studio, and the runner and every window stop within about 10 s.
 2. **The proof is the card.** Compile, parse, lint, `ci_check` and stub probes are hygiene and close nothing. A row closes on a judged receipt (msg-206).
-3. **Pinned trees.** Each window runs from `Temp/runtrees/<window>` at one SHA (a worktree, junctions for `ckpts` and `backend/.venv`, the core built there, `dist` copied). Receipts carry the SHA. QA lands on main while a window runs. If pinning costs more than 20 minutes, QA holds landings until that window closes. W4 runs from main itself, frozen.
+3. **Pinned trees.** Each window runs from `Temp/runtrees/<window>` at one SHA (a worktree, junctions for `ckpts` and `backend/.venv`, the core built there, `dist` copied). Receipts carry the SHA, and the lease note says `tree=<path>@<sha>`. **QA's replays do not wait for a lease whose note names a pinned tree; they do wait for one that does not.** W1 started from main and QA waits for it to close; **from W2 on every window is pinned, no exceptions**, because that is what lets QA land during a window and lets the gaps carry unattended legs. W4 runs from main itself, frozen.
 4. **Studio hold.** Released for three defects the owner hit: Z-387's client (the enhancer's stage text), Z-389 (Veda shown on an LTX model) and Z-390 (the honest refusal note). His grant of the ten hours is the authority, each is its own commit, and each reverts on his word. Held: Z-356, Z-374's form readout, Z-375.
 5. **Stop rules for every leg:** judged spill above 0.0 MB; peak dedicated above 20,876 MB; a leg over three times its anchor or 3,600 s; a driver reset; S: under 6 GB free; C: under 2 GB free. Stop, post, do not retry in the same window.
 6. **Disk.** Rehearsal clips are deleted once the same leg is green in W4; receipts stay (they are small). Under 8 GB free on S: ZCode-2 posts and prunes rehearsal clips first; `Temp\golden` is not touched without my word.
