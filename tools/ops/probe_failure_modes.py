@@ -96,6 +96,14 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         "backend/app/main.py",
         [('    recorded = job_records.recall(job_id)\n    if recorded is None:', '    recorded = None\n    if recorded is None:')],
         ["3"], "a finished job unknown after a restart (the durable record is not read)"),
+    "stage events not forwarded": (
+        "backend/app/ws/telemetry.py",
+        [('    "stage_changed", "enhance_started",\n', "")],
+        ["6"], "stage_changed and enhance_started kept off the socket (the state before Z-463)"),
+    "stages not on the answer": (
+        "backend/app/main.py",
+        [('            "stages": state.hub.job_stages(job_id),', '            "stages_not": state.hub.job_stages(job_id),')],
+        ["6"], "the 200 without its stages"),
     "snapshot without jobs": (
         "backend/app/ws/telemetry.py",
         [('"jobs": list(self.job_status.values())[-8:]}', '"jobs": []}')],
@@ -242,7 +250,7 @@ class Harness:
             if cmd.get("cmd") == "probe_vram":
                 self.emit({"event": "vram_probe_reply", "probe_id": cmd.get("probe_id"), "vram_dedicated_mb": 100.0,
                            "vram_dedicated_os_mb": 300.0, "vram_dedicated_os_sampled": True})
-            elif cmd.get("cmd") == "generate":
+            elif cmd.get("cmd") in ("generate", "enhance_prompt"):
                 self.script(self, cmd)
 
     def emit(self, evt: dict) -> None:
@@ -529,7 +537,42 @@ def case_5(h: Harness) -> None:
             mid is not None and any(k in mid for k in ("step", "progress", "total_steps")), f"snapshot record keys {sorted(mid or {})}")
 
 
-CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5}
+def case_6(h: Harness) -> None:
+    """Z-463: a cold Prompt+ call (not one of the five failures: the words its wait is made of), through the real endpoint and a real socket."""
+    h.reset()
+    LOAD = "Prompt+: loading prompt enhancer"
+
+    def script(hh: Harness, cmd: dict) -> None:
+        jid = cmd["job_id"]
+        hh.emit({"event": "stage_changed", "job_id": jid, "stage": LOAD})
+        hh.emit({"event": "stage_changed", "job_id": jid, "heartbeat": True, "stage": f"{LOAD} (still working, 10 s)"})
+        hh.emit({"event": "step_progress", "job_id": jid, "step": 1, "total_steps": 40, "unit": "tokens", "stage": "Prompt+: writing"})
+        hh.emit({"event": "job_completed", "job_id": jid, "result": {"text": "a rewritten prompt", "seconds": 3.0}})
+
+    h.script = script
+    live = h.ws()
+    h.drain(live, 0.3)
+    status, body = h.http("POST", "/api/v1/prompt/enhance", {"prompt": "a lighthouse", "mode": "text"})
+    frames = h.drain(live, 1.0)
+    live.close()
+    kinds = [f.get("event") for f in frames if f.get("job_id") == body.get("job_id")]
+    pin("6", "the socket carries the call's own words in order: the id announcement, the load, its beat, then the token step",
+        kinds == ["enhance_started", "stage_changed", "stage_changed", "step_progress", "job_completed"], str(kinds))
+    pin("6", "the 200 carries the enhanced prompt and `stages` names the load after tokens ran; `last_stage` is still the last one",
+        status == 200 and body.get("enhanced_prompt") == "a rewritten prompt"
+        and body.get("stages") == ["queued", LOAD, "Prompt+: writing"], f"{status} {body.get('stages')}")
+    pin("6", "`last_stage` on a 200 reads 'job_completed': the hub's last event for the job is the terminal one, which names no stage and falls back to "
+        "its own name (so `last_stage` never could name the load on a success; `stages` can). Pinned so the day it changes is a decision",
+        body.get("last_stage") == "job_completed", f"last_stage={body.get('last_stage')!r}")
+    late = h.ws()
+    got = h.drain(late, 0.6)
+    late.close()
+    snapshot = (events_of(got, "snapshot") or [{}])[0]
+    pin("6", "a socket that connects after the call gets a snapshot and no replayed stage (no stale stage reaches a late client)",
+        bool(snapshot) and not events_of(got, "stage_changed") and not events_of(got, "enhance_started"), f"late events {[g.get('event') for g in got]}")
+
+
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5, "6": case_6}
 
 
 def run_cases(mutant: str | None) -> int:

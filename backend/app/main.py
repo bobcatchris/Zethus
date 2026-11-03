@@ -1598,6 +1598,7 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
             "enhanced_prompt": result.get("text", ""),
             "seconds": result.get("seconds", 0.0),
             "last_stage": (state.hub.job_progress(job_id) or {}).get("stage", ""),
+            "stages": state.hub.job_stages(job_id),     # Z-463: every stage the call named, so a load that tokens followed is still named
         }
     except (RuntimeError, asyncio.TimeoutError) as exc:
         state.cmd_q.put({"cmd": "cancel", "job_id": job_id})

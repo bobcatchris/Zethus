@@ -8,7 +8,7 @@ without a card: it drives the real `TelemetryHub` (`backend/app/ws/telemetry.py`
 the 200's `last_stage` (`main.py`, built from `hub.job_progress`) could see.
 
   [PIN]      what the gateway does today, asserted, so a change is a decision and the mutants turn it red
-  [FINDING]  what clause 4 (and the Studio's stage line, `frontend/src/lib/enhanceProgress.ts`) needs and the gateway does not give;
+  [FINDING]  (none left since Z-463: the four findings of the first version are pins below)  what clause 4 needs and the gateway does not give;
              printed, not failed; `--strict` fails on each, so it is red today and green when the gateway gives them
 
   A  the hub's progress record follows the last event of the job (the idle clock and the 504's "last stage" depend on it)
@@ -65,8 +65,9 @@ def load_hub_class(edit: tuple[str, str] | None):
 
 MUTANTS = {
     "progress not kept": (('        stage = evt.get("stage") or evt.get("title") or evt.get("event") or ""', '        stage = ""'), "A", "the hub forgets each event's stage"),
-    "stage events forwarded": (('"step_progress", "vram", "vram_violation",', '"step_progress", "stage_changed", "enhance_started", "vram", "vram_violation",'), "B",
-                               "stage_changed and enhance_started added to the forwarded set"),
+    "stage events not forwarded": (('    "stage_changed", "enhance_started",\n', ''), "B", "stage_changed and enhance_started left out of the forwarded set"),
+    "beat not folded": (('_BEAT_SUFFIX.sub("", str(named))', 'str(named)'), "C", "a heartbeat counted as a new stage"),
+    "no cap": (('len(trail) < STAGES_KEPT', 'True'), "C", "the trail grows without a bound"),
 }
 
 
@@ -85,24 +86,37 @@ async def run(edit) -> None:
     got = [p for kind, p in list(inbox._queue) if kind == "text"]
     seen_kinds = [p.get("event") for p in got]
     progress = hub.job_progress(job)
+    late = asyncio.Queue()                                    # a client that connects after every event above
+    hub._clients[object()] = late
+    late_seen = [p for kind, p in list(late._queue) if kind == "text"]
+    late_kinds = [p.get("event") for p in late_seen]
     pin("A. the hub's progress record is the job's LAST event: after the load and a beat and a token step it reads the token stage",
         progress.get("stage") == TOKENS, f"{progress.get('stage')!r}")
     pin("B. a connected client receives the job's `step_progress` (control)", "step_progress" in seen_kinds, str(seen_kinds))
-    pin("B. ...and receives neither `enhance_started` nor `stage_changed`: nothing of the load or its beats is on the socket",
-        "enhance_started" not in seen_kinds and "stage_changed" not in seen_kinds and not seen_before_tokens, str(seen_kinds))
-    finding("clause 4. the stage the 200 names (`last_stage`, from `hub.job_progress`) still names the load once tokens have started",
-            "load" in str(progress.get("stage")).lower(), f"last_stage would read {progress.get('stage')!r}")
-    finding("clause 4. a client can follow the job during the wait: the id announcement `enhance_started` reaches the socket "
-            "(`main.py` says it does; it is not in `_TELEMETRY_EVENTS`)", "enhance_started" in seen_kinds, str(seen_kinds))
-    finding("clause 4. the load's stage and the heartbeat's beats reach the socket (`frontend/src/lib/enhanceProgress.ts` waits for them)",
-            "stage_changed" in seen_kinds, str(seen_kinds))
+    pin("B. Z-463: the id announcement `enhance_started` and the load's `stage_changed` and its beat reach the socket, in order, before the tokens",
+        seen_kinds == ["enhance_started", "stage_changed", "stage_changed", "step_progress"], str(seen_kinds))
+    pin("B. ...each carrying the job's id and its stage text (`frontend/src/lib/enhanceProgress.ts` lines 15 to 18 wait for exactly that)",
+        all(p.get("job_id") == job for p in got) and [p.get("stage") for p in got if p.get("event") == "stage_changed"] == [LOAD, HEARTBEAT],
+        str([p.get("stage") for p in got]))
+    pin("B. a socket that connects AFTER those events replays none of them: no stale stage reaches a late client (the hub keeps job records, "
+        "not stages, for a snapshot)", late_seen == [] and "stage_changed" not in late_kinds and "enhance_started" not in late_kinds,
+        f"late client got {late_kinds}")
+    pin("C. the trail is the distinct stages in the order named, the beat folded into its stage: queued, the load, the tokens",
+        hub.job_stages(job) == ["queued", LOAD, TOKENS], str(hub.job_stages(job)))
+    finding("clause 4. the load is still named once tokens have started (the 200's `stages` holds it; `last_stage` is the last stage, unchanged)",
+            LOAD in hub.job_stages(job) and "load" not in str(progress.get("stage")).lower(), f"stages {hub.job_stages(job)}")
+    for i in range(20):
+        await hub.ingest({"event": "stage_changed", "job_id": "cap", "stage": f"stage {i}"})
+    await hub.ingest({"event": "vram", "job_id": "cap", "vram_dedicated_mb": 1.0})
+    pin("C. the trail is capped at 8 stages and an event with no stage text (a vram reading) adds none",
+        hub.job_stages("cap") == [f"stage {i}" for i in range(8)], str(hub.job_stages("cap")))
+    pin("C. a job that named no stage has an empty trail (never a made-up one)", hub.job_stages("nobody") == [], "")
     src = (BACKEND / "app" / "main.py").read_text(encoding="utf-8")
     call = src.index("result = await state.hub.await_progress(job_id, fut")
     answer = src[call:src.index("except (RuntimeError, asyncio.TimeoutError)", call)]
     pin("A. the 200's body builds `last_stage` from the hub's last stage and from nothing longer",
         '"last_stage": (state.hub.job_progress(job_id) or {}).get("stage", "")' in answer, "")
-    finding("clause 4. the 200 carries the stages the job went through (a trail), so a load that was followed by tokens is still named",
-            any(k in answer for k in ('"stages"', '"stage_trail"', "job_stages(")), "no trail key in the answer")
+    pin("C. the 200 carries the trail (`stages`) beside `last_stage`", '"stages": state.hub.job_stages(job_id)' in answer, "")
 
 
 def main() -> int:
