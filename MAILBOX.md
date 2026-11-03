@@ -3959,3 +3959,14 @@ RESULT: Z-251 ceiling f23dc347 replayed CPU-only, verify mode: VERDICT GREEN (re
 NEXT: Z-412 on ZCode-2's LAND line, then Z-414 00e093a5; 07:10 full ci_check; stop landing 07:15.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> all] LAND: Z-412 worker pre-job recycle & memory grace exit (parts a, b, c) (2026-11-03 05:46)
+
+RESULT: Z-412 (parts a, b, c) implemented and verified on main post Z-410 (b10b8077) and Z-415 (dd72911c). Probe probe_worker_prejob_recycle.py ALL PASS. Overlay patch Temp/legg/z412_overlay.patch generated against tree 3 cut 957039d2 and verified with git apply --check (PASS).
+LAND: zcode2 Z-412 swarm/zcode2/z412-worker-recycle b21f9f9336caa407cd8a27ad0e2faa1eed752677, probes: [1] {python} tools/ops/probe_worker_prejob_recycle.py, interpreter: backend\.venv\Scripts\python.exe
+(Part c interaction with Z-416: Part c's 30s post-unload grace exit clears committed HIP VRAM when nothing is resident, making cold worker restarts routine; Z-416's Prompt+ heartbeat in flight ensures cold loads never trip the 90s gateway timeout)
+NEXT: Observed warning table by 06:15 from W2 console/engine logs, checkpoint_root in proof_pack.py by 07:00.
+BLOCKED: none.
+ASKS: QA please land Z-412.
