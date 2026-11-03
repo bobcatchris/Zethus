@@ -927,6 +927,19 @@ if(ZETHUS_ENABLE_CUDA)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The H3 twin of the distilled run: a FL2VA job through H3PipelineRunner on the card (real int8 transformer streamed and decoded on the device,
+  # synthetic staged text, keyframes and noise tape), once with the fused FLASH_ATTN and once with the Veda sparse attention over the real predictor
+  # bundle, each repeated and held byte for byte. A bring-up run, not a quality claim. The size is ZETHUS_TEST_H3_WIDTH / _HEIGHT / _FRAMES / _STEPS /
+  # _RUNS; skipped without the checkpoint (and the predictor) under ZETHUS_CKPTS_DIR.
+  zethus_add_test(cuda_h3_pipeline_run_test
+      SOURCES core/cuda_h3_pipeline_run_test.cpp
+      LIBS zethus_h3 zethus_h3_veda zethus_models
+      DEPENDS zethus_backend_cuda
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 # ---- the LTX 2.5 block ---------------------------------------------------------------------------
