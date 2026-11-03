@@ -213,6 +213,12 @@ IDLE_UNLOAD_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_UNLOAD_TIMEOUT_S", "600"
 # retains ~3.2 GB of committed segments even after a correct unload, and only process exit returns them
 # to the OS. The gateway respawns a fresh worker on the next job (ensure_worker). 0 disables.
 IDLE_WORKER_EXIT_S = int(os.environ.get("ZETHUS_IDLE_WORKER_EXIT_S", "3600"))
+# Z-412 (a): OS dedicated VRAM threshold above which a live worker is recycled before dispatching
+# a native or hybrid job, returning HIP committed segments to the OS.
+NATIVE_PREJOB_WORKER_RECYCLE_MB = int(os.environ.get("ZETHUS_NATIVE_PREJOB_WORKER_RECYCLE_MB", "1024"))
+# Z-412 (c): Grace period (seconds) before worker exits when nothing resident and OS dedicated memory > 1024 MB.
+POST_UNLOAD_WORKER_EXIT_GRACE_S = float(os.environ.get("ZETHUS_POST_UNLOAD_WORKER_EXIT_GRACE_S", "30.0"))
+
 
 
 # --- VRAM policy (PRD 5.1 / ARCH 3.1) -------------------------------------------------------------

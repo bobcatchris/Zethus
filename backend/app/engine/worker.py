@@ -343,6 +343,8 @@ class EngineWorker:
         self._core_reading_logged = False       # Z-333: the first core reading is logged once per job
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
         self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
+        self._post_unload_exit_deadline: float | None = None  # Z-412 (c): grace exit deadline after unload
+
 
     # ---- plumbing ---------------------------------------------------------
     def emit(self, event: dict):
@@ -996,6 +998,15 @@ class EngineWorker:
                    "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
+        from . import rocm_pacing
+        after_os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
+        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
+        grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
+        if self._pipeline_cache.key is None and (after_os_mb or 0.0) > threshold and grace_s > 0:
+            self._post_unload_exit_deadline = time.monotonic() + grace_s
+        else:
+            self._post_unload_exit_deadline = None
+
 
     def _maybe_evict_hybrid_slot(self, idle_s: float) -> None:
         """Z-199/E4 + plan v4 §5.5 (X4): the hybrid pre-stage's standalone encoder slot (Z-198/C2)
@@ -1108,6 +1119,8 @@ class EngineWorker:
             after_mb, _shared = self._vram_sample()
         except Exception:
             after_mb = None
+        from . import rocm_pacing
+        after_os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
         self._last_active_time = time.monotonic()
         self._idle_demoted = False                      # Z-189/D6: nothing resident after a manual unload
         unload_s = round(time.perf_counter() - t0, 3)
@@ -1117,7 +1130,18 @@ class EngineWorker:
             "unload_s": unload_s,
             "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
             "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
+            "vram_after_os_mb": round(after_os_mb, 1) if after_os_mb is not None else None,
         })
+        # Z-412 (c): when an unload leaves nothing resident and OS dedicated memory > threshold,
+        # exit after a grace period (default 30s) unless a new job cancels it.
+        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
+        grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
+        if self._pipeline_cache.key is None and (after_os_mb or 0.0) > threshold and grace_s > 0:
+            self._post_unload_exit_deadline = time.monotonic() + grace_s
+        else:
+            self._post_unload_exit_deadline = None
+
+
 
     # Z-139: the lifecycle names this worker emits itself, once per job, from the path that carries
     # the gateway's own view (the merged result included). A native route relays the core's own
@@ -1362,12 +1386,33 @@ class EngineWorker:
                 try:
                     cmd = jobs.get(timeout=0.5)
                 except _queue.Empty:
+                    # Z-412 (c): check if post-unload grace period expired
+                    if (self._post_unload_exit_deadline is not None
+                            and time.monotonic() >= self._post_unload_exit_deadline):
+                        # Ensure nothing resident and still over threshold
+                        from . import rocm_pacing
+                        os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else 0.0
+                        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
+                        if self._pipeline_cache.key is None and os_mb > threshold:
+                            self.emit({
+                                "event": "worker_post_unload_exit",
+                                "vram_dedicated_os_mb": round(os_mb, 1),
+                                "threshold_mb": threshold,
+                                "reason": f"worker exits: nothing resident and OS dedicated memory {os_mb:.1f} MB > threshold {threshold} MB after unload grace",
+                            })
+                            stop.set()
+                            break
+                        self._post_unload_exit_deadline = None
                     self._maybe_idle_vram_sample()      # keep the honest VRAM figures fresh while idle
                     self._maybe_idle_unload(stop)       # Z-034/Z-095: idle unload, then worker exit past the longer timeout
                     continue
+                # A job or command arriving inside the grace cancels the exit
+                if cmd.get("cmd") != "unload":
+                    self._post_unload_exit_deadline = None
                 if cmd.get("cmd") == "unload":
                     self._manual_unload()
                     continue
+
                 # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.
                 killed = kill_orphan_workers(exclude_pids=(os.getpid(),))
                 if killed:

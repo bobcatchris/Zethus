@@ -859,6 +859,25 @@ class GatewayState:
             await asyncio.sleep(0.05)
         return self.proc.is_alive() and self.hub.state.get("worker") is not None
 
+    async def recycle_worker(self, reason: str = "") -> bool:
+        """Z-412: gracefully recycle the worker process to release HIP committed VRAM segments."""
+        if self.worker_alive():
+            try:
+                self.cmd_q.put({"cmd": "shutdown"})
+                # Wait briefly for worker process to terminate cleanly
+                t0 = time.monotonic()
+                while self.proc.is_alive() and time.monotonic() - t0 < 3.0:
+                    await asyncio.sleep(0.05)
+                if self.proc.is_alive():
+                    self.proc.terminate()
+                    with contextlib.suppress(Exception):
+                        self.proc.join(timeout=2)
+            except Exception:
+                pass
+        self.hub.state["worker"] = None
+        return await self.ensure_worker()
+
+
     async def watch_worker(self):
         """Clear the active job when the worker dies unexpectedly (crash => job failed)."""
         while True:
@@ -1131,7 +1150,9 @@ async def manual_unload():
         "unload_s": ack.get("unload_s"),
         "vram_before_mb": ack.get("vram_before_mb"),
         "vram_after_mb": ack.get("vram_after_mb"),
+        "vram_after_os_mb": ack.get("vram_after_os_mb"),
     }
+
 
 
 @app.get("/api/v1/settings")
@@ -1358,8 +1379,56 @@ async def generate(req: GenerateRequest):
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
+
+    # Z-412 (a): Evaluate route_for torch-free in gateway before dispatching job.
+    # If route is native or hybrid and worker's OS dedicated VRAM > threshold,
+    # recycle the worker so HIP committed segments return to OS before native load.
+    job_payload = {
+        "model_id": req.model_id, "resolution": req.resolution, "frames": req.frames,
+        "image_b64": req.image_b64, "image_path": req.image_path,
+        "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
+        "mask_png": req.mask_png, "base_image_url": req.base_image_url,
+        "guide_frames": req.guide_frames, "loras": [l.model_dump() for l in req.loras] if req.loras else None,
+        "cfg": req.cfg, "denoising_strength": req.denoising_strength,
+        "camera_motion": req.camera_motion, "format": req.format,
+    }
+    from .engine.ipc import routing
+    family = entry.get("engine_family")
+    shape = None
+    try:
+        w, h = (int(p) for p in str(req.resolution or "").lower().split("x"))
+        f = int(req.frames or 0)
+        if w > 0 and h > 0 and f > 0:
+            shape = {"width": w, "height": h, "frames": f}
+    except Exception:
+        pass
+    route_dec = routing.route_for(
+        req.model_id, family,
+        hardware=(state.hub.state.get("worker") or {}).get("hardware"),
+        core_capabilities=routing.connected_core_capabilities(),
+        shape=shape,
+        inputs=routing.job_inputs(job_payload),
+    )
+    if route_dec.mode in ("native", "hybrid"):
+        last_vram = state.hub.state.get("last_vram") or {}
+        worker_os_mb = last_vram.get("vram_dedicated_os_mb") or 0.0
+        threshold_mb = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
+        if worker_os_mb > threshold_mb:
+            reason = (f"worker prejob recycle: route is {route_dec.mode} and worker OS dedicated "
+                      f"memory {worker_os_mb:.1f} MB exceeds threshold {threshold_mb} MB")
+            await state.hub.broadcast_json({
+                "event": "worker_recycled_prejob",
+                "mode": route_dec.mode,
+                "vram_dedicated_os_mb": worker_os_mb,
+                "threshold_mb": threshold_mb,
+                "reason": reason,
+                "ts": time.time(),
+            })
+            await state.recycle_worker(reason=reason)
+
     job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
     state.active_job_id = job_id
+
     state.cmd_q.put({"cmd": "generate", "sent_at": time.perf_counter(), "job_id": job_id,
                      "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
                      "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
