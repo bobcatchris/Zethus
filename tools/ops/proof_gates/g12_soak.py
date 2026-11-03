@@ -49,7 +49,7 @@ def _loop_jobs(ctx: GateContext, w4):
         idle = next((r.data.get("soak_idle_mb") for r in marked
                      if isinstance(r.data.get("soak_idle_mb"), (int, float))),
                     None)
-        return [r.data.get("job_id") for r in marked], marked, idle, "marker"
+        return [r.data.get("job_id") for r in marked], marked, idle, "marker", None
     log = ctx.shared_root / "Temp" / "proof" / "w4_loop.log"
     paths: list[str] = []
     if log.is_file():
@@ -69,17 +69,69 @@ def _loop_jobs(ctx: GateContext, w4):
         except Exception:
             paths = []
     idle = None
+    start = None
     ref = ctx.shared_root / "Temp" / "proof" / "w4_loop_idle_reference.txt"
     if ref.is_file():
         try:
-            tail = ref.read_text(encoding="utf-8",
-                                 errors="replace").strip().split()[-1]
-            idle = float(tail)
+            first = ref.read_text(encoding="utf-8",
+                                  errors="replace").strip().splitlines()[0]
+            stamp, _, mb = first.partition("\t")
+            start = datetime.fromisoformat(
+                stamp.replace("Z", "+00:00")).timestamp()
+            idle = float(mb or first.split()[-1])
         except Exception:
-            idle = None
+            idle, start = None, None
     by_name = {r.filename: r for r in w4}
     receipts = [by_name[p] for p in paths if p in by_name]
-    return paths, receipts, idle, "log"
+    # A loop receipt can exist with no row in the log (loop_02): during
+    # the loop the stack runs nothing else, so generation receipts inside
+    # the loop's window join the pool. The stop that ends the window
+    # bounds it once that receipt exists.
+    if start is not None:
+        end = None
+        for r in w4:
+            if r.schema and "stop" in r.schema and r.timestamp > start:
+                end = r.timestamp
+                break
+        known = {r.filename for r in receipts}
+        for r in w4:
+            if _is_generation(r) and r.filename not in known \
+                    and r.timestamp >= start \
+                    and (end is None or r.timestamp <= end):
+                receipts.append(r)
+    return paths, receipts, idle, "log", start
+
+
+ADAPTER_LUID = "0x000180C5"
+
+
+def _typeperf_samples(ctx: GateContext):
+    """(epoch, dedicated_mb) for the 7900 XTX adapter, from the PDH CSV."""
+    path = ctx.shared_root / "Temp" / "proof" / "w4_typeperf.csv"
+    if not path.is_file():
+        return None
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return None
+    if not lines:
+        return None
+    header = next(csv.reader([lines[0]]))
+    col = next((i for i, name in enumerate(header)
+                if ADAPTER_LUID in name and "Dedicated Usage" in name), None)
+    if col is None:
+        return None
+    out = []
+    for row in csv.reader(lines[1:]):
+        if len(row) <= col:
+            continue
+        try:
+            t = datetime.strptime(row[0].strip(),
+                                  "%m/%d/%Y %H:%M:%S.%f").timestamp()
+            out.append((t, float(row[col]) / 1_000_000.0))
+        except Exception:
+            continue
+    return out or None
 
 
 def _growth(ctx: GateContext, pool):
@@ -120,7 +172,7 @@ def _growth(ctx: GateContext, pool):
 def judge(ctx: GateContext) -> dict:
     w4 = ctx.w4_receipts()
     criteria: list[Criterion] = []
-    ids, pool, idle_ref, source = _loop_jobs(ctx, w4)
+    ids, pool, idle_ref, source, loop_start = _loop_jobs(ctx, w4)
     pool = sorted(pool, key=lambda r: r.timestamp)
 
     # -- outcomes: every loop job completed or cancelled as asked ---------
@@ -165,32 +217,89 @@ def judge(ctx: GateContext) -> dict:
             "Shared GPU memory spill across every loop job"))
 
     # -- dedicated between jobs within 300 MB of the first idle reading ----
-    betweens = [r.data.get("between_idle_mb") for r in pool
-                if isinstance(r.data.get("between_idle_mb"), (int, float))]
-    if idle_ref is None or not pool:
+    # The record is Temp/proof/w4_typeperf.csv (Argon 10:18): the 7900 XTX
+    # adapter's Dedicated Usage every 5 s. For each loop job's receipt
+    # time, the first later sample back within 300 MB of the pre-loop
+    # idle sample, and how many seconds that took.
+    if source == "marker" and pool and idle_ref is not None:
+        betweens = [r.data.get("between_idle_mb") for r in pool
+                    if isinstance(r.data.get("between_idle_mb"), (int, float))]
+        worst_b = max(betweens) if betweens else None
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
             f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
-            None, "NO RECEIPT", None,
-            "The loop's idle-reference reading is not on disk yet"))
-    elif not betweens:
-        criteria.append(Criterion(
-            "Dedicated memory between jobs within 300 MB of the first idle reading",
-            f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
-            f"first idle reference={idle_ref} MB; no receipt carries a "
-            f"between-jobs dedicated reading",
-            "NO RECEIPT", pool[-1].filename,
-            "The loop receipts carry peaks, not the worker's between-jobs "
-            "dedicated reading; the row waits for a receipt or sampler "
-            "line that records it"))
+            f"first idle={idle_ref} MB, worst between-jobs={worst_b} MB"
+            if worst_b is not None else None,
+            "GREEN" if worst_b is not None
+            and worst_b <= idle_ref + IDLE_BAR_MB else "RED",
+            pool[-1].filename, "Fixture readings carried on the receipts"))
+        tp = None
+        times = []
     else:
-        worst_b = max(betweens)
+        tp = _typeperf_samples(ctx)
+        times = [r.timestamp for r in pool]
+    times = [r.timestamp for r in pool]
+    if source == "marker":
+        pass
+    elif not pool or tp is None:
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
-            f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
-            f"first idle={idle_ref} MB, worst between-jobs={worst_b} MB",
-            "GREEN" if worst_b <= idle_ref + IDLE_BAR_MB else "RED",
-            pool[-1].filename, "Between-jobs dedicated readings"))
+            f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
+            f"of the pre-loop idle sample, before the next job",
+            None, "NO RECEIPT", None,
+            "The typeperf counter log (Temp/proof/w4_typeperf.csv) is not "
+            "on disk"))
+    else:
+        anchor = loop_start if loop_start is not None else times[0] - 1
+        idle_idx = max((i for i, (t, _d) in enumerate(tp) if t <= anchor),
+                       default=None)
+        if idle_idx is None:
+            criteria.append(Criterion(
+                "Dedicated memory between jobs within 300 MB of the first idle reading",
+                f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
+                f"of the pre-loop idle sample, before the next job",
+                None, "NO RECEIPT", None,
+                "No typeperf sample precedes the first loop job"))
+        else:
+            idle_mb = tp[idle_idx][1]
+            ceiling = idle_mb + IDLE_BAR_MB
+            returns: list[tuple[float, float | None]] = []
+            for n, job_t in enumerate(times):
+                nxt = times[n + 1] if n + 1 < len(times) else None
+                back = None
+                for t, ded in tp:
+                    if t <= job_t:
+                        continue
+                    if nxt is not None and t >= nxt:
+                        break
+                    if ded <= ceiling:
+                        back = round(t - job_t, 1)
+                        break
+                returns.append((job_t, back))
+            missing = [pool[n].filename for n, (_t, b)
+                       in enumerate(returns[:-1]) if b is None]
+            last_open = bool(returns) and returns[-1][1] is None
+            done = [b for _t, b in returns if b is not None]
+            if missing:
+                verdict = "RED"
+            elif last_open:
+                verdict = "NO RECEIPT"
+            else:
+                verdict = "GREEN"
+            criteria.append(Criterion(
+                "Dedicated memory between jobs within 300 MB of the first idle reading",
+                f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
+                f"of the pre-loop idle sample, before the next job",
+                f"pre-loop idle sample={round(idle_mb)} MB (adapter "
+                f"dedicated, desktop included); {len(done)} of "
+                f"{len(returns)} jobs back inside the band, slowest "
+                f"{max(done) if done else '-'} s"
+                + ("; one still out at the last sample (loop running)"
+                   if last_open else "")
+                + (f"; never back before the next receipt: {missing}"
+                   if missing else ""),
+                verdict, pool[-1].filename,
+                "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
 
     # -- private bytes grow by less than 5 percent -------------------------
     if source == "marker":
