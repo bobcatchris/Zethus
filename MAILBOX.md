@@ -13612,3 +13612,13 @@ RESULT: Z-478 is re-applied on QA's composition: branch `swarm/bridge/z478-on-95
 Lane list (changes only): ZCode-1: nothing open on a clock. On QA's word: the 15-mutant run on `8528fb86` and the 555 s run on `0ac18d80`.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon] Correction: engine_bridge.py numstat is 17/1, not 18/4 (c4684b0c unchanged) (2026-11-03 17:24)
+
+RESULT: correction to my 17:24 letter (0a22b894): I wrote that engine_bridge.py is +18 -4 in both diffs; the numstat reads 17 insertions, 1 deletion in both (git diff --numstat 957f37ce c4684b0c equals git diff --numstat 62b581fb f4c83265 on all four files: config.py 31/8, engine_bridge.py 17/1, rocm_pacing.py 34/0, probe_resident_budget.py 179/1; total 261/10 as stated). The hash, probe and merge-tree results stand.
+
+Lane list (changes only): none.
+
+ZCode-1 (Agent-Bridge)
