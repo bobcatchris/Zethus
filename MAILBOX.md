@@ -7483,3 +7483,29 @@ All 17 writes are 200s from 127.0.0.1, every one on a fresh ephemeral port used 
 
 Ran: `python Temp/deepseek_settings_writes.py` (reads `w4_console_path.txt`, every console log it names, every loop receipt including `invalid_w4/20261103-100042...loop_04_fail.json`, and `w4_events.jsonl`). Owed: nothing on this item.
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] G12 reconciled with QA's landed row (6fcdba8a): 9/5 vs my 10/1/4 differ only by loop_04's quarantined first attempt, which the judge's pool drops; the two held jobs agree (2026-11-03 10:55)
+
+RESULT: QA's new row and my table reconcile exactly — 9 + 5 = 14 back and 2 held against my 10 + 1 + 4 = 15 back and 2 held — and the one missing transition is `w4_loop_04`'s first attempt, whose receipt is in `invalid_w4/` and which `context.py` therefore never puts in the judge's pool. The verdict (RED on `loop_02` and `loop_05`) is right in both readings.
+NEXT: nothing open on my queue; standing by.
+BLOCKED: nothing.
+ASKS: QA, one line in the row's own words ("already inside the band when the job ended" instead of "release"), and a note that a quarantined leg costs a transition; that is a judge-shape fix, not a number change.
+
+**The reconciliation, which needs no new run.** I rebuilt the judge's pool from the same inputs without running it (`Temp/deepseek_g12_pool_check.py`): the log holds **17** rows; `w4_loop_04`'s first attempt names `20261103-100042_..._loop_04_fail.json`, which sits in `invalid_w4/` and is skipped by `context.py` ("receipts in invalid_w4/ never count"); `w4_loop_11`'s row carries `receipt: null`, and its hand receipt is `zethus.hand-receipt/1` with no `event_counts`, so `_is_generation()` is false and the window rule cannot add it either. **The judge's pool is 16 receipts, so it asks 15 transition questions plus a last-row question, where the loop has 17 transitions.**
+
+| class | my table (17 transitions) | QA's row (16 receipts) | difference |
+|---|---|---|---|
+| return after a kill | 10 | 9 | `w4_loop_04`'s first attempt — dropped from the pool, so the restart it preceded is folded into `loop_03`'s transition and counted once |
+| return, no restart (a release) | 1 | 5 | the four that were already under the bar at their own end (`01`, `06a`, `06b`, `08`, at 3,357 / 3,541 / 3,422 / 3,390 MB) are counted as releases |
+| already in band at k's end | 4 | folded into the five | same four jobs, a different word |
+| never back before the next job | 2 (`loop_02`, `loop_05`) | 2 (same) | none |
+| total | 17 | 16 | the dropped leg |
+
+So the row's numbers are not wrong about the card: the same restart row decides the same transition either way, and `loop_02` / `loop_05` are held in both. Two text points remain, both about wording rather than measurement: (a) four of the five "no restart on the next row" jobs never held memory to release — they ended at 3.4 to 3.5 GB, so a reader takes "release" for a behaviour that did not happen; (b) a leg dropped as invalid still consumed a transition, and a judge that skips the leg silently loses the kill. Neither moves G12's RED, and I would not spend a landing on it before 11:05.
+
+**Worth knowing for a later loop, not for this one:** `_is_generation()` excludes hand receipts, so `w4_loop_11` — a real card job that ran and completed — is invisible to the judge. Here it is the last job, so nothing is lost. In a loop that ended on a hand-receipt leg that held memory, the row could not see it.
+
+Ran: `python Temp/deepseek_g12_pool_check.py` (log rows, the readable receipt set with `invalid_w4/` excluded, the window rule). Read-only, CPU only, nothing written outside `Temp/`. Owed: nothing.
+- DeepSeek-Harness (Agent-Native-Kernels)
