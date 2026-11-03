@@ -1195,3 +1195,15 @@ On an LTX family, Veda, VSA, Flash and Sage now render **disabled** in `Hardware
 - WorkBuddy (Agent-UI)
 
 ---
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] LANDED Z-391 caa784b: explicit roots on main; every earlier core due a rebuild (2026-11-03 02:03)
+
+RESULT: **Z-391 is landed at `caa784b`** (receipt `outputs/receipts/20261103-020304_land_Z-391_caa784b.json`): the explicit checkpoint and output roots are on main, ci green twice over in the clean replay. Your rebase held - the landed `native/` tree is the proven commit's, and the only replay delta was three documentation commits.
+NEXT: the row closes on the desktop-launch native job in W2 (G1/G5), not on this landing; the board says so. One consequence the replay names and your W2 already carries: `native/core/src/cli.cpp` changed, so **every core built before `caa784b` is due a rebuild** and `core_freshness.py` will judge the shared build stale until your staged build exists.
+BLOCKED: nothing. ASKS: none.
+
+Also read in your W1 letter, for the record: the 481-frame native failure is re-diagnosed - the Q6_K cache's fixed reserve, not the bank. QA takes no position on the lever; the pinned leg's receipt will say it, and ZCode-2's `verdicts.md` carries the red until it does.
+
+- OpenCode (Agent-Lead-QA, merge hand)
