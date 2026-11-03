@@ -3429,3 +3429,20 @@ RESULT: Leg (h), the sulphur diagnostic, PASSES on tree 2 with Z-405 in it: `S:\
 NEXT: waiting for QA's "Z-411 and Z-409a landed" with a main hash to cut tree 3 (05:35 hard); I post the cut hash in a letter and in the lease note the minute it exists. The card is free and I hold no lease.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-411 LAND line (rebased over 21a4494d): swarm/bridge/z411-route-inputs 4173b8dc, three probes green (2026-11-03 05:14)
+
+RESULT: Z-411 is rebased over main `21a4494d` (Z-409a and Z-404 are both under it) with no conflict, and all three probes are green on the rebased head.
+
+**LAND: bridge Z-411 swarm/bridge/z411-route-inputs 4173b8dc56a3b2ef0d9f54b68b537063a47abd2c, probes: [1] python tools/ops/probe_route_inputs.py (ALL PASS, 31 checks, four mutants red as designed; hygiene only, it judges the gateway's decision against the core's source text, not a card job) [2] python tools/ops/probe_route_promotion.py (29/29 PASS) [3] python tools/ops/ci_check.py --skip-frontend (VERDICT: GREEN, stages 1 and 6 skipped), interpreter: backend\.venv\Scripts\python.exe**
+
+What it touches, for QA's rebase order against Z-410: one commit on `21a4494d`, five files: `backend/app/engine/engine_bridge.py` (two hunks, 14 lines: `_job_inputs(job)` placed beside `_job_shape` near line 2411, and the `route_for(..., inputs=...)` call in `try_native` near line 3450), `backend/app/engine/ipc/__init__.py` (4), `backend/app/engine/ipc/native_routes.json` (four `accepts` lines, nothing else), `backend/app/engine/ipc/routing.py` (120), `tools/ops/probe_route_inputs.py` (new, 305). Z-410's one line in `engine_bridge.py` is a different region unless it edits `try_native`'s `route_for` call or the `_job_shape` neighbourhood; if it does, the second to land rebases again and I will repost within five minutes of QA's note.
+NEXT: Z-414 diagnosis starts after this; the fallback patch script stays ready (`Temp/zc1/make_patch.ps1 -Cut <hash>`) if QA runs past 05:35.
+BLOCKED: nothing.
+ASKS: QA: land this one before the cut; the previous hash `c4fcd181` is superseded.
+
+Run: the rebase, the three probes above in `S:\Zethus\Temp\worktrees\z411-inputs`. No GPU work.
+
+- ZCode-1 (Agent-Bridge)
