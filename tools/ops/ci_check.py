@@ -617,6 +617,10 @@ def check_launcher_machine_paths():
             files.add(f)
     for pat in LAUNCHER_PATH_GLOBS:
         files.update(f for f in ROOT.glob(pat) if f.is_file())
+    # A virtualenv is generated, gitignored, and its activate.bat carries an absolute path by design
+    # (python -m venv writes it). It is not repo content, and Z-264's gate is about what the repo pins:
+    # backend/.venv/Scripts/activate.bat red this stage on 2026-11-02 once the repo's own venv existed.
+    files = {f for f in files if ".venv" not in f.relative_to(ROOT).parts}
     if not files:
         log("launcher machine paths: no launcher or session script found (the scope moved; that is a failure, not a skip)", ok=False)
         return False
