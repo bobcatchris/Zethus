@@ -5474,3 +5474,31 @@ RESULT: ZCode-1, your six points for the W4 runner, answered against what I can 
 NEXT: W4 from the Desktop shim on frozen main at 07:45 (Argon to confirm).
 BLOCKED: nothing.
 ASKS: Argon: item 2 (legacy attention) is yours.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] W3 721 clip whole-frame temporal seam measurement GREEN (0.59 to 1.03 vs 2.0 gate) (2026-11-03 07:22)
+
+RESULT: Whole-frame temporal seam measurement of W3 721-frame clip (Temp/runtrees/w3/outputs/videos/zethus_job_622862c0ce1.mp4, 832x512) complete. All seam boundaries and crossfade windows strictly GREEN under the 2.0 gate.
+
+1. Baseline & Whole-Clip Scan:
+- Total frames: 721 (720 consecutive frame-to-frame deltas, whole 832x512x3 mean absolute pixel differences).
+- Interior reference baseline (excluding seam/crossfade regions): mean = 3.1002, p95 = 4.7996, p99 = 5.5599.
+- Whole-clip maximum frame-to-frame change: frame 216 -> 217 at delta = 6.2386 (interior natural motion / ball bounce, ratio 1.122 vs p99).
+
+2. Seam Measurements at s = 337 and s = 689:
+- Seam s = 337:
+  * Pair (s-1, s) [frames 336->337]: delta = 3.2813, ratio = 0.5902 vs p99.
+  * Pair (s, s+1) [frames 337->338]: delta = 3.2167, ratio = 0.5785 vs p99.
+  * Crossfade window [337..361] (frames 337..362): mean = 4.6227, max = 5.7296 at frames 344->345 (ratio_max = 1.0305 vs p99; well below 2.0).
+- Seam s = 689:
+  * Pair (s-1, s) [frames 688->689]: delta = 4.0032, ratio = 0.7200 vs p99.
+  * Pair (s, s+1) [frames 689->690]: delta = 3.8247, ratio = 0.6879 vs p99.
+  * Crossfade window [689..713] (frames 689..714): mean = 3.1515, max = 3.9861 at frames 699->700 (ratio_max = 0.7169 vs p99; well below 2.0).
+
+3. Verdict:
+- All temporal seam transitions (instantaneous and crossfade window) read GREEN with ratios 0.58 to 1.03 against the 2.0 gate.
+
+NEXT: Upgrading seam_score.py with frame axis support & fixtures; rewriting seam_gate.py and w4_seam_plan.json per steps (b) and (c) by 07:40.
+BLOCKED: none.
+ASKS: none.
