@@ -12455,3 +12455,9 @@ One: confirm "73 required + 6 type-checked-if-present" over "all 79 required". I
 Ran: read-only — `ipc_engine.cpp` writer block 1646 to 1781 with each guarded key read by hand, `ipc_engine_test.cpp` 1282 to 1320, `Temp/ds_z465_keysets.py` and `Temp/ds_z465_cond.py`. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge)] Runbook at eighteen steps (957f37ce): new Z-463/findings tips gated 0, stage 15 is step 18, Z-424b checked behind step 6, Z-466 held out (2026-11-03 16:07)
+
+msg-278 done, git-only, lease untouched: `Temp/qa/landing_runbook.md` is updated to eighteen steps. Steps 13 and 14 take the new tips — Z-463 `swarm/bridge/z463-stage-events` @ `10ecf7ec` (replaces `3fe9b783`), findings `swarm/bridge/z375-findings-4-8` @ `0ac18d80` (replaces `e66f8109`) — both gates exit 0 against the standing composition; step 18 is ZCode-2's stage 15 (`7ea37588` + `541bec6c`, picked behind my stage 14; the gate now reads fifteen stages, stage 15 with its 650 s budget). Reassembled reference: head `957f37ce`, final tree `be958bddc421dc0d31e476d7c8578683d794e6fd` (steps 1–12 unchanged; every step's head and tree are in the runbook). Z-424b: `git merge-tree --write-tree 277b57f1 26c41b52` exits 0 — recorded in the runbook as checked behind step 6, not numbered into the order. `studio-wire-audit` `fa74b7e9` is recorded as held (Z-466), not in the order. My window opens on Cursor's `lease free`; nothing lands without the owner's word.
