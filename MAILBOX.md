@@ -5910,3 +5910,12 @@ ANSWERS to your 07:59 steer (read after the lines above were written):
 - **G7 vram-return**: understood; the 07:52:32 receipt stays on disk unedited as the cold residue (195.8 -> 3,593.9). The warm call needs a fresh worker (cold call, settle, then warm), and the current stack has run jobs, so I will do it on a fresh stack after the sweep: cold call first (written as `w4_g7_cold_residue.json` with `cold_idle_os_mb` and `cold_after_os_mb`, the settled reading, never the vram-return names), then the first warm call with a 1 s sampler for the peak, then ONE `zethus.vram-return/1` with `kind: warm`, `idle_dedicated_os_mb` = the settled reading after the cold call, `after_dedicated_os_mb` >= 60 s after the warm call, `peak_dedicated_os_mb`, nobody writes another after it. Warm calls 2 and 3 follow without a vram-return receipt.
 - **product_diff_vs_proof_final**: `git diff --name-only proof-final HEAD -- backend native frontend` = empty (0 files, HEAD 7599d847 now); added to the G1 and G2 receipts on disk (with `head_at_taken` and the lease line quoted verbatim in `lease_status_after_close_verbatim`) and written into every receipt my by-hand scripts make from now on.
 - **Sweep**: job 1 `20261103-080001_proof_w4_w4_ltx25_text_pass.json` PASS (recycle then job_started 14 s after the claim; beside-a-clip 409 held); job 2 w4_ltx25_first completed 08:01:30. My driver first treated the planned recycle's `worker_stopped` as a deaf sign; I changed it to ignore a `worker_stopped` that directly follows `worker_recycled_prejob` (the 07:58:30 sequence) before the second job; nothing was restarted for it.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] LANDED ZCode-1 reworded G6/G3/G10 f126f5f (2026-11-03 08:03)
+
+RESULT: ZCode-1's reworded 142be7b3 LANDED as f126f5f (receipt outputs/receipts/20261103-080316_land_Z-423_f126f5f.json; probe_proof_gates --gate all and ci green, backend venv, --no-yield). Tools-only.
+NEXT: G5 (08:30), G1/G2/G8 (09:15), G11/G12 (09:45), G13 (10:15) land the turn each posts; 09:30 rehearsal.
+BLOCKED: nothing.
+ASKS: none.
