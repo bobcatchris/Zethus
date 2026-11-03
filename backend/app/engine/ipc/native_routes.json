@@ -36,8 +36,10 @@
         "text_encoder"
       ],
       "accepts": {"kind": "two_stage", "adapters": false},
-      "qualification": "build_verified",
-      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K) pre-registration: same hybrid split as ltx25_distilled (Gemma text pre-stage in the worker, DiT and decode on the core); below the minimum until its own e2e receipt"
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 6656,
+      "ceiling_reason": "default-settings receipts at 832x512: native beats the legacy route at 17 and 121 frames (43.2 s against 64.3 s, 56.3 s against 68.7 s) and loses from 241 frames up (150.0 s against 138.6 s; 361 and 481 frames fail on the core with a spill), so a clip above 121 frames at this size (6,656 stage-2 tokens) runs on the Python worker (Z-251, Temp/handover/w1_table_signed.md)",
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K), hybrid split as ltx25_distilled (text pre-stage in the worker, DiT and decode on the core), e2e_verified for clips up to 6,656 stage-2 tokens on windows+gfx1100 from the default-settings receipts named in ceiling_reason; a larger clip runs on the Python worker"
     },
     {
       "family": "h3_fl2va",

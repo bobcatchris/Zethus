@@ -6,8 +6,8 @@ runs on the Python worker with the numbers in the reason (Z-251, Z-388 04:30 rul
   B  an entry with ``max_stage2_tokens`` grants a clip at the ceiling, refuses one frame-step over it (legacy, the
      reason names the clip, its tokens and the ceiling), and grants a call that passes no shape.
   C  an entry without the key behaves as before for every shape (the shipped ``ltx25_distilled`` entry has none).
-  D  the shipped manifest is untouched by this change: ``ltx25_uncensored`` still routes legacy by its
-     qualification, ``ltx25_distilled`` still hybrid at 721 frames.
+  D  the shipped manifest carries the ceiling (6,656 tokens: 832x512 at 121 frames is inside, 129 frames is over)
+     together with the ``ltx25_uncensored`` promotion, and ``ltx25_distilled`` still routes hybrid at 721 frames.
   E  ``_job_shape`` reads a job's size and snaps its frames to the family's grid, and answers None for a job that has
      no readable size (an image job) so no shape rule applies to it.
   F  mutants: a ceiling one token below the clip's count turns the grant into legacy, and a ceiling the clip fits
@@ -88,13 +88,26 @@ try:
           "C: an entry with no ceiling grants every shape")
 
     # -- D ------------------------------------------------------------------------------------------------
-    unc = routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS,
-                            shape={"width": 832, "height": 512, "frames": 17})
+    def shipped_unc(frames: int):
+        return routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS,
+                                 shape={"width": 832, "height": 512, "frames": frames})
+
     dist = routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=HW, core_capabilities=CAPS,
                              shape={"width": 832, "height": 512, "frames": 721})
     shipped = json.loads(Path(routing.MANIFEST_PATH).read_text(encoding="utf-8"))
-    check("max_stage2_tokens" not in json.dumps(shipped), "D: the shipped manifest carries no ceiling yet (the promotion is a manifest edit)")
-    check(unc.mode == "legacy" and "below the required" in unc.reason, "D: the shipped uncensored entry still routes legacy by qualification", unc.reason[:90])
+    ceilings = {r["family"]: r["max_stage2_tokens"] for r in shipped["routes"] if "max_stage2_tokens" in r}
+    unc_entry = next(r for r in shipped["routes"] if r["family"] == "ltx25_uncensored")
+    check(ceilings == {"ltx25_uncensored": 6656}, "D: the shipped manifest carries one ceiling, 6,656 tokens on ltx25_uncensored", str(ceilings))
+    check(unc_entry["qualification"] == "e2e_verified" and unc_entry.get("ceiling_reason"),
+          "D: the ceiling and the promotion are one entry (the key and the qualification go in together)", str(unc_entry.get("qualification")))
+    check(routing.stage2_tokens(832, 512, 121) == 6656 and routing.stage2_tokens(832, 512, 129) == 7072,
+          "D: 121 frames at 832x512 is exactly the ceiling, 129 frames is 7,072 tokens")
+    check(all(shipped_unc(f).mode == "hybrid" for f in (17, 121)), "D: the shipped uncensored entry routes 17 and 121 frames hybrid")
+    over129, over481 = shipped_unc(129), shipped_unc(481)
+    check(over129.mode == "legacy" and over481.mode == "legacy" and "6,656" in over129.reason and "7,072" in over129.reason,
+          "D: 129 and 481 frames run on the worker, the reason names the clip, its tokens and the ceiling", over129.reason[:130])
+    check(routing.route_for("ltx25_uncensored", "ltx25_uncensored", hardware=HW, core_capabilities=CAPS).mode == "hybrid",
+          "D: a call with no shape (the catalogue) is granted")
     check(dist.mode == "hybrid", "D: the shipped distilled entry still routes hybrid at 721 frames", dist.reason[:70])
 
     # -- F (mutants) --------------------------------------------------------------------------------------
