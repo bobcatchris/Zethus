@@ -81,6 +81,18 @@ def _quant_of(name: str) -> str:
     return "bf16"
 
 
+_ANNOUNCED_SHADOWS: set[tuple[str, str, str]] = set()   # (id, loser path, winner path) already printed (Z-396)
+
+
+def _announce_shadow(model_id: str, loser: str, winner: str, verb: str) -> None:
+    """One line per shadowed pair per process: the catalogue is rebuilt on every request, the news is not."""
+    key = (model_id, loser, winner)
+    if key in _ANNOUNCED_SHADOWS:
+        return
+    _ANNOUNCED_SHADOWS.add(key)
+    print(f"[catalogue] {verb} duplicate model id {model_id!r}: {winner} wins, {loser} is shadowed")
+
+
 def _discover_models() -> list[dict]:
     from .engine import engine_bridge           # torch-free: describe_model only reads the family table
     root = config.CKPTS_DIR
@@ -105,10 +117,10 @@ def _discover_models() -> list[dict]:
             # one id, one row: the file closest to the family's own directory is the canonical one
             # (download subfolders like Qwen3_8_27B_Uncensored are where a file came from, not where it lives)
             if kept.count("/") <= relative_path.count("/"):
-                print(f"[catalogue] refusing duplicate model id {path.stem!r}: {relative_path} shadows {kept}")
+                _announce_shadow(path.stem, relative_path, kept, "refusing")
                 continue
             models[:] = [m for m in models if m["model_id"] != path.stem]
-            print(f"[catalogue] duplicate model id {path.stem!r}: keeping {relative_path} over the deeper {kept}")
+            _announce_shadow(path.stem, kept, relative_path, "refusing")
         seen_model_ids[path.stem] = relative_path
         models.append({
             "model_id": path.stem,
