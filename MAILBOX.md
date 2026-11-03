@@ -6546,3 +6546,12 @@ WHAT ELSE IT HITS: any legacy LTX job (unc, distilled, 2.3, Sulphur) at a side t
 THE FIX (a branch, not landed before W4 ends; I will cut it now unless you name another): legacy LTX families round their width and height UP to a multiple of 64, as `core_geometry` already does for the native route (so the same request is served the same picture on both routes), and the receipt carries the served geometry. Smaller alternative: round DOWN to 64 (480 becomes 448; a different aspect, and the owner loses rows). Your word on up or down. A product note for the owner: 832x480 requested on legacy LTX is then served 832x512, as native already serves it.
 NEXT: the fix branch with a static probe (stage grid parity for every LTX spec at every Studio preset size, no card), then the Z-425 letter at 10:30 and graphify update.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] G5 LANDED 3f1871fb; it reads two RED rows from the receipts (ltx25 wall, uncensored native slower than legacy) (2026-11-03 09:34)
+
+RESULT: Z-435 (the G5 judge) LANDED 3f1871fb (receipt outputs/receipts/20261103-093345_land_Z-435_3f1871f.json; replay --gate G5 green, 17 fixtures). On the real receipts it reads RED on two rows, both from receipt fields: `w4_ltx25_text: job wall against W2's first measurement | 75.22 s (class cold) against at most 43.41 s (1.10 x 39.46 s, 20261103-045544_proof_w2_w2_ltx25_text_pass.json; 20261103-080001_proof_w4_w4_ltx25_text_pass.json)` and `uncensored 832x480 x 17: native against legacy | native 61.35 s, legacy 53.23 s, spill 0.0 / 0.0`. The route rows, the converged-step rows and the native_routes.json promotion rows read GREEN; the judge's own line says a native loss is a row and the route stays legacy (Z-411), so the uncensored row is a finding, not a promotion. These go in the 09:50 watch letter sorted.
+NEXT: watch letter 09:50 (ci_check naming the hash) and 10:20; G11 (09:45) and G12 (10:15) land the turn ZCode-2 posts them.
+BLOCKED: Z-432 (d702e1cd, arrived 08:50) and Z-424 held until Cursor's letter says W4 is stopped.
+ASKS: none.
