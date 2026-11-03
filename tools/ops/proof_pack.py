@@ -30,6 +30,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import time
@@ -105,6 +106,112 @@ def resolve_since(since_arg: str | None, shared_root_path: Path) -> tuple[float,
     return default_dt.timestamp(), default_dt.isoformat()
 
 
+def get_interpreter_info(allow_any: bool = False) -> dict:
+    """Check interpreter path and version info.
+    Rule (Argon 08:10):
+      The pack header prints the interpreter path and the versions of numpy and the decoder it used,
+      and the pack REFUSES to run (non-zero) when sys.executable is not under backend\\.venv
+      unless --any-interpreter is passed, which the header then prints.
+    """
+    exe_path = Path(sys.executable).resolve()
+    is_venv = "backend\\.venv" in str(exe_path).lower() or "backend/.venv" in str(exe_path).lower()
+
+    np_version = "not installed"
+    try:
+        import numpy as np
+        np_version = getattr(np, "__version__", "unknown")
+    except Exception as exc:
+        np_version = f"import error: {exc}"
+
+    av_version = "not installed"
+    try:
+        import av
+        av_version = getattr(av, "__version__", "unknown")
+    except Exception as exc:
+        av_version = f"import error: {exc}"
+
+    pil_version = "not installed"
+    try:
+        import PIL
+        pil_version = getattr(PIL, "__version__", "unknown")
+    except Exception as exc:
+        pil_version = f"import error: {exc}"
+
+    decoder_info = f"PyAV {av_version}, Pillow {pil_version}"
+
+    return {
+        "executable": str(exe_path),
+        "is_backend_venv": is_venv,
+        "allow_any": allow_any,
+        "numpy_version": np_version,
+        "decoder_version": decoder_info,
+    }
+
+
+def get_invalidated_receipts(shared_root_path: Path) -> list[dict]:
+    """List every file in outputs/receipts/invalid_w4/ with its note file reason, leg, and counted rerun status.
+    Rule (Argon 08:12):
+      An 'Invalidated receipts' section that lists every file in outputs/receipts/invalid_w4/
+      with its note file's reason, the leg it belonged to, and whether a counted rerun exists.
+    """
+    inv_dir = shared_root_path / "outputs" / "receipts" / "invalid_w4"
+    if not inv_dir.is_dir():
+        return []
+
+    regular_receipts = [
+        p.name for p in (shared_root_path / "outputs" / "receipts").glob("*.json")
+        if not p.name.endswith("_proof_pack.json")
+    ]
+
+    items = []
+    for p in sorted(inv_dir.glob("*.json")):
+        note_p = p.with_name(p.name + ".NOTE.txt")
+        if not note_p.is_file():
+            # Try removing .json and adding .NOTE.txt
+            alt_note = inv_dir / f"{p.stem}.NOTE.txt"
+            note_p = alt_note if alt_note.is_file() else note_p
+
+        # Read data from json
+        data = {}
+        try:
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            pass
+
+        reason = "No note file found"
+        if note_p.is_file():
+            try:
+                reason = note_p.read_text(encoding="utf-8", errors="replace").strip()
+            except Exception as exc:
+                reason = f"Unreadable note: {exc}"
+        elif p.name == "20261103-075542_w4_settings_put.json" or data.get("http_status") == 0:
+            reason = "A PUT that was never sent, Windows PowerShell 5.1 lacks -SkipHttpErrorCheck (http_status 0)"
+
+        tag = data.get("tag") or data.get("request", {}).get("tag") or ""
+        leg = data.get("leg") or tag
+        if not leg:
+            # Match stem
+            m = re.match(r"^\d{8}[-_]\d{6}_(.*)$", p.stem)
+            leg = m.group(1) if m else p.stem
+
+        # Check if a counted rerun exists in outputs/receipts/
+        # A rerun would share a similar tag or family suffix written later
+        has_rerun = any(
+            (tag and tag in r_name and r_name > p.name) or
+            (leg and leg in r_name and r_name > p.name)
+            for r_name in regular_receipts
+        )
+
+        items.append({
+            "filename": p.name,
+            "path": str(p),
+            "reason": reason,
+            "leg": leg,
+            "has_rerun": has_rerun,
+        })
+    return items
+
+
 def read_machine_facts() -> dict:
     import psutil
     c_free_gb = round(shutil.disk_usage("C:").free / (1024 ** 3), 2)
@@ -173,13 +280,26 @@ def evaluate_gates(
 
         if load_err:
             mod_name, err_txt = load_err
+            # Rule (Argon 08:10): A judge that needs a module it cannot import is an ERROR, not NO RECEIPT:
+            # JUDGE FAILED TO LOAD or JUDGE DEPENDENCY MISSING: <module> with the module named,
+            # a non-zero exit, and the gate verdict reads ERROR (never GREEN, never NO RECEIPT).
+            is_dep = "No module named" in err_txt or "ModuleNotFoundError" in err_txt or "ImportError" in err_txt
+            if is_dep:
+                m_dep = re.search(r"No module named\s+['\"]?([^'\"\s]+)['\"]?", err_txt)
+                missing_mod = m_dep.group(1) if m_dep else "unknown"
+                verdict_str = "ERROR"
+                detail_str = f"JUDGE DEPENDENCY MISSING: {missing_mod} (import error in {mod_name}: {err_txt})"
+            else:
+                verdict_str = "ERROR"
+                detail_str = f"JUDGE FAILED TO LOAD: {mod_name} import error: {err_txt}"
+
             gates[gid] = {
                 "gate": gid,
                 "name": name,
                 "priority": prio,
-                "verdict": "JUDGE FAILED TO LOAD",
+                "verdict": verdict_str,
                 "criteria": [],
-                "detail": f"JUDGE FAILED TO LOAD: {mod_name} import error: {err_txt}",
+                "detail": detail_str,
                 "receipt": None,
             }
         elif mod and callable(getattr(mod, "judge", None)):
@@ -188,12 +308,23 @@ def evaluate_gates(
                 gates[gid] = res
                 if gid == "G10" and "speed_table" in res:
                     speed_rows = res["speed_table"]
+            except (ModuleNotFoundError, ImportError) as exc:
+                missing_mod = getattr(exc, "name", str(exc))
+                gates[gid] = {
+                    "gate": gid,
+                    "name": name,
+                    "priority": prio,
+                    "verdict": "ERROR",
+                    "criteria": [],
+                    "detail": f"JUDGE DEPENDENCY MISSING: {missing_mod} (in {mod.__name__}: {exc})",
+                    "receipt": None,
+                }
             except Exception as exc:
                 gates[gid] = {
                     "gate": gid,
                     "name": name,
                     "priority": prio,
-                    "verdict": "RED",
+                    "verdict": "ERROR",
                     "criteria": [],
                     "detail": f"Judge error in {mod.__name__}: {exc}",
                     "receipt": None,
@@ -226,10 +357,13 @@ def assemble_pack(
     out_dir: Path = SHARED_ROOT / "outputs" / "receipts",
     since_arg: str | None = None,
     dry_run: bool = False,
+    allow_any_interpreter: bool = False,
 ) -> dict:
+    interpreter_info = get_interpreter_info(allow_any=allow_any_interpreter)
     machine_facts = read_machine_facts()
     receipt_files = find_receipts(receipts_dir)
     since_ts, since_iso = resolve_since(since_arg, SHARED_ROOT)
+    invalidated = get_invalidated_receipts(SHARED_ROOT)
 
     gates, speed_rows = evaluate_gates(
         receipt_files=receipt_files,
@@ -243,9 +377,11 @@ def assemble_pack(
         "schema": "zethus.proof-pack/v2",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "since_threshold_utc": since_iso,
+        "interpreter": interpreter_info,
         "machine": machine_facts,
         "gates": gates,
         "speed_table": speed_rows,
+        "invalidated_receipts": invalidated,
         "total_receipts_scanned": len(receipt_files),
     }
 
@@ -258,10 +394,18 @@ def assemble_pack(
 
 def render_markdown(pack: dict) -> str:
     m = pack["machine"]
+    interp = pack.get("interpreter", {})
+    interp_note = " (--any-interpreter override)" if interp.get("allow_any") and not interp.get("is_backend_venv") else ""
+
     lines = [
         "# Zethus Proof Pack Summary (Plan B18)",
         f"Generated UTC: {pack['timestamp_utc']}",
         f"Since Threshold UTC: {pack.get('since_threshold_utc', '-')}",
+        "",
+        "## Execution Environment",
+        f"- Python Interpreter: `{interp.get('executable', sys.executable)}`{interp_note}",
+        f"- NumPy Version: {interp.get('numpy_version', 'unknown')}",
+        f"- Decoders: {interp.get('decoder_version', 'unknown')}",
         "",
         "## Machine Facts",
         f"- GPU: {m['gpu']}",
@@ -306,6 +450,18 @@ def render_markdown(pack: dict) -> str:
             anc = f"{s['anchor_step_s']:.2f}s" if s.get("anchor_step_s") else "-"
             lines.append(f"| {s['family']} | {s['route']} | {s['shape']} | {s['wall_s']} | {s['step_s']} | {anc} | {ratio} | `{s['receipt']}` |")
 
+    # Rule (Argon 08:12): Invalidated receipts section
+    if pack.get("invalidated_receipts"):
+        lines.extend([
+            "",
+            "## Invalidated Receipts (`outputs/receipts/invalid_w4/`)",
+            "| File | Leg | Counted Rerun? | Reason / Note |",
+            "|---|---|---|---|",
+        ])
+        for inv in pack["invalidated_receipts"]:
+            rerun_str = "YES (rerun exists)" if inv.get("has_rerun") else "NO (pending rerun)"
+            lines.append(f"| `{inv['filename']}` | `{inv['leg']}` | {rerun_str} | {inv['reason']} |")
+
     return "\n".join(lines)
 
 
@@ -314,21 +470,32 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Dry run without writing new proof_pack.json")
     parser.add_argument("--since", help="ISO timestamp threshold: only count receipts written at or after this time")
     parser.add_argument("--receipts-dir", default=str(SHARED_ROOT / "outputs" / "receipts"))
+    parser.add_argument("--any-interpreter", action="store_true", help="Allow running on any Python interpreter (default requires backend\\.venv)")
     args = parser.parse_args()
+
+    # Rule (Argon 08:10): The pack REFUSES to run (non-zero) when sys.executable is not under backend\\.venv
+    # unless --any-interpreter is passed.
+    interp_info = get_interpreter_info(allow_any=args.any_interpreter)
+    if not interp_info["is_backend_venv"] and not args.any_interpreter:
+        print(f"[REFUSAL] Refusing to run: Python interpreter {interp_info['executable']} is not under backend\\.venv.")
+        print("Run with backend\\.venv\\Scripts\\python.exe or pass --any-interpreter explicitly.")
+        return 1
 
     pack = assemble_pack(
         receipts_dir=Path(args.receipts_dir),
         since_arg=args.since,
         dry_run=args.dry_run,
+        allow_any_interpreter=args.any_interpreter,
     )
     md = render_markdown(pack)
     print(md)
 
-    # Plan B19a: Exit non-zero if any judge failed to load
-    failed_loads = [
-        g for g in pack["gates"].values() if g.get("verdict") == "JUDGE FAILED TO LOAD"
+    # Plan B19a / Argon 08:10: Exit non-zero if any judge failed to load or has ERROR verdict
+    failed_gates = [
+        g for g in pack["gates"].values()
+        if g.get("verdict") in ("JUDGE FAILED TO LOAD", "ERROR")
     ]
-    if failed_loads or GATE_LOAD_ERRORS:
+    if failed_gates or GATE_LOAD_ERRORS:
         return 1
     return 0
 

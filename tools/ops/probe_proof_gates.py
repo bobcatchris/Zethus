@@ -197,18 +197,18 @@ def run_self_test(verbose: bool = True) -> int:
     elif verbose:
         print("  [PASS] Deliberately broken module successfully turns run red (caught as FAIL)")
 
-    # Plan B19a: Verify evaluate_gates converts import error into JUDGE FAILED TO LOAD
+    # Plan B19a: Verify evaluate_gates converts import error into JUDGE FAILED TO LOAD / ERROR
     from tools.ops.proof_pack import evaluate_gates
     GATE_LOAD_ERRORS["g01_broken_sample"] = "SyntaxError: invalid syntax"
     try:
         test_gates, _ = evaluate_gates(receipt_files=[], machine_facts={}, since=0.0)
         g1_res = test_gates.get("G1", {})
-        if g1_res.get("verdict") != "JUDGE FAILED TO LOAD":
+        if g1_res.get("verdict") not in ("JUDGE FAILED TO LOAD", "ERROR") or "JUDGE FAILED TO LOAD" not in g1_res.get("detail", ""):
             if verbose:
-                print(f"  [FAIL] evaluate_gates did not mark broken module as JUDGE FAILED TO LOAD: {g1_res.get('verdict')}")
+                print(f"  [FAIL] evaluate_gates did not mark broken module as JUDGE FAILED TO LOAD: {g1_res}")
             return 1
         elif verbose:
-            print("  [PASS] evaluate_gates correctly marks broken module gate as JUDGE FAILED TO LOAD")
+            print("  [PASS] evaluate_gates correctly marks broken module gate as JUDGE FAILED TO LOAD / ERROR")
     finally:
         GATE_LOAD_ERRORS.pop("g01_broken_sample", None)
 
@@ -246,6 +246,31 @@ def run_self_test(verbose: bool = True) -> int:
         return 1
     elif verbose:
         print("  [PASS] Missing console log file correctly yields NO RECEIPT with the path named")
+
+    # Rule (Argon 08:10): A judge that needs a module it cannot import is an ERROR, not NO RECEIPT
+    # JUDGE DEPENDENCY MISSING: <module> with the module named, non-zero exit, and verdict ERROR
+    GATE_LOAD_ERRORS["g01_missing_dep"] = "ModuleNotFoundError: No module named 'nonexistent_package'"
+    try:
+        test_gates, _ = evaluate_gates(receipt_files=[], machine_facts={}, since=0.0)
+        g1_res = test_gates.get("G1", {})
+        if g1_res.get("verdict") != "ERROR" or "JUDGE DEPENDENCY MISSING: nonexistent_package" not in g1_res.get("detail", ""):
+            if verbose:
+                print(f"  [FAIL] Missing dependency did not produce ERROR verdict with module named: {g1_res}")
+            return 1
+        elif verbose:
+            print("  [PASS] Missing dependency correctly marked as ERROR and JUDGE DEPENDENCY MISSING: <module>")
+    finally:
+        GATE_LOAD_ERRORS.pop("g01_missing_dep", None)
+
+    # Rule (Argon 08:10): Interpreter check and refusal
+    from tools.ops.proof_pack import get_interpreter_info
+    info = get_interpreter_info(allow_any=False)
+    if "executable" not in info or "numpy_version" not in info or "decoder_version" not in info:
+        if verbose:
+            print(f"  [FAIL] get_interpreter_info missing required keys: {info}")
+        return 1
+    elif verbose:
+        print(f"  [PASS] Interpreter info probed: exe={info['executable']}, np={info['numpy_version']}, dec={info['decoder_version']}")
 
     if verbose:
         print("\n[self-test] ALL PASSED")

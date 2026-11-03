@@ -435,7 +435,13 @@ def judge(ctx: GateContext) -> dict:
     criteria.append(seq)
 
     # -- VRAM returns to the idle reading ----------------------------------
+    # Rule (Argon 08:12): The G7 judge reads the NEWEST vram-return receipt
+    # (card-level units, kind warm) and the pack should print its unit and
+    # the cold residue receipt beside it.
     vr = [r for r in w4 if _is_vram_return(r)]
+    cold_rcpts = [r for r in w4 if (r.schema == "zethus.cold-residue/1" or r.data.get("receipt") == "zethus.cold-residue/1" or "cold_idle_os_mb" in r.data)]
+    cold_note = f" (cold residue: {cold_rcpts[-1].filename})" if cold_rcpts else ""
+
     if not vr:
         criteria.append(Criterion(
             "VRAM returns to the idle reading within 300 MB",
@@ -447,19 +453,21 @@ def judge(ctx: GateContext) -> dict:
         idle = r.data.get("idle_dedicated_os_mb")
         back = r.data.get("after_dedicated_os_mb")
         secs = r.data.get("seconds_after_call")
+        unit_str = r.data.get("unit", "card-adapter-dedicated")
+
         if not isinstance(secs, (int, float)) or secs < VRAM_RETURN_MIN_S:
             criteria.append(Criterion(
                 "VRAM returns to the idle reading within 300 MB",
                 "after minus idle at most 300 MB, read at 60 s or more after the call",
-                f"seconds_after_call={secs}",
+                f"unit={unit_str}, seconds_after_call={secs}{cold_note}",
                 "NO RECEIPT", r.filename,
-                "The reading was taken too early to judge the return"))
+                f"The reading was taken too early ({secs} s < {int(VRAM_RETURN_MIN_S)} s) to judge the return"))
         else:
             delta = round(back - idle, 1) if isinstance(back, (int, float)) and isinstance(idle, (int, float)) else None
             criteria.append(Criterion(
                 "VRAM returns to the idle reading within 300 MB",
                 "after minus idle at most 300 MB, read at 60 s or more after the call",
-                f"idle={idle}, after={back}, delta_mb={delta}, at {secs} s",
+                f"unit={unit_str}, idle={idle}, after={back}, delta_mb={delta}, at {secs} s{cold_note}",
                 "GREEN" if delta is not None and delta <= VRAM_RETURN_BAR_MB else "RED",
                 r.filename, "Z-412 part (c) makes the return a worker exit"))
 
