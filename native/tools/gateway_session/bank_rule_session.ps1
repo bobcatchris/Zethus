@@ -67,9 +67,16 @@ $ErrorActionPreference = 'Continue'
 foreach ($listed in @(@('Frames', $Frames), @('TakeFromPrior', $TakeFromPrior))) {
     if (@($listed[1] | Where-Object { [int]$_ -ge 10000 }).Count -gt 0) { "-$($listed[0]) reads as $(@($listed[1]) -join ' '): a comma list is one number when the script is started with pwsh -File. Call it in-process instead: & <script> -$($listed[0]) 17,481 ..."; exit 2 }
 }
-$root = 'S:\Zethus'                                    # the shared checkout: the lease, the checkpoints, the logs
 if (-not $Worktree) { $Worktree = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
 $Worktree = (Resolve-Path $Worktree).Path
+# The shared checkout: the lease, the checkpoints and the logs live in the one tree every worktree shares, which is the parent of the git common dir (Z-264: a session script
+# carries no machine path; run from the shared checkout itself it is $Worktree).
+$root = $Worktree
+$gitCommon = (& git -C $Worktree rev-parse --git-common-dir 2>$null)
+if ($gitCommon) {
+    if (-not [IO.Path]::IsPathRooted($gitCommon)) { $gitCommon = Join-Path $Worktree $gitCommon }
+    $root = Split-Path (Resolve-Path $gitCommon).Path -Parent
+}
 $gs = Join-Path $Worktree 'native\tools\gateway_session'
 if (-not $Tag) { $Tag = "z330_ab_$(Get-Date -Format 'HHmm')" }
 if (-not $BinDir) { $BinDir = Join-Path $Worktree 'Temp\build\windows-msvc-hip-release\bin' }
@@ -166,7 +173,7 @@ Set-Location $Worktree
 $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 if (Test-Path (Join-Path $log 'run_stamp.json')) { "the tag '$Tag' already holds a run ($log\run_stamp.json): pass a new -Tag"; exit 10 }
-if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = Join-Path $root 'backend\.venv\Scripts\python.exe' }   # Z-264: the project venv the Studio runs on, derived from the shared checkout
 if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
 $lease = Join-Path $root 'tools\ops\gpu_lease.py'
 if (-not (Test-Path (Join-Path $bin 'zethus-core.exe')) -or -not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus-core.exe and zethus_backend_hip.dll in $bin (the worktree's HIP build has not been made)"; exit 2 }
