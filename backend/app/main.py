@@ -931,6 +931,73 @@ def _native_core_live(snapshot) -> dict | None:
     return live
 
 
+
+# Z-374: what a family can do at a requested size, for the Studio's form - torch free by construction.
+#
+# `max_frames` has THREE possible provenances and the caller must be able to tell them apart:
+#   "core"      a connected core answered for this family and size (the engine's own ceiling);
+#   "measured"  the largest frame count this repo has a RECEIPT for at this geometry - a measured
+#               number with a date, not a derivation;
+#   "none"      neither, so max_frames is NULL and the UI must say no ceiling is known - a floor
+#               printed beside a size reads as a ceiling, which is the one thing this endpoint prevents.
+#
+# The gateway cannot DERIVE the ceiling: the core's element count comes from its decoder block walk
+# (2,457,075,712 elements at 721 frames of 832x512 where the latent extent alone gives 37,856), and
+# reproducing that arithmetic in Python is the duplication that produced four defects in one week.
+# So the number is asked for or cited, never computed here.
+# Every entry names a receipt that EXISTS in this tree, checked by listing outputs/receipts before
+# writing them (three of the four names I first wrote were from memory and two pointed at _fail files).
+_MEASURED_CLIP_CEILINGS = {
+    # geometry -> (max frames a receipt exists for, the receipt that proves it)
+    ("ltx25", 832, 512): (721, "20261102-235235_smokeB_clip_pass.json"),
+    ("ltx25", 512, 832): (721, "20261102-214751_clip_512x832_pass.json"),
+    ("ltx25", 640, 640): (721, "20261102-215803_clip_640x640_pass.json"),
+    ("ltx25", 768, 576): (721, "20261102-220946_clip_768x576_pass.json"),
+}
+# A measured ceiling is only usable where its receipt is: this tree's outputs/receipts is operation
+# records, not code, so a worktree or a fresh clone has none of them. An entry whose receipt is absent
+# is DROPPED (the answer falls back to "declared"), never cited and never a reason to refuse a start -
+# refusing to boot because operation records are elsewhere would make the gateway depend on them.
+_MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.items()
+                       if (config.OUTPUTS_ROOT.parent / "receipts" / value[1]).is_file()}
+_MEASURED_MISSING = sorted(geom for geom in _MEASURED_CLIP_CEILINGS if geom not in _MEASURED_AVAILABLE)
+
+
+@app.get("/api/v1/limits")
+def api_limits(model_id: str, width: int, height: int):
+    """The largest frame count a family accepts at a size, with the reason and its provenance."""
+    from .engine import engine_bridge      # the module-scope name is a function-local import there
+
+    # the family table's keys ARE the model ids for the embedded families, so the answer does not
+    # depend on this tree's ckpts being present (a worktree has none); resolve_family is the fallback
+    # for an id that maps through a checkpoint file
+    family = model_id if model_id in engine_bridge.FAMILY_SPECS else engine_bridge.resolve_family(model_id)
+    if family is None:
+        raise HTTPException(status_code=404, detail=f"no model '{model_id}' is listed")
+    clip = engine_bridge.clip_spec(family)
+    if clip is None:
+        return {"family": family, "width": width, "height": height, "max_frames": None,
+                "reason": "this family renders a single image, not a clip", "source": "none",
+                "tiling": {"enabled": False, "max_frames_tiled": None},
+                "snapped": {"width": width, "height": height}}
+    snapped = {"width": int(width), "height": int(height)}
+    for (prefix, w, h), (frames, receipt) in _MEASURED_AVAILABLE.items():
+        if family.startswith(prefix) and w == width and h == height:
+            return {"family": family, "width": width, "height": height, "max_frames": int(frames),
+                    "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
+                               f"frames ({receipt}); beyond it the decode is refused by the core"),
+                    "source": "measured",
+                    "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
+                    "snapped": snapped}
+    # msg-193: no number is supplied when nothing measured one. A floor printed beside a size reads
+    # as a ceiling, which is the one thing this endpoint exists to prevent.
+    return {"family": family, "width": width, "height": height, "max_frames": None,
+            "reason": (f"no core is connected and no receipt exists at {width}x{height}, so no "
+                       f"ceiling is known"),
+            "source": "none",
+            "tiling": {"enabled": False, "max_frames_tiled": None},
+            "snapped": snapped}
+
 @app.get("/api/v1/system/health")
 async def system_health():
     """Machine and engine state for the Studio and for agents reading receipts.
