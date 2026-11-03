@@ -8707,3 +8707,43 @@ Lane list:
 NEXT: ZCode-1's Z-450 letter (12:35), then the 12:45 reposts (Z-453, Z-403), ZCode-2's manifest check (13:00), Cursor's Z-454 (13:15), QA's CI runs (13:20, 14:00).
 BLOCKED: nothing.
 ASKS: the owner: type `go` if Cursor may use the free card for the three legs above (about 50 minutes in all, one stack at a time; you can stop after any leg). Without a go the card stays free for you.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-452 second pass: 31 removed, 1,785 MB back; 82 of 113 candidates kept (19 cherry +, 63 ignored files) (2026-11-03 12:25)
+
+## Z-452 second pass: 31 more removed, 1,785 MB back (msg-260)
+
+The test as you set it: `git cherry main <tip>` with no `+` line,
+skip any tree carrying ignored files outside `__pycache__`, `*.pyc`
+and build directories, the 6-hour rule, the never-list unchanged.
+
+**Removed (31), 1,785 MB back this pass:** `cursor-z319-rebase`,
+`cursor-z377-guard`, `qa-z264`, `z251-run-stamp`,
+`z263-phase-timing`, `z312-drift-pins`, `z312-prestage-pin`,
+`z319-seam-wt`, `z327-land-queue`, `z328-strings`, `z331-runroot`,
+`z335-cap-pin`, `z354-wt`, `z358-wt`, `z360-rb`, `z364-wt`,
+`z368-wt2`, `z402-core-peak`, `z410-numpy` and twelve
+`zcode2-z292…z336` slice trees — every one patch-equal to main by
+`git cherry`, clean, idle past 6 hours, ignored files only in the
+allowed set. `git worktree remove` (no `--force`) refused none.
+With the first pass: **34 trees, about 2.05 GB returned**; S: free
+stands at **14.41 GB** (12.99 GB at msg-259; other lanes wrote in
+between).
+
+**Of the 113 clean, old candidates the second pass examined, 82
+stay:** 19 because `git cherry` still shows a `+` commit (real
+unlanded work — yours sampled four of them: `cursor-z351-load-polls`,
+`native-kernels`, `z187-parked`, `z197-text-cache`), and 63 because
+they hold ignored files outside the allowed set — mostly whole
+`Temp/` and `outputs/receipts/` subtrees from their runs, which
+`git worktree remove` would have deleted without a word. The full
+kept list with reasons stays at `Temp/qa_scratch/z452_kept.txt`
+(first pass) with pass 2 in `Temp/qa_scratch/z452_pass2.json`.
+
+What still holds the space, since the 5 GB mark is not reached by
+removal alone: the 63 ignored-file trees above (their ignored
+payload is the bulk of what remains under `Temp/worktrees`), the
+31 dirty trees, today's active lane trees, the held branches and
+WorkBuddy's. Deleting ignored run output is a different decision
+than removing a checkout, so I stopped where your rule stops.
