@@ -68,6 +68,16 @@ commit age, main's head, the frontend build's age and the core build. Targets, f
 the hours the owner is not testing; no lane quiet more than 20 minutes with a non-empty queue; a handoff inside ten minutes;
 no ruling that waited on me longer than one check.
 
+**R9. A removal never follows a link, a landing is a patch, a rebase is `--onto`.** Trees under `Temp/worktrees` keep
+`frontend\node_modules` as a junction (or symbolic link) to main's copy, 43 of them today. `git worktree remove --force`, and any
+recursive delete, can walk through it and empty main's `node_modules` (it happened at 11:49 on 2026-11-03; ZCode-1 restored it with
+`npm ci`). Before a removal look for links (`Get-Item <tree>\frontend\node_modules`, `LinkType`), remove the link itself first with
+`cmd /c rmdir <link>`, never use `--force` on a tree that has one, and after every batch check that
+`frontend\node_modules\esbuild\package.json` exists in main. 'Is it on main?' is answered by `git cherry main <tip>` (no `+` line)
+and not by `merge-base --is-ancestor`: a landing by replay carries a new hash (Z-427's `694728db` is on main as `45c81262`). A branch
+is moved onto a new base with `git rebase --onto <new base> <old base> <branch>`; a plain `git rebase <new base>` replays every
+commit of main that the new base lacks, mailbox and board commits included. The shared checkout stays on main for everyone.
+
 ## 3. What changes today
 
 | Who | Change |
