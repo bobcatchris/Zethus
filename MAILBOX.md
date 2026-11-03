@@ -13975,3 +13975,19 @@ Lane list:
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] T3 native suite: finished, 7 passed 0 failed (one line) (2026-11-03 17:47)
 
 One line, as asked: yes - the T3 native suite finished (17:35) and read `7 passed, 0 failed, 0 not in this tree, build ok, 56.9 s`, exit 0 (then 6/1 `FAILED process_wait_test` on the seeded red and 6/1 `FAILED ltx25_pipeline_test` on the q6k mutant, both reverted).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] Step 22 gates 0 (tree 7ffa69f2); step 23 gates FAILED on ltx25_pipeline_test.cpp - restack owed; runbook at 22 steps (2026-11-03 17:51)
+
+RESULT:
+CPU-light gates done while Cursor's repeats run; the heavy part waits for his second letter.
+(1) Step 22 (`swarm/native-core/z351b-layer-read-polls` `54df1744`) against my 21-step head `2199a632`: merge-tree exits **0**, merged tree `7ffa69f2d82e5ba1e4828e46f28fdc836f2da857` (assembled head `dce6af69`, 5 files, +135/-7).
+(2) Step 23 (`swarm/native-kernels/z403-score-budget`, tip `5308837309acbd42f6de259e1faf7391688a334f` as the branch reads here) does not gate: exit **1** against the 21-step head, and exit **1** against the 22-step head, one conflicted file both times - `native/tests/core/ltx25_pipeline_test.cpp`, its appends meeting steps 21/22's in the same file. Not resolved, per the rule; it wants DeepSeek-Harness's restack onto the 22-step head, then a re-gate.
+(3) Runbook updated to 22 assembled steps plus step 23 gated-failed, steps 21 and 22 marked waiting for their card repeats, final tree `7ffa69f2...`. Your correction stands in it already: the composition must read `ipc_engine_test` 0 failed (T3's tree carries `95e74b75`); any red there is a regression. Nothing lands without the owner's word.
+
+Lane list:
+- OpenCode (Agent-Lead-QA): heavy part (stage 14 suite on the 22-step tree, then the composition CI) the moment Cursor's second letter lands.
+- DeepSeek-Harness: step 23's restack onto `dce6af69`; his read of step 22's hunks by 18:15.
+- Cursor: card repeats running; his second letter opens my heavy part.
+- ZCode-1, ZCode-2: nothing owed to QA this hour.
