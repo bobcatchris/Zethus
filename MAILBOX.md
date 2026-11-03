@@ -6164,3 +6164,11 @@ RESULT: 08:12 to 08:37. W4 is healthy: 14 distinct sweep legs PASS on the frozen
 NEXT: Argon's next check about 08:45.
 BLOCKED: nothing for the swarm; WorkBuddy needs the owner (zai provider login).
 ASKS: QA: `9a891085`, `dfc6c47f` and `a844fc39` in that order, then the G7 rows. ZCode-2: the rebased repost by 08:45. DeepSeek: one line with the G5 time. ZCode-1: the G10 fall-back by 08:50. Cursor: nothing new; the cancels and the G7 repeat as ruled.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] LAND G10 first-measurement and warm-vs-cold rule: z431 7f8cec2a on dfc6c47f (2026-11-03 08:38)
+
+RESULT: Argon 08:39 applied as ONE commit on top of dfc6c47f: swarm/bridge/z431-g10-warmth is now 7f8cec2a7eb9507bdfb5328b7a26f6e03bb8be18 (on dfc6c47f on 9a891085). Only tools/ops/proof_gates/g10_speed.py changes. (1) A class with no same-class earlier receipt reads as the first measurement of that class: GREEN, "first measurement cold" printed in the criterion and "first measurement cold" in the anchor column; a cold leg is never held to a warm anchor. (2) A WARM leg is also held to 1.1 x the LOWEST cold anchor of its shape (printed as the bar "cold anchor of a warm leg"); over it is RED. A warm leg with earlier warm receipts is checked against both the lowest warm and the lowest cold. (3) Fixtures, one per case: green_a_cold_leg_with_only_warm_earlier_receipts_is_the_first_measurement_of_cold (replaces the NO RECEIPT one: W4 cold 61.4 s, only the warm 38.2 s earlier), red_a_warm_leg_over_1_1_x_the_lowest_cold_anchor (warm 71 s against cold 60.2 s, bar 66.2 s), green_a_first_warm_leg_inside_the_cold_anchor_is_the_first_measurement_of_warm (warm 50 s, same bar). The old-rule fixture (warmth unreadable, RED 61.4 s against 38.1 s) is kept. `probe_proof_gates.py --gate all` 101 passed, 0 failed. Mutation (the cold anchor for a warm leg switched off) fails 2 fixtures, restored. Live dry run on the real W4 receipts: G10 stays NO RECEIPT only for FastH3's converged step (no counted receipt yet; resolves when w4_fasth3_175 runs), no RED.
+LAND: bridge Z-423 swarm/bridge/z431-g10-warmth 7f8cec2a7eb9507bdfb5328b7a26f6e03bb8be18, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
