@@ -23,8 +23,9 @@ least 8 times the median of the steps after it (kernel warm-up on a fresh worker
 (20261103-082138_proof_w4_w4_unc_text_pass.json 61.4 s, 20261103-045231_w2ovl2_ovl5f_n17_a_lighthouse_pass.json 60.4 s,
 20261103-040007_w1k_n17_480_default_pass.json 73.6 s, 20261103-045322_w2ovl2_ovl5f_n17_b_walker_pass.json 38.2 s) have identical
 stage-1 (0.50 s) and stage-2 (1.17 s) steps; they differ only in that first step, so cold is read against cold and warm against warm.
-The bound is the lower of the earlier receipts of the class (B8 item 2); a class with earlier receipts of other classes only reads NO
-RECEIPT naming the class, never RED; a receipt without step times keeps the old rule and the headline says 'warmth unreadable'. Not read
+The bound is the lower of the earlier receipts of the class (B8 item 2); a class with earlier receipts of other classes only is the
+FIRST MEASUREMENT of its class (GREEN, class named; Argon 08:39), so a cold leg is never held to a warm anchor; a WARM leg must also not
+exceed 1.1 x the lowest COLD anchor of its shape (a warm job is faster than a cold one by construction, so over it is a real regression: RED); a receipt without step times keeps the old rule and the headline says 'warmth unreadable'. Not read
 from dispatch_to_started_s or worker_recycled_prejob (a cold job had a 0.18 s dispatch). The converged-step bars are unchanged.
 
 LIKE FOR LIKE (plan B19g, Argon 08:10): every wall in this table is the JOB's wall, ``timing.end_to_end_s`` minus
@@ -144,23 +145,28 @@ def judge(ctx):
         cls_txt = _cls(d)
         if klass is None:
             unreadable.append(r.filename)
+            bars = [("", earlier)] if earlier else []
         else:
             same_class = [e for e in earlier if warmth(e.data)[0] == klass]
-        if not earlier:
-            criteria.append(crit(f"{label}: job wall", "the first measurement of this model, shape, route and conditioning becomes its anchor",
-                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s (no earlier receipt); {cls_txt}", True, r.filename))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", "first measurement", "1.00", cls_txt))
-        elif klass is not None and not same_class:
-            criteria.append(missing(f"{label}: job wall against earlier {klass} receipts", f"an earlier {klass} receipt of this model, shape, route and conditioning (a {klass} leg is compared with {klass} legs only)",
-                                    f"{r.filename}: {w:.1f} s, {cls_txt}; the {len(earlier)} earlier receipt(s) of this shape are all of the other class"))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"no earlier {klass} receipt", "n/a", cls_txt))
-        else:
-            pool_e = earlier if klass is None else same_class
+            cold_e = [e for e in earlier if warmth(e.data)[0] == "cold"]
+            bars = [(f" {klass}", same_class)] if same_class else []
+            # Argon 08:39: a warm job is faster than a cold one by construction, so a warm leg over 1.1 x the lowest cold anchor of its shape is
+            # a real regression (RED). A cold leg is never held to a warm anchor.
+            if klass == "warm" and cold_e:
+                bars.append((" cold anchor of a warm leg", cold_e))
+        if not bars:
+            # no earlier receipt, or none of the leg's own class (a cold leg with only warm ones): the FIRST MEASUREMENT of its class, GREEN
+            of = "" if klass is None else f" {klass}"
+            why = "no earlier receipt" if not earlier else f"the {len(earlier)} earlier receipt(s) of this shape are all of the other class"
+            criteria.append(crit(f"{label}: job wall", f"the first measurement of this model, shape, route, conditioning{' and warmth class' if klass else ''} becomes its anchor",
+                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); first measurement of class {klass}; {cls_txt}" if klass else f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); {cls_txt}",
+                                 True, r.filename))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"first measurement{of}", "1.00", cls_txt))
+        for of_class, pool_e in bars:
             walls = [(job_s(e.data), e) for e in pool_e]
-            low = fam in LOWEST_OF_CLEAN
+            low = fam in LOWEST_OF_CLEAN or of_class.endswith("warm leg")
             a, ae = (min(walls, key=lambda x: x[0]) if low else walls[0])
             bar = a * SPEED_FACTOR_RECEIPT
-            of_class = "" if klass is None else f" {klass}"
             criteria.append(crit(f"{label}: job wall (from job_started)", f"<= {SPEED_FACTOR_RECEIPT:g} x {'the lower of the earlier clean' if low else 'its earliest'}{of_class} measurement{'s' if low else ''} {a:.1f} s job wall ({ae.filename}, end-to-end {wall_s(ae.data):.1f} s) = {bar:.1f} s",
                                  f"{w:.1f} s, ratio {w / a:.2f}; end-to-end {wall_s(d):.1f} s, dispatch_to_started {dispatch_s(d):.2f} s; {cls_txt}", w <= bar, r.filename))
             table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"{a:.1f} s ({'lowest' if low else 'earliest'}{of_class})", f"{w / a:.2f}", cls_txt))
@@ -347,6 +353,14 @@ def _build():
     def real_four_no_cold_earlier(rc, c):
         real_four(rc, c, drop=("a", "b"))                 # only the warm 38.2 s receipt is earlier: no cold class to compare with
 
+    def real_four_warm_over_cold(rc, c):
+        real_four(rc, c, drop=("warm",))                  # only cold earlier (60.2 s, 60.4 s): a warm leg at 70 s job wall is over 1.1 x 60.2
+        rc["unc_w4"] = _unc(REAL_WARM, "20261103-082138_proof_w4_w4_unc_text_pass.json", "2026-11-03T08:21:38Z", c, wall=71.0)
+
+    def real_four_warm_first_under_cold(rc, c):
+        real_four(rc, c, drop=("warm",))                  # no earlier warm receipt: the first warm one, 50 s, is under the cold bar 66.2 s
+        rc["unc_w4"] = _unc(REAL_WARM, "20261103-082138_proof_w4_w4_unc_text_pass.json", "2026-11-03T08:21:38Z", c, wall=50.0)
+
     def real_four_warm_slow(rc, c):
         real_four(rc, c, drop=("a", "b"))
         rc["unc_w4"] = _unc(REAL_WARM, "20261103-082138_proof_w4_w4_unc_text_pass.json", "2026-11-03T08:21:38Z", c, wall=48.0)   # warm 48 s vs warm 38.2 s
@@ -417,8 +431,13 @@ def _build():
              description="W4 unc_text 61.4 s against the lower cold job 60.2 s (bar 66.2 s), not against the warm 38.1 s: the first denoise step is the only difference"),
         base(name="red_a_slow_cold_leg_against_cold_starts", receipts=_world(clips, real_four_cold_slow), expected_verdict="RED",
              expected_text=["cold, first step 16.97 s"], description="the same cold leg at 86 s job wall against the lower cold 60.2 s: RED, warmth excuses nothing"),
-        base(name="no_receipt_a_cold_leg_with_only_warm_earlier_receipts_names_the_class", receipts=_world(clips, real_four_no_cold_earlier), expected_verdict="NO RECEIPT",
-             expected_text=["no earlier cold receipt"], description="only the warm 38.2 s receipt is earlier: NO RECEIPT naming cold, never RED"),
+        base(name="green_a_cold_leg_with_only_warm_earlier_receipts_is_the_first_measurement_of_cold", receipts=_world(clips, real_four_no_cold_earlier), expected_verdict="GREEN",
+             expected_text=["first measurement cold"], description="only the warm 38.2 s receipt is earlier: the cold 61.4 s leg is the first measurement of its class, GREEN, never RED (Argon 08:39)"),
+        base(name="red_a_warm_leg_over_1_1_x_the_lowest_cold_anchor", receipts=_world(clips, real_four_warm_over_cold), expected_verdict="RED",
+             expected_text=["cold anchor of a warm leg", "warm, first step 2.00 s"],
+             description="no earlier warm receipt, earlier cold 60.2 s and 60.4 s: a warm leg at 71 s job wall is over 1.1 x 60.2 = 66.2 s, a real regression (Argon 08:39)"),
+        base(name="green_a_first_warm_leg_inside_the_cold_anchor_is_the_first_measurement_of_warm", receipts=_world(clips, real_four_warm_first_under_cold), expected_verdict="GREEN",
+             expected_text=["cold anchor of a warm leg"], description="no earlier warm receipt: a warm leg at 50 s job wall is under the cold bar 66.2 s and reads against it, GREEN"),
         base(name="red_a_warm_leg_slower_than_the_earlier_warm_one", receipts=_world(clips, real_four_warm_slow), expected_verdict="RED",
              expected_text=["warm, first step 2.00 s"], description="a warm leg of 47.9 s against the warm 38.1 s (ratio 1.26)"),
         base(name="red_without_step_times_the_old_rule_holds_and_the_headline_says_warmth_unreadable", receipts=_world(clips, real_four_unreadable), expected_verdict="RED",
