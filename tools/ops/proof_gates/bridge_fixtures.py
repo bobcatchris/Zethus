@@ -75,10 +75,27 @@ def manifest(jobs, by_hand=None):
 def census(families):
     models = [{"model_id": f"{f}_ckpt", "runnable": True, "role": "checkpoint", "engine_family": f} for f in families]
     models.append({"model_id": "an_encoder", "runnable": False, "role": "raw", "engine_family": None})
-    return {"filename": "20261103-080000_w4_census.json", "schema": "zethus.census-receipt/1", "name": "census",
-            "taken": "2026-11-03T08:00:00Z", "tree_sha": "f" * 40,
+    # The real one (outputs/receipts/20261103-075543_w4_g2_census.json, big bodies stripped): the NAME is the leg's label
+    # ('w4_g2_census', as w1b1_census and w3d_limits), never 'census'; the models sit at responses['/api/v1/models'].body.models.
+    return {"filename": "20261103-075543_w4_g2_census.json", "schema": "zethus.census-receipt/1", "tag": "w4", "name": "w4_g2_census",
+            "taken": "2026-11-03T07:55:43-06:00", "tree_sha": "135a665b9e6cd73b6b95fde1696d799954d5b9ab", "proof_final": "56a6bc96",
+            "product_diff_vs_proof_final": [],
             "responses": {"/api/v1/models": {"status": 200, "body": {"models": models}},
                           "/api/v1/families": {"status": 200, "body": {"families": [{"family": f} for f in families]}}}}
+
+
+def launch(created="2026-11-03T07:53:42Z", tree_sha="135a665b9e6cd73b6b95fde1696d799954d5b9ab", diff=()):
+    """outputs/receipts/20261103-075342_w4_g1_launch.json with its big bodies stripped: the HEAD at the launch (tree_sha), the frozen
+    proof_final and the product diff against it (empty: the product tree is the proven one)."""
+    return {"filename": "20261103-075342_w4_g1_launch.json", "schema": "zethus.g1-launch/1", "tag": "w4", "created": created,
+            "tree": "S:/Zethus", "tree_sha": tree_sha, "proof_final": "56a6bc96", "product_diff_vs_proof_final": list(diff),
+            "head_at_taken": tree_sha, "ready_s": 41.2, "close_was_simulated": True}
+
+
+def settings_put(job_id, created="2026-11-03T07:57:16-06:00", profile=2):
+    """outputs/receipts/20261103-075722_w4_settings_put.json: a PUT /api/v1/settings and the job it was followed by."""
+    return {"filename": "20261103-075722_w4_settings_put.json", "receipt": "zethus.settings-put/1", "created": created,
+            "put": {"memory_profile": profile}, "http_status": 200, "followed_by_job_id": job_id}
 
 
 def job(job_id, family, gate, frames=12, res="64x48", steps=8, tier=1, image=False, image_end=False, guide=False, **extra):

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, receipt_conditioning, recycled_prejob, result, rget, wall_s)
+                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recycled_prejob, result, rget, wall_s)
 
 GATE = "G10"
 NAME = "Speed against the anchors"
@@ -77,8 +77,13 @@ def _wall_cell(d: dict) -> str:
 
 def judge(ctx):
     criteria, table = [], []
-    pool = [r for r in generation_receipts(ctx) if str(r.data.get("verdict", "")).upper() == "PASS"
-            and not r.is_failed and "cancel" not in r.data]
+    passed = [r for r in generation_receipts(ctx) if str(r.data.get("verdict", "")).upper() == "PASS"
+              and not r.is_failed and "cancel" not in r.data]
+    # Argon 08:25: a generation that followed a settings PUT (a settings-put receipt's followed_by_job_id) ran under the owner's override
+    # (G9's override still, memory_profile 2). It is listed, never counted: it is no measurement of the default path and no bar or anchor.
+    overrides = override_job_ids(ctx)
+    pool = [r for r in passed if r.data.get("job_id") not in overrides]
+    override_legs = [r for r in passed if r.data.get("job_id") in overrides]
     covered = set()
     floor, floor_why = anchor_floor(ctx)
 
@@ -162,6 +167,15 @@ def judge(ctx):
                                  f"{n:.1f} s, ratio {n / l:.2f} (end-to-end {wall_s(g['native'].data):.1f} s against {wall_s(g['legacy'].data):.1f} s)", n <= l, g["native"].filename,
                                  detail="" if n <= l else "native is slower on this shape: the route stays legacy and the loss is this row (plan G10)"))
             table.append(_line(str(key[0])[:22], f"{key[1]}x{key[2]}", "native", _wall_cell(g["native"].data), "n/a", f"legacy {l:.1f} s", f"{n / l:.2f}"))
+
+    # --- override legs: listed, not counted ---------------------------------------------------------------------------------------
+    for r in sorted(override_legs, key=lambda x: x.timestamp):
+        prof = rget(r.data, "result.memory_profile")
+        criteria.append(crit(f"{_family(r.data)} ({_shape(r.data)}, {_mode(r.data)}): override leg, not counted",
+                             "a leg run under an owner override is no speed bar and no anchor (it is listed)",
+                             f"job {r.data.get('job_id')} followed {overrides[r.data.get('job_id')]}; memory_profile {fmt(prof)}; job wall {fmt(job_s(r.data))} s, end-to-end {fmt(wall_s(r.data))} s",
+                             True, r.filename))
+        table.append(_line(_family(r.data), _shape(r.data), _mode(r.data), _wall_cell(r.data), "n/a", "override leg, not counted", "n/a"))
 
     # --- the pre-job recycle: a designed cost, reported beside the job it sat in front of, no bar (B19g) ---------------------------
     for r in sorted(pool, key=lambda x: x.timestamp):
@@ -273,6 +287,16 @@ def _build():
         recycle_in_front(rc, c)
         rc["dist_new"]["data"]["event_counts"].pop("worker_recycled_prejob")
 
+    def override_leg(rc, c):
+        # the 08:00 W4 shape: the override still ran under memory_profile 2 right after a settings PUT; its 33 s must not be a qwen bar
+        rc["qwen_override"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 95.0, 2.0, mode="legacy", stamp="2026-11-03T07:58:00Z",
+                                   name="20261103-075800_w4_g9_override_still_pass.json", clips=c, job_id="zethus_job_39628381553")
+        rc["put"] = bf.settings_put("zethus_job_39628381553")
+
+    def override_leg_without_the_put(rc, c):
+        override_leg(rc, c)
+        rc["put"] = None
+
     def no_session(rc, c):
         rc["session"] = None
 
@@ -320,6 +344,11 @@ def _build():
              expected_text=["pre-job recycle cost: 14.12 s"], description="job 87.0 s against 75.64 s (ratio 1.15, bar 1.1) with the recycle in front: RED, the recycle is reported and does not excuse it"),
         base(name="green_a_dispatch_delay_without_a_recycle_event_is_not_the_job_and_prints_no_recycle_row", receipts=_world(clips, dispatch_without_recycle),
              expected_verdict="GREEN", forbidden_text=["pre-job recycle cost"], description="dispatch_to_started_s 14.12 and no worker_recycled_prejob event: still read from job_started, no recycle row"),
+        base(name="green_a_leg_run_under_an_override_is_listed_and_not_counted", receipts=_world(clips, override_leg), expected_verdict="GREEN",
+             expected_text=["override leg, not counted", "zethus_job_39628381553"],
+             description="a 95 s qwen still that followed a settings PUT (followed_by_job_id): not a speed bar, listed by name"),
+        base(name="red_the_same_leg_without_a_settings_put_is_a_measurement_and_is_slow", receipts=_world(clips, override_leg_without_the_put), expected_verdict="RED",
+             forbidden_text=["override leg, not counted"], description="no settings-put receipt names that job, so its 95 s is read against the 30 s anchor"),
         base(name="red_without_a_window_session_the_dev_era_receipt_is_the_anchor", receipts=_world(clips, no_session), expected_verdict="RED",
              description="no session receipt names the proof windows' runs, so the 10 s dev-era qwen is the earliest anchor and 31 s is 3.1x it"),
         base(name="no_receipt_z395_pair_absent", receipts=_world(clips, no_pair), expected_verdict="NO RECEIPT",

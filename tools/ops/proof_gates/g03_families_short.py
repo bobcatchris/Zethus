@@ -17,7 +17,7 @@ import re
 
 import zlib
 
-from .bridge_support import (NR, RED, GREEN, attention_unshown, check_generation, crit, latest_census, load_manifest, match_leg, missing,
+from .bridge_support import (NR, RED, GREEN, attention_unshown, census_models, check_generation, crit, latest_census, load_manifest, match_leg, missing,
                              receipt_family, result, runnable_families)
 from . import bridge_fixtures as bf
 
@@ -44,6 +44,10 @@ def judge(ctx):
     if census is not None and fams is None:
         criteria.append(missing("census: the runnable families", "responses['/api/v1/models'].body.models in the census receipt",
                                 f"{census.filename} has no model list"))
+    if census is not None and fams is not None:
+        criteria.append(crit("census: the runnable families", "a counted census receipt with the model list (read by content: responses['/api/v1/models'].body.models)",
+                             f"{len(fams)} runnable checkpoint families from {census.filename}", True, census.filename,
+                             detail=f"the receipt's name is its leg label ({census.data.get('name')!r}), not 'census'; models listed {len(census_models(census) or [])}"))
     left, done = [], []
     if fams is not None and manifest is not None:
         jobs = [j for j in manifest.get("jobs", []) if _has_gate(j, "G3")]
@@ -171,6 +175,16 @@ def _build():
     def no_tree(jobs, rc, c):
         rc["qwen"]["data"].pop("tree_sha")
 
+    def tree_from_launch(jobs, rc, c):
+        # B19g(28): the W4 driver writes no window-session receipt; the tree is the HEAD at the launch (zethus.g1-launch/1)
+        for v in rc.values():
+            v["data"].pop("tree_sha", None)
+        rc["launch"] = bf.launch()
+
+    def tree_from_a_launch_after_the_leg(jobs, rc, c):
+        tree_from_launch(jobs, rc, c)
+        rc["launch"] = bf.launch(created="2026-11-03T08:30:00Z")
+
     def h3_legacy(where="before", note="h3_fl2va: transformer (attention veda)"):
         def m(jobs, rc, c, con):
             rc["h3"] = bf.gen(jobs[1], c, mode="legacy", attention=None)
@@ -234,6 +248,14 @@ def _build():
              description="the only loader line is FastH3's: it does not name this leg's family"),
         base(name="no_receipt_h3_loader_line_belongs_to_the_next_job", receipts=_world(clips, h3_legacy("after")), expected_verdict="NO RECEIPT",
              description="the loader line sits after another job's id: not this leg's"),
+        base(name="green_the_census_is_read_by_content_although_its_name_is_the_leg_label", receipts=_world(clips), expected_verdict="GREEN",
+             expected_text=["3 runnable checkpoint families from 20261103-075543_w4_g2_census.json", "w4_g2_census"],
+             description="the real census receipt's name is 'w4_g2_census'; the judge picks it by the model list it holds"),
+        base(name="green_tree_sha_read_from_the_launch_receipt_and_named_with_the_product_diff", receipts=_world(clips, tree_from_launch), expected_verdict="GREEN",
+             expected_text=["tree_sha 135a665b from launch receipt 20261103-075342_w4_g1_launch.json; product diff against proof-final: none"],
+             description="no leg receipt carries a tree sha and no window-session exists: the newest launch receipt at or before the leg names it"),
+        base(name="no_receipt_a_launch_receipt_written_after_the_leg_is_not_its_tree", receipts=_world(clips, tree_from_a_launch_after_the_leg), expected_verdict="NO RECEIPT",
+             description="the only launch receipt is newer than the legs"),
         base(name="no_receipt_tree_sha_not_carried", receipts=_world(clips, no_tree), expected_verdict="NO RECEIPT",
              description="a receipt with no tree sha and no session receipt naming it"),
     ]

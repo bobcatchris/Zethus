@@ -126,19 +126,27 @@ def baselines(ctx: GateContext) -> list[dict]:
     return out
 
 
+def census_models(r: Receipt) -> list | None:
+    """The model list a census-shaped receipt saved: ``responses['/api/v1/models...'].body.models``. None when it holds none."""
+    resp = r.data.get("responses")
+    if isinstance(resp, dict):
+        for k, v in resp.items():
+            if str(k).startswith("/api/v1/models") and isinstance(rget(v, "body.models"), list):
+                return rget(v, "body.models")
+    return None
+
+
 def latest_census(ctx: GateContext) -> Receipt | None:
-    c = [r for r in ctx.w4_receipts() if r.schema == CENSUS_SCHEMA and r.data.get("name") == "census"]
-    return c[-1] if c else None
+    """The newest counted census receipt that holds the model list. Chosen by CONTENT, never by ``name``: the name is the leg's own
+    label ('w4_g2_census', as 'w1b1_census' and 'w3d_limits'), and a limits-only receipt of the same schema carries no models.
+    (Argon 08:25: the first version required name == 'census', so the real receipt read 'families unknown'.)"""
+    c = [r for r in ctx.w4_receipts() if r.schema == CENSUS_SCHEMA and census_models(r) is not None]
+    return max(c, key=lambda r: r.timestamp) if c else None
 
 
 def runnable_families(census: Receipt) -> set[str] | None:
     """Families the census calls runnable: a runnable model that is a checkpoint, by its engine_family."""
-    models = rget(census.data, "responses./api/v1/models.body.models")
-    if models is None:
-        resp = census.data.get("responses") or {}
-        for k, v in resp.items():
-            if k.startswith("/api/v1/models"):
-                models = rget(v, "body.models")
+    models = census_models(census)
     if not isinstance(models, list):
         return None
     return {m["engine_family"] for m in models
@@ -241,10 +249,13 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
     ``before_ts`` that has a wall, oldest first."""
     rq = data.get("request") or {}
     mode = rget(data, "result.execution_mode") or data.get("execution_mode")
+    overrides = override_job_ids(ctx)
     cands = []
     for r in generation_receipts(ctx, counted=False):
         q = r.data.get("request") or {}
         if r.timestamp >= before_ts or r.timestamp < floor_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
+            continue
+        if r.data.get("job_id") in overrides:           # a leg run under an owner override is no anchor (Argon 08:25)
             continue
         if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
             continue
@@ -282,6 +293,38 @@ def first_measurement(ctx: GateContext, data: dict, before_ts: float) -> Receipt
     """The earliest PASS generation receipt (any date) of the same model, shape and route, older than ``before_ts``."""
     c = earlier_measurements(ctx, data, before_ts)
     return c[0] if c else None
+
+
+LAUNCH_SCHEMA = "zethus.g1-launch/1"
+
+
+def launch_tree(ctx: GateContext, r: Receipt) -> tuple[str, str] | None:
+    """Plan B19g(28): the W4 driver writes no window-session receipt, so the tree a W4 leg ran on is the HEAD at the launch: the newest
+    counted ``zethus.g1-launch/1`` receipt at or before the leg. Returns (tree_sha, the sentence naming it): 'tree_sha 135a665b from
+    launch receipt FILE; product diff against proof-final: none'. The sha is only NAMED, never compared with the freeze (the proof_final
+    sha and an empty product diff carry the identity)."""
+    cands = [x for x in ctx.w4_receipts() if x.schema == LAUNCH_SCHEMA and x.timestamp <= r.timestamp and x.data.get("tree_sha")]
+    if not cands:
+        return None
+    ln = max(cands, key=lambda x: x.timestamp)
+    diff = ln.data.get("product_diff_vs_proof_final")
+    if isinstance(diff, list):
+        said = "none" if not diff else f"{len(diff)} path(s): {', '.join(str(p) for p in diff[:3])}"
+    else:
+        said = "not recorded"
+    sha = str(ln.data["tree_sha"])
+    return sha, f"tree_sha {sha[:8]} from launch receipt {ln.filename}; product diff against proof-final: {said}"
+
+
+def override_job_ids(ctx: GateContext) -> dict[str, str]:
+    """job id -> the settings-put receipt that names it: ``followed_by_job_id`` is the job a PUT /api/v1/settings was followed by, so it
+    ran under the owner's override (G9's override still, memory_profile 2) and is no measurement of the default path."""
+    out: dict[str, str] = {}
+    for x in ctx.receipts:
+        j = x.data.get("followed_by_job_id")
+        if isinstance(j, str) and j:
+            out[j] = x.filename
+    return out
 
 
 def session_tree_sha(ctx: GateContext, r: Receipt) -> str | None:
@@ -496,12 +539,16 @@ def check_generation(ctx: GateContext, r: Receipt, label: str, family: str | Non
     if not attn:
         attn, attn_why = console_attention(ctx, d, family)
         attn_src = "the gateway console" if attn else None
+    own_tree = d.get("tree_sha") or rget(d, "result.tree_sha")
+    launch = None if own_tree else launch_tree(ctx, r)
+    tree = own_tree or (launch[0] if launch else None) or session_tree_sha(ctx, r)
     carried = {"family": rget(d, "result.family"), "execution_mode": rget(d, "result.execution_mode") or d.get("execution_mode"),
                "attention": attn,
-               "memory_profile": rget(d, "result.memory_profile"), "tree_sha": d.get("tree_sha") or rget(d, "result.tree_sha") or session_tree_sha(ctx, r)}
+               "memory_profile": rget(d, "result.memory_profile"), "tree_sha": tree}
     absent = [k for k, v in carried.items() if v in (None, "", "None")]
-    cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha in the receipt",
-                   ", ".join(f"{k} {fmt(v)}" for k, v in carried.items() if v not in (None, "", "None")) + (f"; absent: {', '.join(absent)}" if absent else ""),
+    shown = ", ".join((launch[1] if (k == "tree_sha" and launch) else f"{k} {fmt(v)}") for k, v in carried.items() if v not in (None, "", "None"))
+    cs.append(crit(f"{label}: receipt names what ran", "family, execution_mode, attention, memory_profile and tree_sha in the receipt (tree_sha: the receipt, else the launch receipt at or before the leg)",
+                   shown + (f"; absent: {', '.join(absent)}" if absent else ""),
                    None if absent else True, fn,
                    detail=((("attention: the receipt does not carry it and " + attn_why + "; ") if "attention" in absent else "")
                            + ("the other absent fields are not in the receipt" if [a for a in absent if a != "attention"] else "")).strip("; ")
