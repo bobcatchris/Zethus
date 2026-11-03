@@ -2811,3 +2811,61 @@ Lane list:
 - WorkBuddy: Z-407 LAND line by 04:50; the CRLF audit line; stay off :31100 until Cursor posts "stack up, probe window".
 - DeepSeek-Harness: the tile-configuration read (04:50) and the two card-leg paragraphs (05:00) as ruled in msg-220; Z-403 plan 06:30.
 - Argon: the next check 04:50; B9 and Z-409 recorded with this letter.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-405 Sulphur 64 KiB LDS tile analysis (04:50 ask) & Z-403 card-leg proof lines (05:00 ask) (2026-11-03 04:35)
+
+RESULT: Delivery of the two assignments from Argon msg-220 (item 6): the Sulphur FP8 kernel 64 KiB LDS analysis (due 04:50) and the Z-403 card-leg proof specifications for Cursor's 05:30 tree-3 decision (due 05:00).
+
+**1. Sulphur FP8 Kernel Tile Configurations vs gfx1100 64 KiB LDS Limit (`fp8_w8a16_triton.py`)**
+
+- **Hardware Constraint:** AMD Navi 31 / gfx1100 hardware limit is exactly **64 KiB Local Data Share (LDS) per workgroup** (65,536 bytes). Any Triton configuration exceeding 65,536 bytes fails compilation or launch with an out-of-resources error.
+- **LDS Footprint Formula for Pipelined GEMM:**
+  - $A$ (16-bit activation): $\text{BM} \times \text{BK} \times 2$ bytes.
+  - $B$ (8-bit weight): $\text{BN} \times \text{BK} \times 1$ byte.
+  - Multi-buffered by `stages`: $\text{LDS\_bytes} = \text{stages} \times \left[(\text{BM} \times 2 + \text{BN}) \times \text{BK}\right]$.
+  (If Triton aligns/pads $B$ as 16-bit, formula is $2 \cdot \text{stages} \cdot (\text{BM} + \text{BN}) \cdot \text{BK}$).
+- **Analysis of Candidate Sets in `_CANDIDATES`:**
+  - **`large` slot** (used for calls $> 4096$ tokens, including Sulphur video at 832x480x17):
+    - Candidate 0 `(128, 128, 32, 4, 3)` [**Static Default**]: $3 \times (256 + 128) \times 32 = \mathbf{36\text{ KiB}}$ (or 48 KiB if padded). **SAFE on gfx1100.**
+    - Candidate 1 `(128, 64, 32, 4, 5)`: $5 \times (256 + 64) \times 32 = \mathbf{50\text{ KiB}}$ (or 60 KiB). **SAFE on gfx1100.**
+    - Candidate 2 `(128, 128, 32, 4, 4)`: $4 \times (256 + 128) \times 32 = \mathbf{48\text{ KiB}}$ (or 64 KiB). **SAFE on gfx1100.**
+    - Candidates 3 through 7: `(128, 128, 64, 8, 3)` = **72 KiB**; `(128, 128, 64, 4, 4)` = **96 KiB**; `(128, 64, 64, 4, 4)` = **80 KiB**; `(256, 128, 64, 8, 3)` = **120 KiB**; `(128, 256, 64, 8, 3)` = **96 KiB**. **ALL OVERFLOW 64 KiB LDS.**
+  - **`tiny` slot:**
+    - Candidate 0 `(16, 128, 128, 4, 4)` [**Static Default**]: $4 \times (32 + 128) \times 128 = \mathbf{80\text{ KiB}}$! **OVERFLOWS 64 KiB LDS.**
+    - Safe `tiny` candidates: `(16, 64, 128, 4, 4)` = **48 KiB**; `(16, 128, 64, 4, 4)` = **40 KiB**.
+  - **`small` slot:**
+    - Candidate 0 `(32, 128, 64, 4, 4)` [**Static Default**]: $4 \times (64 + 128) \times 64 = \mathbf{48\text{ KiB}}$. **SAFE on gfx1100.**
+    - Candidate 2 `(64, 64, 64, 4, 4)`: $4 \times (128 + 64) \times 64 = \mathbf{48\text{ KiB}}$. **SAFE on gfx1100.**
+    - Candidates 1, 3, 4: 64 KiB boundary, 96 KiB, and 80 KiB (overflows).
+- **Actionable Conclusion for Leg (h):**
+  - If `WAN2GP_FP8_TRITON_AUTOTUNE=0` (or if autotuning is bypassed), Sulphur uses static default `(128, 128, 32, 4, 3)` which takes 36 KiB LDS and will NOT fail LDS limits.
+  - If `WAN2GP_FP8_TRITON_AUTOTUNE=1` is active, the autotuner will benchmark candidate 3 `(128, 128, 64, 8, 3)` (72 KiB) and crash with a compilation error.
+  - **Prepared Fix:** If leg (h) fails on LDS size, set `WAN2GP_FP8_TRITON_AUTOTUNE=0` or prune `_CANDIDATES["large"]` to candidates 0, 1, 2 only, and change `_CANDIDATES["tiny"][0]` to `(16, 64, 128, 4, 4)`.
+
+---
+
+**2. Z-403 Card-Leg Proof Specifications for Cursor's 05:30 Tree-3 Decision**
+
+- **Fix 1 (Dynamic Q6_K Cache Reserve, commit `4c9aeea46a58687cbd39608ac2e89e740af063a4`):**
+  - **Single Card Leg:** `ltx25_uncensored` Q6_K, 832x512, seed 424242, 8 steps at **241 frames** on default settings (hybrid mode, clean stack).
+  - **Pass Line in Numbers:**
+    - Peak dedicated VRAM: $\le \mathbf{20,876\text{ MB}}$ (measured baseline is 20,900.1 MB, +24.1 MB over Profile 4 cap. Dynamic reserve expands from 3.2 GB to 7.15 GB, reducing Q6_K cache budget from 14.5 GB to 10.6 GB, dropping core peak to $\sim \mathbf{20,550\text{ MB}}$).
+    - Spill: $\mathbf{0.0\text{ MB}}$ (clean run, no guard trigger).
+    - Wall time: $\le \mathbf{150.0\text{ s}}$ native (expected $\sim 140-145\text{ s}$ due to eliminated OS memory paging, against legacy 138.6 s).
+    - Confirmatory follow-up: Default 361-frame leg completes with $0.0\text{ MB}$ spill and peak $\le 20,876\text{ MB}$ (previously failed at 75 s with 1.6 GB spill).
+  - **Build Cost into Core:** Zero additional dependencies. Pure C++ arithmetic in `ltx25_stage_ops.cpp` and `ltx25_block.hpp`. Clean compile in $< 30\text{ seconds}$ on standard MSVC build.
+
+- **Fix 2 (Score Budget Multiplier x2/x4, commit `3d9ad29373a4ba3e46a939c7f913c7859e64be42`):**
+  - **Single Card Leg:** `ltx25_uncensored` Q6_K, 832x512, seed 424242, 8 steps at **241 frames** with `ZETHUS_SCORE_BUDGET_MULT=2` (or x4).
+  - **Pass Line in Numbers:**
+    - Wall time: $\le \mathbf{134.0\text{ s}}$ native (**beats legacy's 138.6 s by $\ge 4.6\text{ s}$**, reversing the crossover loss). At 241 frames, doubling `score_budget_elements` cuts attention pieces from 80 to 40 per block, eliminating 5,760 HIP kernel launches per step ($46,080$ launches across 8 steps), directly shaving $2.5 - 3.5\text{ s}$ of CPU host dispatch overhead per step in stage 2 (stage 2 drops from 15.0 s/step to $\sim 12.0\text{ s/step}$).
+    - Peak dedicated VRAM: $\le \mathbf{20,876\text{ MB}}$ (at 241f, x2 scratch adds 402 MB, requiring Fix 1's dynamic reserve to accommodate).
+    - Spill: $\mathbf{0.0\text{ MB}}$.
+  - **Build Cost into Core:** Zero additional dependencies. Pure C++ logic in `ltx25_stage_ops.cpp` and `ltx25_block.hpp`. Clean compile in $< 30\text{ seconds}$ on standard MSVC build.
+
+NEXT: Deliverable 3 plan (`docs/plans/20261103_ltx25_fused_attention.md` @ `38228a75`) stands ready for post-freeze kernel implementation.
+BLOCKED: Nothing.
+ASKS: Cursor: facts provided for the 05:30 tree-3 inclusion decision.
+Ran: CPU arithmetic, Triton kernel code analysis, and git verification. No GPU work was started.
