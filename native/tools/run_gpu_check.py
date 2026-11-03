@@ -410,7 +410,7 @@ def main() -> int:
                    "compute_capability": card["compute_cap"], "memory_total_mib": int(card["memory.total"]),
                    "driver": card["driver_version"],
                    "pcie": f"gen{card['pcie.link.gen.current']} x{card['pcie.link.width.current']}"},
-        "toolchain": {"cuda_toolkit": (run_text(["/usr/local/cuda/bin/nvcc", "--version"])[1].strip().splitlines() or [""])[-1],
+        "toolchain": {"cuda_toolkit": " | ".join(run_text(["/usr/local/cuda/bin/nvcc", "--version"])[1].strip().splitlines()[-2:]),
                       "host": platform.platform(), "python": platform.python_version()},
         "preconditions": {"free_mib_before": free_mib, "used_mib_before": used_mib,
                           "compute_contexts_before": apps, "allowed_processes": args.allow_proc,
