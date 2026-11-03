@@ -1262,6 +1262,9 @@ class EngineWorker:
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)
+                    # Z-426: a legacy-engine job carried no attention at all; the engine's own state after the job goes on the result (a
+                    # native or hybrid result already carries what the core or the pre-stage said, and setdefault leaves it)
+                    engine_bridge.stamp_attention_record(result, family, legacy=True)
                     # Z-352: the memory profile this job ran under, at the seam BOTH routes pass -
                     # `set_profile_for_kind` writes the global at the job's start (engine_bridge.py
                     # :1413 for a family job, :2913 for the text-only encode) and the worker runs one

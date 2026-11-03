@@ -801,6 +801,12 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
             row = rows[key] = {"event": key[0], "status": key[1], "phase": key[2], "first_s": offset, "last_s": offset, "n": 0}
         row["last_s"] = offset
         row["n"] += 1
+        if e.get("event") == "job_completed" and isinstance(e.get("result"), dict):
+            # Z-426: the attention the finished job reports (core, wire, engine or manifest) and where the word came from, on the row of the
+            # terminal event, so a receipt's timeline answers "what ran" without the result block or the gateway console
+            for field in ("attention_resolved", "attention_source"):
+                if e["result"].get(field) not in (None, "", {}):
+                    row[field] = e["result"][field]
         if e.get("event") == "job_started":
             if isinstance(e.get("dispatch_ms"), (int, float)):
                 row["dispatch_ms"] = e["dispatch_ms"]
