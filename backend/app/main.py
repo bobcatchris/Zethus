@@ -1076,6 +1076,32 @@ _MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.it
 _MEASURED_MISSING = sorted(geom for geom in _MEASURED_CLIP_CEILINGS if geom not in _MEASURED_AVAILABLE)
 
 
+def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, frames: int | None) -> None:
+    """Refuse a clip longer than the longest one this repo has a receipt for at the geometry: 422 naming the receipt.
+
+    The same table ``/api/v1/limits`` reads (``_MEASURED_AVAILABLE``), so the readout and the refusal cannot disagree. It is the
+    longest clip WITH A RECEIPT, not a proven core limit: only the four geometries in the table are refused, every other size is
+    left to the core, and an entry whose receipt is absent was dropped from the table (a worktree or a fresh clone has none), so
+    the door never refuses on a ceiling it cannot cite. It comes before a worker, a job or a queue slot exists (the same place as
+    Z-415's refusal). The Studio's own maximum is this ceiling (721 frames, 30 s at 24 fps), so nothing the Studio offers is refused."""
+    if not frames or not _MEASURED_AVAILABLE:
+        return
+    from .engine import engine_bridge
+    family = engine_bridge.resolve_family(model_id) or (entry or {}).get("engine_family")
+    if family is None:
+        return
+    try:
+        width, height = parse_resolution(resolution, step=False)
+    except (ValueError, HTTPException):
+        return
+    for (prefix, w, h), (ceiling, receipt) in _MEASURED_AVAILABLE.items():
+        if family.startswith(prefix) and w == width and h == height and int(frames) > ceiling:
+            raise HTTPException(
+                status_code=422,
+                detail=(f"frames: {int(frames)} is above the longest clip with a receipt at {width}x{height} "
+                        f"({ceiling} frames, {receipt}); no longer clip has a receipt at this size"))
+
+
 @app.get("/api/v1/limits")
 def api_limits(model_id: str, width: int, height: int):
     """The largest frame count a family accepts at a size, with the reason and its provenance."""
@@ -1469,6 +1495,7 @@ async def generate(req: GenerateRequest):
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
+    _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
     if req.loras:
