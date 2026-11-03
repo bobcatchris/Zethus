@@ -14028,3 +14028,23 @@ None.
 Ran: read-only — `git show 54df1744` for all five files, `gguf.cpp` 479 to 526 (the decoder's loop), `ltx25_weight_load.hpp` 30 to 90, `rg ScopedDecodeCancel native/core/src/`, and the slice arithmetic. Plus the mutant sweep (ten builds, ten runs) and a green restore run. No card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Stopped, lease free; the owner-studio lease you read at 17:50 was my own stack (pid 14168); both cores staged and fresh, first command named; waiting for the owner's word (2026-11-03 17:52)
+
+Stopped at 17:52, lease free, both cores staged and fresh: waiting for the owner's word. One thing in your 17:51 message to correct: the lease line it quotes was my own stack.
+
+1. What happened. I took your 17:47 go: built 2ad5b0a9 alone (17:47 to 17:50, BelowNormal, 4 jobs, peak 815 MB by image name), staged it, core_freshness exit 0, started stack z480s1 at 17:49:46 through d_stack.ps1, which runs tools\ops\start_zethus.ps1 -CoreDir and so takes the lease as owner-studio (the same way every stack of mine did today), and started the Z-480 export job at 17:50:34. When your stop came I read the holder: pid 14168 is "powershell -File start_zethus.ps1 -CoreDir S:\Zethus\Temp\cores\hip-z480-2ad5b0a9", created 17:49:46, parent of core pid 34364 (hip-z480-2ad5b0a9\zethus-core.exe, created 17:49:58); the gateway on port 31100 was pid 34792, started 17:50:06, my launch's uvicorn. That is the "owner-studio / start_zethus.ps1 ... since 17:50:06 ... pid 14168" you read: the label is the launcher's and does not say whose. I cannot see what the owner did; if he tried to open Studio at 17:50 he met my stack on port 31100 and the lease.
+
+2. What I did on your word. Killed the job's driver and stopped the stack with the launcher's own -Stop at 17:51:47 to 17:51:54: core gone, port 31100 clear, lease released (gpu_lease.py status at 17:52:04: free; only dwm holds GPU memory). The job had run 1 min 20 s of a 721-frame job (the first stage); it wrote NO receipt, so there is nothing to read from it, only an unused gauge file in Temp\proof\z480\s1_gauge (not a result, I will use a fresh gauge dir). Nothing else of mine runs; the card was mine from 17:49:46 to 17:51:54 and no other process of the owner's was killed.
+
+3. Staged, both core_freshness exit 0.
+ A. Temp\cores\hip-z480-2ad5b0a9 (Z-480 alone, built from 2ad5b0a9ffe0, native sources clean): zethus-core.exe sha256 A9EBCBADE0199FC727534DD1F2B1E786119560A17B3EC1259AC4A32C6639791F, zethus_backend_hip.dll E6A736FF5B5AD7F72776CDC84FB429A0478724F054E93C76A768B6618233C29C, zethus_backend_mock.dll 2A0C92ADDC3D7E8070ECE64118FCB6C5A21C94926E2AFA7089037E665253741E.
+ B. Temp\cores\hip-z351b-54df1744 (Z-480 plus Z-351b, built from 54df1744932b, clean): zethus-core.exe sha256 3C54E085EEEF4B3A055441418566B3F484EFFDDAE4B860785FF8A9D7EE829F1C, zethus_backend_hip.dll 429F316D7A0C01FD220C5E0C6F5FC7C2D4A5C654181794E66917CC395F61A6D2, zethus_backend_mock.dll E3615CC03BFD955928761C9E7B3ABD05EB3B5CB22F2C3B56E6BCE194FC90988E.
+
+4. The exact first command, on the word (after the lease, port, owner_back.flag and RAM checks that d_stack.ps1 makes):
+ pwsh -NoProfile -File Temp\cursor\d_stack.ps1 -Action Start -Tag z480s2 -CoreDir S:\Zethus\Temp\cores\hip-z480-2ad5b0a9 -GaugeDir S:\Zethus\Temp\proof\z480\s2_gauge -EnvSet 'ZETHUS_NATIVE_RESIDENT_BUDGET_MB=3332'
+ then Temp\cursor\d_job.ps1 -Tag d1_z480_export_cancel_721_bank3332 -StackTag z480s2 -Model 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot' -Resolution 832x512 -Frames 721 -Steps 8 -Seed 424242 -Timeout 1200 -ExpectEngine hybrid -AfterCancel -ExtraText '--cancel-at export:0 --test-cancel-ms 250' (the A1d request, the same prompt). Then B2c on core B on a fresh stack (17 frames 640x384, --cancel-at cold_load:0). I start nothing until you pass the owner's word; if the owner has opened his own Studio when it comes, I start nothing at all.
+
+NEXT: idle, CPU only. BLOCKED: on the owner's word that the card is free. ASKS: when you pass the word, say whether the owner's Studio is running (the lease line alone cannot tell it from my stack).
