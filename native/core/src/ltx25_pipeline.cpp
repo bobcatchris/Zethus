@@ -1160,16 +1160,26 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     std::vector<std::uint8_t> rgb(decoded->pixels.size());
     std::size_t non_finite = 0;
-    // Z-480: a poll per frame. The conversion is one pass over 721 frames' pixels (921 MB of output at 832x512), which the A1d
-    // gauge read as part of a 7,212 ms stretch between the vocoder's poll and the mux's: over the 5 s a job above 241 frames may
-    // go. A frame is `pixels_per_frame` entries, so the check lands once per frame and not once per pixel.
-    const std::size_t pixels_per_frame = rgb.empty() ? 1 : rgb.size() / std::max<std::size_t>(decoded->extent.frames, 1);
-    for (std::size_t i = 0; i < rgb.size(); ++i) {
-      if (i % pixels_per_frame == 0 && is_cancelled("while the export converts the video frames")) return cancel_error();
-      const float v = decoded->pixels[i];
-      if (!std::isfinite(v)) ++non_finite;
-      const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
-      rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
+    // Z-480: a poll per frame, structured as an outer loop over frames and an inner one over that frame's pixels, so the check is
+    // once per frame and the hot loop carries no division (Argon, msg-281: a modulo by a run-time value on each of ~921 million
+    // pixels costs a few seconds at 721 frames, and every clip pays it). The A1d gauge read this span as part of a 7,212 ms
+    // stretch between the vocoder's poll and the mux's, over the 5 s a job above 241 frames may go.
+    //
+    // The frame count comes from the decoder's extent and the pixel count from its buffer; if they ever disagree the ceiling
+    // division rounds up, so no pixel is left over and there is no second tail path to drift from this one - at worst the loop
+    // polls slightly more often than once per frame, which is the safe direction.
+    const std::size_t pixel_count = rgb.size();
+    const std::size_t frame_count = std::max<std::size_t>(decoded->extent.frames, 1);
+    const std::size_t per_frame = pixel_count == 0 ? 1 : (pixel_count + frame_count - 1) / frame_count;   // ceil: no pixel left over
+    for (std::size_t start = 0; start < pixel_count; start += per_frame) {
+      if (is_cancelled("while the export converts the video frames")) return cancel_error();
+      const std::size_t end = std::min(start + per_frame, pixel_count);
+      for (std::size_t at = start; at < end; ++at) {
+        const float v = decoded->pixels[at];
+        if (!std::isfinite(v)) ++non_finite;
+        const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
+        rgb[at] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
+      }
     }
     if (non_finite != 0) {
       return make_error(Errc::InvalidArgument, "the decoded video holds " + std::to_string(non_finite) +
