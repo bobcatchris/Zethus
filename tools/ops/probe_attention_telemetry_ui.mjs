@@ -404,8 +404,12 @@ check(
   show(Object.keys(manifestModes))
 );
 check(
-  "the panel's declared-mode table is the manifests' own, for exactly the H3 validator families",
-  show(Object.keys(lib.CORE_DECLARED_ATTENTION).sort()) === show([...lib.H3_VALIDATOR_FAMILIES].sort()) &&
+  "the panel's declared-mode table is the manifests' own, for every family that ships one (Z-390)",
+  // Z-390: the pin used to demand exactly `H3_VALIDATOR_FAMILIES`, which is the shape that left the LTX
+  // manifests out of the table and kept the refusal note silent there. The pin is now both ways: every
+  // manifest on disk is in the table with its own modes, and every H3 validator family has a row.
+  show(Object.keys(lib.CORE_DECLARED_ATTENTION).sort()) ===
+    show([...new Set([...Object.keys(manifestModes), ...lib.H3_VALIDATOR_FAMILIES])].sort()) &&
     Object.entries(lib.CORE_DECLARED_ATTENTION).every(
       ([family, modes]) => sorted(modes) === sorted(manifestModes[family])
     ),
@@ -459,10 +463,49 @@ check(
     lib.attentionModeRefused("h3_fl2va", "vsa") === false &&
     lib.attentionModeRefused("h3_fl2va", "sage") === true
 );
+// -----------------------------------------------------------------------------------------------------------
+// Z-390: the LTX chip that cannot be honoured
+// -----------------------------------------------------------------------------------------------------------
+// `validate_two_stage_job` never reads `attention`, and the non-H3 legacy loaders (`engine_bridge._load_ltx*`)
+// never set `_attention`, so on an LTX family every pick but SDPA is a request the engine drops while the panel
+// showed it as a setting. Two things kept the note silent: the table carried no LTX row, and the veda/vsa clamp
+// exemption was read family-blind although `wire_attention_mode` lives in the H3 hybrid path.
+console.log("\n== Z-390: an LTX family declares SDPA only, and the note says so ==");
 check(
-  "a family the two-stage validator runs makes no attention claim (it never reads the field)",
-  lib.attentionModeRefused("ltx25_distilled", "flash") === false &&
-    lib.attentionModeRefused("ltx25_uncensored", "sage") === false
+  "the veda/vsa clamp is scoped to the families that run it, not to attention in general",
+  show([...lib.HYBRID_CLAMP_FAMILIES].sort()) === show([...lib.H3_VALIDATOR_FAMILIES].sort()),
+  `clamp-families=${show([...lib.HYBRID_CLAMP_FAMILIES])} h3=${show([...lib.H3_VALIDATOR_FAMILIES])}`
+);
+for (const family of ["ltx25_distilled", "ltx25_uncensored"]) {
+  check(
+    `${family} refuses Veda, VSA, Flash and Sage: its manifest declares SDPA only`,
+    ["veda", "vsa", "flash", "sage"].every((m) => lib.attentionModeRefused(family, m) === true),
+    show(["veda", "vsa", "flash", "sage"].map((m) => [m, lib.attentionModeRefused(family, m)]))
+  );
+  check(
+    `${family} still offers Auto and its own SDPA`,
+    lib.attentionModeRefused(family, "auto") === false && lib.attentionModeRefused(family, "sdpa") === false
+  );
+}
+const ltxNote = lib.attentionRefusalNote("ltx25_uncensored", "veda");
+check(
+  "the note on an LTX family names the family and the dense mode it declares",
+  typeof ltxNote === "string" &&
+    /ltx25_uncensored/.test(ltxNote) &&
+    /SDPA only/.test(ltxNote) &&
+    /cannot run it there/.test(ltxNote),
+  String(ltxNote)
+);
+check(
+  "VSA and Sage get the same sentence, since nothing on LTX clamps them",
+  lib.attentionRefusalNote("ltx25_distilled", "vsa") !== null &&
+    lib.attentionRefusalNote("ltx25_distilled", "sage") !== null
+);
+const deckAttnSrc = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+check(
+  "the deck shows that sentence under the chips the pick was made on",
+  /attentionRefusalNote\(family, engineSettings\.attention\)/.test(deckAttnSrc) &&
+    /data-deck-attention-refused=\{engineSettings\.attention\}/.test(deckAttnSrc)
 );
 check(
   "no family selected makes no claim, and neither does a family with no manifest",

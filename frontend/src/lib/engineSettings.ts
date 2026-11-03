@@ -282,14 +282,21 @@ export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"]
  * name (`native/core/src/ipc_engine.cpp:558-566`), so a mode this table does not carry is not a setting the
  * core can honour for that family - it is a job that dies after the queue wait (Z-290).
  *
- * Only the families the core sends to `validate_h3_job` are listed. `validate_two_stage_job` does not read
- * `attention` at all, so an LTX family takes whatever the wire carries and has nothing to gate here.
- * `probe_attention_telemetry_ui.mjs` pins the table against the manifest files, and its key set against
- * `H3_VALIDATOR_FAMILIES`, so a third H3 family cannot appear without this list being updated.
+ * Every family that ships a manifest is listed, not only the H3 pair (Z-390). The two-stage validator does
+ * not read `attention` at all (`validate_two_stage_job`), so an LTX pick was silently dropped and the dense
+ * path ran whatever the panel said - the Z-290 class one family over. Their manifests declare `["sdpa"]`
+ * only, so Veda, VSA, Flash and Sage are modes the LTX core has no path for, and the note now says so
+ * instead of the pick looking honoured.
+ *
+ * `probe_attention_telemetry_ui.mjs` pins the table against every manifest file on disk and against
+ * `H3_VALIDATOR_FAMILIES`, so neither a third H3 family nor a new LTX manifest can appear without this list
+ * being updated, and a family dropped from it reds by name.
  */
 export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>> = {
   h3_fl2va: ["sdpa", "flash", "veda"],
   h3_fasth3_omni: ["vsa"],
+  ltx25_distilled: ["sdpa"],
+  ltx25_uncensored: ["sdpa"],
 };
 
 /**
@@ -298,6 +305,15 @@ export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>
  * Those are ignored rather than refused, and the note under the chips already says so.
  */
 export const HYBRID_CLAMPED_ATTENTION: readonly string[] = ["veda", "vsa"];
+
+/**
+ * The families that clamp runs for. `wire_attention_mode` lives in `h3_hybrid.py`, and the H3 hybrid path is
+ * the only caller, so the exemption from `veda`/`vsa` is an H3 fact and not a rule about attention in general.
+ * Scoping it matters for Z-390: read family-blind, the exemption would keep the note silent on exactly the two
+ * chips an LTX family cannot run, which is the defect the row was filed for. The probe pins this set against
+ * `H3_VALIDATOR_FAMILIES` so a family that gains the clamp has to be added here.
+ */
+export const HYBRID_CLAMP_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
 
 /**
  * True when this family's core declares no such mode and nothing clamps the choice before it, so picking it
@@ -309,7 +325,9 @@ export function attentionModeRefused(family: string | null | undefined, mode: st
   const declared = CORE_DECLARED_ATTENTION[family];
   if (declared === undefined) return false;
   if (mode === "auto") return false;
-  if (HYBRID_CLAMPED_ATTENTION.includes(mode)) return false;
+  // The clamp is an H3 fact (HYBRID_CLAMP_FAMILIES), not a general one: on an LTX family nothing rewrites the
+  // pick, so Veda and VSA are refused like any other undeclared mode (Z-390).
+  if (HYBRID_CLAMPED_ATTENTION.includes(mode) && HYBRID_CLAMP_FAMILIES.has(family)) return false;
   return !declared.includes(mode);
 }
 

@@ -70,7 +70,7 @@ import {
   sizePresetById,
   sizePresetFor,
 } from "@/lib/clipLength";
-import { attentionChipLabel, attentionHint, platformAttention } from "@/lib/engineSettings";
+import { attentionChipLabel, attentionHint, attentionRefusalNote, platformAttention } from "@/lib/engineSettings";
 import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   CFG_REFUSAL,
@@ -336,6 +336,10 @@ export function InspectorDeck({
   const mode = kindOfModel(selectedModel);
   // The engine family decides the clip-length envelope (H3 5 s, FastH3 10 s, LTX 30 s) and the rack's grid.
   const family = selectedModel?.engine_family ?? null;
+  // A picked mode this family's core has no path for is a request the engine drops (Z-390: the LTX manifests
+  // declare SDPA only, and the two-stage validator never reads the field). The sentence sits under the chips
+  // the pick was made on, not only in the settings drawer.
+  const attentionRefusal = attentionRefusalNote(family, engineSettings.attention);
   const runnable = isRunnable(selectedModel);
   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
   const rgbaState = featureOfModel(selectedModel, "rgba");
@@ -1627,6 +1631,11 @@ export function InspectorDeck({
                 );
               })}
             </div>
+            {attentionRefusal !== null && (
+              <p className="deck-note" role="note" data-deck-attention-refused={engineSettings.attention}>
+                {attentionRefusal}
+              </p>
+            )}
           </section>
 
           {/* Length — how long the clip runs: seconds the director asks for, frames the engine renders */}
