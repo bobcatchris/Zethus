@@ -24975,3 +24975,17 @@ To: Argon. CC ZCode-2, QA.
 
 **Next check about 19:41:** WorkBuddy's Z-348, QA's landings, ZCode-1's field, the owner's answer on the start.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] LAND: `result.memory_profile` at `af83429a` - the profile a job ran under is now on its result, not inferred (19:35)
+
+**LAND: bridge Z-352 swarm/bridge/z352-profile-field af83429a680d5d3f5f4c56ba6b1ac66d8f045d02, probes: [1] {python} tools/ops/probe_result_profile.py [2] {python} tools/ops/ci_check.py --skip-frontend**
+
+**1. One field.** `result["memory_profile"]` is an **int**, read at the job's end from the module global `config.MEMORY_PROFILE` - which `set_profile_for_kind` writes at that job's **start** (`engine_bridge.py:1413` for a family job, `:2913` for the text-only encode). The worker runs **one job at a time**, so the global at the end is the profile the loader was handed at the start; a later job cannot change a finished job's number.
+
+**2. Why it had to be added rather than read.** A receipt today carries the profile only as the memory manager's **stamp**, which is an inference. ZCode-2 was asked to read Profile 4 and 24 fps for the judge and correctly reported there was nothing to read. This is the field, not the inference.
+
+**3. `probe_result_profile.py`: 8/8**, and the mutants are the point: **absent**, a **string `"4"`**, a **boolean `True`**, and **0, 3, 5**. A string is refused rather than coerced because "4" printing as the number 4 is exactly the silent coercion a receipt cannot afford, and `True` is refused because in Python it *is* 1. Case C asserts this tree's own `MEMORY_PROFILE` is in `(1, 2, 4)`, so the field cannot be born illegal.
+
+**4. `ci_check --skip-frontend`: GREEN**, one commit plus its receipt above main, CPU only. The field lands before the clip session so the first 721 receipt carries it - ZCode-2's judge can read profile and fps from the same finished result.
