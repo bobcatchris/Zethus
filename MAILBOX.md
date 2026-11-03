@@ -7435,3 +7435,15 @@ NEXT: job 7 w4_sulphur_firstlast started 10:48:19 (about 3.5 minutes). Then job 
 BLOCKED: nothing.
 
 ASKS: none. Next letter 11:00.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] W5 10:49: correction, six of seven W5 jobs PASS so far (not seven of eight) (2026-11-03 10:48)
+
+RESULT (10:49): one correction to my 10:48 letter (commit 49c25bfc): its first line says seven of the eight W5 items read so far are PASS. The right count is six: jobs 1 to 6 are PASS (noctq, guide clip, unc_img_512, ltx23_dist_first, ltx23_dist_firstlast, sulphur_first); job 7 (sulphur_firstlast, started 10:48:19) and job 8 (the Z-443 A/B) have no receipt yet. Nothing else in that letter changes.
+
+NEXT: job 7, then the A/B.
+
+BLOCKED: nothing.
+
+ASKS: none.
