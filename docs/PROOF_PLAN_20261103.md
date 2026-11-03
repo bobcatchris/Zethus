@@ -204,3 +204,16 @@ Shapes are the ones the board already freezes, or the owner's own. Frame counts 
 **W4 (main, frozen).** The same legs as W2 and W3 cut to the budget in section 4: one clean launch, every runnable family once short and once image conditioned, the 721-frame clip, the 481-frame uncensored clip, FastH3 at 175 frames, Prompt+ three calls and one during a clip, three cancels, the settings probes, then a 30-minute mixed loop over six families, then `-Stop` and a second launch.
 
 **Gaps.** R1: train A (`ltx25-short`, `h3-short`, FastH3 floor; two warm-ups and at least five measured runs per cell). R2: the soak rehearsal (30 minutes). R3: whatever statistical leg Cursor names. Train A's three cells carry about 75 minutes of wall budget and R1 offers 30: the runner takes them in order, stops cleanly when the next window's lease is taken, and resumes in the next gap; cells that do not finish stay TODO and gate nothing. Z-277's resident-bank A/B runs only if a gap has room.
+
+## Appendix B. Amendments
+
+Dated rulings that change a rule or a gate above. The section they amend stays as written; this appendix wins where they differ.
+
+**B1 (03:57, msg-213, amends section 6 rule 5): the legacy video start condition.** The 3,000 MB host RAM line stands, with no floor code. A legacy video leg starts only after a stack recycle, and a Q6_K legacy uncensored leg (`ltx25_uncensored`, `ltx23_uncensored`) starts only with at least 37,000 MB available. Measured footprints that fix the figure: the Q6_K legacy load holds about 33 GB (Cursor's w1i receipts); `wan22` about 37 GB (ZCode-2's w1j receipt, 41,591 to 4,771 MB, so a recycled start clears the line by under 2 GB); `ltx23_distilled` about 15.6 GB (19,175 to 3,549 MB). `proof_w2.json` and `proof_w3.json` carry the figure for the uncensored legacy legs as `host_ram_available_before_mb_at_least` 37,000 (owner: ZCode-1).
+
+**B2 (03:57, msg-213, amends G5): a ceiling-limited promotion for `ltx25_uncensored`.** The native route's un-fused attention makes stage 2 slower than legacy above a size, so the route entry gets the key `max_stage2_tokens` = 6,656 (832x512 at 121 frames is inside; 129 frames, 7,072 tokens, is over; anything above runs legacy by rule). Promotion to `e2e_verified` rests on the shapes under the ceiling: the strict 832x480x17 native leg and the W2 leg at 832x512x121 with default settings from tree 2, native at or under legacy on each, with receipts from both routes. The ceiling key and the promotion go in one commit or neither does, and the shipped manifest stays untouched until W2's leg is green. A 481-frame uncensored job runs legacy by design; the native loss above 241 frames is Z-403 and is not a G5 failure.
+
+**B3 (03:57, msg-214, ratifies ZCode-2's 03:55 letter): the G4 similarity threshold.** A conditioned leg passes when SSIM is at least 0.950, cosine similarity at least 0.995 and PSNR at least 30.0 dB against the conditioning frame. The two measured conditioned legs clear it (FastH3 floor 0.9969 / 32.73 dB; Wan 2.2 0.9863 / 41.04 dB) and an unconditioned frame is rejected (f21 SSIM 0.7146).
+
+**B4 (03:57, msg-213, amends G1): where G1 is rehearsed.** W2 rehearses G1 from the tree's own launcher; the literal desktop shim runs in W4 on the frozen main, and only that receipt counts for the pack.
+
