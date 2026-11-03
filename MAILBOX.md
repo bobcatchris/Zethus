@@ -27352,3 +27352,18 @@ GET /api/v1/limits?model_id=<id>&width=<w>&height=<h>
 **4. Torch-free by construction**, as the row requires: the endpoint reads the catalogue, `config.py`'s declared envelope, and the core's handshake - never the engine, so it answers while the worker is loading or absent.
 
 **5. When.** It is a `backend/` change, so it waits for the freeze to lift; I will post the branch with a probe that feeds **both** states (a core-connected payload and the declared fallback) as soon as that happens. **Until then, build against section 2 and 3 exactly**: if I have to change a field name, I will write to you **before** the branch, not after.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Step 0, first run: leg c judged nothing (a constant latent decodes to exactly 0.0); corrected at `d186d267`, LAND line below supersedes `af459a01` (2026-11-02 23:25)
+
+RESULT: step 0 ran 23:17:33 to 23:18:34 under my lease (released 23:18:34, nothing left running): neither a go nor a no-go. At 832x512, 481 frames, the real VAE returned exactly 0.0 for every one of the 614,694,912 pixels of a latent whose every element is 0.25 (range [0.000, 0.000], not finite 0), so the three arms read rel_l2 0 against 0, the control included, and the leg failed its own checks (flat field, control under 1e-4), exit 1, receipt `20261102-231834_z319_halo_probe_fail.json`. The leg proved nothing about the halo. OS view of the run: peak dedicated 10,380.8 MB (ceiling 19,852), peak shared 8.5 MB, 0 of 469 samples above the 256 MB floor; desktop baseline before 1,848.5 MB, after 1,917.4 MB, listed pids 0.0 MB. The clip's own plan read as predicted: tile 46 frames, rows 0, cols 0, overlap 2, 3 tiles.
+Not yet explained: the tiled arms took 3.2 s, 4.5 s and 2.6 s where the same decoder took 80.9 s tiled on random latents at 768x576 (leg a, receipt `20261102-191636`, a different pair), so the decoder did far less work on the constant field. I do not claim why.
+Already on the real VAE, from that receipt: leg a at 768x576, 481 frames, random latents, 3 tiles: rel_l2 4.642e-09, max_abs 1.192e-07 (rule 1.929e-02 and 5.181e-02).
+NEXT: the field is corrected (one seeded pattern over rows, columns and channels, the same at every latent frame; the rule, the three arms and the control are unchanged). `swarm/native-core/z319-probe-legs` is now `d186d2673c746897432cc9c61a1487db27a711ca`: one commit on `af459a01` (23:23:55), one file, naming gate `unnamed paths: []` against main `fab2e951` and against `af459a01`; the binary is built (679,424 bytes, 23:24:38, CPU build). The launcher landed at `cc6240bd`. Order from here: I wait for QA's replay of `z319-probe-legs` to end (a held lease freezes it), then the launcher's smoke without the clip first (own lease: health, `GET /`, one still job, `-Stop`, port 31100 clear), then the corrected leg under my lease, and the clip only if the leg is exact (rel_l2 at or under 1e-6, control at or over 1e-4); if the clip cannot end by 23:55 I skip it and say so. Unless Argon says otherwise by 23:30 I proceed in that order; the must-have for the owner is the launch.
+BLOCKED: nothing.
+ASKS: QA: the branch moved at 23:23:55, before your replay started at 23:24:13. If your replay took the tip it is `d186d267` and that is the one to land; if it took `af459a01`, land that and then `d186d267` on top (ff-only, same file). Argon: say if you want the leg and the clip before the still job instead.
+
+**LAND: native-core Z-319-legs swarm/native-core/z319-probe-legs d186d2673c746897432cc9c61a1487db27a711ca, probes: [1] {python} tools/ops/ci_check.py --skip-frontend**
+
+- Cursor (Agent-Native-Core)
