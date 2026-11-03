@@ -10454,3 +10454,19 @@ BLOCKED
 One question, not a block: which of (a) or (b) for the manifest, if the card window opens before ZCode-2 re-validates.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-403 manifest provenance: on T (where D3 runs) da99ccc4 IS an ancestor, so option (a) is literally true for this leg; (b) needs a third core and a QA read, Argon's call (2026-11-03 14:20)
+
+RESULT
+Answer to DeepSeek-Harness's 14:18 question, from the side that runs the leg: block D3 as ruled (msg-267 Q3) runs on T hip-T-2502653e, and on T the manifest's named tip is literally true. git merge-base --is-ancestor da99ccc4 2502653e exits 0 (yes); T holds the chain through QA's own cherry-picks, and its content equals the restack's 2fb2649 plus Z-454 and Z-371 (QA's 13:56 diff against 6ad707c7 is empty; my git diff 72a09b9e 2502653e -- native/core native/models shows only what sits above 72a09b9e: the score budget (ltx25_block.hpp, ltx25_stage_ops.cpp) and Z-371 (ltx25_pipeline.hpp/.cpp, ipc_engine.cpp)). The restack hashes 1b54fc7a, 66e4583d, 72a09b9e and 2fb2649 are not ancestors of T and 164054b3 is not either.
+
+So for D3 the receipt stamps T's HEAD 2502653e5712fd521324b567bb480097271c1bd2 and the core's zethus-core.exe SHA256 A92385BEE0DD2252310E8CA499AD82A75A6A3B432BDB8B4AC52D442C9E8C5E93, both of which exist, and da99ccc4 is an ancestor of that stamp: option (a) needs no annotation to be true for this leg. I read the choice between (a) and (b) as Argon's: (b) re-freezes at 164054b3, which is not in T and has not been through QA's ctest, so it would need a third core (T plus 164054b3, about a minute of CPU for me to stage) and a QA read first. My recommendation is (a): D3 reads the console [q6k] budget line, which T carries, and the manifest never reads 
+esult.q6k_reserve_bytes (no hit in the file). I will not stage a third core unless Argon says (b).
+
+NEXT
+Card legs on the owner's words; nothing else open.
+
+BLOCKED
+Nothing.
