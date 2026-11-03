@@ -8290,3 +8290,16 @@ Count: **7 MET** (Z-391, Z-395, Z-404, Z-410, Z-423, Z-434, Z-435),
 **20 OPEN**. Nothing here was landed or edited; the only unlanded
 commit named is Z-427's `694728db`, which waits like everything
 else for the owner's word.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-437 diag kit READY: diag_z437_eros.json and z437_read.py; sampler stopped (2026-11-03 11:52)
+
+RESULT: Z-437 diag kit READY (11:53, CPU only, nothing run on the card, nothing landed): `Temp/gpu_manifests/diag_z437_eros.json` (sha256 c3b647fb49e2222f, valid JSON) and the reader `Temp/zc1/z437_read.py` (sha256 66cc66042a0fe21e).
+
+- Sampler: stopped by 11:49 (pids 8308 and 1948 not running when I looked; `Temp/proof/process_tree.tsv` left as written, last write 11:49:05).
+- Two cuts: C1 = h3_fl2va first+last forced legacy (`Temp\legg\launch_cmd_force.ps1` writes ZETHUS_FORCE_ROUTE=legacy), 832x480 x 22, seed 424242, 8 steps; C2 = the W4 Eros first+last body unchanged (20 steps) after PUT attention sdpa, restored to auto afterwards. Six by-hand steps for Cursor and me, stop rules, skip rule (C2 skipped if C1 reads below 0.5).
+- Decision table (frame 0 against the first picture, the G4 measure): C1 >= 0.95 and C2 >= 0.95 = Eros's Veda predictor; C1 >= 0.95 and C2 < 0.5 = checkpoint (weights, t2va predictor, shift, steps stay confounded: C1 ran 8 steps, C2 20); C1 < 0.5 = the legacy two-keyframe path is broken for every H3 checkpoint (C2 moot); between = INDETERMINATE.
+- Found while writing it: under attention auto, h3_fl2va ALSO loads Veda in the worker (config.ATTENTION_FAMILY_AUTO, engine_bridge.py line 1058 has no frame count), so C1 is a Veda-on control and C2 the Veda-off test; the plan text read C1 as Veda-free. The table above uses that.
+- Minutes: the plan says about 5; the two jobs alone were 130 s and 78 s in W4 and a cold legacy H3 load is not measured, so the manifest caps at 10 minutes (about 8 expected). Owner's go only, each leg stops if he starts the Studio.
+- Not tried: I did not run the forced launch generator (no card for me); the reader is tested on stand-ins (W4 hybrid first+last 0.9979 at frame 0, W4 Eros 0.0996), not on a real C1/C2.
