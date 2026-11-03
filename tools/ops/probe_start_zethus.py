@@ -19,6 +19,8 @@ doing the real thing:
   lease_ends_with_gateway   the gateway ends on its own: the launcher stops the core and releases the lease on its way out
   lease_stale_after_window_close   a killed launcher leaves a lease whose PID is gone, and the next start takes it over
   lease_held_refuses    another agent holds the lease -> exit 3 naming it, nothing started, their lease untouched
+  lease_held_by_studio_names_stop   the Studio's own agent holds the lease (another window, or one still stopping) -> exit 3 naming -Stop and the
+                        other window, not "ask them to release it"; nothing started, the lease untouched (Z-377)
   lease_refused_after_core_start   the lease is taken by someone else between the pre-check and the acquire -> exit 3, the core stopped, the
                         gateway never started, and the other agent's lease untouched
 The lease cases use this tree's own Temp/gpu.lock (tools/ops/gpu_lease.py derives it from its own location), never another tree's, and
@@ -634,6 +636,32 @@ def case_lease_held_refuses(c: Case) -> list[str]:
     return fails
 
 
+def case_lease_held_by_studio_names_stop(c: Case) -> list[str]:
+    """Z-377: the lease held by the launcher's own agent is refused with the way out, not with advice to ask the holder to release it."""
+    skip = lease_skip()
+    if skip:
+        return skip
+    r = lease_tool("acquire", "--agent", "owner-studio", "--app", "probe", "--task", "another Studio window", "--pid", str(os.getpid()),
+                   "--min-dedicated-mb", "100000", "--min-shared-mb", "100000")
+    if r.returncode != 0:
+        return [f"SKIP: the probe could not take a lease of its own: {r.stdout.strip()[-200:]}"]
+    fails = []
+    code, out = c.run(lease_args(c), timeout=60)
+    if code != 3:
+        fails.append(f"exit {code}, wanted 3")
+    flat = " ".join(out.split())
+    if "-Stop" not in flat or "another Studio window" not in flat:
+        fails.append("the refusal for the Studio's own lease does not name -Stop and the other window")
+    if "Ask them to release it" in flat:
+        fails.append("the refusal tells the owner to ask the Studio to release its own lease")
+    if c.registry_path.exists() or core_pids_for(c.base) or c.state_path.exists() or listening(c.port):
+        fails.append("something was started although the Studio's lease is held")
+    lock = read_lock() or {}
+    if lock.get("agent") != "owner-studio":
+        fails.append(f"the holder's lease was changed (now {lock.get('agent')!r})")
+    return fails
+
+
 def case_lease_refused_after_core_start(c: Case) -> list[str]:
     skip = lease_skip()
     if skip:
@@ -680,6 +708,7 @@ CASES = [
     ("lease_ends_with_gateway", case_lease_ends_with_gateway),
     ("lease_stale_after_window_close", case_lease_stale_after_window_close),
     ("lease_held_refuses", case_lease_held_refuses),
+    ("lease_held_by_studio_names_stop", case_lease_held_by_studio_names_stop),
     ("lease_refused_after_core_start", case_lease_refused_after_core_start),
 ]
 
@@ -702,6 +731,8 @@ MUTANTS = {
     "lease_not_released_on_stop": ("lease_lifecycle", [("Release-Lease ([string]$st.lease_agent)", "$null = 0")]),
     "lease_not_released_on_exit": ("lease_ends_with_gateway", [("Release-Lease ([string]$state.lease_agent)", "$null = 0")]),
     "lease_failure_ignored": ("lease_refused_after_core_start", [("if (-not $lease.ok) {", "if ($false) {")]),
+    "studio_lease_sentence_missing": ("lease_held_by_studio_names_stop",
+                                     [("if ($heldLine -match ('held: ' + [regex]::Escape($leaseAgent) + ' /')) {", "if ($false) {")]),
     "lease_precheck_missing": ("lease_held_refuses", [("    $leaseOut = (& python (Join-Path $PSScriptRoot 'gpu_lease.py') status 2>&1 | Out-String)", "    $leaseOut = ''")]),
 }
 

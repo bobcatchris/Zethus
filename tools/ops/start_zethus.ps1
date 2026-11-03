@@ -221,7 +221,13 @@ if (Get-CoreConnected) {
 if ($useLease) {
     $leaseOut = (& python (Join-Path $PSScriptRoot 'gpu_lease.py') status 2>&1 | Out-String)
     if ($leaseOut -match '\[lease\] held') {
-        Refuse 3 "an agent holds the GPU lease, so the card is not free: $(($leaseOut -split "`n")[0].Trim()). Ask them to release it, then start again"
+        $heldLine = ($leaseOut -split "`n")[0].Trim()
+        # Z-377: the Studio's own lease (this script's agent) held with no start recorded here means another Studio window owns the card, or one
+        # was closed and its stop has not finished. Name the way out; "ask them to release it" is wrong advice when the holder is this script.
+        if ($heldLine -match ('held: ' + [regex]::Escape($leaseAgent) + ' /')) {
+            Refuse 3 "the Studio already holds the GPU lease ($heldLine): another Studio window is running on this card, or one was closed a moment ago and is still stopping. Use that window, or stop it from any window with: powershell -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Stop ; then start again"
+        }
+        Refuse 3 "an agent holds the GPU lease, so the card is not free: $heldLine. Ask them to release it, then start again"
     }
 }
 
