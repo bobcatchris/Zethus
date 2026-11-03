@@ -160,6 +160,27 @@ def _runnable_entry(model_id: str) -> dict | None:
     return entry
 
 
+def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
+    """Z-415: a model id that names no checkpoint and no family is refused at the door.
+
+    The worker decides what runs from the id: a catalogue file, or any id the family table matches
+    (``engine_bridge.resolve_family``). An id that is neither made the worker take its synthetic
+    stand-in branch, which completed with a ``job_completed`` event and no render - a job that
+    looked like a success and tested nothing (two W2 receipts, 2026-11-03). This is the worker's
+    own rule asked one step earlier, so everything the worker would run still gets through: ``None``
+    from the catalogue is not by itself a refusal, ``resolve_family`` is the second half of the test."""
+    if entry is not None:
+        return
+    from .engine import engine_bridge
+    if engine_bridge.resolve_family(model_id) is not None:
+        return
+    shown = model_id if model_id.strip() else "(empty)"
+    raise HTTPException(
+        status_code=422,
+        detail=f"model_id '{shown}' names no checkpoint in the catalogue and no model family; "
+               "nothing was queued (GET /api/v1/models lists the ids this gateway can run)")
+
+
 # --- Z-216: the live native families' per-adapter verdict, on the catalogue's LoRA rows ----
 # The drawer's "The core applies this stack" was a promise the core was never asked about:
 # 2 of the 39 adapters offered for ltx25_distilled are refused at its door. The gateway asks
@@ -1320,6 +1341,7 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
     entry = _runnable_entry(req.model_id)
+    _refuse_unknown_model(req.model_id, entry)        # Z-415: before any decode, worker or job exists
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)

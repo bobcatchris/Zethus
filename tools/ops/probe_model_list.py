@@ -9,8 +9,9 @@ of the way. No GPU, no torch.
      for any other job than the transformer is ever a checkpoint. An uncensored LTX GGUF used to sit here as noise;
      Z-077 gave it a pipeline, so it is a checkpoint now and the noise list follows the catalogue.
   C  ``describe_model`` on made-up names: case, a folder hint, an unknown file.
-  D  POST /api/v1/generate: a raw weights file is refused with 501 before anything reaches the worker; a checkpoint,
-     a file of a known pipeline and an id the catalogue does not list ("auto") are not refused.
+  D  POST /api/v1/generate: a raw weights file is refused with 501 before anything reaches the worker; a checkpoint
+     and a file of a known pipeline are not refused; an id that names neither a catalogue file nor a family
+     ("auto", the unselected Studio value) is refused with 422 naming it (Z-415, probe_unknown_model_id.py).
   E  the Composer side, frontend/src/store/useModelStore.ts, bundled with the frontend's own esbuild and run under
      node (probe_model_list.mjs) against this very catalogue: the default list, the "Show all" switch, the filter,
      the grouping, which entries can be picked, and gateways that send no ``role``.
@@ -200,11 +201,22 @@ try:
                   "a known model with no pipeline yet keeps its own refusal text", str(exc.detail))
     finally:
         gateway._discover_models = real_discover
-    for name in list(checkpoints)[:1] + [n for n in alternates if n in by_id] + ["auto"]:
+    for name in list(checkpoints)[:1] + [n for n in alternates if n in by_id]:
         state.active_job_id = None
         reply = post(name)
         check(reply.get("status") == "queued" and fake.items[-1]["model_id"] == name,
               f"POST /api/v1/generate model_id={name} is accepted", str(reply))
+    # Z-415: an id the catalogue does not list used to be queued and completed as a no-op (it read "auto" here)
+    state.active_job_id = None
+    before, queued = worker_calls["n"], len(fake.items)
+    try:
+        post("auto")
+        check(False, "POST /api/v1/generate model_id=auto is refused")
+    except HTTPException as exc:
+        check(exc.status_code == 422 and "'auto'" in str(exc.detail)
+              and worker_calls["n"] == before and len(fake.items) == queued,
+              "POST /api/v1/generate model_id=auto: 422 naming the id, nothing queued, the worker never asked",
+              str(exc.detail))
 finally:
     state.cmd_q, state.ensure_worker, state.active_job_id = saved
 
