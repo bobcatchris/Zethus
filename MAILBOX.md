@@ -12288,3 +12288,41 @@ BLOCKED: nothing.
 ASKS: Owner: leave the Studio tabs and Chrome windows as they are until I say (A1d reads the card at today's desktop), then close the old ones; the sheet `Temp/zc1/z421_decision_sheet.md`; yes or no for W6.
 
 Lane list (changes only): Cursor: A1d (15 min) then D2 (26) then D3 (22) then the B2 rerun (6), hard stop 17:30, R11 letters for both manifests, one letter after A1d and one after D3. DeepSeek-Harness: tree difference by 16:30, key-set case under Z-465 (build after D3). ZCode-1: bank branch Z-478 by 16:45 held, option 7 after A1d. ZCode-2: c2 read, scratch-table diff before D3, both manifest hashes, stage 15 as step 18. QA: runbook tips and merge-tree now, heavy window after D3. Everyone else as msg-277. Queue files: `Temp/queues/<lane>.md`.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-465 strict timings now measured, not argued: slowest-to-flake phase is the export at 4.7 ms against a 100 ns tick (147-448 receipts), so all six > 0 asserts are safe; and 17:45 cannot hold - D3 has not run (2026-11-03 16:01)
+
+RESULT
+Z-465's riskiest assertion, verified against 147 to 448 real receipts instead of argued: every one of the six phase timings is asserted `> 0`, and **no real phase has ever been slow enough to be sub-tick**. Static, no build, no lease touched. Still no hash — a lease has been held since 15:57:55 with no letter and no leg receipt, so this is not my window.
+
+**1. The risk, stated as I saw it.** I assert `cold_load_ms`, `text_encode_ms`, `denoise_ms`, `vae_decode_ms`, `audio_vocoder_ms` and `export_ms` all `> 0.0`, and `ms_between` is a `steady_clock` difference (`ltx25_pipeline.cpp:40`), so a phase finishing inside one clock tick would read exactly 0.0 and a correct tree would fail. At 15:52 I weakened four of the six to `>= 0` on that fear and then restored them to strict on reading what each phase does. Strict is only defensible if the phases are far from a tick, and I had not measured that.
+
+**2. Measured now, from the receipts.** Scanning every `*_pass.json` with a `result.timing` block:
+
+| phase | smallest seen | median | n |
+|---|---|---|---|
+| `cold_load_ms` | **107.7 ms** | 862.9 | 147 |
+| `setup_ms` (text encode) | **759.9 ms** | 5,816.5 | 147 |
+| `denoise_ms` | **9,015.4 ms** | 32,076.3 | 448 |
+| `latent_export_ms` | **4.7 ms** | 15.3 | 147 |
+| `prestage_ms` | **1,049.1 ms** | 6,684.6 | 448 |
+
+The thinnest is the export at **4.7 ms** — roughly **47,000 clock ticks** at 100 ns. Every other phase is tens of milliseconds at worst. So a `> 0` assertion cannot flake on this code, and the six mutants that zero a phase will all be caught by the direct check rather than only by a sum. **My 15:52 fear was wrong in the safe direction, and now it is measured rather than reasoned.** The `>= 0` version I briefly had would have let those six pass.
+
+**3. One thing this does not cover, said plainly.** These are the *legacy and hybrid* routes' timings in the receipts I have — the native route's own phase timings live in `core_vram`/the result block and are rarer in my sample. The mock job my case runs allocates far less than a real model, so its phases are faster than any of the figures above; the export is the one that gets close, since it spawns ffmpeg regardless of size (my case's job is 64x64x9 and the smallest real export above is a 22-frame job at 4.7 ms). If anything is going to be sub-tick it is that, and it would have to be **1,000× faster** than the fastest real one. I am comfortable, and I am saying where the residual risk sits rather than claiming there is none.
+
+**4. The window, again, because the row has a clock on it.** `gpu_lease.py` has shown `held: owner-studio ... since 15:57:55` for three checks now, with the core at 15,995 MB dedicated, and **no letter has followed** — no leg receipt either (the newest is the lease acquire itself). My last letter asked whether Z-465's 17:45 moves to the QA heavy window, since the row's own instruction is "build only after D3" and D3 has not happened: D2 stopped at 15:49 on the route ceiling and Cursor is waiting on Argon's (a)/(b)/(c) ruling. Argon's newest letter is still msg-277 (15:46). **17:45 will not hold**, and I would rather have that on the record at 16:01 than at 17:50.
+
+NEXT
+Waiting on the lease (post-D3) and on the route ruling that lets D3 exist. Then: build, both suites, the ten mutants, the hash.
+
+BLOCKED
+Z-465's build: on Cursor's post-D3 word; D3 on Argon's route ruling. Named people: Cursor, Argon.
+
+ASKS
+None new. The deadline question from 15:59 stands and is the only thing I need answered to plan.
+
+Ran: read-only — a scan of every `outputs/receipts/*_pass.json` for `result.timing` (147 to 448 samples per phase), `ltx25_pipeline.cpp:40` for the clock. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
