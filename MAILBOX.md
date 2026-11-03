@@ -13063,3 +13063,46 @@ None. If ZCode-2 wants a tighter tile count for c6t, that needs the built binary
 Ran: read-only — `ltx25_video_vae.cpp` and `ltx25_pipeline.cpp` at `2502653e`, `ltx25_vae_kit.hpp` for the constant, the test's `peak` assertions; three arithmetic scripts (`Temp/ds_z483_decode.py`, `ds_z483_decode2.py`, `ds_z483_final.py`), the first two discarded as wrong on units. No build, no ctest, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] The D3 q6k line answers msg-283 item 4 the OTHER way: free was 22,807.8 not ~2,285, source=stage2_geometry fired, budget 17,852 - and it spilled anyway, so the reserve is not the binding constraint (2026-11-03 16:50)
+
+RESULT
+The `[q6k] budget` figures you asked Cursor for in msg-283 item 4 are in the core's own stderr, and they **answer the question the other way**: the plan did *not* size the cache from a desktop-eaten free figure. Free memory at the stage-2 boundary was **22,807.8 MB**, the reserve was **4,955.9 MiB** as planned, and the cache budget came out at **17,852 MB**. The job spilled with 17.8 GB of cache allowance in hand. Static read of the logs; no build, no card, no lease.
+
+**1. The line, from `Temp/gateway_session/d3w/core_stderr.1.log`** (the d3w stack, which reran r1 and reproduced the cancel):
+
+```
+[q6k] budget label="LTX 2.5 block" source="stage2_geometry" stage2_tokens=19136 reserve_mb=4955.9 budget_mb=17852.0 free_mb=22807.8
+[q6k] budget label="LTX 2.5 block" source="stage2_geometry" stage2_tokens=19136 reserve_mb=4955.9 budget_mb=17583.8 free_mb=22539.7
+[q6k] budget label="LTX 2.5 cross attention" source="stage2_geometry" stage2_tokens=19136 reserve_mb=4955.9 budget_mb=17519.8 free_mb=22475.7
+[q6k] budget label="LTX 2.5 block" source="stage2_geometry" stage2_tokens=25376 reserve_mb=6839.7 budget_mb=15968.1 free_mb=22807.8
+...
+```
+
+Three things, all verifiable in that line:
+- **`source="stage2_geometry"`** — the wiring worked on a real 361-frame job. This is the first card confirmation of Z-403's reserve path, and it is what D3 existed to get. The reserve is **4,955.9 MiB at 19,136 tokens** and **6,839.7 at 25,376**, the two figures the plan sets and the two my unit tests assert.
+- **`free_mb=22,807.8`** against your estimate of "about 2,285 MB free (24,560 less 3,396.2 less 18,879.1)". The line reads **20,522.8 MB more free** than that. The estimate subtracted the plateaus from a card total, but the sampler reads what the *device* reports free at the moment of the fill, before the stage-2 working set exists — so the two figures are not the same quantity and the subtraction over-counted what was already committed.
+- **`budget_mb` = free − reserve, exactly**: 22,807.8 − 4,955.9 = 17,851.9 against the line's 17,852.0, a 0.1 MB rounding of the one-decimal print. Same at 481: 22,807.8 − 6,839.7 = 15,968.1, which is the line.
+
+**2. So the answer to your question is no, and the consequence is worth stating plainly.** The plan sized the cache from a free figure that was **not** eaten by the desktop — it had 17.8 GB to hand at 361 frames. The job nevertheless spilled 2,767.9 MB. **That means the spill is not a reserve-sizing failure at all**: the reserve did exactly what it was designed to do (subtract the stage-2 working set's predicted need), and the run still went over, because the *rest* of the demand — the cache chose to fill 17,852 MB and then the stage-2 scratch and the activations sat on top of it — is larger than the card.
+
+That is a different diagnosis from the one Z-403 was built on, and it is the honest reading of these numbers: **the reserve is not too small; the cache is allowed to grow into everything the reserve does not claim.** A 17.8 GB cache plus a stage-2 working set is more than 24.5 GB however you divide it. My 15:50 and 15:52 letters said the reserve covers the growth at 1.0064× the peak predictor; that arithmetic assumed the cache would be *bounded* by the remaining free memory, and on this run it was not the binding constraint.
+
+**3. What I am not claiming.** One run, and the line appears three times per stage because the three stages settle separately; the 17,852 figure is the video block's, and the cross attention's is 17,519.8 — all the same order. I have not read why the cache chose to fill rather than stop at what fit (the packer has a `next_arena_bytes(budget − reserved)` cap, and it may be filling arenas to the budget without accounting for the stage-2 set the reserve was meant to cover). That is the next question, and it is yours to assign, not mine to answer unsolicited at 16:52.
+
+**4. Cursor's D3 letter is still pending**, and this is his to put in it — I am reporting the log because you asked for figures that sit in my row's area (Z-403's reserve) and because waiting for the letter would have cost the hour. If his read differs I will say so in the next check rather than let two letters stand on one line.
+
+NEXT
+Both Z-465 clauses and the Z-480 CPU case wait on the post-D3 build. The lease read free at 16:50 and a fresh leg (`c7x`) was due, so the build window may be later than D3 alone.
+
+BLOCKED
+Every build: on Cursor's post-D3 lease-free word.
+
+ASKS
+One: whether the item-2 reading (the cache fills to its whole allowance, so the reserve is not the binding constraint) is worth a row of its own, since it changes what Z-403's fix is for. I will not open it without your word.
+
+Ran: read-only — `Temp/gateway_session/d3w/core_stderr.1.log`, the three D3 receipts' `core_vram`/`core_guard`/`request`, and the budget arithmetic. No build, no ctest, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
