@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import queue as _queue
+import re
 import time
 
 from fastapi import WebSocket
@@ -45,12 +46,19 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 # read before any manager exists: ``budgets_by_model = {}``), and it is the event the HUD's model
 # badge reads (frontend useEngineStore.readModelState). It was missing from this list since the
 # first commit, so neither ever saw it (Z-186 section 2.7, the 10:30 cold-worker receipt).
+STAGES_KEPT = 8                                         # Z-463: a Prompt+ call names three or four; a cap keeps a chatty job from growing it
+_BEAT_SUFFIX = re.compile(r"\s*\(still working, \d+ s\)\s*$")
+
 _TELEMETRY_EVENTS = frozenset({
     "worker_ready", "settings_queued", "settings_applied",
     "worker_stopping", "worker_stopped", "worker_error",
     "model_loaded", "idle_unload", "worker_idle_exit", "manual_unload",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
+    # Z-463: a Prompt+ call's own words reach the socket: the id announcement (`enhance_started`) and every stage the worker names, the
+    # heartbeat's beats included (`stage_changed`). Live only: the hub keeps no copy for a client that connects later (the snapshot
+    # carries job records, not stages), so a late socket is never shown a stale stage.
+    "stage_changed", "enhance_started",
 })
 
 
@@ -63,6 +71,10 @@ class TelemetryHub:
     # job that is still answering.
     _PROGRESS_KEEP = 32
 
+    def job_stages(self, job_id: str) -> list[str]:
+        """Z-463: the distinct stages the job named, in the order it named them (at most STAGES_KEPT), or []."""
+        return list(self._job_stages.get(job_id) or [])
+
     def job_progress(self, job_id: str) -> dict:
         """{"at": monotonic when the last event arrived, "stage": the last stage text} or {}."""
         return dict(self._job_progress.get(job_id) or {})
@@ -72,6 +84,14 @@ class TelemetryHub:
         if not job_id:
             return
         stage = evt.get("stage") or evt.get("title") or evt.get("event") or ""
+        named = evt.get("stage") or evt.get("title")
+        if named:                                      # an event with no stage text (a vram reading) names no stage
+            trail = self._job_stages.setdefault(job_id, [])
+            words = _BEAT_SUFFIX.sub("", str(named))[:200]   # a heartbeat repeats the stage with "(still working, N s)": the same stage
+            if words and words not in trail and len(trail) < STAGES_KEPT:
+                trail.append(words)
+            while len(self._job_stages) > self._PROGRESS_KEEP:
+                self._job_stages.pop(next(iter(self._job_stages)))
         self._job_progress[job_id] = {"at": time.monotonic(), "stage": str(stage)[:200],
                                       "event": str(evt.get("event") or "")}
         while len(self._job_progress) > self._PROGRESS_KEEP:
@@ -103,6 +123,7 @@ class TelemetryHub:
     def __init__(self, max_queue: int = 128):
         # Z-387: the last thing each job told us, so a caller can wait for progress rather than seconds
         self._job_progress: dict[str, dict] = {}
+        self._job_stages: dict[str, list[str]] = {}    # Z-463: the stages a job named, first STAGES_KEPT distinct ones, in order
         self._clients: dict[WebSocket, asyncio.Queue] = {}
         self._max_queue = max_queue
         self.state: dict = {"worker": None, "last_vram": None, "last_job": None}

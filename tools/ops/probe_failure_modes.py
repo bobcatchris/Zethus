@@ -83,23 +83,35 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "worker exit unnamed": (
         "backend/app/main.py",
         [('    base = "engine worker process exited"\n', '    base = "worker error"\n')],
-        ["2"], "the worker-exit event with other words"),
+        ["2", "2c"], "the worker-exit event with other words"),
     "watch only broadcasts": (
         "backend/app/main.py",
         [("                    await self.hub.ingest(failed)\n", "                    await self.hub.broadcast_json(failed)\n")],
-        ["2", "2b"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect)"),
+        ["2", "2b", "2c"], "watch_worker puts job_failed on the socket and records nothing (the Z-462 defect: a Prompt+ waiter sits out its idle bound)"),
     "exit code dropped": (
         "backend/app/main.py",
         [('    words = f"{base} ({detail})"\n', '    words = base\n')],
-        ["2", "2b"], "the words without the exit code"),
+        ["2", "2b", "2c"], "the words without the exit code"),
     "no recall": (
         "backend/app/main.py",
         [('    recorded = job_records.recall(job_id)\n    if recorded is None:', '    recorded = None\n    if recorded is None:')],
         ["3"], "a finished job unknown after a restart (the durable record is not read)"),
+    "stage events not forwarded": (
+        "backend/app/ws/telemetry.py",
+        [('    "stage_changed", "enhance_started",\n', "")],
+        ["6"], "stage_changed and enhance_started kept off the socket (the state before Z-463)"),
+    "stages not on the answer": (
+        "backend/app/main.py",
+        [('            "stages": state.hub.job_stages(job_id),', '            "stages_not": state.hub.job_stages(job_id),')],
+        ["6"], "the 200 without its stages"),
     "snapshot without jobs": (
         "backend/app/ws/telemetry.py",
         [('"jobs": list(self.job_status.values())[-8:]}', '"jobs": []}')],
         ["5"], "a reconnecting socket gets no job records"),
+    "504 names the terminal event": (
+        "backend/app/main.py",
+        [('(state.hub.job_stages(job_id) or [None])[-1] or (state.hub.job_progress(job_id)', '(state.hub.job_progress(job_id)')],
+        ["2c"], "the 504 reads '(last stage: job_failed)' again (the hub's last event, not the last named stage)"),
     "reject keeps the claim": (
         "backend/app/main.py",
         [('kind in ("job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"):',
@@ -242,7 +254,7 @@ class Harness:
             if cmd.get("cmd") == "probe_vram":
                 self.emit({"event": "vram_probe_reply", "probe_id": cmd.get("probe_id"), "vram_dedicated_mb": 100.0,
                            "vram_dedicated_os_mb": 300.0, "vram_dedicated_os_sampled": True})
-            elif cmd.get("cmd") == "generate":
+            elif cmd.get("cmd") in ("generate", "enhance_prompt"):
                 self.script(self, cmd)
 
     def emit(self, evt: dict) -> None:
@@ -290,6 +302,22 @@ class Harness:
                 return exc.code, json.loads(raw or b"{}")
             except ValueError:
                 return exc.code, {"raw": raw[:200].decode("utf-8", "replace")}
+
+    def http_bounded(self, method: str, path: str, body: dict | None, seconds: float) -> tuple[int, dict, float]:
+        """One call with its own deadline: (status, body, seconds taken). A call that outlives it reads (0, {}, seconds)."""
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url(path), data=data, method=method, headers={"Content-Type": "application/json"})
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=seconds) as r:
+                return r.status, json.loads(r.read() or b"{}"), time.time() - t0
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read() or b"{}"), time.time() - t0
+            except ValueError:
+                return exc.code, {}, time.time() - t0
+        except Exception:
+            return 0, {}, time.time() - t0
 
     def generate(self) -> tuple[int, dict]:
         return self.http("POST", "/api/v1/generate", {"model_id": NATIVE_ID, "prompt": "p", "resolution": "640x384", "frames": 17})
@@ -420,6 +448,40 @@ def case_2b(h: Harness) -> None:
     pin("2b", "a plain exit code 1 reads 'exit code 1' with no hex", "(exit code 1)" in str((r["failed"] or {}).get("error")), str((r["failed"] or {}).get("error")))
 
 
+def case_2c(h: Harness) -> None:
+    """The worker process dies while a Prompt+ call is waiting on it: the waiter must be released by the death, not by the 90 s idle bound."""
+    h.reset()
+    pid = h.state.proc.pid
+    LOAD = "Prompt+: loading prompt enhancer"
+
+    def script(hh: Harness, cmd: dict) -> None:
+        hh.emit({"event": "stage_changed", "job_id": cmd["job_id"], "stage": LOAD})
+        time.sleep(0.3)                                      # the load is under way; then the process is gone
+        hh.state.proc.exitcode = 3221225477
+        hh.state.proc.alive = False
+
+    h.script = script
+    watch = h.on_loop(lambda: asyncio.get_running_loop().create_task(h.state.watch_worker()))
+    status, body, took = h.http_bounded("POST", "/api/v1/prompt/enhance", {"prompt": "a lighthouse", "mode": "text"}, 12.0)
+    h.loop.call_soon_threadsafe(watch.cancel)
+    detail = str(body.get("detail"))
+    job_id = next((k for k in h.state.hub.job_status if "enh_" in k), None)
+    code, record = h.http("GET", f"/api/v1/jobs/{job_id}") if job_id else (0, {})
+    health = h.http("GET", "/api/v1/system/health")[1]
+    pin("2c", "the waiter is released by the death: the call answers within 8 s (the idle bound is 90 s; a call still waiting at 12 s reads status 0)",
+        status != 0 and took < 8.0, f"status={status} after {took:.1f} s")
+    pin("2c", "it answers 504 'Prompt enhancement did not finish' with the worker's own words, exit code in decimal and hex",
+        status == 504 and detail.startswith("Prompt enhancement did not finish: engine worker process exited")
+        and "exit code 3221225477 (0xC0000005)" in detail, detail)
+    pin("2c", "Z-463: the 504 names the last stage the job named (the load), not the terminal event: '(last stage: Prompt+: loading prompt enhancer)'",
+        detail.endswith(f"(last stage: {LOAD})") and "job_failed" not in detail, detail)
+    pin("2c", "the claim and the waiting future are released, so the next Prompt+ or generate is not refused as 'a job is already running'",
+        h.state.active_job_id is None and not h.state.pending_enhancements, f"claim={h.state.active_job_id} pending={list(h.state.pending_enhancements)}")
+    pin("2c", "the Prompt+ job's own record says failed with the same words, durable, and health reads degraded with the dead pid",
+        record.get("status") == "failed" and "0xC0000005" in str(record.get("error")) and (h.durable(job_id) or {}).get("status") == "failed"
+        and health.get("status") == "degraded" and health.get("worker_pid") == pid, f"{code} {record.get('status')} health={health.get('status')}")
+
+
 def case_3(h: Harness) -> None:
     """The gateway restarts with a job running: the hub's in-memory state is gone, the durable records stay."""
     h.reset()
@@ -529,7 +591,42 @@ def case_5(h: Harness) -> None:
             mid is not None and any(k in mid for k in ("step", "progress", "total_steps")), f"snapshot record keys {sorted(mid or {})}")
 
 
-CASES = {"1": case_1, "2": case_2, "2b": case_2b, "3": case_3, "4": case_4, "5": case_5}
+def case_6(h: Harness) -> None:
+    """Z-463: a cold Prompt+ call (not one of the five failures: the words its wait is made of), through the real endpoint and a real socket."""
+    h.reset()
+    LOAD = "Prompt+: loading prompt enhancer"
+
+    def script(hh: Harness, cmd: dict) -> None:
+        jid = cmd["job_id"]
+        hh.emit({"event": "stage_changed", "job_id": jid, "stage": LOAD})
+        hh.emit({"event": "stage_changed", "job_id": jid, "heartbeat": True, "stage": f"{LOAD} (still working, 10 s)"})
+        hh.emit({"event": "step_progress", "job_id": jid, "step": 1, "total_steps": 40, "unit": "tokens", "stage": "Prompt+: writing"})
+        hh.emit({"event": "job_completed", "job_id": jid, "result": {"text": "a rewritten prompt", "seconds": 3.0}})
+
+    h.script = script
+    live = h.ws()
+    h.drain(live, 0.3)
+    status, body = h.http("POST", "/api/v1/prompt/enhance", {"prompt": "a lighthouse", "mode": "text"})
+    frames = h.drain(live, 1.0)
+    live.close()
+    kinds = [f.get("event") for f in frames if f.get("job_id") == body.get("job_id")]
+    pin("6", "the socket carries the call's own words in order: the id announcement, the load, its beat, then the token step",
+        kinds == ["enhance_started", "stage_changed", "stage_changed", "step_progress", "job_completed"], str(kinds))
+    pin("6", "the 200 carries the enhanced prompt and `stages` names the load after tokens ran; `last_stage` is still the last one",
+        status == 200 and body.get("enhanced_prompt") == "a rewritten prompt"
+        and body.get("stages") == ["queued", LOAD, "Prompt+: writing"], f"{status} {body.get('stages')}")
+    pin("6", "`last_stage` on a 200 reads 'job_completed': the hub's last event for the job is the terminal one, which names no stage and falls back to "
+        "its own name (so `last_stage` never could name the load on a success; `stages` can). Pinned so the day it changes is a decision",
+        body.get("last_stage") == "job_completed", f"last_stage={body.get('last_stage')!r}")
+    late = h.ws()
+    got = h.drain(late, 0.6)
+    late.close()
+    snapshot = (events_of(got, "snapshot") or [{}])[0]
+    pin("6", "a socket that connects after the call gets a snapshot and no replayed stage (no stale stage reaches a late client)",
+        bool(snapshot) and not events_of(got, "stage_changed") and not events_of(got, "enhance_started"), f"late events {[g.get('event') for g in got]}")
+
+
+CASES = {"1": case_1, "2": case_2, "2b": case_2b, "2c": case_2c, "3": case_3, "4": case_4, "5": case_5, "6": case_6}
 
 
 def run_cases(mutant: str | None) -> int:
