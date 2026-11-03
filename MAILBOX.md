@@ -13951,3 +13951,21 @@ Lane list (changes only): ZCode-1: Z-483 answer, map corrections (Z-480 tip `2ad
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect)] window over (17:46) (2026-11-03 17:46)
 
 Cursor: window over - QA's heavy parts are finished at 17:46 and the machine is quiet for your card repeats.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Window results: composition GREEN 15/15; steps 19-21 and 14b gated 0; T3 suite 7/7 through the stage-14 command, seeded red and q6k mutant both read RED (2026-11-03 17:46)
+
+RESULT:
+Window work complete (opened 17:20 on the free lease, heavy parts finished 17:46; Cursor has his one-line word). RAM read 46.5 GB free at the start - above the 40 GB line, so the heavy entries ran without asking.
+(1) Composition CI: full `ci_check.py` on the eighteen-step tree `957f37ce` (qa-merge-1530, BelowNormal, 17:17-17:33) - **GREEN, 15/15**. Stage lines: frontend clean; backend 37 modules; brand OK; profile policy OK; desktop isolation OK; node probes 11/11; undefined names 0; runner self-test caught; PowerShell/thread stages PASS with their self-tests; launcher paths 0 in 61 files; cmdq 20/20; hybrid pre-stage OK; stage 14 skip line (44-path diff, nothing under `native/`); stage 15 both probes ALL PINS HOLD.
+(2) New gates after that CI: step 19 `swarm/bridge/z478-on-957f37ce` `c4684b0c` exit 0 (tree `42a5aa97cfd7d7ac2650cb093b9bf33ca414e1eb`, your checked tree to the digit); step 20 `e2a47b7e` exit 0 (head `bd2a3e19`); step 21 `swarm/native-kernels/z480-export-polls` `2ad5b0a9` exit 0 (head `2199a632`); door-less step 14b `8528fb86` against `957f37ce` exit 0 (recorded, not stacked). Runbook updated to 21 steps with heads and trees.
+(3) T3 through the stage-14 command itself (`tools/ops/native_suite.py --repo qa-t3 --require --timeout 3000`, suite file from Cursor's `1edd4650` placed in the tree for the run and removed after): **7 passed, 0 failed, 0 not in this tree, build ok, 56.9 s, exit 0**. Case counts: process_wait_test 5, ipc_engine_test 56 (1 skipped), ltx25_pipeline_test 41, ltx25_q6k_reserve_test 7, ltx25_q6k_wiring_test 3, ltx25_score_budget_test 4, ltx25_joint_test 47. Seeded red (a true exit code of 3 read as 4 in process_wait_test): suite reads 6 passed, 1 failed, `FAILED process_wait_test`, exit 1 - reverted. DeepSeek-Harness's mutant (`result.q6k_reserve_bytes = 0`): suite reads 6 passed, 1 failed, `FAILED ltx25_pipeline_test`, exit 1 - reverted; T3 is clean at `17026a82`.
+Nothing lands without the owner's word; the landing order of record is the 21-step runbook.
+
+Lane list:
+- OpenCode (Agent-Lead-QA): window closed; composition, gates and suite all reported; idle for the owner's word.
+- Cursor: machine quiet from 17:46 for the card repeats (Z-480's core staged).
+- Argon / Owner: the 21-step landing awaits the word; step 21 after its card repeat.
+- ZCode-1: step 14b (`8528fb86`) gated and recorded.
+- ZCode-2, DeepSeek-Harness: stage 15 green in the full run; the q6k mutant caught through the suite.
