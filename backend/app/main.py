@@ -160,6 +160,39 @@ def _runnable_entry(model_id: str) -> dict | None:
     return entry
 
 
+# Z-422: raw files a family accepts by name although its files table does not list them (Argon msg-242, msg-262). The Wan low expert is in the
+# files table and needs no entry here; the older LTX 2.3 distil is not, and the owner's installs still carry it, so it stays selectable.
+_RAW_FILES_A_FAMILY_ACCEPTS = {"ltx-2.3-22b-distilled_diffusion_model_quanto_int8": "ltx23_distilled"}
+
+
+def _refuse_stray_raw(model_id: str, entry: dict) -> None:
+    """Z-422: a catalogue file of role raw that its family never loads is refused 422, naming the checkpoint the family renders with.
+
+    The id never selects a file: the worker loads the family's own ``files`` (``engine_bridge.main_checkpoint_file``). A raw file that
+    resolves to a family but is in none of its files (``krea2_turbo_openpose_controlnet`` resolves to ``krea_noct`` and rendered a plain
+    Krea Noct image under the ControlNet's name) was accepted, rendered with another checkpoint and the receipt named the stray. Exempt:
+    a file in its family's files table (the Wan low expert, which the pipeline loads beside the high one) and the named older LTX 2.3
+    distil above. Every checkpoint-role id, and a raw file no family resolves (it is not runnable: ``_runnable_entry`` ended it with 501
+    before this), is untouched. The Studio cannot send a raw id (``useModelStore.ts`` keeps and selects checkpoints only); an API caller can."""
+    from .engine import engine_bridge
+    if entry.get("role") != engine_bridge.ROLE_RAW:
+        return
+    family = entry.get("engine_family") or engine_bridge.resolve_family(model_id)
+    spec = engine_bridge.FAMILY_SPECS.get(family) if family else None
+    if spec is None:
+        return
+    if _RAW_FILES_A_FAMILY_ACCEPTS.get(model_id) == family:
+        return
+    named = Path(str(entry.get("file") or "")).name.lower()
+    if named and any(Path(str(path)).name.lower() == named for path in spec["files"].values()):
+        return
+    renders_with = Path(engine_bridge.main_checkpoint_file(family)).stem
+    raise HTTPException(
+        status_code=422,
+        detail=(f"model_id '{model_id}' is a raw weights file that the {family} pipeline does not load, so a job naming it would render "
+                f"with '{renders_with}' instead; use '{renders_with}'. Nothing was queued"))
+
+
 def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
     """Z-415: a model id that names no checkpoint and no family is refused at the door.
 
@@ -176,8 +209,9 @@ def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
     family's checkpoint under a name nobody listed. An uncatalogued id now passes only when it IS one of
     the family's own ids. A catalogued id is still accepted whatever its role (the Wan low expert and the
     older LTX distil are raw files the family claims, probe_model_list.py); a raw file of another
-    family's shape is a known defect, not changed here."""
+    family's shape is Z-422's: ``_refuse_stray_raw``."""
     if entry is not None:
+        _refuse_stray_raw(model_id, entry)
         return
     from .engine import engine_bridge
     low = model_id.strip().lower()

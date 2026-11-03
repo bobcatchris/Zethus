@@ -12,8 +12,8 @@ What this proves (hygiene only: the gateway's door, a stand-in worker handshake,
      not list but IS one of the family's own ids (Z-419: exact, not a substring; a family key is no id)
   C2 Z-419: an id that merely contains a family id (`<id>_typo`, `x_<id>`) is refused 422 naming the id: the
      worker would have rendered the family's checkpoint under a name that is no model; a catalogue file of
-     role raw stays accepted (the Wan low expert, the older LTX distil: probe_model_list.py), a known defect
-     for the verdict, not changed here
+     role raw that its family loads stays accepted (the Wan low expert, the older LTX distil: probe_model_list.py);
+     one it does not load is Z-422's refusal (probe_raw_stray_refusal.py)
   D  parity: over a table of ids the door lets through exactly the catalogue's checkpoints and the exact
      family ids
   E  three mutants turn it red: the refusal removed (A would fail), the refusal that forgets the family
@@ -57,7 +57,9 @@ def main() -> int:
              "engine_family": None, "role": "checkpoint"}
     family_token = next(iter(engine_bridge.FAMILY_SPECS.values()))["matches"][0]
     raw_id = f"{family_token}_raw_part"                     # a file the family table claims, role raw
-    raw_entry = {"model_id": raw_id, "runnable": True, "kind": "video", "engine_family": None, "role": "raw"}
+    first_spec = next(iter(engine_bridge.FAMILY_SPECS.values()))
+    claimed_file = Path(next(iter(first_spec["files"].values()))).name         # Z-422: a raw file is accepted only when its family loads it
+    raw_entry = {"model_id": raw_id, "file": claimed_file, "runnable": True, "kind": "video", "engine_family": None, "role": "raw"}
     # the worktree has no ckpts: the catalogue is a fixture, the worker handshake a stand-in
     gateway._discover_models = lambda: [entry, raw_entry]
     state.cmd_q = queue.Queue()
@@ -126,7 +128,7 @@ def main() -> int:
               typo.status_code == 422 and suffixed_id in typo.text and prefixed.status_code == 422
               and state.cmd_q.empty(), f"{typo.status_code} / {prefixed.status_code} queued={state.cmd_q.qsize()}")
         raw = post(raw_id)
-        check(f"{label}C2. a catalogue file of role raw is accepted as before (queued, known defect)",
+        check(f"{label}C2. a catalogue file of role raw that its family loads is accepted as before (queued)",
               raw.status_code == 200 and not state.cmd_q.empty(), f"{raw.status_code} {raw.text[:120]}")
         while not state.cmd_q.empty():
             state.cmd_q.get_nowait()
