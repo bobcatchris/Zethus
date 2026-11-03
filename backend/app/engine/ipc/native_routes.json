@@ -29,6 +29,19 @@
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
     },
     {
+      "family": "ltx25_distilled",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "accepts": {"kind": "two_stage", "adapters": false},
+      "qualification": "e2e_verified",
+      "max_stage2_tokens": 6656,
+      "ceiling_reason": "the longest clip the cell's gateway session qualified: 121 frames at 832x512 is 6,656 stage-2 tokens (65 frames is 3,744). Nothing above it has run on this card, so a longer clip runs on the Python worker until it is qualified; this is an unqualified range, not a measured failure",
+      "reason": "LTX 2.5 distilled on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, linux_cell_check 132 checks and 0 failed; 65 and 121 frame jobs byte-identical across jobs and to the direct-drive reference, cancel at denoise step 3 in 41.7 ms against the 250 ms bound, dedicated peaks 8,960 and 9,388 MB under the 13,458 MB cap (receipt 20261103-164938_nvtp1_linux_cell_check_pass.json; claim native/qualification/ltx25_distilled_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no adapters"
+    },
+    {
       "family": "ltx25_uncensored",
       "capability_cell": "windows+gfx1100",
       "mode": "hybrid",

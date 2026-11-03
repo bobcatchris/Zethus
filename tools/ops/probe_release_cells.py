@@ -5,6 +5,14 @@ family x quant x attention combinations inside it (Z-250 to Z-253). Everything e
 claimed*, and this probe exists so that "not claimed" is a stated list rather than an
 inference a reader has to draw from what happens to be on disk.
 
+A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the cell, the family
+and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
+edit. The probe refuses an added claim whose qualification file names no receipt. The one added
+claim so far is `ltx25_distilled` on `linux+sm120+single` (the NVIDIA TP1 lane, RTX 5070 Ti, CUDA);
+it is e2e_verified and nothing more, and the release owner ratifies the row (the wording of the
+matrix is his; the entry is this file's). To withdraw it: delete the entry here and the route
+entry and claim file it names, or set the claim file's state to build_verified.
+
 Two jobs, in this order:
 
 1. **Pin the claim.** No production route entry and no qualification file may name a cell
@@ -54,7 +62,7 @@ except Exception as exc:                                              # noqa: BL
 # The single cell this release claims (Z-250 to Z-253 all sit inside it).
 CLAIMED_CELL = "windows+gfx1100"
 
-# The routes the release claims, with what each is claimed to run. A family missing from here is
+# The routes the release claims on CLAIMED_CELL, with what each is claimed to run. A family missing from here is
 # unclaimed by definition; a family present here but in the route table with another quant or
 # attention is a mismatch the probe reports rather than assumes.
 CLAIMED_ROUTES = {
@@ -64,6 +72,20 @@ CLAIMED_ROUTES = {
     "h3_fasth3_omni": "int8_convrot transformer, VSA attention (Z-253)",
 }
 
+# Cells promoted since, each with the families claimed on it and what the claim is (and is not). A row here is
+# the decision; the route entry and the qualification file are the evidence it names, and check() holds all three
+# to one another.
+ADDED_CLAIMS: dict[str, dict[str, str]] = {
+    "linux+sm120+single": {
+        "ltx25_distilled": "int8_convrot transformer, dense attention, hybrid (text encoder in the worker), e2e_verified only: "
+                           "clips up to 6,656 stage-2 tokens, no adapters, no memory_verified (Linux has no shared-GPU-memory "
+                           "counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261103-164938_nvtp1_linux_cell_check_pass.json",
+    },
+}
+
+# Every cell the tree claims and the families claimed on each.
+CLAIMS: dict[str, dict[str, str]] = {CLAIMED_CELL: CLAIMED_ROUTES, **ADDED_CLAIMS}
+
 # The one diagnostic route, exempt by id. Never consulted for production (Z-072).
 DIAGNOSTIC_ROUTE_IDS = {"mock-differential-v1"}
 
@@ -72,8 +94,7 @@ UNCLAIMED_CELLS: list[tuple[str, str, str]] = [
     ("linux+gfx1100", "not claimed", "no receipts on this release: every card run behind Z-250 to Z-253 is Windows"),
     ("windows+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
     ("linux+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
-    ("windows+sm120+single", "not claimed", "no receipts: nothing in the release ran on an sm120 part"),
-    ("linux+sm120+single", "not claimed", "no receipts: nothing in the release ran on an sm120 part"),
+    ("windows+sm120+single", "not claimed", "no receipts: nothing ran on an sm120 part under Windows; the one sm120 claim is the Linux cell above"),
     ("linux+sm120+tp2", "deferred", "Z-192: two-card tensor parallel, last in the order, honest debt until a second GPU arrives"),
 ]
 
@@ -127,27 +148,31 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     production = routes_doc.get("routes") or []
     diagnostics = routes_doc.get("diagnostic_routes") or []
 
-    # 1. No production route may name another cell.
+    # 1. No production route may name a cell that is not claimed, or a family the cell does not claim.
     for route in production:
         family = route.get("family", "<no family>")
         cell = route.get("capability_cell")
         if cell is None:
             problems.append(f"route {family} names no capability_cell (the claim cannot be checked)")
-        elif cell != CLAIMED_CELL:
+        elif cell not in CLAIMS:
             problems.append(
-                f"route {family} is promoted on {cell!r}, outside the claimed {CLAIMED_CELL!r}: "
-                "this release claims one cell, so a promotion needs a row and a receipts file first"
+                f"route {family} is promoted on {cell!r}, outside the claimed cells {sorted(CLAIMS)}: "
+                "a promotion needs a row (an ADDED_CLAIMS entry) and a receipts file first"
             )
+        elif family not in CLAIMS[cell]:
+            problems.append(f"route {family} is promoted on {cell!r}, which does not claim that family")
 
-    # 2. No qualification file may name another cell.
+    # 2. No qualification file may name a cell that is not claimed, or a family the cell does not claim.
     for name, doc in qualifications:
         cell = doc.get("cell")
         if cell is None:
             problems.append(f"qualification {name} names no cell")
-        elif cell != CLAIMED_CELL:
+        elif cell not in CLAIMS:
             problems.append(
-                f"qualification {name} qualifies {cell!r}, outside the claimed {CLAIMED_CELL!r}"
+                f"qualification {name} qualifies {cell!r}, outside the claimed cells {sorted(CLAIMS)}"
             )
+        elif doc.get("family") not in CLAIMS[cell]:
+            problems.append(f"qualification {name} qualifies {doc.get('family')!r} on {cell!r}, which does not claim that family")
         if doc.get("family") is None:
             problems.append(f"qualification {name} names no family")
 
@@ -165,18 +190,27 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
         if route.get("capability_cell") == "*":
             problems.append(f"route {route.get('family')!r} claims every cell ('*') - no release claims all cells")
 
-    # 4. The route table's families are exactly the claimed ones: a new family forces a row.
-    families = {route.get("family") for route in production}
-    missing = sorted(set(CLAIMED_ROUTES) - families)
-    extra = sorted(families - set(CLAIMED_ROUTES))
-    if missing:
-        problems.append(f"claimed families with no route entry: {missing}")
-    if extra:
-        problems.append(f"route entries the release does not claim: {extra} (write the row, then the claim)")
+    # 4. On every claimed cell the route table's families are exactly the claimed ones: a new family forces a row.
+    for cell, claimed in CLAIMS.items():
+        families = {route.get("family") for route in production if route.get("capability_cell") == cell}
+        missing = sorted(set(claimed) - families)
+        extra = sorted(families - set(claimed))
+        if missing:
+            problems.append(f"claimed families with no route entry on {cell}: {missing}")
+        if extra:
+            problems.append(f"route entries the release does not claim on {cell}: {extra} (write the row, then the claim)")
+    # An added claim carries its receipts: a qualification file for the family on that cell, naming at least one.
+    for cell, claimed in ADDED_CLAIMS.items():
+        for family in claimed:
+            docs = [doc for _, doc in qualifications if doc.get("family") == family and doc.get("cell") == cell]
+            if not docs:
+                problems.append(f"{family} is claimed on {cell} with no qualification file naming that cell")
+            elif not any(doc.get("receipts") for doc in docs):
+                problems.append(f"{family} is claimed on {cell} and its qualification file cites no receipt")
 
     # 5. The unclaimed lists say something: a status and a reason of real length, and no overlap with the claim.
     for cell, status, reason in UNCLAIMED_CELLS:
-        if cell == CLAIMED_CELL:
+        if cell in CLAIMS:
             problems.append(f"unclaimed list repeats the claimed cell {cell!r}")
         if status not in ("not claimed", "deferred"):
             problems.append(f"unclaimed cell {cell!r} has status {status!r} (expected 'not claimed' or 'deferred')")
@@ -201,14 +235,14 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     #    claim; the state is read off the file. A route ahead of its file is a promotion with
     #    no receipt behind it, which is the same failure as a promotion on an unclaimed cell -
     #    silence doing the work of evidence - one step further in.
-    evidence = {doc.get("family"): doc.get("state") for _, doc in qualifications}
+    evidence = {(doc.get("family"), doc.get("cell")): doc.get("state") for _, doc in qualifications}
     for route in production:
         family = route.get("family")
         state = route.get("qualification")
         if state not in LADDER:
             problems.append(f"route {family} claims {state!r}, which is not on the qualification ladder")
             continue
-        file_state = evidence.get(family)
+        file_state = evidence.get((family, route.get("capability_cell")))
         if file_state is None:
             continue  # a family with no qualification file is reported by the route-table checks
         if file_state not in LADDER:
@@ -228,6 +262,10 @@ def report(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> None:
     print(f"cell: {CLAIMED_CELL} (hybrid routes)")
     for family, what in CLAIMED_ROUTES.items():
         print(f"  {family:22s} {what}")
+    for cell, claimed in ADDED_CLAIMS.items():
+        print(f"cell: {cell} (hybrid routes, added claim)")
+        for family, what in claimed.items():
+            print(f"  {family:22s} {what}")
     print(f"qualification files: {', '.join(name for name, _ in qualifications) or '(none)'}")
 
     print("\n== not claimed: capability cells ==")
@@ -282,6 +320,22 @@ def self_test() -> int:
     dropped["routes"] = [r for r in dropped["routes"] if r.get("family") != "h3_fl2va"]
     expect("a claimed family with no route entry goes red", check(dropped, quals), "no route entry")
 
+    # The added claim: a route on its cell for a family the cell does not claim, its route dropped, its receipts file dropped.
+    other_family = json.loads(json.dumps(base))
+    other_family["routes"].append({"family": "h3_fl2va", "capability_cell": next(iter(ADDED_CLAIMS))})
+    expect("a family the added cell does not claim goes red", check(other_family, quals), "does not claim")
+
+    added_cell = next(iter(ADDED_CLAIMS))
+    no_added_route = json.loads(json.dumps(base))
+    no_added_route["routes"] = [r for r in no_added_route["routes"] if r.get("capability_cell") != added_cell]
+    expect("an added claim with no route entry goes red", check(no_added_route, quals), "no route entry")
+
+    no_added_file = [(name, doc) for name, doc in quals if doc.get("cell") != added_cell]
+    expect("an added claim with no qualification file goes red", check(base, no_added_file), "no qualification file")
+
+    no_receipts = [(name, {**doc, "receipts": []}) if doc.get("cell") == added_cell else (name, doc) for name, doc in quals]
+    expect("an added claim whose file cites no receipt goes red", check(base, no_receipts), "cites no receipt")
+
     # The state half: the route may not be ahead of the file that carries its evidence.
     over = json.loads(json.dumps(base))
     for route in over["routes"]:
@@ -309,7 +363,7 @@ def main() -> int:
     if problems:
         print(f"\nFAIL  probe_release_cells: {len(problems)} problem(s)")
         return 1
-    print("PASS  probe_release_cells: every route and qualification sits inside windows+gfx1100, "
+    print(f"PASS  probe_release_cells: every route and qualification sits inside the claimed cells ({', '.join(sorted(CLAIMS))}), "
           f"and {len(UNCLAIMED_CELLS)} cells + {len(UNCLAIMED_ROUTES)} route families are named as unclaimed")
     return 0
 
