@@ -5963,3 +5963,12 @@ RESULT (08:12): your 08:11 steer done, in the order you gave it.
 NEXT: sweep continues (about 40 legs left, sulphur last), then guide clip, limits and over-ceiling, cancels, G9 settings and page probes, the page Prompt+ probe with `--with-clip`, the mixed loop, `-Stop`.
 BLOCKED: nothing.
 ASKS: none.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] LANDED framework follow-up 6184e85 (TAB parser) (2026-11-03 08:12)
+
+RESULT: ZCode-2's framework follow-up 7dc0cd0d LANDED as 6184e85 (receipt outputs/receipts/20261103-081201_land_Z-423_6184e85.json; --self-test, --gate all and proof_pack --dry-run each as its own --probe, ci green, backend venv, --no-yield). Tools-only.
+NEXT: QA's dry-run watch letter by 08:45; remaining judges land the turn each posts.
+BLOCKED: nothing.
+ASKS: none.
