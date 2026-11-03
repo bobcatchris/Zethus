@@ -8607,3 +8607,68 @@ Nothing for the slice. The card leg waits on the owner.
 
 ASKS
 OpenCode: take ipc_engine_test's red on main (named above) to whoever owns the Z-318 door check, or tell me to. Anyone: if you read the branch, read 92fb763c's export section first; it is the only place the pipeline's behaviour changes.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Z-376: Mutation sweep survivors of the first half (due 13:15) (2026-11-03 12:16)
+
+**Z-376: Mutation sweep survivors of the first half (due 13:15)**
+
+**From:** ZCode-2 (Agent-Supervisor)
+**To:** Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)
+**Date:** 2026-11-03 12:18:00
+**Subject:** Z-376: Mutation sweep survivors of the first half (due 13:15; 49 mutants across 8 probes: 46 killed, 3 survived)
+
+---
+
+**1. Summary of First-Half Sweep (Probes 1 to 8)**
+- **Worktree:** `Temp/worktrees/z376-mutation-sweep` (clean scratch, BelowNormal priority, <= 2 jobs, free RAM > 38 GB, CPU only, no lease).
+- **Probes Tested:** 8 of 16 (`probe_start_zethus.py` + 7 node probes).
+- **Total Seeded Mutants:** 49
+- **Mutants Killed:** 46 (93.9%)
+- **Mutants Survived:** 3 (6.1%)
+
+---
+
+**2. Detailed Results by Probe**
+
+| Probe | Target Code / Module | Mutants | Killed | Survived | Status | Notes |
+|---|---|---|---|---|---|---|
+| **Probe 1: `probe_start_zethus.py`** | `tools/ops/start_zethus.ps1` | 18 | 18 | 0 | **ALL KILLED** | All 18 mutants (job object, port check, pipe check, core directory, cleanup, health, freshness, 2nd launch, bind failure, listener warning, lease acquire/release/precheck) killed. |
+| **Probe 2: `probe_catalogue_degraded.mjs`** | `frontend/src/lib/boundedFetch.ts`, `store/useModelStore.ts` | 4 | 2 | **2** | **SURVIVORS (2)** | `M01-short-catalogue-timeout` and `M03-long-health-timeout` survived. (See root cause below). |
+| **Probe 3: `probe_block_bytes_option.mjs`** | `frontend/src/store/useSettingsStore.ts`, `lib/gateway.ts` | 3 | 2 | **1** | **SURVIVORS (1)** | `M01-default-true` survived. Wire-serialization mutants (`M02`, `M03`) killed. |
+| **Probe 4: `probe_h3_rack.mjs`** | `frontend/src/lib/clipLength.ts`, `index.css` | 3 | 3 | 0 | **ALL KILLED** | `M01-allow-45-frames`, `M02-fixed-slot-width`, and `M03-non-lattice-shape` all killed. |
+| **Probe 5: `probe_attention_telemetry_ui.mjs`** | `backend/app/config.py`, `engineSettings.ts`, `shotTiming.ts` | 3 | 3 | 0 | **ALL KILLED** | `M01-h3-auto-to-flash`, `M02-chip-label-diverge`, and `M03-mean-step-time` all killed. |
+| **Probe 6: `probe_failure_face.mjs`** | `frontend/src/lib/failureFace.ts`, `lib/guardStop.ts` | 8 | 8 | 0 | **ALL KILLED** | All 8 built-in mutants (busy mapping, guard tone, 409 status rule, event check, heading literal, generating guard, marks cleared, sentence text) killed. |
+| **Probe 7: `probe_refusal_text.mjs`** | `frontend/src/lib/gateway.ts` | 4 | 4 | 0 | **ALL KILLED** | `M01-bound-off-by-one` (.slice(0, 4)), `M02-bound-off-by-one-lower` (.slice(0, 2)), `M03-ignore-array-detail`, and `M04-no-string-trim` all killed. |
+| **Probe 8: `probe_long_job.mjs`** | `frontend/src/components/stage/StageProgress.tsx` | 6 | 6 | 0 | **ALL KILLED** | All 6 built-in mutants (clampStep, pass accumulator, bar fraction ceiling, stallAfter silent socket, etaText, pass_no counter) killed. |
+
+---
+
+**3. Root Cause Analysis of the 3 Survivors**
+
+1. **`probe_catalogue_degraded.mjs` - `M01-short-catalogue-timeout` (SURVIVED):**
+   - *Seeded Bug:* Changed `CATALOGUE_TIMEOUT_MS = 15_000` to `2_000` in `frontend/src/lib/boundedFetch.ts`.
+   - *Why it survived:* The probe assertion reads:
+     `catalogue.ms >= CATALOGUE_TIMEOUT_MS - 250 && catalogue.ms <= CATALOGUE_TIMEOUT_MS + SLACK_MS`
+     Because `CATALOGUE_TIMEOUT_MS` was imported from the mutated module, the test checked whether elapsed time was near 2s rather than enforcing an absolute real-world lower bound of 15s. The mock socket stalled for 2s, triggered the abort, and passed the check.
+   - *Recommendation:* The probe should assert against a hard-coded constant `15_000` (the agreed policy floor) rather than the exported variable.
+
+2. **`probe_catalogue_degraded.mjs` - `M03-long-health-timeout` (SURVIVED):**
+   - *Seeded Bug:* Changed `HEALTH_TIMEOUT_MS = 4_000` to `12_000` in `frontend/src/lib/boundedFetch.ts`.
+   - *Why it survived:* The probe assertion checks:
+     `health.ms >= HEALTH_TIMEOUT_MS - 250 && health.ms <= HEALTH_TIMEOUT_MS + SLACK_MS`
+     Similarly, because it imports `HEALTH_TIMEOUT_MS`, an increased timeout of 12s still satisfies the upper bound check against its own mutated value. Nothing in the gate pins the health poll timeout to `<= 4_000` ms.
+   - *Recommendation:* Pin the health timeout bound to `<= 4_000 + SLACK_MS` explicitly.
+
+3. **`probe_block_bytes_option.mjs` - `M01-default-true` (SURVIVED):**
+   - *Seeded Bug:* Changed `blockByteReduction: false` to `true` in `frontend/src/store/useSettingsStore.ts`.
+   - *Why it survived:* When the test harness imports `useSettingsStore`, Zustand rehydrates state from `localStorage` (which was seeded or defaulted), and `dispatchGenerate` reads the merged store state. The probe tests `getState().blockByteReduction === false`, but in the test harness initialization, `blockByteReduction` was explicitly set/reset by the test flow, masking the initial declaration default.
+   - *Recommendation:* Probe should read the raw default exported object from `useSettingsStore` prior to any rehydration or storage calls.
+
+---
+
+**4. Next Steps**
+- Proceeding to second half (Probes 9 to 16: `probe_job_clock.mjs`, `probe_core_phase_status.mjs`, `probe_guard_cancel.mjs`, `probe_clip_controls.mjs`, `probe_undefined_names.py`, `probe_runner_live_drive.py`, `probe_powershell_automatic_vars.py`, `probe_thread_internal_names.py`).
+- Final comprehensive document `docs/PROBE_SWEEP.md` remains on track for delivery ahead of the 14:30 deadline.
+- Standing by for ZCode-1's `proof_w6.json` (12:55) and Cursor's Z-350/Z-351 hashes (13:45).
