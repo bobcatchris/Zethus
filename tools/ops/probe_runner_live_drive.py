@@ -55,6 +55,40 @@ CANCEL_TAIL = [
 RESULTS: list[tuple[str, bool, str]] = []
 
 
+
+def keep_or_drop(files, ok: bool) -> list[str]:
+    """Z-379: a receipt from a case that PASSED is scratch; a receipt from a case that FAILED is evidence.
+
+    The 23:40:32 red left a sentence and no file because this probe deleted its receipts whether the case passed or
+    not. A red's receipt is now kept and its path printed, so the next red names its first failing check from the
+    artifact rather than from memory. Returns the kept file names.
+    """
+    kept: list[str] = []
+    for f in files:
+        if ok:
+            f.unlink(missing_ok=True)
+        else:
+            kept.append(str(f))
+    return kept
+
+
+def _check_keep_rule(tmp: Path) -> bool:
+    """The rule's own test: a red keeps its file, a green drops it. Runs on two scratch files, no runner, no card."""
+    red = tmp / "keep_rule_red.json"
+    green = tmp / "keep_rule_green.json"
+    tmp.mkdir(parents=True, exist_ok=True)
+    for f in (red, green):
+        f.write_text("{}", encoding="utf-8")
+    kept = keep_or_drop([red], ok=False)
+    dropped = keep_or_drop([green], ok=True)
+    red_kept = red.exists()
+    green_gone = not green.exists()
+    ok = red_kept and green_gone and kept == [str(red)] and dropped == []
+    print(f"    keep-rule self-check: red kept {red_kept}, green gone {green_gone} (before the scratch is cleared)")
+    red.unlink(missing_ok=True)          # the test's own scratch goes after the check, not before it
+    return ok
+
+
 def check(name: str, ok: bool, detail: str = "") -> None:
     RESULTS.append((name, bool(ok), detail))
     print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
@@ -189,7 +223,13 @@ def drive(runner: Path, tag: str, scenario: str = "complete", extra: tuple = ())
 
 def main() -> int:
     print("Z-339: the runner's run() driven from the repo root on canned events")
+    # Z-379: the keep rule is itself checked first, because everything below depends on a red keeping its evidence
+    check("Z-379: a red's receipt is kept and a green's is dropped (the keep rule)",
+          _check_keep_rule(SCRATCH), "the rule that would have saved the 23:40:32 receipt")
+
+
     # A: the real runner, fresh interpreter, repo root as cwd
+    before = len(RESULTS)
     proc, receipts = drive(RUNNER, "z339live")
     out = proc.stdout + proc.stderr
     check("A: no ModuleNotFoundError on the live path", "ModuleNotFoundError" not in out,
@@ -203,9 +243,10 @@ def main() -> int:
         check("A: the spill check computed the core's judged figure (backend_config() ran)",
               bool(spill) and "the core's judged figure is" in spill[0].get("detail", ""),
               (spill[0].get("detail", "")[:140] if spill else "check absent"))
-        receipts[0].unlink()
+    keep_or_drop(receipts, ok=all(ok for _n, ok, _d in RESULTS[before:]))
 
     # A2: a job that ends in a named error
+    before = len(RESULTS)
     proc, receipts = drive(RUNNER, "z339err", scenario="error")
     check("A2: the receipt exists for the failed job", len(receipts) == 1,
           ", ".join(p.name for p in receipts))
@@ -214,9 +255,10 @@ def main() -> int:
         check("A2: the outcome is the failure and the error is the canned name",
               receipt.get("outcome") == "job_failed" and "Z-339 canned failure" in str(receipt.get("error")),
               f"outcome={receipt.get('outcome')} error={receipt.get('error')}")
-        receipts[0].unlink()
+    keep_or_drop(receipts, ok=all(ok for _n, ok, _d in RESULTS[before:]))
 
     # A3: a job that is cancelled on its first denoise step
+    before = len(RESULTS)
     proc, receipts = drive(RUNNER, "z339can", scenario="cancel", extra=("--cancel-at", "denoising:1"))
     check("A3: the receipt exists for the cancelled job", len(receipts) == 1,
           ", ".join(p.name for p in receipts))
@@ -227,7 +269,7 @@ def main() -> int:
               receipt.get("outcome") == "job_cancelled" and cancel.get("requested") == "denoising:1"
               and cancel.get("seconds_to_terminal_event") is not None,
               f"outcome={receipt.get('outcome')} cancel={ {k: cancel.get(k) for k in ('requested', 'seconds_to_terminal_event')} }")
-        receipts[0].unlink()
+    keep_or_drop(receipts, ok=all(ok for _n, ok, _d in RESULTS[before:]))
 
     # B and C: the two mutants, each in Temp beside an outputs tree of its own
     SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -240,6 +282,7 @@ def main() -> int:
         assert old in src, f"mutant anchor missing from the runner: {old!r}"
         mpath = SCRATCH / f"runner_{name}.py"
         mpath.write_text(src.replace(old, new, 1), encoding="utf-8")
+        before = len(RESULTS)
         proc, receipts = drive(mpath, f"z339{name.replace('-', '')}")
         out = proc.stdout + proc.stderr
         check(f"mutant {name}: dies with the ModuleNotFoundError the live job met",
@@ -247,8 +290,7 @@ def main() -> int:
               out.strip().splitlines()[-1][:160] if out.strip() else "no output")
         check(f"mutant {name}: writes no receipt", not receipts,
               ", ".join(p.name for p in receipts))
-        for p in receipts:
-            p.unlink()
+        keep_or_drop(receipts, ok=all(ok for _n, ok, _d in RESULTS[before:]))
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print(f"self-test: {'all caught' if not failed else 'MISSED: ' + ', '.join(failed)}")
