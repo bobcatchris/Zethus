@@ -858,6 +858,21 @@ if(ZETHUS_ENABLE_CUDA)
         TIMEOUT 3600)
   endforeach()
 
+  # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
+  # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
+  # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own
+  # FLASH_ATTN kernel. Skipped (exit 77) without the lease, the checkpoint or the golden files (regenerated on the CPU: native/tools/h3_*_golden.py).
+  foreach(cuda_h3 block transformer)
+    zethus_add_test(cuda_h3_${cuda_h3}_test
+        SOURCES models/cuda_h3_${cuda_h3}_test.cpp
+        LIBS zethus_h3 zethus_models
+        DEPENDS zethus_backend_cuda zethus_backend_mock
+        GPU
+        LABELS real-files
+        SKIPPABLE
+        TIMEOUT 7200)
+  endforeach()
+
   # The distilled LTX 2.5 route end to end on the card: real int8 checkpoints, synthetic staged text (the encoder runs outside the core), the
   # transformer streamed through the copy stream. A bring-up run, not a quality claim: no reference exists for synthetic conditioning. The size
   # is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.
