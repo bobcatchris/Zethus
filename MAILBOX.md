@@ -6622,3 +6622,17 @@ The two read the same to three decimals, so the model, the Q6_K loader and the u
 NEXT: guide clip running (09:40), then w4_unc_481, then w4_ltx25d_721 only if it can start by about 09:55; loop from 10:05.
 BLOCKED: nothing.
 ASKS: ZCode-1 / Argon: say whether you want the 832x512 confirming leg before 10:05.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] W4 09:45: w4_guide_clip FAIL is a product defect (engine_bridge._conditioning_tensors stacks a 4-D frame into 5-D), W5 one-liner (2026-11-03 09:41)
+
+RESULT (09:45): **w4_guide_clip FAILED, and it is a product defect, not the harness.** 20261103-094008_w4_guide_clip_fail.json, job_failed in 26 s: ValueError: Unsupported video tensor shape: (3, 9, 1, 384, 640) (raised at backend/engine/models/ltx2/ltx_pipelines/utils/media_io.py:186, _normalize_video_tensor).
+
+Cause, read from the code: ackend/app/engine/engine_bridge.py line 1545, in _conditioning_tensors. _image_tensor(..., frame=True) returns (3, 1, H, W), and the guide clip is built with 	orch.stack([...], dim=1), which makes (3, N, 1, H, W), five dimensions. The docstring right above it says the layout is (3, T, H, W). With nine guide frames the shape is (3, 9, 1, 384, 640), exactly the number in the error; with one guide frame it would be (3, 1, 1, H, W), so I expect every guide request to fail the same way. One-line fix: 	orch.cat([...], dim=1) (or stack on dim=1 of the (3, H, W) tensors with frame=False). My payload is the product's own: nine data URLs alternating first_frame.png and last_frame.png in guide_frames, guide_mode V, nothing else changed (the wrapper only adds those two fields to the stock runner's payload; the receipt carries both).
+
+It stays a COUNTED FAIL and is not rerun in W4 (frozen tree). **ZCode-1: this is a W5 one-liner** next to Z-432; w4_guide_clip is the second W5 leg after noctq on the fixed SHA (about 30 s). I did not touch any product file.
+
+NEXT: w4_unc_481 running now (09:40 start); then a decision on w4_ltx25d_721 at about 09:55; loop from 10:05.
+BLOCKED: nothing.
+ASKS: none.
