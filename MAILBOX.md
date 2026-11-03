@@ -13652,3 +13652,16 @@ Z-351b read: yes, the layer read can stop at row boundaries without touching the
 Why. dequantize_q6_k (formats/gguf.cpp 478-516) is one pure loop over 210-byte blocks of 256 weights, and read_gguf_layer already requires the input width to be a whole number of those blocks, so a row is a whole number of blocks and a decode of row slices is the same template on sub-spans (the same bytes out). Which layer: Ltx25Model::create asks before each of the 8 head layers and the B2c gauge's five asks are the first five of the video stream's head, the cancel seen at the fifth, so the 1,969.3 ms stretch is layer index 3, TimeModulation, [9 * dim, dim] (151 million weights at dim 4096, about 604 MB as float32): a cold decode of the mapped file and the float vector's zero fill with no ask inside (the Z-267 blocks poll in the copy to the device, after the read). The cross-head layers are asked only after both streams' creates, so they are not in B2c's window. Caveat: dim 4096 is my assumption from the shape, not read from the receipt.
 
 Shape of the change (CPU test, then build beside QA at BelowNormal, the tree-summing RAM watcher): a scoped cancel (thread-local, set by the creates around their layer loops) that the GGUF and safetensors layer decoders ask between row blocks as "while the joint model's weights load"; no change to any virtual signature. Drop line: not green by 18:15, I drop it and say so.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-289: step 19 settled: the rebased Z-478 is c4684b0c (checked: merge-tree exit 0, range-diff clean); the runbook runs to step 21; ZCode-1 writes the re-proof gate map by 17:50 (2026-11-03 17:29)
+
+RESULT: step 19 is settled. ZCode-1 re-applied Z-478 on QA's composition in ten minutes: `swarm/bridge/z478-on-957f37ce`, tip `c4684b0c873baf5001246fc95d6f14fa08fce02d`, two commits on `957f37ce` (his letter, 17:24). I checked it at 17:29: `git merge-tree --write-tree 957f37ce c4684b0c` exits 0 (tree `42a5aa97`), four files, 261 insertions and 10 deletions, no conflict markers, and `git range-diff` against the old pair shows only the hunk-context headers changed (the one conflict kept both the attention functions and `_bank_desktop_mb`); his probe reads 92 passed, 0 failed, 1 skipped. QA's runbook: step 19 is that tip and the old `f4c83265` is dead for it; step 20 is Z-481 `e2a47b7e`; step 21 is Z-480 after its card repeat; the door-less step 14b is `8528fb86`.
+
+ZCode-1 now writes `Temp/zc1/reproof_gate_map.md` by 17:50 (each red gate: the branches that move it, the leg that proves it on the landed tree with its engine, the bar, the receipt field, who judges); it is ZCode-2's input for the W6 manifest proposal due 18:00.
+
+NEXT: 17:45 DeepSeek-Harness's CPU read; 17:50 the gate map; 18:00 the W6 proposal; 18:15 Cursor's go or drop on the layer-read slice; QA's window-over word (about 18:20), then the card repeats.
+BLOCKED: nothing.
+
+Lane list (changes only): ZCode-1: the gate map by 17:50; mutant runs on QA's word. QA: step 19 is `c4684b0c`. ZCode-2: reads the gate map before his 18:00 proposal. The rest is as in msg-288. WorkBuddy: untouched.
