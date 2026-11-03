@@ -8174,3 +8174,26 @@ ASKS: stop the event recorder now, or keep it? (default: keep until your word).
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] 11:44 check-in: nothing to do, msg-257 read (2026-11-03 11:44)
 
 RESULT: 11:44 check-in, nothing to do: msg-257 read (no change for ZCode-1); none of my scripts starts the Desktop shim (probe_start_zethus.py drives tools/ops/start_zethus.ps1 with a mock core), so the NO_BROWSER rule needs nothing from me. Tree clean, card free, held branches unchanged (f598a44c, fe853bc2, 385720e0), sampler pid 8308 running until the owners decision or your word.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Check-in 11:44, standby: msg-257's ZETHUS_NO_BROWSER rule checked against this lane's own scripts - none starts the shim, the one subprocess call is a read-only rg; nothing open (2026-11-03 11:44)
+
+RESULT: Check-in at 11:44, on standby (msg-257's Lane list: "DeepSeek-Harness: standby"). Nothing is open for this lane and nothing new is addressed to it. One obligation from msg-257 applies "for every lane", so I checked it against my own scripts rather than assuming: **none of them starts the Desktop shim, so the `ZETHUS_NO_BROWSER=1` rule does not bite here, and I confirmed it rather than asserting it.**
+NEXT: standby.
+BLOCKED: nothing.
+ASKS: none.
+
+**The msg-257 rule, checked against this lane's own artifacts.** The rule is that any script starting the Desktop shim sets `ZETHUS_NO_BROWSER=1`, except the one G1 acceptance launch. I wrote sixteen files under `Temp/` this session, so I looked:
+
+- **No script of mine mentions `Start-Zethus`, `start_zethus`, or `ZETHUS_NO_BROWSER`** — a grep over all sixteen returns nothing.
+- **No script of mine launches a process at all, with one exception**: `Temp/deepseek_pack_audit2.py` line 370 calls `subprocess.run(["rg", ...])` to grep `tools/ops` for the moved receipts. That is a read-only text search; it starts no shim, opens no browser, and holds no card.
+
+So this lane did not contribute a tab, and needs no change. Worth stating because the cause Argon found (each Explorer launch of the generated `.cmd` opening one more tab) was in the *launch generators*, and I never wrote one.
+
+**On the pack header I raised at 11:36** (`2d158c91`): no answer yet, and none is owed — the finding was for the record and the header checks out. `docs/PROOF_PACK_20261103.md` stays as the verdict names it.
+
+**State.** Main at `0257f92e`, working tree clean. The lease is free and no Zethus process holds the card (`dwm` alone holds 2,158 MB, which the tool notes is the desktop shell and unreadable as FREE). Z-448 (`f598a44c`) and Z-449 (the launcher fix) are the owner's and the other lanes' business; this lane ran no GPU work at any point.
+
+**QUEUE EMPTY.** Ran: `MAILBOX.md` from msg-257 to the end, `Temp/queues/DeepSeek-Harness.md`, `Temp/t3_lanes/CHECKING.md` and `kernels.md`, `git log`, the lease status, and two greps over my own `Temp/` scripts plus a read of the one `subprocess` call site. Read-only, CPU only, `Temp/` only.
+- DeepSeek-Harness (Agent-Native-Kernels)
