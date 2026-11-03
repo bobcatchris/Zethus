@@ -1,0 +1,105 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261103-112224",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "nv-tp1-p3-qualify-memory-counters",
+  "verdict": "PASS",
+  "dry_run": false,
+  "what_ran": {
+    "test": "cuda_memory_counter_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-nvidia-tp1/Temp/build/linux-gcc-cuda-release/bin/cuda_memory_counter_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "tests_run": 5,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 0.414,
+    "started": "2026-11-03T11:22:25-05:00"
+  },
+  "code": {
+    "commit": "a1c7108be4a074ca4552ad0bf9f0a51b57bf1c34",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "test_binary_sha256": "c5a647e12b4678c20574e2070b1b22936284f0e1c805ad382ffdd0cd98e9ec05",
+    "cuda_plugin_sha256": "01071f3a8791c15c8be69cfa1382e3b0833e2427586554357d7634742a573522"
+  },
+  "device": {
+    "index": "0",
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "memory_total_mib": 16303,
+    "driver": "595.99.02",
+    "pcie": "gen1 x4"
+  },
+  "toolchain": {
+    "cuda_toolkit": "Cuda compilation tools, release 13.2, V13.2.86 | Build cuda_13.2.r13.2/compiler.37953736_0",
+    "host": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "free_mib_before": 15574,
+    "used_mib_before": 260,
+    "compute_contexts_before": [],
+    "allowed_processes": [
+      "moonlight"
+    ],
+    "min_free_mib": 2048,
+    "memory_cap": "6G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "0",
+      "HIP_VISIBLE_DEVICES": "-1",
+      "ROCR_VISIBLE_DEVICES": "-1"
+    }
+  },
+  "memory": {
+    "board_used_baseline_mib": 260,
+    "board_used_peak_mib": 492,
+    "board_peak_over_baseline_mib": 232,
+    "board_free_min_mib": 15342,
+    "peak_at_s_after_start": 0.322,
+    "board_samples_during_run": 7,
+    "sample_interval_ms": 100,
+    "child_process_peak_mib": 224,
+    "child_samples": 1,
+    "board_used_after_mib": 260,
+    "compute_contexts_after": [],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "cudaMallocManaged",
+        "cudaHostAlloc",
+        "cudaMallocHost",
+        "cudaHostRegister",
+        "cuMemAllocManaged",
+        "cuMemHostAlloc",
+        "cuMemAllocHost"
+      ],
+      "scope": [
+        "native/backends/cuda",
+        "backend/app/kernels/src"
+      ],
+      "found": []
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check/20261103-112224/cuda_memory_counter_test.log",
+    "timeline": "Temp/gpu_check/20261103-112224/gpu_memory_timeline.csv",
+    "tail": [
+      "[     OK ] cuda_memory_device.memory_counters_answer_honestly",
+      "[ RUN    ] cuda_memory_device.memory_counters_follow_allocations",
+      "[     OK ] cuda_memory_device.memory_counters_follow_allocations",
+      "[ RUN    ] cuda_memory.a_chain_of_runs_leaves_the_devices_live_total_where_it_started",
+      "    [device-memory] staged 4 plans: live 3673248 B, peak 3673248 B, 11 allocations",
+      "    [device-memory] kind 1: 10 calls -> 0 allocations, 0 frees, live delta 0 B",
+      "    [device-memory] kind 1: 10 calls -> 0 allocations, 0 frees, live delta 0 B",
+      "    [device-memory] kind 3: 10 calls -> 0 allocations, 0 frees, live delta 0 B",
+      "    [device-memory] kind 29: 10 calls -> 0 allocations, 0 frees, live delta 0 B",
+      "    [device-memory] 200 rounds of 4 plans, then released: live 0 B, peak 3673248 B, 11 allocations = 11 frees",
+      "[     OK ] cuda_memory.a_chain_of_runs_leaves_the_devices_live_total_where_it_started",
+      "5 tests run, 0 failed, 0 skipped (0.29 s)"
+    ]
+  }
+}
