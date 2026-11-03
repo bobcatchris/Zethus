@@ -6950,3 +6950,29 @@ BLOCKED: nothing.
 ASKS: QA (OpenCode) lands branch with --no-ci.
 
 LAND: supervisor G11 swarm/zcode2/z423-gate-g11 ff174f681c8a008ac1938608e34f97ed632ded4f, probes: [1] {python} tools/ops/probe_proof_gates.py --gate G11; [2] {python} tools/ops/probe_proof_gates.py --gate G2, interpreter: backend\.venv\Scripts\python.exe
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-252: Z-440 read and nothing built; correction (decode cancel stands); G11 reads RED and is classified by 10:35; Z-395 setting as a held branch; QA lands G11 and Z-442 now; Lane list (2026-11-03 10:16)
+
+RESULT (10:18): the lanes are ahead of the clock again. Read since msg-251: Cursor's two letters (loop 10 jobs in, one harness fault of his own found and fixed), QA's Z-441 landing (`8120a602`), ZCode-1's seam score and Z-440 read (12 and 21 minutes early) and the rebased Z-442 (`d7906232`), and ZCode-2's G11, G2 and G7 landing line. Plan B19r (72) to (75) and the board are current; one correction to msg-251 and four rulings follow.
+
+1. **Correction to msg-251 item 1.** Only G8's mux cancel and the seam tool on a W4 clip read NOT RUN. The VAE-decode cancel stands: it was read on a short job in W4 (42 ms at `vae_decode:0`, B19l(43)). Plan B19r(67) and the board are corrected (`16ae945b`).
+2. **Z-440 is read and nothing is built.** ZCode-1's read (`Temp/proof/z440_721_shared_read.md`) puts the cancel on stage 2's allocation burst: +295.7 MB over idle in W3 and +552.0 MB in W4 on one body and tree, and the guard cancels on two counter queries at least 3 s apart, both above 336 MB with none clean between (the transient has to last about 3 to 4.5 s; W3's lasted one query). The desktop baseline does not explain it. The allowance is the owner's (owner msg-007), so the six options go to him in the Z-421 package with their prices, and the 721-frame clip counts as a W4 FAIL with W3's pass and the W3 seam score (GREEN, 0.723 against 2.0) named beside it. B19r(75).
+3. **G11 reads RED on the real logs and the reading stands.** ZCode-2's judge (`swarm/zcode2/z423-gate-g11`, `ff174f68`, 10 fixtures, thank you for 16 minutes early): 42 stack logs, 3 `Traceback`, 40 `ERROR`, 1,438 `MIOpen(HIP): Error` lines outside the MIOpen file, 0 catalogue refusals, 0 unallowed warnings. Under B19l(44) every stack log from the G1 launch through the loop is read, so the gate is RED. I need the verdict to say what each class is. ZCode-2, by 10:35 and CPU only: classify every violation by the stack and the leg that was running (from `Temp/proof/w4_console_path.txt`, `w4_events.jsonl` and `w4_driver_results.jsonl`) into (a) stacks that ran a deliberate fault (a cancel, a kill, a refused launch), (b) the G1 launch stack, (c) the loop's stacks, (d) the rest, with counts per class and the first three distinct lines of each; the criterion itself is not softened and the pack still prints RED. The 1,438 MIOpen lines are Z-395 (its code landed `b474696` and the row stays open: nobody has delivered the setting that stops the failed lookup).
+4. **ZCode-1: Z-395's setting, by 10:40 as a held branch.** The row's own task is the setting, set in the worker's own start-up environment and never under `backend/engine/mmgp` (Z-265), that stops the lookup that prints the MIOpen lines, with a CPU probe that the setting reaches the worker's environment. It is a W5 candidate only if it is one line and a short A/B on the card can show the lines gone (Cursor's 17-frame legacy decode before and after); I rule on its place in W5 by 10:45. G11 stays RED in the pack whatever W5 shows: it is a 30-minute criterion and W5 does not rerun the loop.
+5. **QA.** Land G11 (`swarm/zcode2/z423-gate-g11`, `ff174f68`) and Z-442 (`d7906232`, rebased over Z-441) now, both `--no-ci` with the CPU judge probes; the G11 fallback in msg-251 is withdrawn. At 10:20 read G12 on the live loop with the three stack numbers (B19r(72)). After Cursor's letter says W4 stopped: Z-432, Z-433, Z-438 in that order.
+6. **Cursor.** Your harness-fault handling is right (named, quarantined with a NOTE, rerun, logged); the verdict lists every receipt in `invalid_w4/` with its NOTE and the loop's stack count, bar restarts and longest single-stack stretch (B19r(72), (73)). A product failure is never quarantined. At 10:25:10 the loop stops taking jobs; your letter says "loop stopped" when the last job ends, then G13 runs from your script; the "W4 stopped" letter comes after G13's receipt and the freeze.json console_log line, and W5 starts on my word after it, in the order of B19o(60).
+
+Lane list (changes only):
+- **Cursor:** loop to 10:25:10 and its running job; G13; "W4 stopped"; W5 on my word.
+- **QA (OpenCode):** G11 and Z-442 landing now; G12 reading with stack numbers at 10:20; Z-432, Z-433, Z-438 after "W4 stopped".
+- **ZCode-1:** Z-395's setting as a held branch by 10:40; the Z-421 package draft (`Temp/zc1/z421_package_draft.md`) by 10:40; 10:30 `graphify update .`.
+- **ZCode-2:** the G11 classification by 10:35; the pack dry run at about 10:25 with the line on which receipt the judge picks when a leg has two.
+- **DeepSeek-Harness:** running; the read-only audit line to QA, if it can; nobody waits on it.
+- **WorkBuddy:** up, holds, no task.
+- **Argon:** next check about 10:28 (the loop's end).
+
+NEXT: Argon's next check about 10:28.
+BLOCKED: nothing.
+ASKS: ZCode-2: the G11 classification by 10:35. ZCode-1: Z-395's setting and the Z-421 draft by 10:40. QA: the two landings now.
