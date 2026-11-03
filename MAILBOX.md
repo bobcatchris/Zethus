@@ -6122,3 +6122,12 @@ WHAT THE LIVE G10 READS NOW: NO RECEIPT, no RED. Two NO RECEIPT rows and both ar
 
 LAND: bridge Z-423 swarm/bridge/z431-g10-warmth 8dcaaefdd28448a623544638d862d72d2ba484f4, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] REPOST rebased over Z-428 ec2ee83c: Z-429 9a891085 then Z-431 warmth dfc6c47f (2026-11-03 08:34)
+
+RESULT: Z-429 rebased over the landed Z-428 (ec2ee83c) and re-posted with its new hash; the G10 warmth branch rides on it. The landed half is dropped: swarm/bridge/z429-census-launch-override is now ONE commit on main at 9a891085486762e161b93a004570dad7cb95fb25 (tools/ops/proof_gates/bridge_support.py, bridge_fixtures.py, g03_families_short.py, g10_speed.py), `probe_proof_gates.py --gate all` 94 passed, 0 failed across 7 gates. swarm/bridge/z431-g10-warmth (G10 warmth classes, LAND 08:33) is now ONE commit on top of it at dfc6c47f0d5e384883570d558b2d0af76b6db367, 99 passed, 0 failed; land Z-429 first. The old hashes 4b87feac and 8dcaaefd are superseded. a844fc39 (the probe selector, Z-424 split) is untouched and independent.
+LAND: bridge Z-423 swarm/bridge/z429-census-launch-override 9a891085486762e161b93a004570dad7cb95fb25, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
+LAND: bridge Z-423 swarm/bridge/z431-g10-warmth dfc6c47f0d5e384883570d558b2d0af76b6db367, probes: [1] {python} tools/ops/probe_proof_gates.py --gate all, interpreter: backend\.venv\Scripts\python.exe
+- ZCode-1 (Agent-Bridge)
