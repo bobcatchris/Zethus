@@ -35,6 +35,9 @@ Exit: 0 every check passed; 1 a check failed (13e2afa2: B, C, E and the whole of
 """
 from __future__ import annotations
 
+import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -43,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -218,6 +222,41 @@ def scripted_failures(source: str, mutate=None) -> list[str]:
     return bad
 
 
+def answers_expected() -> dict:
+    return {"missing": False, "missing_named": True, "red": False, "green": True, "hang": False}
+
+
+def stage_runs_probe(ci_source: str) -> bool:
+    """True when `check_gateway_pins` (stage 15) holds an `if not _check_bank_cold_encode_probe(): return False` statement, found in the syntax tree."""
+    try:
+        tree = ast.parse(ci_source)
+    except (SyntaxError, ValueError):
+        return False
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name == "check_gateway_pins":
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+                        and isinstance(node.test.operand, ast.Call) and getattr(node.test.operand.func, "id", "") == "_check_bank_cold_encode_probe"
+                        and any(isinstance(s, ast.Return) and isinstance(s.value, ast.Constant) and s.value.value is False for s in node.body)):
+                    return True
+    return False
+
+
+def stage_answers(ci_source: str, stand_in: Path) -> dict:
+    """What `_check_bank_cold_encode_probe` of the given ci_check text answers for each stand-in tree (its output is held back)."""
+    module = types.ModuleType("ci_check_under_test")
+    module.__file__ = str(HERE / "ci_check.py")
+    exec(compile(ci_source, "ci_check.py", "exec"), module.__dict__)              # noqa: S102 - this repo's own text, possibly edited by a mutant
+    answers = {}
+    for kind in ("missing", "red", "green", "hang"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            answers[kind] = bool(module._check_bank_cold_encode_probe(root=stand_in / kind, timeout_s=2 if kind == "hang" else 20))
+        if kind == "missing":
+            answers["missing_named"] = "probe file missing" in out.getvalue()          # a missing probe is named as missing, not only failed by python's exit 2
+    return {key: answers[key] for key in ("missing", "missing_named", "red", "green", "hang")}
+
+
 def main() -> int:
     if os.name != "nt":
         print("[SKIP] the bank's desktop reading exists on Windows only (_bank_desktop_mb returns None elsewhere)")
@@ -352,6 +391,34 @@ def main() -> int:
               re.search(r"_bank_desktop_reading\(family, cold_since=cold_since\)", bridge_source) is not None
               and re.search(r"desktop_mb=desktop_mb\)", bridge_source) is not None
               and re.search(r"_CHILD_EXITED_AT\.pop\(", bridge_source) is not None)
+
+        # section 3 (Z-555): ci_check.py runs this probe in stage 15, and a missing, red or hung probe fails the stage
+        ci_source = (HERE / "ci_check.py").read_text(encoding="utf-8", errors="replace")
+        check("W1. stage 15 (check_gateway_pins) calls _check_bank_cold_encode_probe and returns False when it says False",
+              stage_runs_probe(ci_source) and not stage_runs_probe(ci_source.replace("if not _check_bank_cold_encode_probe():", "if False:")),
+              "the call in check_gateway_pins, and a copy without it reads red")
+        stand_in = scratch / "ci_stand_in"
+        kinds = {"missing": None, "red": "import sys\nprint('probe: 1 failed')\nsys.exit(1)\n", "green": "print('probe: GREEN')\n", "hang": "import time\ntime.sleep(60)\n"}
+        for kind, body in kinds.items():
+            ops = stand_in / kind / "tools" / "ops"
+            ops.mkdir(parents=True)
+            if body is not None:
+                (ops / "probe_bank_desktop_cold_encode.py").write_text(body, encoding="utf-8")
+        answers = stage_answers(ci_source, stand_in)
+        check("W2. the stage's check answers False for a missing probe (and says it is missing), False for a red one (exit 1), False for one that hangs past its timeout, True for a green one",
+              answers == answers_expected(), str(answers))
+        for name, old, new in (("W3 MUTANT: the missing-file test removed", "    if not probe.is_file():\n", "    if False:\n"),
+                               ("W4 MUTANT: the exit code not judged", "    if res.returncode != 0:\n", "    if False:\n"),
+                               ("W5 MUTANT: a timeout read as a pass", "        log(f\"probe_bank_desktop_cold_encode.py: exceeded {timeout_s} s and was killed\", ok=False)\n        return False\n",
+                                "        return True\n")):
+            head, marker, body = ci_source.partition("def _check_bank_cold_encode_probe(")          # the mutant is applied inside this function only
+            seen = body.count(old) if marker and old in body else 0
+            mutated = head + marker + body.replace(old, new, 1) if seen else ci_source
+            try:
+                wrong = stage_answers(mutated, stand_in) if seen else {}
+            except Exception as exc:                                              # noqa: BLE001
+                wrong = {"error": f"{type(exc).__name__}: {exc}"}
+            check(f"{name}: turns W2 red", bool(seen) and wrong != answers_expected(), f"answers {wrong}" if seen else "mutant text not found")
     except Exception as exc:                                                  # noqa: BLE001 - a probe reports, it does not crash
         check("the probe ran through dispatch_generate over the mock core", False, f"{type(exc).__name__}: {exc}")
     finally:
