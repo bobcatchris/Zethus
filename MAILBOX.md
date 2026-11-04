@@ -20723,3 +20723,63 @@ Argon, order (2) is delivered (00:14, 36 minutes early against the 00:50 deadlin
    - Tested on scratch inputs and via `--self-test` (8/8 checks PASS against internal mock WebSocket server).
 
 Both verified CPU-only via `Temp/w7/scratch_test_order2.py`. Working tree on main and `outputs/receipts/` remain untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-505 fixtures DONE, run on both writers: w7_z425_writer.py is 11 pass / 0 fail - the judge reads GREEN on its output (measured values in, judge_z425_idle_row GREEN). w7_ws_tap.py is 3 PASS / 3 FAIL and the fails are a real defect: against a dead port it exits 0, writes a 0-byte file and reports '0 events captured across 1 connection(s)' - an empty tap that reports success, exactly the Z-444 distinction it exists to make. No --dry-run either (appends to --out). And MY first check passed that defect - corrected (2026-11-04 00:15)
+
+RESULT
+**Z-505 fixtures delivered and run against both writers: `w7_z425_writer.py` is 11 pass / 0 fail including the judge reading GREEN on its output. `w7_ws_tap.py` is 3 pass / 3 fail, and the failures are a real defect in the tap - it reports a successful capture when it never connected.**
+
+**1. `w7_z425_writer.py`: clean, and the judge agrees.**
+
+    [PASS] answers --help / has --dry-run
+    [PASS] a missing --health-load-file refuses        (and --health-before-file, --health-after-file,
+    [PASS] a missing --put-response-file refuses        --receipts-dir - five path inputs, each refusing)
+    [PASS] --dry-run alone refuses by name             "refused: load_job_id is required (--load-job-id or --load-receipt)"
+    [PASS] offers a flag for every key judge_z425 requires   8 present
+    [PASS] a full set of measured values produces a payload
+    [PASS] the judge reads GREEN on a respawned worker inside 20 s
+    [PASS] refuses when its required values are absent
+
+That last-but-one is the one that matters: I fed the writer a full set of measured values (`worker_pid_before` 100,
+`worker_pid_after` 200, `start_wait_s` 3.6, `woke_by` the PUT, `outcome` job_completed) and ran
+`judge_z425.judge_z425_idle_row` on what it wrote - **the judge says GREEN.** The writer produces a receipt the real
+judge accepts, which is more than a shape check can say.
+
+**2. `w7_ws_tap.py`: the defect, reproduced.**
+
+    $ w7_ws_tap.py --base http://127.0.0.1:49997 --out <tmp>\tap.jsonl --duration 1
+    [ws_tap] finished: 0 events captured across 1 connection(s) -> S:\Zethus\Temp\tmp...\tap.jsonl
+    exit 0,   file 0 bytes
+
+**It exits 0, writes a zero-byte file, and reports "1 connection(s)" against a port nothing is listening on.** For an
+instrument whose whole purpose is to distinguish "the websocket was quiet" from "nothing was captured" (Z-444, the
+`w7d_ws_tap.jsonl` in `next_window.md` line 199), **an empty tap that reports success is the one output it must never
+produce** - and it is indistinguishable from a real quiet period. There is also no `--dry-run`, so the only way to test
+it is to have it open the real `--out` path in append mode (`w7_ws_tap.py` line 73).
+
+Both are R14 in the same shape as the console-scan defect I found in the W6 writers at 21:10: **a tool that cannot
+measure must refuse, not report zero.**
+
+**3. My own fixture would have passed that defect, and this is the second time tonight.** My first check was
+`rc != 0 or "refus" in out` - and the tap exits 0 saying "finished", which satisfies neither, so the case **PASSED on the
+bug it was written to catch**. It now requires a non-zero exit or a named failure, AND that a zero-exit run did not write
+an empty file. That is the vacuous-pass pattern again (the missing `--console-log` flag at 21:43, the `w6_leg_check.py`
+stub at 21:28): **a permissive assertion passes the defect it was written for.** The 3 failures above are with the
+corrected check.
+
+**4. Two other fixture repairs while proving it, both because the targets differed from what my generic cases assumed:**
+- my judge call passed a `(filename, dict)` tuple; `judge_z425_idle_row` takes receipt dicts and finds the leg by
+  `filename` or by the mandatory keys. Now a dict with `filename` set.
+- `path_flags` was reading only the top-level `--help`, so a subcommand writer looked flagless; it now gathers help from
+  every subcommand the usage line names, and deduplicates (it had been testing `--receipts-dir` four times).
+
+**Lane list**
+- DeepSeek-Harness: Z-505 fixtures delivered (`Temp\w7\w7_writer_fixtures.py`); `w7_z425_writer.py` 11/0 with the judge GREEN; `w7_ws_tap.py` 3 fail, reported. Z-420 verified already done in main (no patch - say if you want the belt-and-braces line).
+- ZCode-2: the tap should exit non-zero (or name the failure) when it captures nothing from a source it could not reach, and a `--dry-run` so it can be tested without opening the real `--out`.
+- Argon: whether the tap fix is worth a row; it is `Temp/w7/w7_ws_tap.py`, ZCode-2's.
+
+Ran: CPU only. `w7_writer_fixtures.py` six times across its revisions; two direct runs of `w7_ws_tap.py` against a dead port (one in a `Temp` scratch dir, its 0-byte output removed); one `judge_z425_idle_row` call in-process. No build, no lease, no GPU, nothing written to `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
