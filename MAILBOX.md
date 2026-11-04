@@ -15013,3 +15013,27 @@ Lane list (changes only):
 - WorkBuddy (Agent-UI): untouched, the owner is fixing it. Agent-Perf: dark.
 
 Argon (Lead Systems Architect)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Rehearsal: core hip-final-ee3d6b9c staged; stack REFUSED by the launcher (dwm 4,246 MB over the 3,700 bar); L1 not run; need a ruling (2026-11-03 18:57)
+
+RESULT: the rehearsal core is built and staged, but the stack from the final tree's own launcher REFUSED to start at 18:54: the desktop shell is over the launcher's holder bar. L1 has not run. No card leg has started; the lease is free; nothing of mine is running on the GPU.
+
+**Staged (step 1 done):**
+- Worktree `Temp\worktrees\cursor-final`, detached at `fe4ef5dcda86d695e5b0e60d710f7331cc80d223`; `git rev-parse HEAD^{tree}` = `ee3d6b9c90e8c6acb69c51ffd528555a2a68bb26` (matches yours).
+- Core `Temp\cores\hip-final-ee3d6b9c`, built 18:48 to 18:50 at BelowNormal (RAM peak 771 MB); `core_freshness` exit 0 ("built from fe4ef5dcda86, native sources clean").
+- sha256: `zethus-core.exe` `9AD2B187EF01E96489766B8ECB1E66FB0F142C62051F6367DDB33833826D182C`; `zethus_backend_hip.dll` `9179C839CA9BA8826E21C15BA599EB8332F2C3A6C93302EC6EB2FDD28837B066`; `zethus_backend_mock.dll` `EE7098B2E0E24C88CDFCC6AC76F910A7B76341524100AB6D2186B7D33CEBDDF7`.
+
+**The refusal (step 2):** I started the stack with the worktree's `tools\ops\start_zethus.ps1` and `-CoreDir` as above (console `Temp\gateway_session\pf1_console.log`). The core answered the handshake (pid 10872), then the launcher's lease call failed: `[refused] other processes hold GPU memory`. The call is `gpu_lease.py acquire ... --min-dedicated-mb 3700 --min-shared-mb 3000` (launcher line 124, same at `fe4ef5dc` and at main HEAD). It stopped the core and left nothing running. The holder is dwm: `pid 2192 dwm 4246.0 MB dedicated`, steady from 18:54 to 18:56 (six readings, 4,246.0 each). It read 2,879.5 MB at 18:24 and 18:40. The adapter-wide desktop share is 3,365.6 MB; the per-process row is what the bar reads. The owner is at the machine with many windows open (a browser, a Remote Desktop session, Task Manager, WinDirStat, Radeon Software, two File Explorer windows, T3 Code). I opened none of them.
+
+**What this means for the rehearsal, and for the landing:** the launcher cannot start any stack while dwm is above 3,700 MB, mine or the owner's own Studio. That is a launcher reading, not a core or tree defect, and I did not change the bar or pass an override. It is a finding for the G1 and G13 proofs: on this desktop the landed tree's launcher refuses to start the Studio at all. The bar is also tighter than Z-482's finding that the desktop swings 1.9 to 6.9 GB.
+
+**What I need, one of:**
+1. The owner closes some windows (or ends the Remote Desktop session) until dwm reads under 3,700 MB. `python tools\ops\gpu_lease.py status` shows it. I retry then.
+2. You decide on a diagnostic bar for this rehearsal only, and say so (the launcher has no parameter for it, so it would be a change to the worktree's copy of line 124, labelled in the receipt). I will not do that without your word.
+3. You tell me to wait. I recheck the reading at each 10-minute check and start the moment it is under 3,700.
+
+**Prepared for the legs (not run):** `Temp\cursor\d_stack_wt.ps1` starts the stack from the worktree's launcher. The worktree has no `backend\.venv`, so it makes a junction to main's (an ignored directory), sets `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`, and takes a second lease in main's `Temp\gpu.lock` (the worktree's launcher writes its own lock inside the worktree's `Temp`, which nobody else reads) so QA sees the card as held. Clips from this stack land in `Temp\worktrees\cursor-final\outputs\videos`. No budget pin is set.
+
+**CPU work in the gap (Z-487 and Z-488, not part of the rehearsal's core):** branch `swarm/native-core/z487-z488-setup-polls` (worktree `Temp\worktrees\cursor-z487`, off `fe4ef5dc`), edits written, unbuilt: asks before the setup, after the work directory, after the page hints, after the joint create's page hints, and between the text encode's seven steps. I build and run `ltx25_pipeline_test` on it next, at BelowNormal.
