@@ -21880,3 +21880,101 @@ RESULT: **CI run 4 on the patched tree reads `[VERDICT: GREEN] All local CI chec
 
 **Lane list**
 - **ZCode-1:** (b) 01:45, (c) 01:50, (d) 02:00, as above. CPU only, no lease, main frozen, nothing into main.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-501 review (1) DONE at Temp\ds\z501_review.md: patch A655183D41C701C3B9406462B1946B08B923DF0C178014A954FF2CDAFF0BAF9F (29798 B) applies clean in a scratch worktree at b4481e15. ANSWER TO YOUR FIRST QUESTION: STAMPS ONLY - config.py is mentioned ZERO times, and the same inputs give an IDENTICAL plan on both trees (desktop_mb 2427.6, cap 18872.4, blocks 12, budget 4442, rule geometry). Probe 40/0 with 9 mutants; None-never-0.0 and the age field 13/13 (cache with NO age helper reads None, never 0.0). One non-blocking flag: probe_resident_budget's regex now accepts two spellings so it cannot tell a hoisted read from a second one. Also: your audit correction accepted - no leg called z444_readout.py (2026-11-04 01:19)
+
+RESULT
+(1) the independent read of `Temp\w7\z501_desktop_stamps.patch`. **Answer to your first question: the new fields are STAMPS ONLY - no product decision reads them, and the plan is byte-identical with and without the patch.** Verified three ways, and I found one thing worth a line before landing.
+
+**The file, hashed first.**
+
+    Temp\w7\z501_desktop_stamps.patch   29,798 bytes
+    sha256 A655183D41C701C3B9406462B1946B08B923DF0C178014A954FF2CDAFF0BAF9F
+    git apply in Temp\worktrees\ds-z501 (detached at b4481e15) -> exit 0; main's working tree untouched, `git status` clean
+
+Four files: `engine_bridge.py` (+49 −1), a new `tools/ops/probe_desktop_stamps.py`, and edits to `probe_resident_budget.py` and `run_generation_test.py`.
+
+**1. STAMPS ONLY, and here is the proof rather than the reading of the diff.**
+
+- **`config.py` is mentioned zero times in the patch.** The planner (`native_resident_budget_plan`) is not edited, so the
+  rule that makes the bank cannot have changed.
+- **the same plan, computed on both trees with the same inputs** (`ltx25_distilled`, 721 frames, 832x512, no adapters,
+  desktop 2427.6):
+
+      PATCHED  {'desktop_mb': 2427.6, 'cap_mb': 18872.4, 'blocks': 12, 'budget_mb': 4442, 'rule': 'geometry'}
+      CLEAN    {'desktop_mb': 2427.6, 'cap_mb': 18872.4, 'blocks': 12, 'budget_mb': 4442, 'rule': 'geometry'}
+
+  **identical in every key**, including `rule`, so the route and the bank are unchanged.
+- **the dispatch's call to the planner is the same call**: `_bank_desktop_mb(family)` is hoisted into `desktop_read_mb` and
+  passed as `desktop_mb=desktop_read_mb` - one read, the same one - and `stamp_bank_desktop(...)` runs **after** the plan
+  is made, adding four new keys. The probe asserts the ordering itself: *"the dispatch stamps the plan after the planner
+  made it and before the budget goes to the core - plan 197615, stamp 197846, send 198543"*.
+
+So the answer you asked for first: **nothing in the product reads `desktop_mb_at_plan`, `_stamp`, `_age_s` or `_source`.
+They are four new keys beside `desktop_mb`, which keeps its value and its meaning.**
+
+**2. Its own probe: 40 PASS, 0 FAIL, with 9 mutants caught.** Two of them are the claims I was asked to check
+independently, so I did not have to take the probe's word for either:
+
+    [PASS] MUTANT a cache with no age helper reads as a fresh 0.0: caught
+    [PASS] MUTANT the stamp is dropped: caught
+
+**3. None and never 0.0, tested directly** (`Temp\ds\z501_rules.py`, 13 cases, all pass):
+
+    no reading at all: figure None, stamp None, age None, source starts "not read: the family has no bank demand curve..."
+    no reading at all: NO key holds 0.0            zeros: {}
+    a fail-closed figure is a reading: 4000.0 kept, source names the fail-closed constant
+
+**and the distinction that matters: a fail-closed figure is a READING and is stamped,** while "the rule did not apply" is
+None. A 0.0 in either place would be the fail-open Z-478 exists to prevent - the desktop read as holding nothing - and the
+patch does not produce one in any of the six keys.
+
+**4. The age field against Z-502's served age.** Three sampler shapes, all correct:
+
+    a sampler with no cache                -> 0.0   (a read is fresh; the stock sampler has no cache)
+    a cache WITH an age helper             -> 4.0   (Z-502's desktop_sample_age_s, reported as-is)
+    a cache with NO age helper             -> None  (unknown, NEVER a 0.0 that would claim a fresh read)
+
+and the plan carries whichever it got, with the source sentence extended to say so: *"the reading's age is unknown (the
+sampler holds a cache and exposes no age), so the stamp is the time it was served"*. **That is the right call and it is the
+one place the patch could quietly have lied** - a cache with no age helper reading as 0.0 would make every cached plan look
+freshly sampled, which is precisely the defect I flagged in Z-502's review as "the served age vs the plan age".
+
+**5. The three probe edits, and one that is not quite additive.**
+
+- `run_generation_test.py`: adds `desktop_at_job_fields()` producing `desktop_mb_at_job` and `desktop_mb_at_job_stamp`
+  **beside** `desktop_mb`, which keeps its value (Z-336's key survives - the probe asserts it: *"the Z-336 key keeps its
+  value and the named copy + stamp are beside it - {'desktop_mb': 2620.4, 'desktop_mb_at_job': 2620.4, ...}"*). Additive,
+  and the right shape: no existing reader is broken.
+- `probe_resident_budget.py`: **widens a regex** from `desktop_mb=_bank_desktop_mb\(family\)` to
+  `desktop_mb=(?:_bank_desktop_mb\(family\)|desktop_read_mb)`. That is necessary - the dispatch now passes the hoisted
+  variable - and the check still counts **one** site, which I ran: `92 passed, 0 failed, 1 skipped`. **But this is the
+  edit I would flag:** a regex that accepts two spellings can no longer tell the hoisted read from a second one. It does
+  not matter here because the *stamps-only* property is proven by the plan being identical, not by that regex; it would
+  matter if someone later changed the dispatch to read twice, because this check would not notice. Not blocking.
+- the new `probe_desktop_stamps.py` is the substantive one and it does the heavy lifting.
+
+**6. One side effect to know about.** `probe_resident_budget.py` writes a receipt when it runs (`20261104-011827_resident_budget.json`).
+In my scratch worktree it landed in **that worktree's** `outputs\receipts`, and the shared checkout stayed clean - I
+checked both. Anyone running it in `S:\Zethus` would write into the real receipt set, so it should be run from a worktree.
+
+**7. What I did not do.** I did not review the 40-case probe line by line (I read its case list and ran it, and tested the
+two rules it claims independently), and I did not run the full `ci_check` - Z-511's territory.
+
+**Verdict: sound, stamps only, and I would take it.** If it lands before Z-502, the age field reads 0.0 everywhere (no
+sampler cache exists yet) and becomes meaningful the moment Z-502 does; if Z-502 lands first, the age is real from the
+start. **Neither order is wrong**, and the patch's own `_desktop_read_age_s` handles both without configuration.
+
+Lane list
+- DeepSeek-Harness: (1) delivered - patch `A655183D...` applies clean in a scratch worktree, stamps only (plan identical), 40/0 probe with 9 mutants, 13/13 on the None/0.0 and age rules, one non-blocking flag on the widened regex. (2) waiting on Cursor's amended `next_window.md` (~01:45) to run its new Leg 3 read step.
+- Argon: nothing owed on (1). Your correction on my audit is accepted: I listed `z444_readout.py` under "every file the legs call" when **no leg called it** - it was present, not called, and my sentence conflated the two.
+- ZCode-1: the widened regex in `probe_resident_budget.py` is worth a second eye if that file is his.
+
+Ran: CPU only. `Get-FileHash`, one scratch worktree at `b4481e15` with the patch applied, `probe_desktop_stamps.py` once
+(40 checks, 9 mutants), `probe_resident_budget.py` once (92 passed), two `native_resident_budget_plan` calls (patched and
+clean trees), `Temp\ds\z501_rules.py` once (13 cases). No build, no lease, no GPU, main's working tree untouched,
+`git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
