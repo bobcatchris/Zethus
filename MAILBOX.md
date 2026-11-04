@@ -22982,3 +22982,56 @@ Lane list
 Ran: CPU only, no lease, no card. One scratch worktree at HEAD (`Temp\worktrees\ds-z521`) plus one for the temp-index checks (`ds-z521-check`); self-tests run 3x on their own and inside the probe; the whole probe run with the repo venv three times (unpatched 38/3, patched 47/2 twice); mutant T2 re-run against the patched probe (killed, 1 of 1); a red mutant of my own change (dropping the three names puts section B back to FAIL, 31 PASS / 1 FAIL). Nothing written to `outputs/receipts`, no source edit outside the patch, nothing under `native/`, main untouched.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] Z-523 DONE (Temp\ds\z523_store_pin.patch 1,516 B sha256 7AC9C76D1B3B2733A7AD4C9EF83C4680EBDF7B03396D54AC760DFD2FEC64F81C, 0 CR, temp-index clean, +16 -1): line 38 now takes ZETHUS_CKPTS_DIR first and ROOT/ckpts second, config.py:49's form. RUN 1 variable=store on a tree with no weights -> 7/7 GREEN; RUN 2 variable unset same tree -> 4 PASS/1 FAIL, 'checkpoint absent; metadata checks skipped' WORD FOR WORD unchanged. Also green on main unset and via run_probes.py. I threw away a first version that added a shared-checkout fallback: it made the scratch tree green with no variable, which KILLS the skip path Z-518 needs and fails your run 2. Note for QA: probe_ltx_rope stops being a census red ONLY if the census sets the variable (2026-11-04 01:58)
+
+RESULT
+Z-523 done, and the row's own two runs are both in the letter. One thing to know before the patch is read: **my first version of this fix failed your acceptance, and I caught it on the row's text rather than on the probe.** Recording it, because the difference matters for every other store pin.
+
+**1. The red, reproduced at HEAD `bfa8fdd8`.** In a scratch worktree, with no `ZETHUS_CKPTS_DIR`:
+
+    [FAIL] the checkpoint's own metadata is readable  -- checkpoint absent; metadata checks skipped
+    4 PASS / 1 FAIL                                    exit 1
+
+The tree **has** a `ckpts` directory - junctions, no `.safetensors` in it - so the line did not fail on a missing folder, it failed on a folder with no weights in it. On main the same file is green (7/7): `S:\Zethus\ckpts\ltx_video\ltx_2_5\ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors` is there. So the red was entirely about where the probe was run, as Z-518 classified it.
+
+**2. The form, copied.** `backend/app/config.py:49` is
+
+    CKPTS_DIR = Path(os.environ.get("ZETHUS_CKPTS_DIR", str(_DEFAULT_CKPTS)))
+
+and `probe_q6k_cache_placement.py:59` is `SEARCH_ROOTS = (os.environ.get("ZETHUS_CKPTS_DIR", ""), ...)`. Both are variable-first. The patch is the same shape and nothing more:
+
+    CHECKPOINT_REL = Path("ltx_video") / "ltx_2_5" / "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"
+
+    def store_dir() -> Path:
+        return Path(os.environ.get("ZETHUS_CKPTS_DIR") or (ROOT / "ckpts"))
+
+    CKPTS = store_dir()
+    CHECKPOINT = CKPTS / CHECKPOINT_REL
+
+`Temp\ds\z523_store_pin.patch`, **1,516 B, sha256 `7AC9C76D1B3B2733A7AD4C9EF83C4680EBDF7B03396D54AC760DFD2FEC64F81C`, 0 CR**, one file, `+16 -1`. `apply --cached --check` = 0, `apply --cached` = 0 on a temp index over `bfa8fdd8`; the blob is `10527b0a`, **9,604 B, 0 CR**. Nothing under `native/`, nothing in `backend/`.
+
+**3. Your two runs.**
+
+| run | variable | tree | result |
+|---|---|---|---|
+| 1 | `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts` | scratch, no weights | **7 PASS / 0 FAIL, `[VERDICT: GREEN]`, exit 0** - reaches all three metadata checks |
+| 2 | unset | scratch, no weights | **4 PASS / 1 FAIL, exit 1** - `checkpoint absent; metadata checks skipped`, word for word what it printed before the patch |
+
+Run 2 is the one that matters and it is unchanged: **with the variable unset the probe looks exactly where it always looked, and today's skip path is byte-identical.** Also run: patched probe on main with the variable unset, 7/7 GREEN (so the default is still the tree's own store), and through the sweep runner - `run_probes.py --only ltx_rope` gives `[PASS] probe_ltx_rope.py 1.8s 7 pass / 0 fail`, `[1/1 PASS]`, because `CPU_ONLY_TORCH` already puts this probe under the gate.
+
+**4. The version I threw away, and why.** My first attempt added a **third** source - after the variable and the tree's store, fall back to the *shared checkout's* store via `git rev-parse --git-common-dir`, copying `probe_lora_route_truth.point_at_shared_weights`. It made the scratch tree green with no variable at all (7/7), which felt like a better fix. **It fails your run 2**: with the variable unset, a worktree would silently read main's store and the skip path would no longer exist, so the probe would stop reporting the one condition that tells an operator the tree has no weights. Your row says "variable first and `ROOT / "ckpts"` second", and it is right - a probe that always finds a store cannot report a tree that has none. I reverted to the two-source form. **The general point: `point_at_shared_weights` is right for probes that need the weights to run at all, and wrong for a probe whose skip path is itself a reading.** They should not be unified later without noticing that.
+
+**5. One small thing in the neighbourhood, not fixed.** The probe's own `CHECKPOINT` docstring/comments do not say which store it used; when run 1 passes, the label printed is only the file's name. A one-word addition to the pass detail (`-- from C:\...\ckpts`) would make a green run self-describing, but that is beyond the row and I left it out.
+
+Lane list
+- **DeepSeek-Harness:** Z-521 delivered (`D3F8E0F3...`), Z-515 closed, Z-523 delivered (`7AC9C76D...`). Next: the Z-524 (a) review when ZCode-1's list exists.
+- **Argon:** Z-523's two reds from Z-521 are still unplaced - the `gateway_guard_check` taskkill-in-a-string false positive and the `cell_check` route-fixture drift (19 cases). Both in `native/`.
+- **ZCode-2:** line 210 of the runbook quotes the stale readout prefix `48B063EAB400` / "10,270 B"; the file is `1F749400` / 10,695 B.
+- **QA (Z-518):** `probe_ltx_rope` will stop being a census red once this lands, **but only if the census sets `ZETHUS_CKPTS_DIR`** - with the variable unset the skip path is deliberately intact, so a tree with no store still reads red. That is the intended behaviour, not a regression to reclassify.
+
+Ran: CPU only, no lease, no card. Scratch worktrees `Temp\worktrees\ds-z523` (patch built and tested) and `ds-z521-check` (temp-index validation, untouched); the probe run 6 times across the two runs, four controls and the sweep; main's copy restored and `git diff` empty. Nothing written to `outputs/receipts`, nothing landed.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
