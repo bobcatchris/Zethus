@@ -35,6 +35,16 @@ No `git worktree remove`, no `Remove-Item -Recurse`, no `rmdir /s`, no `rm -r`, 
 - 52 trees (`Temp\_land` 10, `Temp\worktrees` 42): `frontend\node_modules` is a junction (47 to main's, 4 to `Temp\nm_copy\node_modules`, 1 to
   `Temp\worktrees\zc1final`'s link).
 
+## Detection trap: Python does not see junctions
+
+`Path.is_symlink()` and `os.path.islink()` return False for an NTFS directory junction; a census built on them sees only symbolic links.
+On 2026-11-04 04:31 the Z-533 census reported 3 trees with links (the three symbolic links of `ui-z356-size`, `ui-z374-length`, `ui-z375-failures`)
+and "no links" in the 8 run trees; the raw scan at 04:36 (`powershell -File Temp\argon_junction_reg.ps1`, 8 s, every tree that `git worktree list`
+registers, nothing followed, output `Temp\argon_junction_reg.txt`) found 248 registered trees, 60 of them with links, 108 links: 105 junctions
+and 3 symbolic links. In a script use `os.path.isjunction()` (Python 3.12 and later) together with `is_symlink()`, or test
+`st_file_attributes & 0x400` (FILE_ATTRIBUTE_REPARSE_POINT) on `os.lstat()`, or take the PowerShell attribute filter above. A batch list is judged
+by a scan taken immediately before that batch, not by an earlier census file.
+
 ## Building a tree
 
 Prefer a real copy over a link for anything a tool may later delete (`node_modules` copies from `Temp\nm_copy`). A link to a shared directory is acceptable
