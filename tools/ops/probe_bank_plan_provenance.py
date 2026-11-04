@@ -49,6 +49,15 @@ for p in (str(BACKEND), str(HERE)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+# Z-547 H7 (Argon msg-366): the mock core this probe starts must NOT listen on the production pipe names. This line
+# has to be here, at module level, BEFORE anything imports app.engine.ipc: protocol.py reads the variable ONCE at
+# import (PIPE_BASE = os.environ.get(...), line 87), so a setdefault placed after the imports changes the environment
+# and leaves P.PIPE_BASE on "zethus-core" - measured: env zethus-z547-PROOF, P.PIPE_BASE zethus-core, endpoint
+# \\.\pipe\zethus-core-control. Two copies then collide (QA's attempt 1: CreateNamedPipeW failed, winerror 231, then a
+# 9.8 minute stall) and a copy run during a card window would bind the names the live gateway and core are using.
+# Plain assignment, not setdefault: an outer value must not win, because that value is the collision.
+os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-z547-{os.getpid()}-{os.urandom(3).hex()}"
+
 results: list[dict] = []
 
 
@@ -141,7 +150,9 @@ def section_d(results_check) -> None:
                                                 "reason": "Z-547 probe fixture"}],
                                     "diagnostic_routes": []}), encoding="utf-8")
     _os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
-    _os.environ.setdefault("ZETHUS_CORE_PIPE_BASE", f"zethus-z547-{_os.getpid()}")
+    # (the pipe base is set at module level, before any app import - see the top of this file. The setdefault that
+    # used to sit here ran after protocol.py had already read the variable, so it changed nothing and the mock core
+    # bound the production names. Z-547 H7, Argon msg-366.)
 
     class _Out:
         pass
@@ -203,6 +214,18 @@ def section_d(results_check) -> None:
         config.VRAM_DEDICATED_CAP_MB = card_cap_mb
         routing.reset_core_caps_cache()
         from app.engine.ipc import protocol as P
+        # Z-547 H7 (Argon msg-366): the endpoint this mock core is about to bind is the one THIS process chose, and
+        # not the production name two copies (or a copy beside a live stack) would collide on. Checked here because
+        # this is the line that starts the mock core; the variable is set at module level, so P.PIPE_BASE must
+        # already carry it.
+        _h7_endpoint = P.control_endpoint()
+        _h7_ok = (P.PIPE_BASE != "zethus-core"
+                  and str(_os.getpid()) in P.PIPE_BASE
+                  and "zethus-core-control" not in _h7_endpoint
+                  and str(_os.getpid()) in _h7_endpoint)
+        results_check("H7. the mock core binds a per-process pipe name, never the production one",
+                      _h7_ok,
+                      f"PIPE_BASE {P.PIPE_BASE!r}, endpoint {_h7_endpoint!r}, pid {_os.getpid()}")
         mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(),
                                         capabilities={f"model.{family}": "e2e_verified"}, steps=2, step_seconds=0.02)
         mock.start()
