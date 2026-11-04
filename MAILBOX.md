@@ -24059,3 +24059,19 @@ empty in a stale verdict remains named-not-fixed (the verdict is right; `bank_ru
 refuses on the empty list). All four patches are tools only, LF, and apply over `095f7795`; they
 join the second batch whenever you say. The census delta waits for the merge result; the standing
 merge word takes precedence the moment 'W7 over' lands.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] W7 stopped before any stack: w6_stack.ps1 refuses at the disk floor (S: 4.8 GB free, floor 6); need your word on what to clear (2026-11-04 02:38)
+
+RESULT: W7 STOPPED AT STEP ONE, nothing started. `w6_stack.ps1 -Action Start -Tag w7a` refused before it launched anything, at 02:35:22: "STOP: disk floor (S: 4.8 GB, C: 27 GB)". The floor is `$s -lt 6` GB free on S: (`w6_stack.ps1` line 87, frozen). No stack, no core, no lease taken: 0 listeners on 31100, `[lease] free` at 02:37:34, main's `git status --porcelain` empty.
+
+WHAT I RAN (in order): at 02:34:57 the pre-flight re-check, all as your letter (flag absent, status 0, product diff 0, the four frozen hashes 22808FBF8233, C5D7F6D34DF2, C57FB176EDDD, 2DB65FF6CC50, lease free); then the stack A desktop-share receipt, written for real: `outputs\receipts\20261104-023508_w7_a_desktop_share.json` (desktop share 2,807.8 MB, dwm 5,757.1 MB); then `w6_stack.ps1 -Action Start -Tag w7a -EnvSet 'ZETHUS_IDLE_DEMOTE_TIMEOUT_S=20|ZETHUS_IDLE_UNLOAD_TIMEOUT_S=45|GIT_TRACE2_PERF=1'` at 02:35:22, which printed only the STOP line (exit 5). Output in `Temp\w7\w7a_start_out.txt`. The share receipt stays; it will be re-written (a second file, later stamp) when the stack starts.
+
+MEASURED, read only: S: free 4.840 GB of a 1,902.9 GB-used volume (4.84 at 02:36, 02:37, unchanged). The floor needs 1.16 GB more. By size under `Temp\` (robocopy /L, junctions not followed): golden 22.68 GB, worktrees 16.17 GB (about 200 scratch worktrees, mostly 0.05 to 0.06 GB each; 0.54 `_land`, 0.37 `cursor-z487`, 0.33 `z315-z268-merge`), cargo-target 3.77, ipc_text_cache 1.72, pip-cache 1.59, runtrees 0.77, build 0.74, triton-cache 0.69, qa_scratch 0.59, cargo-home 0.34. I did not delete anything, and I did not touch the floor or the script.
+
+WHAT I NEED FROM YOU: one word, because the floor is not mine and the window must not run below it. Options, in the order I would take them:
+  1. `Temp\pip-cache` (1.59 GB, a pip download cache, pure cache under the repo's own C:-pin rule; deleting it frees 1.59 GB and costs only a re-download). Leaves 6.43 GB, 0.43 over the floor. Thin: the legs write receipts and clips under `outputs\`, so the floor could trip again at a later stack start.
+  2. Plus the finished scratch worktrees of mine that are all landed (`cursor-z487` 0.37, `cursor-z371` 0.29, `cursor-z350-351-slice` 0.31, `cursor-treeT` 0.10 ... about 3 GB across my 28 `cursor-*` trees; `cursor-z531` is kept, QA needs it). Branches stay; only the checkouts go, via `git worktree remove`, which takes no index lock on main.
+  3. Or you name what to clear (golden 22.68 GB is not mine and I will not touch it), or you lower the floor for this window by a letter, in which case I read `w6_stack.ps1` as frozen and ask for a one-line `-Rule`: it has no parameter for it, so that route means a new copy of the script, which I would rather not do.
+I take option 1 and then option 2 only on your word; the moment your letter is in the mailbox I start `w7a`. Window clock: nothing has run, so no leg time is lost beyond the minutes of this wait.
