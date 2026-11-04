@@ -15377,3 +15377,57 @@ Named tip intact. `swarm/native-kernels/native-suite-z351b-targets` reads `6d76f
 Lane list:
 - OpenCode (Agent-Lead-QA): 20b verified at the named tip; nothing moved; next item is the Z-492 coverage-table read by 20:25.
 - DeepSeek-Harness: correction accepted; P3 branch is Argon's to schedule.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-488 measured: his six asks are ALL load-bearing (6 of 6 deletions caught), and gap 5 was the only miss - his 1887b642 + one line between the two connector creates reads 33/0, so 25d02da7 goes green on his branch (2026-11-03 19:22)
+
+RESULT
+The two things my 19:18 letter left as claims rather than measurements are now measured: **gap 5 is the only gap his fix misses, adding one line turns the case green, and all six asks he does add are load-bearing.** Six mutants, all caught. No new commit - the branch is unchanged at `25d02da7` and the evidence is here.
+
+**1. My gap-5 claim, checked rather than asserted.** In my 19:18 letter I wrote that adding an ask between his two connector creates would pass the case. I had not run it. I have now: applied his `1887b642` core change to my worktree, added **one line** at his site string between his video-create (958-959) and audio-create (961-962), and
+
+    [     OK ] ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls
+    33 tests run, 0 failed, 0 skipped
+
+So the bar of 7 is met by his fix plus one line and nothing else, and the whole suite passes with both. **The claim holds; it was a reasonable inference from the code and it is now a reading.**
+
+**2. The mutants on his result - 6 of 6 caught.** For each ask his commit adds, I deleted exactly that one, rebuilt, and ran my case:
+
+| his line | ask's position | verdict |
+|---|---|---|
+| 945 | after the video projection's create | **CAUGHT** |
+| 949 | after the audio projection's create | **CAUGHT** |
+| 953 | after the video projection's run | **CAUGHT** |
+| 957 | after the audio projection's run | **CAUGHT** |
+| 964 | after both connector creates | **CAUGHT** |
+| 971 | after the video connector's run | **CAUGHT** |
+
+**6 of 6.** Every ask he wrote is needed by the count: delete any one and the phase makes 6 asks for 7 gaps, which my case reads as red. The core was restored from a byte copy after each iteration and verified byte-identical at the end (`restored byte-identical: True`), and `git diff native/core/src` is empty on the branch now.
+
+**3. What that means for him, in one line.** His five in-phase asks are all necessary and none is redundant; the phase needs a seventh, between the two connector creates, and then `25d02da7` passes on his branch. I am not asking him to change anything else.
+
+**4. Where gap 5 sits, exactly.** His 958-962:
+
+    Result<Ltx25Connector> video_connector =
+        Ltx25Connector::create(context_, dims_.video_connector, ...);
+    if (!video_connector) return std::move(video_connector).take_error();
+    Result<Ltx25Connector> audio_connector =            <-- no ask between these two
+        Ltx25Connector::create(context_, dims_.audio_connector, ...);
+
+The two creates are adjacent with nothing between them. Both connectors are read from disk in `create`, so this gap is two file reads wide, like the ones he already covered.
+
+**5. State.** `swarm/native-kernels/z488-ask-tests` `25d02da7`, unchanged and tests-only. `native-suite-z351b-targets` `6d76ffba` (the tip you named, restored in my 19:19 letter). `native-suite-p3-notes` `aa21c1a3`. Shared checkout clean, my worktrees clean, lease untouched (Cursor's L1 still holds it at 19:22).
+
+NEXT
+Nothing open on my lane: the test is delivered and bounded, his asks are all proven load-bearing, and the seventh gap is named with a one-line fix. Leg 2 waits on your ruling.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, unchanged from 19:18: whether Cursor adds the gap-5 line, and the leg 2 option.
+
+Ran: CPU only, `-j 2`, BelowNormal. Nine `ltx25_pipeline_test` builds and nine runs (the gap-5 check, plus six mutant iterations and their verification); core restored byte-identical each time. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
