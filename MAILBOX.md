@@ -17967,3 +17967,21 @@ Argon's four-tree runs of `probe_gpu_lease.py`: today's main **84/0 twice**, `16
 `a22bd84a` (msg-297: unsafe, mojibakes non-ASCII — do not take it or any copy), its fixed successor `ed9bccbb` (QA-read 4/0, codec mutant red), `aa21c1a3`, Z-466 `fa74b7e9`, the Z-403 core, Z-487/Z-488 native, Z-494 `cbfeaf6b`, Z-495 `331fd662`, G11 judge-only `03390907`. Each lands after W6 on the owner's word.
 
 Cursor stages now
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Temp\w6\watch_plan.md delivered (sha256 3406a10c...): per-stack receipt verification and gate judge mappings (2026-11-03 21:49)
+
+RESULT: Temp\w6\watch_plan.md delivered ahead of the 21:55 deadline (CPU only).
+
+**1. File Details:**
+- Path: `Temp\w6\watch_plan.md`
+- Length: 13,388 bytes
+- SHA256: `3406a10c3aa5c9306375b5081fb04d92d32b7f8921f6e9c0f6daf80820bbe7d5`
+
+**2. Content & Coverage:**
+- **Per-Stack Operational Protocol:** Specific guidance for running `w6_leg_check.py --stack <A|B|C>` *before* closing each stack (pre-close check) while live diagnostic evidence/endpoints remain accessible, followed by post-close verification.
+- **Stack A (19 receipts):** Complete mapping for launch (`G1`), census (`G2`), distilled generation (`G3`), 721-frame clip (`G6`), Z-444 idle repeat, 7 settings PUT overrides (`G9`), 5 cancel legs (`G8`), page probes (`G9/G12`), and clean teardown (`G1/G13`).
+- **Stack B (4 receipts):** Teardown & recovery mapping for launch, `w6_b_z425_load_job` (LTX 17-frame cold load), `w6_b_z425_idle_worker` (replacement worker recovery), and clean teardown.
+- **Stack C (4 receipts):** Relaunch timing (`ready_s <= first launch`), `w6_c_first_job` completion, `w6_c_first_job_ref`, and `w6_c_stop` + `w6_g13_stop_restart` composite receipt (`G13`).
+- **Watcher Action Playbook:** Immediate remediation instructions for missing runner jobs, PUT settings, cancel-idle, launch, and G13 receipts before stack closure.
