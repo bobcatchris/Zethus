@@ -660,7 +660,7 @@ Result<std::vector<float>> CheckpointVocoderSource::tensor(const std::string& na
   }
   Result<std::span<const std::byte>> bytes = file_.tensor_bytes(*info);
   if (!bytes) return std::move(bytes).take_error();
-  return decode(info->dtype, bytes.value());
+  return detail::decode_split(info->dtype, bytes.value());
 }
 
 // ------------------------------------------------------------------------------------------------------------- vocoder

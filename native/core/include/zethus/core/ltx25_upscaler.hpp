@@ -24,9 +24,11 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -72,6 +74,21 @@ class UpscalerWeightSource {
  public:
   virtual ~UpscalerWeightSource() = default;
   virtual Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) = 0;
+
+  // A tensor as the source holds it: its element type (F32, BF16 or F16) and its bytes, in memory the source keeps for as long as it lives.
+  struct Stored {
+    DType dtype{DType::F32};
+    std::span<const std::byte> bytes;
+  };
+  // The tensor `name` as stored, for a source that holds its tensors in memory that costs nothing to read (a mapped checkpoint): the same checks as
+  // tensor(), the same refusals, and the bytes in place of a float32 copy of them. The loader then makes the device's copy from the stored bytes, a block
+  // at a time, and the weights on the device are the ones tensor() would have given. A source that makes its values on the call returns no value here
+  // (the default), and the loader asks tensor() for them.
+  virtual Result<std::optional<Stored>> stored(const std::string& name, std::span<const std::uint64_t> shape) {
+    (void)name;
+    (void)shape;
+    return std::optional<Stored>{};
+  }
 };
 
 // The weights of an upscaler checkpoint file, read tensor by tensor (its keys carry no prefix). The file must
@@ -80,6 +97,7 @@ class CheckpointUpscalerSource final : public UpscalerWeightSource {
  public:
   explicit CheckpointUpscalerSource(const SafetensorsFile& file) : file_(file) {}
   Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override;
+  Result<std::optional<Stored>> stored(const std::string& name, std::span<const std::uint64_t> shape) override;
 
  private:
   const SafetensorsFile& file_;

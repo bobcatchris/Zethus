@@ -1103,68 +1103,116 @@ ZT_TEST(ltx25_audio_vae, a_decode_with_no_cancel_is_not_paced_and_leaves_the_gat
 // (ltx25_vae_test_util.hpp); the video decoder's tests hold the one ask a convolution.
 
 ZT_TEST(ltx25_audio_vae, a_create_given_a_cancel_asks_before_every_convolution_and_a_yes_ends_it_with_nothing_kept) {
-  for (const DType act : {DType::F32, DType::BF16}) {
-    const AudioDecoderPlan plan = small_plan();
-    const Synthetic model = make_synthetic(plan, act, 230);
-    Result<SafetensorsFile> file =
-        SafetensorsFile::open(write_safetensors(std::string("audio_create_") + dtype_name(act) + ".safetensors", model.tensors));
-    ZT_REQUIRE_OK(file);
-    CheckpointAudioVaeSource source(file.value());
-    host::Context ctx = mock_context();
-    const std::uint32_t frames = kSmallFrames;
-    const std::vector<float> tokens = random_tokens(plan, frames, 231);
-    // as the video decoder's, and the one-hot copy convolution of each distinct upsample ([4c, c] for c channels: the 2 x 2 shuffle) copied in blocks too
-    const std::function<std::uint32_t(std::uint64_t)> expected = [&plan](std::uint64_t block) {
-      std::uint32_t asks = 0;
-      for (const VaeConvSpec& c : plan.convs) {
-        asks += conv_load_asks(c.out_channels, c.in_channels, std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2], block);
-      }
-      std::set<std::uint32_t> copies;
-      for (const AudioStep& s : plan.steps) {
-        if (s.kind == AudioStepKind::Upsample) copies.insert(s.in_channels);
-      }
-      for (const std::uint32_t c : copies) asks += copy_load_asks(std::uint64_t{c} * 4 * c, block);
-      return asks;
-    };
-    check_create_cancel(
-        ctx, "while the audio VAE's weights load", expected,
-        [&](const std::function<bool()>* cancel) { return AudioDecoder::create(ctx, plan, act, source, cancel); },
-        [&](AudioDecoder& decoder) {
-          Result<AudioDecodeResult> run = decoder.decode(tokens, frames);
-          ZT_CHECK_OK(run);
-          return run.ok() ? run.value().spectrogram : std::vector<float>{};
-        });
+  for (const bool from_stored : {true, false}) {  // the weights made from the stored bytes (the checkpoint's own way), and from the float32 reads
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const AudioDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, act, 230);
+      Result<SafetensorsFile> file =
+          SafetensorsFile::open(write_safetensors(std::string("audio_create_") + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointAudioVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      AudioVaeWeightSource& source = from_stored ? static_cast<AudioVaeWeightSource&>(checkpoint) : to_float;
+      host::Context ctx = mock_context();
+      const std::uint32_t frames = kSmallFrames;
+      const std::vector<float> tokens = random_tokens(plan, frames, 231);
+      // as the video decoder's (from the stored bytes: one pass over blocks of rows for a weight), and the one-hot copy convolution of each distinct upsample
+      // ([4c, c] for c channels: the 2 x 2 shuffle) copied in blocks too, which no checkpoint holds and both ways make alike
+      const std::function<std::uint32_t(std::uint64_t)> expected = [&plan, from_stored](std::uint64_t block) {
+        std::uint32_t asks = 0;
+        for (const VaeConvSpec& c : plan.convs) {
+          const std::uint64_t taps = std::uint64_t{c.kernel[0]} * c.kernel[1] * c.kernel[2];
+          asks += from_stored ? stored_conv_load_asks(c.out_channels, c.in_channels, taps, block)
+                              : conv_load_asks(c.out_channels, c.in_channels, taps, block);
+        }
+        std::set<std::uint32_t> copies;
+        for (const AudioStep& s : plan.steps) {
+          if (s.kind == AudioStepKind::Upsample) copies.insert(s.in_channels);
+        }
+        for (const std::uint32_t c : copies) asks += copy_load_asks(std::uint64_t{c} * 4 * c, block);
+        return asks;
+      };
+      check_create_cancel(
+          ctx, "while the audio VAE's weights load", expected,
+          [&](const std::function<bool()>* cancel) { return AudioDecoder::create(ctx, plan, act, source, cancel); },
+          [&](AudioDecoder& decoder) {
+            Result<AudioDecodeResult> run = decoder.decode(tokens, frames);
+            ZT_CHECK_OK(run);
+            return run.ok() ? run.value().spectrogram : std::vector<float>{};
+          });
+    }
   }
 }
 
 // A device that runs out of memory while the weights go up fails the create at the weight, the bias or the copy convolution that did not fit, and the message says
 // which convolution or upsample it was, in the decoder's words in front of the device's. The walk fails each of the decoder's allocations once, in order.
 ZT_TEST(ltx25_audio_vae, a_create_that_runs_out_of_device_memory_names_what_it_was_uploading) {
-  for (const DType act : {DType::F32, DType::BF16}) {
-    const AudioDecoderPlan plan = small_plan();
-    const Synthetic model = make_synthetic(plan, act, 234);
-    Result<SafetensorsFile> file =
-        SafetensorsFile::open(write_safetensors(std::string("audio_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
-    ZT_REQUIRE_OK(file);
-    CheckpointAudioVaeSource source(file.value());
-    const std::vector<std::string> failures =
-        vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return AudioDecoder::create(ctx, plan, act, source, nullptr); });
-    // a weight and then a bias for each convolution, in the plan's order, then the copy convolution of each distinct upsample (by its channels, in the plan's order)
-    std::vector<std::string> expected;
-    for (const VaeConvSpec& c : plan.convs) {
-      for (int twice = 0; twice < 2; ++twice) expected.push_back(strf("LTX 2.5 audio decoder, convolution '%s': upload: ", c.stem.c_str()));
-    }
-    std::set<std::uint32_t> copies;
-    for (const AudioStep& s : plan.steps) {
-      if (s.kind == AudioStepKind::Upsample && copies.insert(s.in_channels).second) {
-        expected.push_back(strf("LTX 2.5 audio decoder, upsample '%s': copy convolution upload: ", s.name.c_str()));
+  for (const bool from_stored : {true, false}) {  // from the stored bytes and from the float32 reads: the same allocations in the same order
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const AudioDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, act, 234);
+      Result<SafetensorsFile> file =
+          SafetensorsFile::open(write_safetensors(std::string("audio_create_full_") + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointAudioVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      AudioVaeWeightSource& source = from_stored ? static_cast<AudioVaeWeightSource&>(checkpoint) : to_float;
+      const std::vector<std::string> failures =
+          vae_test::walk_create_out_of_memory([&](host::Context& ctx) { return AudioDecoder::create(ctx, plan, act, source, nullptr); });
+      // a weight and then a bias for each convolution, in the plan's order, then the copy convolution of each distinct upsample (by its channels, in the plan's order)
+      std::vector<std::string> expected;
+      for (const VaeConvSpec& c : plan.convs) {
+        for (int twice = 0; twice < 2; ++twice) expected.push_back(strf("LTX 2.5 audio decoder, convolution '%s': upload: ", c.stem.c_str()));
+      }
+      std::set<std::uint32_t> copies;
+      for (const AudioStep& s : plan.steps) {
+        if (s.kind == AudioStepKind::Upsample && copies.insert(s.in_channels).second) {
+          expected.push_back(strf("LTX 2.5 audio decoder, upsample '%s': copy convolution upload: ", s.name.c_str()));
+        }
+      }
+      ZT_REQUIRE(!copies.empty());
+      ZT_REQUIRE_EQ(failures.size(), expected.size());
+      for (std::size_t i = 0; i < failures.size(); ++i) {
+        ZT_CHECK(failures[i].starts_with(expected[i]));                           // the decoder's words come first ...
+        ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
       }
     }
-    ZT_REQUIRE(!copies.empty());
-    ZT_REQUIRE_EQ(failures.size(), expected.size());
-    for (std::size_t i = 0; i < failures.size(); ++i) {
-      ZT_CHECK(failures[i].starts_with(expected[i]));                           // the decoder's words come first ...
-      ZT_CHECK(failures[i].find("the mock device has ") != std::string::npos);  // ... and the device's follow
+  }
+}
+
+// The weights a decoder makes from the stored bytes are the weights it makes from the float32 reads, bit for bit, in each pairing of a stored type and an
+// activation type: the same bytes on the device and the same spectrogram, stage by stage.
+ZT_TEST(ltx25_audio_vae, a_decoder_made_from_the_stored_bytes_is_the_decoder_made_from_the_float32_reads_to_the_bit) {
+  for (const DType storage : {DType::F32, DType::BF16}) {
+    for (const DType act : {DType::F32, DType::BF16}) {
+      const AudioDecoderPlan plan = small_plan();
+      const Synthetic model = make_synthetic(plan, storage, 330);
+      Result<SafetensorsFile> file = SafetensorsFile::open(
+          write_safetensors(std::string("audio_stored_") + dtype_name(storage) + "_" + dtype_name(act) + ".safetensors", model.tensors));
+      ZT_REQUIRE_OK(file);
+      CheckpointAudioVaeSource checkpoint(file.value());
+      ReadsToFloat to_float(checkpoint);
+      host::Context ctx = mock_context();
+      Result<AudioDecoder> from_stored = AudioDecoder::create(ctx, plan, act, checkpoint);
+      Result<AudioDecoder> from_floats = AudioDecoder::create(ctx, plan, act, to_float);
+      ZT_REQUIRE_OK(from_stored);
+      ZT_REQUIRE_OK(from_floats);
+      ZT_CHECK_EQ(from_stored.value().weight_bytes(), from_floats.value().weight_bytes());
+      const std::uint32_t frames = kSmallFrames;
+      const std::vector<float> tokens = random_tokens(plan, frames, 331);
+      AudioDecodeOptions options;
+      options.capture_stages = true;
+      Result<AudioDecodeResult> a = from_stored.value().decode(tokens, frames, options);
+      Result<AudioDecodeResult> b = from_floats.value().decode(tokens, frames, options);
+      ZT_REQUIRE_OK(a);
+      ZT_REQUIRE_OK(b);
+      ZT_CHECK(identical(a.value().spectrogram, b.value().spectrogram));
+      ZT_REQUIRE_EQ(a.value().stages.size(), b.value().stages.size());
+      ZT_CHECK(a.value().stages.size() >= plan.steps.size());  // the whole chain was kept, not its last stage
+      for (std::size_t i = 0; i < a.value().stages.size(); ++i) {
+        ZT_CHECK_EQ(a.value().stages[i].name, b.value().stages[i].name);
+        ZT_CHECK(identical(a.value().stages[i].values, b.value().stages[i].values));
+      }
     }
   }
 }

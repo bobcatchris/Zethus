@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_vae_weights.hpp"
 #include "zethus/core/paced_ops.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -122,6 +123,31 @@ inline std::uint32_t conv_load_asks(std::uint64_t out, std::uint64_t in, std::ui
   const std::uint64_t rows_a_block = std::max<std::uint64_t>(block / row, 1);
   return static_cast<std::uint32_t>(1 + (blocks(out, rows_a_block) - 1) + (blocks(out * in * taps, block) - 1) + (blocks(out, block) - 1));
 }
+
+// The same for a convolution a decoder uploads from the stored bytes (ltx25_weight_load.hpp: upload_permuted_conv), where the permute, the conversion and the
+// copy of the weight are one pass over blocks of whole rows (rows of in * taps elements, a row is never cut): one ask before it, one between each two
+// blocks of that pass, and one between each two blocks of the copy of its bias (out elements).
+inline std::uint32_t stored_conv_load_asks(std::uint64_t out, std::uint64_t in, std::uint64_t taps, std::uint64_t block) {
+  const auto blocks = [](std::uint64_t n, std::uint64_t per) { return (n + per - 1) / per; };
+  const std::uint64_t row = std::max<std::uint64_t>(in * taps, 1);
+  const std::uint64_t rows_a_block = std::max<std::uint64_t>(block / row, 1);
+  return static_cast<std::uint32_t>(1 + (blocks(out, rows_a_block) - 1) + (blocks(out, block) - 1));
+}
+
+// A weight source that gives what another gives, except its stored bytes: the decoders read each convolution to float32 and make the device's weights
+// from that, as they did before a source could offer its tensors as they are stored. What `inner` makes of a decoder it makes of one made through this, to the bit.
+class ReadsToFloat final : public VaeWeightSource {
+ public:
+  explicit ReadsToFloat(VaeWeightSource& inner) : inner_(inner) {}
+  Result<ConvWeights> conv(const std::string& stem) override { return inner_.conv(stem); }
+  Result<ConvWeights> conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) override {
+    return inner_.conv_polled(stem, cancel, site);
+  }
+  Result<std::vector<float>> statistic(VaeStatistic which) override { return inner_.statistic(which); }
+
+ private:
+  VaeWeightSource& inner_;
+};
 
 // The asks of one more copy to the device of `elements` values (no ask before it): one between each two blocks.
 inline std::uint32_t copy_load_asks(std::uint64_t elements, std::uint64_t block) { return static_cast<std::uint32_t>((elements + block - 1) / block - 1); }

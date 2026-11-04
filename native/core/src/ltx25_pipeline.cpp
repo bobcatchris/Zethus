@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <utility>
 
+#include "ltx25_parallel.hpp"
 #include "zethus/core/poll_gauge.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/dtype.hpp"
@@ -1038,13 +1040,19 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                                                std::to_string(pixel_channels) + " channels");
     }
     std::vector<std::uint8_t> rgb(decoded->pixels.size());
-    std::size_t non_finite = 0;
-    for (std::size_t i = 0; i < rgb.size(); ++i) {
-      const float v = decoded->pixels[i];
-      if (!std::isfinite(v)) ++non_finite;
-      const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
-      rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
-    }
+    // 8-bit pixels from the decoder's floats, element by element: cut across the cores (ltx25_parallel.hpp), the bytes are the single thread's.
+    std::atomic<std::size_t> non_finite_total{0};
+    detail::parallel_ranges(rgb.size(), detail::worker_count(rgb.size()), [&](std::size_t begin, std::size_t end) {
+      std::size_t non_finite_here = 0;
+      for (std::size_t i = begin; i < end; ++i) {
+        const float v = decoded->pixels[i];
+        if (!std::isfinite(v)) ++non_finite_here;
+        const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
+        rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
+      }
+      non_finite_total.fetch_add(non_finite_here, std::memory_order_relaxed);
+    });
+    const std::size_t non_finite = non_finite_total.load(std::memory_order_relaxed);
     if (non_finite != 0) {
       return make_error(Errc::InvalidArgument, "the decoded video holds " + std::to_string(non_finite) +
                                                    " non-finite pixels; refusing to export it");

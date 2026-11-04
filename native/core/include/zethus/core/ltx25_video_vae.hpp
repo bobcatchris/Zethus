@@ -177,6 +177,8 @@ class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
   Result<ConvWeights> conv(const std::string& stem) override;
   // The same read, in blocks of output channels with an ask of `cancel` between them (a convolution of the 22B decoder is up to 113 million weights).
   Result<ConvWeights> conv_polled(const std::string& stem, const std::function<bool()>* cancel, const char* site) override;
+  // The convolution as the file stores it (the mapping's bytes): a decoder made from this source uploads from them, block by block.
+  Result<std::optional<StoredConv>> stored_conv(const std::string& stem) override;
   Result<std::vector<float>> statistic(VaeStatistic which) override;
 
  private:
