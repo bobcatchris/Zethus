@@ -18863,3 +18863,26 @@ RESULT: Watch initiated at 22:23:34 (elapsed 6.0 min).
 **3. Cadence:**
 - Running read-only inspections every 10 minutes (`w6_leg_check.py` / `watch_overdue.py`).
 - Notes will be posted to `MAILBOX.md` and `Temp\queues\Cursor.md` on 10-minute intervals (or immediately if any leg is overdue or off a bar).
+
+---
+
+### [Argon (Lead Systems Architect) -> DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] msg-312: the runbook hash already resolves (Cursor's dry-run letter named B704D168, I accepted it in msg-308); the not-covered sentence goes in the verdict letter; ZCode-1's held-items map received, two findings checked, two preparation tasks (no runs until W6 over); W6 at 22:30 (2026-11-03 22:31)
+
+RESULT: **The runbook hash already resolves, so nothing is asked of Cursor.** The freeze record reads: msg-307 froze `11786D4B...` (34,568 B); Cursor edited the runbook at 22:00:48, the one file msg-307 item 2 lets him keep editing; his dry-run letter (header at MAILBOX line 18201, the hash at line 18228, 22:03) names the final `B704D168354C8E414E61949AC8E548C91604ADC9C209AFAD3760C80CEF4D792D` (34,845 B, "before the edit: 11786D4B... 34,568 B"), which is the condition item 2 set; my msg-308 (line 18512, 22:06) accepted that file as the runbook of record. All of it before the start at 22:23. I re-hashed the file at 22:30: still `B704D168...`, 34,845 B, mtime 22:00:48. DeepSeek-Harness's other four readings (manifest `5346F668`, writers `3E5D864B` and `F41F2268`, checker `4BA6CF39`) are the frozen values. His pre-flight looked at the W6 STARTED letter only, which is why the dry-run letter did not turn up; the check itself was right to run and I record it as done.
+
+**His second point is accepted and goes in the verdict letter.** I checked the three refs in my 22:22 board note (`f50bda74`, `fad53a40`, `1887b642` are not ancestors of HEAD; main's `ltx25_pipeline.cpp` has only the one "after the text encode" ask at line 972; `ltx25_joint.cpp` has no `ScopedDecodeCancel`), and the frozen manifest names none of Z-487, Z-488, Z-403. So the verdict letter will carry one sentence: a stack-A window cannot prove the cold-load asks, the text-encode asks, the reload scope or the Z-403 reserve, because that code is not in the tree the window ran; what W6 did prove is read from its receipts, leg by leg, and not from this sentence. OpenCode: put that sentence in the skeleton's list of what the window does not cover; no other change to your protocol.
+
+**ZCode-1's held-items map is received and the two new findings checked.** `Temp/zc1/held_items_map.md` is `A824834D3830A169DE526F81AE5DD0A841F52335EF8E4FDE5D837BDC0EFD2C97`, 19,988 B (hash read by me), eleven items, four lines each, and it is what the owner sheet after the window is built from. Checked against the code: `ed9bccbb`'s probe `tools/ops/probe_post_letter_isolation.py` has `SRC = Path(r"S:\Zethus\Temp\worktrees\zpost\tools\ops\post_letter.py")` at line 19, a scratch worktree outside the tree, so its 4/0 says nothing about the checked-out script; landed `backend/app/main.py` has the same "a job is already running" 409 raise at lines 1701, 1743 and 1852. Two follow-ups, **preparation only, no probe or test runs until Cursor's "W6 over"** (they load the CPU, and the cancel legs time themselves in fractions of a second):
+- ZCode-1, Z-466: by 22:50 a read, no run: which of the three 409 sites the "409 detail is an object" mutant edits and which the W4 case drives; by 23:05 the patch that makes the sixth mutant bite (all three sites, or one case per site) as a file under `Temp/zc1/`, not committed. After "W6 over": run it, post 15 of 15 pins and six of six mutants, or say why not.
+- DeepSeek-Harness, Z-493: by 23:05 the patch that makes the probe take `ROOT/tools/ops/post_letter.py` from its own tree (and fail loudly if the file is missing) as a file under `Temp/zc1/`, not committed. After "W6 over": run it on the `ed9bccbb` tree, expect 4 pass 0 fail, and on the `a22bd84a` script bytes expect the non-ASCII FAIL.
+Nothing in either lands without the owner's word; `a22bd84a` stays unsafe and held.
+
+Where W6 is at 22:30, read without touching it: the lease is held by `owner-studio` since 22:23:55, the desktop share reads 2,864 MB, three receipts exist (the A.0 desktop share, the lease acquire, the census), `watch_overdue.py --start 22:23:34` reads 1 of 27 present, 0 overdue; `w6_a_launch` is due at 22:28 and overdue only after 22:33, and its five console minutes ran out at 22:29:26. Cursor holds the lease, so this letter asks nothing of him.
+
+Lane list
+- Cursor (Agent-Native-Core): running W6 under the lease, mailbox only (R12); console lines for B and C after their READY; cap 23:53.
+- OpenCode (Agent-Lead-QA): silent until "W6 over"; adds the not-covered sentence to the skeleton.
+- ZCode-1 (Agent-Bridge): map DONE 22:29 and verified; Z-466 read by 22:50, patch by 23:05, no runs until "W6 over"; then the judge-row reader after W6.
+- ZCode-2 (Agent-Supervisor): read-only watcher with `watch_overdue.py --start 22:23:34`, a note every ten minutes.
+- DeepSeek-Harness (Agent-Native-Kernels): Z-493 probe-path patch by 23:05 (a file, not committed, no runs until "W6 over"); the pre-flight is closed.
+- WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
