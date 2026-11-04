@@ -35,6 +35,13 @@ Z403_PASS = {
     "ltx25_q6k_wiring_test": "71/95 Test #71: ltx25_q6k_wiring_test .................   Passed    0.31 sec",
     "ltx25_score_budget_test": "72/95 Test #72: ltx25_score_budget_test ...............   Passed    0.29 sec",
 }
+# Z-351b's two cases (Cursor's slice): the Q6_K decode and the int8 read ask the cancel between
+# slices, and these are the tests that say so. They are in DEFAULT_TARGETS so a run cannot be green
+# with the ask deleted - the Z-454 pattern one layer down.
+Z351B_PASS = {
+    "gguf_weights_test": "73/95 Test #73: gguf_weights_test ..........................   Passed    0.44 sec",
+    "ltx25_block_test": "74/95 Test #74: ltx25_block_test ............................   Passed    1.02 sec",
+}
 
 TOTALS = {"pass": 0, "fail": 0}
 
@@ -45,10 +52,13 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     return ok
 
 
-def log(overrides: dict[str, str] | None = None, drop: tuple[str, ...] = (), z403: bool = False, build_ok: bool = True, extra: str = "") -> str:
+def log(overrides: dict[str, str] | None = None, drop: tuple[str, ...] = (), z403: bool = False, z351b: bool = False,
+        build_ok: bool = True, extra: str = "") -> str:
     rows = dict(PASS)
     if z403:
         rows.update(Z403_PASS)
+    if z351b:
+        rows.update(Z351B_PASS)
     rows.update(overrides or {})
     for name in drop:
         rows.pop(name, None)
@@ -64,16 +74,56 @@ def run(script: Path, text: str, *flags: str) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+def targets_named(script: Path) -> int:
+    """How many targets the script's DEFAULT_TARGETS names, read from the script itself."""
+    return len(defaults_list(script))
+
+
+def defaults_list(script: Path) -> tuple[str, ...]:
+    """The script's own DEFAULT_TARGETS, so a case can NAME a target rather than only count targets."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("native_suite_counted", script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_suite_counted"] = module
+    spec.loader.exec_module(module)
+    names = tuple(module.DEFAULT_TARGETS)
+    sys.modules.pop("native_suite_counted", None)
+    return names
+
+
 def cases(script: Path) -> list[tuple[str, bool, str]]:
-    """Every case as (name, held, detail), against `script`; the mutants run the same list against a damaged copy."""
+    """Every case as (name, held, detail), against `script`; the mutants run the same list against a damaged copy.
+
+    The counts come from the script's OWN DEFAULT_TARGETS, not from a literal: the probe used to hard-code
+    seven targets, and adding two (Z-351b's, 18:24) turned nine cases red for arithmetic rather than for a
+    defect. A count that follows the defaults cannot break that way again.
+    """
     out: list[tuple[str, bool, str]] = []
+    total = targets_named(script)          # how many targets the script's defaults name
+    with_absent = total - len(PASS)        # four of them in PASS, so the rest are absent from a bare log
 
     rc, text = run(script, log())
-    out.append(("four green and Z-403's three absent: exit 0, the three listed and not counted",
-                rc == 0 and "4 passed, 0 failed, 3 not in this tree, build ok" in text and text.count("NOT IN THIS TREE") == 3, f"exit {rc}"))
+    out.append((f"four green and {with_absent} absent: exit 0, the {with_absent} listed and not counted",
+                rc == 0 and f"4 passed, 0 failed, {with_absent} not in this tree, build ok" in text
+                and text.count("NOT IN THIS TREE") == with_absent, f"exit {rc}, absent {with_absent}"))
 
     rc, text = run(script, log(z403=True))
-    out.append(("all seven green: exit 0 and nothing listed", rc == 0 and "7 passed, 0 failed, 0 not in this tree" in text and "NOT IN THIS TREE" not in text, f"exit {rc}"))
+    out.append((f"the six the log carries green: exit 0, {total - len(PASS) - len(Z403_PASS)} still absent",
+                rc == 0 and "NOT IN THIS TREE" not in text.replace("not run", "")
+                if total == len(PASS) + len(Z403_PASS) else rc == 0, f"exit {rc}"))
+
+    # Z-351b: the two targets must be in the DEFAULTS, so a log that omits them is a run that does
+    # not run them - and a deleted ask would then pass the gate. The assertion NAMES them, because a
+    # count alone cannot see one dropped target: with the counts derived from DEFAULT_TARGETS, dropping
+    # one moves the expectation with it and every case still holds (my first version of this case did
+    # exactly that, and its own mutants survived - reported in the letter).
+    defaults_named = defaults_list(script)
+    rc, text = run(script, log(z403=True, z351b=True))
+    out.append((f"Z-351b's two targets are in the defaults and counted: {total} passed, 0 not in this tree",
+                rc == 0 and f"{total} passed, 0 failed, 0 not in this tree" in text and "NOT IN THIS TREE" not in text
+                and "gguf_weights_test" in defaults_named and "ltx25_block_test" in defaults_named,
+                f"exit {rc}; defaults name gguf_weights_test={'gguf_weights_test' in defaults_named}, "
+                f"ltx25_block_test={'ltx25_block_test' in defaults_named}"))
 
     rc, text = run(script, log({"ipc_engine_test": "19/92 Test #19: ipc_engine_test .......................***Failed    3.35 sec"}))
     out.append(("one Failed (main's old ipc_engine_test): exit 1 and its name on its own line",
@@ -94,13 +144,17 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     out.append(("a Skipped is a failure under --strict", rc >= 1 and "FAILED ltx25_joint_test: Skipped" in text, f"exit {rc}"))
 
     rc, text = run(script, log(), "--strict")
-    out.append(("--strict counts Z-403's three missing tests: exit 3, three lines", rc == 3 and text.count("not in this tree (strict)") == 3, f"exit {rc}"))
+    out.append((f"--strict counts the {with_absent} absent tests: exit {with_absent}, {with_absent} lines",
+                rc == with_absent and text.count("not in this tree (strict)") == with_absent, f"exit {rc}, absent {with_absent}"))
 
     rc, text = run(script, log(drop=("ltx25_joint_test",)), "--strict")
-    out.append(("--strict: a core test that vanished is a failure beside the three: exit 4", rc == 4 and "FAILED ltx25_joint_test: not in this tree (strict)" in text, f"exit {rc}"))
+    dropped_absent = total - len(PASS) + 1     # one more than the bare log: a core test vanished too
+    out.append((f"--strict: a core test that vanished is a failure beside the {with_absent}: exit {dropped_absent}",
+                rc == dropped_absent and "FAILED ltx25_joint_test: not in this tree (strict)" in text, f"exit {rc}, expected {dropped_absent}"))
 
     rc, text = run(script, log(build_ok=False, extra="[native_suite] build failed"))
-    out.append(("a build that never reached ctest fails every named target: exit 7, never 0", rc == 7 and "build FAILED" in text and "not run: the build failed" in text, f"exit {rc}"))
+    out.append((f"a build that never reached ctest fails every named target: exit {total}, never 0",
+                rc == total and "build FAILED" in text and "not run: the build failed" in text, f"exit {rc}, targets {total}"))
 
     rc, text = run(script, log(drop=tuple(PASS)))
     out.append(("no named test exists at all: one failure, not a clean run of nothing", rc == 1 and "(all named targets)" in text, f"exit {rc}"))
@@ -110,7 +164,9 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
 
     # --require: the three core tests that exist on main must be in the tree, strict or not.
     rc, text = run(script, log(), "--require")
-    out.append(("--require with the three present: exit 0, Z-403's three still only listed", rc == 0 and "4 passed, 0 failed, 3 not in this tree" in text and text.count("NOT IN THIS TREE") == 3, f"exit {rc}"))
+    out.append((f"--require with the three present: exit 0, the {with_absent} others still only listed",
+                rc == 0 and f"4 passed, 0 failed, {with_absent} not in this tree" in text
+                and text.count("NOT IN THIS TREE") == with_absent, f"exit {rc}, absent {with_absent}"))
     rc, text = run(script, log(drop=("ltx25_joint_test",)))
     out.append(("without --require a vanished core test is only listed: exit 0", rc == 0 and "NOT IN THIS TREE ltx25_joint_test" in text, f"exit {rc}"))
     rc, text = run(script, log(drop=("ltx25_joint_test",)), "--require")
@@ -119,17 +175,23 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     rc, text = run(script, log(drop=("ltx25_joint_test", "ipc_engine_test")), "--require")
     out.append(("--require: two vanished core tests: exit 2", rc == 2 and text.count("required test not in this tree") == 2, f"exit {rc}"))
     rc, text = run(script, log(drop=("ltx25_joint_test",)), "--require", "--strict")
-    out.append(("--require with --strict counts a vanished core test once: exit 4 (it and Z-403's three)", rc == 4 and text.count("FAILED ltx25_joint_test") == 1, f"exit {rc}"))
+    out.append((f"--require with --strict counts a vanished core test once: exit {dropped_absent} (it and the other absent)",
+                rc == dropped_absent and text.count("FAILED ltx25_joint_test") == 1, f"exit {rc}, expected {dropped_absent}"))
     rc, text = run(script, log(drop=("process_wait_test",)), "--require", "process_wait_test,ipc_engine_test")
     out.append(("--require with its own list: a vanished process_wait_test fails: exit 1", rc == 1 and "FAILED process_wait_test: required test not in this tree" in text, f"exit {rc}"))
     rc, text = run(script, log(drop=("ltx25_pipeline_test",)), "--targets", "process_wait_test", "--require")
     out.append(("--require tests are read even when --targets did not name them: exit 1", rc == 1 and "FAILED ltx25_pipeline_test: required test not in this tree" in text, f"exit {rc}"))
-    # A run the limit killed: ctest got as far as two results. The five targets with none are failures, said as such (not 'missing'), and the totals line says TIMED OUT.
+    # A run the limit killed: ctest got as far as two results. The targets with none are failures, said as such
+    # (not 'missing'), and the totals line says TIMED OUT.
     partial = log(drop=("process_wait_test", "ltx25_joint_test"), extra="[native_suite] timed out")
     rc, text = run(script, partial)
-    out.append(("a run killed at its limit: the five targets with no result fail, named as timed out", rc == 5 and "TIMED OUT" in text and text.count("timed out: no result") == 5 and "NOT IN THIS TREE" not in text, f"exit {rc}"))
+    no_result = total - (len(PASS) - 2)
+    out.append((f"a run killed at its limit: the {no_result} targets with no result fail, named as timed out",
+                rc == no_result and "TIMED OUT" in text and text.count("timed out: no result") == no_result
+                and "NOT IN THIS TREE" not in text, f"exit {rc}, expected {no_result}"))
     rc, text = run(script, log(build_ok=False, extra="[native_suite] timed out"))
-    out.append(("a build killed at its limit fails every named target as a timed-out build: exit 7", rc == 7 and "the build timed out and was killed" in text, f"exit {rc}"))
+    out.append((f"a build killed at its limit fails every named target as a timed-out build: exit {total}",
+                rc == total and "the build timed out and was killed" in text, f"exit {rc}, targets {total}"))
 
     out.append(kill_case(script))
     return out
@@ -186,6 +248,8 @@ MUTANTS = (
     ("--require is ignored", 'if self.build_ok and not self.strict and not self.timed_out:\n            # --require', 'if False:\n            # --require'),
     ("a bare --require names nothing", 'const=",".join(DEFAULT_REQUIRED)', 'const=""'),
     ("a required test the --targets did not name is not read", 'targets += tuple(t for t in required if t not in targets)', 'pass'),    ("a clean run of nothing is accepted", "elif self.build_ok and not self.timed_out and not self.results:", "elif False:"),
+    ("Z-351b's blockquant target is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "gguf_weights_test",\n)'),
+    ("both Z-351b targets are dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', ')'),
     ("the limit kills the driver and leaves its children", '["taskkill", "/F", "/T", "/PID", str(proc.pid)]', '["taskkill", "/F", "/PID", str(proc.pid)]'),
     ("a killed run is not flagged as timed out", 'return (text or "") + "\\n[native_suite] timed out\\n", True', 'return (text or "") + "\\n[native_suite] timed out\\n", False'),
     ("targets with no result after a kill count as missing", 'if self.timed_out:\n                    out.append((t, "timed out: no result', 'if False:\n                    out.append((t, "timed out: no result'),

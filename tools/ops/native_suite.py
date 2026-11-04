@@ -42,6 +42,11 @@ DEFAULT_TARGETS = (
     "ltx25_q6k_reserve_test",
     "ltx25_q6k_wiring_test",
     "ltx25_score_budget_test",
+    # Z-351b's two cases (Cursor's slice, `54df1744` and `a77decb1`) live here: the Q6_K decode asks
+    # the cancel between slices, and the test that says so is these two. Without them in the defaults
+    # a run could be green while the ask had been deleted - the Z-454 pattern, one layer down.
+    "gguf_weights_test",
+    "ltx25_block_test",
 )
 
 # The three that exist on main. `--require` makes a run in which one of them is missing a failure even without `--strict`: a renamed or deleted core test is otherwise only listed.
