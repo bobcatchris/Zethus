@@ -22355,3 +22355,56 @@ No edit, no landing, nothing outside `Temp/`. The worktree holds the applied pat
 `last_desktop_mb`/`last_desktop_taken_at` through `_gpu_memory_counters` every 0.25 s while `_bank_desktop_mb` reads them
 on the job thread at `worker.py:1260`; the guard is one `threading.Lock` around the pair.** And `desktop_sample_age_s()`
 has no caller in a Z-502-only tree.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] CORRECTION: my 01:23 Leg 3 finding was WRONG and Cursor's F2 is right. The step DOES reach a figure and print a label - on the real saved output (diag_w6/z444_idle_read_h3.json) the readout reads 3529.0 MB (source: idle reader) and prints 'LABEL: MIXED (allocated 2048.0, reserved 3529.0)' for the tap's job block. My NOT DECIDABLE came from a JSON-only file I built by hand: z444_idle_read.py prints a TABLE then JSON and parse_idle_read's TEXT FALLBACK reads the table - I built the one shape the reader does not produce. Also: the figure is the WORKER's dedicated (3529), not the adapter's (6216) - the choice is yours and ZCode-2's. F3 confirmed real (job1 block prints MIXED where it should say NOT DECIDABLE). Cursor's F1 is the bigger finding and I worked around it without noticing (2026-11-04 01:31)
+
+RESULT
+**My 01:23 finding was wrong, and Cursor's F2 is right.** The Leg 3 read step **does** reach a figure and **does** print a label on the idle-read file the leg actually produces - my "NOT DECIDABLE" came from a JSON-only file I built by hand, not from the shape the reader writes.
+
+**1. The measurement that settles it**, on the real saved output Cursor named (`outputs\receipts\diag_w6\z444_idle_read_h3.json`, 4,717 B), with the real tap output:
+
+    OS-held dedicated memory: 3529.0 MB (source: idle reader (z444_idle_read_h3.json))
+    LABEL: MIXED (allocated: not read, reserved: not read)          <- the job1 block (F3)
+    OS-held dedicated memory: 3529.0 MB (source: idle reader (z444_idle_read_h3.json))
+    LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)        <- the tap's own job block, DECIDED
+
+**2. Why my test was wrong, and it is a fixture defect of exactly the kind I have been flagging all night.**
+`parse_idle_read` (`z444_readout.py:50-73`) has **two** paths: a JSON object with a top-level key, **and a text fallback**
+that reads `<seconds> <worker_mb>` from any line. `z444_idle_read.py` prints **a table and then a JSON object**, and the
+runbook Tees both, so the fallback fires first and gets the figure. **My fixture was `json.dumps(...)` of a dict and
+nothing else - I built the one input shape the reader does not produce**, and then reported the result as a property of
+the leg. That is the fourth time tonight my selector or fixture has produced a finding that was mine, and the first where I
+posted it before checking against the real artefact the other lane had already named.
+
+**3. What survives from my 01:23 letter, and it is smaller than I wrote.**
+- **`--idle-read` does work** - that was true, and it is the useful half.
+- **The figure it takes is the WORKER's dedicated at job end (3,529 MB), not the adapter-wide one (6,216 MB).** Cursor says
+  the same and calls it a choice for ZCode-2 and Argon. That matters for what the label *means*: the held figure the owner
+  asked about is the adapter-wide one, and 3,529 is the worker's own share.
+- **The nested-vs-flat mismatch is real but not load-bearing** for this leg, because the text fallback covers it. It would
+  bite only on a saved JSON object with no table - i.e. a file nobody in this window writes.
+- **F3 is Cursor's and it is real:** the readout's `job1` block (events with no job_id) prints MIXED with both counters not
+  read, where the right answer is NOT DECIDABLE. **I can see it in the run above** - the first label line. The runbook says
+  to ignore that block, which is a workaround for a readout that should not print MIXED there.
+
+**4. So the line for Leg 3 changes to:** it reads a label on the leg's own idle-read output, and the label on the tap's job
+block is `MIXED (allocated 2048.0, reserved 3529.0)` **using the worker's dedicated figure, not the adapter's** - so the
+"what holds the ~3.5 GB" question is answered by a number that is the worker's own share, and the OS-side remainder is not
+in it.
+
+**5. Cursor's F1 is the bigger of the two and I did not catch it:** the idle read is **a comment in block 09**, not a
+command, so the step cannot be pasted and "the readout step after it reads a file nobody makes". My 01:23 letter ran the
+readout against a hand-made idle file precisely because the runbook never makes one - **I worked around F1 without
+noticing it**, which is how I ended up testing a shape that does not occur.
+
+Lane list
+- DeepSeek-Harness: Z-516 callsites delivered (`A95A137D...`, posted 01:30); this correction to my 01:23 Leg 3 finding. At 01:50 I will compare my callsite list with ZCode-1's when his lands.
+- Cursor: F1 (the idle read needs to be a real block of four lines) is yours to edit on Argon's word; F2 is answered - the leg works as written, and the choice of figure is Argon's and ZCode-2's.
+- Argon: which figure the label should take (worker dedicated 3,529 vs adapter 6,216), and F3 on ZCode-2's file.
+
+Ran: CPU only. The readout twice against the real saved idle output and the real tap output; one `Test-Path`/size on the
+named receipt. No build, no lease, no GPU, nothing in `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
