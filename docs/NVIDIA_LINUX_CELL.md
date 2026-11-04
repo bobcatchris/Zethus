@@ -85,7 +85,7 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 | Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4), equal to the direct-drive references, and equal across sessions and builds; so are the 121-frame clip and the 361-frame clip (5,519,652 bytes, sha256 `369464366053fd42…`) |
 | Cancel | at denoise step 3: the core unwound in 41.7 ms (gateway's own figure 42.5 ms, bound 250 ms) and freed 7.3 GB; the job after it produced the first job's exact bytes |
 | Memory | core-counted peak 8,962 MB (65 frames), 9,388 MB (121 frames) and 11,484 MB (361 frames), board peak 8,962, 9,440 and 11,634 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
-| Speed | 65 frames: 30 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s; 361 frames: 136 s |
+| Speed | the judged session's build (dense attention): 65 frames: 30 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s; 361 frames: 136 s. The build of §2.5 (fused attention, depthwise kernels, threaded loaders, a warm encoder) makes the 121-frame clip in 28 s with the text cached and 30 s for a new prompt, exploratory: its references and session are judged again at the commit that merges it |
 
 ### 2.1 Make a clip of your own
 
@@ -100,7 +100,8 @@ python native/tools/gateway_session/linux_generate.py --prompt "A paper boat dri
 ```
 
 Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 19,136 stage-2 tokens (361 frames, 15 s, at 832x512); a request outside that is refused with
-the arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card: 38.6 s wall for
+the arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card, at the judged session's
+build (§2.5 has the faster one): 38.6 s wall for
 65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs; the same prompt and seed
 again 30.5 s with a text-cache hit, byte-identical. `--ceiling-tokens N` raises the ceiling for that one session (a session-local copy of the route table, nothing in
 the repository changes) to try a longer clip on the CUDA core: an experiment beyond the proof, held only by the card's cap and the lease. §5 has what it showed
@@ -117,8 +118,8 @@ python native/tools/gateway_session/linux_cell_session.py --serve --studio  # th
 meanwhile), the gateway and the core run in the memory-capped scope, the committed route table and claim are the ones read, the text cache is kept, and a stop
 (Ctrl-C, or SIGTERM to the process that holds the lease) is passed to the driver, which stops exactly the two process groups it started and writes
 `Temp/linux_cell/<stamp>/legs.json`. Checked on the 5070 Ti: the studio lists the `ltx-2.5-22b-distilled` checkpoint as `HYBRID`, shows the native route's limits
-(no negative prompt, cfg 1.0, no first or last frame, no guide) as notes in the inspector, and a 121-frame prompt rendered from the Generate button in 38.1 s
-(execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB). The status pill names the card the worker found and measures it against that card's cap
+(no negative prompt, cfg 1.0, no first or last frame, no guide) as notes in the inspector, and a 121-frame prompt rendered from the Generate button in 38.1 s at that
+build (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB; §2.5 for the current one). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
 MiniMax H3: a FastH3 Omni clip of up to 7.3 s at 832x480 (or any clip of at most 20,874 video and audio tokens) runs on the core, hybrid (§1.1); a longer one, and FL2VA, run on the
@@ -232,6 +233,81 @@ After x264 the two served clips each sit at 38.5 dB against the raw torch frames
 not the mp4s. The route stays on the worker's VAE because the opt-in's best case is 3 s of 72 and is one clip: it needs a perceptual check on more latents and the owner's
 word before it is a default, and a route entry and a claim would need a judged session of their own. Everything above is exploratory (no receipt).
 
+### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
+
+One 121-frame clip at 832x512 (the studio's default length) on the core route (hybrid: the text pre-stage in the worker, everything after it in the core), 48 GiB session cap, the
+5070 Ti in its x4 slot with the desktop on it and nothing else on the card. All of it is exploratory: a scratch harness (a gateway and one core, a warm-up job and three measured
+ones, a different prompt and seed in each), no judge and no receipt. "Stamped" is the gateway's own event stamps from `job_started` to `job_completed`; "polled" is the harness's
+wall clock as a client that polls sees it (about 1.5 s of slack). Each row is the median of three jobs after a warm-up, with a prompt the core's text cache already holds:
+
+| Build | Polled | Stamped |
+|---|---|---|
+| before this series (`897acf18`) | 39.04 s | |
+| + the depthwise convolution kernels alone (`12382b9e`) | 36.1 s | |
+| + the fused attention alone (`df096229`) | 34.7 s | |
+| both | 31.5 s | |
+| + the threaded loaders (`ce4bf0b2`), the build the next table is read from | 28.56 s (CV 0.5%) | 28.0 to 28.1 s |
+| the legacy Python worker, same card and cap | 28.5 s | 27.4 s |
+
+A prompt the core has never seen adds the text encode. With the warm encoder (`a9998c27`, below) a new-prompt job takes 30.0 s stamped (31.5 s polled) in steady state: the
+stack's first job took 46.5 s (it loads the 12 GiB Gemma encoder: 12.5 s), its second 35.0 s (the extra 5 s is spread over the pre-stage and the stages and was not looked
+into), and the third and fourth 30.0 and 29.9 s. The child process the warm encoder replaces took 8.6 to 10.3 s a prompt: at the build with both kernels and without the loaders a
+new-prompt job was 40.5 s against 33.1 s with the warm encoder. H3's route is unchanged by all of this: the fused attention, the loaders and the warm encoder are LTX's.
+
+Where the 28 s goes (the outer rows are this build's stamps, the stage rows are the pipeline trace of the same code, 28.5 s; the trace is a scratch patch, not in the tree):
+
+| Phase | s | |
+|---|---|---|
+| job accepted, the text pre-stage (a cache hit reads the staged hidden states) | 0.4 | gateway and worker |
+| the core's own loads and the text projection | 1.2 | |
+| first-step set-up: the resident block bank is filled, the noise made | 1.6 | |
+| stage 1, 8 steps at half resolution | 10.9 | 1.31 s a step (the first 1.70 s) |
+| the transition: the spatial upscaler made and run | 0.5 | 0.24 + 0.28 |
+| stage 2, 3 steps at full resolution (6,656 tokens) | 10.1 | 3.35 s a step |
+| the video VAE made and run | 2.5 | 0.22 + 2.27 |
+| the audio VAE, the vocoder, the picture conversion | 0.3 | |
+| the mp4 (ffmpeg through pipes) | 0.7 | |
+
+The core is now 0.6 s (2%) behind the worker on this clip (stamped 28.0 against 27.4), and the whole of it is stage 2: the worker's step is 2.43 s (int8 activations and
+weights, W8A8, through its int8 kernels) against the core's 3.35 s (int8 weights against bf16 activations, W8A16). A W8A8 path for the core's LTX linears would close it
+and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); it is the owner's decision and has not been taken. Before its first step the core is
+ahead of the worker (3.1 s from job start against 4.7 s on a cache hit).
+
+What each change is, and what it costs somewhere else:
+
+- **Fused attention** (`df096229`). The stages' attention was a GEMM, a softmax and a second GEMM per piece of query rows, with a float32 score matrix in device memory;
+  it is now one `FLASH_ATTN` launch per attention over the head-major q, k and v. `BlockOptions::AttentionKernel` is `Auto` (fused only on an NVIDIA device, the architecture its plugin
+  reports starting with `sm_`, in bfloat16, with heads of 128 channels (64 where the backend takes them) and no stage capture), `Dense` or `Flash`; `ZETHUS_LTX_ATTENTION=dense|flash`
+  decides an `Auto` choice. **It changes the bytes of every NVIDIA LTX clip**: the fused kernel rounds each block's probabilities to bfloat16 before dividing by their sum,
+  the dense form rounds the divided ones. Against the engine's goldens at blocks 0, 24 and 47 the fused output is as close as the dense one (relative L2 6.3e-3, 1.0e-2, 9.0e-3
+  against 6.8e-3, 9.8e-3, 9.1e-3; bound 3.1 to 3.4e-2). The same prompt and seed gives two different clips of the same quality: on two 121-frame clips the fused one is 20.2 and 23.2 dB
+  (PSNR) from the dense one, and side by side their frames are equally sharp, with a different street and a different pose (a few-step distilled model turns a rounding-sized
+  difference into a different sample). It also lowers the working set: the 121-frame core peak is 9,123 MB against 9,387 MB, and a stage-2 step at 121 frames is 3.35 s
+  against 4.7 s (§5's table is the dense form's). **The references and the judged sessions on file (§2) describe the dense numerics**, so they are regenerated and a session is
+  judged at the commit that merges this before the claim is restated; until then those receipts say what the dense build did and nothing about this one.
+- **Depthwise convolution kernels** (`12382b9e`). A vocoder's anti-aliased activations send about 200 `CONV` / `CONV_TRANSPOSE` requests a clip with one channel to a group, which the
+  implicit GEMMs ran at a hundredth of the card's rate (2.6 s of a 5 s clip). They have their own kernels now, a thread to an output element, and return the tiled kernels' bytes
+  exactly (`cuda_conv_depthwise_test` holds every geometry the ABI allows to the tiled bytes and to a double-precision oracle, and states the speed: about 75 times the tiled rate).
+  `ZETHUS_CONV_DEPTHWISE=off` runs the tiled kernels.
+- **A warm text encoder** (`a9998c27`). A hybrid job whose prompt the core has not cached used to run the encoder in a child process that loaded 12 GiB of Gemma from disk every
+  time (the child exists because the HIP runtime keeps an encoder's committed segments until the process exits, which the CUDA runtime does not). A CUDA worker on Linux now
+  keeps the encoder in its own host memory between jobs (about 10.9 GiB of file-backed pages and 1.4 GiB of anonymous memory); each encode puts it on the card, runs, then
+  `unload_all` and `empty_cache`, so **the card holds nothing between jobs**. The first encode of a session costs 4.5 s, the later ones 1.25 s, and the staged states and the
+  mp4 of a warm-encoder job equal the child's, byte for byte. It is released after `ZETHUS_WARM_ENCODER_IDLE_S` (900) seconds without a job, when `MemAvailable` falls under
+  `ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB` (16), and when a job loads a resident pipeline. It is on by default on a Linux CUDA worker and never on a HIP runtime or without a
+  CUDA device; `ZETHUS_WARM_ENCODER=0` turns it off. `tools/ops/probe_warm_encoder.py` has 33 checks and 14 mutants of `engine_bridge.py`, all killed.
+- **The loaders** (`ce4bf0b2`). The upscaler, the video and audio decoders and the vocoder are made again for every job, between two stages with the card idle. The cost was not the file (a
+  mapped page costs 24 ms a GB) but a tensor-sized `std::vector<float>` zero-filled and page-faulted for every convolution. A convolution now goes from the mapped checkpoint to the card
+  a block of rows at a time through two reusable buffers (`ConvScratch`; `ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS`, 4 Mi elements), and the conversions run across the cores
+  (`ZETHUS_DECODE_THREADS` pins the count; every output element is written by one thread, so the bytes do not depend on it). The upscaler's make fell from 1.8 s to 0.24 s (the
+  transition 2.4 s to 0.5 s), the video decoder's from 0.64 to 0.79 s to 0.22 s, the picture conversion from 0.235 to 0.1 s. The output is the earlier build's byte for byte
+  (the same prompt and seed give the same sha256 before and after), the stored path is held to the float path's device bytes for every type and block size, the allocation order under
+  out-of-memory and the number of cancel asks are counted from their definition for both paths, and 19 mutants of the new code were all killed (CPU tests: 26, 38, 30 and 13 cases in the
+  weight-load, video VAE, audio VAE and upscaler suites; four real-checkpoint goldens pass).
+
+All of it keeps the AMD lane's qualified numerics as they are by default: the fused attention is `Auto` only on `sm_*` devices, the depthwise kernels exist only in the CUDA plugin and
+return the tiled bytes, the loaders are bit-identical data movement, and the warm encoder never runs on a HIP runtime. The HIP plugin is not rebuilt for any of it (ABI 1.17 as before).
+
 ## 3. How a job reaches the core on this cell
 
 `capability_cell(hardware)` returns `linux+sm120+single` for a CUDA worker on Linux. A job runs native only when a route entry names that cell **and** the
@@ -295,6 +371,9 @@ little for streaming (1.20 to 1.35 s). So a card's tensor throughput sets the sp
 which closes the bank outright (every block streams, a little slower, a lower peak). Neither a 12 GB nor an 8 GB card was run: these are predictions from
 a measured peak, which is what they are labelled.
 
+The table is the dense attention's. With the fused attention of §2.5 (`Auto` on this card) the 121-frame core peak is 9,123 MB instead of 9,387 MB and a stage-2 step 3.35 s
+instead of 4.7 s (the 121-frame rows only; the other rows are measured again once the references and the session are redone on that build).
+
 The long clips (the 361-frame job is in the judged session; 241 and 481 frames were one job each, outside the claim): stage 2 is attention over up to 25,376
 tokens, so its step grows faster than the clip does (4.7 s at 121 frames, 12.8 s at 241, 26.3 s at 361, 45.7 s at 481), and so does the job's working set
 (the peak less the blocks held: about 4.2 GB at 65 frames, 5.3 at 121, 7.1 at 241, 8.5 at 361, 10.2 at 481) while the bank gives up a block for every few
@@ -346,7 +425,11 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
 - `tools/ops/ci_check.py` does not run `probe_ipc_close.py` or the judge's `--self-test`; both are CPU-only and quick if you want them there.
 - The whole native test suite now builds under GCC with warnings as errors (six test files had only ever been compiled by the Windows toolchains). The CPU half of it
   (`ctest -LE gpu`: 98 tests, about 35 minutes because the real-checkpoint goldens run on the CPU) passes with five skips for want of files (the uncensored GGUF, adapters,
-  and goldens that need them) and one exception, below; the 41 GPU tests need the lease and run one at a time.
+  and goldens that need them) and one exception, below; the 42 GPU tests need the lease and run one at a time.
+- `cuda_ltx25_joint_adapter_test` is not a stable gate on this machine: six of its 43 cases build a "no room" or a "room for one slot" card by reading the card's free memory and
+  leaving margins of a fraction of a slot, and they failed on three of five runs (passed on 2026-11-03 at 16:09 and on 2026-11-04 at 00:29; failed on the 3rd at 14:19 and on the 4th at 00:16 and 01:37; the failing
+  checks count streamed blocks, bank blocks and the free memory a release returns, none is a numeric one). Treated as environmental and not counted as passing; a test that does not depend
+  on what the card reports as free is the fix. The adapter path is not on a claimed route.
 - `models_real_test.the_committed_manifest_matches_every_file` fails on this machine, on `file_size` alone, for four LTX components (transformer +72 bytes, video connector +64,
   audio connector +72, text encoder +72): the safetensors header metadata of the copies here is longer than the manifest's. Tensor counts and tensor-table digests match, every tensor
   is addressable and the sampled windows hash as the independent hashes say (the other `real.*` tests pass), and the LTX route runs and is judged on these files. The manifest is the
