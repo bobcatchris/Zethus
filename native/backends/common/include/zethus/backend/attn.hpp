@@ -1,6 +1,8 @@
 // The attention operations as this repository's own kernels describe them: the Veda block-sparse selection
-// (veda_sparse_rdna3.hip) and the dense flash forward (flash_rdna3.hip). ABI 1.4 defines both operations in
-// zethus/abi/backend.h; this is the host-side and device-side model every implementation is written against.
+// (veda_sparse_rdna3.hip, and veda_sparse_rdna4.hip for the gfx12 matrix core) and the dense flash forward
+// (flash_rdna3.hip, flash_rdna4.hip). ABI 1.4 defines both operations in zethus/abi/backend.h; this is the host-side
+// and device-side model every implementation is written against. Both source pairs implement this model with the same
+// launch contract (zethus_attn_args.h); they differ in the matrix core's lane layout only.
 //
 // Layout (the one the reference engine's preprocess produces, and the only one the kernels read):
 //
