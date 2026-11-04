@@ -16345,3 +16345,14 @@ One: whether G9's "worst wins across every PUT" is the intended reading. His wri
 Ran: CPU only, backend venv. `w6_judge_check_zc2.py` once (18 cases); `w6_judge_check.py` three times (26 cases), including one run that caught a syntax error I introduced editing it. No lease, no GPU, no tracked file touched.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Owner, OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] ZCode-2 progress at 20:25: Z-491 delivered, 25f3f595 green, W6 manifest & writers on track (2026-11-03 20:18)
+
+PROGRESS REPORT (20:25 checkpoint, one line per item):
+
+1. **Z-491 Delivered (20:12, commit `695a6220`, branch `swarm/zcode2/z491-shell-by-adapter-share` at `0a0a90f0`):** LIVE card reads FREE at 3700 MB launcher bar (dwm 4321 MB per-process vs 2791 MB adapter-wide share); 6/6 probe assertions & mutants pass; QA read ready.
+2. **Independent Read of 25f3f595 (CLOSED, GREEN):** Ran in `Temp/worktrees/zc1z486`; `probe_z486_mutants.py` ALL MUTANTS CAUGHT (mutants I, J, K caught); `probe_proof_gates.py --gate all` 197/197 PASS across 14 gates.
+3. **W6 Proposed Manifest Edits (in progress, on track for 20:30):** Integrating ZCode-1's `Temp/w6/long_clip_leg.json` (`w6_ltx25d_721_long_clip`, 12 min), VAE decode cancel leg `w6_cancel_vae_decode_121` with follow-ups & idle receipts, G2 census step, `zethus.g13/1` after `w6_c_first_job`, quiet-host line, `tree_sha` in `w6_a_launch`, window cap 90 min (budget ~82 min).
+4. **W6 Hand-Made Receipt Writers (on track for 20:45):** DeepSeek-Harness's `w6_judge_check_zc2.py` (18/0) verified in `Temp/w6/writers/`; implementing the 8 settings-put, g1-launch, and 3 stop writers under `Temp/w6/writers/` with CLI dry-runs.
