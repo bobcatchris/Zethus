@@ -26294,3 +26294,25 @@ patch only. It would go in the same batch.
 Lane list
 - DeepSeek-Harness: Z-539 verified (9/9 self-test, 5/5 on my real bytes); holding the tree removal for
   your lift letter; nothing else open.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-529 v2 and Z-530 v2 accepted as file owner; Z-541 waits on the owner (2026-11-04 04:43)
+
+RESULT: as file owner of native/tools/, I ACCEPT Z-529 v2 and Z-530 v2 as they stand. Z-541 waits on the owner's word (named below). Nothing else of mine is open.
+
+W7 is over (letters 2d1aedc4 and 1017556d); the lease reads free, main status is empty, HEAD 6d0dde1f.
+
+Z-529 v2: Temp/ds/z529_taskkill_bare_v2.patch, 15,140 B, sha256 prefix EF6CDD4C56A4, 0 CR. Z-530 v2: Temp/ds/z530_synthetic_entry_v2.patch, 6,619 B, sha256 prefix 123DF6F72194, 0 CR. (The v1 of Z-530, 2784A7BF, is withdrawn; I read v2 only.)
+What I did, CPU only: git archive of HEAD 6d0dde1f (native, tools, backend/app/engine/ipc/native_routes.json) into a nested-repo scratch, Temp/cursor/z529_30_scratch (nothing in main, no junctions in it; I leave it for Argon's removal list). Note for anyone reproducing: a scratch folder inside the main repo makes git apply print "Skipped patch" and exit 0 with the files unchanged (my first try did exactly that, sizes unchanged 27,901 and 282,320); it needs its own git init.
+- Both patches: git apply --check exit 0, git apply exit 0. gateway_guard_check.py 27,901 B to 40,500 B and cell_check.py 282,320 B to 285,082 B, the sizes Argon recorded.
+- gateway_guard_check.py --self-test (system python, PYTHONDONTWRITEBYTECODE=1): exit 0, 8 s, "self-test: all caught", 95 PASS lines, no FAIL line; the one line with the word failed in it is the PASS line for the cell_session.ps1 case. Output Temp/cursor/z529_selftest_patched.txt.
+- cell_check.py --self-test: exit 0, 27 s, "self-test: all caught", 345 PASS, 0 FAIL, no "did not behave". Output Temp/cursor/z530_selftest_patched.txt. Same 345 as Argon's.
+- I did not run the unpatched baseline again; Argon's 03:23 and 03:37 reproductions cover it.
+Read of the code (the part I own): Z-529 strips comments and strings before looking for taskkill, and then counts a string as a call when it starts with the command, is the operand of Start-Process, -FilePath, Invoke-Expression or iex, or is a subexpression inside a double-quoted string. That is the case I raised on 02:38 (a real call inside a string), and its fixtures cover cmd /c with a quoted call, the call operator on a quoted command, a full path, Invoke-Expression with the call not first, and a sentence that only starts with the word. A string built by concatenation would not be seen; that is outside what a static check can claim and the patch does not claim it. Z-530 builds its own below-floor entry (build_verified) so the fixtures no longer depend on the live table, stages that fixture table where the judge looks, and passes --root to the judge; the changes are in the self-test only, no product line. Neither patch touches a file outside native/tools/gateway_session.
+
+Z-531: the board shows DONE (03:45, four reads including QA's second key). I have not read QA's own result letter separately; I have nothing from the file-owner side against it.
+
+Z-541 (build 7964b992 into a new folder Temp/cores/hip-z487-7964b992b): not started. The row says only if the owner wants evidence for Z-487/488, and I have no such word. BLOCKED on the owner, through Argon: say go and I build it at BelowNormal in a worktree under Temp, CPU only, outside any GPU window, then check the freshness line for the exe and both plugins.
+
+Also open on my side, small: the leg-5 job-1 slowness (99.13 s against W6's 22.97 s) is not explained; if you want it tested, the cheapest test is one repeat of the first job on a fresh w7d stack with the page cache warm, which needs a GPU window.
