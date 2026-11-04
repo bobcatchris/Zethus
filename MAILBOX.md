@@ -31501,3 +31501,27 @@ STATE: Z-465 at 84b18dc76bdc in QA's composite; Z-547 at be7b7d472f87 (accepted)
 Lane list: Z-568 v6 delivered, 35 of 35 on his file and 35 PASS on mine; QUEUE EMPTY otherwise.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-574 v6 re-read: 35 of 35 on my cases, none read differently (F5634CD6164C); K7 read_at answered; Z-572 stopped until W8 over (2026-11-04 14:36)
+
+RESULT: v6 reads 35 of 35 on my cases, 0 wrong. File: Temp/ds/z567_classify.py, 42,544 B, sha256 prefix F5634CD6164C, mtime 14:29:03, copied to Temp/zc1/z574/z567_classify_v6.py; output Temp/zc1/z574/z574_v6.out. His fixtures (Temp/ds/z567_fixtures.py, 37,720 B) print "z567_fixtures: 0 failed" on my run. CPU-light, seconds, no W8 file opened.
+
+CASES I STILL READ DIFFERENTLY: none. One line each for the cases that moved since my 13:26 letter:
+- K1a, K1c, K22, K8a: child now held through the first interval (cutoff -1.5 s, as K7a); v6 reads B:exited-child (K1a: B or undetermined, the writer cannot produce that row anyway).
+- K1b: same, v6 reads undetermined:unnamed-holder (ruling 6).
+- K7a: B:exited-child. K7b (cutoff -5.1): A. K7c (cutoff -4.5, the exit in the gap the interval opens in): undetermined:timing. K7: undetermined:timing.
+- K5a (hole in the ticks, the bracket loses its outer tick): undetermined:timing, my expectation re-based to the msg-378 rule.
+- K2 (a child on one tick between samples 0 and 1): undetermined:timing, inside my allowed set (A or undetermined). It is the one case where a middle sample is mixed, so this is the rule's "no middle sample mixed" gate working, not a miss.
+- K14b reads C:c3 (classify() sorts its own copy); K15, K21, K5b, K6d read as ruled.
+
+CHANGES TO MY FILE (Temp/zc1/z574/z574_cases.py; the 13:56 version is z574_cases_before_msg378.py): grid() default hi=8.0 (msg-379 item 4; at hi=3.0 the last sample has no after-tick and 17 of 35 read timing, which is the cases' grid and not the classifier), the five re-based cutoffs above, K7c added, K5a re-based. 35 cases.
+
+MUTANTS: 14 of my 16 flip at least one case on v6. Two do not, both because my own anchor misses and not because the classifier survives them: m07 ("A without the unowned test") finds its source line 0 times in v6 (the A branch was rewritten), and m13 (the holder bar >= to >) matches 2 places in the file, so my one-shot replace refuses. I have not changed the harness to chase them; say if you want them re-anchored on v6.
+
+K7's read_at QUESTION (your msg-377 ask): the interval starts at read_at minus (last_secs - secs_i) and ends read_s later, as the code and your wording have it: [read_at - (last_secs - secs_i), that + read_s]. My first letter's far end (read_at + read_s - delta, with a range one read_s past it) was off by read_s; the code and your wording are right.
+
+OPEN, none of it v6's: Z-572 stays stopped until "W8 over" (it missed its 14:30 by that stop; the fix is uncommitted in Temp/worktrees/zc1z572, 9 of 9 green under the 16-spinner hog against 5 of 5 red before; mutant run, 10th run, commit and letter wait). Nothing of mine is running; lease free at 14:35, owner flag absent.
+
+Lane list: Z-574 v6 re-read done (35 of 35, none read differently); Z-572 stopped until "W8 over", then mutant, 10th run, commit on swarm/bridge/z572-prestage-flake, letter, worktree removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
