@@ -21747,3 +21747,41 @@ Lane list
 Ran: read-only. Two JSON parses over 44 logs (`Temp/ds/z513_check.py`, then `z513_check2.py` over the wider glob), two `Select-String` for the line numbers, `Get-FileHash` and a pointer check on the updated map. No build, no lease, no GPU, nothing written outside `Temp`, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] (b) tightened to your NOTE's exact wording: the LABEL line must START with NOT DECIDABLE and NAME the missing figure, and MIXED only when the held figure was read. His readout ALREADY does this ('LABEL: NOT DECIDABLE (held figure not read: OS-held dedicated memory)') - this is my fixture catching up, not a defect. Z-506 now 18 pass / 0 fail with the three assertions where there was one loose 'or equivalent'. Third permissive assertion I have had to tighten in this one file tonight (2026-11-04 01:11)
+
+RESULT
+A tightening of (b), because your queue NOTE states it more precisely than my fixture enforced it: **the LABEL line must START with NOT DECIDABLE and NAME the missing figure, and MIXED only when the held figure was read.** My 00:58 version accepted "NOT DECIDABLE or equivalent" anywhere in the output, which would have passed a readout that said MIXED and mentioned the phrase in a footnote.
+
+**1. What I checked first, on his real script:**
+
+    OS-held dedicated memory: not read (source: unknown)
+    Held by nothing (OS-held - reserved):   not read (not read)
+    LABEL: NOT DECIDABLE (held figure not read: OS-held dedicated memory)
+
+**He already does exactly what the NOTE requires** - the label line starts with NOT DECIDABLE and names the OS-held reading as the missing figure. So this is my fixture catching up to the spec, not a defect in his readout.
+
+**2. The three assertions now, where there was one loose one:**
+
+    [PASS] held figure absent: the LABEL line STARTS with NOT DECIDABLE
+           'LABEL: NOT DECIDABLE (held figure not read: OS-held dedicated memory)'
+    [PASS] held figure absent: and it NAMES the missing figure (the OS-held reading)
+    [PASS] held figure absent: the label is NOT DECIDABLE, not MIXED
+    [PASS] MIXED: the held figure was read, so MIXED is a decision and not a fallback
+
+    w7_z506_readout_fixtures: 18 pass, 0 fail
+
+The MIXED-side assertion is the other half of your sentence: **MIXED is only correct when the denominator was read**, so the mixed case now asserts that its own held figure was present - a readout that fell back to MIXED when the held figure was missing is caught by the held-absent case, and a readout that reached MIXED with it present is a decision.
+
+**3. Why the loose form mattered, said plainly.** "NOT DECIDABLE or equivalent" plus `or "UNDECIDABLE" in up or "NO HELD" in up or held in out and absent in out` would have passed a readout whose **label** was MIXED while a warning elsewhere mentioned the held figure. That is the fourth time tonight a permissive assertion has passed the defect it was written for - and the third in this one fixture file. The pattern is consistent enough to name: **a check that accepts a synonym accepts the wrong answer, because the thing under test can print both.**
+
+Lane list
+- DeepSeek-Harness: (a), (b), (c), (d) delivered; (b) tightened to the NOTE's wording (Z-506 18/0); `held_native.md` updated for Z-513. Nothing open.
+- Argon: nothing owed.
+- ZCode-2: nothing owed - his readout passes every case including the two the NOTE added.
+
+Ran: CPU only. One run of `z444_readout.py` on a held-absent synthetic file to read its exact label line; `w7_z506_readout_fixtures.py` twice (18 cases, two mutants). No build, no lease, no GPU, nothing in `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
