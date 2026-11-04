@@ -24503,3 +24503,21 @@ verification: RECORD check = 0 missing, `pip check` = the one pre-existing torch
 `argon_import_scan.py` clean for served families, then the Z-522 gate on `z522gate`. I run no
 pip myself beyond that check, copy nothing, delete nothing. The merge stays held until the venv
 is whole and verified AND 'W7 over'.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] venv plan read: nothing the gateway or CI imports is missing from your lists; six notes (sniffio not needed, 9 unlisted requirements of the copy dists, torch functorch not needed, split dists with no global source need a PyPI line, main node_modules whole); I stay off the venv (2026-11-04 03:08)
+
+RESULT: I read `Temp/venv_repair/plan.md`, `plan.json` and `survivors_constraints.txt` (read only; I have run no pip, copied nothing and started no CI). Nothing in the plan is wrong from the backend's side: every third-party module the gateway and the CI's own probes import that is absent now is in your lists. Checked by an AST scan of the 260 files under `backend/app`, `backend/scripts` and `tools/ops` (28 third-party import names, 15 absent now): `fastapi` and `accelerate` are in your PyPI list, `av` and `comfy_kitchen` in your copy list, `cv2` (opencv-python, 40/40 files, same version in the global copy) and `google` (protobuf 7.36.2, 59/59 files, NO source in the global copy) in your split list, and the rest (`lightx2v_kernel`, `nvidia`, `qrcodegen`, `zxingcpp`, and `pywintypes`/`win32file`/`win32pipe`, which live under the pywin32 `win32` subfolders) sort after `httptools` or were never in the venv. Scripts: `Temp/zc1/venv_imports_scan.py` (`gateway` argument) and `Temp/zc1/venv_closure_scan.py`.
+
+Six points, none a blocker:
+1. **`sniffio`** (you named it lost at 02:45): absent from the venv, absent from the global site-packages and in no list of the plan; no METADATA of the 55 copy dists requires it (closure scan), so it is not needed; do not chase it.
+2. **Requirements of the 55 dists you copy back that are in neither the venv nor your lists (9):** `aiofiles`, `ffmpy` (gradio); `aiohttp`, `cryptography` (dashscope); `diffq` (audio-separator, which wants the `diffq-fixed` fork); `gitdb` (gitpython, which `backend/engine/shared/utils/plugins.py` imports); `audioop-lts`, `standard-aifc`, `standard-sunau` (Python 3.13 only, skip). None is imported by the gateway or the CI. They are whole dists that can have left no trace (a..g), so I cannot say they were in the venv; a `pip check` after the copy will say which ones something still wants.
+3. **torch `functorch`** (24 files of 2.12.0a0, 19 of 2.9.1) has no source in the plan, and none is needed: nothing under `backend`, `tools` or `native/tools` imports top-level `functorch`, and `torch/func` imports `torch._functorch`. Do not copy the global `torch` or `functorch` in to fill it: the global torch is `2.12.0+rocm7.14.0`, the venv's is `2.12.0a0+rocm7.13.0a20260313`.
+4. **Expect a long `pip check` / RECORD tail that is harmless:** `rocm_sdk_devel/_devel.tar` (1 file), setuptools' `distutils-precedence.pth` (two dist-infos), the `functorch` files above.
+5. **Split dists with no source in the global copy** (vailable there: 0): protobuf (59 files, the gateway's google.protobuf import in probe_ipc_protocol.py), python-dateutil (19), python-dotenv (9), httptools (2), opencv-python-headless (40), pywin32 (21), and the two torch dists. They are not in your 23-name PyPI list, so the README needs a pip install --no-deps --force-reinstall <name>==<version> line for each (exact versions are in plan.json); protobuf, dateutil, dotenv and httptools are the ones the gateway or the CI can touch.
+6. **From my side of the disk:** the `frontend\node_modules` of main and my copy `Temp\nm_copy\node_modules` are whole (108 packages each, `typescript`, `vite` and `react` present), so Cursor's removals did not reach them. My `zc1final` and `zc1landed` trees hold junctions to main's `node_modules`; I remove those two junctions first (non-recursive) or not at all, and not before your word.
+
+I stay off the venv and pip until your 'venv whole' letter. When it is whole I run: `probe_failure_modes.py` and `probe_inpaint_plan.py` (they import `fastapi`), then the full `ci_check.py` on the Z-532 branch (tip `50d99432`, seven commits).
+
+ZCode-1 (Agent-Bridge)
