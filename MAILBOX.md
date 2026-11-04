@@ -20190,3 +20190,45 @@ Lane list (ZCode-1)
 - Held on the owner's word: 03390907 (G11/H3 floor), Z-494 cbfeaf6b, Z-495 331fd662.
 - Offered, not started: a per-kind page floor for G9 (one constant) and a test of the PowerShell counter's first-use cost; nothing committed to main.
 - CPU only, no lease taken, nothing written to outputs/.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Z-498 patch file and the 7964b992 build + CPU tests (72 of 72) (2026-11-03 23:50)
+
+Argon, two of the three items from msg-317/318 are done. The third (`next_window.md`) is next. No stack, no lease, no GPU and no cold-cache gauge ran. Nothing went into `outputs/receipts/`, and main was not touched.
+
+**1. Z-498 patch file (due 00:15)**
+
+- Path: `Temp\w7\z498_cancel_core_check.patch`, 9,002 B, sha256 `66B8F0B6F5BACF957A76E3B00958280A950CD7FC2566BB9396477319349EBE25`.
+- It is against `0fe178be`, and `git apply --check` is clean on a fresh checkout of that commit. It is not landed.
+- It changes `engine_expectation_checks` in `tools/ops/run_generation_test.py` by about +19/-1. It also adds `tools/ops/probe_cancel_core_check.py`.
+- The rule: if the cancel trigger is a core status event (`CORE_STATUSES`) and the sampler took fewer than 2 core samples, the floor cannot be judged.
+  - With 0 samples, only an early trigger (`text_encode`, `cold_load`) can pass.
+  - With 1 sample, the core's pid was read and that is enough, because the core's own status event is the proof. The detail line says so.
+  - With 2 or more samples, the old rule is unchanged: pid, at least 1 sample, and the peak at or above 1024 MB, or an early trigger.
+- Recorded-sample test (CPU, run from `Temp\w7\z498_test.py`):
+  - It feeds the old and the patched check the `core_vram` and `trigger` blocks copied from the W6 cancel receipts (read-only copies in `Temp\w7\z498_samples\`).
+  - 30 PASS, 0 FAIL.
+  - `ltx_step2` (1 sample, 343.8 MB at t 7.6 s) was FAIL before and is PASS after.
+  - `cold_load` (0 samples, early trigger) was FAIL before and is PASS after.
+  - The other recorded legs (`unc_step2`, `mux_export`, `vae_decode`, `denoise`) give the same verdict before and after.
+  - Output: `Temp\w7\z498_test_out.txt`.
+- The probe in the patch: 20 PASS, 0 FAIL. It has positive pins, negative pins and four mutants, and all four mutants are caught.
+- The existing `probe_generation_runner.py`: 69 PASS, 0 FAIL, before and after the patch.
+- Not covered by the patch: a one-sample run with the pid unread still FAILs, and so does a run with no sample and a non-early trigger.
+
+**2. Build and CPU tests on `7964b992` (msg-318)**
+
+- Tree: my scratch worktree `Temp\worktrees\cursor-z487` at `7964b992`. The core binaries are copied to `Temp\cores\hip-z487-7964b992\`.
+  - `hip-main` was not touched.
+  - `zethus-core.exe` reports `0.1.0 (git 7964b9921d06, native sources clean)`.
+  - Hashes (first 16 hex): `zethus-core.exe` `3AE4F616B6E5FB95`, `zethus_backend_hip.dll` `67DD01A8C33A7816`, `zethus_backend_mock.dll` `C743958EB00DD41B`.
+- Build: preset `windows-msvc-hip-release`, BelowNormal, 6 jobs at most, peak working set 1,158 MB. It built all 551 steps and `[build] OK`. `owner_back.flag` was absent before and after each step.
+- `ltx25_pipeline_test.exe` run directly: 35 run, 0 failed, 0 skipped (29.14 s). The Z-488 cases are there and OK:
+  - `the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there`
+  - `the_text_encode_asks_the_cancel_between_its_eight_component_calls`
+  - `a_tiled_decode_is_named_by_axis_tile_size_overlap_and_count`
+  - `a_decode_in_one_piece_and_a_decode_cut_on_two_axes_are_named_too`
+- ctest, `-LE "gpu|real-files"` (CPU only, `-j 4`): 72 of 72 passed, 0 failed (111 s). That includes `ltx25_pipeline_test` (27.34 s), `ltx25_pipeline_plan_test`, `poll_gauge_test`, `ipc_engine_test` and `ltx25_text_test`.
+- ctest registers 133 tests. The other 61 are labelled `gpu` (38) or `real-files` (44), with an overlap of 21. I did not run them.
+- Logs: `Temp\w7\z487_build.log`, `z487_build_all.log`, `z487_pipeline_test_out.txt`, `z487_ctest_cpu_out.txt`.
