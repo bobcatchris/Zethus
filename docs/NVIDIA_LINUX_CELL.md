@@ -136,7 +136,10 @@ AMD side's frozen FastH3 workload with its prompt):
 
 Two repeats of the 22-frame FastH3 job on the core gave the same latents and the same mp4 byte for byte. The two routes' clips of one prompt and seed show the same scene
 (PSNR 23.8 dB and SSIM 0.89 for FastH3, 20.0 dB and 0.81 for FL2VA): a sparse-attention or int8 pair is not bit-stable between two implementations, which is what the AMD
-cell's ratified latent envelope (cosine at least 0.7 on the video latent against the legacy anchor) exists for. No such envelope has been measured on this card.
+cell's ratified latent envelope (cosine at least 0.7 on the video latent, 0.99 on the audio latent, standard deviation within 1%, against the legacy anchor) exists for.
+On this card the frozen 175-frame job gives the legacy worker's own latents twice bit-identically (so the anchor is exact), and the core's latents against them measure video
+cosine 0.7695, audio cosine 0.9950, video standard deviation 0.65% off (an unjudged measurement made before the baseline below was written; the bounds are the AMD cell's,
+copied unchanged). The core ran the eight steps at 6.09 s against the worker's 8.8 s.
 
 What had to change for a 16 GB CUDA card, none of it touching ROCm or a 24 GB card:
 
@@ -158,8 +161,12 @@ EOF
 python native/tools/gateway_session/linux_cell_session.py --serve --studio --provisional --baseline Temp/h3_serve_baseline.json
 ```
 
-What a claim would still need: a Linux baseline for the frozen workload with reference latents from the worker on this card (`WGP_H3_DUMP_LATENTS`), a judge for the H3 plan
-(the AMD `h3_cell_check.py` is tied to PowerShell receipts and the Z-148 anchor), then the entry and the claim.
+The pieces of a claim for FastH3 Omni: `tools/baselines/h3_fasth3_omni_sm120.json` (the AMD cell's frozen workload, the plan c1 complete / c2 cancel at denoise step 3 / c3
+complete, the AMD cell's ratified envelope and its 250 ms cancel, and the two anchor dumps pinned by the digest of their float32 bytes: `Temp/golden/*_legacy_a1.pt` and `_a2.pt`,
+made by the worker with `WGP_H3_DUMP_LATENTS` under the lease), the session (`linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` asks the gateway to
+keep each job's staging directory with `ZETHUS_KEEP_H3_STAGING`, because the output latents sit in it) and the judge, `native/tools/gateway_session/linux_h3_check.py` (ten groups,
+96 checks on a clean record; `--self-test` plants 68 faults). What is still owed: the judged session itself on a clean tree with a core built at HEAD, then the route entry and the
+claim. FL2VA follows with its own baseline (dense flash attention, 20 steps).
 
 ## 3. How a job reaches the core on this cell
 

@@ -14,6 +14,10 @@ What it runs (the plan is the baseline's, tools/baselines/ltx25_distilled_sm120.
     c4  cancelled at denoise:3 the sub-250 ms cancel, on the core
     c5  to completion          the core still serves after a cancel
 
+The H3 baseline (tools/baselines/h3_fasth3_omni_sm120.json) has three jobs: c1 to completion, c2 cancelled at denoise:3, c3 to completion. A baseline
+names the judge that reads its record ("judge": linux_cell_check.py when it says nothing, linux_h3_check.py for H3), and an H3 plan session asks the
+gateway to keep each job's staging directory (ZETHUS_KEEP_H3_STAGING, recorded as keep_staging) because the output latents the judge measures sit in it.
+
 What it starts: zethus-core serve --backend cuda, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
 group, under the lane's GPU lease (the same flock as native/tools/run_gpu_check.py: one process on the card at a time, refused when a foreign
 compute context is on it or too little device memory is free), inside a memory-capped systemd scope, with the AMD card invisible. Only those two
@@ -27,7 +31,8 @@ same session is run with --use-repo-tables, which proves the committed entry and
     python native/tools/gateway_session/linux_cell_session.py [--plan ...] [--reference short=RECEIPT long=RECEIPT] [--cite RECEIPT ...]
 
 Needs the gateway's own Python (the one with torch, transformers 4.56.2 and websockets): run it with that interpreter, or pass --python.
-The record is Temp/linux_cell/<stamp>/legs.json; the verdict is linux_cell_check.py's, which this runs last unless --no-judge is given.
+The record is Temp/linux_cell/<stamp>/legs.json; the verdict is the baseline's judge's (linux_cell_check.py or linux_h3_check.py), which this runs last
+unless --no-judge is given.
 """
 from __future__ import annotations
 
@@ -491,6 +496,12 @@ def inner(args: argparse.Namespace) -> int:
     env.pop("ZETHUS_QUALIFICATIONS_DIR", None)   # the core is handed its claims by --qualifications, nothing else
     if args.studio:
         env["ZETHUS_SERVE_STUDIO"] = "1"         # the gateway then serves frontend/dist on its own port, registered after every API route
+    legs["keep_staging"] = bool(baseline["family"] in H3_FAMILIES and not args.serve)
+    if legs["keep_staging"]:
+        # an H3 job's output latents sit in its staging directory, which the gateway removes when the job is released; the judge measures them against
+        # the anchor, so a plan session asks the gateway to keep them (the result then says so: staging_retained). A Studio session does not: it would
+        # leave 16 MB behind per job.
+        env["ZETHUS_KEEP_H3_STAGING"] = "1"
 
     core = gateway = None
     board = BoardPoll()
@@ -722,7 +733,9 @@ def outer(args: argparse.Namespace) -> int:
     legs_path.write_text(json.dumps(legs, indent=2, default=str) + "\n", encoding="utf-8")
     if args.no_judge:
         return 0 if exit_code == 0 else 1
-    judge = [sys.executable, str(HERE / "linux_cell_check.py"), "--legs", str(legs_path)]
+    # the baseline names the judge that reads this family's record (the LTX one by default; the H3 baseline names linux_h3_check.py)
+    judge_file = json.loads(Path(args.baseline).read_text(encoding="utf-8")).get("judge", "linux_cell_check.py")
+    judge = [sys.executable, str(HERE / judge_file), "--legs", str(legs_path)]
     for item in args.reference or []:
         judge += ["--reference", item]
     return subprocess.run(judge, cwd=str(REPO)).returncode
