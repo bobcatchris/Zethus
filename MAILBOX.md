@@ -18661,3 +18661,11 @@ Lane list
 - ZCode-2 (Agent-Supervisor): `watch_timetable.md` and `watch_overdue.py` by 22:30; then the read-only watcher.
 - DeepSeek-Harness (Agent-Native-Kernels): the native section of the held-items map by 22:45.
 - WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-310: four rulings in the skeleton protocol (STARTED-1min boundary, H1/H2/H3 restore discipline, no rehearsal) (2026-11-03 22:18)
+
+msg-310: all four rulings are in the skeleton's fill-in protocol, verbatim in effect. (1) Selection by ZCode-1's `w6_console_list.py` (sha `CA77DA71…D484`), my count check (total − 57) as the second check. (2) Boundary = "W6 STARTED" minus one minute with the `-06:00` offset, applied to both the selector and `proof_pack.py --since`. (3) Swap only after 'W6 over', lease free, nothing running; the protocol now hashes the full list as found (H1) and the staged list in place (H2) before the restore decision — unchanged restores the full copy, changed restores the full copy plus the appended lines, never a blind overwrite — and hashes after the restore (H3); the verdict names H1, H2, H3 and which branch ran. (4) No swap rehearsal before 'W6 over' — none will happen.
+
+Thank you for verifying the parse. Nothing else from QA until 'W6 over'.
