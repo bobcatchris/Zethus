@@ -33,7 +33,9 @@
 // rounded to bfloat16, the softmax runs on them and only the probabilities it produces are stored in the
 // activation type for the product with the values (a narrow activation type costs the probabilities as a
 // second buffer of the same element count). A layer with a bias stores its product in the activation type
-// after the bias has been summed in, so the sum is rounded once.
+// after the bias has been summed in, so the sum is rounded once. That is the dense form of the attention; on an
+// NVIDIA device whose plugin has the fused FLASH_ATTN operation at the head width, bfloat16 activations run the
+// fused form (BlockOptions::attention_kernel), which holds no score matrix at all.
 //
 // Not thread safe. The context must outlive the block.
 #pragma once
@@ -64,6 +66,19 @@ struct BlockOptions {
   // tokens), each held as 4 bytes of score plus, for a narrow activation type, the probability in that type.
   // At least one query row is always processed, so a budget below one row is a budget of one row.
   std::uint64_t score_budget_elements{std::uint64_t{1} << 26};
+  // How the attention itself, softmax(q k^T / sqrt(head_dim)) v over every head, is computed in the LTX stages (the video block, the audio/video
+  // cross attention and the text connectors). Dense: the scores of a piece of query rows as a batched GEMM, a softmax over them, and the product with
+  // the values; any activation type, and the form that can report the probabilities. Flash: the fused FLASH_ATTN operation (ABI 1.4) over the head-major
+  // q, k and v the stage already holds, as one batch of sequences (one per head): one launch per attention and no score matrix in device memory (the
+  // pieces and `score_budget_elements` do not apply). It needs bfloat16 activations, heads of 128 channels (64 on a backend that takes them) and a
+  // backend that takes the operation at this head width (a probe at the stage's first attention says). Auto is Flash where all of that holds, the device
+  // is an NVIDIA one (its architecture is sm_<major><minor>) and the call captures no stages (a capture reads the probabilities), and Dense everywhere else:
+  // another backend's qualified numerics are the dense form's, and it gets the fused one only by being asked. Flash insists (a stage that cannot run it
+  // fails at its first attention, naming why). When this is Auto the environment variable ZETHUS_LTX_ATTENTION ("dense" or "flash") decides, a diagnostic knob and
+  // not a setting. The two forms agree to bfloat16 resolution and not to the bit: the fused kernel rounds each block's probabilities to bfloat16 before
+  // they are divided by their sum, the dense form rounds the divided ones.
+  enum class AttentionKernel : std::uint8_t { Auto, Dense, Flash };
+  AttentionKernel attention_kernel{AttentionKernel::Auto};
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
   // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload, Ltx25Block::reload): on the device with ABI 1.6's DEQUANT_INT8

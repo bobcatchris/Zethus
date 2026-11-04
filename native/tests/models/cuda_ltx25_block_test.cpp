@@ -39,6 +39,16 @@ void run_case(std::uint32_t block, zethus::DType activation, golden::Mode mode) 
   golden::verify(ctx, block, activation, mode);
 }
 
+// The fused attention, as the pipeline runs a block (no capture): the output against the golden's, under the same bfloat16 policy as the stages above.
+// Blocks 0, 24 and 47 are the same three the stage-by-stage cases use; the golden has 64 tokens and a 32-token context, so the query tile (128 rows) and the key block
+// (64 keys) of the kernel are both only part full.
+void run_fused_case(std::uint32_t block) {
+  (void)golden::need_checkpoint();
+  { const golden::GoldenFile present(block); }
+  zethus::host::Context ctx = cuda_context();
+  golden::verify_fused(ctx, block);
+}
+
 }  // namespace
 
 ZT_TEST(cuda_ltx25_block, block_00_float32) { run_case(0, zethus::DType::F32, golden::Mode::F32); }
@@ -48,3 +58,7 @@ ZT_TEST(cuda_ltx25_block, block_47_float32) { run_case(47, zethus::DType::F32, g
 ZT_TEST(cuda_ltx25_block, block_00_bfloat16) { run_case(0, zethus::DType::BF16, golden::Mode::Bf16); }
 ZT_TEST(cuda_ltx25_block, block_24_bfloat16) { run_case(24, zethus::DType::BF16, golden::Mode::Bf16); }
 ZT_TEST(cuda_ltx25_block, block_47_bfloat16) { run_case(47, zethus::DType::BF16, golden::Mode::Bf16); }
+
+ZT_TEST(cuda_ltx25_block, block_00_bfloat16_fused_attention) { run_fused_case(0); }
+ZT_TEST(cuda_ltx25_block, block_24_bfloat16_fused_attention) { run_fused_case(24); }
+ZT_TEST(cuda_ltx25_block, block_47_bfloat16_fused_attention) { run_fused_case(47); }

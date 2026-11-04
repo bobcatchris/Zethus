@@ -459,12 +459,37 @@ class StageOps {
   // attentions that run one after another, each with that many keys or fewer (the scores buffer holds the largest piece of any of them: see
   // ensure_attention). The scores are always float32 (the engine's attention never rounds them); `probs` holds the
   // probabilities in the activation type when that is narrower than float32, and is empty otherwise (the softmax then runs in place).
+  // `scores` and `probs` are the dense form's and are made only when an attention runs that form (a stage that runs the fused one never holds them);
+  // `vt` is the fused form's transposed-values buffer (the ABI's vt_scratch), made only when an attention runs that one. `score_elements` is what the
+  // dense form's pieces need, worked out with the buffers.
   struct AttentionScratch {
     std::uint64_t q_tokens{0};
     std::uint64_t key_tokens{0};
-    std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core;
+    std::uint64_t score_elements{0};
+    std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core, vt;
   };
   Status ensure_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
+
+  // The fused attention (BlockOptions::AttentionKernel). The choice: the option, else the diagnostic environment variable (read at every attention,
+  // so a test can change it between two), else Auto.
+  BlockOptions::AttentionKernel attention_kernel_choice() const;
+  // Whether the backend takes FLASH_ATTN over this stage's heads for the activation type: unknown until probe_flash has asked, with the plugin's own
+  // check of a descriptor (no buffer, no queued work).
+  enum class FlashSupport : std::uint8_t { Unknown, Yes, No };
+  FlashSupport flash_support{FlashSupport::Unknown};
+  bool probe_flash();
+  // Whether an Auto choice takes the fused form on this device: on an NVIDIA device (the architecture its plugin reports is sm_<major><minor>) and nowhere
+  // else, so that the numerics another backend was qualified with (the dense form's) change only when that backend is asked for the fused one. Unknown
+  // until probe_auto_device has asked the device.
+  FlashSupport flash_auto_device{FlashSupport::Unknown};
+  bool auto_takes_flash();
+  // Whether an attention that captures its stages (`capture`) or not runs the fused form: false for Dense, for a capture and for an Auto choice the
+  // device or the backend cannot honour; an error for a Flash choice that cannot be honoured (the message says why).
+  Result<bool> use_flash(bool capture);
+  // The dense form's buffers (scores, and probabilities for a narrow activation type), made once for the scratch's sizes.
+  Status ensure_dense_scores(AttentionScratch& scratch);
+  // The fused form's transposed-values buffer, made once for the scratch's sizes.
+  Status ensure_flash_scratch(AttentionScratch& scratch);
 
   struct AttentionPlan {
     const LinearDevice* q{nullptr};
@@ -491,6 +516,12 @@ class StageOps {
   // ("q_proj<tag>", "k_proj<tag>", "v_proj<tag>", "gate_logits<tag>", "qn<tag>", "kn<tag>", "qr<tag>" and "kr<tag>" when the queries are
   // rotated, "probs<tag>", "core<tag>", "a<tag>").
   Status attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
+
+ private:
+  // The part of attention() between the head-major q, k, v and the head-major context: the dense form (scores, softmax and values a piece of query rows at a time),
+  // and the fused one (one FLASH_ATTN over `heads` sequences of one head each, which is what a head-major tensor is).
+  Status dense_attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
+  Status flash_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
 };
 
 }  // namespace zethus::ltx25::detail

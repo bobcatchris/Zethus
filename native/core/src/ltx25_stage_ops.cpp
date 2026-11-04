@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <numbers>
 #include <string_view>
 #include <utility>
 
@@ -1517,7 +1518,7 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
   // piece of the shorter attention is the larger once T is past what the budget holds (3500 video tokens against 1024 text tokens: 2048 rows
   // of 1024 scores, not the 599 rows of 3500 the longer attention takes). Every piece is the budget or less, or one row where a row alone is
   // more; and when all T rows fit in one piece the buffer is those T rows of key_max keys.
-  const std::uint64_t score_elements = std::min(H * T * key_max, std::max<std::uint64_t>(options.score_budget_elements, H * key_max));
+  fresh.score_elements = std::min(H * T * key_max, std::max<std::uint64_t>(options.score_budget_elements, H * key_max));
   struct Item {
     std::optional<host::Buffer>* slot;
     std::uint64_t bytes;
@@ -1530,7 +1531,6 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
       {&fresh.kh, H * key_max * d * a},
       {&fresh.vh, H * key_max * d * a},
       {&fresh.gate, T * H * kAuxBytes},
-      {&fresh.scores, score_elements * sizeof(float)},
       {&fresh.ctxh, H * T * d * a},
       {&fresh.core, T * in * a},
   };
@@ -1539,50 +1539,116 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
     if (!buffer) return std::move(buffer).take_error();
     item.slot->emplace(std::move(buffer).value());
   }
-  if (act != DType::F32) {
-    // The probabilities, in the type the product with the values reads.
-    Result<host::Buffer> probs = ctx->allocate(std::max<std::uint64_t>(score_elements * a, 16));
-    if (!probs) return std::move(probs).take_error();
-    fresh.probs.emplace(std::move(probs).value());
-  }
+  // The buffers of the form the stage runs: the fused one's (a transposed copy of the values for the operation's ABI) or the dense one's (the score matrix of
+  // the largest piece and, for a narrow activation type, the probabilities). A call that takes the other form makes its own on first use, once (a capture
+  // reads the probabilities: it runs the dense form on a stage that otherwise runs the fused one).
+  Result<bool> fused = use_flash(false);
+  if (!fused) return std::move(fused).take_error();
+  if (Status s = fused.value() ? ensure_flash_scratch(fresh) : ensure_dense_scores(fresh); !s.ok()) return s;
   scratch = std::move(fresh);
   return {};
 }
 
-Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
-  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
-  const std::uint64_t in = inner(), H = heads, d = head_dim;
-  const std::uint64_t a = act_bytes();
-  const bool rotated = p.q_cos != nullptr && p.q_sin != nullptr;
-  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
-  const LinearDevice& lq = *p.q;
-  const LinearDevice& lk = *p.k;
-  const LinearDevice& lv = *p.v;
-  const LinearDevice& lo = *p.out;
-  const LinearDevice& lg = *p.gate;
-
-  // projections
-  ZB_TRY("query projection", linear(lq, *p.q_input, T, *s.qlin, act));
-  if (capture) ZB_TRY("capture query projection", take(*capture, named("q_proj"), *s.qlin, T * in, act));
-  ZB_TRY("key projection", linear(lk, *p.kv_input, Tk, *s.klin, act));
-  if (capture) ZB_TRY("capture key projection", take(*capture, named("k_proj"), *s.klin, Tk * in, act));
-  ZB_TRY("value projection", linear(lv, *p.kv_input, Tk, *s.vlin, act));
-  if (capture) ZB_TRY("capture value projection", take(*capture, named("v_proj"), *s.vlin, Tk * in, act));
-  ZB_TRY("gate projection", linear(lg, *p.q_input, T, *s.gate, kAux));
-  if (capture) ZB_TRY("capture gate logits", take(*capture, named("gate_logits"), *s.gate, T * H, kAux));
-
-  // q and k: RMS over every head with a learned weight, then RoPE (where the plan has tables)
-  ZB_TRY("query norm", rms_weighted(*s.qlin, T, in, *p.q_norm));
-  if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
-  ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
-  if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
-  ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
-  ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
-  ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));
-  if (capture && rotated) {
-    ZB_TRY("capture rotated query", take_heads_as_tokens(*capture, named("qr"), *s.qh, T));
-    ZB_TRY("capture rotated key", take_heads_as_tokens(*capture, named("kr"), *s.kh, Tk));
+BlockOptions::AttentionKernel StageOps::attention_kernel_choice() const {
+  using Choice = BlockOptions::AttentionKernel;
+  Choice choice = options.attention_kernel;
+  if (choice == Choice::Auto) {
+    if (const char* text = std::getenv("ZETHUS_LTX_ATTENTION"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "dense") choice = Choice::Dense;
+      if (named == "flash") choice = Choice::Flash;
+    }
   }
+  return choice;
+}
+
+bool StageOps::probe_flash() {
+  if (flash_support != FlashSupport::Unknown) return flash_support == FlashSupport::Yes;
+  flash_support = FlashSupport::No;
+  if (act != DType::BF16 || (head_dim != 128 && head_dim != 64)) return false;
+  // Two sequences of one head each of a few rows: what the plugin limits is the head's width and the geometry's form, and the number of rows is a loop.
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, 16, 0);
+  d.heads = 1;
+  d.head_dim = head_dim;
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = 2;
+  d.attn_key_rows = 16;
+  if (ctx->op_check(d).ok()) flash_support = FlashSupport::Yes;
+  return flash_support == FlashSupport::Yes;
+}
+
+bool StageOps::auto_takes_flash() {
+  if (flash_auto_device == FlashSupport::Unknown) {
+    flash_auto_device = FlashSupport::No;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (info && info->architecture.rfind("sm_", 0) == 0) flash_auto_device = FlashSupport::Yes;
+  }
+  return flash_auto_device == FlashSupport::Yes;
+}
+
+Result<bool> StageOps::use_flash(bool capture) {
+  const BlockOptions::AttentionKernel choice = attention_kernel_choice();
+  if (choice == BlockOptions::AttentionKernel::Dense) return false;
+  if (capture) return false;  // the capture reads the probabilities: only the dense form has them
+  if (choice == BlockOptions::AttentionKernel::Auto && !auto_takes_flash()) return false;
+  if (probe_flash()) return true;
+  if (choice == BlockOptions::AttentionKernel::Flash) {
+    return make_error(Errc::Unsupported,
+                      strf("%s: the fused attention was asked for, and the backend has no FLASH_ATTN for %s activations and heads of %u channels", label,
+                           dtype_name(act), head_dim));
+  }
+  return false;
+}
+
+Status StageOps::ensure_dense_scores(AttentionScratch& scratch) {
+  if (scratch.scores && (act == DType::F32 || scratch.probs)) return {};
+  Result<host::Buffer> scores = ctx->allocate(std::max<std::uint64_t>(scratch.score_elements * sizeof(float), 16));
+  if (!scores) return std::move(scores).take_error();
+  std::optional<host::Buffer> probs;
+  if (act != DType::F32) {
+    // The probabilities, in the type the product with the values reads.
+    Result<host::Buffer> narrow = ctx->allocate(std::max<std::uint64_t>(scratch.score_elements * act_bytes(), 16));
+    if (!narrow) return std::move(narrow).take_error();
+    probs.emplace(std::move(narrow).value());
+  }
+  scratch.scores.emplace(std::move(scores).value());
+  scratch.probs = std::move(probs);
+  return {};
+}
+
+Status StageOps::ensure_flash_scratch(AttentionScratch& scratch) {
+  if (scratch.vt) return {};
+  // vt_scratch of the ABI: [sequences, heads of a sequence, head_dim, keys rounded up to 64], bfloat16. A head-major tensor is `heads` sequences of one
+  // head each. (The CUDA plugin reads V where it lies and never touches this buffer; the ABI asks every caller for one that is large enough.)
+  const std::uint64_t keys = (scratch.key_tokens + 63) / 64 * 64;
+  Result<host::Buffer> vt = ctx->allocate(std::max<std::uint64_t>(std::uint64_t{heads} * head_dim * keys * sizeof(std::uint16_t), 16));
+  if (!vt) return std::move(vt).take_error();
+  scratch.vt.emplace(std::move(vt).value());
+  return {};
+}
+
+// softmax(q k^T / sqrt(d)) v for every head at once: FLASH_ATTN over `heads` sequences of one head of `head_dim` channels each, which is the layout the head-major
+// q, k and v are already in ([heads, tokens, head_dim], sequence h starting at row h * tokens). The context comes out head-major too.
+Status StageOps::flash_attention(AttentionScratch& s, std::uint64_t T, std::uint64_t Tk) {
+  if (Status made = ensure_flash_scratch(s); !made.ok()) return made;
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, T, 0);
+  d.heads = 1;
+  d.head_dim = head_dim;
+  // exp2 instead of exp: the scale carries log2(e), computed in double and rounded to float32 once by the ABI
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = heads;
+  d.attn_key_rows = static_cast<std::int64_t>(Tk);
+  return run_op(d, {{&*s.qh, 0}, {&*s.kh, 0}, {&*s.vh, 0}, {&*s.ctxh, 0}, {&*s.vt, 0}});
+}
+
+// The dense form of the attention: scores, softmax and values a piece of query rows at a time, from the head-major q, k and v into the head-major
+// context. The only form that can report the probabilities (`capture`).
+Status StageOps::dense_attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
+  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
+  const std::uint64_t H = heads, d = head_dim;
+  const std::uint64_t a = act_bytes();
+  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
+  ZB_TRY("attention scratch", ensure_dense_scores(s));
 
   // scores, softmax and values, a block of query rows at a time. The scores are float32 and are never rounded to the activation type: the
   // engine's attention (a fused kernel, or its reference form) accumulates q.k in float32 and runs the softmax on those; only the
@@ -1647,6 +1713,51 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
     ZB_TRY("attention values", gemm(values, {&probability_buffer, 0}, {&*s.vh, 0}, {&*s.ctxh, q0 * d * a}));
   }
   if (capture) capture->push_back({named("probs"), std::move(probs)});
+  return {};
+}
+
+Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
+  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
+  const std::uint64_t in = inner(), H = heads;
+  const bool rotated = p.q_cos != nullptr && p.q_sin != nullptr;
+  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
+  const LinearDevice& lq = *p.q;
+  const LinearDevice& lk = *p.k;
+  const LinearDevice& lv = *p.v;
+  const LinearDevice& lo = *p.out;
+  const LinearDevice& lg = *p.gate;
+
+  // projections
+  ZB_TRY("query projection", linear(lq, *p.q_input, T, *s.qlin, act));
+  if (capture) ZB_TRY("capture query projection", take(*capture, named("q_proj"), *s.qlin, T * in, act));
+  ZB_TRY("key projection", linear(lk, *p.kv_input, Tk, *s.klin, act));
+  if (capture) ZB_TRY("capture key projection", take(*capture, named("k_proj"), *s.klin, Tk * in, act));
+  ZB_TRY("value projection", linear(lv, *p.kv_input, Tk, *s.vlin, act));
+  if (capture) ZB_TRY("capture value projection", take(*capture, named("v_proj"), *s.vlin, Tk * in, act));
+  ZB_TRY("gate projection", linear(lg, *p.q_input, T, *s.gate, kAux));
+  if (capture) ZB_TRY("capture gate logits", take(*capture, named("gate_logits"), *s.gate, T * H, kAux));
+
+  // q and k: RMS over every head with a learned weight, then RoPE (where the plan has tables)
+  ZB_TRY("query norm", rms_weighted(*s.qlin, T, in, *p.q_norm));
+  if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
+  ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
+  if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
+  ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
+  ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
+  ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));
+  if (capture && rotated) {
+    ZB_TRY("capture rotated query", take_heads_as_tokens(*capture, named("qr"), *s.qh, T));
+    ZB_TRY("capture rotated key", take_heads_as_tokens(*capture, named("kr"), *s.kh, Tk));
+  }
+
+  // softmax(q k^T / sqrt(d)) v for every head, into the head-major context: the fused operation where the stage runs it, else the dense form
+  Result<bool> fused = use_flash(capture != nullptr);
+  if (!fused) return stage_error("attention", std::move(fused).take_error());
+  if (fused.value()) {
+    ZB_TRY("attention", flash_attention(s, T, Tk));
+  } else {
+    ZB_TRY("attention", dense_attention(p, s, capture));
+  }
 
   // heads side by side, each scaled by 2 * sigmoid(gate logit), then the output projection
   ZB_TRY("heads merge", heads_merge_gated(*s.ctxh, *s.core, T, *s.gate));
