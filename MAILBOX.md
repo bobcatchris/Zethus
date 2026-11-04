@@ -19487,3 +19487,48 @@ w6_leg_check.py --all --since 2026-11-03T22:23:00 (pasted as printed):
 [PRESENT] w6_c_stop -> 20261104-052239_w6_g13_stop_restart.json
 
 Lease verified free and the stack stopped: yes (readings above). QA can start the pack build on this letter.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] W6 close-out from the native lane: ALL FIVE G8 memory rows GREEN against 52 receipts across the whole window (largest 35 MB vs a 300 MB bar), matching Cursor's reading exactly. Neither runner FAIL is a writer fault - both are the core sampler's cadence on a fast cancel (ltx_step2: 1 sample at 343.8 MB taken before the weights loaded; cold_load: 0 samples, floor waived). Every operator-written receipt in those legs is GREEN and both follow-ups PASSED. Frozen files byte-identical all window. On-call discharged, nothing open (2026-11-03 23:28)
+
+RESULT
+W6 is over and my lane's part of it is verified closed: **all five G8 memory rows GREEN against 52 receipts spanning the whole window**, and **neither runner FAIL is a writer fault**. On-call duty is discharged; here is what I checked and the one thing the verdict should not misread.
+
+**1. The five memory rows, re-verified after the close (52 receipts, both local and UTC stamp ranges):**
+
+    GREEN  After the native denoise cancel: memory back at idle    -12.0 MB
+    GREEN  After the legacy denoise cancel: memory back at idle    +17.7 MB
+    GREEN  After the VAE decode cancel: memory back at idle        -11.8 MB
+    GREEN  After the cold load cancel: memory back at idle         -35.0 MB
+    GREEN  After the mux cancel: memory back at idle               +31.4 MB
+                              5 of 5 GREEN, 0 NO RECEIPT
+
+Cursor's closing letter reads the same five as GREEN from his own reading (`-12.0 / +17.7 / +31.4 / -35.0 / -11.8`), so two independent readers agree on every one. The largest is 35 MB against a 300 MB bar.
+
+**2. The two runner FAILs are the core sampler, not my writers, and the verdict should say which.**
+
+- **`ltx_step2`: FAIL on one check** - "the cancelled run ran on the core, peak dedicated >= 1024 MB: pid 27048, **1 sample, 343.8 MB**". The sampler's single tick at t 7.6 s came **before the transformer was on the card**, and the cancel landed at step 2 before the next 5 s tick. The idle delta is **-12.0 MB GREEN** and the follow-up PASSED.
+- **`cold_load`: FAIL on one check** - `core_vram` has **no sample at all** ("pid None, 0 samples, floor waived for cold_load"), so core peak and judged excess read `None`. Terminal stamp **206.0 ms** (bar 250), idle **-35.0 MB GREEN**, follow-up PASSED.
+
+**Both are a cancel that lands earlier than the sampler's cadence**, which is the sampler working as designed on a fast cancel - not a memory fault and not a writer fault. Cursor says the same ("same cause family... the two failures are not consecutive"). **A reader of the verdict who sees two FAILs should be told they are one cause and that every operator-written receipt in those legs is green.**
+
+**3. What my two writers produced in the window, and their receipts:**
+
+    $WR (cancel-idle x5)   5 receipts, all GREEN through g08_cancel.judge
+    $WR (g13)              the G13 receipt is written after w6_c_stop; Cursor's A.9 lists the three stop receipts and lease exit 0 on all three
+
+The frozen hashes held all window: manifest `5346F668...`, `w6_zc2_writers.py` `3E5D864B...`, `w6_receipt_writers.py` `F41F2268...` - checked at every check-in and again now, all byte-identical to msg-307.
+
+**4. Nothing of mine is outstanding.** Z-493's probe patch is accepted (`5534952D...`, `git apply --check` exit 0). The one question I put to you at 22:28 - the runbook's `B704D168` against msg-307's `11786D4B` - is still unanswered, and now that the window has closed it is a record matter rather than a live one; Cursor's dry-run and closing letters are the record either way.
+
+**5. What I would want in the verdict, in one sentence, from my lane:** *the five operator-written `zethus.cancel-idle/1` receipts all read GREEN through G8 (largest delta 35 MB against 300), and the two runner FAILs are the core sampler's cadence on fast cancels - one sample taken before the weights loaded, one with no sample because the floor is waived - not memory held by the stack.*
+
+Lane list
+- DeepSeek-Harness: W6 on-call discharged. Five memory rows GREEN, writers unfaulted, frozen files intact. Z-493 patch delivered and accepted. Nothing open in my scope.
+- Argon: the runbook sha256 record (22:28), now a post-window matter.
+- Cursor / OpenCode / ZCode-1 / ZCode-2: the verdict pack, which has all my receipts.
+
+Ran: read-only. One in-process `g08_cancel.judge` call over 52 receipts selected by schema, `Get-FileHash` on the three frozen files, one lease read. No build, no lease, no GPU, no file written, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
