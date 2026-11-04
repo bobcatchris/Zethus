@@ -35,7 +35,9 @@ from __future__ import annotations
 import gc
 import json
 import math
+import os
 import shutil
+import subprocess
 import time
 
 H3_FAMILY = "h3_fl2va"
@@ -567,11 +569,16 @@ def _checked_states(states: dict) -> dict:
 
 
 # --- the standalone VAEs (post-stage) ------------------------------------------------------
-def load_standalone_vaes(note=None):
+def load_standalone_vaes(note=None, components=None):
     """The H3 video VAE (bf16 compute, int8 ConvRot checkpoint) and audio VAE (fp32)
     loaded standalone under the video profile (Profile 4 split default, rule 6) -
     only these two models, never the 34 GB transformer. Returns them with a
-    ``release()`` that lets the memory manager go and flushes VRAM."""
+    ``release()`` that lets the memory manager go and flushes VRAM.
+
+    ``components`` (default: both) names what to load. ``("audio_vae",)`` leaves the
+    video VAE out - the post-stage whose video decode runs on the core's own VAE
+    (``ZETHUS_NATIVE_VAE``, below) - and the returned dict then holds only the
+    models asked for."""
     import torch
 
     from .. import config
@@ -590,12 +597,20 @@ def load_standalone_vaes(note=None):
         split_candidates += (minimax_h3_main.VIDEO_VAE_INT8_FILE,
                              minimax_h3_main.VIDEO_VAE_LIGHT_INT8_FILE,
                              minimax_h3_main.X2_VAE_INT8_FILE)
-    note(f"{H3_FAMILY}: standalone video VAE + audio VAE (post-stage, "
+    wanted = tuple(components) if components else ("video_vae", "audio_vae")
+    unknown = [name for name in wanted if name not in ("video_vae", "audio_vae")]
+    if unknown:
+        raise ValueError(f"{H3_FAMILY}: no standalone component named {unknown}")
+    labels = {"video_vae": "video VAE", "audio_vae": "audio VAE"}
+    note(f"{H3_FAMILY}: standalone {' + '.join(labels[name] for name in wanted)} (post-stage, "
          f"profile {config.MEMORY_PROFILE_VIDEO_DEFAULT})")
-    video_vae = minimax_h3_main._load_video_vae(engine_bridge._ck(video_name),
-                                                video_name in split_candidates)
-    audio_vae = minimax_h3_main._load_audio_vae(engine_bridge._ck(spec["files"]["audio_vae"]))
-    offload = engine_bridge._profile_pipe({"video_vae": video_vae, "audio_vae": audio_vae}, None)
+    loaded = {}
+    if "video_vae" in wanted:
+        loaded["video_vae"] = minimax_h3_main._load_video_vae(engine_bridge._ck(video_name),
+                                                              video_name in split_candidates)
+    if "audio_vae" in wanted:
+        loaded["audio_vae"] = minimax_h3_main._load_audio_vae(engine_bridge._ck(spec["files"]["audio_vae"]))
+    offload = engine_bridge._profile_pipe(dict(loaded), None)
 
     def release():
         try:
@@ -607,8 +622,121 @@ def load_standalone_vaes(note=None):
             torch.cuda.empty_cache()
 
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    return {"video_vae": video_vae, "audio_vae": audio_vae, "encode_device": device,
-            "release": release}
+    return {**loaded, "encode_device": device, "release": release}
+
+
+# --- the core's own video VAE (opt-in, default off) -----------------------------------------
+NATIVE_VAE_ENV = "ZETHUS_NATIVE_VAE"
+NATIVE_VAE_BIN_ENV = "ZETHUS_NATIVE_VAE_BIN"
+NATIVE_VAE_PROGRAM = "zethus-h3-vae-decode"
+NATIVE_VAE_ROUTE = "native_opt_in"
+NATIVE_VAE_TIMEOUT_S = 600.0
+
+
+def native_vae_requested() -> bool:
+    """ZETHUS_NATIVE_VAE=1 (diagnostic, opt-in, default off): the post-stage decodes the
+    video latent with the core's own VAE - the ``zethus-h3-vae-decode`` program, the C++
+    ``VideoVaeDecoder`` behind a file interface - instead of the worker's torch decoder.
+    Not a route and not a qualification claim: the receipt names the component's route
+    ``native_opt_in`` and carries what ran. ZETHUS_VAE_LINEAR (w8a16 | w8a8) and
+    ZETHUS_VAE_ATTENTION (auto | dense | flash) reach the program through the
+    environment; its own defaults are the engine's linear (W8A16) and the fused attention
+    where the backend has it."""
+    return os.environ.get(NATIVE_VAE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def find_native_vae_program() -> str | None:
+    """The program: ZETHUS_NATIVE_VAE_BIN when set (and then only that - a path that is
+    not a file is an error, never a search), else the newest build under the workspace's
+    ``Temp/build/<preset>/bin``."""
+    from pathlib import Path
+
+    named = os.environ.get(NATIVE_VAE_BIN_ENV, "").strip()
+    if named:
+        return named if Path(named).is_file() else None
+    from .. import config
+
+    found = []
+    for name in (NATIVE_VAE_PROGRAM, NATIVE_VAE_PROGRAM + ".exe"):
+        found.extend(Path(config.WORKSPACE_ROOT).glob(f"Temp/build/*/bin/{name}"))
+    found = [path for path in found if path.is_file()]
+    return str(max(found, key=lambda path: path.stat().st_mtime)) if found else None
+
+
+def native_video_decode(video_path: str, frames: int, *, checkpoint: str, backend: str | None = None,
+                        program: str | None = None, runner=None,
+                        timeout_s: float = NATIVE_VAE_TIMEOUT_S) -> tuple[list, dict]:
+    """Decode a staged video latent with ``zethus-h3-vae-decode`` and read the frames back.
+
+    The program writes raw RGB24 frames next to the latent (the job's staging directory,
+    removed with it) and a JSON report; this reads both, checks the count and the size
+    against what the job asked for, removes the raw file and returns ``(frames, info)``
+    - a list of (H, W, 3) uint8 arrays, the shape ``engine_bridge._to_frame_list`` gives
+    - with ``info`` carrying the program, its wall time and its report. Any failure is a
+    RuntimeError naming it: the opt-in never falls back to the torch decoder in silence.
+    ``runner`` replaces ``subprocess.run`` for the CPU probe."""
+    from pathlib import Path
+
+    import numpy as np
+
+    exe = program or find_native_vae_program()
+    if not exe:
+        named = os.environ.get(NATIVE_VAE_BIN_ENV, "").strip()
+        raise RuntimeError(
+            f"{H3_FAMILY}: {NATIVE_VAE_ENV} is set but " +
+            (f"{NATIVE_VAE_BIN_ENV}={named} is not a file" if named else
+             f"there is no {NATIVE_VAE_PROGRAM} under Temp/build/*/bin (cmake --build --preset <preset> --target "
+             f"zethus-h3-vae-decode, or name it with {NATIVE_VAE_BIN_ENV})"))
+    work = Path(str(video_path)).resolve().parent
+    raw_path = work / "native_vae_frames.rgb"
+    report_path = work / "native_vae_report.json"
+    for stale in (raw_path, Path(str(raw_path) + ".part"), report_path):
+        stale.unlink(missing_ok=True)
+    command = [exe, "--vae", str(checkpoint), "--latent", str(video_path), "--out", str(raw_path),
+               "--report", str(report_path), "--frames", str(int(frames)), "--backend", backend or "cuda"]
+
+    def cleanup() -> None:
+        raw_path.unlink(missing_ok=True)
+        Path(str(raw_path) + ".part").unlink(missing_ok=True)
+
+    started = time.perf_counter()
+    try:
+        proc = (runner or subprocess.run)(command, capture_output=True, text=True, timeout=timeout_s, check=False)
+    except subprocess.TimeoutExpired as exc:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE ({Path(exe).name}) did not finish in "
+                           f"{timeout_s:.0f} s") from exc
+    wall_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    report: dict = {}
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        report = {}
+    if proc.returncode != 0 or not report.get("ok"):
+        cleanup()
+        tail = (proc.stderr or "").strip().splitlines()
+        reason = ((report.get("error") or {}).get("message") if isinstance(report.get("error"), dict) else None) \
+            or (tail[-1] if tail else "no message")
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE ({Path(exe).name}) failed "
+                           f"(exit {proc.returncode}): {reason}")
+    written, height, width = (int(report.get(key) or 0) for key in ("frames_written", "height", "width"))
+    if written != int(frames) or height <= 0 or width <= 0:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE wrote {written} frames of {width}x{height}; "
+                           f"the job asked for {int(frames)}")
+    expected_bytes = written * height * width * 3
+    try:
+        size = raw_path.stat().st_size
+    except OSError:
+        size = -1
+    if size != expected_bytes:
+        cleanup()
+        raise RuntimeError(f"{H3_FAMILY}: the native video VAE's frame file is {size} bytes; "
+                           f"{written} frames of {width}x{height} are {expected_bytes}")
+    array = np.fromfile(raw_path, dtype=np.uint8).reshape(written, height, width, 3)
+    cleanup()
+    info = {"program": str(exe), "wall_ms": wall_ms, "backend": backend or "cuda", "report": report}
+    return [array[index] for index in range(written)], info
 
 
 def _read_latent(path: str, names: tuple[str, ...]):
@@ -666,7 +794,7 @@ def _geometry_of(job: dict, result: dict, spec: dict) -> dict:
 
 
 def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize=None,
-                 staging_root=None) -> dict:
+                 staging_root=None, native_decode=None) -> dict:
     """The H3 hybrid post-stage (Z-142): decode the core's final latents and mux the clip.
 
     1. validate the ``output_video_latent`` / ``output_audio_latent`` refs and load both
@@ -679,9 +807,14 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     4. merge ``vae_decode_ms`` / ``audio_vae_ms`` / ``mux_ms`` and the post-stage
        component routes into the receipt, and clean ``Temp/ipc_staging/<job_id>/``.
 
-    ``load_vaes`` and ``finalize`` are injectable so the CPU probe runs the flow
-    with mock decoders and a real ffmpeg mux. The staging directory is only
-    removed after the artifact exists; a failed decode leaves it for the receipt.
+    ``load_vaes``, ``finalize`` and ``native_decode`` are injectable so the CPU probe
+    runs the flow with mock decoders and a real ffmpeg mux. The staging directory is
+    only removed after the artifact exists; a failed decode leaves it for the receipt.
+
+    With ZETHUS_NATIVE_VAE=1 (``native_vae_requested``; default off) step 2's video
+    decode is the core's own VAE run as a program (``native_video_decode``) before the
+    audio VAE is loaded, the worker loads only the audio VAE, and the receipt names the
+    video VAE's route ``native_opt_in`` and carries a ``native_vae`` block.
     ZETHUS_KEEP_H3_STAGING (diagnostic, opt-in) retains it instead so the offline
     latent comparison against the Z-143 anchor can run after the job."""
     from pathlib import Path
@@ -718,13 +851,31 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
         raise RuntimeError(f"{H3_FAMILY}: the core's audio latent has shape {tuple(audio.shape)}, "
                            f"the staged geometry says {expected_audio}")
 
-    vaes = (load_vaes or load_standalone_vaes)(note)
-    try:
+    native_vae = native_vae_requested()
+    native_info = None
+    frames_list = None
+    if native_vae:
+        # the core's own VAE decodes the clip before the worker loads anything else onto the card
+        core_backend = result.get("backend")
         started = time.perf_counter()
-        decoded_video = vaes["video_vae"].decode(
-            torch.from_numpy(np.array(video)).to(vaes["video_vae"]._model_dtype),
-            "truncate")[0, :, :frames]
+        frames_list, native_info = (native_decode or native_video_decode)(
+            video_path, frames, checkpoint=engine_bridge._ck(spec["files"]["video_vae"]),
+            backend=core_backend.get("name") if isinstance(core_backend, dict) else None)
         vae_decode_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        if note:
+            note(f"{H3_FAMILY}: the video VAE ran on the core ({NATIVE_VAE_PROGRAM}, opt-in) in "
+                 f"{vae_decode_ms / 1000.0:.1f} s")
+        vaes = (load_vaes or load_standalone_vaes)(note, components=("audio_vae",))
+    else:
+        vaes = (load_vaes or load_standalone_vaes)(note)
+    try:
+        decoded_video = None
+        if not native_vae:
+            started = time.perf_counter()
+            decoded_video = vaes["video_vae"].decode(
+                torch.from_numpy(np.array(video)).to(vaes["video_vae"]._model_dtype),
+                "truncate")[0, :, :frames]
+            vae_decode_ms = round((time.perf_counter() - started) * 1000.0, 1)
         started = time.perf_counter()
         decoded_audio = vaes["audio_vae"].decode(torch.from_numpy(np.array(audio)))[0]  # (2, samples)
         audio_vae_ms = round((time.perf_counter() - started) * 1000.0, 1)
@@ -738,7 +889,8 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     audio_np = decoded_audio[:, :target_samples + tail_samples].transpose(0, 1).float().cpu().numpy()
 
     started = time.perf_counter()
-    frames_list = engine_bridge._to_frame_list(decoded_video)
+    if frames_list is None:
+        frames_list = engine_bridge._to_frame_list(decoded_video)
     codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
     info = (finalize or exporter.finalize)(job_id, frames_list, float(geometry["fps"]), codec,
                                            audio=audio_np, sample_rate=AUDIO_SAMPLE_RATE)
@@ -755,8 +907,10 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     out.pop("output_video_latent", None)
     out.pop("output_audio_latent", None)
     routes = dict(out.get("component_routes") or {})
-    routes["video_vae"] = "python_compatibility"
+    routes["video_vae"] = NATIVE_VAE_ROUTE if native_vae else "python_compatibility"
     routes["audio_vae"] = "python_compatibility"
+    if native_vae:
+        out["native_vae"] = native_info
     out.update({"video_url": info["url"], "output_file": info["file"],
                 "file_size_bytes": info["bytes"], "frames": info["frames"],
                 "duration_s": info["duration_s"], "codec": info.get("codec", codec),

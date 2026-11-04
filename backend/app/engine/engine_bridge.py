@@ -3378,6 +3378,18 @@ def normalise_clip_duration(result, family: str | None, job: dict | None = None)
     return result
 
 
+def hybrid_component_routes(result, components, *, kept=()) -> dict:
+    """The receipt's ``component_routes`` after a hybrid job: the core's own words, with every
+    hybrid component on the worker's ``python_compatibility`` route, except a component the
+    post-stage ran elsewhere and said so with one of the route words in ``kept`` (the opt-in
+    native video VAE, ``h3_hybrid.NATIVE_VAE_ROUTE``): that word is the receipt's."""
+    routes = dict((result or {}).get("component_routes") or {})
+    for component in components:
+        if routes.get(component) not in kept:
+            routes[component] = "python_compatibility"
+    return routes
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3520,6 +3532,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result["bank_plan"] = bank_plan      # what the rule worked out for this job, beside what the core says it ran with (resident_budget_mb)
     if decision.mode == "hybrid":
         components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
+        post_stage_routes: tuple[str, ...] = ()
         if any(component in ("video_vae", "audio_vae") for component in components):
             # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):
             # the core returns its final latents as output refs and the Python post-stage
@@ -3527,6 +3540,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             # the route promised a post-stage, so a latent-less result is never returned
             # as if it were a video.
             from . import h3_hybrid
+            post_stage_routes = (h3_hybrid.NATIVE_VAE_ROUTE,)
             try:
                 result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
             except BaseException as exc:
@@ -3535,9 +3549,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 # receipt: tell dispatch_generate's release to spare the directory
                 exc.keep_job_staging = True
                 raise
-        routes = dict((result or {}).get("component_routes") or {})
-        for component in components:
-            routes[component] = "python_compatibility"
+        routes = hybrid_component_routes(result, components, kept=post_stage_routes)
         result = {**result, "execution_mode": "hybrid",
                   "hybrid_components": components, "component_routes": routes,
                   "staging": staged.get("staging"),
