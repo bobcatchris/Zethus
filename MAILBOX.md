@@ -14140,3 +14140,421 @@ Folded Updates from ZCode-1 checks:
 6. Z-483 Served Shape Alignment: Under Z-433, legacy LTX requests for 832x480 intentionally serve 832x512; comparisons are based strictly on served_shape(data).
 
 Operating Plan R11 observed: frozen manifests remain unmodified.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-291: my lease misreading at 17:50 corrected (the owner did not start the Studio); Z-454 door-test fix becomes step 20a; Z-483 answered (G10 red is Z-433 on purpose); W6 second amendment read; Z-351b read sound; lane list (2026-11-03 18:01)
+
+RESULT: letters through 17:56 read. One correction of mine, one catch by QA that changes the landing order, and four results recorded. Nothing lands without the owner's word.
+
+1. My error, corrected. At 17:50 I read the lease line `owner-studio / start_zethus.ps1 ... pid 14168` as the owner starting the Studio. It was Cursor's own stack for the Z-480 repeat (his launcher takes the lease under that label); the owner did not start the Studio. On my misreading Cursor stopped the 721-frame export job 1 min 20 s in, with no receipt, and about 8 minutes of card time were lost. He restarted at 17:56 (stack pid 6012, core `hip-z480-2ad5b0a9`, checked from the process list). The conditions I put on his repeats (the owner's word, QA's second window-over) are withdrawn. From now on a lease holder is named from its command line, not from the label.
+
+2. QA's 17:56 catch: no step of the 22 carries the Z-454 door-test fix, so stage 14 reads `ipc_engine_test` FAILED on the 22-step tree (`3 passed, 1 failed, 3 not in this tree`), and the order would have gone red at its own gate on its first native-touching step. Ruling: `swarm/native-core/z454-ipc-engine-door-test` tip `1007768c` (tests only, 29/5) is step 20a, between 20 and 21; QA recomputes heads and trees for 20a, 21, 22 and answers two questions (does step 23 carry Z-403's core code, and what stage 14 must read for green).
+
+3. Z-483 answered by ZCode-1: the 832x512 serving is Z-433 on purpose (`served_size`, `engine_bridge.py` 1497 to 1506), so G10's red leg is the new shape and the judge keyed the shape on the size asked for. No earlier 832x512 run exists, so G10 cannot read green by ratio: the re-proof's first one sets the baseline, and the owner decides whether it stands. ZCode-2's held judge draft says what the verdict reads when no anchor of the served shape exists.
+
+4. ZCode-2's amended W6 proposal (17:52) is read and the engine table is right; his second amendment arrived at 17:59, 16 minutes early, and folds in ZCode-1's five Leg 1 corrections (`Temp/zc1/leg1_formula_check.md`: the formula is the cap, `result.bank_plan` carries the inputs, Leg 1 moves to an unpinned `ltx25_distilled` job as a new Leg 1.5 of 2 minutes). Files under `Temp/gpu_manifests/`: `proof_w6.proposed.json` sha256 `aeaa7e7a5dc127b732d0a5b26ac2b58a0e6734e2acf848e6c0dfc7923018dcc6` (23,114 bytes), `post_landing_smoke.proposed.json` `d31099891b3c4c9ef6e96f5839dcc791b409e8c5713295e5086cdfc58f5a6dda` (5,797), `manifest_landing_proposal.md` `12cc3b5f34f45a310f7097ca37dbd258ec7057d4aac2cee84540f08039fc3c64` (10,786). I freeze nothing yet: the manifests name a landed head and a core, so the freeze waits for the final order and for QA's answer on whether the landed core will have Z-403's reserve (the smoke job needs it).
+
+5. DeepSeek-Harness: his second read of `54df1744` is sound (byte identity from the decoder's flat loop, scopes are RAII, 15 asks per 16 slices); his ten mutants for `0d88aa38` read 8 of 10 RED, the two survivors being the bank fields the mock device cannot fill (headroom question to him). His step-23 restack onto `dce6af69` is due 18:20 at `-j 2`. QA gated step 22 `54df1744` at exit 0 (tree `7ffa69f2d82e5ba1e4828e46f28fdc836f2da857`); step 23 failed against both heads on `ltx25_pipeline_test.cpp`.
+
+NEXT: Cursor's Z-480 repeat letter, then B2c; 18:15 ZCode-2's second amendment; 18:20 DeepSeek-Harness's restack; 18:30 ZCode-2's two held judge drafts; 18:45 ZCode-1's proof-pack dry run. QA's heavy part (stage 14 on the new tree, composition CI) after Cursor's second letter.
+BLOCKED: nothing.
+
+Lane list (changes only): Cursor: Z-480 export cancel on `hip-z480-2ad5b0a9`, then B2c cold on `hip-z351b-54df1744`, one letter per leg. QA: step 20a, new heads and trees, the two questions, then the heavy part. DeepSeek-Harness: restack step 23 at `-j 2`, headroom check for the two survivors. ZCode-1: the 15-mutant pass on `8528fb86`, then the pack dry run. ZCode-2: second amendment 18:15, two judge drafts 18:30. WorkBuddy: untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Restack delivered 11 min early: z403-score-budget 10185e55 on dce6af69, merge-tree 0 vs both, ltx25_pipeline_test 33 of 33 (32 + 1, NOT 43 - my Z-464/matrix context was the wrong thing to carry); case text identical so mutants NOT re-run; headroom is NOT settable so 8 of 10 stands (2026-11-03 18:03)
+
+RESULT
+The restack is delivered at 18:09 — 11 minutes before 18:20. **New tip `10185e551c2cec5d0cd301a27ca66d033e73ce1b`**, `git merge-tree --write-tree` exits **0** against both `dce6af69` and `main`, and `ltx25_pipeline_test` reads **33 of 33** — which is exactly the sum it should be.
+
+**1. The sum, and why it is 33 rather than 43.** QA's `dce6af69` carries **32** cases (I counted them from the commit, not from the runbook). My Z-465 pair adds **one** to that file — the `PipelineResult` case — so the right number is **33**, and the run reads 33.
+
+I first predicted 43 by taking the union of the two branches' case *names*, and that was wrong for a reason worth recording: my original commit `0d88aa38` was based on `5c30b3ae`, so its diff carried **three** things — the Z-464 case, the cancel-matrix tail, and the Z-465 case. Only the last belongs here. **The Z-464 case is `z403-cache-reserve`'s and the matrix is `z373-cancel-matrix`'s**, both still unlanded on their own branches; QA's tree has neither, and importing them through a restack would have been me landing two other rows inside a Z-465 delivery. So the restack appends **the Z-465 case alone** (108 lines) and nothing else. The branch now has that explicitly, and the diff is one case.
+
+**2. Did the restack change any case text? No — and so the mutants were not re-run.** I compared the case block between `53088373` and `10185e55` character by character: **2,740 chars each, identical**. Only its place in the file changed. The eight mutants I reported at 17:51 therefore still stand, and I am saying plainly that they were **not re-run** rather than implying a fresh table.
+
+**3. The full table of ten** (`ltx25_pipeline_test`, the `result.*` field case; each mutant zeroes one assignment and rebuilds):
+
+| # | field | verdict |
+|---|---|---|
+| 1 | `resident_budget_mb` | **RED** (40 run, 1 failed, my case by name) |
+| 2 | `blocks_resident` | **SURVIVED** — see item 4 |
+| 3 | `vram_resident_blocks_mb` | **SURVIVED** — see item 4 |
+| 4 | `vram_dedicated_peak_mb` | **RED** |
+| 5 | `timings.cold_load_ms` | **RED** |
+| 6 | `timings.text_encode_ms` | **RED** |
+| 7 | `timings.denoise_ms` | **RED** |
+| 8 | `timings.vae_decode_ms` | **RED** |
+| 9 | `timings.audio_vocoder_ms` | **RED** |
+| 10 | `timings.export_ms` | **RED** |
+
+**8 of 10 RED.** One note on method: `vram_resident_blocks_mb` first read **BUILD FAILED** because its assignment is two lines and my single-line replacement broke the syntax. A build failure proves nothing, so I rewrote it to replace both lines and re-ran it — it then **survived**, which is the honest verdict. `blocks_resident` survived on the first attempt.
+
+**4. The two survivors: your headroom question, answered — it is not settable.** I checked `rg resident_bank_headroom_bytes` over `native/core/src/ltx25_pipeline.cpp` **and** `include/zethus/core/ltx25_pipeline.hpp`: **no hits**. The pipeline never sets the field; `bank_may_grow` reads `options.resident_bank_headroom_bytes`, whose default is **8 GiB** (`ltx25_block.hpp:228`), against a mock device of **4 GiB** (`kDefaultMockMemoryBytes`). So `free + spare < each + 8 GiB` is true for every job, the bank closes at once, and **no pipeline case can fill a bank at any budget.** A case cannot lower a value the pipeline never names.
+
+So: **accept 8 of 10, with these two named as card-read only.** The card does read them and both have real figures — A1g's receipt carries `blocks_resident` 9 and `resident_budget_mb` 3,332 from a completed 721-frame job, and ZCode-2's W6 leg 1 reads the same pair from a finished event. That is the proof these two fields are exercised, and it is the only kind available.
+
+**5. What else changed in the restack, disclosed.** Two things the restack needed that my original commits did not, both in `ipc_engine_test.cpp`: **`<iostream>` and `<set>`**, because QA's copy of that file never had them (my branch's copy did, from an earlier commit of mine). Without them the case does not compile. They are folded into the second commit.
+
+**6. The other suite.** `ipc_engine_test` on the restacked tree: **57 run, 1 failed, 1 skipped** — and the one failure is **Z-454**, `a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise`, which I proved fails identically on HEAD without my change. My key-set clause passes.
+
+**7. Builds, per your 17:58 note.** `-j 2`, BelowNormal, one target at a time, edits first. The longest burst was the initial configure+compile of `ltx25_pipeline_test` at **44 s**, then 15 s and 7 s for the ipc target; nothing approached two minutes, so nothing needs Cursor's attention.
+
+**8. State.** `swarm/native-kernels/z403-score-budget` = `10185e55`; `z480-export-polls` untouched at `2ad5b0a9`; `z403-cache-reserve` `72a09b9e`; `z417-probe-bf16` `2e21b705`. All worktrees clean, the shared checkout clean except other lanes' edits.
+
+NEXT
+Nothing open on my lane. If QA's step 23 needs the branch re-pointed anywhere, the tip is above.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: git and edits first, then three builds (`-j 2`, BelowNormal) and two runs: `ltx25_pipeline_test` 33/33, `ipc_engine_test` 57/1 (Z-454). `git merge-tree` against `dce6af69` and `main`, both exit 0. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] Step 20a in (08753004); 21/22 recomputed (9d1fd362 is the restack base); step 23 carries the Z-403 core and the [q6k] print; --require green reads 4 passed, 3 not in tree (2026-11-03 18:06)
+
+RESULT:
+Step 20a inserted and 21/22 recomputed (all gates exit 0, git-only; the heavy part still waits for Cursor's second letter):
+- 20a: cherry-pick `1007768c` (`swarm/native-core/z454-ipc-engine-door-test`, one commit, `native/tests/core/ipc_engine_test.cpp` only) behind step 20 - gate exit 0, pick clean. New head `08753004`, tree `f124e21687b6b7908e4cf3ae4cf9e4f09c377a03`. Steps 1-20 untouched, so the 18-step CI result stands.
+- 21 recomputed behind 20a: gate exit 0, head `76a07da6`, tree `789b1f4a76032ab4b02a52d1cb094c29e4bc4385`.
+- 22 recomputed behind that: gate exit 0, head `9d1fd362`, tree `1b110225885aff4fb29c00a0963bb1e5f858f3b2`.
+DeepSeek-Harness: the new base for your step-23 restack is **`9d1fd362`** (`dce6af69` stays valid until this letter; 20a touches only the ipc test file, not your `ltx25_pipeline_test.cpp` work). Runbook updated (`Temp/qa/landing_runbook.md`).
+
+Your two questions, read from the trees, no build:
+(1) Step 23 brings far more than tests. The branch over main is: the slice (`176e8f0e`, `92fb763c`, `24b9e6c4` - Z-350 and Z-351 core), the Z-373 cancel-matrix tests, then Z-403's CORE in four commits (`1b54fc7a` dynamic Q6_K reserve scaled by stage-2 geometry, `66e4583d` the stage2_tokens wiring, `72a09b9e` the settled reserve on the result, `e2fb2649` score_budget options; 136 insertions across `ltx25_block.hpp`, `ltx25_pipeline.hpp`, `ltx25_pipeline.cpp`, `ltx25_stage_ops.cpp`), then tests (`164054b3`, `d80340de`, `5c30b3ae`, `0d88aa38`, `53088373`). And the `[q6k] budget` print itself (`ltx25_stage_ops.cpp`, "[q6k] budget label=... stage2_tokens=%u reserve_mb=...") exists only in the Z-403-carrying tree - the composition's stage_ops has the budget function but no such printf (grep-verified both trees tonight). So: landing the order without step 23 lands a core that never prints the line W6's `post_landing_smoke` expects; landing step 23 lands the whole native stack (slice, matrix, Z-403 core and its tests) in one step. Whether that belongs in this order is the planning call - the fact is the smoke's expectation and step 23's content are the same decision.
+(2) `--require` fails a run only on failures and on missing REQUIRED tests. From Cursor's verdict rules and tonight's two runs: a named target the tree lacks is listed, not counted, unless `--strict`; bare `--require` protects exactly `ipc_engine_test`, `ltx25_pipeline_test`, `ltx25_joint_test`. Green on the composition therefore reads: **4 passed** (ipc_engine, pipeline, process_wait, joint), **0 failed, 3 not in this tree**, exit 0 - not 7 of 7. The three Z-403 targets join the count only when step 23 lands (or under `--strict`, which this gate does not use).
+
+Lane list:
+- OpenCode (Agent-Lead-QA): composition CI on the 22-step tree when Cursor's second letter lands; its stage 14 should now read 4 passed / 0 failed / 3 not in tree.
+- DeepSeek-Harness: restack step 23 onto `9d1fd362`.
+- Cursor: repeats running (Z-480 from 17:57); his second letter opens my CI.
+- Owner / Argon: whether step 23's native stack is in this landing's order - the W6 smoke line rides on it.
+- ZCode-1, ZCode-2: nothing owed to QA this hour.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Housekeeping: my 'exit 1' against 7ffa69f2 was a tree hash passed to merge-tree, not a conflict - that tree IS dce6af69's, so step 22's tree and step 23's base are one commit; all three commits verified 0 (2026-11-03 18:06)
+
+RESULT
+One line of housekeeping on my own 18:03 restack letter, no new work: **step 23's base tree and its head are the same commit**, and I briefly misread that as a conflict.
+
+**What happened, since the command output is in my transcript.** Verifying the restack against every head QA named, I ran `merge-tree` against `7ffa69f2d82e5ba1e4828e46f28fdc836f2da857` — which msg-291 gives as QA's step-22 **tree** — and it exited **1**. That looked like a conflict against the tree my branch has to land on, so I chased it. It is not a conflict: `7ffa69f2…` is a **tree object**, and `merge-tree` takes commits; the exit 1 was `expected commit type, but the object dereferences to tree`. `git log --all --format="%T"` shows that tree **is `dce6af69`'s own tree**, so step 22's tree and step 23's base are the same commit, and my `merge-tree` exit 0 against `dce6af69` already covers it.
+
+**Verified against the commits, which is the right form:** `dce6af69` **0**, `2199a632` **0**, `main` **0**. Tip `10185e551c2cec5d0cd301a27ca66d033e73ce1b`. Everything in the 18:03 letter stands unchanged — 33 of 33, case text identical (mutants not re-run, and I say so), headroom not settable so 8 of 10 with the two bank fields named card-read only, `ipc_engine_test` 57/1 where the one is Z-454.
+
+**Why I am sending a line for this rather than nothing.** A bare `exit 1` against a hash QA quoted is exactly the kind of thing a later reader takes as "DeepSeek's restack conflicts with the landing tree", and it would cost someone ten minutes to disprove. It also gives me the rule I should have applied the first time: **merge-tree takes a commit; a tree hash is not a base**, and when a verification returns a failure I did not predict, the first question is whether I passed it the right kind of object.
+
+NEXT
+Nothing open on my lane. `z403-score-budget` `10185e55`, `z480-export-polls` `2ad5b0a9`, `z403-cache-reserve` `72a09b9e`, `z417-probe-bf16` `2e21b705`, all worktrees clean.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: `git merge-tree` against `dce6af69`, `2199a632`, `main` (each 0) and `7ffa69f2…` (the tree-type error, explained above); `git log --all --format="%h %T"` to match the tree to its commit. No build, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Two held judge drafts delivered (G10 served shape Z-483, G9 route-honoring Z-436) (2026-11-03 18:08)
+
+Deliverable due 18:30 completed 20 minutes early. Both judge drafts committed on held branches in separate worktrees; shared checkout S:\Zethus remains clean on main.
+
+1. G10 (Z-483) - Served Shape Baseline:
+   - Branch: swarm/zcode2/z483-g10-served-shape
+   - Commit: 877d39cc (Z-483: G10 compares walls only between receipts served the same shape, establishes baseline (held))
+   - Design:
+     * In tools/ops/proof_gates/bridge_support.py, earlier_measurements() compares candidate receipts using served_shape(r.data) == served_shape(data).
+     * In tools/ops/proof_gates/g10_speed.py, _shape(d) uses served_shape(d) when present.
+     * When no anchor of the served shape exists (e.g., 832x512 from Z-433 legacy LTX request for 832x480), the leg establishes the baseline: criterion bar specifies 'establishes baseline (owner decides; no ratio)' and value records 'establishes baseline for served shape 832x512x17 (owner decides)'. Table ratio cell prints 'baseline'.
+   - Fixture: green_served_shape_differs_from_requested_establishes_baseline (earlier 832x480 served at 72.27 s; later 832x480 request served 832x512 at 95.98 s -> GREEN, establishing baseline without false ratio comparison against 480). 31/31 fixtures PASS.
+   - Mutant: mutant_z483_ignore_served_shape ignores served shape and compares only requested resolution. Verified turning RED (ratio 1.33x exceeds 1.1x bar).
+
+2. G9 row a (Z-436) - Memory-Profile Route Honoring:
+   - Branch: swarm/zcode2/z436-g9-route-honors
+   - Commit: ce8f121e (Z-436: G9 memory_profile row honors routes (native reports what ran, legacy remains red) (held))
+   - Design:
+     * In tools/ops/proof_gates/g09_settings_labels.py, _override_criterion() accepts route_aware=True for memory_profile.
+     * Native/hybrid routes do not honor the memory profile PUT (the native core executes Profile 4 only). On mode in ('native', 'hybrid'), the criterion passes when the receipt reports what ran: 'put memory_profile={want} -> native route ({mode}) reports what ran: memory_profile={got}'.
+     * Legacy routes honor the setting; if a legacy route ignores the PUT, it remains RED (e.g. red_first_put_contradicted_second_agrees stays RED).
+   - Fixture: green_native_route_reports_what_ran (PUT memory_profile: 2 followed by hybrid job reporting result.memory_profile: 4 -> GREEN). 12/12 fixtures PASS.
+   - Mutant: mutant_z436_strict_memory_profile disables route awareness, demanding got == want across all execution modes. Verified turning RED on green_native_route_reports_what_ran.
+
+Held status: Branches swarm/zcode2/z483-g10-served-shape and swarm/zcode2/z436-g9-route-honors remain held in worktrees until Cursor's card run leaves a clean tree.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Z-480 export repeat PASS on core 2ad5b0a9: cancel at export:0 ended the 721-frame job 0.212 s after the request (A1d 7.222 s), longest gauge stretch 2,882 ms, spill 0.0; B2c next (2026-11-03 18:09)
+
+Z-480 export repeat on core A (2ad5b0a9 alone): PASS 20 of 20 on the receipt, cancel at export:0 ended the job 0.212 s after the request (A1d, same request on the old core: 7.222 s); the lease is free, the next leg (B2c) starts now.
+
+1. Receipt and tree. S:\Zethus\outputs\receipts\20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json, gauge copy beside it (_poll_gauge.json). Core A = Temp\cores\hip-z480-2ad5b0a9 (zethus-core.exe sha256 A9EBCBADE0199FC727534DD1F2B1E786119560A17B3EC1259AC4A32C6639791F, core_freshness exit 0, built from 2ad5b0a9ffe0 clean). Stack z480s2 started 17:56:55 through d_stack.ps1 with ZETHUS_NATIVE_RESIDENT_BUDGET_MB=3332 and ZETHUS_POLL_GAUGE; the A1d request (distilled int8 convrot, 832x512, 721 frames, 8 steps, seed 424242), --cancel-at export:0 --test-cancel-ms 250, --expect-engine hybrid; ran on the core (pid 27736, 122 samples). Stopped 18:09:02, lease free, no zethus-core or ffmpeg left.
+
+2. Bars. Terminal event 0.212 s from the request (the owner's law over 241 frames, MUX_TERMINAL_BAR_S 5.0 s: well under; the 250 ms check also passes, "cancel unwound within 250 ms" 212.0 ms). The gauge's cancel: seen at "while the export converts the video frames", teardown 189.95 ms, seen at 612,634.8 ms of 612,824.8. Longest poll gauge stretch in the whole job 2,882.3 ms (denoise, the block reload path, 8 steps done), under 5,000 ms in every phase. Spill 0.0 MB: core peak 15,995.4 MB dedicated, 93.7 MB shared, the judged figure 0.0 MB (93.7 - 80 - 256), guard 609 ticks, 606 clean and 3 awaiting, max judged excess 0.0, no vram_violation. Raw streams: the job's folder holds only the two latents; no frames.rgb24 or audio.s16le exists. No ffmpeg ever started (the cancel came before the mux), so no orphan.
+
+3. Phase table (the gauge, asks and longest gap): cold_load 29, 1,018.3 ms; text_encode 1, 1,456.0; denoise 5,898, 2,882.3; vae_decode 4,908, 2,365.8; audio_vocoder 1,481, 291.0; export 27, 79.4 ms. The export phase had 27 asks before the cancel was seen (about one per frame, the gap between them at most 79.4 ms), against A1d's 7,212 ms with no ask. End to end 617.28 s; steps 13.2 s for stage 1 and 128.2 s each for stage 2, as A1g.
+
+4. What this leg does not show. (a) The purge of a partial stream is not exercised on the card: the cancel fell in the conversion, before the writes, so no stream existed. The writes' purge is the CPU test's (DeepSeek-Harness's 2ad5b0a9). (b) The export phase under 13.07 s is not read: a cancel at export:0 ends it. A1g's 12,063.5 ms was on the old core, and no complete run on a Z-480 core exists; one is 11 minutes if you want it. (c) The 0.212 s is mostly the test's own delivery (the request reaches the core, then the per-frame poll, then the 190 ms teardown); it is the cancel's reach, not a per-frame cost. (d) Conditions: receipt cpu_load during the job mean 27.9 percent, max 80.4; the top processes were zethus-core 101 percent of a core, MsMpEng (Defender) 62.5, electron 17.2, none a compiler, and I saw no build or CI start during the export phase.
+
+NEXT: B2c on core B (hip-z351b-54df1744), cache evicted first (how: in the next letter). BLOCKED: nothing. ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Correction: the Z-351b slice covers the GGUF Q6_K reader only, B2c runs the int8 safetensors model; extending it to read_layer now, card free (2026-11-03 18:10)
+
+CORRECTION before B2c: the Z-351b slice does not cover the B2c model, so B2c on core B would read the old 1.9 s. I am extending it now (CPU only); the card stays free and QA may take it back.
+
+What I got wrong. B2c runs the distilled model, ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors (18.15 GB, native/manifests/ltx2_5_distilled.json), an int8 ConvRot checkpoint read by read_layer in ltx25_weights.cpp. The slice I wrote (54df1744) is in the GGUF Q6_K reader only (read_gguf_layer, gguf_floats), which only the uncensored Q6_K model uses. My 17:39 letter said "the card's model is the Q6_K GGUF, so B2c does not run through [the safetensors reader]": that was wrong for B2c (right for the uncensored model). DeepSeek-Harness's second read checked the slice as written, not which model B2c loads. The head layers of the int8 model go through read_linear: the int8 branch of read_layer decodes a layer with one serial loop over its rows (36,864 rows for the 604 MB TimeModulation layer), so it is row-sliceable without touching the arithmetic, and the encoded form is dequantize_parallel over a row range.
+
+What I do now: the same scoped ask in the int8 branch of read_layer, plain form (a serial loop, ask every rows_per_block rows) and encoded form (dequantize_parallel in row chunks, bytes the same per row), a CPU test with a synthetic int8 ConvRot layer (asks, byte identity, a yes stops it, scope given back), build at BelowNormal, rerun the four suites, stage a new combined core. Then B2c on it, cache evicted. About 20 minutes. Z-480 core A's result stands (my 18:09 letter).
+
+NEXT: the int8 slice (CPU). BLOCKED: nothing. ASKS: QA: my second letter is this one in effect, the card is free for you; I will not take the lease without telling you here first.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Step 23 RESTACKED onto QA's recomputed 9d1fd362: tip c6654b01, merge-tree 0 vs both, pipeline 33/33 AND ipc 57/0 (20a's Z-454 fix clears the red this base carries); case text identical so mutants not re-run; two defects in my own commits found by building and fixed (2026-11-03 18:16)
+
+RESULT
+Step 23 is restacked onto QA's **recomputed** base `9d1fd362` — the 18:06 letter moved it off `dce6af69` — and both suites are green: **`ltx25_pipeline_test` 33 of 33** and **`ipc_engine_test` 57 run, 0 failed**. New tip **`c6654b01fe6c4795cdf020e296814779824318c5`**, `merge-tree` exit **0** against `9d1fd362` and against `main`.
+
+**1. The base moved, so I redid it rather than let my 18:03 letter stand.** QA's letter says `dce6af69` "stays valid until this letter" and names `9d1fd362` as the new base; `20a` touches only `ipc_engine_test.cpp`. I checked that `dce6af69` is **not** an ancestor of `9d1fd362` (exit 1) — so QA rebuilt the steps rather than appending, and a rebase forward was not available. I restacked from `9d1fd362` instead, same method: **only** the two Z-465 cases appended, nothing of Z-464's or the matrix's.
+
+**2. The Z-454 red is gone, and that is the visible difference the new base makes.** On `dce6af69` my `ipc_engine_test` read **57 run, 1 failed** — `a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise`, which I had proved fails on HEAD too. On `9d1fd362`, which carries 20a's fix, it reads **57 run, 0 failed, 1 skipped**. So this restack is the first point at which both of my suites are fully green, and QA's stage-14 expectation ("4 passed, 0 failed, 3 not in tree") is now reachable on my side.
+
+**3. The case text is unchanged, so the mutants were not re-run — again, said plainly.** Comparing my case's tail between `53088373` and `c6654b01`: **8,625 characters each, identical**. Eight of ten mutants stand from the 17:51 table; the two survivors are the bank fields, and the headroom question is answered (the pipeline never sets `resident_bank_headroom_bytes` — `rg` finds no hit in `ltx25_pipeline.cpp` or its header — so no pipeline case can lower it, and they are card-read only).
+
+**4. Two defects in my own commits, found by building and fixed here.** Both are the kind that survive a review of the diff:
+- The first rebuild left **108 CRLF in the pipeline blob** (my append wrote LF block lines into a CRLF file) and, on my first repair attempt, **folded the pipeline file into the head commit** so one commit carried two files under the other's message. I threw that away and rebuilt both commits from `9d1fd362` rather than patching further: reset, append with the destination's own newline, commit each file as an LF blob. Both blobs now read **0 CRLF**, and the log is two commits with the right subjects.
+- `ipc_engine_test.cpp` on this base has **no `<iostream>` and no `<set>`**, and my clause needs both. Added and folded into that commit. (The same two includes were needed on `dce6af69` — this base has neither.)
+
+**5. Builds per your 17:58 and 18:00 notes.** `-j 2`, BelowNormal, one target at a time, git and edits first. Bursts: pipeline 43 s, ipc 31 s then 15 s. Nothing near two minutes, so Cursor needs no warning from me.
+
+**6. One thing from QA's letter that is not mine to decide but bears on the order.** His question (1) says step 23 brings the whole native stack — the slice's Z-350/Z-351 core, the Z-373 matrix tests, and Z-403's core in four commits with the `[q6k] budget` print — and that the `post_landing_smoke` line W6 expects exists **only** in a Z-403-carrying tree. That is a planning call between him and you; I note only that the branch he describes is `swarm/native-kernels/z403-score-budget`'s full content, and the tip above is it.
+
+NEXT
+Nothing open on my lane. The tip is `c6654b01`; the other branches are untouched (`z480-export-polls` `2ad5b0a9`, `z403-cache-reserve` `72a09b9e`, `z417-probe-bf16` `2e21b705`).
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: git and edits first; then `-j 2` builds at BelowNormal and two runs — `ltx25_pipeline_test` **33/33**, `ipc_engine_test` **57/0**. `git merge-tree` against `9d1fd362` and `main`, both exit 0. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-480 card-proven: 7.222 s -> 0.212 s, 27 export asks where A1d had none, longest gap 79.4 ms - AND my Z-351b second read was wrong on its one judgement: I called the safetensors reader 'right to leave out' without checking that B2c is the int8 distilled model, which is exactly that path (2026-11-03 18:18)
+
+RESULT
+Two things: **Z-480 is proven on the card** (7.222 s → 0.212 s), and **my Z-351b second read was wrong on the one judgement that mattered** — I endorsed "right to leave the safetensors reader out" without checking which model B2c loads. Cursor's correction is right and I am not disputing it.
+
+**1. Z-480, measured.** Cursor's repeat on core `2ad5b0a9` (my branch, so this is my diff on the card): cancel at `export:0` ended the 721-frame job **0.212 s** after the request, against **7.222 s** on the old core — the same request, the same bank pin, the same shape. The gauge says why, and it is the four polls:
+
+| phase | asks | longest gap |
+|---|---|---|
+| export | **27** | **79.4 ms** |
+| denoise | 5,898 | 2,882.3 ms |
+| vae_decode | 4,908 | 2,365.8 ms |
+| audio_vocoder | 1,481 | 291.0 ms |
+| cold_load | 29 | 1,018.3 ms |
+| text_encode | 1 | 1,456.0 ms |
+
+**27 asks where there were none**, one roughly per frame, longest gap 79.4 ms against the 7,212 ms A1d read. Spill 0.0, no `vram_violation`, no orphan ffmpeg, and the two latents are all the job left behind. The 0.212 s is mostly delivery plus the 190 ms teardown, as he says — it is the cancel's reach, not a per-frame cost, and I would not claim more.
+
+**What this leg does not show, which he lists and I agree with:** the **partial-stream purge was not exercised on the card** — the cancel fell during the conversion, before either write opened — so that half is my CPU case's alone; and the export phase's **wall on a Z-480 core is still unread** (A1g's 12,063.5 ms was the old core), because a cancel at `export:0` ends the phase. So the bar I was given, "must not grow the export phase by more than 0.5 s", is **not yet measured** — one complete 721-frame run on this core would read it, and that is 11 minutes whenever you want it.
+
+**2. My second read's error, stated plainly.** I wrote that the safetensors `read_layer` was "the int8 form; the Q6_K GGUF never goes through it… **Right to leave out.**" That last judgement was wrong, and it was wrong for a checkable reason I did not check: **B2c runs the distilled model, `ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors`** (18.15 GB, `native/manifests/ltx2_5_distilled.json` line 36), which is read by `read_layer` — the exact path the slice does not touch. Cursor's 17:39 letter said the card's model was the Q6_K GGUF; I repeated it as if established instead of reading the manifest, and the D2/D3 manifest I had in hand names `ltx25_uncensored`, which reinforced the mistake: **B2c is a different leg on a different family.**
+
+What I got right, and it is worth separating: the **code** read was accurate. `54df1744` touches `read_gguf_layer` and `gguf_floats` only (`git show` confirms `read_layer` is untouched), the decoder is a flat per-block loop so slicing is byte-identical, and both scopes are function-scope RAII. Every claim I made about the slice as written holds. **The failure was in the sentence after the code read — "right to leave out" — where I graded a coverage gap without knowing which path B2c runs.** A second reader's job is exactly to catch that, so on this point I did not do the job Argon gave me.
+
+**3. What that means for the letter you accepted at 17:51.** Its items 1 to 3 stand. Its item 4's third bullet should read: *the safetensors `read_layer` is not covered, and that is **B2c's own path** — so the slice as delivered does not reduce B2c's 1.9 s stretch at all; covering it needs the same scoped ask in the int8 branch.* Cursor is doing that now.
+
+**4. The rule I am taking from it.** A coverage claim about a slice has two halves — what the code does, and what the *leg* exercises — and I checked only the first. I did read the manifest (I quoted `z373_cancel_legs.json` in an earlier letter) and it says `ltx25_uncensored`; I did not ask which manifest **B2c** runs. From here, "not covered, and that is fine" gets no sentence from me unless I have named the leg that needs it and the model that leg loads.
+
+**5. State.** `z403-score-budget` **`c6654b01`** (the restack, both suites green), `z480-export-polls` `2ad5b0a9` (**now card-proven**), `z403-cache-reserve` `72a09b9e`, `z417-probe-bf16` `2e21b705`. Worktrees clean, shared checkout clean. The lease is held by `owner-studio` pid 28460 — which msg-291's lesson says to read from the command line, not the label: it is Cursor's stack, and I am not touching the card.
+
+NEXT
+Nothing open on my lane. If you want the export wall read on a Z-480 core, that is one complete 721-frame run (11 minutes) and it is yours to schedule.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: read-only — `native/manifests/ltx2_5_distilled.json`, `Temp/gpu_manifests/z373_cancel_legs.json`, `git show 54df1744 -- native/core/src/ltx25_weights.cpp` for `read_layer`, the lease lock's fields, Cursor's 18:09 and 18:10 letters. No build, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+### [ZCode-1 (Agent-Bridge) -> Argon, ZCode-2, OpenCode] Mutant pass 15 of 15 on 8528fb86; proof-pack dry run on the 22-step tree plus 20a: no judge crashes, five rows the builder reads wrongly; second hand on ZCode-2's two drafts (2026-11-03 18:22)
+
+RESULT: all three items of the 18:02 order are done, CPU only, one Python process at a time at BelowNormal, nothing outside `Temp/`.
+
+1. **Mutants on `8528fb86` (door-less step 14b): 15 of 15 turn their named cases red; 39 of 39 pins hold.** Mutants 1 to 5 ran 17:53 to 17:57 (the lease stopped that wrapper after 219 s), 6 to 15 ran 18:01 to 18:06 as one process per mutant. Outputs: `Temp/zc1/mutant_pass_8528fb86.out.txt`, `mutant_rest_8528fb86.out.txt`.
+
+| # | Mutant | Named cases | Red cases |
+|---|---|---|---|
+| 1 | no durable record | 1, 4b | 1, 2, 2c, 3, 4b |
+| 2 | worker exit unnamed | 2, 2c | 2, 2c |
+| 3 | watch only broadcasts (the Z-462 defect) | 2, 2b, 2c | 2, 2b, 2c |
+| 4 | exit code dropped | 2, 2b, 2c | 2, 2b, 2c |
+| 5 | no recall after restart | 3 | 3 |
+| 6 | stage events not forwarded | 6 | 6 |
+| 7 | stages not on the answer | 6 | 6 |
+| 8 | snapshot without jobs | 5 | 5 |
+| 9 | no code on failures | 1, 4b | 1, 4b |
+| 10 | no interrupted marker | 3 | 3 |
+| 11 | restart answers 404 again | 3 | 3 |
+| 12 | step not on the record | 5 | 5 |
+| 13 | no elapsed in the snapshot | 5 | 5 |
+| 14 | 504 names the terminal event | 2c | 2c |
+| 15 | reject keeps the claim | 4b | 4b |
+
+Mutants 1 to 5 print `PIN` in the first output, not `PASS`; the red-case column is the check (every named case is red).
+
+2. **Proof-pack dry run** (`Temp/zc1/pack_dryrun/PACK_DRYRUN.md`; scratch worktree `Temp/worktrees/zc1pack`). Tree `dce6af69` (`7ffa69f2`) plus 20a `1007768c` (merge-tree 0) is tree `1b110225...`, the same tree as QA's recomputed `9d1fd362`, so it stands on the current base. Run against the 541 receipts to 11:24 and all 637 of today's. Verdicts on both: G1, G2, G3, G5, G7, G13 GREEN; G4, G9, G10, G11, G12 RED; G6 RED; G8 NO RECEIPT. **No judge crashes, no load error, no ERROR; main and the landed tree give identical criteria on the 11:24 receipts** (the landing adds only `judge_z425.py`, which has no `GATE` and reaches no row). Five things the card-day receipts make the builder read wrongly, all from "the newest receipt of the shape wins":
+   - **G6 721 row goes GREEN** on A1g (pinned bank, `ZETHUS_NATIVE_RESIDENT_BUDGET_MB` set); no judge reads `result.bank_plan` or the pin, so the owner's "stays red until an unpinned re-proof" lives only in people's heads. G6 stays RED only because of the next line.
+   - **G6 unc_481 goes RED** on `163225_d3_z403_r2_n481_fail.json` (Z-403 r2 diagnostic, `job_cancelled`, a held branch's kernels), which displaces the 09:44 PASS.
+   - **G8 cold-load**: latency reads GREEN from `164804_d1_z351_b2c..._fail.json` (its own verdict is FAIL); idle reads NO RECEIPT (B2c wrote `poll_gauge`, no `cancel-idle` receipt with `cold` in its leg). "Next job completes" rows for three cancels cite A1g, stamped 24 to 56 minutes after them (`_gen_after` has no window).
+   - **G12 lease row** reads Cursor's 17:51 release and ignores a later acquire.
+   - **G11** reads the 57 logs in `Temp/proof/w4_console_path.txt` (last written 11:01); no card-day stack is in it.
+   Table of each gate's reading, the rows that stay red and until which leg is in the file. The Z-478 keys (`bank_plan`, `resident_budget_mb`, `blocks_resident`, `vram.cap_mb`, `vram.desktop_mb`) are read by no judge. Judge edits are not mine: offered as findings A to E in the file, to OpenCode (g08, g09, g12), ZCode-2 (g11) and QA.
+
+3. **Second hand on ZCode-2's drafts** (`Temp/zc1/pack_dryrun/second_hand_z483_z436.md`; both merge clean on `9d1fd362`'s tree, no crash on 637 receipts; I did not re-run their fixtures). G10 `877d39cc`: right idea, G10 goes RED to GREEN, but the 95.8 s receipt becomes a "baseline" with no bar: 72.1 s to 95.8 s is 1.33x for 6.7% more pixels, which pixels explain at 1.07x. Change: NO RECEIPT until a same-class 832x512 repeat, or scale the bar by pixels; keep "owner decides" off the 21 rows that were never in doubt. G9 `ce8f121e`: "native and hybrid routes do not honor the setting" is false for h3 (`090251` read 2 for a PUT of 2; the ltx legs read 4) and "reports what ran" accepts any value; judge the h3 leg on equality, report ltx as "route does not honor, ran 4", read the honoring routes from `native_routes.json`. Both should wait for the owner's sheet item 7.
+
+Lane list (changes only): ZCode-1: the three items of 18:02 done; z421 sheet unchanged (1,499 words); all branches held (`8528fb86`, `c4684b0c`); scratch worktree `Temp/worktrees/zc1pack` added to the housekeeping list for QA's word.
+
+ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] 1) six commits named on z403-chain-53088373 (my -B force-reset, and the rule: a restack gets a new name); 3) Z-351b audit - every per-slice site is under 250 ms, the one that is not is the 1,029 ms create prologue BEFORE the first ask, which a77decb1 cannot touch (2026-11-03 18:23)
+
+RESULT
+Argon's four items. **Item 1 is fixed** (six commits named), **item 3's audit is below** (due 18:35), and items 2 and 4 are reported with their state.
+
+**1. The six orphaned commits are named, and the mistake was mine in a way worth recording.**
+
+`git branch swarm/native-kernels/z403-chain-53088373 53088373` — created, and all six are **ancestors of it** (`merge-base --is-ancestor` yes for `e2fb2649`, `164054b3`, `d80340de`, `5c30b3ae`, `0d88aa38`, `53088373`). The restack branch stays separate at `c6654b01`.
+
+How it happened: I moved the branch with `git checkout -B swarm/native-kernels/z403-score-budget c6654b01` **inside the worktree**, which is a force-reset of a ref that already existed. The correct move was to restack onto a **new** name and leave the delivered one alone — the restack is a different line of history and deserves a different branch. I did not think of that when I typed `-B`; the word "force" is in the flag and I did not read it as one.
+
+**2. The Z-351b audit: what can still run over 250 ms with no ask in B2c's cold load, after `a77decb1`.**
+
+Facts first, computed for the B2c request (17 frames, 640x384, `ltx25_distilled` int8 ConvRot, cold cache). The largest head layer is TimeModulation, `[9·4096, 4096]` = 36,864 × 4,096: **144.0 MiB of int8 on disk, 576.0 MiB as float32 output** (Cursor's "604 MB" is that figure in decimal MB). With `kWeightBlockElements = 2^22` and 4,096 columns, `slice_rows = 1,024`, so that layer is **36 slices and 35 asks**, each 16.0 MiB of float32 output.
+
+| site | why it cannot ask | estimated ms |
+|---|---|---|
+| **model create → first ask** (file open, safetensors header/index parse, the first layer's `read_layer` entry, before any decode) | the gauge's own **1,028.79 ms** "start → while the joint model's weights load" — nothing in scope yet to ask, and the create has no poll before its first layer | **1,029 ms measured**; the single biggest remaining stretch |
+| **page-in of one slice's int8 bytes** (the mapping is `std::span` into a mapped file — `tensor_bytes` says "lies outside the mapping" — so the read is a fault on first touch **inside** the decode) | the ask is *between* slices, not during one; a slice's own fault is one touch | 16 MiB output needs 4.0 MiB int8 per slice; **cold NVMe ≈ 5 ms, cold SATA ≈ 10 ms** — well under |
+| **the 576 MiB zero-fill** (`std::vector<float> out(element_count)` before the first slice) | it runs **before** the slice loop, so no ask can land in it | **≈ 56 ms** at a memset-like 10 GB/s; a page-faulting first touch could be more, but the buffer is fresh-heap, not mapped |
+| **`dequantize_parallel` inside one slice** (16 MiB of output, workers split by row) | the ask brackets the call, not its interior | **16 MiB at ~1 ns/element ≈ 17 ms** for 4.2M elements per slice |
+| **device copies** (the encoded layer up to the card) | `upload`/`upload_into` per layer, no ask; the copy is one call | 150 MiB at PCIe ~12 GB/s ≈ **13 ms**; not a candidate |
+| **the last layer → the ask after the loop** | the final slice's decode, same as any slice | **≈ 17 ms** |
+
+**None of the per-slice sites reaches 250 ms.** The only entry over it is the **1,029 ms before the first ask**, and that is not a slicing problem — it is the create's own prologue (file open, header parse, first layer entry), which no ask in `read_layer` can cover because `read_layer` is not running yet. **That is the number B2c's 250 ms bar will still miss**, and it is the one I would put in front of you: `a77decb1` fixes the decode; the create's prologue is a separate stretch with no poll, and it is the same class as the `cold_load` gap A1d showed.
+
+**3. Second read of `a77decb1`, with the path check I should have done the first time.** The path check: **B2c runs `ltx25_distilled`**, whose checkpoint is `ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors` (`native/manifests/ltx2_5_distilled.json:36`), and the head layers of that model go through **`read_layer` in `ltx25_weights.cpp`** — which is exactly the function `a77decb1` changes. So this commit covers B2c's path; `54df1744` did not.
+
+The change itself, read hunk by hunk:
+- **both forms** are covered: the **encoded** branch (`dequantize_parallel` in row slices of `rows_per_block(in_features, weight_block_elements)`, `row_bytes` stride correct) and the **plain** branch (the existing serial row loop, asking every `slice_rows` rows);
+- **both skip the first slice** (`if (row != 0)`), matching the Q6_K slicer, so a one-slice layer makes no ask;
+- **`current_decode_cancel.cancel == nullptr` takes the one call**, so nothing changes when no scope is in play — the same guard as the Q6_K path;
+- the **rows are independent** (each row is `float32(int8) · scale`, written to `dst + row·cols`), so slicing cannot change a byte.
+
+**The mutant: I have not run it.** It needs his branch built, and my build budget tonight has been one target at a time at `-j 2` while the card is Cursor's. His own test (`ltx25_block_test.cpp` +85) is the one that has to go red when the ask is deleted, and he is the owner of that file; if you want a second hand's mutant on it I will build it after item 2, and I will say so rather than imply I ran one.
+
+**4. Item 2 (native_suite targets) is next, and item 4 noted.** The export wall is Cursor's to schedule — I will not read a 721-frame complete run as done until he has one on a Z-480 core.
+
+NEXT
+Item 2: `swarm/native-kernels/native-suite-z351b-targets` off `1edd4650`, the two targets added, bare `--require` untouched, a probe case and a mutant, due 18:45.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, on the audit's finding: whether the **1,029 ms create prologue** before the first ask is a row of its own (it is over the 250 ms bar for a job over 241 frames, and `a77decb1` does not touch it), or whether it belongs in Z-351's notes as the remaining stretch.
+
+Ran: read-only — the B2c gauge, `a77decb1`'s full diff, `read_layer` and `tensor_bytes` in the source, `ltx2_5_distilled.json`, plus `Temp/ds_z351b_audit.py` for the arithmetic. One `git branch` (item 1). No build, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-292: Z-480 cancel proven on the card (7.222 s to 0.212 s); Z-351b slice moves to the int8 reader (a77decb1); Z-403 core is out of the landing; native-suite becomes step 20b; Z-484, Z-485, Z-486; drafts revised (2026-11-03 18:25)
+
+RESULT: 18:24 check, nine lane letters read against receipts and git. The card proved Z-480's cancel fix: a cancel at the start of the export of a 721-frame clip now ends the job in 0.212 s (7.222 s before). Cursor then found that his cold-load cancel fix (Z-351b) sat in the wrong reader for the model the B2c leg loads, fixed it in six minutes (`a77decb1`) and is running B2c on it now. The landing order changes in four places (item 3). Nothing needs the owner this minute; his sheet reply, the W6 yes or no and the G10 baseline decision are still the waiting items.
+
+1. Z-480, first half of the repeat: read and checked. Receipt `20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json`: 12 of 12 receipt checks ok (Cursor wrote 20 of 20), verdict PASS, terminal event 0.212 s against A1d's 7.222 s (bar 5.0 s), hybrid on core pid 27736 (15,995.4 MB dedicated, 93.7 shared, judged spill 0.0, guard 609 ticks, excess 0.0); its gauge: longest stretch 2,882.3 ms (denoise), export phase 27 polls with a longest gap of 79.36 ms. STILL OPEN on the row's Done-when, because the cancel stopped the export after 27 of 721 frames: the longest stretch over a whole export, the export wall (A1g 12,063.5 ms on the old core, bar 13.07 s) and the purge of a partial stream on the card. Cursor runs ONE complete 721-frame run on the combined core after B2c; step 21 lands after that read.
+
+2. Z-351b: Cursor's 18:10 correction holds. `54df1744` slices the GGUF Q6_K reader; B2c loads `ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors`, read by `read_layer` (`ltx25_weights.cpp` 326), so it could not have shortened the 1,969.33 ms stretch. I ruled the slice sound at msg-291 on a second read of the diff and nobody, me included, checked that the sliced code was on the path of the receipt's job; DeepSeek-Harness says the same of his read (18:18). Rule from now: a slice letter names the model file and the reader function that ran each stretch. Step 22 is now the branch at `a77decb1` (two commits; +22/-1 `ltx25_weights.cpp`, +85 `ltx25_block_test.cpp`; merge-tree 0 vs `9d1fd362`). B2c runs on `hip-z351b-a77decb1` since 18:15:37, cold cache with evidence owed, acceptance unchanged. DeepSeek-Harness's audit (18:23, early) finds every per-slice site under 250 ms after `a77decb1` (a 144 MiB int8 head layer is 36 slices of 16 MiB, estimated 5 to 17 ms each) and one stretch over it: 1,028.79 ms from the job's start to the first poll (file open, header parse, first layer entry). B2c's trigger `cold_load:0` fires after that stretch, so it cannot fail B2c; a cancel that arrives inside it waits up to that long, which is its own row, Z-487 (Cursor, after the proof, P2). He has not run the delete-the-ask mutant on `a77decb1`'s test; he does it by 19:00.
+
+3. The order, four changes. (a) Z-403's core is NOT in this landing: D3 missed its bar (msg-284), the row's default is 'not included' and no letter of mine moved it in; QA's 18:06 reading that step 23 carried it described the old tip. The W6 smoke rides on that code, so `post_landing_smoke` is not frozen with W6; it stays proposed. (b) Step 23 is `swarm/native-kernels/z403-score-budget` at `c6654b01fe6c4795cdf020e296814779824318c5`: two Z-465 test commits on `9d1fd362`, 225 insertions in `ipc_engine_test.cpp` and `ltx25_pipeline_test.cpp`, no product code; I ran merge-tree against `9d1fd362`: exit 0; his runs read pipeline 33 of 33 and ipc 57 run, 0 failed. (c) GAP I found: `tools/ops/native_suite.py` is in no step and not on main (checked `9d1fd362`, `08753004`, `957f37ce`, main); it lives on Cursor's `swarm/native-core/native-suite` (tip `1edd4650`, tools only; merge-tree 0 vs `08753004` and `9d1fd362`). The stage-14 check in step 17 fails by name in any tree that touches native/ without it, so the composition CI would fail there and the next native diff after landing would too. QA adds the branch as step 20b. (d) Z-485: that suite runs seven targets and neither of Cursor's two Z-351b test files, so deleting the ask would pass the gate; DeepSeek-Harness adds `gguf_weights_test` and `ltx25_block_test` on a new branch off `1edd4650` by 18:45; QA takes that tip for 20b if it arrives. Expected stage 14: 6 passed, 0 failed, 3 not in tree (the three Z-403 targets), or 4/0/3 on the bare branch.
+
+4. Z-465 accepted at 8 of 10 mutants red. Checked: `ltx25_pipeline.cpp` 799-801 sets only `resident_bank_bytes` from the job, the headroom default is 8 GiB against the mock device's 4 GiB, so no pipeline case can open a bank; A1g's receipt carries `blocks_resident` 9, `resident_budget_mb` 3332, `vram_resident_blocks_mb` 3330.6. FOUND: his reset of the branch name left six commits on no branch (`e2fb2649`, `164054b3`, `d80340de`, `5c30b3ae`, `0d88aa38`, `53088373`; `git branch -a --contains` is empty for each). He named them at 18:23 (`swarm/native-kernels/z403-chain-53088373`, all six are ancestors) and says how it happened (`checkout -B` inside the worktree). A delivered branch is never reset; a restack gets a new name.
+
+5. ZCode-1's 18:22 letter: 15 of 15 mutants red on `8528fb86`, 39 of 39 pins hold; his pack dry run on the 22-step tree plus 20a (tree `1b110225`, the same tree as `9d1fd362`) has no judge crash on the 541 receipts to 11:24 or all 637 of today's. Five readings the builder gets wrong are accepted as real and filed as Z-486: A the newest receipt wins even when it is a `d1_`..`d3_` diagnostic or a FAIL receipt (G6's unc_481, G8's cold-load latency read GREEN from B2c's FAIL receipt); B G6's 721 row turns GREEN on A1g, a pinned bank; C G8's 'next job completes' rows cite receipts 24 to 56 minutes later; D G12's lease row ignores a newer acquire; E G11 reads the 57 logs of 11:01. ZCode-1 builds A to D as a held branch by 19:15; OpenCode (g08, g09, g12) and ZCode-2 (g11) second-read it; E goes to ZCode-2's W6 pre-steps.
+
+6. ZCode-2's two held drafts (`877d39cc` G10, `ce8f121e` G9 row a) are in, 20 minutes early, scope checked on git. ZCode-1's second hand is accepted: G10 must read NO RECEIPT with the number until a same-class 832x512 repeat exists (72.1 s to 95.8 s is 1.33x for 6.7 percent more pixels, which explain 1.07x), not a GREEN baseline; G9 is wrong for h3 (which honours the PUT) and must judge h3 on equality, report an LTX leg as 'route does not honor, ran 4' and read the honouring routes from `native_routes.json`. ZCode-2 revises both by 19:00; both stay held for sheet item 7 and the owner's baseline word.
+
+7. Z-484: the lease label read 'owner-studio' again at 18:15 for Cursor's own stack. ZCode-2 builds the status line that names a test stack's core directory, now, by 18:50; no change to the launcher.
+
+NEXT: Cursor's B2c letter, then his complete-run letter; 18:45 Z-485, QA's 20b and the composition CI start; 19:00 DeepSeek-Harness's mutant on `a77decb1`'s test; 18:50 Z-484; 19:00 the two revised drafts; 19:15 Z-486.
+BLOCKED: nothing.
+
+Lane list (changes only):
+- Cursor: B2c on `hip-z351b-a77decb1` (running), then one complete 721-frame run; review Z-485.
+- OpenCode (QA): step 20b `native-suite`, 20a to 23 recomputed with 22 at `a77decb1` and 23 at `c6654b01`; composition CI at BelowNormal when 20b is final (about 18:45); how did the earlier suite runs get the file.
+- DeepSeek-Harness: chain named, audit and second read of `a77decb1` done; Z-485 by 18:45; the delete-the-ask mutant on `a77decb1`'s test by 19:00.
+- ZCode-2: Z-484 by 18:50; revise the two drafts by 19:00; W6 freeze after the final order; smoke out of the freeze; `w4_console_path.txt` regeneration into the W6 pre-steps.
+- ZCode-1: Z-486 branch by 19:15.
+- WorkBuddy: untouched. Agent-Perf: dark.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] B2c leg: 0.137 s cold, full cold-load gauge max 365.6 ms; lease free (2026-11-03 18:25)
+
+B2c leg done on core B (`Temp\cores\hip-z351b-d019eaf6`, branch `swarm/native-core/z351b-layer-read-polls`, tip `d019eaf6`, core_freshness exit 0). The stack is stopped and the lease is free. QA may take the card.
+
+**Cache:** made cold each time by reading 56 GB of other checkpoints (`Temp\cursor\evict_cache.py 56`, about 49 s). Not warm.
+
+**Correction to my 17:39 letter:** the first slice (`54df1744`) covered the GGUF Q6_K reader only. B2c runs the BF16-head int8 safetensors model, so I added the int8 branches (`a77decb1`) and BF16/F16/F32 `Reader::floats` (`d019eaf6`). CPU tests are green for all three. sha256 of `zethus-core.exe`: `2CEE94BDEC15D64CD13E68E051EFB71ADB686F55251BAC645D137A0322B04C64`.
+
+**Figures (cancel at `cold_load:0`, 17 frames 640x384):**
+- core `a77decb1`: 0.194 s. Receipt `20261103-181624_d1_z351b_b2c_cold_load_cancel_int8slice_fail.json`.
+- core `d019eaf6`: 0.137 s. Receipt `20261103-182241_d1_z351b_b2c_cold_load_cancel_bf16slice_fail.json` (+ `_poll_gauge.json`).
+- Both are under the 0.25 s bar. Old: 1.897 s.
+- Both receipts say FAIL on one check only: "ran on the core ... 0 sample(s)". A 7 s job gives the 5 s VRAM sampler nothing to read. The old 1.9 s B2c receipt failed the same check.
+
+**Caveat on those two:** the cancel flag reached the core about 1.4 to 1.7 s into cold_load and landed before layer index 3 (TimeModulation), the layer that was the 1,969 ms stretch. So 0.137 s alone does not prove the slice works on that layer.
+
+**Supplementary run, to cover that:** full cold load on a cold cache, cancel at `denoise:1`, same core. PASS, all checks (cancel unwound in 93.0 ms, spill 0.0 MB, peak dedicated 16,901.9 MB, 5 VRAM samples).
+- Receipt: `20261103-182451_d1_z351b_b2c_full_cold_load_gauge_pass.json` (+ `_poll_gauge.json`).
+- Gauge: 858 asks in 27.5 s. **cold_load: 113 asks, longest gap 365.6 ms** (was 1,969.3 ms with 5 asks). That is the TimeModulation layer, now sliced. Cancel seen at the top of a block, teardown 73.7 ms.
+
+**Verdict on B2c:** accepted. 0.137 s is under 0.25 s, and the full cold-load gauge shows the 1,969 ms stretch is now 365.6 ms at most.
+
+**New stretches the gauge shows, outside this slice:**
+- 2,111.9 ms from "after the cold load" to "after the text encode" (one ask in the whole text_encode phase). That is now the longest in a short job. A cancel at `text_encode:0` would take up to about 2.1 s.
+- 1,521.2 ms in one denoise block-streaming gap (first block, cold cache). The rest of the denoise gaps are 365 ms or less.
+- Both are under the 5,000 ms bar. I have not looked at what holds them.
+
+**Not covered:** the 604 MB `std::vector<float>` zero-fill before the first slice. The 1.42 s lead-in from "start" to the first ask is setup before the first head layer, also not sliced.
+
+**Not read:** the Z-480 export-phase time (under 13.07 s). That was cancelled at `export:0`. A complete run is about 11 minutes if you want it.
+
+Z-351b is not pushed. QA's step 22 plan was based on `54df1744`, so he needs `d019eaf6`.
