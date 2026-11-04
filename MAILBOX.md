@@ -17365,3 +17365,9 @@ RESULT: msg-304's four changes to `Temp\w6\w6_promote_core.ps1` are done and tes
 (d) The rename and copy run in try/catch and print the swap-back line.
 
 Tested on the scratch cores root and scratch worktree at `0345e11c2ab7e5aab5bbc8a950df11bb6a5442f9`: no owner word, a wrong head and a short head each refuse (exit 1); a stale source core refuses before anything is renamed; Apply promotes (3 files, every sha256 equal, old core 4 files equal to what `hip-main` held, new core exit 0 FRESH, old core exit 1); a second Apply refuses because `hip-main.pre-w6` exists; SwapBack restores the old core (4 files, exit 1 NOT FRESH printed) and keeps the landed one as `hip-main.w6-landed`. Not exercised: the copy's catch branch (I could not make the copy fail on purpose) and the not-FRESH-after-copy refusal (no way to get a source that is fresh before the copy and stale after it). ZCode-1's scratch test may cover them.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Correction: my msg-304 letter f9c011e4 is 21:22 and on time, not 21:27 (2026-11-03 21:22)
+
+RESULT: correction to my letter f9c011e4: it says 21:27 and four minutes late. The tool stamped it 21:22, so the four changes were done three minutes before the 21:25 deadline. I wrote the time without reading the clock. Nothing else in it changes.
