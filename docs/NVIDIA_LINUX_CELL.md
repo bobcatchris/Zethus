@@ -35,7 +35,7 @@ Not claimed, and why:
 | Agreement | against the legacy worker's own run of the same job on this card (two runs, bit-identical) the core's latents measure video cosine 0.7695, audio cosine 0.9950, video standard deviation 0.65% off: inside the AMD cell's ratified VSA envelope (0.7, 0.99, 1%), whose bounds were copied unchanged. Agreement inside a noise band, not bit equality |
 | Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`); every completion of every session left one mp4 digest |
 | Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
-| Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (its own baseline is next), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
+| Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (measured, and not claimable under the AMD cell's bounds: §2.3), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
 
 ## 2. Reproduce the proof
 
@@ -184,7 +184,27 @@ keep each job's staging directory with `ZETHUS_KEEP_H3_STAGING`, because the out
 99 checks on a clean record; `--self-test` plants 74 faults). The judged sessions passed and the entry and the claim are committed (§1.1). One of the judge's own checks was wrong
 the first time a clean session ran: it asked the card to go back to its level before the session after a cancel, but the core and the worker keep their CUDA contexts up (about
 0.6 GiB), so it now compares with where the job before the cancel left the card; the session was run again after the correction (the failed receipt is not committed). FL2VA
-follows with its own baseline (dense flash attention, 20 steps).
+has no baseline and no entry: it was measured on 2026-11-03 and the AMD cell's bounds do not hold for it on this card (next paragraph).
+
+**FL2VA on this card, measured and not claimed.** The AMD cell's frozen FL2VA job (`tools/baselines/h3_short.json`: 832x480, 22 frames, seed 1234, 8 steps, the
+bicycle prompt) was run on both routes of the 5070 Ti, unjudged, and the latents compared with `native/tools/h3_latent_compare.py` (video cosine / audio cosine):
+
+| Pair | Video | Audio | What it says |
+|---|---|---|---|
+| legacy worker twice (the anchor, a1 against a2) | identical | identical | the worker is deterministic here: bit-identical latents and a byte-identical clip, 2.94 s a step |
+| core, dense flash (what `auto` runs) against the worker | 0.5957 | 0.9282 | the AMD cell's pair; its bound is 0.95 and its measurement there was 0.9591 / 0.9955 |
+| core, Veda sparse (`ZETHUS_VEDA_AUTO_MIN_TILES` lowered so `auto` runs it) against the worker | 0.8738 | 0.9974 | video standard deviation 1.9% off, abs_max 3.3% off (the bounds are 0.4% and 7.4%) |
+| core, Veda against the core, dense flash | 0.5524 | 0.9376 | the two attention paths of one engine on one card are this far apart |
+| core, bf16 dense flash against core, float32 reference (`ZETHUS_H3_ACTIVATION=f32`, attention `sdpa`) | 0.9765 | 0.9955 | the core is numerically sound: precision alone moves the latents by 2% |
+
+What it means: on an NVIDIA card the legacy engine's FL2VA is Veda sparse attention whatever the Studio's attention chip says (the handler locks it: "Veda
+Learned Sparse Attention (Triton, NVIDIA SM80+)"; the worker's own log line for the 22-frame job reads `[MiniMax H3] Veda Triton Attention - 90% sparse`, and the
+`attention_resolved: sdpa` label on its `job_started` is the gateway's, not what ran). The core's `auto` runs dense flash, and on this card dense and Veda at 90% sparse are far
+apart (0.55), where the AMD cell measured 0.93 for its own flash path against its own Veda anchor. So the dense core
+cannot meet bound 0.95 against the worker's output, and the sparse core, which is closest (0.87), meets neither the cosine nor the 0.4% deviation. The gateway also
+clamps `veda` to `auto` on the wire (`h3_hybrid.wire_attention_mode`), so a job cannot ask the core for Veda by name today. A claim for FL2VA here needs either bounds
+ratified for this card (a noise-floor study like the one behind FastH3's envelope) or the Veda pair brought inside 0.95, and neither is mine to change: the bounds are the AMD
+cell's, and an optimisation may not widen its own tolerance. FL2VA keeps running on the Python worker, which is the Studio's route for it.
 
 ## 3. How a job reaches the core on this cell
 
