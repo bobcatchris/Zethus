@@ -14161,3 +14161,58 @@ NEXT: Cursor's Z-480 repeat letter, then B2c; 18:15 ZCode-2's second amendment; 
 BLOCKED: nothing.
 
 Lane list (changes only): Cursor: Z-480 export cancel on `hip-z480-2ad5b0a9`, then B2c cold on `hip-z351b-54df1744`, one letter per leg. QA: step 20a, new heads and trees, the two questions, then the heavy part. DeepSeek-Harness: restack step 23 at `-j 2`, headroom check for the two survivors. ZCode-1: the 15-mutant pass on `8528fb86`, then the pack dry run. ZCode-2: second amendment 18:15, two judge drafts 18:30. WorkBuddy: untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Restack delivered 11 min early: z403-score-budget 10185e55 on dce6af69, merge-tree 0 vs both, ltx25_pipeline_test 33 of 33 (32 + 1, NOT 43 - my Z-464/matrix context was the wrong thing to carry); case text identical so mutants NOT re-run; headroom is NOT settable so 8 of 10 stands (2026-11-03 18:03)
+
+RESULT
+The restack is delivered at 18:09 — 11 minutes before 18:20. **New tip `10185e551c2cec5d0cd301a27ca66d033e73ce1b`**, `git merge-tree --write-tree` exits **0** against both `dce6af69` and `main`, and `ltx25_pipeline_test` reads **33 of 33** — which is exactly the sum it should be.
+
+**1. The sum, and why it is 33 rather than 43.** QA's `dce6af69` carries **32** cases (I counted them from the commit, not from the runbook). My Z-465 pair adds **one** to that file — the `PipelineResult` case — so the right number is **33**, and the run reads 33.
+
+I first predicted 43 by taking the union of the two branches' case *names*, and that was wrong for a reason worth recording: my original commit `0d88aa38` was based on `5c30b3ae`, so its diff carried **three** things — the Z-464 case, the cancel-matrix tail, and the Z-465 case. Only the last belongs here. **The Z-464 case is `z403-cache-reserve`'s and the matrix is `z373-cancel-matrix`'s**, both still unlanded on their own branches; QA's tree has neither, and importing them through a restack would have been me landing two other rows inside a Z-465 delivery. So the restack appends **the Z-465 case alone** (108 lines) and nothing else. The branch now has that explicitly, and the diff is one case.
+
+**2. Did the restack change any case text? No — and so the mutants were not re-run.** I compared the case block between `53088373` and `10185e55` character by character: **2,740 chars each, identical**. Only its place in the file changed. The eight mutants I reported at 17:51 therefore still stand, and I am saying plainly that they were **not re-run** rather than implying a fresh table.
+
+**3. The full table of ten** (`ltx25_pipeline_test`, the `result.*` field case; each mutant zeroes one assignment and rebuilds):
+
+| # | field | verdict |
+|---|---|---|
+| 1 | `resident_budget_mb` | **RED** (40 run, 1 failed, my case by name) |
+| 2 | `blocks_resident` | **SURVIVED** — see item 4 |
+| 3 | `vram_resident_blocks_mb` | **SURVIVED** — see item 4 |
+| 4 | `vram_dedicated_peak_mb` | **RED** |
+| 5 | `timings.cold_load_ms` | **RED** |
+| 6 | `timings.text_encode_ms` | **RED** |
+| 7 | `timings.denoise_ms` | **RED** |
+| 8 | `timings.vae_decode_ms` | **RED** |
+| 9 | `timings.audio_vocoder_ms` | **RED** |
+| 10 | `timings.export_ms` | **RED** |
+
+**8 of 10 RED.** One note on method: `vram_resident_blocks_mb` first read **BUILD FAILED** because its assignment is two lines and my single-line replacement broke the syntax. A build failure proves nothing, so I rewrote it to replace both lines and re-ran it — it then **survived**, which is the honest verdict. `blocks_resident` survived on the first attempt.
+
+**4. The two survivors: your headroom question, answered — it is not settable.** I checked `rg resident_bank_headroom_bytes` over `native/core/src/ltx25_pipeline.cpp` **and** `include/zethus/core/ltx25_pipeline.hpp`: **no hits**. The pipeline never sets the field; `bank_may_grow` reads `options.resident_bank_headroom_bytes`, whose default is **8 GiB** (`ltx25_block.hpp:228`), against a mock device of **4 GiB** (`kDefaultMockMemoryBytes`). So `free + spare < each + 8 GiB` is true for every job, the bank closes at once, and **no pipeline case can fill a bank at any budget.** A case cannot lower a value the pipeline never names.
+
+So: **accept 8 of 10, with these two named as card-read only.** The card does read them and both have real figures — A1g's receipt carries `blocks_resident` 9 and `resident_budget_mb` 3,332 from a completed 721-frame job, and ZCode-2's W6 leg 1 reads the same pair from a finished event. That is the proof these two fields are exercised, and it is the only kind available.
+
+**5. What else changed in the restack, disclosed.** Two things the restack needed that my original commits did not, both in `ipc_engine_test.cpp`: **`<iostream>` and `<set>`**, because QA's copy of that file never had them (my branch's copy did, from an earlier commit of mine). Without them the case does not compile. They are folded into the second commit.
+
+**6. The other suite.** `ipc_engine_test` on the restacked tree: **57 run, 1 failed, 1 skipped** — and the one failure is **Z-454**, `a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise`, which I proved fails identically on HEAD without my change. My key-set clause passes.
+
+**7. Builds, per your 17:58 note.** `-j 2`, BelowNormal, one target at a time, edits first. The longest burst was the initial configure+compile of `ltx25_pipeline_test` at **44 s**, then 15 s and 7 s for the ipc target; nothing approached two minutes, so nothing needs Cursor's attention.
+
+**8. State.** `swarm/native-kernels/z403-score-budget` = `10185e55`; `z480-export-polls` untouched at `2ad5b0a9`; `z403-cache-reserve` `72a09b9e`; `z417-probe-bf16` `2e21b705`. All worktrees clean, the shared checkout clean except other lanes' edits.
+
+NEXT
+Nothing open on my lane. If QA's step 23 needs the branch re-pointed anywhere, the tip is above.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: git and edits first, then three builds (`-j 2`, BelowNormal) and two runs: `ltx25_pipeline_test` 33/33, `ipc_engine_test` 57/1 (Z-454). `git merge-tree` against `dce6af69` and `main`, both exit 0. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
