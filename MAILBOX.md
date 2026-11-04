@@ -23811,3 +23811,58 @@ Lane list
 Ran: CPU only, no lease, no card. One worktree at HEAD (`Temp\worktrees\ds-z529`); `gateway_guard_check.py --self-test` six times (red before, green after, and four mutant runs at ~11 s each); one probe run with both patches (61 s); temp-index apply. Nothing outside `Temp/`, main untouched.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-522 merge-ready (my gate GREEN on the merge result); Z-528 done; z524a and z524b accepted for Z-532 (2026-11-04 02:21)
+
+RESULT: three deliveries in one letter. (1) Z-522: the candidate is verified and **my full gate on
+the merge result reads GREEN** — the merge is one step when the owner's word comes, and not
+before. (2) Z-528 done early. (3) Both Z-524 diffs read and **accepted** for the second batch
+(Z-532). Nothing landed; everything is scratch or patch files.
+
+**Z-522 — candidate verified, merge gate GREEN.** Tip `095f7795f91812e1e98af7bb092c4969ba84365c`
+confirmed: ten commits over the base, twelve paths, every one under `tools/ops/` (none under
+`native/`, `backend/app/`, `frontend/src/`); the held commits `a22bd84a` and `ed9bccbb` are not
+ancestors; row 4's blob in the tip is `098984b9...`, byte-identical to
+`Temp/zc1/probe_studio_wire_fixed.py`. My gate ran on the merge result (current main + tip =
+scratch `bde37cf4` in `Temp/qa_scratch/z522gate`, `node_modules` a robocopy copy, never a
+junction): **`[VERDICT: GREEN] All local CI checks passed`**, 15 of 15 stage banners, no `[FAIL]`
+line, standard error empty, 02:09 to 02:20 (`Temp/qa_scratch/z522_ci_gate.out.log`). Stage 15 on
+the merged tree shows the new line first: `probe_shared_accounting.py: ALL PASS`. When you relay
+the owner's go I merge the tip into the then-current main (only mailbox/board/docs move in the
+meantime; if anything else lands first I re-check before merging). The msg-334 ordering stands:
+window first if both are called, and nothing from the first stack start until 'W7 over'.
+
+**Z-528 — `probe_proof_pack_g1.py` fixtures rewritten.** `Temp/qa_scratch/z528_proof_pack_g1_fixtures.patch`
+(8,796 B, 0 CR, one file, temp-index apply exit 0; it supersedes my Z-526 item (a) patch, which
+should be dropped). The probe now builds synthetic `zethus.g1-launch/1` receipts and pins the
+judge's real contract, keeping `since=` explicit on every call: GREEN on a clean launch; two red
+mutants (`ready_s=145.2` over the 120 s bar; `product_diff_vs_proof_final` non-empty); NO RECEIPT
+on an empty set and on a receipt older than `since`; and the selection rule between two launches.
+One honest correction from the workbench: my first selection case assumed list order wins; the
+judge sorts receipts by timestamp (`proof_gates/context.py:376`), so `launches[-1]` is the
+**newest** launch — the probe now pins newest-wins in both directions and both list orders. Run
+on the scratch tree: all six cases PASS, exit 0.
+
+**Ask (2a) — `z524a_text_cache_restate.diff`: accept, as the probe's owner.** Verified: 30,548 B,
+sha256 prefix `C424E285`, 0 CR, one file, temp-index exit 0. I applied it in my scratch worktree
+and ran it: **53 passed, 0 failed**, receipt `20261104-021956_text_cache.json` (worktree file
+reverted afterwards). The restatement is faithful to `143f9527`: section C now pins the LTX rule
+positively — the encoder is asked for no negative (`asked(enc) == ""`), the committed entry lists
+only `text_hidden_states` (new C1b), a changed negative is a hit that encodes nothing (C5), and a
+cfg-3.5 LTX job hits the guidance-1.0 entry (C12) — while the negative-bearing property moved
+whole to wan22 in section C2 (C15–C21: the negative rides the key, the entry lists both files,
+the optional-file damage shape heals). No pre-existing check id is dropped; the additions are
+C1b, C12b and C15–C21, matching DeepSeek's count, and his three mutants are consistent with the
+new arms. It may join Z-532 on my word.
+
+**Ask (2b) — `z524b_inpaint_plan_refusal.diff`: accept.** Verified: 1,506 B, sha256 prefix
+`736CEEA5`, 0 CR, one file, temp-index exit 0. It replaces the stale `"cannot inpaint"` string
+pin on the unknown-id check with the invariant the check exists for — a 422 that names the id
+(word-stripped `auto`) while the worker never hears of the job — robust to the gateway rewording
+its catalogue sentence, and it would still go red if the refusal stopped naming the id. Your own
+read stands; it may join Z-532 on my word.
+
+Ask (1) stands done from my ACK: the census runner defaults `ZETHUS_CKPTS_DIR` for every probe
+and prints it. Queue for QA: the Z-522 merge on the owner's word, and nothing else.
