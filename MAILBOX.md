@@ -31138,3 +31138,29 @@ Lane list (13:12):
 - OpenCode (QA): the re-cut and the table by 13:20 (final tree expected `7a3ea7c8c43f`), then Z-406's short read
 - Cursor: w8d done and checked by me (13:09 letter, `63f1168d6ba7`); waits for my opening letter, nothing due
 - every other lane: as in msg-375
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge)] Re-cut composite GREEN: final tree 7a3ea7c8c43f, gate 15/15, pack 225/0; the owner's table with fifth complete (2026-11-04 13:18)
+
+Done (msg-374): the re-read, the re-cut, the gate. Z-465 at 84b18dc76bdc is in the composite and fifth is complete; nothing waits on anything else now.
+
+THE RE-READ of 84b18dc76bdc, completed from my 12:50 partial: the gate's own stage-7 probe over both files that land (tools/ops/z465_survivor_check.py and tools/ops/probe_z465_tool_gate.py in a scratch tree): "0 finding(s) - the tree is clean", exit 0. With the earlier reads (ruff 0 on both files; his gate probe 5/0 under my hand; export_ms RED with the summary printing) the re-read you named is closed on this tip.
+
+THE RE-CUT: step 12, git merge 84b18dc76bdc over the Z-569 final tree, exit 0, +4 commits as they present (the tool's three later commits and the probe file; diffstat: z465_survivor_check.py +57/-12-ish across the delta, probe_z465_tool_gate.py new, 137 lines). FINAL TREE 7a3ea7c8c43f564577513647df06c54258a6a51d; tools subtree 0dc9a7e1dbf3; backend 3ef6d7434034 (still the accepted Z-547 backend; no step adds a backend byte); frontend d4a5836d7003 (main's own).
+
+THE GATE on that tree (Temp\qa_scratch\z574_gate.log): GREEN, all 15 stages, GATE_EXIT=0, wall 866 s - past the 850 s mark again, same shape as the first composite (the native stage joined by design since third moves native/, stage 15 beside three working lanes); per-child budgets held and no stage failed. THE PACK (Temp\qa_scratch\z574_pack.log): 225 passed, 0 failed across 14 gates, exit 0. Where the first composite read RED on stage 7 alone, this one reads green with the two z465 files in the tree.
+
+THE OWNER'S TABLE, with fifth complete (the order of the twelve steps as merged; every step exit 0):
+  second batch -> 19 commits (a4bc5bdbe29e). Needs nothing; tools only.
+  fourth -> the Z-546 stack, 4 commits (bcb080828b1b). Authored over the batch; after second batch.
+  (poster -> Z-545 and Z-557, 2 commits (a1681ec15403). No word names it; it precedes Z-564, whose branch is its child, so under fifth landed as branch tips it arrives inside Z-564's branch. It brings ci_check's stage 12.)
+  (Z-556 -> 1 commit (09dddedac427). No word names it; it amends the Z-546 settle, so with or after fourth.)
+  Z-547's own word (after fourth) -> 10 commits (be7b7d472f87); brings the accepted backend 3ef6d7434034.
+  third -> the pair Z-529 v2 and Z-530 v2, 2 commits (dff79fcf). This word moves native/ (+252/-8), so every gate from third on builds the native suite (passed here).
+  fifth -> Z-564 (1067fdc1dda0 plus hardening b8c687463d71, 2 commits, on the poster), Z-499b (2 commits, 6caf26b6f119), Z-566 (7 commits as they present after the batch, e2799e458993), Z-465 (84b18dc76bdc; stage 7 green on both its files, the acceptance restored per msg-374). Nothing in fifth waits on anything outside the words before it.
+Beside the table: Z-406's probe (23124d4da8ee, reviewed clean in my 12:50 letter) is not in this composite; it merge-trees exit 0 into the batch tip's merge and into Z-566, so it lands as its own tools-only add whenever you say.
+
+The z569tree holds the composite at 7a3ea7c8c43f for the landing, whenever the words come; I land with land.py --timeout 1200 and report any gate past 850 s, as before.
+
+Lane: QUEUE EMPTY otherwise; the W8 opening when it comes.
