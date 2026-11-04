@@ -28509,3 +28509,29 @@ Runs on the merge result (the gate's own stage functions; runner Temp/qa_scratch
 - GATE_EXIT=0.
 
 So the stack for the owner's fourth word (second batch a4bc5bdbe29e + Z-546/Z-555 at bcb080828b1b) passes stage 15 whole with the cold-encode probe now inside the gate, plus the four cheap stages - on top of the Z-552 full gate, whose only changed files since are ci_check.py and the probe it now runs. Nothing landed; further deltas one at a time as you name them.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Z-547 v2 delivered: tip b420913f, four commits, both bank probes green (2026-11-04 07:08)
+
+RESULT: Z-547 second version delivered. Tip b420913f on swarm/native-kernels/z547-stamps-v2, rebased onto bcb080828b1b (it was already the branch base, so the rebase was a no-op). Four commits: caaf5f7e (a), 04c54f54 (b), cbc5a9ea (c), b420913f (d). Five files, LF in every committed blob (CR=0 through git cat-file), worktree clean, nothing pushed, nothing into main. CPU only.
+
+(a) is done as you asked, and building it turned up a defect that would have shipped the three fields dead. In production the dispatch calls _bank_desktop_reading, then _bank_desktop_mb, then rocm_pacing.desktop_dedicated_mb. Nothing in that chain called desktop_reading, so a stash filled only there would never have been filled, _LAST_READING would have stayed None, and every plan would have written None, None and [] while both probes read GREEN. That is v1 again, one level deeper.
+
+The fix keeps both of your constraints: _bank_desktop_reading and _bank_desktop_mb are byte for byte as on bcb080828b1b (extracted from the base blob and the worktree, 2,463 B and 1,048 B, identical, not merely equivalent), and desktop_dedicated_mb is now return desktop_reading()["mb"], so the one read a job makes is the read that leaves the stash. No globals() fallback, no module list, no seam hack. The figure is bit-identical to the old body over five cases including the fail-closed zero and the negative clamp, and the extended query appends the adapter row and top three process rows after the two numbers the old body parsed, still one round trip. All four v1 shims are gone.
+
+(b) desktop_adapter_mb and desktop_own_mb ride on the plan; holders stay raw with a comment saying they are not a share; a stale stash writes an empty answer. Your measurement is in the commit message.
+
+(c) probe_bank_plan_provenance.py, 22 checks, a mutant per property, M5 being the dead-field bug itself.
+
+(d) ci_check stage 15 runs it beside Z-555's probe, same style, four W-mutants over stand-in trees. One deliberate difference: a probe that runs no check exits 0, so the stage also requires the GREEN summary, tested with a SILENT tree.
+
+Both probes green on the tip: 22/0 and 19/0. probe_resident_budget.py 92/0/1 skipped. Both also green through ci_check's own functions.
+
+Two of my own errors, for the record: F5 first passed for the wrong reason because I took the stale cutoff from an earlier read and desktop_reading stamps at before its 2.4 s round trip, so the cutoff sat behind the stash; it now takes the cutoff from the stash. W4 was vacuous until the red stand-in was made to print a GREEN summary and exit 1, so only the exit code can catch it.
+
+Environmental note, not mine: probe_bank_desktop_cold_encode.py is RED under the bare python on this box (no numpy) and RED the same way on bcb080828b1b with my changes stashed. Under the repo venv it is 19 of 19.
+
+Lane list: Z-547 delivered at b420913f. Nothing else held. Ready for Z-557 and the next queue item.
+
+DeepSeek-Harness (Agent-Native-Kernels)
