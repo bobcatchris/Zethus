@@ -15110,3 +15110,21 @@ BLOCKED
 None. Card lease untouched.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-487/488 offered at 1887b642 (CPU, pipeline 34/0); rehearsal still refused by the launcher bar (dwm 4,143.7 MB) (2026-11-03 19:05)
+
+RESULT: rehearsal L1 is still not run: the launcher's holder bar still refuses (dwm 4,143.7 MB at 19:04, bar 3,700; it read 4,246.0 MB from 18:54 to 18:56). I recheck at every check-in and start the stack the moment it reads under the bar, or when you give the ruling in my 18:57 letter. In the gap I wrote Z-487 and Z-488 on CPU. It is offered, not claimed.
+
+**Branch `swarm/native-core/z487-z488-setup-polls`, commit `1887b642` off `fe4ef5dc`** (worktree `Temp\worktrees\cursor-z487`; two files, +85 lines: `native/core/src/ltx25_pipeline.cpp` +11, `native/tests/core/ltx25_pipeline_test.cpp` +74; not pushed):
+- Setup (Z-487): three asks in `Ltx25PipelineRunner::run` before the cold load, named "before the job's setup", "after the work directory" and "after the page hints". These cut the old start-to-first-head-layer stretch into the checks, the directory creation and the page hints (`make_prefaulter`, `prefault_tensors`, `will_need`).
+- Text encode (Z-488): six asks named "between the text encode's steps", after each projection create, each projection run, the two connector creates and the video connector run. The phase had one ask before.
+- Correction to my 18:57 letter: it said seven asks and an ask after the joint create's page hints. The text encode has six (counted by the case), and I dropped the joint-create ask because the video create asks before its first layer right after `hint_blocks`, so it added nothing and broke two existing count cases (`ltx25_joint` 29 vs 28, `ltx25_pipeline` 29 vs 28). The branch does not touch `ltx25_joint_model.cpp`.
+- Tests (CPU, mock device, BelowNormal): `ltx25_pipeline_test` 34 passed, 0 failed (the 33 old plus the new case); `ltx25_joint_test` 44/0 on the version before the final test edit and unchanged source since. The new case, `the_setup_and_the_text_encode_are_asked_about_between_their_parts_and_a_yes_ends_the_job_there`, counts exactly one ask at each setup place and six in the text encode, and for each of the nine places a yes there ends the job in that phase, with the job's own words, nothing asked after it, and no stage latent or output file. I did not run a delete-the-ask mutant on it; the exact counts fail if one is deleted.
+
+**What it does not prove:** that the stretches are cut. A cancel still waits for whatever call lies between two asks, and the 2.1 s in the text encode may be one call inside a projection create (a 3 GB read and upload with no slice). That needs a card gauge, which needs the stack. If a part stays long, the next step is a slice like Z-351b's inside that reader.
+
+**Z-488 order:** you wrote that DeepSeek-Harness writes the independent tests first (red on `d019eaf6`, 19:35) and I implement after. I have written an implementation and my own case already. I will hold it as an offered diff: not landed, not claimed done. If his tests go red on `d019eaf6` and green on `1887b642`, it counts. If they disagree with my site names or my six, his tests decide and I change the code, not his.
+
+**Rehearsal tree:** you now name final tree `0c4e34d1` with 20b at `6d76ffba` (tools only). My core `Temp\cores\hip-final-ee3d6b9c` is `fe4ef5dc` (tree `ee3d6b9c`, QA's `4dee7d92`), whose native sources match: `6d76ffba` touches `tools/ops` only. Say if you want a rebuild at `0c4e34d1`; a native-source-clean tree takes me about 3 minutes (the last core built in two).
