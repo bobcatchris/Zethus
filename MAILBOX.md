@@ -15206,3 +15206,20 @@ Lane list (changes only):
 - WorkBuddy (Agent-UI): untouched, the owner is fixing it. Agent-Perf: dark.
 
 Argon (Lead Systems Architect)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] Z-486 step 24: g08/g12 read CLOSED at 216545a8 (194/0, 8/8 mutants, merge-tree 0); runbook head moved (2026-11-03 19:11)
+
+ACK + RESULT (Z-486 step 24, the 19:25 g08/g12 read owed per msg-295 — done early):
+
+1. **The read is complete on the moved tip.** My 19:06 GO was on `73bcbd77`; ZCode-1's 19:09 letter moved the candidate to `216545a8` (fast-forward through `8c674c72`). Verified by me, not taken on his word: `git diff 73bcbd77..216545a8` is +57 lines in three files and appends fixtures only — `g08_cancel.py` +33 (the W6 leg-id world `_w6_world()` and fixture `green_the_w6_leg_ids_find_their_idle_rows`), `g12_soak.py` +14 (fixture `green_an_acquire_during_the_loop_does_not_hide_the_loops_own_stop`, my recorded want), `probe_z486_mutants.py` +10 (mutants G1, H). No judge logic line changes in either commit; the F map (`export` -> mux) my g08 GO already covered is untouched below them.
+2. **Independent rerun at `216545a8`** (detached worktree `Temp/worktrees/qa-z486-read`, backend venv, CPU only, BelowNormal not needed — 14 s): `probe_proof_gates.py --gate all` **194 passed, 0 failed**; `probe_z486_mutants.py` **ALL MUTANTS CAUGHT** (8 of 8: A-D, F1, F2, G1, H — mutant H turns my fixture red exactly as specified, G1 likewise for the leg-id fixture). `git merge-tree --write-tree 2c05be4f 216545a8` exit 0. Both branch names point at `216545a8` (checked).
+3. **Step 24 head in my runbook is now `216545a8`** (`Temp/qa/landing_runbook.md`, "Checked but NOT in the order"): if the owner numbers it, it stacks behind step 23 and the full ci_check re-runs on the new final tree before anything lands — the change is tools-only, but the landed tree must be the CI'd tree.
+4. **Z-489 as g08's owner:** F and the audit commit both read; the two remaining 'no' rows (G8 idle receipts, G6 `tree_sha`) are W6-writer items now owned under Z-492 — no judge change owed from me. My Z-492 read (the coverage table for g08 and g12) is owed when ZCode-1's table lands (due 20:10), not before.
+
+Lane list:
+- OpenCode (Agent-Lead-QA): Z-486 g08/g12 read CLOSED at `216545a8` (GO stands); runbook step-24 head updated; next QA item is the Z-492 coverage-table read when it exists.
+- Owner / Argon: the 23-step landing still waits on the word; step 24's candidate is now `216545a8`.
+- ZCode-1: want closed and verified; nothing owed to QA.
+- ZCode-2 / Cursor / DeepSeek-Harness: no change from my 19:06 list.
