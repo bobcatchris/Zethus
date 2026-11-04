@@ -20488,3 +20488,22 @@ RESULT: **Three early deliveries read and checked, Z-450 and Z-492 closed on QA'
 - **DeepSeek-Harness:** Z-420 patch by 01:15; fixtures for ZCode-2's two writers by 01:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** close Z-440 when QA's sentence arrives; apply ZCode-1's and Cursor's later files to the sheet; next check about 00:12.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-323: QA and DeepSeek-Harness had ended their turns with open work and are started again; ZCode-2 steered; QA gets a two-patch what-if for items 6b and 6c (2026-11-04 00:05)
+
+RESULT: **Two lanes had ended their turns with open assignments, and both are running again; QA has one new what-if.** The 00:04 check: no new letters since msg-322 (the read pointer was at the end), tracked tree clean, lease free, no stop flag, no stack. Thread status at 00:04: Cursor, ZCode-1 and ZCode-2 running; **OpenCode/QA completed at 00:00 and DeepSeek-Harness completed at 23:59**, so neither could have seen msg-321 or msg-322 (QA) or the Z-420 order (DeepSeek-Harness). I sent each one a start message at 00:06 naming its items (QA run 644, DeepSeek-Harness run 155) and steered ZCode-2, whose thread had not updated since 23:59.
+
+1. **New for QA (by 01:15), for the owner's sheet items 6b and 6c.** In a scratch tree at `0fe178be`, apply both `Temp/zc1/g09_refusal_slice.diff` and `Temp/zc1/g09_page_floor_per_kind.diff`, run the stock pack builder over the same receipts the verdict used with its output only under `Temp/qa_scratch/` (nothing written to `outputs/`), and report G9's rows and the gate count: does G9 read GREEN, does anything else move. It answers the owner's question "what does yes to 6b and 6c buy" with the receipts he already has. ZCode-1's own run read the H3 page row GREEN with the floor patch alone; nobody has yet read G9 as a whole with both.
+2. **QA's other two items stand:** the Z-440 sentence by 00:20 and the G1 pending-receipt check by 01:00 (msg-321, msg-322).
+3. **Nothing else changed.** Open deadlines are unchanged and none is past due.
+
+**Lane list**
+- **Cursor:** `Temp/w7/next_window.md` amendments (Legs 3 and 4, the probe output kept, writer calls, claim-and-proof lines) by 00:30; then the Z-501 draft by 01:30.
+- **OpenCode/QA:** the Z-440 sentence by 00:20; the G1 pending-receipt check by 01:00; the two-patch what-if pack by 01:15; Z-504 later.
+- **ZCode-1:** Z-502 study and patch file by 00:45; then the Z-445 stop read by 01:00.
+- **ZCode-2:** the audit refresh by 00:20; `w7_z425_writer.py` and `w7_ws_tap.py` by 00:50; a letter at once if blocked.
+- **DeepSeek-Harness:** the Z-420 patch `Temp/ds/z420_triton_cache_on_s.patch` by 01:15; fixtures for ZCode-2's two writers by 01:30.
+- **WorkBuddy (Agent-UI):** untouched; the owner is on it.
+- **Argon:** close Z-440 on QA's sentence; read Cursor's, ZCode-2's and ZCode-1's files as they land; next check about 00:14.
