@@ -58,6 +58,8 @@ const {
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES, routeFailsOnImages, routeMovesImagesToWorker, IMAGES_TO_WORKER_NOTE,
   routeHoldsFirstFrame, LAST_FRAME_TO_WORKER_NOTE, FIRST_FRAME_ON_CORE_NOTE,
+  routeHoldsLastFrame, FIRST_FRAME_TO_WORKER_NOTE, FIRST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_BASE, LAST_FRAME_ON_CORE_NOTE,
+  BOTH_FRAMES_ON_CORE_NOTE, rackFrameNote,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -255,15 +257,18 @@ check("the two answers never both hold, and together they are the core's refusal
       return !(moves && fails) && (moves || fails) === routeRefusesImages(route, family);
     })));
 check("the rack's note says the job runs on the worker", IMAGES_TO_WORKER_NOTE.includes("Python worker") && IMAGES_TO_WORKER_NOTE.includes("slower"));
-check("the rack offers the slots on a route that moves the job, and shows the note only with a frame in a slot that moves it",
-  /const imagesRefused = routeFailsOnImages\(route, family\);/.test(rack) && /const imagesToWorker = routeMovesImagesToWorker\(route, family\);/.test(rack) &&
-  /const startToWorker = routeMovesImagesToWorker\(route, family, "start"\);/.test(rack) &&
-  /\{imagesToWorker && takesEnd && \(endUrl !== null \|\| \(effectiveStart !== null && startToWorker\)\) && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{firstFrameOnCore \? LAST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE\}/.test(rack));
-check("both pickers say in their tooltip what happens to the job: the end picker that it runs on the worker, the start picker that or that the core holds the frame",
+check("the rack offers the slots on a route that moves the job, and takes the note under them from the one chooser, which counts only the pictures in the slots",
+  /const imagesRefused = routeFailsOnImages\(route, family\);/.test(rack) &&
+  /const startToWorker = routeMovesImagesToWorker\(route, family, "start"\);/.test(rack) && /const endToWorker = routeMovesImagesToWorker\(route, family, "end"\);/.test(rack) &&
+  /const frameNote = takesEnd \? rackFrameNote\(route, family, \{ start: effectiveStart !== null, end: endUrl !== null \}\) : null;/.test(rack) &&
+  /\{frameNote !== null && frameNote\.where === "worker" && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{frameNote\.text\}/.test(rack) &&
+  !/routeMovesImagesToWorker\(route, family\)/.test(rack));
+check("both pickers say in their tooltip what happens to the job: the worker for a picture that moves it, or that the core holds or guides with it",
   (rack.match(/\+ startTail/g) ?? []).length === 1 && (rack.match(/\+ endTail/g) ?? []).length === 1 && !/\+ workerTail/.test(rack) &&
   /const workerTail = " - the job then runs on the Python worker";/.test(rack) &&
   /const startTail = startToWorker \? workerTail : firstFrameOnCore \? " - the C\+\+ engine holds the clip's first frame at it" : "";/.test(rack) &&
-  /const endTail = imagesToWorker \? workerTail : "";/.test(rack));
+  /const endTail = endToWorker \? workerTail : lastFrameOnCore \? " - the C\+\+ engine guides the clip with it" : "";/.test(rack) &&
+  /const lastFrameOnCore = routeHoldsLastFrame\(route, family\);/.test(rack));
 
 // -----------------------------------------------------------------------------------------------------------
 // The core holds a first frame itself (capability ltx.first_frame, route.first_frame): a start picture no longer moves the job.
@@ -294,8 +299,8 @@ check("the rack's notes: the core holds the first frame; a last frame sends the 
   FIRST_FRAME_ON_CORE_NOTE.includes("C++ engine") && FIRST_FRAME_ON_CORE_NOTE.includes("first frame") && FIRST_FRAME_ON_CORE_NOTE.includes("A last frame") &&
   LAST_FRAME_TO_WORKER_NOTE.startsWith("A last frame sends this job to the Python worker") && LAST_FRAME_TO_WORKER_NOTE.includes("slower") &&
   !IMAGES_TO_WORKER_NOTE.includes("holds a first frame"));
-check("the rack shows the first-frame note only for a start picture with no last frame, on a route that holds it",
-  /\{firstFrameOnCore && takesEnd && effectiveStart !== null && endUrl === null && \(\n\s+<p className="deck-note" role="note" data-rack-first-frame-core>\n\s+\{FIRST_FRAME_ON_CORE_NOTE\}/.test(rack) &&
+check("the rack shows what the core does with the pictures under its own mark, from the one chooser (the truth table is below)",
+  /\{frameNote !== null && frameNote\.where === "core" && \(\n\s+<p className="deck-note" role="note" data-rack-frames-core>\n\s+\{frameNote\.text\}/.test(rack) &&
   /const firstFrameOnCore = routeHoldsFirstFrame\(route, family\);/.test(rack));
 check("the type declares the flag, and the gateway publishes it only when true",
   /first_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))) &&
@@ -307,6 +312,73 @@ check("the flag is the stage's own decision, made once from the route entry and 
   /if not \(\(entry or \{\}\)\.get\("accepts"\) or \{\}\)\.get\(flag\):/.test(routing) &&
   /return _picture_stage\(entry, core_capabilities, minimum, flag="first_frame", capability=FIRST_FRAME_CAPABILITY,/.test(routing) &&
   /return _picture_stage\(entry, core_capabilities, minimum, flag="last_frame", capability=LAST_FRAME_CAPABILITY,/.test(routing));
+// -----------------------------------------------------------------------------------------------------------
+// The core guides the clip with the last frame (capability ltx.last_frame, route.last_frame): an end picture no longer moves
+// the job either. The stage is the gateway's own (routing.last_frame_stage decides it and RouteDecision.as_dict publishes it,
+// only when true), judged and claimed apart from the first frame's, so a core can hold either picture, both or neither and the
+// page says which picture would still move the job.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n# the core guides the clip with the last frame (route.last_frame)");
+const heldLast = { mode: "hybrid", last_frame: true };
+const heldBoth = { mode: "hybrid", first_frame: true, last_frame: true };
+check("a route that holds the last frame does not move the job for an end picture, and does for a first frame or for either",
+  routeMovesImagesToWorker(heldLast, "ltx25_distilled", "end") === false && routeMovesImagesToWorker(heldLast, "ltx25_distilled", "start") === true &&
+  routeMovesImagesToWorker(heldLast, "ltx25_distilled") === true && routeMovesImagesToWorker(heldLast, "ltx25_uncensored", "end") === false);
+check("a route that holds both moves the job for neither picture, and for neither of them asked together",
+  ["start", "end", undefined].every((frame) => routeMovesImagesToWorker(heldBoth, "ltx25_distilled", frame) === false));
+check("the two flags are two: the first frame's takes no end picture, the last frame's no start picture",
+  routeMovesImagesToWorker(held, "ltx25_distilled", "end") === true && routeMovesImagesToWorker(heldLast, "ltx25_distilled", "start") === true &&
+  routeHoldsLastFrame(held, "ltx25_distilled") === false && routeHoldsFirstFrame(heldLast, "ltx25_distilled") === false);
+check("a route with neither flag moves the job for either picture, as it did",
+  [undefined, false].every((flag) => ["start", "end", undefined].every((frame) =>
+    routeMovesImagesToWorker({ mode: "hybrid", first_frame: flag, last_frame: flag }, "ltx25_distilled", frame) === true)));
+check("the flag changes nothing about which routes fail or are refused",
+  routeFailsOnImages(heldLast, "ltx25_distilled") === false && routeRefusesImages(heldLast, "ltx25_distilled") === true &&
+  routeFailsOnImages({ mode: "native", forced: true, last_frame: true }, "ltx25_distilled") === true);
+check("a forced native route and a legacy route hold nothing, whatever the flag says",
+  routeHoldsLastFrame({ mode: "native", forced: true, last_frame: true }, "ltx25_distilled") === false &&
+  routeMovesImagesToWorker({ mode: "native", forced: true, last_frame: true }, "ltx25_distilled", "end") === false &&
+  [{ mode: "legacy", last_frame: true }, { mode: "legacy", forced: true, last_frame: true }, null, undefined].every((route) =>
+    routeHoldsLastFrame(route, "ltx25_distilled") === false));
+check("only a route that refuses a frame at the core can hold one: the H3 route takes both and needs no flag",
+  routeHoldsLastFrame(heldLast, "ltx25_distilled") === true && routeHoldsLastFrame(heldLast, "ltx25_uncensored") === true &&
+  routeHoldsLastFrame({ mode: "hybrid", last_frame: true }, "h3_fl2va") === false && routeHoldsLastFrame({ mode: "hybrid" }, "ltx25_distilled") === false &&
+  routeHoldsLastFrame({ mode: "hybrid", last_frame: false }, "ltx25_distilled") === false && routeHoldsLastFrame(heldLast) === true);
+
+// The one note the rack shows, for every stage state and every set of pictures in the slots.
+const note = (route, start, end, family = "ltx25_distilled") => rackFrameNote(route, family, { start, end });
+const neither = { mode: "hybrid" };
+const truth = [
+  // [route, start picture, end picture, where, text]
+  [neither, true, false, "worker", IMAGES_TO_WORKER_NOTE], [neither, false, true, "worker", IMAGES_TO_WORKER_NOTE], [neither, true, true, "worker", IMAGES_TO_WORKER_NOTE],
+  [held, true, false, "core", FIRST_FRAME_ON_CORE_NOTE], [held, false, true, "worker", LAST_FRAME_TO_WORKER_NOTE], [held, true, true, "worker", LAST_FRAME_TO_WORKER_NOTE],
+  [heldLast, true, false, "worker", FIRST_FRAME_TO_WORKER_NOTE], [heldLast, false, true, "core", LAST_FRAME_ON_CORE_NOTE], [heldLast, true, true, "worker", FIRST_FRAME_TO_WORKER_NOTE],
+  [heldBoth, true, false, "core", FIRST_FRAME_ON_CORE_BASE], [heldBoth, false, true, "core", LAST_FRAME_ON_CORE_BASE], [heldBoth, true, true, "core", BOTH_FRAMES_ON_CORE_NOTE],
+];
+const wrong = truth.filter(([route, start, end, where, text]) => {
+  const got = note(route, start, end);
+  return !(got && got.where === where && got.text === text);
+}).map(([route, start, end, where]) => `${show(route)} start=${start} end=${end} want ${where}: ${show(note(route, start, end))?.slice(0, 80)}`);
+check("the rack's note for each of the four stage states and each of the three sets of pictures is the one that tells the truth about where the clip runs",
+  wrong.length === 0, wrong.join(" | "));
+check("no picture in the slots, no note: on every route",
+  [neither, held, heldLast, heldBoth, { mode: "native", forced: true }, { mode: "legacy" }, null, undefined].every((route) => note(route, false, false) === null));
+check("a forced native route says nothing here (its own note says the slots are off), and neither do the H3 route and a legacy route, with pictures in both slots",
+  [{ mode: "native", forced: true, first_frame: true, last_frame: true }, { mode: "native", forced: true }].every((route) => note(route, true, true) === null) &&
+  [heldBoth, neither, held, heldLast].every((route) => note(route, true, true, "h3_fl2va") === null && note(route, true, true, "h3_fasth3_omni") === null) &&
+  [{ mode: "legacy", first_frame: true, last_frame: true }, null, undefined].every((route) => note(route, true, true) === null));
+check("the sentences say what they mean: a worker note names the picture that moves the job, a core note what the core does with the pictures (and no sentence says a picture the core takes would move the job)",
+  FIRST_FRAME_TO_WORKER_NOTE.startsWith("A first frame sends this job to the Python worker") && FIRST_FRAME_TO_WORKER_NOTE.includes("takes a last frame but no first one") && FIRST_FRAME_TO_WORKER_NOTE.includes("slower") &&
+  LAST_FRAME_TO_WORKER_NOTE.includes("holds a first frame but takes no last one") &&
+  LAST_FRAME_ON_CORE_BASE.includes("guides this clip with your last frame") && LAST_FRAME_ON_CORE_BASE.includes("C++ engine") && !LAST_FRAME_ON_CORE_BASE.includes("would send") &&
+  LAST_FRAME_ON_CORE_NOTE === `${LAST_FRAME_ON_CORE_BASE} A first frame would send the job to the Python worker.` &&
+  FIRST_FRAME_ON_CORE_NOTE === `${FIRST_FRAME_ON_CORE_BASE} A last frame would send the job to the Python worker.` && !FIRST_FRAME_ON_CORE_BASE.includes("would send") &&
+  BOTH_FRAMES_ON_CORE_NOTE.includes("first frame") && BOTH_FRAMES_ON_CORE_NOTE.includes("last one") && !BOTH_FRAMES_ON_CORE_NOTE.includes("would send") && !BOTH_FRAMES_ON_CORE_NOTE.includes("Python worker"));
+check("the rack's tooltips and the chooser know the last frame's stage",
+  /const lastFrameOnCore = routeHoldsLastFrame\(route, family\);/.test(rack) && /const endToWorker = routeMovesImagesToWorker\(route, family, "end"\);/.test(rack));
+check("the type declares the flag",
+  /last_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))));
+
 check("the shipped table lets exactly one entry hold a first frame: the NVIDIA cell's distilled route",
   show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
 check("... and exactly one entry hold a last frame: the same one (the AMD cell's routes and numerics are untouched)",

@@ -30,13 +30,12 @@ import {
 } from "@/lib/conditioning";
 import { isH3Family } from "@/lib/clipLength";
 import {
-  FIRST_FRAME_ON_CORE_NOTE,
   GUIDES_REFUSAL,
-  IMAGES_TO_WORKER_NOTE,
-  LAST_FRAME_TO_WORKER_NOTE,
   imagesRefusal,
+  rackFrameNote,
   routeFailsOnImages,
   routeHoldsFirstFrame,
+  routeHoldsLastFrame,
   routeMovesImagesToWorker,
   routeRefusesGuides,
 } from "@/lib/routeLimits";
@@ -103,17 +102,20 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // frame and runs on the worker, and the rack says so. Only a route forced native (`route.forced`) skips that
   // decision, hands the core the job as it is and has it refused after the queue wait (Z-275): those slots stay off.
   const imagesRefused = routeFailsOnImages(route, family);
-  const imagesToWorker = routeMovesImagesToWorker(route, family);
-  // A core that holds the first frame itself (the route's `first_frame`, set by the gateway) keeps a start picture on the
-  // core: the picture is turned into latents by the worker's video encoder and the clip is rendered by the C++ engine, so
-  // only a last frame moves the job to the worker. Everything else about the slots is as before.
+  // A core that takes a picture itself keeps the job on the core: the worker's video encoder turns the picture into
+  // latents and the C++ engine renders the clip. Each picture has a stage of its own on the route (`first_frame`
+  // replaces the clip's first frame, `last_frame` guides the clip with its last), claimed apart, so a route can hold
+  // either, both or neither, and only a picture the route does not take moves the job to the worker.
+  // Everything else about the slots is as before.
   const firstFrameOnCore = routeHoldsFirstFrame(route, family);
+  const lastFrameOnCore = routeHoldsLastFrame(route, family);
   const startToWorker = routeMovesImagesToWorker(route, family, "start");
+  const endToWorker = routeMovesImagesToWorker(route, family, "end");
   const takesFrames = takesEnd && !imagesRefused;
   // what the pickers add to their tooltip when a frame moves the job off the core
   const workerTail = " - the job then runs on the Python worker";
   const startTail = startToWorker ? workerTail : firstFrameOnCore ? " - the C++ engine holds the clip's first frame at it" : "";
-  const endTail = imagesToWorker ? workerTail : "";
+  const endTail = endToWorker ? workerTail : lastFrameOnCore ? " - the C++ engine guides the clip with it" : "";
   // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
   // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
   // (routeLimits.ts, ipc_engine.cpp:479/:538) - so a control clip there is a job that fails after the queue wait.
@@ -126,6 +128,8 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
+  // the one note under the slots about where a clip with the pictures in them runs (null: nothing to say)
+  const frameNote = takesEnd ? rackFrameNote(route, family, { start: effectiveStart !== null, end: endUrl !== null }) : null;
 
   const readClip = async (file: File | undefined) => {
     // The button is disabled when the family cannot take a guide, and a drop has to obey the same rule: the
@@ -381,15 +385,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         </p>
       )}
 
-      {imagesToWorker && takesEnd && (endUrl !== null || (effectiveStart !== null && startToWorker)) && (
+      {frameNote !== null && frameNote.where === "worker" && (
         <p className="deck-note" role="note" data-rack-images-worker>
-          {firstFrameOnCore ? LAST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE}
+          {frameNote.text}
         </p>
       )}
 
-      {firstFrameOnCore && takesEnd && effectiveStart !== null && endUrl === null && (
-        <p className="deck-note" role="note" data-rack-first-frame-core>
-          {FIRST_FRAME_ON_CORE_NOTE}
+      {frameNote !== null && frameNote.where === "core" && (
+        <p className="deck-note" role="note" data-rack-frames-core>
+          {frameNote.text}
         </p>
       )}
 

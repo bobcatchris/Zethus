@@ -342,7 +342,7 @@ return the tiled bytes, the loaders are bit-identical data movement, and the war
 
 | Model | A job with a first frame runs on | Measured here (2026-11-04, 08:13 to 08:36, Studio API on the current build, one picture, one seed) |
 |---|---|---|
-| `ltx-2.5-22b-distilled` | the Python worker (by default): the gateway's route decision (Z-411) sends a job that carries a frame to the worker, with the reason; the core takes a first frame when its stage is judged or with `ZETHUS_FIRST_FRAME_CORE=1` (below) | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
+| `ltx-2.5-22b-distilled` | the Python worker (by default): the gateway's route decision (Z-411) sends a job that carries a frame to the worker, with the reason; the core takes a first frame and a last frame, each through a stage of its own, when that stage is judged or with `ZETHUS_FIRST_FRAME_CORE=1` / `ZETHUS_LAST_FRAME_CORE=1` (below) | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
 | `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames: 76.1 s, dedicated peak 9,664 MB, first frame 35.3 dB (79 s on 11/03) |
 | `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
 
@@ -382,8 +382,8 @@ encoder's file in the text cache's directory and budget (`ZETHUS_TEXT_CACHE=off`
 takes the card; their memory verdicts are merged, so a spill in the first is still judged. The route table lets exactly one entry hold a first frame, this card's `ltx25_distilled`
 (`accepts.first_frame`); the AMD cell's entries are untouched, so its route and numerics do not change. The route decision takes the stage when the connected core advertises it at the
 manifest's minimum state or when the owner opts in with `ZETHUS_FIRST_FRAME_CORE=1` (`0` keeps first frames on the worker); the decision publishes `first_frame: true` and the page reads
-it. A last frame, a mask, a base image, guide frames, a cfg and LoRAs on that route still go to the worker, each named in the reason. The last frame is a separate piece of work (the
-engine appends keyframe tokens with positions of their own, which changes the length of the sequence in the core); until it lands, a job with a last picture runs on the worker as before.
+it. A mask, a base image, guide frames, a cfg and LoRAs on that route still go to the worker, each named in the reason. The last frame is a stage of its own (next subsection); on a core
+that has the first frame's stage and not the last's, a job with a last picture runs on the worker.
 
 Checked without the card: `tools/ops/probe_first_frame.py` (160 checks: the route decision in every state, every refusal, the staged file bit for bit, the cache, the merged memory verdict,
 the child's recipe held to the engine's source line by line, the whole dispatch through a mock core; 64 deliberately broken copies of the source are caught) and
@@ -394,6 +394,41 @@ not have (`postprocess`; the engine's own call is `postprocess_sd`). The existin
 
 Not checked, so not claimed: a clip on the card (how close its first frame is to the picture: the worker's is 38 to 40 dB; the time, expected near the text-to-video time plus a few
 seconds of encode; shared memory 0.0; the same clip twice; the text-to-video baseline unchanged), a judged session and a stage claim. Until then image to video is not qualified on this cell.
+
+#### The last frame on the core (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+
+What changed. The engine does not put its last picture in place of a frame of the clip: it appends the picture to the video stream as a guide (`VideoConditionByKeyframeIndex`, through
+`image_conditionings_by_adding_guiding_latent`), after the clip's own tokens, one latent frame's worth (the stage's grid of tokens), in both stages, at the clip's last pixel frame, held at the
+strength the job holds its pictures at (`denoising_strength`, where 0 reads as 1). The core does the same: the guide's tokens carry rope positions of their own, a denoise mask of `1 - strength`
+(rounded to bfloat16 as the engine's guide mask is) and the picture's latent as their clean latent, and each stage cuts them away from its result before the clip is upsampled or decoded. A job
+with no guide runs as it did, bit for bit. It is a stage of its own, `ltx.last_frame` (core commits 6d6c69bf and 343f2aea), advertised, claimed and judged apart from `ltx.first_frame`: the core takes
+`image_end` when the job also carries `end_frame_latent` (the staged latent, the IPC 1.2 field the H3 route already uses, so no protocol change), for the same two LTX 2.5 families. One engine detail
+the core does not carry, and did not before: a learned absolute embedding the engine adds to the first latent frame's tokens in every run, which is about 0.09 % of a token's size, below
+bfloat16's resolution; the card's comparison against the worker is what says whether it ever matters.
+
+The picture's latents come from the same child as the first frame's (`encode_child.py`, kind `last_frame`, its failure sentences say "last-frame encode") with the engine's guide recipe, and the
+recipes differ in one place: the engine's `image_end` entry is a three-tuple, so the picture is loaded with no resampling filter named (bilinear when its size differs from the stage's), where the start
+picture's entry names lanczos. For the same picture the two roles' stage-1 latents therefore differ and their stage-2 latents are the same (the picture is already at that size);
+`probe_last_frame_encode.py` checks both against the engine's own functions. Both stages' latents go in one staged file, `last_frame_latent.safetensors`, in the cache the first frame's use, under a key
+that names the role and a version per role (one picture used as a first and as a last frame is two entries). A job with a text stage, a first frame and a last frame runs three children before the core takes
+the card, one pre-stage clock carries all three and their memory verdicts are merged.
+
+The route table lets exactly one entry hold a last frame, the same one that holds a first frame (`accepts.last_frame`); the AMD cell's entries are untouched. The route decision takes the stage when the connected
+core advertises it at the manifest's minimum state or when the owner opts in with `ZETHUS_LAST_FRAME_CORE=1` (`0` keeps last frames on the worker); the first frame's word does not touch it and the other
+way round. The decision publishes `last_frame: true`. The guide is one more latent frame in the stream, so the route reads its token ceiling and its memory curve at the length the core would run:
+361 frames at 832x512 is 19,136 stage-2 tokens (the ceiling), and 19,552 with a guide, so that clip with a last picture goes to the worker and the reason says so. The rack under the first and last frame
+slots says, for the four states the two stages can be in and for the pictures that are in the slots, where the clip will run and which picture would send it to the worker.
+
+Checked without the card: `tools/ops/probe_last_frame.py` (192 checks: the core's source against the names the gateway reads, the route decision in every state and in both directions with the first frame, the
+guide's tokens at the ceiling and in the memory curve, the pre-stage and every refusal, the child's launch and spill, the spec, the dispatch through a mock core with both pictures, the child's recipe against the
+engine's source; 86 deliberately broken copies of the gateway's source are caught), `tools/ops/probe_last_frame_encode.py` (the child's own code with the real LTX 2.5 video encoder on the CPU: the staged
+latents equal the engine's guide latents element for element at both stage sizes for a landscape, a portrait and a phone-rotated picture, 20 checks; not part of `ci_check.py` because it loads weights),
+`tools/ops/probe_route_limits.mjs` (99 checks, 34 broken copies of the page's logic caught) and, for the core, the engine's own conditioning state recorded into `native/tests/data/ltx25_keyframe_golden.json`
+(positions, masks and clean latents equal it bit for bit; 24 and then 23 deliberately broken copies of the core's source caught, and two more shown to change nothing a test can see).
+
+Not checked, so not claimed: a clip on the card (how close its last frame is to the picture: the worker's is 26.7 dB against the end picture at 832x512 and 65 frames, the first frame's 38 dB; the time; shared
+memory 0.0; the same clip twice; the text-to-video baseline unchanged) and a judged session. There is no stage claim file for `ltx.last_frame`, so on a default start a job with a last picture still runs on the
+worker. Until the card's run, image to video is not qualified on this cell.
 
 #### Prompt+ on this cell (the rewrite of a short prompt, with a picture when one is attached)
 

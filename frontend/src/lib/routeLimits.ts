@@ -204,16 +204,21 @@ export function routeFailsOnImages(
  * True when a first or last frame moves the job from the native core to the Python worker (Z-411): the core would
  * refuse it on this route and the gateway, not being forced, sends the job to the worker with the reason. The rack
  * offers the slots and says so; the run sends the picture.
+ *
+ * The core can take either picture itself, each through a stage of its own that the gateway publishes on the route:
+ * `first_frame` (the picture replaces the clip's first frame) and `last_frame` (the picture is appended to the clip as a
+ * guide). A picture the core takes does not move the job; the other one still does. A caller that does not say which
+ * frame it asks about gets the answer for either of them: the job moves when ANY picture it could carry would move it.
  */
 export function routeMovesImagesToWorker(
-  route: Pick<ModelRoute, "mode" | "forced" | "first_frame"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,
   family?: string | null,
   frame?: "start" | "end"
 ): boolean {
   if (!(routeRefusesImages(route, family) && route?.forced !== true)) return false;
-  // A core that holds the first frame itself takes a start picture on its own route: only a last frame moves the job.
-  // A caller that does not say which frame it asks about gets the answer for either of them, so "the job moves" stays true.
-  return frame === "start" ? route?.first_frame !== true : true;
+  if (frame === "start") return route?.first_frame !== true;
+  if (frame === "end") return route?.last_frame !== true;
+  return route?.first_frame !== true || route?.last_frame !== true;
 }
 
 /**
@@ -229,7 +234,19 @@ export function routeHoldsFirstFrame(
   return route?.first_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
 }
 
-/** What the rack says under its slots when a frame moves the job to the worker. */
+/**
+ * True when this route's core guides the clip with the last frame itself (`last_frame` on the route, the gateway's
+ * `routing.last_frame_stage`), on the same terms as `routeHoldsFirstFrame` and independent of it: the two stages are
+ * judged and claimed apart, so a core can hold either, both or neither.
+ */
+export function routeHoldsLastFrame(
+  route: Pick<ModelRoute, "mode" | "forced" | "last_frame"> | null | undefined,
+  family?: string | null
+): boolean {
+  return route?.last_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
+}
+
+/** What the rack says under its slots when a frame moves the job to the worker and the core takes neither frame. */
 export const IMAGES_TO_WORKER_NOTE =
   "A first or last frame sends this job to the Python worker: this checkpoint's native route takes none, so the job runs " +
   "there, which is slower than a native clip and does not use the C++ engine.";
@@ -239,8 +256,71 @@ export const LAST_FRAME_TO_WORKER_NOTE =
   "A last frame sends this job to the Python worker: the C++ engine holds a first frame but takes no last one, so the job " +
   "runs there, which is slower than a native clip and does not use the C++ engine.";
 
-/** What the rack says under a first frame the core holds. */
-export const FIRST_FRAME_ON_CORE_NOTE =
+/** What the rack says when only a first frame moves the job, because the core guides the clip with a last one. */
+export const FIRST_FRAME_TO_WORKER_NOTE =
+  "A first frame sends this job to the Python worker: the C++ engine takes a last frame but no first one, so the job " +
+  "runs there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says under a first frame the core holds, when the core takes a last frame too. */
+export const FIRST_FRAME_ON_CORE_BASE =
   "The C++ engine holds this clip's first frame at your picture: the worker's video encoder turns it into latents once " +
-  "(a few seconds, kept for the same picture at the same size) and the clip is rendered on the core. A last frame would " +
-  "send the job to the Python worker.";
+  "(a few seconds, kept for the same picture at the same size) and the clip is rendered on the core.";
+
+/** What the rack says under a first frame the core holds, when a last frame would still move the job. */
+export const FIRST_FRAME_ON_CORE_NOTE = `${FIRST_FRAME_ON_CORE_BASE} A last frame would send the job to the Python worker.`;
+
+/** What the rack says under a last frame the core takes, when the core takes a first frame too. */
+export const LAST_FRAME_ON_CORE_BASE =
+  "The C++ engine guides this clip with your last frame (one more frame of work in both passes): the worker's video " +
+  "encoder turns it into latents once (a few seconds, kept for the same picture at the same size) and the clip is " +
+  "rendered on the core.";
+
+/** What the rack says under a last frame the core takes, when a first frame would still move the job. */
+export const LAST_FRAME_ON_CORE_NOTE = `${LAST_FRAME_ON_CORE_BASE} A first frame would send the job to the Python worker.`;
+
+/** What the rack says when the core takes both pictures of the clip. */
+export const BOTH_FRAMES_ON_CORE_NOTE =
+  "The C++ engine holds this clip's first frame at your first picture and guides it with your last one: the worker's " +
+  "video encoder turns each into latents once (a few seconds each, kept for the same picture at the same size) and the " +
+  "clip is rendered on the core.";
+
+/** Which pictures sit in the rack's two frame slots (the first frame's can be the composer's own still). */
+export interface RackPictures {
+  start: boolean;
+  end: boolean;
+}
+
+/** What the rack says under its slots about where the clip with these pictures runs: where, and the sentence. */
+export interface RackFrameNote {
+  where: "worker" | "core";
+  text: string;
+}
+
+/**
+ * The one note the rack shows about the pictures in its frame slots, or null when there is nothing to say.
+ *
+ * A picture the route does not take moves the job to the worker, and the note says which: neither frame taken (every
+ * route but the NVIDIA cell's), only the first (a last frame moves it), only the last (a first frame moves it). A job
+ * whose pictures the core takes all stays on the core, and the note says what the core does with them (and, with one
+ * stage taken, which picture would still move the job). Only the pictures in the slots count: an empty slot says nothing.
+ */
+export function rackFrameNote(
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,
+  family: string | null | undefined,
+  pictures: RackPictures
+): RackFrameNote | null {
+  const startHeld = routeHoldsFirstFrame(route, family);
+  const endHeld = routeHoldsLastFrame(route, family);
+  const moves =
+    (pictures.start && routeMovesImagesToWorker(route, family, "start")) ||
+    (pictures.end && routeMovesImagesToWorker(route, family, "end"));
+  if (moves) {
+    return { where: "worker", text: startHeld ? LAST_FRAME_TO_WORKER_NOTE : endHeld ? FIRST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE };
+  }
+  const startOnCore = pictures.start && startHeld;
+  const endOnCore = pictures.end && endHeld;
+  if (startOnCore && endOnCore) return { where: "core", text: BOTH_FRAMES_ON_CORE_NOTE };
+  if (startOnCore) return { where: "core", text: endHeld ? FIRST_FRAME_ON_CORE_BASE : FIRST_FRAME_ON_CORE_NOTE };
+  if (endOnCore) return { where: "core", text: startHeld ? LAST_FRAME_ON_CORE_BASE : LAST_FRAME_ON_CORE_NOTE };
+  return null;
+}

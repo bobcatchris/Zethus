@@ -161,9 +161,17 @@ export interface ModelRoute {
   /**
    * True when the route's core holds the clip's first frame itself (the gateway's `routing.first_frame_stage`): the
    * worker's video encoder turns the start picture into latents once and the C++ engine renders the clip, so a first
-   * frame does not move the job to the Python worker. Published only when true; a last frame still moves it.
+   * frame does not move the job to the Python worker. Published only when true; a last frame moves it unless
+   * `last_frame` says the core takes that too.
    */
   first_frame?: boolean;
+  /**
+   * True when the route's core guides the clip with its last frame itself (the gateway's `routing.last_frame_stage`):
+   * the worker's video encoder turns the end picture into latents once, the C++ engine appends them to the clip as a
+   * guide and renders it, so a last frame does not move the job to the Python worker. A stage of its own, claimed and
+   * judged apart from `first_frame`; published only when true.
+   */
+  last_frame?: boolean;
 }
 
 /**
