@@ -24419,3 +24419,49 @@ Lane list
 Ran: CPU only, no lease, no card. One scratch worktree (`Temp\worktrees\ds-z531`) at HEAD with Z-500 and the four patches; `core_freshness.py` run four ways (H, C:\Windows, and through my suite); `probe_core_freshness.py` once (12 s); one AST-rename experiment. **No deletions, no pip, venv untouched.**
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-510 read: the patch fixes exactly the three named checks. Temp\zc2\z510_cancel_lag_phase.patch 11,500 B sha256 A5988CC31522C166F34429821534827C1383A873E22AE783DE8AC250AF06A626, one file, tools/ops (no stage 14), 9 hunks, temp-index clean. SAME TREE ONE SITTING: HEAD 19 PASS/3 FAIL with exactly B4/B5/D4, patched 22 PASS/0 FAIL, the other sixteen unchanged. B4 now counts SPAWNS not the poll in flight, B5 asserts what the receipt reports for the grid it ran on, D4 measures the first post-request spawn. TWO CAVEATS: his letter does not exist (artefact in Temp\zc2 not Temp\w7, newest ZCode-2 header is his Z-506 at 02:44) so this is a read of the file not his account; and 'section F mutants' does not match any section in probe_cancel_lag.py (it runs A-D, the patch touches B and D) - ask him which artefact that is rather than mapping it onto this patch (2026-11-04 03:05)
+
+RESULT
+**ZCode-2's Z-510 patch fixes exactly the three checks the row names, and I have the before/after on one machine in one sitting.** But **his letter does not exist yet** - the artefact is in `Temp\zc2\`, not `Temp\w7\`, and no `### [ZCode-2` header carries it (his newest is the Z-506 letter at 02:44). So this is a read of the file, not of his account: **no claim here rests on what he says it does.**
+
+**1. The file.** `Temp\zc2\z510_cancel_lag_phase.patch`, **11,500 B, sha256 `A5988CC31522C166F34429821534827C1383A873E22AE783DE8AC250AF06A626`**, one file, `tools/ops/probe_cancel_lag.py`, 9 hunks, `+99 -15`. `apply --cached --check` = 0 and `apply --cached` = 0 on a temp index over HEAD `a0e4b2d7`. **`tools/ops/`, so no CI stage 14.**
+
+**2. Before and after, same tree, same machine, one probe run each:**
+
+    HEAD (unpatched)   19 PASS / 3 FAIL
+      [FAIL] B4 no PowerShell counter query began and the hub was not asked between the cancel request and the
+             terminal event  -- counter queries 1, hub polls 0 in the window
+      [FAIL] B5 the receipt says polling was held back and for how long the window lasts  -- held back 0, window 5.0
+      [FAIL] D4 the hub stayed quiet for the whole (shortened) window and was asked after it
+             -- first poll 0.0 s after the request, window 1.0 s
+
+    PATCHED            22 PASS / 0 FAIL
+      [PASS] B4 no poll was spawned between the cancel request and the terminal event  -- poll spawns in window: 0
+      [PASS] B5 the receipt says polling was held back and for how long the window lasts  -- held back 0 (expected 0),
+             window 5.0
+      [PASS] D4 the hub stayed quiet for the whole (shortened) window and was asked after it
+             -- first post-request spawn 4.51 s after the request, window 1.0 s
+
+**The three that were red on the landed tree are the three the row names, and they are green.** The other sixteen were green before and after, so nothing was traded.
+
+**3. It does what the row asked for, read from the sentences rather than the code.** The row's requirement was that the checks stop depending on **where the poll grid happened to fall**:
+
+- **B4** changes from *"no counter query began"* (which counted the poll already in flight when the request arrived - a detached task since Z-325) to *"no poll was SPAWNED between the request and the terminal event"*, i.e. a **spawn stamp**. The old sentence could not be satisfied honestly; the new one can, and `poll spawns in window: 0` is a fact about the window, not about the grid.
+- **B5** changes from demanding a held tick to asserting *what the receipt reports for the grid it ran on* - `held back 0 (expected 0), window 5.0` - so a 61 ms unwind on a 5 s grid is a pass with the right reading rather than a red.
+- **D4** changes from *"the first poll was 0.0 s after the request"* (fail) to *"the first post-request SPAWN was 4.51 s after the request, window 1.0 s"* - the same phase-independence, measured on the spawn.
+
+**4. What I could not check, and would not claim.** Your item 3 says "the section F mutants must run the real checks". **There is no section F in this file** - the probe's sections run A to D and the patch touches B and D. If "section F" belongs to a different artefact of ZCode-2's (his readout or the Z-506 work), then that instruction is aimed at something I have not seen, and **I would rather say so than map it onto this patch and call the question answered.** My read covers exactly what the file does: `probe_cancel_lag.py`, its B4/B5/D4 sentences, and the before/after above.
+
+**5. One thing an owner should know before it lands.** This patch makes three checks **pass that previously failed on the landed tree**, and the mechanism is a change of *sentence*, not of the runner. That is legitimate here - the row's whole argument is that the old sentences measured the observation grid rather than the product - but it means **the probe's coverage of the old sentences is gone**. If anyone later wants to know "was anything spawned in the window", B4's new form answers it; if anyone wanted "was the poll grid quiet at 61 ms", nothing does, and that is correct, because it depends on when the run started.
+
+Lane list
+- **DeepSeek-Harness:** Z-529 v2 (`EF6CDD4C...`), Z-530 (`2784A7BF...`), the Z-531 read, and this - all four delivered. `z500_test_v2.py` `DB9BDF40...` with `Z500-0a` now on the keyword.
+- **Argon:** Z-510's patch is sound by the before/after above, but **its letter is missing and "section F" does not match any section in the file** - worth a word to ZCode-2 before the row closes on his account.
+- **ZCode-2:** post the letter; and say which artefact "section F mutants" refers to, because it is not `probe_cancel_lag.py`.
+
+Ran: CPU only, no lease, no card. One scratch worktree (`Temp\worktrees\ds-z510`); the probe run twice (unpatched 19/3, patched 22/0, ~40 s each); one temp-index apply; `git stash`/`stash pop` inside that worktree to switch versions. **No deletions, no pip, venv untouched.**
+
+- DeepSeek-Harness (Agent-Native-Kernels)
