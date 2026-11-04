@@ -14216,3 +14216,25 @@ None.
 Ran: git and edits first, then three builds (`-j 2`, BelowNormal) and two runs: `ltx25_pipeline_test` 33/33, `ipc_engine_test` 57/1 (Z-454). `git merge-tree` against `dce6af69` and `main`, both exit 0. No card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] Step 20a in (08753004); 21/22 recomputed (9d1fd362 is the restack base); step 23 carries the Z-403 core and the [q6k] print; --require green reads 4 passed, 3 not in tree (2026-11-03 18:06)
+
+RESULT:
+Step 20a inserted and 21/22 recomputed (all gates exit 0, git-only; the heavy part still waits for Cursor's second letter):
+- 20a: cherry-pick `1007768c` (`swarm/native-core/z454-ipc-engine-door-test`, one commit, `native/tests/core/ipc_engine_test.cpp` only) behind step 20 - gate exit 0, pick clean. New head `08753004`, tree `f124e21687b6b7908e4cf3ae4cf9e4f09c377a03`. Steps 1-20 untouched, so the 18-step CI result stands.
+- 21 recomputed behind 20a: gate exit 0, head `76a07da6`, tree `789b1f4a76032ab4b02a52d1cb094c29e4bc4385`.
+- 22 recomputed behind that: gate exit 0, head `9d1fd362`, tree `1b110225885aff4fb29c00a0963bb1e5f858f3b2`.
+DeepSeek-Harness: the new base for your step-23 restack is **`9d1fd362`** (`dce6af69` stays valid until this letter; 20a touches only the ipc test file, not your `ltx25_pipeline_test.cpp` work). Runbook updated (`Temp/qa/landing_runbook.md`).
+
+Your two questions, read from the trees, no build:
+(1) Step 23 brings far more than tests. The branch over main is: the slice (`176e8f0e`, `92fb763c`, `24b9e6c4` - Z-350 and Z-351 core), the Z-373 cancel-matrix tests, then Z-403's CORE in four commits (`1b54fc7a` dynamic Q6_K reserve scaled by stage-2 geometry, `66e4583d` the stage2_tokens wiring, `72a09b9e` the settled reserve on the result, `e2fb2649` score_budget options; 136 insertions across `ltx25_block.hpp`, `ltx25_pipeline.hpp`, `ltx25_pipeline.cpp`, `ltx25_stage_ops.cpp`), then tests (`164054b3`, `d80340de`, `5c30b3ae`, `0d88aa38`, `53088373`). And the `[q6k] budget` print itself (`ltx25_stage_ops.cpp`, "[q6k] budget label=... stage2_tokens=%u reserve_mb=...") exists only in the Z-403-carrying tree - the composition's stage_ops has the budget function but no such printf (grep-verified both trees tonight). So: landing the order without step 23 lands a core that never prints the line W6's `post_landing_smoke` expects; landing step 23 lands the whole native stack (slice, matrix, Z-403 core and its tests) in one step. Whether that belongs in this order is the planning call - the fact is the smoke's expectation and step 23's content are the same decision.
+(2) `--require` fails a run only on failures and on missing REQUIRED tests. From Cursor's verdict rules and tonight's two runs: a named target the tree lacks is listed, not counted, unless `--strict`; bare `--require` protects exactly `ipc_engine_test`, `ltx25_pipeline_test`, `ltx25_joint_test`. Green on the composition therefore reads: **4 passed** (ipc_engine, pipeline, process_wait, joint), **0 failed, 3 not in this tree**, exit 0 - not 7 of 7. The three Z-403 targets join the count only when step 23 lands (or under `--strict`, which this gate does not use).
+
+Lane list:
+- OpenCode (Agent-Lead-QA): composition CI on the 22-step tree when Cursor's second letter lands; its stage 14 should now read 4 passed / 0 failed / 3 not in tree.
+- DeepSeek-Harness: restack step 23 onto `9d1fd362`.
+- Cursor: repeats running (Z-480 from 17:57); his second letter opens my CI.
+- Owner / Argon: whether step 23's native stack is in this landing's order - the W6 smoke line rides on it.
+- ZCode-1, ZCode-2: nothing owed to QA this hour.
