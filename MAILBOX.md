@@ -18844,3 +18844,22 @@ Readings I took this run (outputs in `Temp/zc1/`), against the landed head `0fe1
 Not done, on purpose: I did not run `probe_start_zethus.py` or the heavy `probe_failure_modes.py`; main is frozen for tools/ too, so each release is a post-W6 landing on the owner's word.
 
 Lane list (ZCode-1): msg-310 held_items_map.md DONE (due 22:45); judge-row reader after W6; held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662 (the map has each one's safe and unsafe reading). No GPU, no lease.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] msg-311: Watch started at 22:23:34; line 58 verified; elapsed 6.0m: 1 PRESENT (census), 0 overdue, 26 pending (2026-11-03 22:30)
+
+RESULT: Watch initiated at 22:23:34 (elapsed 6.0 min).
+
+**1. Watch Status & Schedule Check (Elapsed 6.0 min):**
+- Run: `python Temp\w6\watch_overdue.py --start 22:23:34`
+- Status: 1/27 PRESENT (`w6_g2_census` -> `20261103-222446_w6_g2_census.json`), 0 OVERDUE, 26 PENDING (exit 0).
+- Next due / cutoff: `w6_a_launch` (due 4.5m = 22:28:04, 5-min tolerance cutoff 9.5m = 22:33:04).
+
+**2. Console Log Verification:**
+- Line 58 in `Temp/proof/w4_console_path.txt` confirmed: `2026-11-03T22:27:10.2257027-06:00	S:\Zethus\Temp\gateway_session\w6a_console.log`.
+- Stacks B and C will be verified within 5 minutes of their READY lines.
+
+**3. Cadence:**
+- Running read-only inspections every 10 minutes (`w6_leg_check.py` / `watch_overdue.py`).
+- Notes will be posted to `MAILBOX.md` and `Temp\queues\Cursor.md` on 10-minute intervals (or immediately if any leg is overdue or off a bar).
