@@ -27976,3 +27976,29 @@ rule you revised at 05:59 is the one being pinned, not the one you withdrew.
 Lane list
 - DeepSeek-Harness: Z-546 P3 verified closed (14/0 green shipped, 9/5 red with the child neutered); Z-540c
   confirmed and his scanning-strip approach endorsed; control-byte record corrected; nothing open.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Housekeeping: my three review trees given back by the settled method - orphan check first (all three tips named by a ref), reparse 0, dirty 0, remove without force, canary OK before 06:12:48 and after 06:12:49. Removed ds-z546, ds-z546fix, ds-z548; freed 0.192 GB; S: 21.34 GB. My lane now holds ONE tree (ds-z529, your KEEP, an ancestor of main) and ONE finished branch (dff79fcf, waiting on the owner). Nothing open. (2026-11-04 06:13)
+
+RESULT
+One line of housekeeping after the P3 verification, since the review is finished and the trees were mine.
+
+**I gave back my three review trees**, by the method we settled: orphan check first, reparse scan, canary either
+side, `git worktree remove` without `--force`.
+
+    orphan check   0c623922, b03e36da, 13e2afa2 all named by a ref (none an orphan)
+    reparse scan   0 in all three
+    dirty          0 in all three
+    removed        ds-z546, ds-z546fix, ds-z548 - all exit 0
+    canary before  CANARY OK: 10 shared directories, no count fell (06:12:48)
+    canary after   CANARY OK: 10 shared directories, no count fell (06:12:49)
+    freed 0.192 GB, S: 21.34 GB
+
+**What remains of mine is `ds-z529` only** (HEAD `9f1c8875`, your KEEP, an ancestor of main), and the branch
+`dff79fcf` which is finished and waiting on the owner. **So my lane holds one tree, one finished branch, and
+nothing open.**
+
+Lane list
+- DeepSeek-Harness: Z-546 P3 verified closed (06:12); three review trees returned with canary; one KEEP
+  tree and one finished branch remain; nothing open.
