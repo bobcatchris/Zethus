@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -221,7 +222,10 @@ std::vector<std::int16_t> engine_kept(const Fixture& f, std::uint32_t layer) {
   const std::uint32_t video = f.layout.n_video_tiles(), keep = f.layout.keep_total();
   std::vector<std::int16_t> all(static_cast<std::size_t>(kHeads) * video * keep);
   for (const auto& [first, count] : kChunks) {
-    const zethus::TensorInfo& info = tensor_info(f, "vsa_top." + std::to_string(layer) + "." + std::to_string(first));
+    // The name is a variable of its own: tensor_info returns a reference, and GCC (-Wdangling-reference) will not take that
+    // for granted when the argument is a temporary.
+    const std::string name = "vsa_top." + std::to_string(layer) + "." + std::to_string(first);
+    const zethus::TensorInfo& info = tensor_info(f, name);
     const std::uint64_t want = static_cast<std::uint64_t>(count) * video * keep;
     if (info.dtype != zethus::DType::I16 || info.element_count != want) {
       zt::fatal(__FILE__, __LINE__, "the engine's kept tiles of layer " + std::to_string(layer) + " heads " + std::to_string(first) + ".. are not " +
@@ -229,7 +233,10 @@ std::vector<std::int16_t> engine_kept(const Fixture& f, std::uint32_t layer) {
     }
     std::memcpy(&all[static_cast<std::size_t>(first) * video * keep], tensor_bytes(f, info).data(), want * sizeof(std::int16_t));
   }
-  for (std::size_t row = 0; row < static_cast<std::size_t>(kHeads) * video; ++row) std::sort(all.begin() + row * keep, all.begin() + (row + 1) * keep);
+  for (std::size_t row = 0; row < static_cast<std::size_t>(kHeads) * video; ++row) {
+    const auto begin = all.begin() + static_cast<std::ptrdiff_t>(row * keep);
+    std::sort(begin, begin + static_cast<std::ptrdiff_t>(keep));
+  }
   return all;
 }
 

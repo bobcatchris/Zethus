@@ -99,7 +99,7 @@ zethus_dtype type_of(DType type) { return static_cast<zethus_dtype>(type); }
 zethus_op_desc convert_desc(const Shape& s) {
   zethus_op_desc d = host::make_op_desc();
   d.kind = ZETHUS_OP_CONVERT_ROWS;
-  d.flags = s.affine ? ZETHUS_CONVERT_AFFINE : 0u;
+  d.flags = s.affine ? static_cast<std::uint32_t>(ZETHUS_CONVERT_AFFINE) : 0u;
   d.dtype = type_of(s.to);
   d.aux_dtype = type_of(s.from);
   d.rows = s.rows;

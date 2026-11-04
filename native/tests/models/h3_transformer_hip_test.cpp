@@ -162,8 +162,8 @@ ZT_TEST(h3_transformer_hip, step_timing_flash_at_the_832x480_22_frame_size) {
     } else {
       ZT_REQUIRE(out.value().video.size() == first_video.size() && out.value().audio.size() == first_audio.size());
       std::size_t moved_video = 0, moved_audio = 0;
-      for (std::size_t k = 0; k < first_video.size(); ++k) moved_video += std::memcmp(&first_video[k], &out.value().video[k], sizeof(float)) != 0 ? 1 : 0;
-      for (std::size_t k = 0; k < first_audio.size(); ++k) moved_audio += std::memcmp(&first_audio[k], &out.value().audio[k], sizeof(float)) != 0 ? 1 : 0;
+      for (std::size_t k = 0; k < first_video.size(); ++k) moved_video += std::memcmp(&first_video[k], &out.value().video[k], sizeof(float)) != 0 ? 1u : 0u;
+      for (std::size_t k = 0; k < first_audio.size(); ++k) moved_audio += std::memcmp(&first_audio[k], &out.value().audio[k], sizeof(float)) != 0 ? 1u : 0u;
       std::printf("    against step 0: %zu of %zu video values and %zu of %zu audio values differ\n", moved_video, first_video.size(), moved_audio,
                   first_audio.size());
       ZT_CHECK(moved_video == 0);
