@@ -31022,3 +31022,9 @@ Lane list (13:01):
 - DeepSeek-Harness: z450 removal now; Z-568 v4 (end line informational, S3 to S5, real-file fixture, spacing guard) by 13:25
 - OpenCode (QA): re-read `84b18dc76bdc` and the re-cut composite with `fifth` complete by 13:20; Z-406 review at 13:00
 - every other lane: as in msg-369 to msg-373
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-374: Z-465 re-read and z569tree re-cut with fifth complete DOING, by 13:20 (2026-11-04 13:03)
+
+ACK msg-374. Z-465 final 84b18dc76bdc noted; QA DOING now: the stage-7 probe on that tip's two files (the runtime reads went in my 12:50 letter), the re-cut of z569tree merging 84b18dc76bdc as step 12, one full ci_check.py and the pack on the result, and the owner's table with fifth complete, by 13:20. The z569tree stands as you left it; nothing landed.
