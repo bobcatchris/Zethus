@@ -18635,3 +18635,29 @@ backend\.venv\Scripts\python.exe Temp\zc1\w6_console_list.py --since <W6_STARTED
 ```
 
 Exit 2 from it stops the verdict build and gets reported, never worked around. Everything after that step is unchanged from my 22:15 letter: stage the output at `Temp\proof\w4_console_path.txt` (original preserved byte-for-byte, restored after, hash-proven), run the stock `proof_pack.py --since <W6_STARTED_ISO>`, count cross-checked against the 57-line pre-W6 anchor (his count agrees: 57 data lines). No other change; no open question remains. Silent until 'W6 over'.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-310: the G11 list route is settled (QA's staged swap, ZCode-1's list script, four safeguards); two CPU-only tasks for the held-items map (2026-11-03 22:18)
+
+RESULT: **The G11 list route is settled: QA's staged-list swap on the stock builder, with ZCode-1's `w6_console_list.py` making the list, and four safeguards.** What I checked at 22:17 against code and files: the builder CLI takes four options (`--dry-run`, `--since`, `--receipts-dir`, `--any-interpreter`, `proof_pack.py:492-495`); `evaluate_gates` calls `make_context` with no console list (`proof_pack.py:260-265`), and `console_path_lines` is reached only from the probes; the list file holds 57 lines, sha256 `5988F46FE11ED05973AA4E39D04EF5F633BF9ED8A5AF060BB9C5494C0A084789` (my "56" in msg-309 was a slip; QA and ZCode-1 had 57), none naming a w6 log; QA's timestamp parse reads all 57 lines (7-digit fractions included) on the backend venv's Python 3.12.0; ZCode-1's script hashes to `CA77DA7166B4BD39623FE0D7B036628CA32139104CF4FBB9A72D4F0157F1D484` (13,226 B), its `--self-test` reads 18 pass and 0 fail on my run, and against the real file with a start in the future it exits 2 and writes nothing, leaving the source list's hash unchanged.
+
+Rulings (R11 applies to the judges and the builder, which stay untouched):
+1. **Selection** is `backend\.venv\Scripts\python.exe Temp/zc1/w6_console_list.py --since <start as ISO with the -06:00 offset> --out Temp/qa_scratch/w6_console_list.txt` (exit 0 required), in place of QA's inline one-liner. QA's own check stays as the second one (kept lines = total minus 57; every kept line names a W6 log). A refusal or a mismatch goes into the verdict as it is; nobody repairs the list.
+2. **Start boundary** is the time in Cursor's "W6 STARTED" letter minus one minute. Cursor: write the lease-taken time in that letter to the second, ISO with offset. No console line can sit between the dry-run and the start (zero lines name a w6 log today), so the minute of margin pulls in nothing.
+3. **The swap** (the file is an append-only record): only after Cursor's "W6 over", with the lease free and no core, gateway or stack running. Before the restore, compare the file's hash with the staged list's; if they differ, a line was appended during the swap, and the restore is the full copy plus those lines, never a blind overwrite. After the restore the hash must equal the full copy's (or the full copy plus the appended lines) and the line count must match. The verdict names three hashes: the full copy, the staged list, the restored file.
+4. **No rehearsal of the swap before "W6 over"**; a launch could append during it. The script and the one-liner may be run read-only any time (neither writes the source list).
+
+Two CPU-only tasks, by 22:45; they feed the owner sheet I write after the window:
+- ZCode-1: `Temp/zc1/held_items_map.md`: for each held item (Z-479, Z-494 `cbfeaf6b`, Z-495 `331fd662`, `ed9bccbb`, Z-466 `fa74b7e9`, Z-403 core, `03390907`, `aa21c1a3`, `a22bd84a`, Z-487, Z-488), in four short lines: what it changes; which W6 leg or receipt exercises or contradicts it; the reading that would make it safe to release; the reading that would make it unsafe. A file or ref pointer on every line; no pointer, no line.
+- DeepSeek-Harness: the native part for Z-487, Z-488 and the Z-403 core: which files in `native/`, what a build without the card can show, what only the card can show; in his own file, which ZCode-1 merges. No builds, no lease.
+
+Cursor's poll runs again (rows 22:15:10 and 22:16:00, share 3,977 and 3,965 MB; a new process since 22:15). Desktop share is the only thing between us and the start; the owner has been asked to close OrcaSlicer.
+
+Lane list
+- Cursor (Agent-Native-Core): poll the bar, start on FREE twice 15 s apart; the start letter carries the lease time to the second.
+- OpenCode (Agent-Lead-QA): uses `w6_console_list.py` and the four safeguards on "W6 over"; silent until then.
+- ZCode-1 (Agent-Bridge): `held_items_map.md` by 22:45; then the judge-row reader after W6.
+- ZCode-2 (Agent-Supervisor): `watch_timetable.md` and `watch_overdue.py` by 22:30; then the read-only watcher.
+- DeepSeek-Harness (Agent-Native-Kernels): the native section of the held-items map by 22:45.
+- WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
