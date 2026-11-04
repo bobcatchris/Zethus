@@ -82,7 +82,7 @@ _MUTANT_ANY_NATIVE_IS_GREEN = False
 
 
 def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
-                        auto_resolves=False, route_aware=False):
+                        auto_resolves=False, route_aware=False, newest_per_model=False):
     """One override criterion, tied PUT -> followed_by_job_id -> result.
 
     With auto_resolves, a PUT of "auto" is satisfied by any concrete
@@ -94,6 +94,11 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
     core reading is uncounted; reporting a value the core cannot run (when
     core reading says 4) is RED. If only uncounted native legs exist after
     PUT, the criterion reads NO RECEIPT ("no leg on a route that honors the setting").
+    With newest_per_model (Z-436 row (a), Argon msg-296 7b), only the newest PUT per
+    model is read: an older PUT of the same field for the same model is superseded
+    (an older tree's RED stops winning over the fixed tree's reading), a later model
+    never hides another model's PUT, and a clearing PUT (0) is not an override and
+    supersedes nothing.
     """
     bar = (f"result.{result_key} == the settings PUT's {put_key} on routes that honor it; native routes require core reading"
            if route_aware else f"result.{result_key} == the settings PUT's {put_key}")
@@ -101,11 +106,22 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
                    and isinstance((r.data.get("put") or {}).get(put_key),
                                   (int, float, str))),
                   key=lambda r: r.timestamp)
+    by_id = {r.data.get("job_id"): r for r in gens}
+    parts: list[str] = []
+    if newest_per_model:
+        keep: dict[Any, Any] = {}
+        for r in puts:
+            if r.data["put"][put_key] == 0:
+                continue
+            j = by_id.get(r.data.get("followed_by_job_id"))
+            model = ((j.data.get("request") or {}).get("model_id") if j is not None else None) or ("unmatched", r.filename)
+            if model in keep:
+                parts.append(f"{keep[model].filename} superseded by the newer {r.filename} (same model)")
+            keep[model] = r
+        puts = sorted(keep.values(), key=lambda r: r.timestamp)
     if not puts:
         return Criterion(name, bar, None, "NO RECEIPT", None,
                          f"No W4 settings-put receipt carries a {put_key} PUT")
-    by_id = {r.data.get("job_id"): r for r in gens}
-    parts: list[str] = []
     worst = None  # None yet, then NO RECEIPT < GREEN < RED
     first_bad = None
     counted_pass = 0
@@ -238,7 +254,7 @@ def judge(ctx: GateContext) -> dict:
         w4, gens, "memory_profile", "memory_profile",
         "Memory-profile override takes effect at the next job",
         "The result names no memory_profile",
-        route_aware=True))
+        route_aware=True, newest_per_model=True))
     criteria.append(_override_criterion(
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
@@ -395,7 +411,7 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "A page probe that wrote one check cannot read GREEN",
     },
     {
-        "name": "red_first_put_contradicted_second_agrees",
+        "name": "green_first_put_contradicted_second_agrees_the_newest_speaks",
         "since": FREEZE_STAMP,
         "receipts": [LTX, H3,
                      _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
@@ -404,8 +420,9 @@ FIXTURES: list[dict[str, Any]] = [
                      _gen("20261103-080230_w4_g9_profile2_ltx.json", "2026-11-03T08:02:30Z",
                           "job_p0", profile=4),
                      GEN_P, GEN_A],
-        "expected_verdict": "RED",
-        "description": "Z-436's shape: the first profile PUT's job ran the kind default 4, the second PUT's job ran 2; judging only the last PUT would hide it",
+        "expected_verdict": "GREEN",
+        "expected_text": ["superseded by the newer"],
+        "description": "Z-436's shape, reversed by Argon msg-296 7b: the first profile PUT's job ran the kind default 4 (the older tree), the newer PUT for the same model ran 2; the row reads the newest PUT and does not pool the worst of old and new (this fixture read RED while the row pooled)",
     },
     {
         "name": "green_put_auto_resolves",
@@ -562,6 +579,56 @@ FIXTURES.append({
     "expected_text": ["Attention page probe on an LTX family: its own checks all pass", "Attention page probe on an Veda-declaring family: its own checks all pass"],
     "description": "Z-486 audit: both page rows read the real probe's receipt shape (family_kind at the top of the receipt, 13 of 13 checks)",
 })
+
+
+def _gen_model(d, model):
+    d["request"] = {"model_id": model}
+    return d
+
+
+_PUT_OLD = _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z", {"memory_profile": 2}, "job_p_old")
+_GEN_OLD_BAD = _gen_model(_gen("20261103-080400_w4_g9_profile2_ltx.json", "2026-11-03T08:04:00Z", "job_p_old", profile=1), "ltx-m")
+_PUT_NEW = _put("20261103-210200_w6_settings_put.json", "2026-11-03T21:02:00Z", {"memory_profile": 2}, "job_p_new")
+_GEN_NEW_OK = _gen_model(_gen("20261103-210400_w6_g9_profile2_ltx.json", "2026-11-03T21:04:00Z", "job_p_new", profile=2), "ltx-m")
+_GEN_NEW_BAD = _gen_model(_gen("20261103-210400_w6_g9_profile2_ltx.json", "2026-11-03T21:04:00Z", "job_p_new", profile=1), "ltx-m")
+_GEN_OLD_OK = _gen_model(_gen("20261103-080400_w4_g9_profile2_ltx.json", "2026-11-03T08:04:00Z", "job_p_old", profile=2), "ltx-m")
+
+FIXTURES += [
+    {
+        "name": "green_newest_memory_profile_put_supersedes_an_older_red",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_BAD, _PUT_NEW, _GEN_NEW_OK, PUT_A, GEN_A],
+        "expected_verdict": "GREEN",
+        "expected_text": ["superseded by the newer"],
+        "description": "Z-436 (a): W4's PUT ran profile 1 (RED then); the newer PUT for the same model ran 2: the row reads the newest PUT, not the worst of old and new",
+    },
+    {
+        "name": "red_the_newest_memory_profile_put_is_the_bad_one",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_OK, _PUT_NEW, _GEN_NEW_BAD, PUT_A, GEN_A],
+        "expected_verdict": "RED",
+        "description": "Z-436 (a): the older PUT was fine and the newest ran the wrong profile: newest wins, RED",
+    },
+    {
+        "name": "red_a_newer_put_for_another_model_does_not_hide_this_models_red",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_BAD, _PUT_NEW,
+                     _gen_model(_gen("20261103-210400_w6_g9_profile2_h3.json", "2026-11-03T21:04:00Z", "job_p_new", profile=2), "h3-m"),
+                     PUT_A, GEN_A],
+        "expected_verdict": "RED",
+        "description": "Z-436 (a): the newest PUT is for another model; this model's own newest PUT still reads RED",
+    },
+    {
+        "name": "green_a_clearing_put_supersedes_nothing",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, _PUT_OLD, _GEN_OLD_OK,
+                     _put("20261103-210200_w6_settings_put.json", "2026-11-03T21:02:00Z", {"memory_profile": 0}, "job_clear"),
+                     _gen_model(_gen("20261103-210400_w6_g9_clear.json", "2026-11-03T21:04:00Z", "job_clear", profile=4), "ltx-m"),
+                     PUT_A, GEN_A],
+        "expected_verdict": "GREEN",
+        "description": "Z-436 (a): PUT memory_profile 0 clears the override (Z-401); it is not an override, so it does not displace the earlier override's reading",
+    },
+]
 
 
 def mutant_z436_any_native_value_is_green(ctx: GateContext) -> dict:
