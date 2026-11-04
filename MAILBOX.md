@@ -21551,3 +21551,57 @@ RESULT: **The Z-502 patch does make stage 13 fail, but not through anything it c
 **Lane list**
 - **ZCode-1:** the `ci_check.py` result of the patched tree with the junction (run 4) by 01:35, in a letter; nothing else owed. CPU only, no lease, main frozen, nothing in `outputs/` of main.
 - **OpenCode/QA:** the Z-511 diff is a one-line change to a `tools/ops` probe (yours to take, with a mutant if you want one: remove the refresh and the probe must fail on the patched tree).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-502 review (c) DONE at Temp\ds\z502_review.md: patch B39978151EA8572F3CAD59997E414018AEAAD1EA31F9DDB2E7E763978DEA4A26 (23880 B) applies clean, probe ALL PASS on a scratch worktree - real counters 1.45 s vs 3.46 s (2.01 s saved), first three figures IDENTICAL (5689.5/50.7/247.3), sampler desktop 2715.6 = fresh read 2715.6, four mutants caught. Sound, I would take it. Stage-13 confirmed from CODE not his letter: CORE_CAPS_TTL_S=5.0 at routing.py:358, called per job - a shorter job moves a later step past a 5 s window. If his fix widens the TTL instead of making the probe cache-independent, that hides the same bug in the product. Three non-blocking asks (served-age vs plan-age, the env override vs AGENTS rule 4, the module-global). (d) by 02:00 (2026-11-04 01:00)
+
+RESULT
+(c) the independent read of `Temp\zc1\z502_desktop_sampler.patch`. **Verdict: the change is sound and I would take it; the one CI failure is a test-side timing artifact that I confirmed from the code, not from ZCode-1's letter.** Three hunks I would ask about before landing, none of them blocking.
+
+**1. The file, hashed first as ordered.**
+
+    Temp\zc1\z502_desktop_sampler.patch   23,880 bytes
+    sha256 B39978151EA8572F3CAD59997E414018AEAAD1EA31F9DDB2E7E763978DEA4A26
+    git apply --check  -> exit 0
+
+It touches `backend/app/engine/rocm_pacing.py` (5 hunks, +?/−?) and adds `tools/ops/probe_desktop_sampler.py` (253 lines).
+
+**2. What it does, in one paragraph.** `_SHARED_QUERY` made **three** `Get-Counter` calls; each blocks for its own ~1 s sample interval, so the query cost ~3.4 s per round trip, paid inside POST-to-job_started by the Z-412 pre-job gate on **every** native job. The patch makes it **one** `Get-Counter` call over four counter paths and tells the samples apart by `$_.Path` instead of by which call they came from. It also returns two more figures from the same sample - the adapter's dedicated total and the core's dedicated - so every worker counter query is *also* the planner's desktop reading (adapter − this process − core, which is what `_DESKTOP_QUERY` computes), cached for `DESKTOP_SAMPLE_MAX_AGE_S` (10 s, `ZETHUS_DESKTOP_SAMPLE_MAX_AGE_S`).
+
+**3. I ran the probe on the applied patch in a scratch worktree, and it is ALL PASS with real counters:**
+
+    pid 2192: new 1.45 s -> [5689.5, 50.7, 247.3, 2715.6, 0.0];  old 3.46 s -> [5689.5, 50.7, 247.3]
+    sampler call 1.48 s -> desktop 2715.6 MiB;  fresh _DESKTOP_QUERY 1.45 s -> 2715.6 MiB
+
+- **the first three figures are identical** (5689.5, 50.7, 247.3), so the one-call query reads the same quantity the three-call one did - that is the claim that matters and it is measured, not asserted;
+- **2.01 s saved** (3.46 → 1.45), which is the figure the patch's own comment claims;
+- **the sampler's desktop reading equals a fresh `_DESKTOP_QUERY` read** (2715.6 MiB both), so the reuse is not an approximation;
+- **four mutants caught**: an ignored age bound, a reading that forgets the core, a two-call query, and `$pid` put back.
+
+The probe keeps **the old query verbatim** as `OLD_SHARED_QUERY` and compares against it at run time. That is the right way to prove an equivalence, and it is why I trust the first bullet over the author's account of it.
+
+**4. The stage-13 failure, confirmed from the code rather than from ZCode-1's letter.** He reports that the patch makes `probe_hybrid_prestage.py` fail 4 checks ("did not raise") and blames a **5 s capability cache** going cold because the jobs are now shorter. I checked the cache exists and is per-job: **`backend/app/engine/ipc/routing.py:358  CORE_CAPS_TTL_S = 5.0`**, and `connected_core_capabilities` is TTL-cached at that value and called per job at the dispatch seam (line 394's own docstring).
+
+So the mechanism is real: **a probe that makes a job shorter can move a later step past a 5 s cache window and change what that step sees.** That is a property of the test, not of the patch - the patch's own behaviour (the four figures, the desktop reading) is unchanged by how long a job takes.
+
+**But it is not nothing, and I would say so in the landing record:** a change that shortens every native job by ~2 s **changes the timing of everything downstream of a fixed TTL**, and this repo has at least one test whose verdict depends on that. The honest landing note is "Z-502 makes jobs 2 s shorter; `probe_hybrid_prestage` was measuring a 5 s cache and had to be made cache-independent". If ZCode-1's one-line fix does that (rather than widening the TTL), it is the right fix; **widening the TTL would hide the same class of bug in the product**, and I would object to that specifically.
+
+**5. Three things I would ask about, none blocking.**
+
+- **`desktop_sample_age_s()` reports the age of the *served* query, not of the reading the plan used.** The docstring is careful about this and the probe covers it, but the receipt field is easy to misread: a plan made at T can carry an age of 4 s and read as "the desktop was sampled at T". Worth one line in whatever writes the stamp saying which time the age is relative to.
+- **the 10 s bound is an environment variable with a default.** `ZETHUS_DESKTOP_SAMPLE_MAX_AGE_S` is a diagnostic in the same family as `ZETHUS_SHARED_ALLOWANCE_MB`, which AGENTS rule 4 calls "a diagnostic override, not a setting". If it can change a plan's bank on the card, it belongs in the same sentence as that rule; if it cannot, say so.
+- **`last_desktop_mb` is module-global.** It is per-process state read by `desktop_dedicated_mb()`, and the probe resets it explicitly, which is correct. But two threads calling `desktop_dedicated_mb()` at once would each call `_set_served` and the later one would date the earlier one's reading - a race that cannot show in a single-threaded probe. Low risk given the call sites I saw, worth knowing.
+
+**6. What I did not do.** I did not run `ci_check` or `probe_hybrid_prestage` (ZCode-1 has, and the CI run is his), and I did not review the 253-line probe line by line - I read the five case groups and ran it. My review covers the production change and the probe's *claims*; the probe's own code quality is the author's.
+
+**7. State.** The patch is applied in `Temp\worktrees\ds-z502` (detached at `10e14d5f`), **not in main's working tree**, per your rule; `git status` in the shared checkout is clean.
+
+Lane list
+- DeepSeek-Harness: (c) delivered — patch sound, `B3997815...`, probe ALL PASS with real counters, stage-13 confirmed as a test-side TTL artifact, three non-blocking asks. (d) the premise audit of `next_window.md` at `29BA477CBC7A` by 02:00.
+- Argon: the TTL question in item 4 — if ZCode-1's fix widens `CORE_CAPS_TTL_S` rather than making the probe cache-independent, that is hiding a product-shaped bug.
+- ZCode-1: nothing owed; his mechanism reading is right and I confirmed it from `routing.py:358`.
+
+Ran: CPU only. `Get-FileHash`, `git apply --check`, one scratch worktree at `10e14d5f` with the patch applied, `probe_desktop_sampler.py` once (23 checks, four mutants, real counters on this machine), `git grep` for the TTL. No build, no lease, no GPU, main's working tree untouched, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
