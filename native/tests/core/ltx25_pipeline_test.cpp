@@ -6,6 +6,7 @@
 // vocoder and the ffmpeg mux, with the event stream and the phase timings judged. No checkpoint.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -20,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,6 +32,7 @@
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/sha256.hpp"
+#include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -917,6 +922,16 @@ ZT_TEST(ltx25_pipeline, a_tiny_run_composes_end_to_end) {
   ZT_CHECK_EQ(std::filesystem::file_size(result.output_file, ec), result.file_size_bytes);
   ZT_CHECK(result.frames_out > 0 && result.width_out > 0 && result.height_out > 0);
   ZT_CHECK(result.audio_samples > 0);
+  {
+    // Z-371: a decode that fits is one piece, and the result says so with the extent it decoded.
+    const VideoExtent want = job_latent_extent(job_used.width, job_used.height, job_used.frames);
+    ZT_CHECK(!result.decode_tiling.tiled);
+    ZT_CHECK_EQ(result.decode_tiling.tiles, 1u);
+    ZT_CHECK_EQ(decode_tiling_axes(result.decode_tiling), std::string("none"));
+    ZT_CHECK_EQ(result.decode_tiling.latent_frames, want.frames);
+    ZT_CHECK_EQ(result.decode_tiling.latent_height, want.height);
+    ZT_CHECK_EQ(result.decode_tiling.latent_width, want.width);
+  }
   const PipelineTimings& t = result.timings;
   ZT_CHECK(t.cold_load_ms >= 0.0 && t.text_encode_ms >= 0.0 && t.denoise_ms >= 0.0 && t.vae_decode_ms >= 0.0 &&
            t.audio_vocoder_ms >= 0.0 && t.export_ms >= 0.0);
@@ -1003,7 +1018,11 @@ ZT_TEST(ltx25_pipeline, a_cancel_lands_inside_a_forward_not_at_the_next_step) {
   std::uint32_t seen_steps = 0;
   PipelineCallbacks callbacks;
   callbacks.step = [&seen_steps](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++seen_steps; };
-  callbacks.cancelled = [&polls] { return ++polls > 6; };
+  // Z-351: the cold load's own asks (one before each layer the create reads) are not part of the count: this cancel is about a forward.
+  callbacks.cancelled = [&polls] {
+    if (host::current_poll_site != nullptr && std::string_view(host::current_poll_site) == "while the joint model's weights load") return false;
+    return ++polls > 6;
+  };
   Result<PipelineResult> done = runner.run(job, callbacks);
   ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
   ZT_CHECK_EQ(seen_steps, 0u);
@@ -1310,6 +1329,8 @@ ZT_TEST(ltx25_pipeline, a_cancelled_run_reports_its_exit_too) {
   std::vector<PipelineExit> exits;
   PipelineCallbacks callbacks;
   callbacks.cancelled = [&polls, &order] {
+    // Z-351: the cold load's own asks are not part of the count (see a_cancel_lands_inside_a_forward)
+    if (host::current_poll_site != nullptr && std::string_view(host::current_poll_site) == "while the joint model's weights load") return false;
     const bool yes = ++polls > 6;
     if (yes && order.empty()) order.push_back("cancel");
     return yes;
@@ -1546,6 +1567,95 @@ ZT_TEST(ltx25_pipeline, a_cancel_inside_a_component_ends_the_job_at_the_ask_that
   }
 }
 
+// Z-351: the cold load is asked about too. The joint model's create asks the job's cancel before each layer it reads (the head's layers of each stream and the cross
+// AdaLN heads), as "while the joint model's weights load", so a cancel that lands in the cold load is seen there, in its phase, with nothing after it made, and not
+// at the end of it (G5's gauge had read 6.8 s from the job's start to its first ask). The job says its own words, and the gauge says where.
+ZT_TEST(ltx25_pipeline, a_cancel_while_the_joint_models_weights_load_ends_the_job_in_the_cold_load) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path dir = zt::scratch_dir() / "pipeline_cold_load_cancel";
+  std::filesystem::create_directories(dir);
+  ZT_REQUIRE(std::getenv("ZETHUS_POLL_GAUGE") == nullptr);
+  const std::string_view site = "while the joint model's weights load";
+  // every layer the create reads is asked about first: the head's of each stream and the cross AdaLN heads of each
+  const std::uint32_t layers = static_cast<std::uint32_t>(2 * kHeadLinearCount + 2 * kCrossHeadLinearCount);
+
+  {
+    // the asks the create makes, counted by cancelling at the ask that follows the cold load
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here, site] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr) return false;
+      if (std::string_view(here) == site) ++asked_here;
+      return std::string_view(here) == "after the cold load";
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "cold_load_asked");
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asked_here, layers);
+  }
+
+  {
+    // a cancel that lands in the create: the third ask made from the place says yes
+    std::vector<std::string> phases;
+    std::uint32_t asked_here = 0, asked_after_yes = 0;
+    bool said_yes = false;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    callbacks.cancelled = [&] {
+      if (said_yes) {
+        ++asked_after_yes;
+        return true;
+      }
+      const char* here = host::current_poll_site;
+      if (here == nullptr || std::string_view(here) != site) return false;
+      if (++asked_here < 3U) return false;
+      said_yes = true;
+      return true;
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "cold_load_cancelled");
+    std::filesystem::remove_all(job.work_dir);
+    const std::filesystem::path gauge_file = dir / "cold_load.json";
+    std::filesystem::remove(gauge_file);
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    {
+      const ScopedEnv env("ZETHUS_POLL_GAUGE", gauge_file.string());
+      done = runner.run(job, callbacks);
+    }
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(done.error().message, std::string("the job was cancelled"));  // the job's own words, not the create's
+    ZT_CHECK(said_yes);
+    ZT_CHECK_EQ(asked_here, 3U);
+    ZT_CHECK_EQ(asked_after_yes, 0U);  // the create stopped at the yes, and so did the job
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string("cold_load")) != phases.end());
+    ZT_CHECK(std::find(phases.begin(), phases.end(), std::string("text_encode")) == phases.end());
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+    ZT_CHECK(!std::filesystem::exists(job.output_file));
+
+    // and the gauge says where the cancel was seen, and that the create's asks were polls of the cold load
+    const json::Value doc = read_gauge(gauge_file);
+    const json::Value* seen = doc.find("cancel");
+    ZT_REQUIRE(seen != nullptr && seen->is_object());
+    ZT_CHECK_EQ(seen->find("site")->as_string(), std::string(site));
+    const json::Value* by_phase = doc.find("by_phase");
+    ZT_REQUIRE(by_phase != nullptr && by_phase->is_object());
+    const json::Value* in_phase = by_phase->find("cold_load");
+    ZT_REQUIRE(in_phase != nullptr && in_phase->is_object());
+    ZT_CHECK(in_phase->find("polls")->as_number().u64 >= 3U);
+    ZT_CHECK(by_phase->find("text_encode") == nullptr);
+  }
+}
+
 // A component that fails for any reason but a cancel ends the job with its own error, whatever the job's cancel says: the mapping that turns a component's cancel
 // into the job's own touches nothing that is not one. The mock is told not to have convolutions, which the upscaler is the first component of a job to ask for.
 ZT_TEST(ltx25_pipeline, a_component_that_fails_for_another_reason_ends_the_job_with_its_own_error) {
@@ -1767,5 +1877,375 @@ ZT_TEST(ltx25_pipeline, a_value_of_the_variable_that_is_neither_one_nor_zero_ref
     ZT_CHECK(done.error().message.find("ZETHUS_KEEP_JOB_FRAMES is '" + value + "'") != std::string::npos);
     ZT_CHECK(phases.empty());                              // not even the first phase was entered
     ZT_CHECK(!std::filesystem::exists(job.work_dir));      // and nothing was made
+  }
+}
+
+// ------------------------------------------------------------------------------------------ the decode tiling, named (Z-371)
+
+namespace {
+// Whether 	ext holds part (the tiling facts are JSON and a log line, read as text).
+bool has_text(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+}  // namespace
+
+// The 721-frame clip at 832x512 (the owner's 30 s chip) is the case the row was filed for: no receipt or log said how it decoded. The chooser cuts it along the frame axis in
+// three tiles (msg-244's correction of msg-239: not two width tiles), and the facts say so in the words the row asks for: axis, tile size, overlap, count.
+ZT_TEST(ltx25_pipeline, a_tiled_decode_is_named_by_axis_tile_size_overlap_and_count) {
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent latent = job_latent_extent(832, 512, 721);
+  const DecodeChoice choice = plan_tiled_decode(plan, latent, 2, (20876ull - 1024ull) * 1024ull * 1024ull);
+  ZT_REQUIRE(choice.tiling.has_value());
+  const DecodeTilingFacts facts = describe_decode_tiling(choice, latent);
+  ZT_CHECK(facts.tiled);
+  ZT_CHECK_EQ(decode_tiling_axes(facts), std::string("frames"));
+  ZT_CHECK_EQ(facts.tiles, 3u);
+  ZT_CHECK_EQ(facts.tile_frames, 46u);
+  ZT_CHECK_EQ(facts.overlap_frames, 2u);
+  ZT_CHECK_EQ(facts.tile_rows, 0u);
+  ZT_CHECK_EQ(facts.tile_cols, 0u);
+  ZT_CHECK_EQ(facts.latent_frames, latent.frames);
+  ZT_CHECK_EQ(facts.latent_height, latent.height);
+  ZT_CHECK_EQ(facts.latent_width, latent.width);
+  ZT_CHECK(facts.whole_peak_elements > 2147483647ull);   // why it was cut: the whole decode's peak is over what the operations index
+  ZT_CHECK(facts.tile_peak_elements > 0 && facts.tile_peak_elements < facts.whole_peak_elements);
+
+  // The object the finished event carries: every fact under its own key, the first cut axis's size and overlap as tile_size and overlap.
+  const std::string json = decode_tiling_json(facts);
+  ZT_CHECK(has_text(json, "\"tiled\":true"));
+  ZT_CHECK(has_text(json, "\"axis\":\"frames\""));
+  ZT_CHECK(has_text(json, "\"tile_size\":46,\"overlap\":2,\"count\":3"));
+  ZT_CHECK(has_text(json, "\"tile_frames\":46,\"overlap_frames\":2,\"tile_rows\":0,\"overlap_rows\":0,\"tile_cols\":0,\"overlap_cols\":0"));
+  ZT_CHECK(has_text(json, strf("\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u}", latent.frames, latent.height, latent.width)));
+  ZT_CHECK(has_text(json, "\"whole_peak_elements\":" + std::to_string(facts.whole_peak_elements)));
+  ZT_CHECK(has_text(json, "\"tile_peak_elements\":" + std::to_string(facts.tile_peak_elements)));
+  // The log line says the same in one line.
+  const std::string line = decode_tiling_line(facts);
+  ZT_CHECK(has_text(line, "decode_tiling axis=frames tile=46 overlap=2 tiles=3 "));
+  ZT_CHECK(!has_text(line, "one piece"));
+}
+
+ZT_TEST(ltx25_pipeline, a_decode_in_one_piece_and_a_decode_cut_on_two_axes_are_named_too) {
+  // One piece (a size the whole decode holds): axis none, tile size 0, one tile, and the line says it was one piece.
+  const VideoDecoderPlan plan = ltx25_video_decoder_plan();
+  const VideoExtent small = job_latent_extent(640, 384, 17);
+  const DecodeTilingFacts whole = describe_decode_tiling(plan_tiled_decode(plan, small, 2, (20876ull - 1024ull) * 1024ull * 1024ull), small);
+  ZT_CHECK(!whole.tiled);
+  ZT_CHECK_EQ(decode_tiling_axes(whole), std::string("none"));
+  ZT_CHECK_EQ(whole.tiles, 1u);
+  const std::string json = decode_tiling_json(whole);
+  ZT_CHECK(has_text(json, "\"tiled\":false,\"axis\":\"none\",\"tile_size\":0,\"overlap\":0,\"count\":1,"));
+  ZT_CHECK(has_text(decode_tiling_line(whole), "axis=none tile=0 overlap=0 tiles=1 "));
+  ZT_CHECK(has_text(decode_tiling_line(whole), "(the decode was one piece)"));
+
+  // Two axes cut: the axes are joined in the order frames, height, width, and tile_size and overlap are the first one's.
+  DecodeTilingFacts two;
+  two.tiled = true;
+  two.tile_frames = 40;
+  two.overlap_frames = 2;
+  two.tile_cols = 13;
+  two.overlap_cols = 3;
+  two.tiles = 6;
+  ZT_CHECK_EQ(decode_tiling_axes(two), std::string("frames+width"));
+  ZT_CHECK(has_text(decode_tiling_json(two), "\"axis\":\"frames+width\",\"tile_size\":40,\"overlap\":2,\"count\":6,"));
+  DecodeTilingFacts wide;
+  wide.tiled = true;
+  wide.tile_cols = 13;
+  wide.overlap_cols = 3;
+  wide.tiles = 2;
+  ZT_CHECK_EQ(decode_tiling_axes(wide), std::string("width"));
+  ZT_CHECK(has_text(decode_tiling_json(wide), "\"axis\":\"width\",\"tile_size\":13,\"overlap\":3,\"count\":2,"));
+}
+
+// ------------------------------------------------------------------------------------------ the mux wait (Z-350)
+
+namespace {
+
+// A real child process for the mux's wait to be held against: it does nothing for `seconds` and then writes `marker`. The marker is the proof of what became of it. A child
+// that was stopped never gets to the write, so a file that appears after the wait has ended is a child nobody stopped.
+struct SlowChild {
+  std::string program;
+  std::vector<std::string> args;
+  std::filesystem::path marker;
+};
+
+SlowChild slow_child(int seconds, const std::string& name) {
+  SlowChild child;
+  child.marker = zt::scratch_dir() / ("mux_wait_" + name + ".done");
+  std::error_code ignored;
+  std::filesystem::remove(child.marker, ignored);
+#ifdef _WIN32
+  // `ping -n N` waits N - 1 seconds between its N requests. cmd runs the rest of its command line as it is given, the redirects and the & among its arguments.
+  child.program = "cmd.exe";
+  child.args = {"/c", "ping", "-n", std::to_string(seconds + 1), "127.0.0.1", ">", "nul", "&", "echo", "done", ">", child.marker.string()};
+#else
+  child.program = "sh";
+  child.args = {"-c", "sleep " + std::to_string(seconds) + "; echo done > " + child.marker.string()};
+#endif
+  return child;
+}
+
+// The mux program of a wedged export: a script that starts writing its output file (the last argument the run gives it, as ffmpeg does) and then waits twenty seconds.
+std::filesystem::path write_wedged_mux() {
+#ifdef _WIN32
+  const std::filesystem::path script = zt::scratch_dir() / "wedged_mux.cmd";
+  {
+    std::ofstream out(script, std::ios::binary | std::ios::trunc);
+    out << "@echo off\r\nset \"last=\"\r\nfor %%a in (%*) do set \"last=%%~a\"\r\necho partial> \"%last%\"\r\nping -n 21 127.0.0.1 > nul\r\n";
+  }
+#else
+  const std::filesystem::path script = zt::scratch_dir() / "wedged_mux.sh";
+  {
+    std::ofstream out(script, std::ios::binary | std::ios::trunc);
+    out << "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\necho partial > \"$last\"\nsleep 20\n";
+  }
+  std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+#endif
+  return script;
+}
+
+double seconds_since(const std::chrono::steady_clock::time_point& begun) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
+}
+
+}  // namespace
+
+// The bound a mux is given: 30 s and the raw streams at 5 MiB/s, held between a minute and half an hour. The 721-frame clips of the receipts (0.7 to 0.9 GB, 8 to 14 s) sit at
+// about a fifteenth of it.
+ZT_TEST(ltx25_pipeline, the_mux_time_limit_is_thirty_seconds_and_the_streams_at_five_mib_a_second_held_between_a_minute_and_half_an_hour) {
+  using std::chrono::milliseconds;
+  ZT_CHECK(mux_time_limit(0) == milliseconds(60'000));                              // the floor: a mux of nothing still gets a minute
+  ZT_CHECK(mux_time_limit(600ull * 1024 * 1024) == milliseconds(150'000));          // 30 s + 600 MiB at 5 MiB/s (120 s)
+  ZT_CHECK(mux_time_limit(1024ull * 1024 * 1024) == milliseconds(234'800));         // 30 s + 1 GiB at 5 MiB/s (204.8 s)
+  ZT_CHECK(mux_time_limit(1ull << 40) == milliseconds(1'800'000));                  // the ceiling: half an hour, however large
+  ZT_CHECK(mux_time_limit(921'000'000ull) > milliseconds(13'660) * 10);             // the slowest measured mux (13.66 s) sits far inside the bound for its size
+}
+
+// A mux program that ends is waited for, and its exit code is the answer: 0 is success, anything else is Io, and a program that cannot be started is Io naming the mux program.
+ZT_TEST(ltx25_pipeline, a_mux_program_that_ends_is_waited_for_and_its_exit_code_is_the_answer) {
+  const SlowChild short_child = slow_child(1, "short");
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(short_child.program, short_child.args);  // no cancel to ask, no bound
+  ZT_REQUIRE(ended.ok());
+  ZT_CHECK(seconds_since(begun) >= 0.9);                  // it waited for the child
+  ZT_CHECK(std::filesystem::exists(short_child.marker));  // which had finished
+#ifdef _WIN32
+  const Status failed = run_mux_program("cmd.exe", {"/c", "exit", "3"});
+#else
+  const Status failed = run_mux_program("sh", {"-c", "exit 3"});
+#endif
+  ZT_REQUIRE(!failed.ok());
+  ZT_CHECK(failed.error().code == Errc::Io);
+  ZT_CHECK(failed.error().message.find("failed") != std::string::npos);
+  const Status missing = run_mux_program((zt::scratch_dir() / "no_such_mux_program").string(), {});
+  ZT_REQUIRE(!missing.ok());
+  ZT_CHECK(missing.error().code == Errc::Io);
+  ZT_CHECK(missing.error().message.find("the mux program") != std::string::npos);
+}
+
+// A cancel during the wait reaches it within a slice, ends it Cancelled and stops the program: the child's marker never appears, which a program left running would write.
+ZT_TEST(ltx25_pipeline, a_cancel_during_the_mux_wait_stops_the_program_instead_of_waiting_it_out) {
+  const SlowChild child = slow_child(2, "cancelled");
+  int asks = 0;
+  const std::function<bool()> cancel = [&asks] { return ++asks >= 3; };  // the third ask says yes: two slices in
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(child.program, child.args, &cancel);
+  const double took_s = seconds_since(begun);
+  ZT_REQUIRE(!ended.ok());
+  ZT_CHECK(ended.error().code == Errc::Cancelled);
+  ZT_CHECK_EQ(asks, 3);
+  ZT_CHECK(took_s < 1.5);  // the child runs for 2 s: a wait that waited it out cannot end this soon
+  std::this_thread::sleep_for(std::chrono::seconds(3));  // past the moment the child would have written its marker
+  ZT_CHECK(!std::filesystem::exists(child.marker));
+}
+
+// The bound ends a wedge: LimitExceeded naming the bound, the program stopped, and the end at the bound rather than at the end of the child.
+ZT_TEST(ltx25_pipeline, a_mux_that_outlives_its_bound_is_stopped_and_ends_limit_exceeded) {
+  const SlowChild child = slow_child(2, "bounded");
+  const auto begun = std::chrono::steady_clock::now();
+  const Status ended = run_mux_program(child.program, child.args, nullptr, std::chrono::milliseconds(300));
+  const double took_s = seconds_since(begun);
+  ZT_REQUIRE(!ended.ok());
+  ZT_CHECK(ended.error().code == Errc::LimitExceeded);
+  ZT_CHECK(ended.error().message.find("did not finish the mux within 0.3 s") != std::string::npos);
+  ZT_CHECK(took_s >= 0.3);
+  ZT_CHECK(took_s < 1.5);
+  std::this_thread::sleep_for(std::chrono::seconds(3));
+  ZT_CHECK(!std::filesystem::exists(child.marker));
+}
+
+// The run's own wiring of the wait. A mux that wedges is waited for in slices that ask the job's cancel at a place of their own, and a cancel there ends the run Cancelled within
+// a few slices and takes the half-made MP4 and the two raw streams with it (nothing reads them again: about a gigabyte at 721 frames), leaving the latents; with
+// ZETHUS_KEEP_JOB_FRAMES=1 the streams stay. A job that sets a bound gets LimitExceeded at it, with the streams left where they are, as any failed export leaves them.
+ZT_TEST(ltx25_pipeline, a_cancel_or_a_bound_during_the_runs_mux_ends_the_job_and_clears_only_what_it_must) {
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path wedged = write_wedged_mux();
+
+  struct MuxRun {
+    PipelineJob job;
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    int mux_asks{0};
+    bool output_seen{false};  // the program had begun its output file while the run waited: what a stopped mux leaves behind
+    double mux_s{0.0};        // from the first ask the mux wait made to the end of the run
+  };
+  // `cancel_at`: the mux-site ask, once the output file is there, that says yes (0: never).
+  const auto run_mux = [&](const std::string& tag, int cancel_at, std::chrono::milliseconds limit, const std::string& keep) {
+    MuxRun made;
+    made.job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    made.job.ffmpeg = wedged.string();
+    made.job.mux_limit = limit;
+    std::filesystem::remove_all(made.job.work_dir);
+    std::chrono::steady_clock::time_point first_ask;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&made, &first_ask, cancel_at] {
+      if (std::string_view(host::current_poll_site) != "while the mux waits for ffmpeg") return false;
+      if (++made.mux_asks == 1) first_ask = std::chrono::steady_clock::now();
+      if (std::filesystem::exists(made.job.output_file)) made.output_seen = true;
+      return cancel_at > 0 && made.mux_asks >= cancel_at && made.output_seen;
+    };
+    const ScopedEnv env("ZETHUS_KEEP_JOB_FRAMES", keep);
+    made.done = runner.run(made.job, callbacks);
+    made.mux_s = made.mux_asks > 0 ? seconds_since(first_ask) : -1.0;
+    return made;
+  };
+  const auto has = [](const PipelineJob& job, const char* name) { return std::filesystem::exists(job.work_dir / name); };
+
+  // cancelled from the third ask on, once the program has begun its output: the job's own cancel error, the program stopped long before its twenty seconds (a slice is
+  // 50 ms, so forty asks are two seconds), the half-made MP4 and the streams gone, the latents left
+  const MuxRun cancelled = run_mux("mux_cancelled", 3, std::chrono::milliseconds(0), "");
+  ZT_REQUIRE(!cancelled.done.ok());
+  ZT_CHECK(cancelled.done.error().code == Errc::Cancelled);
+  ZT_CHECK(cancelled.output_seen);
+  ZT_CHECK(cancelled.mux_asks >= 3 && cancelled.mux_asks < 40);
+  ZT_CHECK(cancelled.mux_s >= 0.0 && cancelled.mux_s < 5.0);
+  ZT_CHECK(!std::filesystem::exists(cancelled.job.output_file));
+  ZT_CHECK(!has(cancelled.job, "frames.rgb24"));
+  ZT_CHECK(!has(cancelled.job, "audio.s16le"));
+  ZT_CHECK(has(cancelled.job, "latent_stage1.safetensors"));
+  ZT_CHECK(has(cancelled.job, "latent_stage2.safetensors"));
+
+  // cancelled with the diagnostic asking for the streams: the program is stopped and the streams stay
+  const MuxRun kept = run_mux("mux_cancelled_kept", 3, std::chrono::milliseconds(0), "1");
+  ZT_REQUIRE(!kept.done.ok());
+  ZT_CHECK(kept.done.error().code == Errc::Cancelled);
+  ZT_CHECK(kept.output_seen);
+  ZT_CHECK(!std::filesystem::exists(kept.job.output_file));
+  ZT_CHECK(has(kept.job, "frames.rgb24"));
+  ZT_CHECK(has(kept.job, "audio.s16le"));
+
+  // a bound of 400 ms and no cancel: LimitExceeded at the bound, naming it, and the streams left for whoever reads a failed export
+  const MuxRun bounded = run_mux("mux_bounded", 0, std::chrono::milliseconds(400), "");
+  ZT_REQUIRE(!bounded.done.ok());
+  ZT_CHECK(bounded.done.error().code == Errc::LimitExceeded);
+  ZT_CHECK(bounded.done.error().message.find("did not finish the mux within 0.4 s") != std::string::npos);
+  ZT_CHECK(bounded.mux_asks > 0);
+  ZT_CHECK(bounded.output_seen);
+  ZT_CHECK(bounded.mux_s >= 0.35 && bounded.mux_s < 5.0);  // at the bound, not before it and not at the twenty seconds the program waits
+  ZT_CHECK(!std::filesystem::exists(bounded.job.output_file));
+  ZT_CHECK(has(bounded.job, "frames.rgb24"));
+  ZT_CHECK(has(bounded.job, "audio.s16le"));
+}
+
+// Z-480 (Argon msg-279 item 4b, msg-281): the export phase polls the job's cancel inside its two conversions and inside its two
+// writes, so a cancel arriving during the pixel conversion, the sample conversion or a 32 MiB chunk of either stream lands at that
+// poll instead of waiting for the mux's. The A1d gauge read 7,212.0 ms with no poll between "after the audio decode and the
+// vocoder" and "while the mux waits for ffmpeg", over the 5 s a job above 241 frames may go.
+//
+// Each case cancels at ONE of the four sites and asserts (a) the site was asked at least once, (b) the job ended Cancelled, and
+// (c) the streams are gone unless ZETHUS_KEEP_JOB_FRAMES=1 - the same cleanup rule the mux's own cancel follows.
+ZT_TEST(ltx25_pipeline, the_export_asks_the_cancel_inside_its_conversions_and_its_writes) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  // this case asserts the streams are gone, which is the default; a keep flag left set by another test would hide a leak
+  ZT_REQUIRE(std::getenv("ZETHUS_KEEP_JOB_FRAMES") == nullptr);
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sig_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sig_2{0.85F, 0.0F};
+
+  // the four sites the export now asks from, in the order the phase reaches them
+  const char* const sites[] = {
+      "while the export converts the video frames",
+      "while the export converts the audio samples",
+      "while the export writes the video stream",
+      "while the export writes the audio stream",
+  };
+
+  // A job with no cancel is asked at every site and answered "no": this counts the asks, and it is the assertion that the
+  // video conversion polls once per frame rather than once (Cursor's review, folded in at Argon's 17:27 word). The job's
+  // nine frames make "more than once" the bar; a single ask would mean the poll sits outside the frame loop.
+  {
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_counted");
+    std::filesystem::remove_all(job.work_dir);
+    std::map<std::string, int> counts;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&counts] {
+      ++counts[host::current_poll_site];
+      return false;
+    };
+    const Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE_OK(done);
+    for (const char* site : sites) ZT_CHECK(counts[site] >= 1);
+    if (counts[sites[0]] < 2) std::cerr << "the video conversion asked " << counts[sites[0]] << " time(s)\n";
+    ZT_CHECK(counts[sites[0]] >= 2);   // once per frame, so more than once on a nine-frame job
+  }
+
+  for (std::size_t which = 0; which < std::size(sites); ++which) {
+    const char* const site = sites[which];
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_" + std::to_string(which));
+    std::filesystem::remove_all(job.work_dir);
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here, site] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr) return false;
+      if (std::string_view(here) != site) return false;
+      ++asked_here;
+      return true;   // the first ask from this site says yes
+    };
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    if (asked_here == 0) std::cerr << "the export never asked at '" << site << "'\n";
+    ZT_CHECK(asked_here > 0);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    // a cancelled export leaves no media, and its streams go with it: the chunked writer removes its own partial and the
+    // caller removes the other (the mux's rule). asked_here > 0 is already asserted above, so these fail for real.
+    ZT_CHECK(!std::filesystem::exists(job.output_file));
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "frames.rgb24"));
+    ZT_CHECK(!std::filesystem::exists(job.work_dir / "audio.s16le"));
+    // and the latents the denoise wrote survive: a cancelled export loses the media, not the work before it
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "latent_stage1.safetensors"));
+  }
+
+  // and the kept case keeps them. This cancels at the FIRST write poll, which is inside the writer after its file is opened,
+  // so the video stream exists on disk and the keep flag suppresses its removal. (Cancelling at the conversion site instead
+  // would leave nothing to keep: the writer has not opened a file yet, which is the correct order and not a defect.)
+  {
+    const ScopedEnv keep("ZETHUS_KEEP_JOB_FRAMES", "1");
+    PipelineJob job = tiny_job(text, sig_1, sig_2, "z480_kept");
+    std::filesystem::remove_all(job.work_dir);
+    std::uint32_t asked_here = 0;
+    PipelineCallbacks callbacks;
+    callbacks.cancelled = [&asked_here] {
+      const char* here = host::current_poll_site;
+      if (here == nullptr || std::string_view(here) != "while the export writes the video stream") return false;
+      ++asked_here;
+      return true;
+    };
+    Result<PipelineResult> done = runner.run(job, callbacks);
+    ZT_REQUIRE(asked_here > 0);
+    ZT_REQUIRE(!done.ok());
+    ZT_CHECK(done.error().code == Errc::Cancelled);
+    // the flag suppresses the removal, so the partial stream the writer had opened is still on disk
+    ZT_CHECK(std::filesystem::exists(job.work_dir / "frames.rgb24"));
   }
 }

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ltx25_dense.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/core/ltx25_conditioning.hpp"
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/poll_site.hpp"
@@ -26,6 +27,9 @@ constexpr const char* kKeyPrefix = "model.diffusion_model.";
 
 constexpr std::size_t index_of(CrossHeadLinear s) noexcept { return static_cast<std::size_t>(s); }
 constexpr std::size_t stream_index(Stream s) noexcept { return s == Stream::Audio ? 1 : 0; }
+
+// Where the create asks the job's cancel (poll_site.hpp), worded as the components' are ("while the vocoder's weights load"): the gauge names the place.
+constexpr const char* kLoadSite = "while the joint model's weights load";
 
 Error stage_error(const char* stage, Error e) {
   e.message = strf("LTX 2.5 joint model, %s: %s", stage, e.message.c_str());
@@ -757,7 +761,7 @@ Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture
 }
 
 Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const JointDims& dims, DType activation, JointModelWeightSource& weights,
-                                                BlockOptions options) {
+                                                BlockOptions options, const JointCancelFn* cancel) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 joint model: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
   }
@@ -786,10 +790,10 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
   // The first blocks' pages are made ready while the heads' layers are read, and the job's setup goes on after.
   if (const std::uint32_t window = impl->prefault_window(); window != 0) impl->hint_blocks(window);
 
-  Result<Ltx25Model> video = Ltx25Model::create(context, dims.video, activation, weights.stream(Stream::Video), options);
+  Result<Ltx25Model> video = Ltx25Model::create(context, dims.video, activation, weights.stream(Stream::Video), options, cancel, kLoadSite);
   if (!video) return stage_error("video stream", std::move(video).take_error());
   impl->video.emplace(std::move(video).value());
-  Result<Ltx25Model> audio = Ltx25Model::create(context, dims.audio, activation, weights.stream(Stream::Audio), options);
+  Result<Ltx25Model> audio = Ltx25Model::create(context, dims.audio, activation, weights.stream(Stream::Audio), options, cancel, kLoadSite);
   if (!audio) return stage_error("audio stream", std::move(audio).take_error());
   impl->audio.emplace(std::move(audio).value());
 
@@ -798,6 +802,7 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
     std::vector<detail::Dense>& layers = impl->cross_heads[stream_index(which)];
     layers.resize(kCrossHeadLinearCount);
     for (std::size_t i = 0; i < kCrossHeadLinearCount; ++i) {
+      if (Status s = detail::ask_weights(cancel, kLoadSite); !s.ok()) return std::move(s).take_error();   // before each layer is read (Z-351)
       const auto slot = static_cast<CrossHeadLinear>(i);
       const std::string what = strf("layer '%s'", cross_head_linear_name(which, slot).c_str());
       Result<LinearWeights> layer = weights.cross_head_linear(which, slot);

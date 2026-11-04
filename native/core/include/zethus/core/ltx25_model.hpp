@@ -38,6 +38,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -212,9 +213,12 @@ struct HeadResult {
 
 class Ltx25Model {
  public:
-  // Reads and uploads the head's layers. `activation` is F32 or BF16. `options` apply to every block.
+  // Reads and uploads the head's layers. `activation` is F32 or BF16. `options` apply to every block. `cancel` (null: nothing to ask) is asked before each
+  // layer is read, as `site` (host::ask_cancel names the place for the poll gauge); a yes ends the create with Errc::Cancelled. The head's layers are the
+  // biggest single tensors of a joint model's create, and without the ask the create was one stretch of the job with no ask in it (Z-351).
   static Result<Ltx25Model> create(host::Context& context, const ModelDims& dims, DType activation, ModelWeightSource& weights,
-                                   BlockOptions options = {});
+                                   BlockOptions options = {}, const std::function<bool()>* cancel = nullptr,
+                                   const char* site = "while the model's weights load");
 
   Ltx25Model(Ltx25Model&&) noexcept;
   Ltx25Model& operator=(Ltx25Model&&) noexcept;
