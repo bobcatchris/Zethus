@@ -296,7 +296,8 @@ def group_g(opts) -> None:
         try:
             live = C.CpuLoadSampler(interval_s=0.5, top=200).start()
             time.sleep(1.2)
-            burners = [subprocess.Popen([sys.executable, "-c", "while True: pass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            base_py = getattr(sys, "_base_executable", sys.executable)
+            burners = [subprocess.Popen([base_py, "-c", "while True: pass"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                        for _ in range(2)]
             live.mark("during_job")
             time.sleep(2.5)
@@ -308,6 +309,11 @@ def group_g(opts) -> None:
                     p.kill()
                     p.wait(timeout=10)
         ids = {p.pid for p in burners}
+        if have_psutil:
+            for p in burners:
+                with contextlib.suppress(Exception):
+                    for child in psutil.Process(p.pid).children(recursive=True):
+                        ids.add(child.pid)
         lw = (lst.get("windows") or {}).get("during_job") or {}
         floor = 0.4 * len(burners) / max(1, lst.get("logical_cpus", 1)) * 100.0
         check("G2 two real burner processes: the machine-wide during-job mean is at least 40 % of what two busy cores add "

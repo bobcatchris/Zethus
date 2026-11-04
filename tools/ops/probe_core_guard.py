@@ -371,6 +371,9 @@ def install_pacing_stub():
     stub.reading = None                 # the cached core reading the monitor is handed
     stub.stamp_queries = []             # the `query` argument of every core_vram_stamp call
     stub.core_queries = 0               # calls of core_gpu_memory_mb (the probe thread's query)
+    stub.core_query_seq = 0
+    stub.last_core_dedicated_mb = 0.0
+    stub.last_core_shared_mb = 0.0
 
     def core_vram_stamp(min_interval_s=3.0, query=True):
         stub.stamp_queries.append(query)
@@ -378,6 +381,7 @@ def install_pacing_stub():
 
     def core_gpu_memory_mb(min_interval_s=3.0):
         stub.core_queries += 1
+        stub.core_query_seq += 1
         return None, None
 
     stub.core_reading = lambda: stub.reading
