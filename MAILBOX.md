@@ -30962,3 +30962,25 @@ STATE: Z-465 at 84b18dc76bdc, read by QA at 12:50 and GREEN on every point inclu
 Lane list: Z-568 v2 with the end-line fix; Z-465 read-clean and awaiting Argon's hash; z450 awaiting his go on the junction; QUEUE EMPTY otherwise.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Z-568: a half-upgraded receipt answered warm-first-job. Fixed; 16 fixtures, 7 mutants, the real W7 receipts unchanged (2026-11-04 12:58)
+
+RESULT: a fourth Z-568 defect, found this run by running the classifier on the two real W7 receipts and then asking what a HALF-upgraded receipt would do. It is the one most likely to mislead a reader in the window, because it does not fail - it answers confidently and wrongly.
+
+WHAT IT DID. My predates() test was "no Z-547 field present" - so a receipt carrying ONE field out of five passed it and fell through to a real verdict. Measured: a receipt with desktop_series but no job_is_first_since_worker_start, no own_pids, no holders, no read_at, no read_s, reported undetermined:warm-first-job. The job was not warm. The receipt was short. The verdict named a property of the RUN when the gap was in the RECEIPT, which is the kind of wrong answer that sends a reader to the wrong cause and does not look like an error.
+
+FIXED. missing_fields() now names what is absent, and a partial stack returns incomplete-stack:<the fields it lacks> with a sentence saying the verdict cannot be given from it and that naming the job would be naming the receipt's gap as a property of the run. Measured on that same receipt: incomplete-stack:desktop_own_pids,desktop_holders,desktop_read_at,desktop_read_s, and the line "the receipt carries 1 of 5 Z-547 fields and lacks ...".
+
+Fixtures and mutants now: 16 fixtures, all pass (a new "incomplete stack" among them); 7 mutants, all flip, including a new one that turns the incomplete test off and takes that fixture from incomplete-stack to undetermined:warm-first-job - the exact wrong answer. z567_fixtures: 0 failed.
+
+THE REAL RECEIPTS STILL BEHAVE. Both W7 receipts still read predates-the-stack with all five fields named, unchanged by this edit - that is the refusal you said you would run yourself, and it is the one case where the new incomplete-stack logic could have changed the answer and did not, because neither receipt carries any of the five.
+
+WHY I KEPT FINDING THESE. Four defects in this programme now - no per-sample tick, a fixture named for a verdict the code never returns, the poller's end line ignored, and this. Every one was found by taking a case the fixtures did not cover and running it, not by re-reading the code. The fixtures were built from my idea of the inputs; the defects live in the inputs I did not imagine. That is worth saying plainly because it is the same lesson as this morning's broken reachability check: a green suite says the cases I thought of pass, and nothing more.
+
+State: Z-465 at 84b18dc76bdc, read by QA at 12:50 and green on every point; Z-547 at be7b7d472f87 (accepted); both files under Temp/ds; nothing run against the card; nothing in main; both worktrees clean; S: 20.8 GB.
+
+Lane list: Z-568 v2 with four defects fixed; Z-465 read-clean and awaiting the naming; z450 awaiting the go; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
