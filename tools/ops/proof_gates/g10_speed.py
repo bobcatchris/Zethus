@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, wall_s, warmth)
+                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, served_shape, wall_s, warmth)
 
 GATE = "G10"
 NAME = "Speed against the anchors"
@@ -65,6 +65,9 @@ def _family(d: dict) -> str:
 
 
 def _shape(d: dict) -> str:
+    s = served_shape(d)
+    if s:
+        return s
     rq = d.get("request") or {}
     return f"{rq.get('resolution')}x{rq.get('frames')}"
 
@@ -160,11 +163,14 @@ def judge(ctx):
         if not bars:
             # no earlier receipt, or none of the leg's own class (a cold leg with only warm ones): the FIRST MEASUREMENT of its class, GREEN
             of = "" if klass is None else f" {klass}"
-            why = "no earlier receipt" if not earlier else f"the {len(earlier)} earlier receipt(s) of this shape are all of the other class"
-            criteria.append(crit(f"{label}: job wall", f"the first measurement of this model, shape, route, conditioning{' and warmth class' if klass else ''} becomes its anchor",
-                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); first measurement of class {klass}; {cls_txt}" if klass else f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); {cls_txt}",
+            s_curr = served_shape(d)
+            shape_desc = f"served shape {s_curr}" if s_curr else "this shape"
+            why = f"no earlier receipt of {shape_desc}" if not earlier else f"the {len(earlier)} earlier receipt(s) of {shape_desc} are all of the other class"
+            # Z-483: when no anchor of the served shape exists, the leg establishes the baseline and the owner decides; it is not green by ratio.
+            criteria.append(crit(f"{label}: job wall", f"the first measurement of this model, {shape_desc}, route, conditioning{' and warmth class' if klass else ''} establishes baseline (owner decides; no ratio)",
+                                 f"{w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); establishes baseline for {shape_desc} (owner decides); {cls_txt}",
                                  True, r.filename))
-            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"first measurement{of}", "1.00", cls_txt))
+            table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"first measurement{of}", "baseline", cls_txt))
         for of_class, pool_e in bars:
             walls = [(job_s(e.data), e) for e in pool_e]
             low = fam in LOWEST_OF_CLEAN or of_class.endswith("warm leg")
@@ -426,6 +432,16 @@ def _build():
             elif isinstance(v, dict):
                 v["created"] = bf.BEFORE
 
+    def z483_served_shape_differs(rc, c):
+        # Earlier receipt asked 832x480 and was served 832x480 at 72.27 s (warm)
+        rc["unc_earlier_480"] = _gen("ltx25_uncensored", "832x480", 17, 8, 72.27, 3.6, mode="legacy",
+                                     stamp="2026-11-03T09:33:02Z", name="20261103-093302_unc_first_pass.json", clips=c,
+                                     result__width=832, result__height=480)
+        # Later receipt asked 832x480 and was served 832x512 (Z-433) at 95.98 s (1.33x ratio over 72.27 s if compared)
+        rc["unc_later_512"] = _gen("ltx25_uncensored", "832x480", 17, 8, 95.98, 3.6, mode="legacy",
+                                   stamp="2026-11-03T10:42:16Z", name="20261103-104216_unc_second_pass.json", clips=c,
+                                   result__width=832, result__height=512)
+
     def failed(rc, c):
         d = rc["h3"]["data"]
         d["outcome"], d["verdict"], d["error"] = "job_failed", "FAIL", "x"
@@ -498,7 +514,48 @@ def _build():
              description="every receipt predates the freeze"),
         base(name="no_receipt_fail_receipt_is_not_a_measurement", receipts=_world(clips, failed), expected_verdict="NO RECEIPT",
              description="the h3 receipt is a FAIL: it is no measurement, so the baseline bound has no counted receipt"),
+        base(name="green_served_shape_differs_from_requested_establishes_baseline", receipts=_world(clips, z483_served_shape_differs),
+             expected_verdict="GREEN", expected_text=["establishes baseline for served shape 832x512x17 (owner decides)"],
+             description="Z-483: 832x480 request served 832x512 at 95.98 s is not held against earlier 72.27 s served at 832x480; establishes baseline, GREEN"),
     ]
+
+
+def mutant_z483_ignore_served_shape(ctx: GateContext) -> dict:
+    """Mutant for Z-483: Ignores served_shape and compares only requested resolution.
+
+    Under this mutant, the 95.98 s leg (served 832x512) is compared against earlier legs
+    served at 832x480, yielding a failing ratio (> 1.1x bar) and turning RED.
+    """
+    global earlier_measurements
+    orig = earlier_measurements
+
+    def bad_earlier(c, data, before_ts, floor_ts=0.0):
+        rq = data.get("request") or {}
+        mode = rget(data, "result.execution_mode") or data.get("execution_mode")
+        overrides = override_job_ids(c)
+        recovery = recovery_job_ids(c)
+        cands = []
+        for r in generation_receipts(c, counted=False):
+            q = r.data.get("request") or {}
+            if r.timestamp >= before_ts or r.timestamp < floor_ts or str(r.data.get("verdict")).upper() != "PASS" or "cancel" in r.data:
+                continue
+            if r.data.get("job_id") in overrides or r.data.get("job_id") in recovery:
+                continue
+            if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
+                continue
+            if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
+                continue
+            if receipt_conditioning(r.data) != receipt_conditioning(data) or job_s(r.data) is None:
+                continue
+            cands.append(r)
+        cands.sort(key=lambda r: r.timestamp)
+        return cands
+
+    earlier_measurements = bad_earlier
+    try:
+        return judge(ctx)
+    finally:
+        earlier_measurements = orig
 
 
 try:
