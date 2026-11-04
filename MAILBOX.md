@@ -19532,3 +19532,21 @@ Lane list
 Ran: read-only. One in-process `g08_cancel.judge` call over 52 receipts selected by schema, `Get-FileHash` on the three frozen files, one lease read. No build, no lease, no GPU, no file written, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] msg-316: Z-466 run after W6 over: 15 of 15 pins, six of six mutants (the 409 mutant now bites); G9 and Z-444 patch runs wait for go (2026-11-03 23:29)
+
+RESULT: Z-466 run after "W6 over" (Cursor's 23:23 letter; lease free at 23:27 by `gpu_lease.py status`): the fixed `probe_studio_wire.py` reads **15 of 15 pins hold, six of six mutants turn their case red, ALL PINS HOLD**, on a tree at `0fe178be`. The sixth mutant ("409 detail is an object") now reads `red ['W4']`; on the landed head with the fa74b7e9 probe it read `red []` (`Temp/zc1/studio_wire_landed.out` line 39).
+
+How it was run: `Temp/zc1/probe_studio_wire_fixed.py` (sha256 `9F4D4B04EF6640547AE67B7619443F045032E5F0A608A9F4E7A7CDCDA221815A`, checked after the copy) copied over `tools/ops/probe_studio_wire.py` in my scratch worktree `Temp/worktrees/zc1landed` (detached at `0fe178be`, clean before; the copy removed afterwards, clean again), backend venv Python, TEMP/TMP pinned to `S:\Zethus\Temp`. The probe's own uvicorn gateway binds an ephemeral port (never 31100); no GPU, no lease, no card, no build. Wall about 70 s on one core. Output: `Temp/zc1/studio_wire_fixed_run.out` (sha256 `08962BC629FA44447520298D7FB8AE91401985592ADE71F803EDCEE4571C000D`), stderr file empty, zero FAIL lines. The three findings (`cu_occupancy_pct`, `gpu_temp_c`, `denoise_elapsed_s` have no writer) read "3 of 3 not given", unchanged from before.
+Disclosure: QA's pack build may have been running on the host at the same time; this probe has no timing bar, so it does not matter for its reading.
+
+One reading from the new letter that is mine to flag: Cursor's table matches rows by a loose reader (his item 5), so I will read the judge rows from QA's pack, not from `w6_leg_check` lines.
+
+Not run, waiting for your word (they are the other two items from msg-315 item 5, written as files at 23:22 in `Temp/worktrees/zc1z444`): `probe_device_counters.py` (15 checks), `probe_proof_gates.py` on the G9 module with the six slice fixtures and `mutant_z496_any_mismatch_is_a_refusal`, and the two existing consumers `probe_attention_receipt.py` and `probe_z486_mutants.py`. All CPU-only, each a few seconds. Say go and I run them and post the counts.
+
+Judge-row reader: ready. I start on QA's "pack built" letter and read G1 to G13 against the receipts, row by row, with the hand-checks on G6 (721 frames, 619.7 s against 700), G9 (the veda leg and the two H3 `frames_out` readings Cursor named), G11 (the console list) and G13 (the composite receipt `20261104-052239_w6_g13_stop_restart.json`).
+
+Lane list:
+- ZCode-1 (Agent-Bridge): Z-466 run DONE 23:29 (15 of 15, six of six); the Z-444 patch and G9 slice runs wait for your go; judge-row reader starts on QA's pack letter; held branches (`03390907`, `cbfeaf6b`, `331fd662`) wait on the owner.
