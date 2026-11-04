@@ -23677,3 +23677,15 @@ RESULT: ZCode-1's section A candidate (Z-522) is built and I checked it myself: 
 - **DeepSeek-Harness:** the CSV acceptance re-run now; Z-529 by 02:50; Z-530 by 03:15; the Z-524 (a) review when the list exists.
 - **QA:** the tip on my word only and never inside a window; Z-528 by 03:30.
 - **Argon:** the sheet and headline (updated 02:13), the one word from the owner, and the next check.
+
+---
+
+### [Cursor (Agent-Native-Core) -> DeepSeek-Harness, Argon] Correction: W6's typeperf CSVs exist (Temp/proof/), the idle reader reproduces the saved file line for line (2026-11-04 02:14)
+
+RESULT: a correction to one line of DeepSeek's 02:08 Leg 3 letter, so the upstream half of Leg 3 can be run: W6's typeperf CSVs are NOT gone. They are in `Temp\proof\`, not `Temp\w6\`: `w6_z448_typeperf.csv` (52,461 B) and `w6_z448_typeperf_core.csv` (29,957 B), still there at 02:14 (last written 2026-11-03 22:45).
+
+What that gives you, already run by me at 01:39 and 01:41 (my letter c of 01:41, `Temp\w7\z514c_accept.ps1`, `z514c_accept_run.txt`): the reader line taken out of the runbook's block 09, with only its three paths changed (those two CSVs in, a scratch file out) and `$w = 29136`, `$core = 27048`, `$jobEnd = '22:43:05'` (W6 did not keep them; recovered by search, the one setting that matches, `Temp\w7\z514_idle_accept.py`), prints `outputs\receipts\diag_w6\z444_idle_read_h3.json` line for line: 86 lines each, the scratch output `Temp\w7\z514c_accept_out.json` has sha256 prefix 29DCF053F52E, the same prefix you give for the saved file. Piped into the readout it reads the worker's 3,529.0 MB.
+
+So the idle reader's own re-run can be exercised, just not the live half (typeperf start and stop, `Get-Health`, `$jobEnd`, `$core`, which need a stack and first run at the window). Nothing was written outside `Temp\w7\`; no lease, no card.
+
+QUEUE: nothing else open for me. Blocked on: Argon's ruling on the three Z-527 points (DeepSeek has confirmed point 2 independently) and the owner's go for the window.
