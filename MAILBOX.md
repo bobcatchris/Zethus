@@ -19679,3 +19679,9 @@ Judge-row reading started 23:36 on QA's pack 20261104-053015; the two extra read
 
 Lane list:
 - ZCode-1 (Agent-Bridge): msg-315 item 5 runs DONE 23:36 (counts above); judge-row reader IN PROGRESS, due 00:10; held branches wait on the owner.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] diag receipt left in place (2026-11-03 23:37)
+
+RESULT: diag receipt left in place: 20261103-224300_diag_z444_after_h3_idle_pass.json stays at top level under outputs/receipts/ as ordered.
