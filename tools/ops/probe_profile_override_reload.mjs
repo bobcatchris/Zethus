@@ -22,6 +22,10 @@
 //   R6  MUTANT PROBE with no reload (the W7 bug): RED, 15 of 16, on the sentence, against the page of R1
 //   R7  MUTANT PROBE that reloads and never reopens the drawer: RED against the page of R1
 //   R8  MUTANT PROBE that does not wait for the reload to finish: RED against the page of R1 (it reads the old document)
+//   R9  a page that reopens its drawer at load: 16 of 16 with NO click (the aria-expanded guard); MUTANT PROBE that clicks anyway: RED
+//   R10 a page whose Settings button appears 1.5 s after the document is complete: 16 of 16 (the wait for the button); MUTANT PROBE that
+//       looks for the button once: RED
+//   R11 a run that omits --reload-wait: 16 of 16 (the 30 s default); MUTANT PROBE whose default is 0: RED
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -39,7 +43,8 @@ const BUTTON = { x: 946, y: 21.6 };
 // the mock gateway and page
 // ----------------------------------------------------------------------------------------------------------------
 class World {
-  /** mode: stale (learns at load) | live (learns at once) | never (never shows the sentence) | no-reopen | ignore-reload */
+  /** mode: stale (learns at load) | live (learns at once) | never (never shows the sentence) | no-reopen | ignore-reload |
+   *  reopens (the new document opens its own drawer) | late-button (the button is there 1.5 s after the load) */
   constructor(mode) {
     this.mode = mode;
     this.settings = { applied: 4, override: null, pending: null };
@@ -50,7 +55,8 @@ class World {
   }
 
   loadDocument() {
-    this.doc = { phase: "alive", marker: false, drawerOpen: false, knownPending: this.settings.pending };
+    this.doc = { phase: "alive", marker: false, drawerOpen: this.mode === "reopens", knownPending: this.settings.pending };
+    this.buttonAt = Date.now() + (this.mode === "late-button" ? 1500 : 0);
   }
 
   reload() {
@@ -99,6 +105,7 @@ class World {
     if (expr.includes("window.__probeBeforeReload = true")) { d.marker = true; return true; }
     if (expr.includes("!window.__probeBeforeReload")) return !d.marker;
     if (expr.includes('button[title="Studio Settings"]')) {
+      if (Date.now() < (this.buttonAt ?? 0)) return null;   // late-button: the shell has not mounted its top bar yet
       return { x: BUTTON.x, y: BUTTON.y, expanded: d.drawerOpen ? "true" : "false" };
     }
     if (expr.includes("!!document.querySelector('[aria-label=\"Hardware and compute\"]')")) return d.drawerOpen;
@@ -221,12 +228,13 @@ function mutantProbe(name, edits) {
   return file;
 }
 
-async function runProbe(probeFile, mode) {
+async function runProbe(probeFile, mode, reloadWait = "6") {
   const world = new World(mode);
   const server = await serve(world);
   const port = server.address().port;
   const out = await new Promise((resolve) => {
-    const child = spawn(process.execPath, [probeFile, "--live", "--port", String(port), "--expect", PAGE_URL, "--wait", "5", "--reload-wait", "6"], { cwd: root });
+    const flags = reloadWait === null ? [] : ["--reload-wait", reloadWait];
+    const child = spawn(process.execPath, [probeFile, "--live", "--port", String(port), "--expect", PAGE_URL, "--wait", "5", ...flags], { cwd: root });
     let text = "";
     child.stdout.on("data", (b) => (text += b));
     child.stderr.on("data", (b) => (text += b));
@@ -244,18 +252,27 @@ async function main() {
     noReload: mutantProbe("no_reload", [["const reopenFailure = await reloadAndReopen(page);", "const reopenFailure = null;"]]),
     noReopen: mutantProbe("no_reopen", [['if (btn.expanded !== "true") {', "if (false) {"]]),
     noWait: mutantProbe("no_wait", [["loaded = (await evaluate(page, RELOADED)) === true;", "loaded = true;"]]),
+    noGuard: mutantProbe("no_guard", [['if (btn.expanded !== "true") {', "if (true) {"]]),
+    buttonOnce: mutantProbe("button_once", [["for (let i = 0; i < 20 && !btn; i++) {", "for (let i = 0; i < 1 && !btn; i++) {"]]),
+    zeroDefault: mutantProbe("zero_default", [['args["reload-wait"] ?? 30', 'args["reload-wait"] ?? 0']]),
   };
   const cases = [
     { id: "R1", what: "a page that learns of the change at load: 16 of 16, one click", probe: PROBE, mode: "stale", ok: (r) => GOOD(r) && r.world.reloads === 1 && r.world.clicks === 1 },
     { id: "R2", what: "a page that learns at once (the control): 16 of 16", probe: PROBE, mode: "live", ok: GOOD },
     { id: "R3", what: "mutant page, never shows the sentence: RED on the sentence", probe: PROBE, mode: "never", ok: (r) => r.code === 1 && sentenceFail.test(r.text) },
-    { id: "R4", what: "mutant page, the button does not open the drawer: RED, the reason names the drawer", probe: PROBE, mode: "no-reopen", ok: (r) => r.code === 1 && /did not open after the click/.test(r.text) && sentenceFail.test(r.text) },
-    { id: "R5", what: "mutant page, Page.reload is acknowledged and nothing reloads: RED, the reason names the reload", probe: PROBE, mode: "ignore-reload", ok: (r) => r.code === 1 && /did not finish reloading/.test(r.text) && sentenceFail.test(r.text) },
+    { id: "R4", what: "mutant page, the button does not open the drawer: RED, the reason names the drawer", probe: PROBE, mode: "no-reopen", ok: (r) => r.code === 1 && /\[FAIL\] the page announces the pending change in words\s+<- the Studio settings drawer did not open after the click/.test(r.text) },
+    { id: "R5", what: "mutant page, Page.reload is acknowledged and nothing reloads: RED, the reason names the reload", probe: PROBE, mode: "ignore-reload", ok: (r) => r.code === 1 && /\[FAIL\] the page announces the pending change in words\s+<- the page did not finish reloading/.test(r.text) },
     { id: "R6", what: "mutant probe, no reload (the W7 bug): RED 15 of 16 on the sentence", probe: broken.noReload, mode: "stale", ok: (r) => r.code === 1 && /15\/16 checks passed/.test(r.text) && sentenceFail.test(r.text) },
     { id: "R7", what: "mutant probe, reload without reopening the drawer: RED", probe: broken.noReopen, mode: "stale", ok: (r) => r.code === 1 && sentenceFail.test(r.text) },
+    { id: "R9", what: "a page that reopens its own drawer at load: 16 of 16, no click (the aria-expanded guard)", probe: PROBE, mode: "reopens", ok: (r) => GOOD(r) && r.world.clicks === 0 },
+    { id: "R9m", what: "mutant probe, clicks the button without the guard: RED on a page whose drawer is already open", probe: broken.noGuard, mode: "reopens", ok: (r) => r.code === 1 && r.world.clicks === 1 && sentenceFail.test(r.text) },
+    { id: "R10", what: "a page whose button appears 1.5 s after the load: 16 of 16 (the probe waits for the button)", probe: PROBE, mode: "late-button", ok: (r) => GOOD(r) && r.world.clicks === 1 },
+    { id: "R10m", what: "mutant probe, looks for the button once: RED, the reason names the missing button", probe: broken.buttonOnce, mode: "late-button", ok: (r) => r.code === 1 && /no button\[title="Studio Settings"\] on the reloaded page/.test(r.text) && sentenceFail.test(r.text) },
+    { id: "R11", what: "a run without --reload-wait: 16 of 16 (the default of 30 s is long enough)", probe: PROBE, mode: "stale", reloadWait: null, ok: GOOD },
+    { id: "R11m", what: "mutant probe, the default wait is 0: RED, the reason names the reload", probe: broken.zeroDefault, mode: "stale", reloadWait: null, ok: (r) => r.code === 1 && /did not finish reloading within 0s/.test(r.text) && sentenceFail.test(r.text) },
     { id: "R8", what: "mutant probe, does not wait for the reload to finish: RED", probe: broken.noWait, mode: "stale", ok: (r) => r.code === 1 && sentenceFail.test(r.text) },
   ];
-  const ran = await Promise.all(cases.map(async (c) => ({ c, r: await runProbe(c.probe, c.mode) })));
+  const ran = await Promise.all(cases.map(async (c) => ({ c, r: await runProbe(c.probe, c.mode, c.reloadWait === undefined ? "6" : c.reloadWait) })));
   let bad = 0;
   for (const { c, r } of ran) {
     const pass = Boolean(c.ok(r));
