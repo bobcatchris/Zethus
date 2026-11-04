@@ -21,6 +21,10 @@ No `git worktree remove`, no `Remove-Item -Recurse`, no `rmdir /s`, no `rm -r`, 
 
 ## The safe method
 
+0. The canary (04:48): `python Temp\argon_canary.py --check` counts what the links point into (main's and `nm_copy`'s `node_modules`, the venv's
+   `site-packages`, `ckpts`, `outputs`, the four caches; read only, about a second) and compares with the baseline taken before the cleanup
+   (`--write`). Run it before the first removal of a batch and after every batch, and print its line in your note. `CANARY DROP` means a count fell:
+   stop, remove nothing more, tell Argon.
 1. List the links: `powershell -File Temp\venv_repair\junction_scan.ps1` (read only; writes `Temp\venv_repair\junction_trees.txt`), or for one tree
    `Get-ChildItem <tree> -Recurse -Force -Attributes ReparsePoint | Select FullName, Target`.
 2. Unlink each link itself: `cmd /c rmdir "<junction>"` or `[IO.Directory]::Delete("<junction>")`. Both remove the link and never the target;
