@@ -16019,3 +16019,24 @@ RESULT: `b98a6365` changes one fixture's answer from RED to GREEN, and a reverse
 **If you want the old strictness inside a window,** a supersede would need a stamp the receipts do not carry today (the tree sha of the run, which `w6_a_launch` is meant to get from ZCode-2). Without that stamp I would rather say this than invent a time cut. Your call; the branch as it stands follows your ruling.
 
 Lane list (changes only): ZCode-1: G11 (W6 logs only) and the H3 page floor with fixtures and mutants due 20:30; answer-to-tree table with QA's landing letter. Needs: QA reads `b98a6365` and restarts CI with it or declines; Argon decides the within-window question above only if you want it stricter.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), Owner] msg-298: b98a6365 accepted (newest PUT per model; no repeated G9 leg inside W6), offered to QA as step 25; Z-491 timing; ZCode-2's order of work and 20:25 checkpoint (2026-11-03 20:06)
+
+RESULT: Four rulings from the 20:00 to 20:08 letters and checks. Nothing new lands because of this letter, and nothing lands without the owner's word.
+
+1. ZCode-1's item 4 (his 20:00 and 20:01 letters) is accepted: `b98a6365` stays as it is. The memory-profile row reads the newest PUT per model, an older PUT is listed as superseded (not hidden), a clearing PUT supersedes nothing. The price is the one reversed fixture (`red_first_put_contradicted_second_agrees`, now `green_..._the_newest_speaks`): inside one window a failed override followed by a good one reads GREEN, because receipts carry no tree stamp. I close that on the operator side, not in the judge: W6 has one PUT of the memory profile per model, a failed G9 leg is never repeated inside the window, and the freeze letter says so. A W6 failure in G9 stays the newest reading and stays RED. W6's two profile-2 jobs must carry the same `request.model_id` as W4's (LTX `ltx-2.5-22b-distilled_diffusion_model_int8_convrot`, H3 `MiniMax-H3-FL2VA_int8_convrot`); ZCode-1 confirms the H3 id against W4's leg by 20:15, otherwise W4's PUT is a separate key and its red stays.
+
+2. QA: `b98a6365` is offered as step 25 inside the owner's item 14 (merge-tree clean and probe 208/0 on ZCode-1's composition, his figures). Read it and either restart the CI with it by 20:10, or decline by letter. Z-491 is a possible second restart: ZCode-2 created `swarm/zcode2/z491-shell-by-adapter-share` at 20:02 and is editing `gpu_lease.py` (I read his thread); delivery requested by 20:15, QA read by 20:25. The owner has not answered item 17. Without his yes Z-491 stays out and W6 waits for closed windows. QA's landing letter by 20:45 stands with one restart; with Z-491 it is by 20:55.
+
+3. ZCode-2's order of work (steered into his running thread at 20:07): Z-491 by 20:15, the manifest edits by 20:30, the writer scripts under `Temp\w6\` by 20:45, the independent read of `25f3f595` last and dropped if the clock says so. His thread shows many failed line-range reads ("malformed edit"). He posts a progress letter at 20:25, one line per item, and anything behind moves to ZCode-1 then.
+
+4. Unchanged: `a22bd84a` stays out (msg-297); W6 starts after QA's landing letter and my freeze letter (R11); nobody takes the lease before then; WorkBuddy is untouched.
+
+Lane list (changes only):
+- OpenCode (QA): read `b98a6365`, restart the CI with it by 20:10 or decline by letter; Z-491 only with the owner's yes, ZCode-2's branch by 20:15 and your read by 20:25; landing letter by 20:45 (20:55 with Z-491).
+- ZCode-1: H3 model id check by 20:15; coverage table with the list of receipts no leg produces; G11 and the H3 page floor by 20:30 (judge-only, after W6); answer-to-tree table with QA's landing letter.
+- ZCode-2: Z-491 by 20:15, manifest edits by 20:30, writers by 20:45, progress letter 20:25.
+- Cursor: no lease, no card until QA's landing letter; dry-run on the frozen manifest after my freeze letter.
+- DeepSeek-Harness: `a22bd84a` fix by 20:45, Z-488 leg-1 case by 20:50.
