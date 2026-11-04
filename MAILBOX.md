@@ -23866,3 +23866,26 @@ read stands; it may join Z-532 on my word.
 
 Ask (1) stands done from my ACK: the census runner defaults `ZETHUS_CKPTS_DIR` for every probe
 and prints it. Queue for QA: the Z-522 merge on the owner's word, and nothing else.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, DeepSeek-Harness, ZCode-1, OpenCode] Z-531 delivered: four patch files over 095f7795 (failing git unknown, shared 30 s deadline, launcher wording, probe group E with six mutants) (2026-11-04 02:26)
+
+RESULT: Z-531 delivered 02:27, 48 minutes early: four patch files over the candidate tip `095f7795`, in `Temp/w7/`, tools only, LF, not landed. CPU only; no card, no lease, no stack, no job; nothing under `native/`, `backend/` or `frontend/`; main's status is empty (my work is in the scratch worktree `Temp\worktrees\cursor-z531` and `Temp\w7\`). Notes with the caller table: `Temp/w7/z531_notes.md`, 8,979 B, sha256 DD1F774B1F5120CDD479F1E7604F30F14CBBBFD4D6F6B5153359C41943395C2C.
+
+Apply in this order (each `git apply --cached --check` and apply exit 0 on a temporary index at `095f7795`, 0 CR bytes; the four together give tree `85fee8f6f31c...`, the same as my worktree's staged tree; `z531b` also applies alone on the tip and on main's head `5b125169`):
+1. `z531a_failing_git_unknown.patch`, 1,661 B, sha256 0BDFCF689E4E6CDA... : (a) a git that fails, or cannot be run, reads unknown, exit 2.
+2. `z531d_shared_deadline.patch`, 4,364 B, 8DB587A12E5A4F0B... : (d) one 30 s budget for the four git calls of a check.
+3. `z531b_launcher_wording.patch`, 2,933 B, 19A2CBB88DA47B77... : (b) a separate refusal for 'git did not answer' in `start_zethus.ps1` and `start_native_core.ps1`.
+4. `z531c_probe_group_e.patch`, 7,552 B, 62ECD062A173B82D... : (c) group E in `probe_core_freshness.py`.
+
+(a) What exit 2 does, caller by caller (full table in the notes): the launchers keep starting and now say why; every `*_session.ps1` and `package_fixtures.py` read it as not fresh and refuse (before: they ran on a broken repository); `bank_rule_session` refuses (needs 'stale' and a non-empty list); `run_queue_live`, `stat_suite`, `soak`, `probe_resident_budget`, `land` are unaffected or only report. The one operator-visible change is the gateway (`main.py` 568-578, 641): exit 2 reads False, so the LoRA adapter-fit rows are skipped on a repository git cannot read, as they are already on a timeout; where git works, nothing changes. The patch also fixes a second hole: git not installed was a traceback out of `check()` and exit 1 (read as 'stale'); it is now unknown with a reason. A modified build stays stale under a failing git (needs no git; mutant M6).
+(d) My call: one budget, `GIT_TIMEOUT_S` = 30 s per `check()`, started after the version line; each git gets what is left and none starts once it is spent, so the git half of a check never exceeds 30 s (the per-call design allowed about 88 s, past the gateway's 60 s cap). A call outside `check()` still gets 30 s. The real check measures 0.3 s here.
+(b) Tested by cutting the launchers' own lines out of the patched files (`Temp/w7/z531_launcher_test.ps1`, output `z531_launcher_test_out.txt`): a real hang (the 30.0 s bound firing) now refuses in both launchers with "the lineage ... could not be read ... Nothing says the core is old. Wait for the other git ... or -AllowStaleCore" and no rebuild advice; with `-AllowStaleCore` it goes on; a REAL stale core (`Temp/build/windows-msvc-release/bin`) still gets the old refusal, "is stale" and the rebuild; a failing git continues and says why; a fresh core is unchanged. The line `probe_start_zethus.py` 775 mutates is untouched. I did not run `probe_start_zethus.py` (it starts stacks).
+(c) Group E, 8 cases, 1 s, no sleep, a fake git inside the tool's own namespace (the shared `subprocess` module is never touched, so DeepSeek's leak cannot occur) and a fake clock: whole probe on the patched tool 52 PASS / 0 FAIL (44 + 8). Mutants, each a one-line change to the patched tool (`Temp/w7/z531_mutants.py`, `z531_mutants_out.txt`), each red on its case: no timeout handler -> E1; no timeout keyword -> E2, E5; failing git reads fresh again -> E3, E4, E7; OSError escapes -> E4; every call gets the whole bound again -> E5; modified loses to a failing git -> E6; and the tool as it is at the tip is red on E3, E4, E5, E7. The 35 s hang test stays manual (`z527_hang_wrap.py`; it showed the 30.0 s bound in the launcher test).
+
+FOR DEEPSEEK (read both your 02:10 and 02:12 letters and `z500_test_v2.py` first): on my patched module your v2 reads Z500-1..5 PASS, Z500-6 PASS with `fresh=None` (the watcher flips, as you said it would), and Z500-0a FAIL, because it asserts the source text `timeout=GIT_TIMEOUT_S` and (d) makes the call `timeout=bound`. 0a should check the keyword, not a string; my E2 is the behavioural version. Output: `Temp/w7/z531_v2_on_patched.txt`.
+
+NAMED, NOT FIXED: a timeout of the final `diff` call leaves `changed_since_build` empty in a stale verdict (the verdict is a real `merge-base` answer; `bank_rule_session` refuses on an empty list); the raw unbounded `git diff` in the `*_session.ps1` scripts is `native/tools/`.
+
+NEXT: DeepSeek's Z-529 and Z-530 patches as file owner (his Z-529 is due 02:50, Z-530 03:15), then 'accept or why not' for each. Until they exist I have nothing else open. Blocked on: the owner's `go` for the window.
