@@ -130,7 +130,22 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
         elif isinstance(trigger, str):
             trig_phase = trigger.partition(":")[0]
         waived = trig_phase in EARLY_TRIGGERS
-        live = bool(pid) and samples >= 1 and (peak >= CORE_CANCEL_FLOOR_MB or waived)
+        # Z-498: the sampler ticks every 5 s, so a short cancelled run can end with one tick (taken before
+        # the weights were on the card: W6's ltx_step2 read 343.8 MB at t 7.6 s and cancelled at step 2) or
+        # none (W6's cold_load). One tick or none cannot show a peak, so the floor is not judged from it.
+        # The run is still proved to be the core's by the core's own status event: the cancel's trigger is
+        # a dict read off the stream (a requested "denoise:2" string is not an observation) whose phase is
+        # in CORE_STATUSES, the vocabulary the worker engine never emits (the wrong-engine abort reads the
+        # same split). Two or more ticks keep the old reading, floor included, so a core that sat under the
+        # floor for a whole run still fails.
+        observed_core_status = isinstance(trigger, dict) and trig_phase in CORE_STATUSES
+        unjudgeable = observed_core_status and samples < 2
+        if unjudgeable and samples == 0:
+            live = waived       # no tick at all: only an early trigger can end before the first one
+        elif unjudgeable:
+            live = bool(pid)    # one tick: the core's pid was read, the floor cannot be
+        else:
+            live = bool(pid) and samples >= 1 and (peak >= CORE_CANCEL_FLOOR_MB or waived)
         check_name = (
             f"the cancelled run ran on the core (core_vram: live pid, a sample, peak dedicated >= {CORE_CANCEL_FLOOR_MB:.0f} MB"
             + (f"; waived for early trigger '{trig_phase}')" if waived else ")")
@@ -139,6 +154,9 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
             f"pid {str(pid)[:8] or 'none'}, {samples} sample(s), peak dedicated {peak:.1f} MB"
             + (f" (floor waived for {trig_phase})" if waived else "")
         )
+        if unjudgeable and live and peak < CORE_CANCEL_FLOOR_MB:
+            detail += (f" (floor not judgeable from {samples} sample(s); the core's own '{trig_phase}' status event"
+                       " is the proof, Z-498)")
         return [(check_name, live, detail)]
     engine = result.get("execution_mode")
     rows: list[tuple[str, bool, str]] = [(f"execution_mode is '{expect}'", engine == expect, f"got {engine!r}")]
