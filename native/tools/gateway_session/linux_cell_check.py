@@ -121,11 +121,12 @@ CORE_SESSION = re.compile(r"^\[core\] (control|events) session (\d+) (opened|clo
 CORE_GENERATE = re.compile(r"^\[core\] GENERATE (\S+) model '([^']*)'")
 CORE_EXIT = re.compile(r"^\[core\] job (\S+) exit kind=(\w+)(.*)$")
 CORE_MEM = re.compile(r"^\[core\] job (\S+) device_memory (\{.*\})\s*$")
+CORE_TEXT = re.compile(r"^\[core\] job (\S+) core_text tokens=(\d+) ids_sha256=([0-9a-f]{64}) layers_s=([\d.]+) load_s=([\d.]+) total_s=([\d.]+)\s*$")
 KV = re.compile(r"(\w+)=([-+\d.eE]+)")
 
 
 def parse_core_log(path: Path) -> dict:
-    out = {"ready": [], "generate": {}, "exit": {}, "memory": {}, "lines": 0, "max_open_control": 0, "open_control_at_end": 0, "refused": 0}
+    out = {"ready": [], "generate": {}, "exit": {}, "memory": {}, "core_text": {}, "lines": 0, "max_open_control": 0, "open_control_at_end": 0, "refused": 0}
     if not path.is_file():
         return out
     open_control: set[str] = set()
@@ -162,6 +163,10 @@ def parse_core_log(path: Path) -> dict:
                 out["memory"][m.group(1)] = json.loads(m.group(2))
             except ValueError:
                 pass
+            continue
+        m = CORE_TEXT.match(line)
+        if m:   # the core's own text stage (IPC 1.4): one line a job, the ids' digest and the stage's seconds
+            out["core_text"][m.group(1)] = {"tokens": int(m.group(2)), "ids_sha256": m.group(3), "layers_s": float(m.group(4)), "load_s": float(m.group(5)), "total_s": float(m.group(6))}
     out["open_control_at_end"] = len(open_control)
     return out
 
@@ -179,6 +184,7 @@ def derive_cell(hardware: dict | None, recorded_platform: str | None) -> str:
 
 RUN_STAGE = re.compile(r"run (\d+): stage(\d): (\d+) bytes, sha256 ([0-9a-f]{64})")
 TEXT_FILE = re.compile(r"text conditioning file: (\d+) bytes, sha256 ([0-9a-f]{64})")
+TEXT_IDS = re.compile(r"text conditioning ids: (\d+) ids, sha256 ([0-9a-f]{64})")   # a direct drive whose conditioning is the core's own encode (ZETHUS_TEST_LTX_GEMMA_IDS)
 
 
 def read_reference(receipt_ref: str, repo: Path) -> dict:
@@ -205,8 +211,10 @@ def read_reference(receipt_ref: str, repo: Path) -> dict:
         stages[stage].add(digest)
     runs = len({r for r, *_ in RUN_STAGE.findall(text)})
     text_match = TEXT_FILE.search(text)
+    ids_match = TEXT_IDS.search(text)
     out.update({"runs": runs, "stage1": sorted(stages["1"]), "stage2": sorted(stages["2"]),
-                "text_sha256": text_match.group(2) if text_match else None})
+                "text_sha256": text_match.group(2) if text_match else None,
+                "ids_count": int(ids_match.group(1)) if ids_match else None, "ids_sha256": ids_match.group(2) if ids_match else None})
     out["ok"] = (out["verdict"] == "PASS" and runs >= 2 and len(stages["1"]) == 1 and len(stages["2"]) == 1)
     return out
 
@@ -237,6 +245,11 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     by_id = {j.get("id"): j for j in jobs}
     core = parse_core_log(session_dir / "core_stderr.log")
     minimum = "e2e_verified"
+    # The text route the baseline declares: the worker's own pre-stage (the default, and every baseline before v3) or the core's Gemma 4 stage (IPC 1.4,
+    # "text_route": "core"). The route table's entry is the same for both (the gateway sends token ids only to a core that advertises text.gemma4 and is
+    # asked to); what differs is what a completion's receipt has to say about where the text came from.
+    text_route = baseline.get("text_route", "worker")
+    core_text = text_route == "core"
 
     # ---- 10 (first, because everything below reads the record): the record's own health
     v.add(10, "the record is this checker's version", legs.get("schema") == LEGS_SCHEMA, str(legs.get("schema")))
@@ -335,6 +348,13 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
             v.add(3, f"{item['id']}: accepted and completed", (job or {}).get("post_status") == 200 and final.get("event") == "job_completed", str(final.get("event")))
         else:
             v.add(3, f"{item['id']}: accepted and ended cancelled", (job or {}).get("post_status") == 200 and final.get("event") == "job_cancelled", str(final.get("event")))
+    route_rec = legs.get("text_route") or {}
+    if core_text:
+        v.add(3, "the session ran the baseline's declared text route: the core's own Gemma 4 stage (ZETHUS_GEMMA_CORE=1 in the stack's environment)",
+              route_rec.get("declared") == "core" and route_rec.get("env_gemma_core") == "1", json.dumps(route_rec))
+    elif route_rec:   # a record that names its route (every session since the core's text stage) must not have had the opt-in on under a worker baseline
+        v.add(3, "the session ran the worker's text pre-stage (ZETHUS_GEMMA_CORE was not 1 in the stack's environment)",
+              route_rec.get("declared") == "worker" and route_rec.get("env_gemma_core") != "1", json.dumps(route_rec))
     v.add(3, "one core process served every job: one core_ready line, the pid the session started",
           len(ready) == 1 and ready[0].get("pid") == dig(legs, "core.pid"), f"{len(ready)} ready line(s)")
     v.add(3, "the core and the gateway were both alive at the end", dig(legs, "alive_at_end.core") is True and dig(legs, "alive_at_end.gateway") is True, json.dumps(legs.get("alive_at_end")))
@@ -346,13 +366,19 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         res = dig(job, "final_event.result", {}) or {}
         served = (baseline.get("workloads", {}).get(job["workload"], {}) or {}).get("served", {})
         comps = res.get("component_routes") or {}
-        v.add(4, f"{job['id']}: ran on the zethus core, hybrid, for {family}, on the CUDA device",
-              res.get("execution_mode") == "hybrid" and res.get("engine") == "zethus-core" and res.get("family") == family
+        mode = "native" if core_text else "hybrid"
+        v.add(4, f"{job['id']}: ran on the zethus core, {mode}, for {family}, on the CUDA device",
+              res.get("execution_mode") == mode and res.get("engine") == "zethus-core" and res.get("family") == family
               and dig(res, "backend.name") == backend and dig(res, "backend.vendor") == "nvidia" and dig(res, "backend.device") is True,
               f"{res.get('execution_mode')} / {res.get('engine')} / {json.dumps(res.get('backend'))}")
-        v.add(4, f"{job['id']}: the text encoder in the worker, every other component native",
-              res.get("hybrid_components") == ["text_encoder"] and comps.get("text_encoder") == "python_compatibility"
-              and len(comps) >= 5 and all(r == "native" for k, r in comps.items() if k not in HOST_SIDE_COMPONENTS), json.dumps(comps)[:260])
+        if core_text:
+            v.add(4, f"{job['id']}: the text encoder on the core as well: no component left in the worker, every one native",
+                  res.get("hybrid_components") == [] and comps.get("text_encoder") == "native" and len(comps) >= 5 and all(r == "native" for r in comps.values()),
+                  json.dumps(comps)[:260])
+        else:
+            v.add(4, f"{job['id']}: the text encoder in the worker, every other component native",
+                  res.get("hybrid_components") == ["text_encoder"] and comps.get("text_encoder") == "python_compatibility"
+                  and len(comps) >= 5 and all(r == "native" for k, r in comps.items() if k not in HOST_SIDE_COMPONENTS), json.dumps(comps)[:260])
         v.add(4, f"{job['id']}: stamped at or above the minimum", rank(res.get("qualification")) >= rank(minimum), str(res.get("qualification")))
         v.add(4, f"{job['id']}: the clip is the baseline's geometry, frames, codec and audio",
               res.get("width_out") == served.get("width") and res.get("height_out") == served.get("height") and res.get("frames_out") == served.get("frames_out")
@@ -384,36 +410,71 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
           all(dig(j, "health_after.native_core.connected") is True and f"model.{family}" in (dig(j, "health_after.native_core.families") or []) for j in jobs),
           f"{[dig(j, 'health_after.native_core.connected') for j in jobs]}")
 
-    # ---- 5. the worker's text pre-stage
-    seen_keys: dict[str, set] = {}
-    texts: dict[str, set] = {}
-    for job in completions:
-        res = dig(job, "final_event.result", {}) or {}
-        stg = res.get("staging") or {}
-        cache = stg.get("text_cache") or {}
-        hs = dig(res, "staged_text.hidden_states", {}) or {}
-        v.add(5, f"{job['id']}: the staged states are finite with real rows", hs.get("all_finite") is True and int(hs.get("staged_rows") or 0) > 0, json.dumps(hs)[:120])
-        v.add(5, f"{job['id']}: the job's staging directory was removed", res.get("staging_cleaned") is True and dig(res, "staging_released.removed") is True, "")
-        seen_keys.setdefault(job["workload"], set()).add(cache.get("key"))
-        texts.setdefault(job["workload"], set()).add(dig(stg, "text_hidden_states.sha256"))
+    # ---- 5. the text stage: the worker's own pre-stage, or (the baseline's "text_route": "core") the core's Gemma 4 stage
     c1, c2 = by_id.get("c1"), by_id.get("c2")
-    if c1 is not None:
-        r1 = dig(c1, "final_event.result", {}) or {}
-        v.add(5, "c1: a text-cache miss, with an encode the stopwatch saw", dig(r1, "staging.text_cache.hit") is False and float(dig(r1, "prestage_breakdown.phases_ms.encode_ms", 0) or 0) > 1000.0,
-              f"hit {dig(r1, 'staging.text_cache.hit')}, encode {dig(r1, 'prestage_breakdown.phases_ms.encode_ms')} ms")
-    if c1 is not None and c2 is not None:
-        r1, r2 = (dig(c1, "final_event.result", {}) or {}), (dig(c2, "final_event.result", {}) or {})
-        v.add(5, "c2: a text-cache hit on the entry c1 made", dig(r2, "staging.text_cache.hit") is True and dig(r2, "staging.text_cache.key") == dig(r1, "staging.text_cache.key"),
-              f"hit {dig(r2, 'staging.text_cache.hit')}, key {dig(r2, 'staging.text_cache.key')} vs {dig(r1, 'staging.text_cache.key')}")
-    cache_record = legs.get("text_cache") or {}
-    keys_made = sorted({k for ks in seen_keys.values() for k in ks if k})
-    v.add(5, "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
-          isinstance(cache_record.get("purged"), list) and bool(keys_made) and cache_record.get("keys_after") == keys_made,
-          f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}, keys the jobs used {keys_made}")
-    for wl, hashes in texts.items():
-        ref = references.get(wl) or {}
-        v.add(5, f"'{wl}': every job staged the same text bytes, and they are the bytes the direct drive was given",
-              len(hashes) == 1 and None not in hashes and ref.get("text_sha256") in hashes, f"{sorted(map(str, hashes))} vs reference {ref.get('text_sha256')}")
+    if core_text:
+        for job in completions:
+            res = dig(job, "final_event.result", {}) or {}
+            stg = res.get("staging") or {}
+            st = res.get("staged_text") or {}
+            hs = st.get("hidden_states") or {}
+            ref = references.get(job["workload"]) or {}
+            logged = core["core_text"].get(job.get("job_id")) or {}
+            v.add(5, f"{job['id']}: the text came from the core's own encoder, not from a staged file or the cache",
+                  st.get("source") == "core_gemma4" and stg.get("text_stage") == "core_gemma4" and "text_hidden_states" not in stg and "text_cache" not in stg,
+                  json.dumps({"source": st.get("source"), "text_stage": stg.get("text_stage"), "staging keys": sorted(stg)})[:240])
+            v.add(5, f"{job['id']}: the states are finite, and the rows the encoder ran are the prompt's tokens the gateway counted and the core logged",
+                  hs.get("all_finite") is True and int(hs.get("staged_rows") or 0) > 0 and st.get("encoder_tokens") == hs.get("staged_rows") == stg.get("tokens") == logged.get("tokens"),
+                  f"states {json.dumps(hs)[:100]}, encoder {st.get('encoder_tokens')}, gateway {stg.get('tokens')}, core log {logged.get('tokens')}")
+            v.add(5, f"{job['id']}: one prompt: the gateway's receipt, the core's receipt and log and the direct drive's give the same ids digest and count",
+                  bool(ref.get("ids_sha256")) and stg.get("token_ids_sha256") == st.get("token_ids_sha256") == logged.get("ids_sha256") == ref.get("ids_sha256")
+                  and ref.get("ids_count") == st.get("encoder_tokens"),
+                  f"gateway {str(stg.get('token_ids_sha256'))[:12]}, core {str(st.get('token_ids_sha256'))[:12]}, log {str(logged.get('ids_sha256'))[:12]}, "
+                  f"reference {str(ref.get('ids_sha256'))[:12]} ({ref.get('ids_count')} ids)")
+            v.add(5, f"{job['id']}: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's whole time inside the job's pre-stage and the phase",
+                  float(st.get("encoder_ms") or 0) > 300.0 and float(st.get("encoder_load_ms") or 0) > 100.0 and float(st.get("encoder_run_ms") or 0) > 0.0
+                  and float(st.get("encoder_ms") or 0) >= float(st.get("encoder_load_ms") or 0) + float(st.get("encoder_run_ms") or 0)
+                  and float(dig(res, "phase_ms.text_encode") or 0) >= float(st.get("encoder_ms") or 0),
+                  json.dumps({k: st.get(k) for k in ("encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms")}) + f", phase text_encode {dig(res, 'phase_ms.text_encode')}")
+            v.add(5, f"{job['id']}: the gateway tokenised the prompt itself (no worker encode ran)",
+                  "tokenize_ms" in (dig(res, "prestage_breakdown.phases_ms") or {}) and "encode_ms" not in (dig(res, "prestage_breakdown.phases_ms") or {}),
+                  json.dumps(dig(res, "prestage_breakdown.phases_ms"))[:160])
+        cache_record = legs.get("text_cache") or {}
+        v.add(5, "the session started from an empty text cache for the family, and this route left it empty (the core's text stage has no cache)",
+              isinstance(cache_record.get("purged"), list) and cache_record.get("keys_after") == [],
+              f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}")
+        ids_seen = {(references.get(wl) or {}).get("ids_sha256") for wl in {j["workload"] for j in completions}}
+        v.add(5, "every workload's reference was conditioned on the same prompt's ids (the baseline has one prompt)", len(ids_seen) == 1 and None not in ids_seen, f"{sorted(map(str, ids_seen))}")
+    else:
+        # the worker's own text pre-stage
+        seen_keys: dict[str, set] = {}
+        texts: dict[str, set] = {}
+        for job in completions:
+            res = dig(job, "final_event.result", {}) or {}
+            stg = res.get("staging") or {}
+            cache = stg.get("text_cache") or {}
+            hs = dig(res, "staged_text.hidden_states", {}) or {}
+            v.add(5, f"{job['id']}: the staged states are finite with real rows", hs.get("all_finite") is True and int(hs.get("staged_rows") or 0) > 0, json.dumps(hs)[:120])
+            v.add(5, f"{job['id']}: the job's staging directory was removed", res.get("staging_cleaned") is True and dig(res, "staging_released.removed") is True, "")
+            seen_keys.setdefault(job["workload"], set()).add(cache.get("key"))
+            texts.setdefault(job["workload"], set()).add(dig(stg, "text_hidden_states.sha256"))
+        if c1 is not None:
+            r1 = dig(c1, "final_event.result", {}) or {}
+            v.add(5, "c1: a text-cache miss, with an encode the stopwatch saw", dig(r1, "staging.text_cache.hit") is False and float(dig(r1, "prestage_breakdown.phases_ms.encode_ms", 0) or 0) > 1000.0,
+                  f"hit {dig(r1, 'staging.text_cache.hit')}, encode {dig(r1, 'prestage_breakdown.phases_ms.encode_ms')} ms")
+        if c1 is not None and c2 is not None:
+            r1, r2 = (dig(c1, "final_event.result", {}) or {}), (dig(c2, "final_event.result", {}) or {})
+            v.add(5, "c2: a text-cache hit on the entry c1 made", dig(r2, "staging.text_cache.hit") is True and dig(r2, "staging.text_cache.key") == dig(r1, "staging.text_cache.key"),
+                  f"hit {dig(r2, 'staging.text_cache.hit')}, key {dig(r2, 'staging.text_cache.key')} vs {dig(r1, 'staging.text_cache.key')}")
+        cache_record = legs.get("text_cache") or {}
+        keys_made = sorted({k for ks in seen_keys.values() for k in ks if k})
+        v.add(5, "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
+              isinstance(cache_record.get("purged"), list) and bool(keys_made) and cache_record.get("keys_after") == keys_made,
+              f"purged {[e.get('key') for e in cache_record.get('purged') or []]}, entries after {cache_record.get('keys_after')}, keys the jobs used {keys_made}")
+        for wl, hashes in texts.items():
+            ref = references.get(wl) or {}
+            v.add(5, f"'{wl}': every job staged the same text bytes, and they are the bytes the direct drive was given",
+                  len(hashes) == 1 and None not in hashes and ref.get("text_sha256") in hashes, f"{sorted(map(str, hashes))} vs reference {ref.get('text_sha256')}")
 
     # ---- 6. the results
     for wl in sorted({j["workload"] for j in completions}):
@@ -554,6 +615,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
             "id": job.get("id"), "kind": job.get("kind"), "workload": job.get("workload"), "wall_s": job.get("wall_s"),
             "prestage_ms": dig(res, "timing.prestage_ms"), "encode_ms": dig(res, "prestage_breakdown.phases_ms.encode_ms"),
             "encoder_load_ms": dig(res, "prestage_breakdown.subshares_ms.encoder_load_ms"), "cold_load_ms": dig(res, "phase_ms.cold_load"),
+            "core_text_ms": dig(res, "staged_text.encoder_ms"),
             "denoise_ms": dig(res, "timing.denoise_ms"), "median_step_s": round(sorted(gaps)[len(gaps) // 2], 2) if gaps else None,
             "core_peak_mb": res.get("vram_dedicated_peak_mb"), "board_peak_mib": dig(job, "board.peak_mib"), "board_before_mib": dig(job, "board.before_mib"),
             "bank_budget_mb": res.get("resident_budget_mb"), "blocks_resident": res.get("blocks_resident"), "resident_blocks_mb": res.get("vram_resident_blocks_mb"),
@@ -638,14 +700,19 @@ def print_report(verdict: Verdict, readings: dict) -> None:
 
 # ------------------------------------------------------------------------------------------------ the self-test
 
-def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
-    """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log."""
+def synthetic(tmp: Path, text_route: str = "worker") -> tuple[dict, dict, dict, Path, Path]:
+    """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
+    text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from)."""
+    core_text = text_route == "core"
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
     (repo / "backend" / "app" / "engine" / "ipc").mkdir(parents=True)
     session = tmp / "session"
     session.mkdir()
     base = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json").read_text(encoding="utf-8"))
+    if core_text:
+        base["text_route"] = "core"
+    ids_sha = "5a" * 32          # the prompt's token ids' digest, as the gateway, the core and the direct drive each say it
     base_path = repo / "tools" / "baselines" / "ltx25_distilled_sm120.json"
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
     table = {"version": 1, "minimum_qualification": "e2e_verified",
@@ -684,19 +751,27 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
                                "decode_exit": 0, "decode_stderr": ""}}
     text_sha = {"short": "11" * 32, "long": "11" * 32}
     comps = {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native", "spatial_upscaler": "native",
-             "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "python_compatibility"}
+             "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "native" if core_text else "python_compatibility"}
 
     def result(wl: str, job_id: str, hit: bool) -> dict:
         served = base["workloads"][wl]["served"]
-        return {"family": "ltx25_distilled", "execution_mode": "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": True,
-                "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": comps, "hybrid_components": ["text_encoder"],
+        return {"family": "ltx25_distilled", "execution_mode": "native" if core_text else "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": True,
+                "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": comps,
+                "hybrid_components": [] if core_text else ["text_encoder"],
                 "width_out": served["width"], "height_out": served["height"], "frames_out": served["frames_out"], "audio_sample_rate": 48000, "audio_samples": 129120,
                 "codec": "h264+aac", "file_size_bytes": clips[wl]["bytes"], "vram_dedicated_peak_mb": 8648.4, "bank_plan": {"tokens": served["stage2_tokens"], "cap_mb": 13458.0},
-                "latents": stage[wl], "staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
-                "staging": {"text_hidden_states": {"sha256": text_sha[wl]}, "text_cache": {"hit": hit, "key": "k1"}},
-                "prestage_breakdown": {"phases_ms": {"encode_ms": 0.0 if hit else 19932.5}, "subshares_ms": {"encoder_load_ms": 8150.0}},
-                "staging_cleaned": True, "staging_released": {"removed": True}, "timing": {"prestage_ms": 100.0, "denoise_ms": 24000.0},
-                "phase_ms": {"cold_load": 2245.0}, "resident_budget_mb": 9253, "blocks_resident": 12, "vram_resident_blocks_mb": 4440.9}
+                "latents": stage[wl],
+                **({"staged_text": {"source": "core_gemma4", "encoder_tokens": 30, "token_ids_sha256": ids_sha, "encoder_ms": 1450.0, "encoder_made_ms": 1.3,
+                                    "encoder_load_ms": 930.0, "encoder_run_ms": 250.0, "hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
+                   "staging": {"family": "ltx25_distilled", "text_stage": "core_gemma4", "prompt": "p", "tokens": 30, "token_ids_sha256": ids_sha},
+                   "prestage_breakdown": {"phases_ms": {"tokenize_ms": 650.0, "flush_ms": 95.0}, "subshares_ms": {}},
+                   "timing": {"prestage_ms": 2700.0, "denoise_ms": 24000.0}, "phase_ms": {"cold_load": 1200.0, "text_encode": 1570.0}}
+                   if core_text else
+                   {"staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
+                    "staging": {"text_hidden_states": {"sha256": text_sha[wl]}, "text_cache": {"hit": hit, "key": "k1"}},
+                    "prestage_breakdown": {"phases_ms": {"encode_ms": 0.0 if hit else 19932.5}, "subshares_ms": {"encoder_load_ms": 8150.0}},
+                    "staging_cleaned": True, "staging_released": {"removed": True}, "timing": {"prestage_ms": 100.0, "denoise_ms": 24000.0},
+                    "phase_ms": {"cold_load": 2245.0}}), "resident_budget_mb": 9253, "blocks_resident": 12, "vram_resident_blocks_mb": 4440.9}
 
     health = {"capability_cell": "unknown", "gpu": "NVIDIA GeForce RTX 5070 Ti", "native_core": {"connected": True, "families": ["model.ltx25_distilled"]},
               "native_routes": {"minimum_qualification": "e2e_verified", "manifest": "native_routes.provisional.json"},
@@ -728,6 +803,8 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
             job["final_event"] = {"event": "job_completed", "job_id": job_id, "result": result(wl, job_id, hit=(item["id"] != "c1"))}
             job["clip"] = clips[wl]
             core_lines.append(f"[core] GENERATE {job_id} model '{work['model_id']}'")
+            if core_text:
+                core_lines.append(f"[core] job {job_id} core_text tokens=30 ids_sha256={ids_sha} layers_s=0.250 load_s=0.930 total_s=1.450")
             core_lines.append(f"[core] job {job_id} exit kind=completed marker_to_returned_ms=48.5 model_free_ms=15.3 model_frees=307 model_freed_mb=1923.4")
             core_lines.append(f"[core] job {job_id} device_memory " + json.dumps({"counted": True, "samples": 18, "peak_mb": 7937.7, "os": False, "timeline": timeline_done}))
         else:
@@ -755,9 +832,12 @@ def synthetic(tmp: Path) -> tuple[dict, dict, dict, Path, Path]:
             "host_paged_allocation_scan": {"calls_searched": ["cudaMallocManaged", "cudaHostAlloc"], "found": ["native/backends/cuda/src/cuda_context.cpp: cudaHostAlloc"]},
             "host_memory_use": {"scope": ["native/backends/cuda"], "forbidden_tokens": ["cudaMallocManaged"], "forbidden_found": [],
                                 "host_allocation_sites": [{"file": "native/backends/cuda/src/cuda_context.cpp", "line": 369, "flags": "cudaHostAllocDefault"}]},
-            "text_cache": {"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [{"key": "k1", "bytes": 5}], "keys_after": ["k1"]},
+            "text_cache": ({"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [], "keys_after": []} if core_text else
+                           {"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [{"key": "k1", "bytes": 5}], "keys_after": ["k1"]}),
+            "text_route": {"declared": "core" if core_text else "worker", "env_gemma_core": "1" if core_text else "0"},
             "gateway_python": {"torch": "2.15.0"}}
-    refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": text_sha[wl],
+    refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": None if core_text else text_sha[wl],
+                 "ids_count": 30 if core_text else None, "ids_sha256": ids_sha if core_text else None,
                  "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in ("short", "long")}
     return legs, refs, {}, session, repo
 
@@ -835,6 +915,16 @@ def self_test() -> int:
                     print(f"  [{c['group']}] {c['name']}: {c['detail']}")
                 return 1
             print(f"clean session with long-lived contexts on the card between jobs: PASS ({len(verdict_c.checks)} checks)")
+
+        with tempfile.TemporaryDirectory(prefix="linux_cell_core_", dir=scratch) as core_tmp:
+            legs_k, refs_k, clips_k, session_k, repo_k = synthetic(Path(core_tmp), "core")
+            verdict_k, _ = judge(legs_k, session_k, refs_k, clips_k, repo_k)
+            if verdict_k.failed:
+                print("SELF-TEST FAIL: the clean synthetic session of a baseline that declares the core's own text stage does not pass:")
+                for c in verdict_k.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session on the core's own text stage: PASS ({len(verdict_k.checks)} checks)")
 
         def job(legs_, jid):
             return next(j for j in legs_["jobs"] if j["id"] == jid)
@@ -1005,6 +1095,9 @@ def self_test() -> int:
         def mut_wrong_card(l, r, s):
             l["health_before"]["hardware"]["backend"] = "rocm"
 
+        def mut_worker_under_core_env(l, r, s):
+            l["text_route"]["env_gemma_core"] = "1"      # a worker baseline whose stack had the opt-in on: its hybrid receipts would be a different route's
+
         mutants = [
             ("a dirty tracked tree before the session", mut_dirty, "tracked tree"), ("the commit moved during the session", mut_commit_moved, "tracked tree"),
             ("a core that says its sources were dirty", mut_core_dirty, "clean sources"), ("a route table that differs from the repository's beyond the entry", mut_route_extra, "plus the one entry"),
@@ -1034,6 +1127,7 @@ def self_test() -> int:
             ("a session that timed out", mut_timeout, "exited 0 without a timeout"), ("an untracked source file in the tree", mut_untracked, "no untracked file"),
             ("a core that held nine control sessions at once", mut_session_leak, "never held more than 4"), ("a refused control connection", mut_refused, "refused none"),
             ("a gateway that lost the core after a job", mut_core_not_seen, "saw a connected core"), ("a worker that reports an AMD card", mut_wrong_card, "derives from its report"),
+            ("a worker baseline whose stack ran with ZETHUS_GEMMA_CORE=1", mut_worker_under_core_env, "worker's text pre-stage (ZETHUS_GEMMA_CORE"),
         ]
         # The same faults, on a record of a session that read the repository's own tables (the permanent state of a promotion).
         def edit_table(l, s, edit, keep_digest=True):
@@ -1088,6 +1182,113 @@ def self_test() -> int:
             ("a repository claim for another cell", mut_repo_claim_other_cell, "carries this family's claim"),
             ("no repository claim file", mut_repo_claim_gone, "carries this family's claim"),
         ]
+        # The faults of a session of a baseline that declares the core's own text stage: each way the record would not prove that the text was the core's.
+        def edit_core_log(s, edit):
+            path = s / "core_stderr.log"
+            path.write_text("\n".join(edit(line) for line in path.read_text().splitlines()) + "\n")
+
+        def res_of(l, jid):
+            return job(l, jid)["final_event"]["result"]
+
+        def mut_core_mode_hybrid(l, r, s):
+            res_of(l, "c1")["execution_mode"] = "hybrid"
+
+        def mut_core_encoder_in_worker(l, r, s):
+            res_of(l, "c1")["component_routes"]["text_encoder"] = "python_compatibility"
+
+        def mut_core_component_left(l, r, s):
+            res_of(l, "c3")["hybrid_components"] = ["text_encoder"]
+
+        def mut_core_source_staged(l, r, s):
+            res_of(l, "c1")["staged_text"]["source"] = "staged_file"
+
+        def mut_core_cache_used(l, r, s):
+            res_of(l, "c2")["staging"]["text_cache"] = {"hit": True, "key": "k1"}
+
+        def mut_core_gateway_ids(l, r, s):
+            res_of(l, "c5")["staging"]["token_ids_sha256"] = "77" * 32
+
+        def mut_core_receipt_ids(l, r, s):
+            res_of(l, "c5")["staged_text"]["token_ids_sha256"] = "88" * 32
+
+        def mut_core_log_ids(l, r, s):
+            edit_core_log(s, lambda line: line.replace("5a" * 32, "99" * 32) if "zethus_job_2 core_text" in line else line)
+
+        def mut_core_reference_ids(l, r, s):
+            r["long"]["ids_sha256"] = "66" * 32
+
+        def mut_core_reference_without_ids(l, r, s):
+            r["short"]["ids_sha256"], r["short"]["ids_count"] = None, None
+
+        def mut_core_no_text_line(l, r, s):
+            path = s / "core_stderr.log"
+            path.write_text("\n".join(x for x in path.read_text().splitlines() if "zethus_job_1 core_text" not in x) + "\n")
+
+        def mut_core_token_count(l, r, s):
+            res_of(l, "c1")["staging"]["tokens"] = 31
+
+        def mut_core_stub_encode(l, r, s):
+            res_of(l, "c1")["staged_text"].update({"encoder_ms": 12.0, "encoder_load_ms": 1.0, "encoder_run_ms": 1.0})
+
+        def mut_core_phase_shorter_than_stage(l, r, s):
+            res_of(l, "c1")["phase_ms"]["text_encode"] = 900.0
+
+        def mut_core_worker_encoded(l, r, s):
+            res_of(l, "c1")["prestage_breakdown"]["phases_ms"]["encode_ms"] = 9000.0
+
+        def mut_core_cache_entry_made(l, r, s):
+            l["text_cache"]["keys_after"] = ["k1"]
+
+        def mut_core_cache_not_emptied(l, r, s):
+            l["text_cache"].pop("purged")
+
+        def mut_core_env_off(l, r, s):
+            l["text_route"]["env_gemma_core"] = "0"
+
+        def mut_core_declared_worker(l, r, s):
+            l["text_route"]["declared"] = "worker"
+
+        def mut_core_route_unrecorded(l, r, s):
+            del l["text_route"]
+
+        def mut_core_latents_differ(l, r, s):
+            r["short"]["stage1"] = ["ee" * 32]
+
+        core_mutants = [
+            ("a completion that says hybrid under a core-text baseline", mut_core_mode_hybrid, "ran on the zethus core, native"),
+            ("a text encoder still in the worker", mut_core_encoder_in_worker, "text encoder on the core as well"),
+            ("a component the route left in the worker", mut_core_component_left, "text encoder on the core as well"),
+            ("a text that came from a staged file", mut_core_source_staged, "text came from the core's own encoder"),
+            ("a text-cache block on the core's route", mut_core_cache_used, "text came from the core's own encoder"),
+            ("a gateway that sent other ids than the core received", mut_core_gateway_ids, "one prompt"),
+            ("a core receipt that names other ids", mut_core_receipt_ids, "one prompt"),
+            ("a core log line that names other ids", mut_core_log_ids, "one prompt"),
+            ("a direct-drive reference conditioned on other ids", mut_core_reference_ids, "one prompt"),
+            ("a reference that does not say its ids", mut_core_reference_without_ids, "one prompt"),
+            ("a job with no core_text line in the core's log", mut_core_no_text_line, "states are finite, and the rows"),
+            ("a token count the gateway and the core disagree on", mut_core_token_count, "states are finite, and the rows"),
+            ("a text stage the stopwatch did not see (12 ms)", mut_core_stub_encode, "stopwatch saw an encode"),
+            ("a text_encode phase shorter than the stage inside it", mut_core_phase_shorter_than_stage, "stopwatch saw an encode"),
+            ("an encode the worker's pre-stage made", mut_core_worker_encoded, "tokenised the prompt itself"),
+            ("an entry the route left in the text cache", mut_core_cache_entry_made, "left it empty"),
+            ("a session that did not empty the text cache first", mut_core_cache_not_emptied, "left it empty"),
+            ("a stack that ran without ZETHUS_GEMMA_CORE=1", mut_core_env_off, "declared text route"),
+            ("a record that declares the worker's route under a core baseline", mut_core_declared_worker, "declared text route"),
+            ("a record that names no text route", mut_core_route_unrecorded, "declared text route"),
+            ("latents that are not the core-text reference's", mut_core_latents_differ, "reference's bytes"),
+        ]
+        for name, mutate, needle in core_mutants:
+            with tempfile.TemporaryDirectory(prefix="linux_cell_coremut_", dir=scratch) as mut_tmp:
+                legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), "core")
+                mutate(legs2, refs2, session2)
+                verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                if not verdict2.failed or not hit:
+                    failures += 1
+                    print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                else:
+                    print(f"  caught: {name}")
+
         for name, mutate, needle, on_repo_tables in [(*m, False) for m in mutants] + [(*m, True) for m in repo_mutants]:
             with tempfile.TemporaryDirectory(prefix="linux_cell_mut_", dir=scratch) as mut_tmp:
                 legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp))
@@ -1101,7 +1302,7 @@ def self_test() -> int:
                     print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                 else:
                     print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants)} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 
 

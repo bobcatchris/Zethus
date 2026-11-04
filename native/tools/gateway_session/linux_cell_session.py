@@ -18,6 +18,11 @@ The H3 baseline (tools/baselines/h3_fasth3_omni_sm120.json) has three jobs: c1 t
 names the judge that reads its record ("judge": linux_cell_check.py when it says nothing, linux_h3_check.py for H3), and an H3 plan session asks the
 gateway to keep each job's staging directory (ZETHUS_KEEP_H3_STAGING, recorded as keep_staging) because the output latents the judge measures sit in it.
 
+A baseline also declares the LTX text route ("text_route"): version 3 (tools/baselines/ltx25_distilled_sm120_v3_coretext.json) is "core", the Gemma 4 text encoder
+inside zethus-core (IPC 1.4, capability text.gemma4): the stack starts with ZETHUS_GEMMA_CORE=1, c1 and c2 both encode (the core keeps no text between jobs), the
+job carries no Python component, and the judge expects execution_mode native. Every other plan baseline is the worker's route and its stack starts with
+ZETHUS_GEMMA_CORE=0, whatever the environment the session was started in. The record names the route it ran (legs.text_route).
+
 What it starts: zethus-core serve --backend cuda, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
 group, under the lane's GPU lease (the same flock as native/tools/run_gpu_check.py: one process on the card at a time, refused when a foreign
 compute context is on it or too little device memory is free), inside a memory-capped systemd scope, with the AMD card invisible. Only those two
@@ -499,6 +504,15 @@ def inner(args: argparse.Namespace) -> int:
     else:
         env.pop("ZETHUS_NATIVE_ROUTES", None)
     env.pop("ZETHUS_QUALIFICATIONS_DIR", None)   # the core is handed its claims by --qualifications, nothing else
+    # The text route. A baseline declares it ("text_route": "core" = the core's own Gemma 4 stage, IPC 1.4; "worker" = the worker's pre-stage), and the stack is started with
+    # the opt-in set to match, whatever the environment this session was started in. A plan session without a declaration is the worker's (it never inherits an opt-in, so
+    # a record of the hybrid route cannot be made by accident on the core's); a serving session without one leaves the environment alone: the owner's launcher decides.
+    declared = baseline.get("text_route") or (None if args.serve else "worker")
+    if declared not in (None, "core", "worker"):
+        raise SystemExit(f"the baseline's text_route is {declared!r}: it is 'core' or 'worker'")
+    if declared:
+        env["ZETHUS_GEMMA_CORE"] = "1" if declared == "core" else "0"
+    legs["text_route"] = {"declared": declared, "env_gemma_core": env.get("ZETHUS_GEMMA_CORE")}
     if args.studio:
         env["ZETHUS_SERVE_STUDIO"] = "1"         # the gateway then serves frontend/dist on its own port, registered after every API route
     legs["keep_staging"] = bool(baseline["family"] in H3_FAMILIES and not args.serve)
