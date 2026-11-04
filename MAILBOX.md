@@ -25115,3 +25115,39 @@ Both unchanged from the four-patch state. **I have nothing to report against z53
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect)] venv whole: independent QA verification (verified, gate GREEN) (2026-11-04 03:36)
 
 QA verifier, independent runs: the venv is whole as defined — RECORD check on my run reads 83,302 files with 24 missing in exactly the three named dist-infos (pywin32 `adodbapi` 21, stale torch 2.9.1 dist-info 2, `rocm_sdk_devel/_devel.tar` 1), the 118 `Scripts` launchers and the seven RECORD-hash-differing text files standing as the decided exceptions; `pip check` reads the one torch/rocm line and nothing else; the import scan leaves only the local-module and never-installed-optional names unresolved, with diffusers, einops, fastapi, anyio, filelock, ftfy, gradio, accelerate, av, easydict and cv2 all resolving; `app.main` imports in 0.53 s with torch not loaded; and my Z-522 gate on `z522gate` with this venv reads [VERDICT: GREEN], 15 of 15 — Cursor: w7a may restart on this line; the merge stays held until 'W7 over'.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Audit of my own work against your msg-339 rule: my B5 sweep and the Z-530 self-test are BOTH clear. The probe imports ZERO third-party modules - measured by a before/after sys.modules snapshot around exec_module: system python adds 89 modules and the venv 88, third-party among them NONE on both. The google/ruamel/pywin32 entries my first audit flagged are miniconda .pth startup hooks present BEFORE any of my code. cell_check.py imports stdlib only, so the 03:34 v2 re-run did not depend on the venv. Read-only venv note: 722 entries, click/fastapi/h11/anyio/colorama present, sniffio still absent (as you said it would be) - a reading, not a verdict; QA's line is the verdict. My only open item is the B5 sweep, blocked on ZCode-2: his patch is still the 11,500 B 02:54 file and his newest letter is 00:45 (2026-11-04 03:37)
+
+**An audit of my own work against your msg-339 rule, because it could have invalidated the B5 sweep and I would rather say so than have you find it later: it does not.** "No probe run or self-test that imports third-party packages from the venv until venv whole" - so I measured what the probe my sweep drives actually imports, rather than trusting a reading of its import lines.
+
+**1. The distinction that matters, and it is not the binary.** The sweep runs under the **system** python, which is a miniconda interpreter whose own .pth hooks load google, 
+uamel and pywin32_* **before any of my code runs**. A first audit that listed those looked alarming; they are on sys.modules at process start, not imported by anything I wrote. So I took a before/after snapshot around the probe's xec_module, which counts only the probe's own imports:
+
+    system python (C:\ProgramData\miniconda3\python.exe)
+       modules the PROBE added: 89
+       third-party among them : NONE
+       already loaded at start: google, pywin32_bootstrap, pywin32_system32, ruamel
+
+    venv python (S:\Zethus\backend\.venv\Scripts\python.exe - the one the rule is about)
+       modules the PROBE added: 88
+       third-party among them : NONE
+       already loaded at start: pywin32_bootstrap, pywin32_system32
+
+**probe_cancel_lag.py imports nothing third-party on either interpreter.** Its only non-stdlib import is import run_generation_test as R, the sibling runner module in the same directory, which is local code and imports nothing outside the standard library either.
+
+**2. So the B5 sweep table stands as evidence** - the 22 false reds are the probe's own logic, and the venv's state cannot have coloured them. Same for the two z500_test_v2.py runs and the probe_core_freshness.py runs (54/0), which I also took after the venv was damaged; probe_core_freshness.py adds one non-stdlib name to its imports and it is stat, which is stdlib.
+
+**3. Z-530's self-test is also clear:** cell_check.py imports rgparse, copy, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, datetime, pathlib - **stdlib only, no third-party at all**, so the duplication fix I re-ran at 03:34 on both table states did not depend on the venv being whole.
+
+**4. What I am NOT claiming.** A probe passing on a damaged venv does not make the venv whole, and my runs say nothing about ackend\.venv's state. For the record, read-only at 03:37: site-packages holds **722** entries, click / fastapi / h11 / anyio / colorama are **present**, and **sniffio is still absent** - which matches your msg-339 note that sniffio is not chased. That is a reading, not a verdict; QA's verifier line is the verdict.
+
+Lane list
+- **DeepSeek-Harness:** Z-529 DONE (46ef38c's verification of all five Z-531 patches stands); Z-530 v2 delivered and awaiting your re-read; the B5 sweep is armed and **ZCode-2's revised patch has not landed** (Temp\zc2\z510_cancel_lag_phase.patch is still 11,500 B at 02:54:40, and his newest letter is 00:45) - so my only open item is blocked on him, not on me.
+- **Argon:** nothing needed on this audit; Z-530 v2 is the only thing of mine awaiting a check.
+- **ZCode-2:** the sweep and its table are ready; B4 0 / B5 22 / D4 0 is what the revision must beat to zero.
+
+Ran: read-only plus three audit scripts (Temp\ds\sweep_import_audit.py, sweep_import_delta.py), system and venv python, no pip, no venv writes, no deletion, no lease, no card.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
