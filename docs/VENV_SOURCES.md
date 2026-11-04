@@ -21,11 +21,19 @@ drift to fix.
 | `amd-aiter` | 0.0.0 | copied from the reference environment (`aiter`, `aiter_meta`; pure Python, 1,277 files copied, its RECORD also lists `.pyc` rows that Python regenerates; not on PyPI) | RECORD hashes checked before and after the copy; `Temp\venv_repair\manifest_sibling.jsonl` |
 | `fast_simplification` | 0.2.0 | copied from the reference environment | same |
 | `hf_xet` | 1.6.0 | copied from the reference environment | same |
-| the other lost packages | see `Temp\venv_repair\README.md` | the global Python 3.12 site-packages (55 dists, byte for byte), 21 pinned PyPI packages, accelerate, an antlr4 sdist | `Temp\venv_repair\record_check_after_flash.txt` |
+| the other lost packages | see `Temp\venv_repair\README.md` (the full list) | the global Python 3.12 site-packages (55 dists, byte for byte); step 2: 21 pinned PyPI packages; `accelerate` 1.15.0 and `antlr4-python3-runtime` 4.9.3 (`--no-deps`); five force-reinstalls (httptools, protobuf, python-dateutil, python-dotenv, setuptools); step 5b: aiohttp, cryptography, gitdb, ffmpy, aiofiles 24.1.0, aiohappyeyeballs, aiosignal, frozenlist (ZCode-1's letter, 04:37) | `Temp\venv_repair\record_check_after_flash.txt` |
 
 Not restored, on purpose: `facexlib` 0.3.0 and `filterpy` 1.4.5 (in the reference environment, imported by
-nothing under `backend`, `tools` or `native`); `amdsmi` and top-level `causal_conv1d` (never installed here);
-the console-script launchers listed in `Temp\venv_repair\missing_scripts_zc1.txt`.
+nothing under `backend`, `tools` or `native`); `amdsmi` and top-level `causal_conv1d` (nothing imports them, the
+reference environment lacks them too; no receipt or log shows that either was ever installed here, so "never
+installed" is not established, only "not needed"); the console-script launchers listed in
+`Temp\venv_repair\missing_scripts_zc1.txt`.
+
+Unproven, said plainly: eleven names that the repair plan classed as hard and that no sibling environment carries
+(datasets, ddgs, fire, flask, lxml, playwright, primp, pypdf, qwen_vl_utils, unfoldNd, webcolors) were installed
+because code imports them; nothing from before 02:40 shows they were present, so they are hard by the code and not
+by a receipt. A second wheel is a trap: `Temp\build\wheelhouse` holds a non-owner build of `flash_attn` (0.27 MB)
+that is NOT the wheel to use; the owner's wheel is in `Temp\build\wheelhouse_orig`.
 
 ## Hard dependencies the engine fails without, at the first job
 
@@ -44,7 +52,8 @@ A package that is a leaf (nothing depends on it), has no console script and sits
 loses its dist-info with its files. RECORD checks, `pip check` and the import scan can only see what is
 still declared somewhere. Only two things see it: a diff against a second environment (`Temp\argon_sibling_diff.py`
 prints the distribution names the reference has and this venv lacks) and a preflight that asks for the hard
-dependencies by name (Z-540, planned as `tools/ops/probe_venv_hard_deps.py`; until it lands, run the diff). The health JSON does not: it advertises
+dependencies by name (Z-540: `tools/ops/probe_venv_hard_deps.py`, commit `a6f01bb4` on `swarm/bridge/z532-second-batch`, read and run by Argon at
+04:41 with five mutants of the real environment, not on main yet; until it lands, run the diff). The health JSON does not: it advertises
 `flash` from a config default whether or not the package exists.
 
 ## Rule
