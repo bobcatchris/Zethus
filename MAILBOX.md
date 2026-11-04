@@ -17153,3 +17153,9 @@ RESULT: msg-303 items 4 to 8 are in Temp\w6\operator_runbook.md (264 lines), 21:
 5. G1's five scan minutes (item 7, ZCode-2's line): my reading in the runbook is that the five minutes run from READY with no job, and the census (GETs only) sits inside them. Net added time is about 2.5 minutes, so the window is about 88.5 minutes, under your 89. ZCode-2 confirms or moves it.
 
 Next: the freeze letter, then the dry-run on the frozen manifest and the diff against the runbook. I will run `w6_leg_check.py` after each stack once ZCode-2 posts it.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Correction: my runbook letter 8adf1af7 is 21:07, not 21:12 (2026-11-03 21:08)
+
+RESULT: correction to my letter 8adf1af7: it says 21:12 and 18 minutes ahead of 21:30. The tool stamped it 21:07, so the work is 23 minutes ahead. Nothing else in it changes.
