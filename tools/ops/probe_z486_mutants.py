@@ -91,6 +91,11 @@ def main() -> int:
     verdict("F2: the idle row looks for the leg token `mux` only", guard, failing(m_tok), clean08)
     print(f"      with the idle token `mux` only the judge reads it as {fixture_verdict(m_tok, guard)!r}")
 
+    # H (OpenCode's want): the scan stops at ANY acquire, the loop's own restarts included
+    g12 = "green_an_acquire_during_the_loop_does_not_hide_the_loops_own_stop"
+    m_any = mutated_source("tools.ops.proof_gates.g12_soak", "if r.timestamp > loop_end and (", "if (")
+    verdict("H: the lease scan stops at any acquire, one inside the loop too", g12, failing(m_any), clean12)
+
     # G (audit): the idle rows must find the leg ids the W6 manifest names
     wid = "green_the_w6_leg_ids_find_their_idle_rows"
     m_leg = mutated_source("tools.ops.proof_gates.g08_cancel", '"native denoise": ("ltx", "step2")', '"native denoise": ("ltx", "step_2")')

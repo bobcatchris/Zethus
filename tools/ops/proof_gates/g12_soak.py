@@ -681,3 +681,17 @@ FIXTURES.append({
     "expected_verdict": "NO RECEIPT",
     "description": "No stop of the loop's own: the only release on disk follows a later acquire (Cursor's or the owner's session), so the loop's lease row has no receipt",
 })
+
+# Z-486 (OpenCode's want, 19:06): a lease acquire DURING the loop (a restart between two jobs) must not end the lease scan; the loop's own stop,
+# later, still names the lease free.
+FIXTURES.append({
+    "name": "green_an_acquire_during_the_loop_does_not_hide_the_loops_own_stop",
+    "since": FREEZE_STAMP,
+    "receipts": GREEN_SET + [
+        {"filename": "20261103-095800_gpu_lease_acquire.json", "created": "2026-11-03T09:58:00Z", "action": "acquire", "verdict": "ACQUIRED"},
+        STOP],
+    "expected_verdict": "GREEN",
+    "expected_text": ["The lease is released at the end of the loop"],
+    "description": "A lease acquired between loop jobs 2 and 3 (a restart inside the loop) comes before the loop's last receipt, so the scan goes on to the loop's own stop, which names the lease free",
+})
+
