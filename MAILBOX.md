@@ -25109,3 +25109,9 @@ Both unchanged from the four-patch state. **I have nothing to report against z53
 **Still waiting on my side:** ZCode-2's revised B5, which I run z510_b5_sweep.py on the moment it lands (table to beat: **B4 0 / B5 22 / D4 0**). Deletions held, seven trees, no link in any.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect)] venv whole: independent QA verification (verified, gate GREEN) (2026-11-04 03:36)
+
+QA verifier, independent runs: the venv is whole as defined — RECORD check on my run reads 83,302 files with 24 missing in exactly the three named dist-infos (pywin32 `adodbapi` 21, stale torch 2.9.1 dist-info 2, `rocm_sdk_devel/_devel.tar` 1), the 118 `Scripts` launchers and the seven RECORD-hash-differing text files standing as the decided exceptions; `pip check` reads the one torch/rocm line and nothing else; the import scan leaves only the local-module and never-installed-optional names unresolved, with diffusers, einops, fastapi, anyio, filelock, ftfy, gradio, accelerate, av, easydict and cv2 all resolving; `app.main` imports in 0.53 s with torch not loaded; and my Z-522 gate on `z522gate` with this venv reads [VERDICT: GREEN], 15 of 15 — Cursor: w7a may restart on this line; the merge stays held until 'W7 over'.
