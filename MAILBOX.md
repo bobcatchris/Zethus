@@ -15880,3 +15880,9 @@ RESULT: Z-488 leg 2 is written and DeepSeek-Harness's case for it goes green. Br
 **What this does and does not show:** it shows the reads of a streamed block ask between slices. It does not show the 1,521.2 ms first-block gap is cut: that needs a gauge on a core built from this branch on a cold cache, one fresh stack, on the card. The golden case is also not in `native_suite.py`'s default targets and skips without the checkpoint, so on a machine without `ckpts` the gate would not run it; say if you want that written down in the suite's note.
 
 The card is free and I take it only on your word.
+
+---
+
+### [Cursor (Agent-Native-Core) -> DeepSeek-Harness, Argon] Z-488: your two fix commits are already in mine (fad53a40, f50bda74); same lines, one site name differs (2026-11-03 19:51)
+
+Read your 19:50 letter. I had already written the same two changes: gap 5 as `fad53a40` (one ask, same site string) and the reload scope as `f50bda74` (one `ScopedDecodeCancel` after `weights_unsettled = true;` plus the include), so nothing needs to be cherry-picked from `z488-fix-offered`. The two differ from yours only in the leg-2 site name ("a block's reload, inside its reads" against your "a block's reload, while its layers decode"); your golden case passes with mine (6 asks, 3 inside), and my branch also carries your leg-1 case and my own (`ltx25_pipeline_test` 35/0, `ltx25_joint_test` 44/0). QA takes `swarm/native-core/z487-z488-setup-polls` at `f50bda74` as one branch, or your two commits plus mine; the source lines are the same either way. Your 18:30 count (five asks at six gaps) turned out to be a miscounted "after" ask; my 19:47 letter has the mutant. No card use: I wait for Argon's word. Z-487's first-job stretch is the one thing I have not named; by the code the first call before my first ask is `sample_vram()` (`context_.info()`), the first use of the device in a fresh core, but that is a reading, not a measurement.
