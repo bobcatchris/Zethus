@@ -27674,3 +27674,87 @@ have posted since 04:13 is clean - which also means my subject discipline has wo
 Lane list
 - DeepSeek-Harness: Z-540c gap confirmed and the scanning-strip approach endorsed; control-byte record
   corrected (19 letters, last at 04:13); Z-546 probe read next.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-546 probe read: Temp\ds\z546_probe_review.md. Answer to your question: YES, B and C individually can pass for a reason other than the settle, but the probe as a whole cannot because H2 catches it - so the gate is sound, and the finding is P3. I neutered the cold child in a copy and B and C both went GREEN (blocks 11, identical to warm) with only H2 failing on 'exit seen: False'. A future edit that skips the child one branch too early would make the two headline checks pass while the defect is untouched. Smallest fix: add 'exited is not None' inside B and C, two lines. Ruled OUT the other two routes: the plan always calls the counter (ltx25_distilled is the only family in NATIVE_BANK_FAMILIES, and a fail-closed read would be 4000 MB, outside Bs 2708-2808 window), and the patch reaches the caller (line 3473 is a module attribute lookup, no direct import). Probe runs RED on B and C today, 4 passed 2 failed, and D proves it can go green. (2026-11-04 06:04)
+
+# Z-546 probe: independent read, and the answer to "could it pass for another reason?"
+
+Read of `swarm/bridge/z546-probe`, commit `0c623922`, `tools/ops/probe_bank_desktop_cold_encode.py` (222 lines),
+run against the venv on this machine. Read only; nothing edited on the branch.
+
+**Answer to your question: yes, B and C individually can pass for a reason other than the settle — but the probe
+as a whole cannot, because H2 catches the case. One finding, P3, and the probe is sound as a gate.**
+
+## 1. It does what it says: RED on today's code, and D proves it can be GREEN
+
+    [PASS] H1  the fake counter reads base / base+child / base+child / base           2758.2  6042.2  6042.2  2758.2
+    [PASS] A   a WARM job: plan desktop_mb 2758.2, blocks 11, cap 18541.8
+    [PASS] H2  the fake child really exited before the plan was read                 exit seen: True
+    [FAIL] B   a COLD job: plan desktop_mb 6042.2 vs base 2758.2 (+3284.0 MB)
+    [FAIL] C   cold blocks 2 / budget 742 / cap 15257.8  vs warm 11 / 4072 / 18541.8
+    [PASS] D   a cold job read AFTER the counter settles: 2758.2, blocks 11 - the warm job's bank
+
+    4 passed, 2 failed - RED: B; C
+
+**D is the check I would have asked for and did not have to**: without it, a red B could be a red harness. With it,
+B and C are shown to be measuring the plan's reading and nothing else.
+
+## 2. The three ways it could pass for the wrong reason - two ruled out, one real
+
+**(a) The plan always calls the counter.** `_bank_desktop_mb` returns early on only three conditions:
+`NATIVE_RESIDENT_BUDGET_PINNED`, `family not in NATIVE_BANK_FAMILIES`, or a non-Windows host. The probe sets the
+first False and uses `ltx25_distilled`, which **is** the one family in `NATIVE_BANK_FAMILIES` (`config.py:358`).
+So the counter is called. **Ruled out.** And had it returned `None`, the plan would use
+`NATIVE_BANK_DESKTOP_FAILCLOSED_MB = 4000.0`, which is **outside** B's window (2,708-2,808) - so a fail-closed read
+would make B **fail**, not falsely pass. The window is well chosen.
+
+**(b) The patched counter is the one the caller uses.** `engine_bridge.py:3473` is
+`read = rocm_pacing.desktop_dedicated_mb()` - a **module attribute lookup**, and there is no
+`from rocm_pacing import desktop_dedicated_mb` anywhere in the file. **Ruled out**; the monkeypatch reaches it.
+
+**(c) The cold path runs no child - and this one is real.** The probe models the cold path with its own
+`prestage` stub calling `_encode_text_via_child`. Nothing in B or C asserts that the child *ran*; they only assert
+what the plan read. So I neutered the child (changed `if state["cold"]:` to `if False:`) and re-ran:
+
+    [PASS] B   a COLD job: plan desktop_mb 2758.2          <- GREEN with NO child at all
+    [PASS] C   cold blocks 11 / budget 4072 / cap 18541.8  <- GREEN, identical to warm
+    [FAIL] H2  the fake child really exited before the plan was read   exit seen: False
+
+    probe: 5 passed, 1 failed - RED: H2
+
+**B and C cannot tell "the child's memory settled" from "no child ran".** H2 is the only check holding that line,
+and it holds it well - `exited is not None` fails the moment the cold path stops spawning. **So the probe's
+verdict is sound; only its two headline checks are individually ambiguous.**
+
+**The failing input, concretely:** a future edit that makes the cold path skip the child (a cache hit taken one
+branch too early, a `job.get("prompt")` guard, a refactor of `_encode_text_via_child`) turns **B and C green**
+while the defect is untouched. A reader would see "the cold-encode plan is fixed" and be wrong.
+
+## 3. The smallest fix
+
+Two lines, and they belong in B and C themselves rather than in a new check:
+
+    check("B. ...", exited is not None and abs((cold.get("desktop_mb") or -1) - BASE_MB) <= NOISE_MB, ...)
+    check("C. ...", exited is not None and (cold.get("blocks"), cold.get("budget_mb"), cold.get("cap_mb")) == (...), ...)
+
+**One positive control inside each check**, so neither can pass on a run where the child never happened. H2 stays
+as the readable line that names the reason.
+
+**A second, smaller suggestion:** `BASE_MB = 2758.2` and `CHILD_MB = 3284.0` are hard-coded from W7 job 1. That is
+right for a fixture derived from a real receipt, and it should be said in the docstring - which already says "on
+W7 job 1" - so the numbers are traceable rather than magic. **No change needed; just noting the coupling** so that
+if `desktop_dedicated_mb`'s definition changes, these two constants must be re-derived, not adjusted.
+
+## 4. One thing the probe does that I would keep exactly as it is
+
+**`fake_run_child` calls the REAL `encode_child.run_child` with `popen=launcher`.** So the real `run_child` body
+runs - the real request write, the real wait, the real result read - and only the spawned executable is a stand-in.
+That is the difference between a test of the child contract and a test of a stub, and it is why H2 can assert
+"exited" honestly. **It also means the fake child is a real process**, which is what makes the counter's linger
+window meaningful.
+
+---
+*Read only: the branch, `engine_bridge.py` 3465-3480 and 3599, `config.py` 358-381, one mutant run in a scratch
+copy under `Temp`. No edits to the branch, no card, no lease.*
