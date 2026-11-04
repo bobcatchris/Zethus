@@ -955,6 +955,19 @@ if(ZETHUS_ENABLE_CUDA)
         TIMEOUT 7200)
   endforeach()
 
+  # The video VAE's decode on the card: h3_video_vae_golden_test's source built with the CUDA plugin for its context (ZETHUS_VAE_GOLDEN_CUDA): one
+  # window of the real checkpoint's golden in float32 and bfloat16 against the engine's pixels, and a full 256 x 256 tile of a seven-latent window
+  # timed. Skipped (exit 77) without the lease or the checkpoint.
+  zethus_add_test(cuda_h3_video_vae_golden_test
+      SOURCES models/h3_video_vae_golden_test.cpp
+      LIBS zethus_h3_vae zethus_models zethus_formats
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(cuda_h3_video_vae_golden_test PRIVATE ZETHUS_VAE_GOLDEN_CUDA=1)
+
   # The Veda sparse-attention layer on the NVIDIA card: h3_veda_hip_test's source, built a third time with ZETHUS_H3_VEDA_CUDA set, so the cases are the
   # same and only the plugin they load changes (synthetic bundle, no checkpoint): the plugin's TILE_SCORES, GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN
   # and SCATTER_TILES in the glue's order against the host reference's answer to the same job and the float64 oracle. Skipped without the lease.
@@ -1169,6 +1182,12 @@ zethus_add_test(h3_video_vae_plan_test
 # post_quant_conv and the denormalization folded in, and each way the file can be wrong. No checkpoint, no backend.
 zethus_add_test(h3_video_vae_weights_test
     SOURCES models/h3_video_vae_weights_test.cpp
+    LIBS zethus_h3_vae)
+
+# The host's parts of the video VAE's decode (the conversions to and from the activation type, the final LayerNorm, the unpatchify, the 8-bit conversion)
+# against single-threaded definitions on arrays big enough to be split across threads, with awkward sizes. No checkpoint, no backend.
+zethus_add_test(h3_video_vae_host_test
+    SOURCES models/h3_video_vae_host_test.cpp
     LIBS zethus_h3_vae)
 
 # The video VAE's decode on the core, on the mock plugin with a synthetic checkpoint of the real one's layout, against a float64 definition of the

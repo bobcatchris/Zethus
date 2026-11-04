@@ -10,7 +10,9 @@
 #include <tuple>
 #include <utility>
 
+#include "ltx25_parallel.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/h3_video_vae_host.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -20,9 +22,15 @@ namespace {
 
 using ltx25::detail::LinearDevice;
 using ltx25::detail::StageOps;
+using ltx25::detail::parallel_ranges;
+using ltx25::detail::worker_count;
 using Clock = std::chrono::steady_clock;
 
 double elapsed_ms(Clock::time_point since) { return std::chrono::duration<double, std::milli>(Clock::now() - since).count(); }
+
+}  // namespace
+
+namespace cpu {
 
 // ------------------------------------------------------------------------------------------------ float32 <-> the activation type, on the host
 
@@ -33,10 +41,13 @@ std::vector<std::byte> encode_rows(DType type, std::span<const float> values) {
     if (!values.empty()) std::memcpy(out.data(), values.data(), out.size());
     return out;
   }
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    const std::uint16_t h = f32_to_bf16(values[i]);
-    std::memcpy(out.data() + i * width, &h, width);
-  }
+  // every element on its own, so the bytes do not depend on how many threads share them
+  parallel_ranges(values.size(), worker_count(values.size()), [&](std::size_t begin, std::size_t end) {
+    for (std::size_t i = begin; i < end; ++i) {
+      const std::uint16_t h = f32_to_bf16(values[i]);
+      std::memcpy(out.data() + i * width, &h, width);
+    }
+  });
   return out;
 }
 
@@ -47,11 +58,13 @@ std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes) {
     if (!out.empty()) std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
     return out;
   }
-  for (std::size_t i = 0; i < out.size(); ++i) {
-    std::uint16_t h = 0;
-    std::memcpy(&h, bytes.data() + i * width, width);
-    out[i] = bf16_to_f32(h);
-  }
+  parallel_ranges(out.size(), worker_count(out.size()), [&](std::size_t begin, std::size_t end) {
+    for (std::size_t i = begin; i < end; ++i) {
+      std::uint16_t h = 0;
+      std::memcpy(&h, bytes.data() + i * width, width);
+      out[i] = bf16_to_f32(h);
+    }
+  });
   return out;
 }
 
@@ -61,23 +74,26 @@ std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes) {
 void layer_norm_rows(std::span<const float> x, std::size_t rows, std::size_t width, std::span<const float> weight, std::span<const float> bias,
                      double eps, std::vector<float>& out) {
   out.resize(rows * width);
-  for (std::size_t r = 0; r < rows; ++r) {
-    const float* in = x.data() + r * width;
-    double mean = 0.0;
-    for (std::size_t i = 0; i < width; ++i) mean += static_cast<double>(in[i]);
-    mean /= static_cast<double>(width);
-    double var = 0.0;
-    for (std::size_t i = 0; i < width; ++i) {
-      const double d = static_cast<double>(in[i]) - mean;
-      var += d * d;
+  // rows are independent and each is computed by the same code in the same order, so the bytes do not depend on the thread count
+  parallel_ranges(rows, worker_count(rows * width), [&](std::size_t first, std::size_t last) {
+    for (std::size_t r = first; r < last; ++r) {
+      const float* in = x.data() + r * width;
+      double mean = 0.0;
+      for (std::size_t i = 0; i < width; ++i) mean += static_cast<double>(in[i]);
+      mean /= static_cast<double>(width);
+      double var = 0.0;
+      for (std::size_t i = 0; i < width; ++i) {
+        const double d = static_cast<double>(in[i]) - mean;
+        var += d * d;
+      }
+      var /= static_cast<double>(width);
+      const double inv = 1.0 / std::sqrt(var + eps);
+      float* dst = out.data() + r * width;
+      for (std::size_t i = 0; i < width; ++i) {
+        dst[i] = static_cast<float>((static_cast<double>(in[i]) - mean) * inv * static_cast<double>(weight[i]) + static_cast<double>(bias[i]));
+      }
     }
-    var /= static_cast<double>(width);
-    const double inv = 1.0 / std::sqrt(var + eps);
-    float* dst = out.data() + r * width;
-    for (std::size_t i = 0; i < width; ++i) {
-      dst[i] = static_cast<float>((static_cast<double>(in[i]) - mean) * inv * static_cast<double>(weight[i]) + static_cast<double>(bias[i]));
-    }
-  }
+  });
 }
 
 // The head's tokens, [frames * rows * cols, 3 * 4 * 16 * 16], to the pixels of the window: token (f, h, w) value ((c * 4 + pt) * 16 + ph) * 16 + pw
@@ -90,8 +106,11 @@ Pixels unpatchify(std::span<const float> tokens, std::uint32_t frames, std::uint
   out.width = cols * ps;
   out.data.assign(static_cast<std::size_t>(out.frames) * out.frame_floats(), 0.0F);
   const std::size_t per_token = static_cast<std::size_t>(channels) * pt * ps * ps;
-  for (std::uint32_t f = 0; f < frames; ++f) {
-    for (std::uint32_t h = 0; h < rows; ++h) {
+  // One unit is a row of cells of one latent frame: it writes its own pixel rows and no other unit does, so the units split across threads.
+  parallel_ranges(static_cast<std::size_t>(frames) * rows, worker_count(tokens.size()), [&](std::size_t first, std::size_t last) {
+    for (std::size_t unit = first; unit < last; ++unit) {
+      const std::uint32_t f = static_cast<std::uint32_t>(unit / rows);
+      const std::uint32_t h = static_cast<std::uint32_t>(unit % rows);
       for (std::uint32_t w = 0; w < cols; ++w) {
         const float* src = tokens.data() + ((static_cast<std::size_t>(f) * rows + h) * cols + w) * per_token;
         for (std::uint32_t c = 0; c < channels; ++c) {
@@ -105,9 +124,13 @@ Pixels unpatchify(std::span<const float> tokens, std::uint32_t frames, std::uint
         }
       }
     }
-  }
+  });
   return out;
 }
+
+}  // namespace cpu
+
+namespace {
 
 Status cancelled_check(const std::function<bool()>* cancel, const char* where) {
   if (cancel != nullptr && *cancel && (*cancel)()) return make_error(Errc::Cancelled, strf("H3 video VAE: cancelled %s", where));
@@ -230,7 +253,7 @@ Status VideoVaeDecoder::Impl::embed_pass(Pass& pass, const WindowInput& window, 
     std::memcpy(stream.data(), raw.data(), raw.size());
   }
   std::memcpy(stream.data() + tokens * width, extras.data(), extras.size() * sizeof(float));
-  const std::vector<std::byte> bytes = encode_rows(act, stream);
+  const std::vector<std::byte> bytes = cpu::encode_rows(act, stream);
   Result<host::Buffer> hidden = ctx->allocate(bytes.size());
   if (!hidden) return std::move(hidden).take_error();
   if (Status s = ctx->upload(hidden.value(), 0, bytes); !s.ok()) return s;
@@ -246,9 +269,9 @@ Status VideoVaeDecoder::Impl::head_pass(Pass& pass, std::vector<float>& out_toke
   const std::size_t patch = dims.patch_values();
   std::vector<std::byte> raw(tokens * row_bytes());
   if (Status s = ctx->download(*pass.hidden, 0, raw); !s.ok()) return s;
-  const std::vector<float> stream = decode_rows(act, raw);
+  const std::vector<float> stream = cpu::decode_rows(act, raw);
   std::vector<float> normed;
-  layer_norm_rows(stream, tokens, width, edges.norm_weight, edges.norm_bias, static_cast<double>(dims.norm_eps), normed);
+  cpu::layer_norm_rows(stream, tokens, width, edges.norm_weight, edges.norm_bias, static_cast<double>(dims.norm_eps), normed);
 
   Result<const host::Buffer*> in = ensure(*ctx, in32, normed.size() * sizeof(float));
   if (!in) return std::move(in).take_error();
@@ -353,7 +376,7 @@ Status VideoVaeDecoder::Impl::run_windows(std::span<const WindowInput> windows, 
     if (Status s = cancelled_check(cancel, "before the head"); !s.ok()) return s;
     const Clock::time_point head_start = Clock::now();
     if (Status s = head_pass(pass, head_tokens); !s.ok()) return s;
-    tiles.push_back(unpatchify(head_tokens, pass.frames, pass.rows, pass.cols));
+    tiles.push_back(cpu::unpatchify(head_tokens, pass.frames, pass.rows, pass.cols));
     pass.hidden.reset();
     timings.head_ms += elapsed_ms(head_start);
     ++timings.passes;
@@ -511,24 +534,28 @@ Status to_rgb8(std::span<const float> pixels, std::span<std::uint8_t> out, Round
   if (pixels.size() % kPixelChannels != 0 || out.size() != pixels.size()) {
     return make_error(Errc::InvalidArgument, strf("H3 video VAE: %zu pixel values into %zu bytes (interleaved RGB, as many bytes as values)", pixels.size(), out.size()));
   }
-  for (std::size_t i = 0; i < pixels.size(); ++i) {
-    const std::size_t c = i % kPixelChannels;
-    // decoded.mul_(std).add_(mean).clamp_(0, 1).mul_(2).sub_(1), in float32
-    float v = pixels[i] * kImagenetStd[c];
-    v += kImagenetMean[c];
-    v = std::min(std::max(v, 0.0F), 1.0F);
-    v *= 2.0F;
-    v -= 1.0F;
-    float scaled = 0.0F;
-    if (rounding == Rounding::Round) {
-      scaled = std::nearbyint((v + 1.0F) * 127.5F);  // torch.round: halves go to even (the default rounding mode)
-    } else {
-      const float half = half_round(v);
-      scaled = half_round(half_round(half + 1.0F) * 127.5F);  // sub_(-1).mul_(127.5) in float16
+  // Every value on its own: the work splits across threads in whole pixels and the bytes do not depend on how many share it.
+  const std::size_t count = pixels.size() / kPixelChannels;
+  parallel_ranges(count, worker_count(pixels.size()), [&](std::size_t first, std::size_t last) {
+    for (std::size_t i = first * kPixelChannels; i < last * kPixelChannels; ++i) {
+      const std::size_t c = i % kPixelChannels;
+      // decoded.mul_(std).add_(mean).clamp_(0, 1).mul_(2).sub_(1), in float32
+      float v = pixels[i] * kImagenetStd[c];
+      v += kImagenetMean[c];
+      v = std::min(std::max(v, 0.0F), 1.0F);
+      v *= 2.0F;
+      v -= 1.0F;
+      float scaled = 0.0F;
+      if (rounding == Rounding::Round) {
+        scaled = std::nearbyint((v + 1.0F) * 127.5F);  // torch.round: halves go to even (the default rounding mode)
+      } else {
+        const float half = half_round(v);
+        scaled = half_round(half_round(half + 1.0F) * 127.5F);  // sub_(-1).mul_(127.5) in float16
+      }
+      scaled = std::min(std::max(scaled, 0.0F), 255.0F);
+      out[i] = static_cast<std::uint8_t>(scaled);  // .to(uint8): the fraction is cut
     }
-    scaled = std::min(std::max(scaled, 0.0F), 255.0F);
-    out[i] = static_cast<std::uint8_t>(scaled);  // .to(uint8): the fraction is cut
-  }
+  });
   return {};
 }
 

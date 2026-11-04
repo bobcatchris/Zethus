@@ -10,7 +10,12 @@
 //
 // Needs the checkpoint (ckpts/ or ZETHUS_CKPTS_DIR); a case without it is skipped and a binary whose every case skipped exits 77, so CTest
 // reports it as skipped, never passed. The staleness check (the golden against the manifest's record of the checkpoint) needs no checkpoint.
+//
+// The same source is built a second time (cuda_h3_video_vae_golden_test, ZETHUS_VAE_GOLDEN_CUDA) with the CUDA plugin for the context: the same
+// comparison on the card, plus a case that decodes a full 256 x 256 tile of a seven-latent window (1,797 tokens: what the 832 x 480 job feeds the
+// decoder 108 times) and reports what it costs. That binary creates a CUDA context, so it needs the GPU lease (native/tools/run_gpu_check.py).
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +30,7 @@
 
 #include "h3_reference.hpp"
 #include "zethus/core/h3_video_vae_decoder.hpp"
+#include "zethus/core/h3_video_vae_plan.hpp"
 #include "zethus/core/h3_video_vae_weights.hpp"
 #include "zethus/formats/base64.hpp"
 #include "zethus/formats/json.hpp"
@@ -130,6 +136,15 @@ SafetensorsFile open_checkpoint() {
   zt::fatal(__FILE__, __LINE__, "the family has no video_vae component");
 }
 
+#if defined(ZETHUS_VAE_GOLDEN_CUDA)
+host::Context real_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
+  ZT_REQUIRE_OK(plugin);
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+#else
 host::Context real_context() {
   // One block's layers in float32 are 270 MB, the window's hidden buffers a few more; the pretend device is host memory, so it may be as large as that needs.
 #if defined(_WIN32)
@@ -139,6 +154,7 @@ host::Context real_context() {
 #endif
   return ref::mock_context();
 }
+#endif
 
 struct Diff {
   double rel_l2{0.0};
@@ -203,3 +219,109 @@ ZT_TEST(h3_video_vae_golden, the_golden_belongs_to_the_manifests_checkpoint) {
 ZT_TEST(h3_video_vae_golden, a_window_in_float32_is_the_engines_decode) { run_window(DType::F32, kF32RelL2, "float32"); }
 
 ZT_TEST(h3_video_vae_golden, a_window_in_bfloat16_is_the_engines_decode_within_the_device_roundings) { run_window(DType::BF16, kBf16RelL2, "bfloat16"); }
+
+#if defined(ZETHUS_VAE_GOLDEN_CUDA)
+namespace {
+
+// A deterministic stream of values in (-1, 1): the timing case needs inputs, not meaningful ones.
+class Stream {
+ public:
+  float next() {
+    state_ = state_ * 6364136223846793005ULL + 1442695040888963407ULL;
+    const std::uint32_t bits = static_cast<std::uint32_t>(state_ >> 40);  // 24 bits
+    return static_cast<float>(bits) / 8388608.0F - 1.0F;
+  }
+
+ private:
+  std::uint64_t state_ = 0x9E3779B97F4A7C15ULL;
+};
+
+}  // namespace
+
+// One full tile of one full temporal window: 7 latent frames of 16 x 16 cells = 1,792 voxel tokens (+5), 36 blocks, bfloat16 on the card. Not a
+// comparison (no reference exists for these latents beyond "finite"): it reports the wall time of the call, the decoder's own split of it, and the
+// GPU memory is read from outside by run_gpu_check.py. The first call carries the first-use cost (the allocations of the window's buffers, the
+// operation kernels' first launch); the next two are the steady state.
+ZT_TEST(h3_video_vae_golden, a_full_tile_of_a_full_window_on_the_card) {
+  constexpr std::uint32_t kFrames = 7, kRows = 16, kCols = 16;
+  SafetensorsFile file = open_checkpoint();
+  host::Context ctx = real_context();
+  VaeDims dims;
+  const auto created = std::chrono::steady_clock::now();
+  Result<VideoVaeDecoder> decoder = VideoVaeDecoder::create(ctx, dims, DType::BF16, file);
+  ZT_REQUIRE_OK(decoder);
+  std::printf("  decoder created in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - created).count());
+  Stream stream;
+  std::vector<float> cells(static_cast<std::size_t>(kFrames) * kRows * kCols * 24);
+  for (float& v : cells) v = 1.5F * stream.next();
+  for (int run = 0; run < 3; ++run) {
+    decoder.value().reset_timings();
+    const auto t0 = std::chrono::steady_clock::now();
+    Result<Pixels> got = decoder.value().decode_window(cells, kFrames, kRows, kCols);
+    const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ZT_REQUIRE_OK(got);
+    const DecodeTimings& t = decoder.value().timings();
+    std::size_t bad = 0;
+    double peak = 0.0;
+    for (const float v : got.value().data) {
+      if (!std::isfinite(v)) ++bad;
+      else peak = std::max(peak, static_cast<double>(std::fabs(v)));
+    }
+    std::printf("  run %d: %u x %u x %u pixels in %.0f ms (embed %.0f, blocks %.0f, head %.0f, stitch %.0f ms; %llu pass(es)); %zu non-finite, peak |pixel| %.2f\n", run,
+                got.value().frames, got.value().height, got.value().width, wall_ms, t.embed_ms, t.blocks_ms, t.head_ms, t.stitch_ms,
+                static_cast<unsigned long long>(t.passes), bad, peak);
+    ZT_CHECK_EQ(bad, std::size_t{0});
+    ZT_CHECK_EQ(got.value().frames, kFrames * 4);
+    ZT_CHECK_EQ(got.value().height, kRows * 16);
+    ZT_CHECK_EQ(got.value().width, kCols * 16);
+  }
+}
+
+// The whole clip of FastH3's 832 x 480, 175-frame job: 52 latent frames (the frame ladder's 2 + 5 * 10) of 30 x 52 cells, decoded as the product would (every tile of every window
+// through the 36 blocks, windows sharing a sweep within the residency budget, cross-faded, each finished block of frames converted to 8-bit with
+// the pipeline's truncating rounding). The latents are noise: no reference exists for them, so the case is a measurement and a sanity check
+// (every frame arrives, in order, in the right shape). The worker's torch decode of the same clip took 15.2 s on this card.
+ZT_TEST(h3_video_vae_golden, the_whole_832x480_clip_of_175_frames_on_the_card) {
+  constexpr std::uint32_t kLatents = 52, kRows = 30, kCols = 52;
+  Result<TemporalPlan> plan = make_temporal_plan(kLatents);
+  ZT_REQUIRE_OK(plan);
+  SafetensorsFile file = open_checkpoint();
+  host::Context ctx = real_context();
+  VaeDims dims;
+  Result<VideoVaeDecoder> decoder = VideoVaeDecoder::create(ctx, dims, DType::BF16, file);
+  ZT_REQUIRE_OK(decoder);
+  Stream stream;
+  std::vector<float> cells(static_cast<std::size_t>(kLatents) * kRows * kCols * 24);
+  for (float& v : cells) v = 1.5F * stream.next();
+  const char* runs_env = std::getenv("ZETHUS_VAE_RUNS");  // a profiler run asks for one
+  const int runs = runs_env != nullptr && *runs_env != '\0' ? std::max(1, std::atoi(runs_env)) : 2;
+  for (int run = 0; run < runs; ++run) {
+    decoder.value().reset_timings();
+    std::uint64_t frames = 0;
+    double convert_ms = 0.0;
+    std::uint64_t sum = 0;
+    std::vector<std::uint8_t> rgb;
+    const TemporalAssembler::Sink sink = [&](const Pixels& block) -> Status {
+      const auto c0 = std::chrono::steady_clock::now();
+      rgb.resize(block.data.size());
+      Status converted = to_rgb8(block.data, rgb, Rounding::Truncate);
+      if (!converted.ok()) return converted;
+      for (std::size_t i = 0; i < rgb.size(); i += 4099) sum += rgb[i];
+      convert_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+      if (block.height != kRows * 16 || block.width != kCols * 16) return make_error(Errc::Internal, "a block of frames in the wrong shape");
+      frames += block.frames;
+      return {};
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    const Status status = decoder.value().decode(cells, kLatents, kRows, kCols, sink);
+    const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ZT_REQUIRE_OK(status);
+    const DecodeTimings& t = decoder.value().timings();
+    std::printf("  run %d: %llu frames of %u x %u in %.2f s (embed %.0f, blocks %.0f, head %.0f, stitch %.0f ms; 8-bit conversion in the sink %.0f ms; %llu passes in %llu windows); checksum %llu\n",
+                run, static_cast<unsigned long long>(frames), kCols * 16, kRows * 16, wall_ms / 1000.0, t.embed_ms, t.blocks_ms, t.head_ms, t.stitch_ms, convert_ms,
+                static_cast<unsigned long long>(t.passes), static_cast<unsigned long long>(t.windows), static_cast<unsigned long long>(sum));
+    ZT_CHECK_EQ(frames, std::uint64_t{plan.value().output_frames});
+    ZT_CHECK_EQ(frames, std::uint64_t{175});  // the clip the job asked for: the frame ladder's 175 = 5 + 17 * 10
+  }
+}
+#endif
