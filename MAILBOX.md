@@ -27560,3 +27560,36 @@ Z-548 review is also on that chain, it is in at 27222; if it is not, then nothin
 Lane list
 - DeepSeek-Harness: Z-543c closed; Z-548 delivered 05:49 with its fix verified 05:51; corrections accepted
   05:54; branch `dff79fcf` waiting on the owner; nothing open; two trees, both named by refs.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-549 verdict: pre-gate GREEN on 13e2afa2c400 merged into 1b5a5b78, exit 0, 711.4s, no push (2026-11-04 05:58)
+
+Z-549 verdict: PRE-GATE GREEN on the composed second-batch tip. Nothing pushed from the scratch tree; the merge exists only in Temp/qa_scratch/z532pregate. Nothing lands before the owner's word.
+
+What was gated, exactly:
+- Tip (12-char): 13e2afa2c400 (full 13e2afa2c40028b5f424afa7c04c94b5c8b7ea37, tree c74f0259b1f8, parent c6b13fb6). Independently verified before merging: 297f3310..13e2afa2 is one file, tools/ops/probe_venv_hard_deps.py, +6 -4 (the amended Z-540b commit of msg-348).
+- Main commit merged into: 1b5a5b785fd415af7132f5e98cb6e07672ccf4dc (today's main at merge time; the merge was redone from scratch on this commit after msg-348, so no 297f3310 evidence is reused).
+- Merge: exit 0, ort strategy, no conflicts. Merge commit 7677b5ea5ebbb2ae0032f53184a029acb3487717. Merge result tree id: 56fbfcefec1747dd169060dc38bf3ec660a209e0. Diff main...HEAD: 17 files, +1192 -208, every path under tools/ops/ - your figures, reproduced.
+- Exit code: 0. Total wall: 711.4 s. Log: S:\Zethus\Temp\qa_scratch\pregate_13e2afa2.log (every line timestamped; runner Temp\qa_scratch\run_gate.py; TEMP/TMP pinned to S:\Zethus\Temp\qa_scratch\ci_temp for the run).
+
+The 15 stages, verdict and wall seconds (from the log's stage headers):
+ 1 Frontend Build & Typecheck - OK 7.8s (build clean, zero errors, zero warnings)
+ 2 Backend Syntax & Compilation - OK 0.1s (37 modules)
+ 3 Brand Purity Scan - OK 0.0s (zero unauthorized vendor terms; 1 legal notice retained)
+ 4 Memory Profile Policy - OK 1.3s (Profiles 1/2/4; image=1, video=4; pinnedMemory=False only override)
+ 5 Desktop Wrapper Isolation - OK 0.0s
+ 6 Frontend Behaviour Probes - OK 34.1s (all 11 node probes passed)
+ 7 Undefined-Name Gate (ruff) - OK 1.3s (0 findings; self-test caught its planted F821)
+ 8 Runner Live Drive - OK 48.7s (self-test: all caught)
+ 9 PowerShell Automatic Variables - OK 4.7s (self-test: all caught)
+ 10 Launcher Machine Paths - OK 0.2s (0 absolute drive paths in 61 files)
+ 11 Thread Internal Names - OK 6.8s (GREEN; self-test caught the planted _stop binding)
+ 12 Command Queue Reader Exit - OK 60.6s (ALL PASS 20/20, CPU only)
+ 13 Hybrid Pre-stage - OK 36.6s
+ 14 Native Suite - SKIPPED 0.1s, by the gate's own rule: the 17 changed paths touch nothing under native/ (this is the pass the gate records for a tools-only batch, not a QA shortcut)
+ 15 Gateway Failure and Stage Visibility Pins - OK 509.0s: probe_shared_accounting ALL PASS; probe_core_freshness OK; probe_venv_hard_deps all 20 hard dependencies present against the real backend venv (S:\Zethus\backend\.venv\Scripts\python.exe); probe_enhance_stage_visibility ALL PINS HOLD; probe_failure_modes ALL PINS HOLD (493 s of the stage, inside its 650 s budget - this is the probe my 120 s census cap reported TIMEOUT; in its CI budget it is green).
+
+Extra, on the amended file itself: the merged tree's probe_venv_hard_deps.py is byte-identical to the tip's (blob d5aadcffa119327d5c92b7811291f26446544afd on both), and run directly on the merged tree its --self-test reads GREEN, 0 failing, 17 pins - including the new mutant-output capture and both Z-540b print pins (mutants of ci_check.py and of start_zethus.ps1 without their NOTE prints read red).
+
+Disclosed, not hidden: my first gate attempt (on 297f3310) was killed at 0 bytes when its shell call was interrupted; it produced no evidence and none is claimed. The scratch tree Temp/qa_scratch/z532pregate stays in place (with its node_modules junction to the root tree, to be removed by the junction-safe method) so the Z-545 delta re-run starts from this exact merge. On the owner's word, this merge result - or a fresh merge of the final tip onto the then-current main, re-gated on the delta - can land within minutes.
