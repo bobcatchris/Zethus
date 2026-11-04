@@ -96,6 +96,18 @@ def main() -> int:
     m_any = mutated_source("tools.ops.proof_gates.g12_soak", "if r.timestamp > loop_end and (", "if (")
     verdict("H: the lease scan stops at any acquire, one inside the loop too", g12, failing(m_any), clean12)
 
+    # I, J, K (audit 19:40): the first receipt on disk speaks instead of the right one
+    g13m = __import__("tools.ops.proof_gates.g13_stop_restart", fromlist=["x"]); g09m = __import__("tools.ops.proof_gates.g09_settings_labels", fromlist=["x"])
+    clean13, clean09 = failing(g13m), failing(g09m)
+    m_i = mutated_source("tools.ops.proof_gates.g08_cancel", "if i.timestamp >= r.timestamp\n                 and all(", "if all(")
+    verdict("I: the first idle receipt on disk is the cancel's, whichever window wrote it", "red_the_cancels_own_idle_receipt_not_an_older_windows", failing(m_i), clean08)
+    m_j = mutated_source("tools.ops.proof_gates.g13_stop_restart", 'g13 = max((r for r in w4 if r.schema == "zethus.g13/1"), key=lambda r: r.timestamp, default=None)',
+                         'g13 = next((r for r in w4 if r.schema == "zethus.g13/1"), None)')
+    verdict("J: the oldest g13 receipt speaks", "green_a_later_g13_receipt_speaks_over_an_older_one", failing(m_j), clean13)
+    m_k = mutated_source("tools.ops.proof_gates.g09_settings_labels", 'return r.data.get("family_kind") or (r.data.get("selected") or {}).get("family_kind")',
+                         'return (r.data.get("selected") or {}).get("family_kind")')
+    verdict("K: the page rows read selected.family_kind only", "green_the_real_probe_shape_family_kind_at_the_top", failing(m_k), clean09)
+
     # G (audit): the idle rows must find the leg ids the W6 manifest names
     wid = "green_the_w6_leg_ids_find_their_idle_rows"
     m_leg = mutated_source("tools.ops.proof_gates.g08_cancel", '"native denoise": ("ltx", "step2")', '"native denoise": ("ltx", "step_2")')

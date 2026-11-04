@@ -45,6 +45,13 @@ def _is_settings_put(r) -> bool:
     return "settings-put" in (r.schema or "") or isinstance(r.data.get("put"), dict)
 
 
+def _family_kind(r):
+    """Z-486 audit: the real page probe (tools/ops/probe_attention_page.mjs, receipt 20261103-090523_g9_attention_page.json) writes `family_kind`
+    at the top of the receipt and `selected` holds only model_id and family_label; the judge read `selected.family_kind` only, so both page
+    rows read NO RECEIPT on every real receipt."""
+    return r.data.get("family_kind") or (r.data.get("selected") or {}).get("family_kind")
+
+
 def _checks_score(r) -> tuple[int, int] | None:
     checks = r.data.get("checks")
     if not isinstance(checks, list) or not checks:
@@ -120,8 +127,8 @@ def judge(ctx: GateContext) -> dict:
 
     page = [r for r in w4 if _is_page_receipt(r)]
     gens = [r for r in w4 if _is_generation_receipt(r)]
-    ltx = [r for r in page if (r.data.get("selected") or {}).get("family_kind") == "ltx"]
-    h3 = [r for r in page if (r.data.get("selected") or {}).get("family_kind") not in (None, "ltx")]
+    ltx = [r for r in page if _family_kind(r) == "ltx"]
+    h3 = [r for r in page if _family_kind(r) not in (None, "ltx")]
 
     # -- the page side: verdict from the probe's own checks, with a floor -
     for group, group_name in ((ltx, "LTX"), (h3, "Veda-declaring")):
@@ -339,3 +346,23 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "The receipt still says auto: it does not say what ran",
     },
 ]
+
+
+# Z-486 audit: the page receipts in the real probe's shape (family_kind at the top, `selected` with model_id and family_label only).
+def _real_page(filename, created, kind, model, label):
+    d = _page(filename, created, kind)
+    d["selected"] = {"model_id": model, "family_label": label}
+    d["family_kind"] = kind
+    return d
+
+
+FIXTURES.append({
+    "name": "green_the_real_probe_shape_family_kind_at_the_top",
+    "since": FREEZE_STAMP,
+    "receipts": [_real_page("20261103-210000_w6_page_ltx.json", "2026-11-03T21:00:00Z", "ltx", "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "LTX-Video 2.5"),
+                 _real_page("20261103-210100_w6_page_h3.json", "2026-11-03T21:01:00Z", "h3", "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", "MiniMax H3"),
+                 PUT_P, PUT_A, GEN_P, GEN_A],
+    "expected_verdict": "GREEN",
+    "expected_text": ["Attention page probe on an LTX family: its own checks all pass", "Attention page probe on an Veda-declaring family: its own checks all pass"],
+    "description": "Z-486 audit: both page rows read the real probe's receipt shape (family_kind at the top of the receipt, 13 of 13 checks)",
+})

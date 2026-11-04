@@ -125,8 +125,11 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
                   "cold load": ("cold",),
                   "mux": ("mux|export",)}      # Z-486 F: a token may name alternatives, `a|b`
     tokens = leg_tokens.get(kind, ())
-    idle = next((i for i in idles
-                 if all(any(a in str(i.data.get("leg") or "") for a in t.split("|")) for t in tokens)
+    # Z-486 audit: the idle receipt of THIS cancel is the first matching one written at or after it. Taking the first matching receipt on disk
+    # read W4's 08:46 idle for a W6 cancel (and would never show a W6 idle that read RED).
+    idle = next((i for i in sorted(idles, key=lambda x: x.timestamp)
+                 if i.timestamp >= r.timestamp
+                 and all(any(a in str(i.data.get("leg") or "") for a in t.split("|")) for t in tokens)
                  and tokens), None)
     mem_name = f"After the {kind} cancel: memory back at idle within 15 s"
     if idle is None:
@@ -533,4 +536,16 @@ FIXTURES.append({
                       "After the mux cancel: memory back at idle within 15 s",
                       "After the cold load cancel: memory back at idle within 15 s"],
     "description": "Z-486 audit: idle receipts under the W6 manifest's leg ids (w6_cancel_ltx_step2, w6_cancel_unc_step2, w6_cancel_mux_export_721, w6_z351b_cold_load) are found by their rows",
+})
+
+
+# Z-486 audit: a W6 native cancel whose idle receipt reads 450 MB over, beside W4's older idle receipt of the same leg shape (delta 0.0): the W6 one speaks.
+FIXTURES.append({
+    "name": "red_the_cancels_own_idle_receipt_not_an_older_windows",
+    "since": FREEZE_STAMP,
+    "receipts": GREEN_SET + _cancel("20261103-200000_w4_w6_cancel_ltx_step2_pass.json", "2026-11-03T20:00:00Z", LTX, "denoise:2", 0.067,
+                                    "w6_cancel_ltx_step2", delta=450.0, follow_created="2026-11-03T20:01:00Z"),
+    "expected_verdict": "RED",
+    "expected_text": ["delta_mb=450.0"],
+    "description": "Z-486 audit: the W6 native cancel's own idle receipt (450 MB over) is read, not W4's older 08:46 idle receipt for the same leg shape",
 })

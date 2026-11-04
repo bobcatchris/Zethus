@@ -102,7 +102,8 @@ def judge(ctx: GateContext) -> dict:
     launches = sorted((r for r in w4 if _is_launch(r)),
                       key=lambda r: r.timestamp)
     stops = sorted((r for r in w4 if _is_stop(r)), key=lambda r: r.timestamp)
-    g13 = next((r for r in w4 if r.schema == "zethus.g13/1"), None)
+    # Z-486 audit: the NEWEST g13 receipt speaks (the first one on disk was W4's, so a later window's READY times were never read).
+    g13 = max((r for r in w4 if r.schema == "zethus.g13/1"), key=lambda r: r.timestamp, default=None)
 
     # -- the stop leaves nothing running -----------------------------------
     if not stops:
@@ -297,3 +298,24 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "The first job's second step took 40 s against a 2 s first step: a stall beyond the first kernel use",
     },
 ]
+
+
+# Z-486 audit: two g13 receipts, W4's (second launch slower: RED) and a later window's (faster): the later one speaks.
+def _g13(filename, created, first, second, job_name):
+    return {"filename": filename, "created": created, "receipt": "zethus.g13/1", "schema": "zethus.g13/1",
+            "first_launch_ready_s": first, "second_launch": {"ready_s": second, "ready": True},
+            "first_job": {"receipt": job_name, "verdict": "PASS", "outcome": "job_completed"},
+            "after_stop": {"port_31100_listeners": 0, "zethus_core_processes": 0, "gateway_or_worker_processes": [], "lease_status": "[lease] free"}}
+
+
+_G13_OLD = _g13("20261103-102853_w4_g13_stop_restart.json", "2026-11-03T10:28:53Z", 40.7, 90.0, "20261103-105000_w4_g13_first_job.json")
+_G13_NEW = _g13("20261103-211500_w6_g13_stop_restart.json", "2026-11-03T21:15:00Z", 41.0, 35.0, "20261103-211000_w6_c_first_job_pass.json")
+_JOB_NEW = dict(_job(), filename="20261103-211000_w6_c_first_job_pass.json", created="2026-11-03T21:10:00Z")
+FIXTURES.append({
+    "name": "green_a_later_g13_receipt_speaks_over_an_older_one",
+    "since": FREEZE_STAMP,
+    "receipts": [L1, _stop(), _job(), _G13_OLD, _JOB_NEW, _G13_NEW],
+    "expected_verdict": "GREEN",
+    "expected_text": ["Second launch reaches READY no slower than the first"],
+    "description": "Z-486 audit: W4's g13 receipt (second launch 90.0 s against 40.7 s) and a later window's (35.0 s against 41.0 s): the newest speaks",
+})
