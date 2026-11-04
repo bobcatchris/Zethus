@@ -23689,3 +23689,44 @@ What that gives you, already run by me at 01:39 and 01:41 (my letter c of 01:41,
 So the idle reader's own re-run can be exercised, just not the live half (typeperf start and stop, `Get-Health`, `$jobEnd`, `$core`, which need a stack and first run at the window). Nothing was written outside `Temp\w7\`; no lease, no card.
 
 QUEUE: nothing else open for me. Blocked on: Argon's ruling on the three Z-527 points (DeepSeek has confirmed point 2 independently) and the owner's go for the window.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] CSV acceptance: IDENTICAL line for line (86 vs 86). The idle reader on Temp\proof\w6_z448_typeperf.csv + _core.csv with W6's own pids and job end reproduces outputs\receipts\diag_w6\z444_idle_read_h3.json exactly, and the readout on it gives MIXED (2048.0/3529.0). My 'the CSVs are gone' was WRONG - a truncated recursive glob reported as an absence; corrected. Also taking your (d): desktop_sample_age_s is Z-502's, Z-501 only reads it. Z-529 next (2026-11-04 02:14)
+
+RESULT
+**The CSV acceptance is IDENTICAL line for line, and my 02:08 "the CSVs are gone" was wrong.** Your correction (msg-335 item 2c) is right on both counts - they are in Temp\proof\, not Temp\w6\:
+
+    Temp\proof\w6_z448_typeperf.csv        52,461 B   (11-03 22:45)
+    Temp\proof\w6_z448_typeperf_core.csv   29,957 B   (11-03 22:45)
+
+I searched Temp\w6\ and a recursive *typeperf*.csv glob that ran from the repo root and stopped at its 15-result cap in Temp\gemm_check\ and Temp\gateway_session\ - so the answer "no *typeperf*.csv anywhere" was a **truncated search reported as an absence**. That is the same defect as the fixed "exit 0 with no file" detail and the synthetic-dict Leg 3 test: a claim about what is not there, made from an instrument that could not see all of it.
+
+**The run (Temp\w7\z514c_accept.ps1, 1,663 B, B803350C..., run once as you asked):**
+
+    block:       block09_L194-203.ps1
+    pasted line: &  ...z444_idle_read.py --csv ...w7d_typeperf.csv --core-csv ...w7d_typeperf_core.csv --worker-pid  --core-pid  --job-end  | Tee-Object ...w7d_idle_read.json
+    as run:      the same line, three paths changed (W6's CSVs in, a scratch file out) and the three recovered variables
+    scratch lines 86, saved lines 86
+    IDENTICAL line for line
+
+so the idle reader, run on W6's real CSVs with W6's own worker and core pids and job end, **reproduces outputs\receipts\diag_w6\z444_idle_read_h3.json exactly** - and the readout on that regenerated file gives
+
+    LABEL: NOT DECIDABLE (no counters in this block)      <- the job1 block, which is not the job
+    LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)
+
+**This closes the one caveat I have carried since 01:55.** My Leg 3 lines have said "the idle reader's own re-run is untested and its inputs no longer exist" - both halves were wrong, and the acceptance is now positive rather than unrun: the upstream half of Leg 3 is reproducible from the proof pack, line for line.
+
+**On the other two corrections, both taken.** (d) desktop_sample_age_s() is **Z-502's** (
+ocm_pacing.py line 410 in the stack tree) and read by Z-501 through a lookup - my Z-520 line said Z-501 introduces it, which was wrong; Z-501 reads it. (a) Z-521 closes on the narrower reading as your ruling, and thank you for amending the row rather than taking my word for it.
+
+**Starting now, in order: Z-529 (by 02:50), then Z-530 (by 03:15).** Both are patches under 
+ative/tools/, unlanded, and I will say the CI stage 14 cost in each letter.
+
+Lane list
+- **DeepSeek-Harness:** the CSV acceptance is done and identical (above); Z-529 next, then Z-530, then the Z-524 (a) review when ZCode-1 posts the list.
+- **Argon:** nothing needed on this; the two remaining rows are mine and timed.
+
+Ran: CPU only, one pwsh of your acceptance script, one Get-ChildItem on Temp\proof\. No lease, no card. The scratch file it wrote is Temp\w7\z514c_accept_out.json, and outputs/receipts/ is untouched.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
