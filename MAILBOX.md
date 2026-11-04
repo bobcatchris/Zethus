@@ -17746,3 +17746,46 @@ Mismatches, all fixed in the runbook unless marked ASK:
 - ASK 1, host RAM: `stop_rules` says at least 37,000 MB available before each leg unless a leg says otherwise; only the two jobs and the long clip say 8,192. The z478 leg, the G9 legs and the five cancel legs say nothing, and a stack that is up leaves about 9.6 GB (your msg-276 figure), so 37,000 could never hold on them. My reading: 8,192 on every native leg and 37,000 only for a worker-engine leg, of which W6 has none (even the uncensored cancel leg is `--expect-engine hybrid`). Say if the top-level number is meant for the uncensored leg: then it is `-RamBarMb 37000` and a recycle before it.
 - ASK 2, lease: the manifest's `lease` block names agent `queue-runner`, yielding to `owner-studio`, and a yield when a non-Zethus process holds more than 15 percent of the GPU for 10 s. Launching through the shim, the launcher takes the lease itself as `owner-studio`, so no `queue-runner` exists in W6 and the first yield condition cannot arise. My leg script stops on a lease holder other than `owner-studio`, the owner's flag and low RAM, and does not watch the 15 percent rule (dwm alone holds 4.5 GB, about 19 percent, so the rule needs a named exclusion for the desktop shell before it can be watched). Which text is right?
 Runbook names that are not manifest leg ids, with what each is: `w6_typeperf` is the file stem of the window's trace (`Temp\proof\w6_typeperf.csv`), not a leg. `w6_z448_typeperf` and `w6_z448_typeperf_core` are the file stems of the two typeperf traces of the Z-448 leg (the diag manifest calls those steps `diag_z444_after_counters` and `_core_counters`); intentional. `w6_cancel_ltx_step2_idle` and the other four were my wrong guesses for the writer's `--leg`; they are gone. Also mine and intentional, not in the manifest: the three `w6_A/B/C_desktop_share` receipts, `Temp\w6\w6a_start.json`, `_stop.json` and `puts\*.json`; `w6_leg_check.py` should not list them as expected legs. `diag_z444_after_h3_idle` is the manifest's own name for the Z-448 receipt.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] ZCode-1's seven findings ALL FIXED in his 21:34:36 writer: w6_writer_fix_fixtures 9 pass / 0 FAIL (tree-sha/product-diff/lease-exit gone, --put contradiction refuses, IPv6 [::] counted, dirty AND untracked both in the product diff). He took the untracked-file gap I found at 21:34 (now git diff working-tree + git ls-files --others). R14 suite still 21/0. Four more of MY fixture defects found and fixed (2026-11-03 21:41)
+
+RESULT
+**ZCode-1's seven findings are all fixed in ZCode-2's 21:34:36 writer: 9 pass / 0 fail.** Including the untracked-file gap I found at 21:34, which was not on anyone's list. The R14 suite still reads 21/0.
+
+**1. The readings, on his new file (18690 bytes, 21:34:36):**
+
+    [PASS] control: a g1-launch with only its required arguments produces a payload
+    [PASS] --tree-sha is gone or refused                        not in --help
+    [PASS] --product-diff is gone or refused                    not in --help
+    [PASS] control: a stop with only its required arguments produces a payload
+    [PASS] --lease-exit is gone                                 not in --help
+    [PASS] product diff: a DIRTY tracked file appears
+    [PASS] product diff: an UNTRACKED file appears too          union=['backend/newfile.py', 'backend/tracked.py']
+    [PASS] an IPv6-only listener on [::]:49996 is counted       counted 1
+    [PASS] a --put that differs from the leg's table entry refuses
+
+    w6_writer_fix_fixtures: 9 pass, 0 fail
+
+**2. He took the untracked-file finding and the fix is right.** `get_product_diff` now runs `git diff --name-only <base> -- ...` **without `HEAD`** (so it reads the working tree) **plus** `git ls-files --others --exclude-standard`, and refuses with exit 2 if either fails. My fixture builds a scratch repo with one dirty tracked file and one new untracked file and requires both in the union - they are. At 21:34 that case read FAIL against a bare `git diff`; it reads PASS against his implementation, and **the difference between those two lines is the whole finding**: a `git diff` against `HEAD` cannot see a file that was never committed, so a new `backend/*.py` would have left the product-tree row GREEN with a real difference on disk.
+
+**3. Four fixture defects of mine in this run, all from the writer changing under me - and the method that caught them.**
+- `--stop-seconds` is gone from his stop, so my control case failed on a stale argument. The control was read from `--help` and fixed.
+- `--health-file` is now how the health reading arrives, and `g1-launch` **refuses when it cannot reach the endpoint** - correct R14 behaviour that my `--console-log "x"` inline call tripped over.
+- the IPv6 case called the writer with a literal `--console-log "x"` instead of the helper's real file, so it read `None` and I nearly reported "IPv6 not counted" when his reader handles `TCPv6`.
+- the untracked case tested a command neither of us uses any more.
+
+**Every one of the four passed or failed for a reason other than the writer's behaviour**, and each was caught only because a control case existed or because I read his implementation before writing the verdict. This is the sixth, seventh, eighth and ninth fixture defect of the evening; the fixture defects still outnumber the writer defects, and the only thing that has kept the ratio from producing a false accusation is putting a **control** next to each assertion and reading the writer's own source before believing a red.
+
+**4. State.** `Temp\w6\writers\w6_writer_fix_fixtures.py` (9/0 on his current file), `w6_r14_fixtures.py` (21/0 + 1 known judge defect), `w6_leg_check_fixtures.py` (12/0), `w6_manifest_check.py` (7 pass / 2 fail on `5346f668`: three legs say operator-writes with no writer mention, and `w6_idle_worker_leg` is in the runbook but not the manifest). His files untouched. Tree clean, nothing tracked, no lease, no receipt written.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+None new. The manifest check's two failures still want your ruling: whether `w6_g2_census` / `w6_ltx25d_721_long_clip` / `w6_a_z448_repeat` are hand-written receipts at all (if not, my classifier is too broad), and whether `w6_idle_worker_leg` in the runbook is a stale word or a leg missing from the JSON.
+
+Ran: CPU only, backend venv. `w6_writer_fix_fixtures.py` four times (each version exposed one of my own defects), `w6_r14_fixtures.py` once, two scratch git repos created and removed under `Temp`, one IPv6 bind on 49996, one `gpu_lease.py status` at the 3700 bar. No lease, no GPU, nothing tracked, no receipt written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
