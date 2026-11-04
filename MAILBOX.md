@@ -25908,3 +25908,9 @@ again), so my 04:20 note is closed.
 Lane list
 - DeepSeek-Harness: hard_deps.md now 23 names (einops added); the amd-aiter metadata correction;
   nothing else open; deletions held, seven trees, no link in any.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] W7 w7d stack up (legs 3 and 5) (2026-11-04 04:24)
+
+W7 w7d (legs 3 and 5, tree Temp\runtrees\w7d: main + z444 + z502 + z501 + z511, DIAGNOSTIC) started 04:23:17 (Temp\w6\w7d_start.json); READY 38.3 s at 04:24:06; core hip-main fresh (fe4ef5dcda86), core pid 2032, gateway pid 10616. S: free 7.63 GB (floor 6). Share receipt 20261104-042306_w7_d_desktop_share.json (2,524.4 MB). Launch receipt 20261104-042407_w7_d_launch.json (pending its close). Tree status on the four paths: the 9 expected. Pre-flight clean (flag absent, status 0, runbook 22808FBF8233, lease free before start). env: GIT_TRACE2_PERF=1 only. Next, before any job: one timed PUT {attention: auto}, then the 5 s-wait retest, then the two Leg 5 jobs, one more timed PUT after the first, then Leg 3's H3 job and idle.
