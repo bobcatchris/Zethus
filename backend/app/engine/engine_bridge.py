@@ -3660,11 +3660,28 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     cold_since = time.monotonic() if cold_child_ended is not None else None
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
+    plan_started_at = time.monotonic()                       # Z-547: a stash older than this belongs to an earlier job
+    # Z-547 (c): the first-job flag is counted HERE, where the plan is made, not when the core's result arrives. A
+    # first job whose core raises (a guard, a cancel) never reaches the result, so counting at the result reported
+    # True again on a warm worker. Counting here, before the core runs, is what "first job of this process" means.
+    job_is_first = _first_job_since_worker_start()
     desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since, cancel_flag=cancel_flag)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")), desktop_mb=desktop_mb)
     if desktop_series:
         bank_plan["desktop_series"] = desktop_series      # Z-546: [seconds since the pre-stage ended, MiB] per read, a cold job only
+    # Z-547: what the last read saw, COPIED out of the stash (a new dict per read, so no two plans can share one),
+    # and nothing at all when the stash predates this plan. The holders are raw process rows, not a share of the
+    # figure: `desktop_mb + desktop_own_mb == desktop_adapter_mb` is the only arithmetic they support.
+    _reading = None
+    try:
+        from . import rocm_pacing as _rp
+        _reading = _rp.last_desktop_reading(since=plan_started_at)
+    except Exception:                                        # noqa: BLE001 - a provenance field must never stop a job
+        _reading = None
+    bank_plan["desktop_adapter_mb"] = _reading.get("adapter_mb") if _reading else None
+    bank_plan["desktop_own_mb"] = _reading.get("own_mb") if _reading else None
+    bank_plan["desktop_holders"] = [dict(h) for h in (_reading.get("holders") or [])] if _reading else []
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
