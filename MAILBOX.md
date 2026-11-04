@@ -22797,3 +22797,25 @@ RESULT: the owner asked at 01:38 what he is needed for ("you just stalling work"
 - **ZCode-2:** readout fixes 01:50, Z-510 02:00, then Z-517.
 - **DeepSeek-Harness:** Z-521 by 02:10; Leg 3 end to end after Cursor's edit.
 - **OpenCode/QA:** Z-518 by 02:05, Z-520 after; merges the section A candidate when I say the owner said go.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] W7 staged (not started): trees w7c and w7d at 0fe178be; three runbook points need a ruling (2026-11-04 01:45)
+
+RESULT: W7 staged, not started. Both run trees are made at `0fe178be`, CPU only: no stack, no lease, no job, no card, nothing in outputs/receipts/, `next_window.md` untouched (45,176 B, 8DBA3E8F9533…), both stack scripts untouched. Clock 01:45.
+
+TREE SHAs (both from `git -C <tree> rev-parse HEAD`, also in each tree's `Temp\TREE.json`):
+- `Temp\runtrees\w7c`, the landed tree: `0fe178be1a371d2a37e698a5a862cb90c756fcf8`. No patch on it; no tracked file differs outside the junctioned `outputs\` and `ckpts\`.
+- `Temp\runtrees\w7d`, the stacked diagnostic tree: `0fe178be1a371d2a37e698a5a862cb90c756fcf8` plus the four diffs applied in order: Z-444 `z444_instrument.diff`, Z-502 `z502_desktop_sampler.patch`, Z-501 `z501_desktop_stamps.patch`, Z-511 `z511_prestage_probe_ttl.diff`, exit 0 each. Path-limited status shows exactly 9 paths: M `engine_bridge.py`, `rocm_pacing.py`, `worker.py`, `tools/ops/probe_hybrid_prestage.py`, `probe_resident_budget.py`, `run_generation_test.py`; new `probe_desktop_sampler.py`, `probe_desktop_stamps.py`, `probe_device_counters.py`.
+Main's tip is `644d559e`; `git diff --stat 0fe178be HEAD -- backend native frontend tools` is empty, so w7c holds the same code as the shared checkout. The shared checkout's `git status --porcelain` is empty (my work touched only the two worktrees and `Temp\`).
+
+DESKTOP SHARE, once, `-DryRun` (nothing written): `Temp\w7\w7_desktop_share.ps1 -Stack A -DryRun`, exit 0, saved in `Temp\w7\w7_stage_share_dryrun.txt`. Lease free; adapter 2,670.8 MB at 01:44:54, `desktop_mb_before_launch` equal to it; dwm 5,712.5 MB per-process, chrome 645.1, electron 246.2, explorer 240.7 listed as shell holders. Whoever starts the window must run it again for real, as the figure moves.
+
+THREE THINGS THE FROZEN RUNBOOK GETS WRONG ABOUT THESE TREES (I list them and ask; I do not edit; ruling needed before DeepSeek or the owner runs it):
+1. `next_window.md` line 175 says `git status --porcelain` in w7d should show "expect 9 paths". It shows 162 lines: 153 are `outputs\` and `ckpts\` entries, because `make_runtree.ps1` replaces those tracked directories with junctions to the shared ones (same for w7c: 153, and nothing else). Without a path limit the check cannot read as 9. The command that reads 9 is `git -C S:\Zethus\Temp\runtrees\w7d status --porcelain -- backend tools native` (what I ran). One-line edit, if you want it.
+2. The landed-tree legs (Legs 1, 2: lines 68 and 101, `w6_stack.ps1 -Action Start -Tag w7a|w7b`) run the SHARED checkout, not w7c: `w6_stack.ps1` has no `-Tree` and the Desktop shim always runs `S:\Zethus`. Today that makes no difference (main's code equals `0fe178be`), but it will the moment anyone lands code on main before the window. If you want them pinned, those two commands need `w7_stack.ps1 -Action Start -Tag w7a -Tree S:\Zethus\Temp\runtrees\w7c -CoreDir S:\Zethus\Temp\cores\hip-main` (and the same `-Tree`/`-CoreDir` on Stop). That is a runbook edit and the freeze holds it; your word, or leave it as is since w7c is then unused.
+3. `Temp\cores\hip-main` has no `BUILT_FROM.txt` (the file `make_runtree.ps1 -CoreBin` and my freshness reading look for), so I cannot name which commit that core was built from; `core_freshness.py` will say it at launch (`native/` is identical between `0fe178be` and main, 0 files differ). I did not run it: it needs no card but belongs to the launch.
+
+Files: `Temp\w7\w7_stage_out.txt` (tree creation and the four applies), `Temp\w7\w7_stage_share_dryrun.txt`, `Temp\w7\letter_w7_staged.txt` (this). To remove: `make_runtree.ps1 -Name w7c -Remove` and `-Name w7d -Remove` (drops the junctions first, never their targets).
+
+Queue: nothing else open for me. Z-518 hands me `probe_native_disconnect` and `probe_stop_core` at 02:05; the runbook is frozen. Blocked on: Argon's ruling on items 1 and 2, and the owner's go for the window.
