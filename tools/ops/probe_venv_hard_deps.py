@@ -16,7 +16,8 @@ asked, because a package whose files are gone keeps its dist-info and a leaf cop
   python tools/ops/probe_venv_hard_deps.py --ci          the self-test, then the real check; exit 1 if either is red (what ci_check.py runs)
 
 Where it runs: `tools/ops/ci_check.py` stage 15 (with the interpreter that runs CI) and `tools/ops/start_zethus.ps1` before the core starts
-(with backend\\.venv\\Scripts\\python.exe; exit 4, 'the interpreter lacks a hard dependency'). CPU only, about a second.
+(with backend\\.venv\\Scripts\\python.exe; the probe exits 1 and the launcher refuses with exit 4, 'the interpreter lacks a hard dependency').
+CPU only, about a second.
 
 Two tiers. HARD_DEPS are the ones whose absence breaks a path a served family reaches (DeepSeek's three tests, Temp/ds/hard_deps.md): a missing
 one is exit 1. DEGRADING are kernel providers that are present and used but whose caller catches the miss and takes a slower path: a missing one
@@ -25,11 +26,14 @@ top-level module, the code that needs it).
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.metadata as metadata
 import importlib.util
 import io
 import os
+import re
+import tokenize
 import sys
 
 # (dist name, or every dist that claims the module; top-level module; the code that needs it)
@@ -77,12 +81,50 @@ def read_text(path: str) -> str:
         return f.read()
 
 
-def prints_notes_ci(src: str) -> bool:
-    return CI_PRINT_PIN in src and "probe_venv_hard_deps" in src
+def code_py(src: str) -> str:
+    """The Python source with every comment blanked out, found by tokenize (so a '#' inside a string is not a comment). Unreadable source gives no code at all."""
+    lines = src.splitlines(keepends=True)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT:
+                (row, col), (_, end) = tok.start, tok.end
+                lines[row - 1] = lines[row - 1][:col] + " " * (end - col) + lines[row - 1][end:]
+    except (tokenize.TokenError, SyntaxError):
+        return ""
+    return "".join(lines)
 
 
-def prints_notes_launcher(src: str) -> bool:
-    return PS_PRINT_PIN in src and "probe_venv_hard_deps" in src
+def code_ps(src: str) -> str:
+    """The PowerShell source without its comments: multi-line `<# ... #>` blocks removed first (their line count kept), then every whole-line `#` comment."""
+    src = re.sub(r"<#.*?#>", lambda m: "\n" * m.group(0).count("\n"), src, flags=re.S)
+    return "\n".join(line for line in src.splitlines() if not line.lstrip().startswith("#"))
+
+
+def has_line(code: str, pin: str) -> bool:
+    return any(pin in line for line in code.splitlines())
+
+
+# Z-540c: the two terms of each pin are judged apart, on code and not on comments: the print itself, and the probe's name beside it
+def ci_prints_notes(src: str) -> bool:
+    """True when the source holds the print as a `for` statement that runs: found in the syntax tree, so a comment, a docstring or any other string that
+    carries the same text is not a print. Unparseable source has none."""
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError):
+        return False
+    return any(isinstance(node, ast.For) and (ast.get_source_segment(src, node) or "").strip() == CI_PRINT_PIN for node in ast.walk(tree))
+
+
+def ci_names_probe(src: str) -> bool:
+    return "probe_venv_hard_deps" in code_py(src)
+
+
+def launcher_prints_notes(src: str) -> bool:
+    return has_line(code_ps(src), PS_PRINT_PIN)
+
+
+def launcher_names_probe(src: str) -> bool:
+    return "probe_venv_hard_deps" in code_ps(src)
 
 
 def dists_of(dist) -> list[str]:
@@ -162,10 +204,21 @@ def self_test() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     ci_src = read_text(os.path.join(here, "ci_check.py"))
     ps_src = read_text(os.path.join(here, "start_zethus.ps1"))
-    check(prints_notes_ci(ci_src), "ci_check.py stage 15 prints the NOTE lines of this probe into the CI log")
-    check(not prints_notes_ci(ci_src.replace(CI_PRINT_PIN, "")), "MUTANT: ci_check.py without its NOTE print reads red")
-    check(prints_notes_launcher(ps_src), "start_zethus.ps1 prints the NOTE lines at stack start")
-    check(not prints_notes_launcher(ps_src.replace(PS_PRINT_PIN, "")), "MUTANT: start_zethus.ps1 without its NOTE print reads red")
+    check(ci_prints_notes(ci_src), "ci_check.py stage 15 prints the NOTE lines of this probe into the CI log (the print, in code)")
+    check(ci_names_probe(ci_src), "...and names this probe in code, not only in a comment")
+    check(launcher_prints_notes(ps_src), "start_zethus.ps1 prints the NOTE lines at stack start (the print, in code)")
+    check(launcher_names_probe(ps_src), "...and names this probe in code, not only in a comment")
+    check(not ci_prints_notes(ci_src.replace(CI_PRINT_PIN, "")), "MUTANT: ci_check.py without its NOTE print reads red")
+    check(not launcher_prints_notes(ps_src.replace(PS_PRINT_PIN, "")), "MUTANT: start_zethus.ps1 without its NOTE print reads red")
+    # Z-540c (DeepSeek's Z-548 finding 1): a print that is commented out is no print, in either file and in either comment form of PowerShell
+    check(not ci_prints_notes(ci_src.replace(CI_PRINT_PIN, "# " + CI_PRINT_PIN)), "MUTANT: ci_check.py with the print's line commented out ('# ') reads red")
+    check(not launcher_prints_notes(ps_src.replace(PS_PRINT_PIN, "# " + PS_PRINT_PIN)), "MUTANT: start_zethus.ps1 with the print's line commented out ('# ') reads red")
+    check(not launcher_prints_notes(ps_src.replace(PS_PRINT_PIN, "<#\n" + PS_PRINT_PIN + "\n#>")),
+          "MUTANT: start_zethus.ps1 with the print inside a multi-line <# ... #> block reads red")
+    check(not ci_prints_notes("'''" + CI_PRINT_PIN + "'''\n") and ci_prints_notes("tail4 = []\nif True:\n    " + CI_PRINT_PIN + "\n"),
+          "MUTANT: the print's text inside a docstring is no print (the Python judge reads the syntax tree), the same text as a statement is")
+    check(not ci_names_probe(ci_src.replace("probe_venv_hard_deps", "x")) and not launcher_names_probe(ps_src.replace("probe_venv_hard_deps", "x")),
+          "MUTANT: either file without the probe's name reads red on the name term")
     check(all(len(row) == 3 and all(row) for row in HARD_DEPS + DEGRADING), "every row names a dist, a module and a reason")
     names = [label(row[0]) for row in HARD_DEPS + DEGRADING]
     check(len(set(names)) == len(names), "no dependency is listed twice")
