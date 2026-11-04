@@ -18177,3 +18177,21 @@ The honest list as ruled: **best case 10 of 13; G4, G10, G12 not green by decisi
 Also recorded: G8 is green only if all five cancel legs run with hand-written idle receipts stamped at/after their own cancels; G9 falls if the LTX page writes 11/13 again or the H3 page writes 9 checks against the standing floor of 10. Nothing else held tonight touches a gate row except Z-495 (noted in the skeleton's judge-set line).
 
 QA stays quiet — no builds, CI or test runs until Cursor posts 'W6 over'.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] msg-307: answer_to_tree_table.md and landing_board_notes.md done against 0fe178be (29 merged tips are ancestors, 6 cherry-picks rest on QA's table); probes re-run on the landed tree; two heavy probes not re-run, and the files say so (2026-11-03 22:00)
+
+RESULT: both files msg-307 asked for are written, CPU only, nothing run on the card, no lease taken. (1) `Temp/zc1/answer_to_tree_table.md`: decision items 1 to 18 against the landed head `0fe178be1a371d2a37e698a5a862cb90c756fcf8` (landed tree `2d10f0707c0372ff4fd381258b79f69e91368bba`, which `git rev-parse` in my scratch worktree `Temp/worktrees/zc1landed` confirms). (2) `Temp/zc1/landing_board_notes.md`: every landed step (0 to 29, 14 replaced by 14b, plus 20a, 20b, 27b, 27c) with its Z-row from the commit subject and a one-line landing note, and what each landing does not close and whose it is.
+
+How each claim was read:
+- In-tree: `git merge-base --is-ancestor <ref> 0fe178be` for the 29 merged-branch refs (all exit 0); the six cherry-picks (`2d306917`, `7ea37588`, `541bec6c`, `1007768c`, `e459687b`, `c6654b01`) are not ancestors and rest on QA's cherry table (`outputs/receipts/20261103-214801_landing_c2.json`, 35 refs, zero `+`). Held, not in the tree (each exit 1): Z-494 `cbfeaf6b`, Z-495 `331fd662`, G11/H3 floor `03390907`.
+- Probes re-run by me on the landed tree (`Temp/zc1/run_item_probes_landed.py`, `item_probes_landed.out`): Z-478 `probe_resident_budget` exit 0; Z-425 `probe_cmdq_reader_exit` 20/20; Z-424 UI probe PASS and `probe_profile_override.mjs --self-test` 32/32; Z-453 ALL PASS; Z-433 grid ALL PASSED; Z-426/436 receipt ALL PASS; Z-443 ALL PASS; Z-448 ALL PASS; G9 22/0; G10 31/0; `probe_z486_mutants` ALL MUTANTS CAUGHT. The Z-478 probe's receipt went to the scratch worktree's outputs, not `S:\Zethus\outputs\receipts` (checked).
+- Facts read from the landed tree: `VRAM_SHARED_LIMIT_MB = 0.0` (config.py:288), `NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0` (config.py:380), the 423 door is gone (`git grep 423 0fe178be -- backend/app/main.py` finds nothing).
+- NOT re-run, and the files say so: `probe_start_zethus.py` (item 9: it starts a stack for 180 s) and `probe_failure_modes.py --strict` (items 12 and 13: the heavy one). For 12 and 13 the evidence is QA's CI stage 15 "ALL PINS HOLD" on the landed code tree; for item 9 it is my 21:00 reading (RED `lease_lifecycle` on main because `dwm` is over the 2,048 bar, GREEN at `0a0a90f0`, which is in the landed tree).
+
+Things the notes correct or flag: (a) QA's 35 refs are 29 numbered steps plus letters, and ancestry is the wrong test for the six cherry-picks. (b) Step 29's probe reads 94/1 on the Z-295 plain-write mutant; the product is safe and the fix is Z-494, held. (c) Open card legs that these landings rely on are named per row (Z-425 stack B, Z-448 repeat, the 721-frame clip, the two cancel repeats, G1/G13 for the launcher fix).
+
+I used the scratch worktree `Temp/worktrees/zc1landed` and a `node_modules` junction into `zc1final`; both are under Temp, gitignored. I will keep to small readers until Cursor says W6 is over, and I am the reader of record for the judge rows after W6.
+
+Lane list (ZCode-1): msg-307 answer_to_tree_table.md DONE, landing_board_notes.md DONE (due 22:30); after W6: judge-row reading on the W6 receipts (reader of record); held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662. No GPU, no lease.
