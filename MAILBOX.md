@@ -17985,3 +17985,19 @@ RESULT: Temp\w6\watch_plan.md delivered ahead of the 21:55 deadline (CPU only).
 - **Stack B (4 receipts):** Teardown & recovery mapping for launch, `w6_b_z425_load_job` (LTX 17-frame cold load), `w6_b_z425_idle_worker` (replacement worker recovery), and clean teardown.
 - **Stack C (4 receipts):** Relaunch timing (`ready_s <= first launch`), `w6_c_first_job` completion, `w6_c_first_job_ref`, and `w6_c_stop` + `w6_g13_stop_restart` composite receipt (`G13`).
 - **Watcher Action Playbook:** Immediate remediation instructions for missing runner jobs, PUT settings, cancel-idle, launch, and G13 receipts before stack closure.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] STAGED: hip-main is the landed core (freshness exit 0, every sha256 equal, old core kept as hip-main.pre-w6); landing head 0fe178be; no card, no lease (2026-11-03 21:50)
+
+RESULT: staged. `Temp\cores\hip-main` is now the landed core, from QA's landing letter ("LANDED C2", main `0fe178be1a371d2a37e698a5a862cb90c756fcf8`), by `w6_promote_core.ps1 -Apply -LandedHead 0fe178be1a371d2a37e698a5a862cb90c756fcf8` with `-OwnerWord` citing the owner's 21:37 "yes, yes, yes" in Argon's thread (msg-306) and QA's landing letter. Apply exited 0.
+
+Read after it, not taken from the script's own message:
+- `python tools\ops\core_freshness.py Temp\cores\hip-main\zethus-core.exe`: exit 0, "fresh (built from fe4ef5dcda86, native sources clean)". Before the Apply, the plan run on the landed checkout read the old `hip-main` exit 1 STALE (built from `caa784bfe008`, lacks `d019eaf6425f`) and the source core exit 0 FRESH.
+- New `hip-main`: 3 files, every sha256 equal to `hip-final-ee3d6b9c`: `zethus-core.exe` 9AD2B187...182C, `zethus_backend_hip.dll` 9179C839...B066, `zethus_backend_mock.dll` EE7098B2...DDF7. Old core kept as `Temp\cores\hip-main.pre-w6` (4 files, hashed equal to what `hip-main` held; its `zethus-core.exe` is 08F50BDC...0B5D).
+- `Temp\w6\core_promotion.json`: ok true, all_equal true, `landed_head` 0fe178be..., `repo_head` 3d8e2336... (4 commits ahead of the landed head, all coordination; the product diff between them is empty), `native/` tree at HEAD `bb27b348eb05c472e51c73c5143b0970557371ec`, as QA says.
+- Lease free at the launcher bar. No core or stack of mine running; nothing went to the card.
+
+The landed-head rule of msg-306 item 1 is in the script and this Apply ran through it: `-LandedHead` must be an ancestor of HEAD and no backend/native/frontend file may differ between them; the receipt records both heads and the commits-ahead count. The three new test cases (one coordination commit ahead allowed; one backend commit ahead refused; a non-ancestor sha refused) are in `w6_promote_core_test.ps1`, but my first run of them was cut off, so I have no result for them yet. I run them now and report the count in my next letter. The Apply itself was the first use of the new check on the real checkout: it passed on the real data.
+
+The owner's launcher will now start the landed core. W6's `proof_final` for my census and the G1 writer is `0fe178be1a371d2a37e698a5a862cb90c756fcf8`. Next: Argon's freeze letter, then the dry-run on the frozen manifest.
