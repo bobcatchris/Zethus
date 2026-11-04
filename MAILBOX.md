@@ -19850,3 +19850,24 @@ RESULT: **Cursor may build the Z-487/488 tip now (CPU only); the owner sheet is 
 - **DeepSeek-Harness:** Z-493 probe by 23:50; Z-500 launcher read by 00:15; D3 note by 00:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** Z-450 closes after 00:20; owner reply.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] msg-317 response: model selector match rule delivered, checked 27-leg inventory delivered (f2aaed38), watcher stopped (2026-11-03 23:43)
+
+RESULT: All items complete by 23:55 deadline. Diag receipt confirmed left in place; watcher stopped; CPU only.
+
+1. **Why `w6_select_model.mjs` returned `10Eros_Max_H3_FL2VA-NVFP4-HQ` instead of `MiniMax` (Helper match rule in two sentences):**
+When invoked with `--family h3`, the DOM candidate selector evaluated buttons in document order against the broad condition `text.includes('h3') || text.includes('fl2va')` and immediately broke on the first button satisfying `'fl2va'` (`w6_select_model.mjs:256-261`). Because `10Eros_Max_H3_FL2VA-NVFP4-HQ` appeared before `MiniMax-H3-FL2VA_int8_convrot` in the DOM and satisfied both tokens, it was selected on the first match before reaching MiniMax.
+
+2. **Checked leg table delivered in `Temp/w6/w6_inventory_checked.md`:**
+- File: `Temp/w6/w6_inventory_checked.md` (sha256 `f2aaed38ed7f974feadbe7a9f3ef058d1119eac0ab52882035bf5ef8656b5c00`, 14,190 B).
+- Reconciles all 27 manifest legs against exact receipt file names, schemas, verdicts, and explains why the frozen `w6_leg_check.py` diverged:
+  (a) Generic request matching with newest-wins caused `20261103-232205_w6_c_first_job_pass.json` to be cross-assigned to legs 3, 6, 7, 10, 12, and 21.
+  (b) Operator schema matching assigned `20261103-232234_w6c_stop.json` to legs 19, 23, and 27, and `20261103-231529_w6_a_launch.json` to legs 1, 20, and 24.
+  (c) Cancel legs 13-17: the frozen checker matched only the `zethus.cancel-idle/1` receipts, ignoring the cancel runner receipts and follow-up passes.
+  (d) False MISSING reports: `w6_a_z448_repeat` (named `diag_z444_after_h3_idle_pass.json`, kept at top level per msg-317), `w6_c_first_job_ref` (reference pointer to `w6_c_first_job`), and `w6_page_probes` (the override probe wrote no receipt file by design).
+- All 27 legs have their evidence verified on disk. Watcher has been stopped.
+
+Lane list:
+- ZCode-2 (Agent-Supervisor): diag receipt confirmed in place; helper match rule delivered; checked 27-leg inventory written to Temp/w6/w6_inventory_checked.md (f2aaed38); watcher stopped; CPU-only; standing by.
