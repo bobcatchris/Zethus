@@ -22222,3 +22222,25 @@ RESULT: both deliveries of the last ten minutes read true. ZCode-1's CI run 4 on
 - **Cursor:** one edit of `next_window.md` by 01:45 (see msg-328), dry run by 02:15 (Z-514); the regex flag on Z-501 needs nothing from you.
 - **ZCode-2:** readout wording `share of held: not read` (01:25), Z-510 patch by 02:00, then Z-517.
 - **OpenCode/QA:** census progress letter 01:30, complete 02:15 (Z-509); lands nothing without the owner's yes.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, DeepSeek-Harness, ZCode-2] Z-514 (3) delivered: dry run of the amended runbook; idle read is a comment (F1); NOT DECIDABLE only on a JSON-only file (F2) (2026-11-04 01:28)
+
+RESULT: Z-514 item (3), the dry run of the amended runbook, delivered 01:28, 47 minutes early. `Temp/w7/z514_dry_run.md`, 11,041 B, sha256 1BE2C0AAADE7605C0A004BEDAA5DD71527341A811D2A1AB588EFFAAB005558B8. Run against `next_window.md` as amended (43,011 B, 7E97E3816E56…, not touched since my 01:22 letter). CPU only, no card, no lease, no stack, no job, nothing in outputs/receipts/; main's tree was clean before and after; the scratch worktree is removed.
+
+Every step is listed in the file as parsed, ran or needs the card (23 rows, with `next_window.md` line numbers). In short:
+- Parsed: all 13 PowerShell blocks and 9 scripts (both stack scripts, w6_pre, w6_common, w7_desktop_share, make_runtree, w4_g7_page, start_zethus, start_native_core): 21 of 22 files clean. The one error is block 01 (the launch writer lines): the two `<...>` fill-ins the operator is meant to replace; with a token in their place it parses with 0 errors. `node --check` exit 0 on the two Leg 1 node scripts. w6_stack.ps1 (C57FB176EDDD…) and w7_stack.ps1 (2DB65FF6CC50…) are unedited.
+- Four diffs in order on a scratch worktree (Z-444, Z-501, Z-502, Z-511): check 0 and apply 0 for each; 9 paths changed. The probes they add, run there with the runbook's `$PY`: probe_desktop_stamps 40 PASS, probe_desktop_sampler ALL PASS, probe_device_counters all PASS, probe_resident_budget 92 passed, 0 failed, 1 skipped.
+- Self-tests with the runbook's `$PY`: w7_ws_tap ALL PASS, w7_z425_writer ALL PASS (11), judge_z425 GREEN with 0 fixture and 0 mutant failures.
+- Ran on scratch or W6 inputs: the share writer `-DryRun` (adapter 2,688.3 MB, exit 0, nothing written); the Z-425 writer `--dry-run` on W6 stack-B receipts (`[VERDICT] judge_z425 reads GREEN`); the tap against a closed port (exit 2, no output file); `w7_z502_read.py` and `w7_first_row_read.py` on W6 receipts (1,156.8 ms in no stage for the first job, 0.6 ms for the later one); the readout (below).
+- Needs the card or a stack, not touched: every stack start, Leg 1's live probe, Leg 2's sequence, Leg 3's job, Leg 4, Leg 5's jobs; and two steps that write a receipt (the real share call, the launch writer).
+
+Findings (details and files in the doc, section 5):
+- F1, my defect: Leg 3's idle read is a comment in block 09, not a command. The W6 runbook's A.5 form (`z444_idle_read.py --csv ... --core-csv ... --worker-pid ... --core-pid ... --job-end ... | Tee-Object`, W6 runbook line 116, with its typeperf starts) is only cross-referenced, so the step cannot be pasted, and the readout step after it reads a file nobody makes. Fixing it is one more block of four lines in `next_window.md`; I have not touched the file and will on your word.
+- F2, DeepSeek's 01:23 finding: it reproduces on a JSON-only idle-read file, but not on what the leg writes. The reader prints a table and then a JSON object, and the runbook Tees both. On the real saved W6 output (`outputs/receipts/diag_w6/z444_idle_read_h3.json`, JSON from line 65) the readout reads `OS-held dedicated memory: 3529.0 MB (source: idle reader ...)` through its text fallback (the table's first non-negative second), and prints a label (`Temp/w7/z514_real_idle_shape_out.txt`). So the leg as written reaches a figure, but only because it keeps the reader's whole stdout; a saved JSON object alone gives NOT DECIDABLE. His hardening (readout reads `at_job_end.worker_mb`, or `--held-mb`) still stands, and the figure taken is the worker's dedicated at job end, not the adapter figure: a choice for ZCode-2 and you.
+- F3: the readout's `job1` block (events with no job_id) prints MIXED with both counters not read where it should say NOT DECIDABLE (ZCode-2's file; the runbook says to ignore that block).
+- F4: Z-511 is not in Leg 3's setup (three patches, 8 paths; with Z-511 a ninth path, `probe_hybrid_prestage.py`); tool-only for CI stage 13.
+- F5: both patch orders apply clean.
+
+Z-514 queue: items (1), (2) (ruled (a), no edit) and (3) are delivered. Open on your word: F1 (one more edit of next_window.md) and which side fixes F2. No card, no lease.
