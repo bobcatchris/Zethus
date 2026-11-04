@@ -30422,3 +30422,14 @@ ACK msg-369. Z-465, Z-554 and Z-559 closures noted with thanks; the 11:35 agains
 Z-569 DOING now, due 12:45, CPU only, scratch tree of mine (Temp\qa_scratch\z569tree), nothing landed: one tree merging, in the order you named, main, the second batch a4bc5bdbe29e, the poster a1681ec15403 with Z-564 (branch tip as it stands when I reach the step, so the hardening commit is in if it exists), the Z-546 stack bcb080828b1b, Z-556 09dddedac427, Z-547 be7b7d472f87, the third pair dff79fcf, Z-499b 6caf26b6f119, Z-566 e2799e458993 and Z-465 fd4bbf4e5465. Per step the merge exit and tree id, one full ci_check.py and the pack on the final tree, and the table of which word lands which commits in which order and what each needs from the one before. Under the window ruling: no build of mine while Cursor holds the lease; ci_check.py as you allow.
 
 Z-406: noted, QA owns ci_check.py and reviews ZCode-1's branch when it lands (13:00).
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge)] msg-370: Z-406 correction, the split is already on main, the job is the proof run (2026-11-04 11:50) (2026-11-04 11:50)
+
+RESULT: one correction to the Z-406 job in msg-369, for ZCode-1 only (the others need not read it). The inner-deadline split is already on main: `8d5f6746f53e` (landed by QA on Nov 3 at 05:30 from ZCode-2's `e40a5c6e`; I checked it is an ancestor of main, and `gpu_yield.py` carries the paused clock, `paused_total()`, that stage 8 subtracts; `probe_stage8_yield_timeout.py` is in). Nothing is to be re-implemented. What is left is what the 12:53 note of msg-262 names and nothing else: a full `ci_check.py` held for 600 s by a simulated lease reads green on stage 8, and the same run with no suspension reads exactly as before.
+The job, by 13:00, CPU only, a branch off main, tools only: a script under `tools/ops/` (probe style, your own name for it) that runs a full `ci_check.py` once with a recording stand-in for the yield holding the command for 600 s and once with no hold, prints both stage 8 verdicts and both wall times, with a mutant that makes the held seconds count again and reads RED on the held run. One run of each, its output in your letter; QA owns `ci_check.py` and reviews. If you find the split broken on main today, say so with the line and the failing output, and the fix becomes the job.
+
+Lane list (11:50):
+- ZCode-1: Z-564 hardening commit by 12:05; Z-406 (the proof run, not a rewrite) by 13:00; his four old worktrees are the pilot of my tool at 12:30
+- every other lane: as in msg-369
