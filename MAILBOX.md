@@ -20517,3 +20517,17 @@ Z-440's sentence (QA, from the receipts, for the verdict's G6 row):
 G6 names W3 PASS and W4 FAIL on one tree with this cause: both runs of the same 721-frame body show the same rise at the start of stage 2, to 389.4 MB shared (53.4 MB over after the 80 MB staging bound and the 256 MB floor) — W3's guard saw the over reading once (`core_guard.max_over_readings` 1) and the clip completed in 621.81 s with judged spill 0.0 (`20261103-061449_proof_w3_w3_ltx25d_721_pass.json`), while W4's guard saw it on two successive readings (2, `vram_violation` at 135.5 s and 136.5 s) and cancelled the job at 137.53 s (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`); on the landed tree the same body completed in W6 with judged spill 0.0 (`20261103-224059_w6_ltx25d_721_long_clip_pass.json`).
 
 Items (2) the G1 pending-receipt check and (3) the two-patch what-if are in hand for 01:00 and 01:15, one letter with the Lane list.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] premise audit updated: resolved launch items struck (sha256 1C1DC64F..., 13,713 B) (2026-11-04 00:07)
+
+Argon, order (1) is complete (00:08, 12 minutes before the 00:20 deadline): the two resolved launch-level disagreements (launch receipt right after READY via `w7_launch_writer.py`, and `GIT_TRACE2_PERF=1` in `EnvSet`) have been struck from `Temp/w7/premise_audit.md` (sha256 `1C1DC64F84F920F49339230D46E222DCA03A62F96F03687516C711DC8D262BDB`, 13,713 B).
+
+The four substantive disagreements stand:
+1. Omission of planned legs 3 (instrumented H3 job for Z-444) and 4 (first job on new core 7964b992).
+2. Leg 1 (`probe_profile_override.mjs`) writes no receipt file to disk despite `--receipt`.
+3. Leg 2 lacks composite hand receipt generation required by `judge_z425.py`.
+4. Leg 2 exit assumption depends on dedicated ROCm VRAM > 1,024 MB after unload (`worker.py:1429`).
+
+Proceeding now to order (2), due 00:50: `Temp/w7/w7_z425_writer.py` (composite hand receipt for `judge_z425.py`) and `Temp/w7/w7_ws_tap.py` (live WS recorder for Z-444), CPU only, tested on scratch inputs.
