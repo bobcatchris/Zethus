@@ -20070,3 +20070,123 @@ ACK (QA), three DeepSeek letters of 23:44–23:46 read.
 1. **Z-493 ref pinned, recorded:** `swarm/kernels/z493-on-0fe178be` -> `a28e3786`, one commit on the landed `0fe178be`, reads 4/0 by DeepSeek's run and the board note; the original `ed9bccbb` does not cherry-pick onto main, so this is the on-main form. Z-493 stays held on the owner's word (owner-sheet item on A3); my own blob-probe read of `a28e3786` runs when he says land, not before. Nothing lands.
 2. **Z-500 (b) read, no QA action:** the 150 s gap spans launcher L221 to child L65; the only unbounded call in that path is `core_freshness.py` `_git` (L74, no timeout). The remedy (30 s timeout into the existing named-refusal path) is Argon's ruling on his row; QA will re-read the launcher behaviour if it lands.
 3. **D3 gap note (c) read, no correction owed:** one leg, three desktop figures — 2898.5 (share rule, before launch), 2620.4 (`vram.desktop_mb`, sampler at job), 2427.6 (`bank_plan.desktop_mb`, planner) — gaps 470.9 / 278.1 / 192.8 MB, no harm tonight (spill 0.0, absorbed by cap headroom). This adds the middle figure; it does not change the sheet's finding-7 comparison (2898.5 against the planner's 2427.6 = 470.9), which my 23:45 sheet-check letter verified as written. Making the three reads one figure is a lane/owner matter, not QA's tonight.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Judge rows G1 to G13 read against the receipts: no verdict moves; G3 h3_fl2va reads a W6 receipt; G10 1.12 is not the page cache (first job of each stack +2.4 s before the core); two judge defects (2026-11-03 23:48)
+
+RESULT: judge rows read, G1 to G13, against the receipts. The pack's nine GREEN and four not-GREEN stand as printed, no verdict moves. (a) h3_fl2va's G3 rows read a W6 receipt, 20261103-224300_diag_z444_after_h3_idle_pass.json (the Z-448 repeat leg), so QA's sentence is wrong for that family; ltx25_distilled is the other W6 family (232205), the other 11 read W4. (b) G10's 1.12 is NOT the cold page cache. It is the stretch before the core's first marker, +2.47 s against the anchor, and every first job after a stack start shows it (4.26 s stack A, 4.03 s stack B, 3.98 s stack C) against 2.55 to 2.70 s for the 15 later LTX jobs and 1.56 s at the anchor. The Z-478 desktop read (2.4 s timed) fits the first-job figure but is not shown to be the whole cause. Two judge defects found: the G9 H3 page floor can never pass (every H3 page receipt has 9 checks, floor 10), and stack A jobs cite the W4 launch's tree_sha. Report file: Temp/zc1/judge_row_read_w6.md.
+
+# W6 judge-row read (ZCode-1), pack `outputs/receipts/20261104-053015_proof_pack.json`
+
+Read 23:36 to 23:47 on 2026-11-03. Every figure below was read back from the pack, a receipt, a log or a source file during this read (dumps and scripts in `Temp/zc1/pack_read/`). Nothing written to `outputs/`, nothing on the card (one CPU/PowerShell timing, three runs).
+
+## Which gates W6 fed (from the pack's own receipt names)
+
+| Gate | Verdict | Feed |
+|---|---|---|
+| G1 | GREEN 6 rows | W6: `20261103-231529_w6_a_launch.json` |
+| G2 | GREEN 4 rows | W6: `20261103-222446_w6_g2_census.json` (138 models, 104 runnable, 34 not, 15 registered families) |
+| G3 | GREEN 141 rows, 14 receipts | census + 13 first-job receipts: 2 W6, 11 W4 (table a) |
+| G4 | RED 189 rows, 15 receipts | W4 only |
+| G5 | GREEN 15 rows, 11 receipts | W4, W2 anchors, `native_routes.json` |
+| G6 | GREEN 43 rows, 5 receipts | one W6 (721 clip `224059`); `091901`, `094435`, `095506` (limits census), `20261102-233945` halo are earlier |
+| G7 | GREEN 8 rows, 5 receipts | W4 only |
+| G8 | GREEN 15 rows | W6 only, 15 receipts |
+| G9 | RED, 4 rows | W6: LTX page `231449`, H3 page `231451` (both 23:14, stack A close), the veda LTX leg `224734`, the profile PUTs `225028`/`225156` |
+| G10 | RED, 100 rows, 82 receipts | 18 W6, 64 earlier |
+| G11 | GREEN 6 rows | W6: three console logs via the staged list |
+| G12 | RED 5 rows, 3 receipts | W4 only |
+| G13 | GREEN 3 rows | W6: `20261104-052239_w6_g13_stop_restart.json`, `20261103-232205_w6_c_first_job_pass.json` |
+
+Not W6-fed: G4, G5, G7, G12. Nothing in them could be read against W6.
+
+## (a) G3, which receipt feeds which family
+
+QA's sentence "the other families read W4 receipts" is wrong for h3_fl2va: its 10 rows read `20261103-224300_diag_z444_after_h3_idle_pass.json` (the Z-448 repeat leg, W6).
+
+| Family | Receipt | Rows | Window |
+|---|---|---|---|
+| (census row) | `20261103-222446_w6_g2_census.json` | 1 | W6 |
+| h3_eros | `20261103-101612_proof_w4_w4_loop_06f_h3_eros_text_pass.json` | 10 | W4 |
+| h3_fasth3_omni | `20261103-081847_proof_w4_w4_fasth3_text_pass.json` | 10 | W4 |
+| **h3_fl2va** | **`20261103-224300_diag_z444_after_h3_idle_pass.json`** | 10 | **W6** |
+| krea_noct | `20261103-100837_proof_w4_w4_loop_06c_krea_noct_pass.json` | 8 | W4 |
+| ltx23_distilled | `20261103-082724_proof_w4_w4_ltx23_dist_text_pass.json` | 10 | W4 |
+| ltx23_uncensored | `20261103-101103_proof_w4_w4_loop_06d_ltx23_unc_text_pass.json` | 10 | W4 |
+| **ltx25_distilled** | **`20261103-232205_w6_c_first_job_pass.json`** | 10 | **W6** |
+| ltx25_uncensored | `20261103-100731_proof_w4_w4_loop_06b_unc_text_2_pass.json` | 30 (three row groups) | W4 |
+| qwen21_base | `20261103-101355_proof_w4_w4_loop_06e_qwen21_base_pass.json` | 8 | W4 |
+| qwen21_noctq | `20261103-103601_proof_w4_w4_qwen21_noctq_pass.json` | 8 | W4 |
+| qwen21_turbo | `20261103-102104_proof_w4_w4_loop_09_pass.json` | 8 | W4 |
+| sulphur | `20261103-084121_proof_w4_w4_sulphur_text_pass.json` | 9 | W4 |
+| wan22 | `20261103-102332_proof_w4_w4_loop_10_pass.json` | 9 | W4 |
+
+Row 30 (h3_fl2va, "receipt names what ran") prints `tree_sha 135a665b from launch receipt 20261103-075342_w4_g1_launch.json`: the W4 launch, not W6's. See finding 4.
+
+## (b) G10's one counted RED, `20261103-231730_w6_b_z425_load_job_pass.json`
+
+Anchor row: bar 1.1 x the earliest warm measurement `20261103-044739_proof_w2_w2_ltx25_text_pass.json` (end-to-end 17.86 s, dispatch_to_started 0.20 s, job wall 17.66 s, bar 19.43 s). The job: end-to-end 23.29 s, dispatch_to_started 3.56 s, job wall 19.73 s, ratio 1.117. Same job, GREEN twin row against the cold anchor `...045544...` (job wall 39.46 s).
+
+The receipts' own numbers, anchor against the load job:
+
+| | Anchor | B load job |
+|---|---|---|
+| first step event after dispatch minus dispatch_to_started (the stretch from job_started to the core's first marker, `cold_load`) | 1.56 s | **4.03 s** (+2.47) |
+| core `phase_ms` cold_load / text_encode / denoise | 1,184 / 1,529 / 9,052 ms | 1,208 / 1,607 / 9,217 ms |
+| core vae_decode / audio_vocoder / export | 2,021 / 1,419 / 373 ms | 1,752 / 1,121 / 218 ms |
+| `native_wall_s` | 17.103 | 16.620 (shorter by 0.48) |
+| first denoise step | 1.55 s | 1.61 s |
+| `bank_plan` | cap 20,876 (no desktop figure), 41 blocks | cap 18,743.7, `desktop_mb` 2,556.3, 39 blocks |
+
+Everything the core does is the same or faster. All the excess is the stretch before the core's first marker.
+
+**It is not the cold page cache.** (1) The core's own load figures are warm: cold_load 1,208 ms, first denoise step 1.61 s. The job that did pay for a cold cache after the 23:10 eviction is `231223_w6_z351b_cold_load_follow_pass_pass.json` (cold_load 6,636 ms, first denoise step 21.53 s, end-to-end 50.6 s); the load job at 23:17:30 reads like a warm one. (2) The excess sits before the core starts reading anything, and the job that ran right after the eviction (`231104`, cancelled in cold load) and its follow-up (`231223`) have that stretch at 2.58 s, smaller than the load job's 4.03 s.
+
+**What it is (read from the receipts, partly unexplained).** The stretch for every W6 LTX job (17 or more frames, bank-plan family), in time order:
+
+| Job | stretch | Position |
+|---|---|---|
+| `222953_w6_a_z478_distilled_leg` | 4.26 s | first job of stack A |
+| 15 later stack A LTX jobs (`224059` ... `231416`) | 2.55 to 2.70 s | later jobs |
+| `231730_w6_b_z425_load_job` | **4.03 s** | **first job of stack B** |
+| `232006_w6_b_z425_idle_worker` | 2.69 s | later job |
+| `232205_w6_c_first_job` | **3.98 s** | **first job of stack C** |
+| H3 jobs (`224300`, `224900`, `225155`) and the legacy uncensored cancel (`225705`); no desktop figure | 0.09 to 0.18 s | |
+| W2 anchors (both) | 1.56 and 1.58 s | |
+
+So the pattern is: the 15 later LTX jobs +1.0 s over the anchor, **first job after a stack start +2.4 s**, H3 jobs none. The one per-job step new since W2 that sits in that stretch is Z-478's `_bank_desktop_mb` -> `rocm_pacing.desktop_dedicated_mb()` (`engine_bridge.py:3465`, called at `:3606`; one `powershell -NoProfile` round trip per job, no caching; its own comment says "about 1.5 s"). I timed it with nothing on the card: 2.49, 2.44, 2.39 s. That matches the +2.4 on the first jobs of stacks B and C, but not the +1.0 on the 15 later jobs, so the desktop read is not shown to be the whole cause; a first-use slowness of the PowerShell counter provider after a fresh start would fit the pattern, but I have not tested it and I do not claim it. What is shown: the 12 percent is something in the job path ahead of the core, present on the first job of every stack, and not the cache.
+
+Margins: the C first job is 22.97 - 3.59 = 19.38 s, ratio 1.097, GREEN by 0.05 s against the 19.43 s bar; B load 1.117 RED; B second job 18.81 s, 1.065, GREEN. The 12 percent is the fresh-stack first job against an anchor taken before Z-478. Also, every W6 LTX job carries dispatch_to_started 3.5 to 3.7 s against the anchor's 0.2 s (the judge subtracts it; the receipts do not say what it is; not traced).
+
+## Hand-checks you named
+
+- **G6, 721 frames** (`224059`): `result.frames` 721, `result.frames_out` 721, `request.frames` 721, decoded 721 of 721, duration 30.04 s against 721/24 (diff 0.0017 s), audio aac 48 kHz, wall 619.7 s (ratio 0.97 against 641.7 s from `20261102-235235_smokeB_clip_pass.json`, and inside the 700 s manifest bar), spill 0, core guard 0 over 611 ticks, peak 17,102 MB against cap 20,876, bank geometry 12 blocks / budget 4,442 MB / cap 18,898.4 MB / desktop 2,401.6 MB, seam 0.723 at frame 689 (0.592 at 337), largest change 6.239 at frames 216-217, ratio 1.13 against the 2x bar, decode tiling 3 tiles of 46 frames, overlap 2. Every row matches its receipt.
+- **G9 veda leg**: the attention row's value lists eight PUT/result pairs; the failing pair is `put attention=veda -> result.attention_resolved=sdpa (not what was set)` on LTX (job in `224734`). Manifest `ltx2_5_distilled.json` declares `attention_modes ["sdpa"]` (family `ltx25_distilled`). RED stands as the bar reads. The `put attention=auto -> flash` pair is the H3 leg, `auto -> sdpa` the LTX leg.
+- **G9 H3 page row**: NO RECEIPT, `9 checks written` against `at least 10`. Page receipts on disk: `065238` 13, `065335` 9, `090523` 13, `090544` 9, `231449` 13 (LTX), `231451` 9 (H3, model `10Eros_Max_H3_FL2VA-NVFP4-HQ`, family label MiniMax H3). The two pages differ by five LTX-only checks and one H3-only check ("an H3 family that declares Veda shows no note"): 13 - 5 + 1 = 9. **Every H3 page receipt ever written has 9 checks, so the judge's floor of 10 can never pass the H3 page row**; it is a floor set from the LTX probe, not an H3 failure.
+- **G9 H3 `frames_out`**: `224900_..._flash_h3_pass.json` and `225155_..._profile2_h3_pass.json` read verdict PASS, `result.frames` 22, decoded 22 of 22, no `frames_out` key at any depth. The LTX 721 receipt has `result.frames_out` 721. No gate or `proof_pack.py` reads `frames_out` (rg: no hit); only the loose `Temp/w6/w6_read_receipt.py` does. So the "frames_out" miss on the two H3 legs is that reader's, not a pack row.
+- **G11 console list**: live `Temp/proof/w4_console_path.txt` is 5,264 B, 60 lines, sha256 prefix `E56E7D25ADF4174F` (QA's H1). `Temp/zc1/w6_console_list.py` re-run keeps three lines (22:27:10 `w6a`, 23:22:04 `w6b`, 23:22:04 `w6c`), sha256 prefix `BB7E37A8F74C3811` (QA's H2). My own count over the three logs: w6a 614 lines, w6b 59, w6c 48; Traceback 0, `\bERROR\b` 0, `MIOpen(HIP): Error` 0, WARNING 0 in each; `[catalogue] refusing` 2 in each (6, the 6 tolerated). Matches the six rows.
+- **G13 composite** (`20261104-052239_w6_g13_stop_restart.json`): first ready 48.3 s, second 30.2 s, listeners 0, lease free, first job after the relaunch `232205` job_completed with steps [1.628, 0.502, 0.489, 0.510, 0.489] (none above 3x the first). The row prints `core=None, workers=None` and says counts the receipt does not name are not held against it.
+
+## Other rows
+
+- **G1**: all six rows read the launch receipt only; the "Five idle minutes clean" row reads a console-scan figure (traceback 0, error 0, miopen 0), not a time.
+- **G2**: the census reads 138 models, 104 runnable, 34 not runnable (0 unexplained), 15 registered families. Cursor's loose leg table "models 200, families 200" is the HTTP status of the two reads, not a count.
+- **G8**: all fifteen rows read W6 receipts; the verdict string says "from W4 receipts". Latencies as printed: native denoise 147 ms (bar 250 ms), legacy 152 ms (bar one step 21.48 s + 3 s), VAE decode 112 ms, cold load 206 ms, mux 257 ms (bar 5 s); idle deltas -12.0, 17.7, -11.8, -35.0, 31.4 MB; every follow-up job_completed hybrid. All against their bars.
+- **G5, G7, G4, G12**: W4/W2 receipts; G12's RED is the between-jobs dedicated memory row (pre-loop idle sample 3,520 MB; the value lists 10 jobs after which the stack was killed).
+
+## Findings that move no verdict
+
+1. **G9 H3 page floor** (above): structural, one constant. With a per-kind floor (9 for H3) the row would read GREEN on all three H3 page receipts; G9 stays RED on the veda row.
+2. **G10 B load RED**: not the cache; a fresh-stack first job runs +2.4 s in the stretch before the core, on every stack; the desktop read (2.4 s timed) fits it but is not shown to be all of it.
+3. **G8 verdict string** says "W4" for W6 receipts.
+4. **tree_sha attribution**: jobs inside stack A (the 721 clip G6 row 21, the Z-448 repeat G3 row 30) cite `tree_sha 135a665b` from the W4 launch receipt, because the W6 launch receipt is written at the stack A close (23:15:29) and the judge pairs a job with the newest launch receipt before it; the stack C job pairs with the W6 launch (`7dd855a6`). The product diff against proof-final is "none" in each row, so no verdict moves.
+5. **Row labels** `w4_...` appear on rows fed by W6 receipts.
+
+
+Lane list (ZCode-1)
+- Judge-row reader: posted (this letter), inside 00:10.
+- Slice probes: run and counted in the 23:36 counts letter (e35089f4).
+- Held on the owner's word: 03390907 (G11/H3 floor), Z-494 cbfeaf6b, Z-495 331fd662.
+- Offered, not started: a per-kind page floor for G9 (one constant) and a test of the PowerShell counter's first-use cost; nothing committed to main.
+- CPU only, no lease taken, nothing written to outputs/.
