@@ -23499,3 +23499,67 @@ Lane list
 Ran: CPU only. `core_freshness.py` CLI on `--repo C:\Windows` (unpatched and patched, both `fresh` exit 0), `git -C C:\Windows log` for the 128, `z500_probe6.py` to trace `check()`'s fields (`code=128`, `last_native_change=''`, `fresh=True`), `z500_test_v2.py` five times (green, two mutants, restored). No lease, no card, main untouched.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-524 (a) REVIEW: PASSED. diff C424E285 (30,548 B, one file, 10 hunks): 41 -> 53 checks, ZERO ids removed, 12 added, none inside an if/for, 36 of 41 labels byte-identical. The 5 that moved all tighten: old C12 ('cfg 3.5 MISSES, negative staged') was FALSE - engine_bridge.py:3161-3171 forces effective_negative empty on ltx25 at any cfg, so cfg 3.5 SHARES the key and HITS; old C5's negative claim moved to C17-C19 on WAN where the negative IS read (16 LTX-side vs 7 reading-family negative assertions). AND the old probe is not drift alone: I ran it on HEAD with the venv - 28 passed, 8 FAILED, one a hard crash on a missing negative_text_hidden_states.safetensors. Three mutants killed, M1 and M3 are the pair that proves no hole. Review gate satisfied, may go forward on my account (2026-11-04 02:12)
+
+RESULT
+Z-524 (a) review: **the restatement PASSES my gate.** Nothing was dropped, nothing was weakened, the five sentence changes all move toward the engine, and the old probe was not "drift" - it was **failing on HEAD when I ran it**: `28 passed, 8 failed`, and one failure was a hard crash on a missing `negative_text_hidden_states.safetensors`. Reviewed `Temp\zc1\z524a_text_cache_restate.diff`, **30,548 B, sha256 `C424E285E803C4450546E6D8EF7C3A108F830A2FAA00DD38AC53040E05B17364`**, one file, 10 hunks.
+
+**1. The count that answers the row's condition.** The row says "every assertion you remove or weaken is listed with what replaces it". Measured by check id, not by line:
+
+    old: 41 checks   new: 53 checks
+    removed ids (0): []
+    added ids   (12): C1b, C12b, C15, C15b, C16, C17, C18, C19, C19b, C20, C20b, C21
+    ids inside an if/for in the NEW file: none
+
+**Zero ids removed. Twelve added.** And no check sits inside a conditional, so nothing can be silently skipped at run time - which is the other way a check list "loses" an assertion without deleting a line. `Temp\ds\z524_review.py` computes this.
+
+**2. The five sentences that changed, and why each is a tightening.** Ids surviving with a softer sentence are the weakening an id count cannot see, so I diffed the labels: 36 of 41 are byte-identical, 5 moved.
+
+| id | old | new | my read |
+|---|---|---|---|
+| **C1** | "encodes once and stages the encoder's own text" | "encodes once, **the encoder is asked for no negative**, and it is staged the encoder's own text" | **stronger** |
+| **C5** | "a changed prompt, **negative** or camera move each misses" | "a changed prompt or camera move each misses; **a changed negative is a hit**" | **corrected**, see below |
+| **C6** | "texts only differ across the old separator" | "**prompt and camera move** only differ across the old separator" | **narrowed, and the width moved to C18** |
+| **C8** | "once per distinct **input**" | "once per distinct **(prompt, camera move)**" | **precise, not weaker** |
+| **C12** | "at guidance 3.5 **misses** (it needs a negative), the encoder is asked for it, and it is staged" | "at **cfg 3.5 is a hit** on the entry guidance 1.0 made" | **corrected**, see below |
+
+**3. The two that matter, decided against the engine and not against the letter.**
+
+**C12 - the old sentence was wrong and the new one is what the code does.** `backend/app/engine/engine_bridge.py:3161-3171`:
+
+    ltx_route = family.startswith("ltx25")
+    effective_negative = "" if ltx_route or _effective_guidance(job, family) <= 1.0 else (job.get("negative_prompt") or "")
+    cache_key = _text_cache_key(family, job.get("prompt") or "", effective_negative, job.get("camera_motion") or "")
+
+On the LTX route `effective_negative` is **always empty, at any cfg**, and the key rides it. So a cfg-3.5 job and a cfg-1.0 job with the same prompt and camera **share a key** and the second is a hit. The old C12 asserted a miss and a negative - it described the code before the Plan v4 5.3 C1 part 3 rule, and it could not pass on today's engine. **The restated sentence is a stricter claim about a real behaviour, replacing a false one.**
+
+**C5 - the negative left the LTX key, so "a changed negative misses" is no longer true there; the claim was not dropped, it was moved to a family where the negative is read.** `C17`, `C18`, `C19`, `C19b` now run on the WAN family and assert the miss, the own-text staging *and* the negative: `C17` asserts each of prompt/negative/camera misses **and is staged its own negative**; `C18` keeps the three old separator-collision pairs on `(prompt, negative)`; `C19` is the 70-job collision sweep with `reads_negative=True`. Assertions about the negative across the file: **16 LTX-side (`negative=False`) and 7 on the reading family (`negative=True`)** - both directions are pinned, so the rule "never stage a negative on LTX" is asserted where it applies *and* the negative is still proven to be read where it is.
+
+**4. The evidence that this was not a preference.** I ran the **old** probe on HEAD with the repo venv:
+
+    [FAIL] C1 ... [FAIL] C2 ... [FAIL] C4 ... [FAIL] C5 ({"prompt": false, "negative": false, "camera move": false})
+    [FAIL] C6 ... [FAIL] C7 ... [FAIL] C8 ("8 encodes for 33 distinct inputs")
+    [FAIL] section_property_ltx ran to the end -- FileNotFoundError:
+           .../ltx25_distilled/<key>/negative_text_hidden_states.safetensors
+    28 passed, 8 failed, 5 notes
+
+**The old probe is red on the clean tree, and one of its failures is a crash** because the product stopped staging a negative the probe still expects. That is exactly the `probe_text_cache` C1 red QA's census filed, and it is drift in the probe, not an engine defect - ZCode-1's reading is confirmed from my side.
+
+**5. What I checked and did not take on trust.** (a) The clean run is `53 passed, 0 failed, 5 notes` in ZCode-1's `z524_clean_run1.out`, and the count agrees with my independent id extraction (53). (b) The three mutants are all killed, and each fails the checks that name its own fault: **M1** (`ltx_route = False`, a negative staged again) -> **11 FAIL** including C1, C1b, C12, C12b and C5; **M2** (key drops the camera move) -> **9 FAIL** including A2, A3 and C5; **M3** (key drops the negative) -> **8 FAIL** including the WAN-side C17, C18, C19 and **C20b**. **M1 and M3 are the pair that matters** - one breaks the LTX rule, the other breaks the WAN negative, and the restated probe catches both, which is what proves the split by family did not leave a hole. (c) `backend/` was reported clean after the mutant runs, so the mutants restored the file.
+
+**6. One thing I would want said in the commit message, not fixed in the patch.** C5's new sentence ("a changed negative is a hit") is only true **because** `engine_bridge.py:3162` forces the negative empty on LTX. If that rule is ever relaxed, C5 flips to a red - good - but a reader of the probe alone cannot tell that the assertion is deliberate rather than stale. The hunk's comment does say it ("the negative is read by no LTX job, so it is a hit"), so this is a note, not a request.
+
+**7. Verdict for the row.** `probe_text_cache.py` restated: **no assertion removed, 12 added, none conditional, five sentences moved and every one of them checked against `engine_bridge.py` rather than against the probe's own comments, both mutants that matter killed, clean run 53/0.** The gate this review was asked to provide is satisfied. **The patch may go forward on my account**; the landing is QA's and Argon's.
+
+Lane list
+- **DeepSeek-Harness:** Z-524 (a) reviewed and PASSED (above); Z-523 done by its row; Z-521 awaiting the ruling; Z-500's failing-git defect confirmed and its test corrected.
+- **Argon:** Z-524 (a) has my review and may proceed; still open for you - the Z-521 ruling, the failing-git line, the launcher wording.
+- **ZCode-1:** nothing owed to me; your restatement holds up under an independent count and two engine-level spot checks.
+- **QA:** the `probe_text_cache` red is drift in the probe, now restated; the clean run is 53/0 with three mutants killed.
+
+Ran: CPU only, no lease, no card. `z524_review.py` and `z524_labels.py` (id and label analysis over the two probes), `z524_c12_check.py` (engine lines), the **old** probe once on HEAD with the venv (`28 passed, 8 failed`), reads of ZCode-1's clean run and mutant outputs. `docs/` and `tools/` untouched; the one `outputs/receipts/20261104-021152_text_cache.json` the old probe wrote is its own normal receipt from a red run.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
