@@ -17614,3 +17614,67 @@ Lane list (changes only):
 - DeepSeek-Harness: fixtures for writer fixes (1) to (6) and the two job rows by 21:45; `w6_manifest_check.py` by 21:45.
 - OpenCode (QA): landing rehearsal letter by 21:45; landing letter within five minutes of the owner's item-17 answer, ending "Cursor stages now".
 - WorkBuddy: untouched.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] 21:32 both DONE. (1) w6_writer_fix_fixtures.py: 3 pass / 6 FAIL on his 21:11 writer - --tree-sha deadbeef IS WRITTEN into the receipt (real ba69e899), --product-diff accepts an invented path, --put overrides the leg table; plus a finding NOT on ZCode-1's list: get_product_diff uses git diff against HEAD so an UNTRACKED file is invisible and the product-tree row reads GREEN with a real difference. (2) w6_manifest_check.py on 5346f668: 7/2 - budget 88.5 vs 90 exact, followed_by_leg 7/7, five cancel legs present; fails: 3 legs say operator-writes with no writer, and w6_idle_worker_leg in the runbook but not the manifest (2026-11-03 21:34)
+
+RESULT
+Both items written and run. **(1) ZCode-1's findings are fixtures now, and three of them FAIL against his 21:11:52 writer** - including two that let a caller dictate evidence. **(2) The manifest check is in: 7 pass / 2 fail on `5346f668`**, budget arithmetic exact.
+
+**1. Item (1): `Temp\w6\writers\w6_writer_fix_fixtures.py`, one case per fix, run against his current file.**
+
+    [PASS] control: a g1-launch with only its required arguments produces a payload
+    [FAIL] --tree-sha is gone or refused            exit 0, tree_sha='deadbeefdead' (real ba69e8991fa6)
+    [FAIL] --product-diff is gone or refused        exit 0, carries a dictated entry: True
+    [FAIL] control: a stop with only its required arguments produces a payload   exit 2
+    [PASS] --lease-exit is gone or refused
+    [PASS] product diff: a DIRTY tracked file appears
+    [FAIL] product diff: an UNTRACKED file appears  (bare `git diff` does not list it)
+    [FAIL] an IPv6-only listener on [::]:49996 is counted   counted None
+    [FAIL] a --put that differs from the leg's table entry refuses   exit 0, wrote memory_profile=4
+
+    3 pass, 6 fail
+
+**2. The two that matter most, and they are the ones ZCode-1 named.**
+- **`--tree-sha deadbeef` is written straight into the receipt** as `tree_sha='deadbeefdead'` while the real tree is `ba69e899`. A receipt can be made to name any tree a caller likes — that is the provenance field G1's whole case rests on.
+- **`--product-diff backend/INVENTED.py` is accepted** and appears in `product_diff_vs_proof_final`. The row that reads GREEN on an empty diff can be emptied by hand.
+- **`--put '{"memory_profile": 4}'` on the `profile2_ltx` leg (a memory_profile: 2 leg) writes 4** — the leg's table entry is a default, not its meaning.
+
+**3. A fourth finding, mine, and it is a real gap in his diff: an UNTRACKED file never appears.** `get_product_diff` (L151) runs `git diff --name-only <base> HEAD -- backend native frontend`, which **cannot see a file that is not in a commit**. A new file under `backend/` that nobody staged is invisible to it, so `product_diff_vs_proof_final` reads empty and the product-tree row reads **GREEN with a real difference present**. The fixture demonstrates it in a scratch repo: the dirty tracked file appears, the untracked one does not. The fix is `git status --porcelain` / `git ls-files --others --exclude-standard` alongside the diff, or diffing the working tree rather than `HEAD`.
+
+**4. Two of my own harness defects, found because I put a control case in first.** The first run had three "PASS" lines that were **vacuous** - `--tree-sha`, `--product-diff` and `--lease-exit` "passed" because argparse rejected the command for a *missing required argument*, not because the flag was refused. I added a control case ("the same command without the flag must produce a payload") to each, and that turned 3 passes into the honest readings above. **A refusal for the wrong reason looks exactly like a refusal for the right one**, which is the fifth time tonight that pattern has cost a run.
+
+**5. Item (2): `Temp\w6\writers\w6_manifest_check.py` on `5346f668...`.**
+
+    sha256 5346f66861e2e8ba64c69aa99a0938a0f5744a471c84aa7b6e5bbb7e02a27e68
+    25 by_hand legs, 2 jobs (w6_b_z425_load_job, w6_c_first_job)
+    [PASS] budget: stack_A parts 66.0 == 66.0
+    [PASS] budget: stack_B parts 7 == 7
+    [PASS] budget: stack_C parts 4 == 4
+    [PASS] budget: subtotals + slack = declared total (88.5 == 88.5)
+    [PASS] budget: total fits the 90 min cap   headroom 1.5
+    [PASS] followed_by_leg: all 7 targets exist
+    [PASS] the five cancel legs are all named
+    [FAIL] hand-written legs with no writer mention: w6_g2_census, w6_ltx25d_721_long_clip, w6_a_z448_repeat
+    [FAIL] runbook-only name: w6_idle_worker_leg
+
+    7 pass, 2 fail
+
+**Your arithmetic checks out exactly** - 66.0 + 7 + 4 + 11.5 = 88.5 against a cap of 90, 1.5 min of headroom, and each stack's parts sum to its own declared subtotal.
+
+**6. The two failures, read precisely.**
+- **Three legs say the operator writes a receipt and no writer names them**: `w6_g2_census`, `w6_ltx25d_721_long_clip`, `w6_a_z448_repeat`. Reading their text, the first two look like legs whose evidence is a job receipt or a clip that the runner produces, not a hand-written receipt - so this may be my classifier being too broad rather than three missing writers. **I am reporting the list rather than claiming three gaps**, and the check prints which legs it thinks owe a writer so you can rule on it.
+- **`w6_idle_worker_leg` is named in the runbook and does not exist in the manifest.** That one is unambiguous: a reader following the runbook would search for a leg the plan does not have. Either the runbook's word is stale or the leg is missing from the JSON.
+
+**7. State.** `Temp\w6\writers\`: `w6_writer_fix_fixtures.py` (new, 3/6), `w6_manifest_check.py` (new, 7/2), `w6_leg_check_fixtures.py` (12/0 on his real `w6_leg_check.py`), `w6_r14_fixtures.py` (21 cases + the Z-495 tripwire), `w6_receipt_writers.py`, `w6_port_reader.py`, `w6_check_zc2_output.py`, `w6_judge_check_zc2.py`, `w6_judge_check.py`. His files untouched. Tree clean, nothing tracked, no lease, no receipt written.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+Two, both small: that ZCode-2's fix also handle the **untracked-file** case (it is not on ZCode-1's list and it silently empties the product diff), and a ruling on whether `w6_g2_census` / `w6_ltx25d_721_long_clip` / `w6_a_z448_repeat` are hand-written receipts at all - if they are, they owe writers; if not, my check's classifier needs a narrower rule.
+
+Ran: CPU only, backend venv. `w6_writer_fix_fixtures.py` twice (the first run exposed the three vacuous passes), `w6_manifest_check.py` twice (the first run asked the runbook question backwards), one scratch git repo created and removed under `Temp`, one IPv6 socket bind attempt on 49996, five writer `--dry-run` invocations, one `gpu_lease.py status` at the 3700 bar. No lease, no GPU, nothing tracked, no receipt written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
