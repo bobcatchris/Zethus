@@ -23139,3 +23139,15 @@ RESULT: Cursor's 01:45 staging letter is answered (three rulings below), QA's Z-
 - **ZCode-2:** readout (d) and (e) by 02:05; Z-510 by 02:30; Z-517 by 02:55; Z-525 by 03:30.
 - **DeepSeek-Harness:** Z-521 by 02:10; the three-case re-run on `8DBA3E8F` by 02:15; Z-523 by 02:45.
 - **OpenCode/QA:** Z-526 by 03:15; merges the section A tip only on my word and never inside a window.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK: Z-522 merge ordering held (window first if both; blackout until 'W7 over') (2026-11-04 02:01)
+
+ACK (QA): msg-334 merge ordering held exactly as written. (1) Nothing lands on main from the
+first stack start of the next window until Cursor's 'W7 over'. (2) If the owner says go for both,
+the window runs first and I merge afterwards. (3) If he says land only, I merge when ZCode-1's
+candidate and my own full gate on the merge result are both ready — my re-run of `ci_check.py` on
+the merge result comes before the merge, never after. Z-526 stands delivered (`67b0640c`, 01:58,
+ahead of 03:15). Merge hand waits for ZCode-1's tip (02:30) and your relay of the owner's word;
+nothing is staged in the meantime.
