@@ -338,14 +338,19 @@ class FakeSubprocess:
 
     TimeoutExpired = subprocess.TimeoutExpired
 
-    def __init__(self, git):
+    def __init__(self, git, version=None):
         self.git = git                      # fn(argv, kw) -> CompletedProcess, or raises
+        self.version = version              # fn(argv, kw) for the core's own `version` run (Z-531 e); None = the real one
+        self.version_timeouts: list = []    # the timeout each `version` run was given
         self.calls: list[tuple[list, object]] = []      # (the git arguments after -C <repo>, the timeout it was given)
 
     def run(self, argv, *a, **kw):
         if isinstance(argv, (list, tuple)) and argv and argv[0] == "git":
             self.calls.append((list(argv[3:6]), kw.get("timeout")))
             return self.git(argv, kw)
+        if self.version is not None:
+            self.version_timeouts.append(kw.get("timeout"))
+            return self.version(argv, kw)
         return subprocess.run(argv, *a, **kw)
 
 
@@ -358,9 +363,9 @@ class FakeClock:
 
 
 @contextlib.contextmanager
-def scripted_git(mod, git, clock=None):
+def scripted_git(mod, git, clock=None, version=None):
     saved = (mod.subprocess, getattr(mod, "time", None))
-    fake = FakeSubprocess(git)
+    fake = FakeSubprocess(git, version)
     mod.subprocess = fake
     if clock is not None:
         mod.time = clock
@@ -452,6 +457,35 @@ def group_e(lab: Lab, mod) -> None:
     cli = subprocess.run([sys.executable, str(TOOL), str(core), "--repo", str(plain), "--json"], capture_output=True, text=True, env=env)
     holds("E7", "the command line on a directory that is not a repository (real git, exit 128): exit 2, verdict unknown",
           lambda: cli.returncode == 2 and json.loads(cli.stdout)["verdict"] == "unknown")
+
+    # Z-531 e (QA's 60 s word): the version run is inside the budget, so a check never takes more than GIT_TIMEOUT_S in all
+    clock = FakeClock()
+    seen = []
+
+    def slow_version(argv, kw):
+        clock.now += 12.0                   # the core's `version` 'takes' 12 s of the budget
+        return subprocess.run(argv, **kw)
+
+    def spy_git(argv, kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.run(argv, **kw)
+
+    with scripted_git(mod, spy_git, clock, slow_version) as fake:
+        v = _check(mod, core, repo)
+    holds("E8", "the version run is inside the one budget: it is given the whole 30 s, and the first git then gets what is left (18 s after a 12 s version run)",
+          lambda: fake.version_timeouts == [30.0] and seen[:1] == [18.0] and v.fresh is False)
+
+    clock = FakeClock()
+
+    def wedged_version(argv, kw):
+        clock.now += kw["timeout"]          # a core that never answers: the whole budget goes
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=kw["timeout"])
+
+    with scripted_git(mod, spy_git, clock, wedged_version) as fake:
+        seen.clear()
+        v = _check(mod, core, repo)
+    holds("E9", "a core whose `version` never answers reads unknown within the one budget, names the version run (not git), and no git is started",
+          lambda: v.fresh is None and "version" in v.reason and "git did not answer" not in v.reason and seen == [] and fake.version_timeouts == [30.0])
 
 
 def main() -> int:

@@ -71,7 +71,7 @@ class Freshness:
         return {True: "fresh", False: "stale", None: "unknown"}[self.fresh]
 
 
-GIT_TIMEOUT_S = 30     # the budget of ONE check(): its four git calls share it (Z-531 d); a call outside check() gets all of it
+GIT_TIMEOUT_S = 30     # the budget of ONE check(): the version run and its four git calls share it (Z-531 d, e); a git call outside check() gets all of it
 
 
 def _git(repo: Path, *args: str, deadline: float | None = None) -> tuple[int, str]:
@@ -98,9 +98,13 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
     if not exe.is_file():
         out.reason = f"{exe} does not exist (build it: powershell -File native\\tools\\build.ps1)"
         return out
+    deadline = time.monotonic() + GIT_TIMEOUT_S    # ONE budget for the whole check: the version run and every git call below (Z-531 e, QA's 60 s word): the worst case is 30 s, not 30 + 30
     try:
-        done = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        done = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=deadline - time.monotonic())
+    except subprocess.TimeoutExpired:
+        out.reason = f"`{exe.name} version` did not run: no answer within {GIT_TIMEOUT_S} s (the budget of this check)"
+        return out
+    except OSError as exc:
         out.reason = f"`{exe.name} version` did not run: {exc}"
         return out
     line = done.stdout.splitlines()[0] if done.stdout else ""
@@ -109,7 +113,6 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.reason = f"the version line is unreadable: {line!r}"
         return out
     out.built_from, out.sources = m.groups()
-    deadline = time.monotonic() + GIT_TIMEOUT_S    # one budget for every git call below: a late-waking git cannot add four bounds (about 88 s) together
     code, last = _git(repo, "log", "-1", "--format=%H", "--", *COMPILED_INPUTS, deadline=deadline)
     if code == -1:
         # Z-500: git did not answer. Say so, and say nothing about lineage - a timeout is not "no native history".
