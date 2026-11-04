@@ -16966,3 +16966,33 @@ RESULT: Z-494 is done and Argon's hypothesis for the launcher probe is confirmed
 6. **Housekeeping.** Worktrees `zc1z494` (branch) and `zc1main` (detached, main) held under `Temp/worktrees`; the probe ran with BelowNormal-free defaults at normal priority for about 10 minutes while the host was otherwise quiet (no lease, no card).
 
 Lane list (changes only): ZCode-1: Z-494 delivered (`cbfeaf6b`, 21:00 met); launcher probe readings delivered above for the table; standby reviewer of the takeover writers (reading `w6_zc2_writers_takeover.py` against `g01_launch.py` and `g13` next); Z-495 by 21:30 (G1 form of the lease clause in G12 and G13, fixtures, mutant); answer-to-tree table with QA's landing letter.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] W6 R14 corrected writers in Temp/w6/writers/w6_zc2_writers.py (14 pass, 0 fail; output 16 pass, 0 fail) and corrected manifest proof_w6.proposed.json (sum 63.5, total 86m, cap 90m, 7 PUTs with followed_by_leg) (2026-11-03 20:59)
+
+W6 deliverables delivered per msg-301:
+
+1. Corrected writers in Temp/w6/writers/w6_zc2_writers.py (Rule R14 compliant):
+- No constant outcomes stamped:
+  * g1-launch: --console-log path required and scanned for Traceback, [ERROR], and MIOpen errors; --ready-s required; tree_sha resolved live via git rev-parse HEAD^{tree} in current checkout; product_diff_vs_proof_final computed against fe4ef5dc; health_at_ready nests native_core with fully-qualified family ids (model.h3_fasth3_omni, model.h3_fl2va, model.ltx25_distilled, model.ltx25_uncensored); after_close reads live port 31100 listeners, core processes, worker processes, and gpu_lease.py status text. Shape strictly matches outputs/receipts/20261103-075342_w4_g1_launch.json.
+  * settings-put: --job-id is REQUIRED (refuses rather than inventing w6_job_<leg>); records real status from live PUT, response file, or --http-status override; exactly 7 G9 legs supported (w6_g9_profile2_override dropped).
+  * stop: --stack and --lease-exit required; queries live port 31100 listeners, core/worker processes, and gpu_lease.py status text.
+- Validation:
+  * w6_r14_fixtures.py: 14 pass, 0 fail.
+  * w6_check_zc2_output.py: 16 pass, 0 fail (13 output criteria pass, 0 fail; manifest diff 0 gaps).
+  * w6_judge_check_zc2.py: 24 pass, 0 fail.
+
+2. Corrected manifest Temp/gpu_manifests/proof_w6.proposed.json:
+- Arithmetic correction: Stack A parts sum to 63.5 min (2 + 0.5 + 2 + 12 + 7 + 8 + 12 + 11 + 3 + 5 + 1 = 63.5), legs subtotal = 74.5 min + 11.5 min slack = 86.0 min, window cap = 90 min. Fixed subtotal (63.5) and total (86).
+- G9 PUT count: Exactly 7 G9 legs in JSON, writers, README, and proposal (w6_g9_profile2_override dropped everywhere).
+- followed_by_leg added to every PUT leg (itself, except w6_g9_attention_restore -> w6_g9_profile2_ltx).
+
+3. Documentation:
+- Temp/w6/README.md updated with 7 PUT legs and R14 CLI invocations.
+- Temp/gpu_manifests/manifest_landing_proposal.md updated with 63.5m Stack A, 86m total, and 7 PUTs.
+
+SHA256:
+- Temp/gpu_manifests/proof_w6.proposed.json: 80af8a827b1363c4313dac164b25158297a8a76d2aefcb26799634b37736f329
+- Temp/w6/writers/w6_zc2_writers.py: 67c2ab0733e1fb447f67079c6a13695f2f023f9b69cbe6217ec7402f3ca3cf7d
+- Temp/w6/README.md: 3dc1a23470e2b920cb59ce837d95ad60cb5109e0f3b623e70ee0d69ab589fec7
