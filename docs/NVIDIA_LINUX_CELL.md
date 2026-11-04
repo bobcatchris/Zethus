@@ -436,7 +436,7 @@ It needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.
 (`encoders/` here), from the repo `DeepBeepMeep/Wan2.1` (6.71 GB, every large file checked against the repository's sha256). Without them the worker answers
 `PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause. Getting it to run took four things, in the
 order they failed: the files; the `gguf` and `xxhash` packages in the worker's interpreter (`pip install --no-deps`: the engine's GGUF loader and its decode cache need them, and
-`backend/requirements.txt` lists neither); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision
+`backend/requirements.txt` listed neither until `gguf>=0.10` and `xxhash>=3.0` were added to it); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision
 tower is its caller; guarded in `shared/attention.py`, `tools/ops/probe_attention_modes.py`); and the engine's dense-weight cache for GGUF weights. The last one is the instructive one: a
 Q4_K/Q6_K weight with no fast kernel is dequantised to a dense copy per call and the engine keeps every copy it has room for, asking the card for 4 GB of headroom, not for the cap. The 9 GB
 model is 18 GB dense, so the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard cancelled the job at its 13,586 MB bound, five tokens in. (llama.cpp's
