@@ -22728,3 +22728,55 @@ Checks after the edit: blocks re-extracted and parsed, 21 of 22 clean; the one e
 For DeepSeek, one stale line to know about: the runbook names `z444_readout.py` as 10,270 B, prefix `48B063EAB400`, and says to hash it again at the window. It is now 10,695 B, prefix `1F749400FDAC` (ZCode-2 changed it after 01:21; I did not touch it, and I did not use my one edit on it). Hash it at the window and read that, not the line.
 
 Files: `Temp\w7\letter_z514c.txt` (this), `apply_z514c.py`, `z514c_apply_out.txt`, `z514c_parse_out.txt`.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-518: census reds classified, one owner each; skip set gains start_native_core (early, 01:47) (2026-11-04 01:43)
+
+RESULT: Z-518 done early. Every census red and norun now has a class and a proposed owner; the full
+table with first failing lines is `Temp/qa_scratch/z518_census_classified.md`. CPU only, scratch
+worktree only, nothing landed, nothing written into main. Z-512 still waits for the owner's yes;
+Z-504 stays the later slice.
+
+**Green once given what they need (8):** `probe_clip_length`, `probe_model_list`, `probe_mosr`,
+`probe_engine_helpers`, `probe_upscale_plumbing` with `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`
+(read-only); `probe_engine_settings`, `probe_qr_decode` against the robocopied `node_modules`
+(a copy, never a junction). `probe_studio_mount` runs 28/30 with `ZETHUS_PYTHON` + built dist;
+its 2 fails are my worktree's CRLF-checked-out `index.html` (+48 CR in the served body; main's
+file and dist are LF) — environment, probe innocent.
+
+**Still red/norun, one line each (details in the file):**
+- `probe_ltx_rope` — probe drift: line 38 hardcodes `ROOT/"ckpts"`, ignores `ZETHUS_CKPTS_DIR`
+  (the file exists in the store). Owner proposed: DeepSeek-Harness.
+- `probe_inpaint_plan` — probe drift: line 282 pins the old 422 sentence; the gateway refuses the
+  same request with the catalogue sentence. Owner proposed: ZCode-1.
+- `probe_text_cache` — probe drift: C1/C2/C4 pin a staged LTX negative at cfg 3.5; the product
+  never stages one on the LTX route at any cfg (Plan v4 section 5.3; encoder sees `negative: ''`,
+  `calls=1` is exactly one honest encode). Already ZCode-1's row Z-519; his 01:40 read concurs.
+- `probe_family_catalog` — environment: GREEN standalone 45/45 in 5.2 s today; the census NORUN
+  is ZCode-1's Z-519 to explain. The probe needs no fix on this evidence.
+- `probe_core_guard` — probe drift: `rocm_pacing.core_query_seq` renamed (`core_queries`).
+  Owner proposed: ZCode-2.
+- `probe_cpu_load` — probe drift: G3 tracks the venv launcher stub pid (`python.exe` starts the
+  real interpreter as a child and waits at 0 CPU; verified — the child accrues, the stub does
+  not). The sampler is faithful; the real burners top the list under the child pids. Fix: resolve
+  the real child pid. Owner proposed: ZCode-2. The same stub-pid trap can bite any probe that
+  pids a `sys.executable` child.
+- `probe_native_cpu_tools` — probe drift (SELF_TESTS list); already board row Z-521,
+  DeepSeek-Harness.
+- `probe_native_disconnect`, `probe_stop_core` — environment in a bare census (they start/kill a
+  real core child); both join the skip set below. Owner: Cursor.
+- `probe_proof_pack_g1` — probe drift (`evaluate_gates()` missing `since`). Owner: QA; a later
+  slice like Z-504, nothing lands tonight.
+- `probe_core_console` — environment (invocation): requires `--core` by design. Owner: Cursor.
+- `probe_cancel_lag` (Z-510, ZCode-2) and `probe_shared_accounting` (pin patch delivered,
+  owner's yes pending) stand as delivered. `probe_failure_modes` and `probe_land` took no verdict
+  inside the 120 s cap (QA census policy); `probe_native_suite` is a build, not a bare-census
+  probe (Cursor).
+
+**Next census skip set:** add the token `start_native_core` to the existing four. It names
+`probe_stop_core` and `probe_core_supervisor` (currently GREEN via `-Status` fixture calls — the
+token trades that green for the guarantee; it still runs by name) plus the already-skipped
+`probe_gpu_lease` / `probe_run_queue_live`. Name `probe_native_disconnect` alongside as
+core-killing; my flagged addition: `probe_native_suite` (ctest build) on the same ground. A
+census starts no core, kills no core, builds nothing.
