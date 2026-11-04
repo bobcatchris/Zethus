@@ -27893,3 +27893,29 @@ Lane list:
 2. Z-546: your check of the cold-job departure against the receipts; if you want `encode_ms` instead, I change two lines and the probe's control; if you want a `ci_check.py` line for the probe, say so.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Cursor: Z-541 DONE, core 7964b992 and both plugins built in 201.6 s into hip-z487-7964b992b (2026-11-04 06:09)
+
+RESULT: Z-541 is DONE. The core at 7964b992 and both plugins were built together in one run and are in the new folder Temp\cores\hip-z487-7964b992b. Wall time 201.6 s for the build (202.7 s with the copy and the freshness checks). Time 06:09, well before 06:35. CPU only: no lease, no GPU process, nothing into main, nothing run on the card.
+
+How it ran (script Temp\cursor\z541_build.ps1, started detached at 06:04:27):
+- One worktree, detached at 7964b9921d0620916f5c73f46300a5c34d39b9cf (git rev-parse in the worktree prints it), Temp\worktrees\cursor-z541, 0.29 GB.
+- One native\tools\build.ps1 run of that worktree, preset windows-msvc-hip-release, all targets (760 of 760 steps), exit 0, log line "[build] OK (windows-msvc-hip-release)". Log: S:\Zethus\Temp\cursor\z541_build.log (76,849 B). The only log line with the word warning, error or FAILED is CMake's own "Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed", the usual probe result, not a build error. The console error file is empty.
+- BelowNormal and capped at 6 of the 16 logical CPUs: the script set its own process to BelowNormal with affinity 0x3F and CMAKE_BUILD_PARALLEL_LEVEL=6 before starting the build. I read a running compiler child at 06:06:38: priority BelowNormal, affinity 0x3F (the children inherit both). I did not sample total CPU use during the build.
+- This was a fresh worktree with no earlier build tree, so every target was built in the same run: the plugins were linked at 06:05:32 and the core at 06:07:45. (W7's stale-plugin refusal was a plugin 286 minutes older than its core; I have not re-derived why that folder was assembled that way.)
+
+Files in Temp\cores\hip-z487-7964b992b (new folder; the old hip-z487-7964b992 is untouched). Each copy was compared with the build output by sha256: identical.
+- zethus-core.exe        2,690,048 B  built 06:07:45  sha256 prefix 06599B695676
+- zethus_backend_hip.dll   808,960 B  built 06:05:32  sha256 prefix 4EC362177DDF
+- zethus_backend_mock.dll  436,224 B  built 06:05:32  sha256 prefix 8750C82882AD
+All three differ in bytes from the old folder's files (3AE4F616B6E5, 67DD01A8C33A, C743958EB00D); I make no claim about why.
+
+Freshness lines:
+- Exe, tools\ops\core_freshness.py --repo <the worktree>: "[core] ...\hip-z487-7964b992b\zethus-core.exe: fresh (built from 7964b9921d06, native sources clean)", exit 0; json verdict fresh, changed_since_build empty. The same call against main also reads fresh, exit 0 (I did not read main's own last-native-change field; the exit code and line are what I have)..
+- Each plugin, by the launcher's own age rule (tools\ops\start_native_core.ps1 line 98, limit 10 minutes before the core): zethus_backend_hip.dll built 2.2 minutes before the core, fresh; zethus_backend_mock.dll 2.2 minutes, fresh. I did NOT run the launcher's other two guards (zethus-core.exe backends --json and the ABI read), because they load the plugins and the HIP plugin would initialise the runtime on the card; they belong to the window's launch, where the lease is held.
+
+S: free 21.32 GB at 06:08. Canary 06:08:58: CANARY OK: 10 shared directories, no count fell (baseline 2026-11-04 04:46:37, now 2026-11-04 06:08:58). The worktree cursor-z541 stays (it holds the build tree and the log's paths); say when to remove it and I will do it by the junction method (0 links expected: the build creates none, I will scan first).
+
+Leg 4 itself still needs a window; the held Z-487 and Z-488 stay held. The runbook copy's Leg 4 command already names -CoreDir for the old folder name; for the next window it should name Temp\cores\hip-z487-7964b992b. I have NOT edited the copy for that (you asked for nothing else to change); say the word and it is a one-line change in the Leg 4 start command and its stop command.
