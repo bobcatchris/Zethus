@@ -154,6 +154,12 @@ std::string text_token_ids_digest(std::span<const std::int32_t> ids);
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,
 // 2]. fps divides the video time axis; the audio timings are seconds.
 std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps);
+// The same for a video stream that carries keyframes (KeyframeCondition): after the clip's own tokens, each keyframe's one latent frame of height * width
+// tokens, in the order given, at the pixel frame it names. A keyframe's time axis is its pixel frame plus the latent frame's 8 pixel frames, with no causal
+// shortening (the engine's VideoConditionByKeyframeIndex: get_pixel_coords with causal_fix off for any frame but 0, the pixel frame added, then / fps); its
+// height and width axes are the grid's as the clip's own. With no keyframe this is the function above, bit for bit.
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps,
+                                         std::span<const std::uint32_t> keyframe_pixel_frames);
 std::vector<float> audio_token_positions(std::uint32_t frames);
 
 // The runner's noise source: splitmix64 with a Box-Muller transform, float32. One stream per
@@ -210,6 +216,49 @@ FrameCondition first_frame_condition(const StagedPicture& picture, double denois
 Status check_frame_conditions(std::span<const FrameCondition> conditions, std::uint32_t latent_frames, std::uint32_t height, std::uint32_t width,
                               std::uint32_t channels);
 
+// A picture the clip is GUIDED by at one pixel frame (the engine's VideoConditionByKeyframeIndex, which is how it takes the last picture of a clip; the first
+// picture is a FrameCondition, which replaces a frame of the clip, and this does not). The picture's latent is not put in place of anything: it is EXTRA
+// tokens, one latent frame's worth (grid height * grid width) appended to the video stream after the clip's own, in each stage at that stage's size, and
+// the stage cuts them away from its result, so what a stage hands on is the clip's own tokens. The extra tokens carry the picture's latent, their rope
+// positions say where in the clip's time they sit (video_token_positions with keyframes), their denoise mask is 1 - strength, rounded to bfloat16 as the engine's is (strength 1 holds them at the
+// picture through the whole denoise: their timestep in the transformer is 0 and the sampler puts the picture back after every step), and every other token
+// can attend to them and they to every other, which is what makes the clip lead to the picture. Stage 2 appends them afresh at the full size, as the engine
+// applies its guiding images to both stages.
+//
+// The latents are the same as a FrameCondition's, made by the caller: the encoder's, normalised the way load_image_conditioning leaves them (for the end
+// picture with no resampling filter named, where the first picture's is lanczos), one latent frame each, token-major [grid height * grid width, channels].
+struct KeyframeCondition {
+  std::uint32_t pixel_frame{0};    // the pixel frame the guide sits at: the clip's last frame is frames - 1
+  double strength{1.0};            // in [0, 1]; the denoise mask is 1.0 - strength rounded to bfloat16, the dtype of the engine's guide latents (a replaced frame's is float32)
+  std::span<const float> stage_1;  // the picture at the stage-1 grid (the job's latent grid halved in height and width)
+  std::span<const float> stage_2;  // the picture at the stage-2 grid (the job's latent grid, job_latent_extent)
+};
+
+// The guide that holds the last frame of the clip (pixel frame `frames` - 1, the engine's output_frame_num - 1) at a staged picture, at the strength the job
+// names: a denoising_strength of 0 is the generate spec's "not set", which is the engine's default of 1. The spans point into `picture`, which must outlive
+// the run.
+KeyframeCondition last_frame_condition(const StagedPicture& picture, std::uint32_t frames, double denoising_strength);
+
+// Whether the guides fit a job of `frames` output frames: each sits at a frame the clip has, no two at one frame, the strengths are in [0, 1], and each
+// picture's latent has the values of its stage's grid (as check_frame_conditions), all finite. An empty list is a job with none.
+Status check_keyframe_conditions(std::span<const KeyframeCondition> keyframes, std::uint32_t frames, std::uint32_t height, std::uint32_t width,
+                                 std::uint32_t channels);
+
+// A stage's video stream under the job's pictures and guides, as the engine forms it (state_with_conditionings): `clean` is the stage's clean latent (`base`,
+// the clip's own tokens: none for the first stage, which is zeros) with each picture's tokens put in place of its latent frame's, followed by each guide's
+// tokens, and `mask` is 1 for every token of the clip but 1 - strength at a picture's and a guide's. `tokens` is the stream's length: the clip's own, then the
+// guides'. Both vectors are empty for a job with no picture and no guide, so that the stage is what it was before pictures existed: the caller then passes
+// no mask, no clean latent and no token scale to the sampler and the model.
+struct ConditionedVideo {
+  std::vector<float> clean;  // [tokens, channels]
+  std::vector<float> mask;   // [tokens]
+  std::uint32_t tokens{0};
+  bool held() const noexcept { return !mask.empty(); }
+};
+// `own_tokens` are the clip's (latent frames * grid), `frame_tokens` one latent frame's (grid height * grid width at this stage).
+ConditionedVideo condition_video(std::span<const FrameCondition> pictures, std::span<const KeyframeCondition> keyframes, bool second_stage,
+                                 std::span<const float> base, std::uint32_t own_tokens, std::uint32_t frame_tokens, std::uint32_t channels);
+
 // One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
 // the manifest; it is validated there). The sigma spans are the manifest's locked schedules.
 struct PipelineJob {
@@ -235,6 +284,9 @@ struct PipelineJob {
   // The pictures the clip is held at (FrameCondition), or none: no picture is the run it was before this field, bit for bit. The video stream
   // only; the audio is never conditioned. Must outlive the run.
   std::vector<FrameCondition> conditions;
+  // The guides the clip is given (KeyframeCondition): extra video tokens after the clip's own, in both stages, cut away from each stage's result. Video stream
+  // only. Must outlive the run. No guide is the run it was before this field, bit for bit.
+  std::vector<KeyframeCondition> keyframes;
 };
 
 // What the plugin holds on the device at one moment of a run (Z-268): the plugin's own count of the device memory it was asked for (ABI 1.16,

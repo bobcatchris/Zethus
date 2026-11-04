@@ -27,6 +27,7 @@
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zt_test.hpp"
 
@@ -2128,20 +2129,34 @@ ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, cons
   PipelineRng main_rng(static_cast<std::uint64_t>(job.seed));
   PipelineRng ancestral_rng(static_cast<std::uint64_t>(job.seed) + 10000u);
 
-  // a stage's video tokens under the pictures: the clean latent (the stage's own, or zeros) with the pictures in place, and the mask
+  // a stage's video tokens under the pictures and the guides: the clean latent (the stage's own, or zeros) with the pictures in place, then each guide's
+  // latent as one more latent frame's tokens after the clip's own, and the mask (1 - strength at a picture's; at a guide's the same rounded to bfloat16,
+  // the dtype of the engine's guide latents)
   const auto held = [&](bool second, const std::vector<float>& base, std::uint32_t grid) {
     struct Held {
       std::vector<float> clean, mask;
     } h;
+    const std::size_t own_tokens = base.size() / channels;
     h.clean = base;
-    h.mask.assign(h.clean.size() / channels, 1.0F);
+    h.clean.resize((own_tokens + job.keyframes.size() * grid) * channels, 0.0F);
+    h.mask.assign(own_tokens + job.keyframes.size() * grid, 1.0F);
     for (const FrameCondition& c : job.conditions) {
       const std::span<const float> picture = second ? c.stage_2 : c.stage_1;
       for (std::size_t i = 0; i < picture.size(); ++i) h.clean[static_cast<std::size_t>(c.latent_frame) * grid * channels + i] = picture[i];
       for (std::size_t t = 0; t < grid; ++t) h.mask[static_cast<std::size_t>(c.latent_frame) * grid + t] = static_cast<float>(1.0 - c.strength);
     }
+    std::size_t at = own_tokens;
+    for (const KeyframeCondition& k : job.keyframes) {
+      const std::span<const float> picture = second ? k.stage_2 : k.stage_1;
+      for (std::size_t i = 0; i < picture.size(); ++i) h.clean[at * channels + i] = picture[i];
+      for (std::size_t t = 0; t < grid; ++t) h.mask[at + t] = bf16_to_f32(f32_to_bf16(static_cast<float>(1.0 - k.strength)));
+      at += grid;
+    }
     return h;
   };
+  const bool conditioned = !job.conditions.empty() || !job.keyframes.empty();
+  std::vector<std::uint32_t> guide_frames;
+  for (const KeyframeCondition& k : job.keyframes) guide_frames.push_back(k.pixel_frame);
   const auto noised = [&](std::uint32_t tokens, std::uint32_t width, std::span<const float> clean, float scale, std::span<const float> mask) {
     std::vector<float> noise(static_cast<std::size_t>(tokens) * width), state(noise.size());
     main_rng.fill_gaussian(noise);
@@ -2150,10 +2165,10 @@ ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, cons
   };
   const auto stage = [&](std::span<const float> sigmas, StepRule rule, const std::vector<float>& video_state, const std::vector<float>& mask,
                          const std::vector<float>& clean, const std::vector<float>& audio_state, std::uint32_t h, std::uint32_t w) {
-    const std::uint32_t video_tokens = frames * h * w;
-    const std::vector<float> positions = video_token_positions(frames, h, w, job.fps);
+    const std::uint32_t video_tokens = (frames + static_cast<std::uint32_t>(job.keyframes.size())) * h * w;
+    const std::vector<float> positions = video_token_positions(frames, h, w, job.fps, guide_frames);
     std::vector<float> token_scale;
-    if (!job.conditions.empty()) {
+    if (conditioned) {
       Result<std::vector<float>> scale = token_scale_from_mask(mask, sigmas.front());
       ZT_REQUIRE_OK(scale);
       token_scale = scale.value();
@@ -2179,7 +2194,6 @@ ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, cons
     pass.sigmas = sigmas;
     pass.rule = rule;
     JointSamplerInputs inputs;
-    const bool conditioned = !job.conditions.empty();
     inputs.video = JointLane{Layout{video_tokens, channels}, video_state, conditioned ? std::span<const float>(mask) : std::span<const float>(),
                              conditioned ? std::span<const float>(clean) : std::span<const float>()};
     inputs.audio = JointLane{Layout{audio_frames, audio_channels}, audio_state, {}, {}};
@@ -2192,13 +2206,15 @@ ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, cons
   // stage 1: from the picture (or from nothing), the ancestral rule
   const auto first = held(false, std::vector<float>(static_cast<std::size_t>(frames) * h1 * w1 * channels, 0.0F), h1 * w1);
   const std::vector<float> video_state_1 =
-      noised(frames * h1 * w1, channels, first.clean, 1.0F, job.conditions.empty() ? std::span<const float>() : std::span<const float>(first.mask));
+      noised((frames + static_cast<std::uint32_t>(job.keyframes.size())) * h1 * w1, channels, first.clean, 1.0F,
+             conditioned ? std::span<const float>(first.mask) : std::span<const float>());
   const std::vector<float> audio_state_1 = noised(audio_frames, audio_channels, {}, 1.0F, {});
   JointSamplerResult one = stage(job.stage_1_sigmas, StepRule::EulerAncestral, video_state_1, first.mask, first.clean, audio_state_1, h1, w1);
-  out.stage_1 = one.video_latent;
+  // the guides' tokens are cut away from what a stage made: the clip's own are what is handed on
+  out.stage_1.assign(one.video_latent.begin(), one.video_latent.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(frames) * h1 * w1 * channels));
 
   // the upsample, wrapped in the encoder's statistics
-  std::vector<float> upscaled = one.video_latent;
+  std::vector<float> upscaled = out.stage_1;
   for (std::size_t i = 0; i < upscaled.size(); ++i) upscaled[i] = upscaled[i] * fixture.encoder_std[i % channels] + fixture.encoder_mean[i % channels];
   Result<LatentUpscaler> upscaler = LatentUpscaler::create(ctx, dims.upscaler, job.activation, fixture.upscaler);
   ZT_REQUIRE_OK(upscaler);
@@ -2211,10 +2227,11 @@ ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, cons
   const float scale_2 = job.stage_2_sigmas.front();
   const auto second = held(true, latent_2, h2 * w2);
   const std::vector<float> video_state_2 =
-      noised(frames * h2 * w2, channels, second.clean, scale_2, job.conditions.empty() ? std::span<const float>() : std::span<const float>(second.mask));
+      noised((frames + static_cast<std::uint32_t>(job.keyframes.size())) * h2 * w2, channels, second.clean, scale_2,
+             conditioned ? std::span<const float>(second.mask) : std::span<const float>());
   const std::vector<float> audio_state_2 = noised(audio_frames, audio_channels, one.audio_latent, scale_2, {});
   JointSamplerResult two = stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, second.mask, second.clean, audio_state_2, h2, w2);
-  out.stage_2 = two.video_latent;
+  out.stage_2.assign(two.video_latent.begin(), two.video_latent.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(frames) * h2 * w2 * channels));
   return out;
 }
 
@@ -2398,5 +2415,468 @@ ZT_TEST(ltx25_pipeline, the_first_frame_is_held_at_the_latent_frame_0_at_the_str
     // the latents are the picture's own (not copies that could be outlived), stage 1 and stage 2 each where it belongs
     ZT_CHECK(first.stage_1.data() == picture.stage_1.data() && first.stage_1.size() == picture.stage_1.size());
     ZT_CHECK(first.stage_2.data() == picture.stage_2.data() && first.stage_2.size() == picture.stage_2.size());
+  }
+}
+
+// ------------------------------------------------------------------------------------ the last frame: a guide after the clip's own tokens
+
+namespace {
+
+// native/tests/data/ltx25_keyframe_golden.json is what native/tools/ltx_keyframe_golden.py recorded from the engine's own VideoLatentTools and conditioning items
+// (VideoConditionByLatentIndex for a picture held in place, VideoConditionByKeyframeIndex for a guide): the video stream's state before the noiser, for
+// the stage-1 and the stage-2 form of ten small jobs. No checkpoint and no torch are needed to judge the core against it.
+json::Value load_keyframe_golden() {
+  const std::filesystem::path path = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "ltx25_keyframe_golden.json";
+  std::ifstream in(path, std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> parsed = json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const json::Value* schema = parsed.value().find("schema");
+  ZT_REQUIRE(schema != nullptr && schema->is_string());
+  ZT_REQUIRE_EQ(schema->as_string(), std::string("zethus.native.ltx_keyframe_golden/1"));
+  return std::move(parsed).value();
+}
+
+const json::Value& golden_field(const json::Value& object, const char* key) {
+  const json::Value* v = object.find(key);
+  if (v == nullptr) zt::fatal(__FILE__, __LINE__, std::string("the golden has no '") + key + "'");
+  return *v;
+}
+
+double golden_number(const json::Value& object, const char* key) {
+  const json::Value& v = golden_field(object, key);
+  ZT_REQUIRE(v.is_number());
+  return v.as_number().f64;
+}
+
+std::uint32_t golden_u32(const json::Value& object, const char* key) {
+  const json::Value& v = golden_field(object, key);
+  ZT_REQUIRE(v.is_number() && v.as_number().fits_u64);
+  return static_cast<std::uint32_t>(v.as_number().u64);
+}
+
+std::vector<float> golden_floats(const json::Value& array) {
+  ZT_REQUIRE(array.is_array());
+  std::vector<float> out;
+  out.reserve(array.as_array().size());
+  for (const json::Value& v : array.as_array()) {
+    ZT_REQUIRE(v.is_number());
+    out.push_back(static_cast<float>(v.as_number().f64));  // a float32 written as the double that holds it: the cast is exact
+  }
+  return out;
+}
+
+// the same floats with every value moved, for the stage a case is not about: a state that took the other stage's picture says so
+std::vector<float> decoy_of(const std::vector<float>& values) {
+  std::vector<float> out = values;
+  for (float& v : out) v += 1.0F;
+  return out;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, the_video_stream_under_pictures_and_guides_is_the_engines_to_the_bit) {
+  const json::Value golden = load_keyframe_golden();
+  const json::Value& cases = golden_field(golden, "cases");
+  ZT_REQUIRE(cases.is_array());
+  ZT_REQUIRE(cases.as_array().size() >= 10);
+  std::size_t guided = 0;
+  for (const json::Value& c : cases.as_array()) {
+    const std::string name = golden_field(c, "name").as_string();
+    const std::uint32_t frames = golden_u32(c, "frames"), height = golden_u32(c, "height"), width = golden_u32(c, "width"), channels = golden_u32(c, "channels");
+    const std::uint32_t tokens = golden_u32(c, "tokens"), own = golden_u32(c, "own_tokens");
+    const double fps = golden_number(c, "fps");
+    const bool second = golden_field(c, "second_stage").as_bool();
+    const std::uint32_t grid = height * width;
+    ZT_REQUIRE_EQ(own, frames * grid);
+
+    // the pictures and guides, each with its latent at the stage the case is about and a decoy at the other
+    std::vector<std::vector<float>> real, fake;  // storage the spans point into
+    std::vector<std::uint32_t> pixel_frames;
+    const json::Value& pictures_json = golden_field(c, "pictures");
+    const json::Value& guides_json = golden_field(c, "guides");
+    ZT_REQUIRE(pictures_json.is_array() && guides_json.is_array());
+    real.reserve(pictures_json.as_array().size() + guides_json.as_array().size());
+    fake.reserve(real.capacity());
+    std::vector<FrameCondition> pictures;
+    for (const json::Value& p : pictures_json.as_array()) {
+      real.push_back(golden_floats(golden_field(p, "values")));
+      fake.push_back(decoy_of(real.back()));
+      FrameCondition f;
+      f.latent_frame = golden_u32(p, "latent_frame");
+      f.strength = golden_number(p, "strength");
+      f.stage_1 = second ? std::span<const float>(fake.back()) : std::span<const float>(real.back());
+      f.stage_2 = second ? std::span<const float>(real.back()) : std::span<const float>(fake.back());
+      pictures.push_back(f);
+    }
+    std::vector<KeyframeCondition> guides;
+    for (const json::Value& g : guides_json.as_array()) {
+      real.push_back(golden_floats(golden_field(g, "values")));
+      fake.push_back(decoy_of(real.back()));
+      KeyframeCondition k;
+      k.pixel_frame = golden_u32(g, "pixel_frame");
+      k.strength = golden_number(g, "strength");
+      k.stage_1 = second ? std::span<const float>(fake.back()) : std::span<const float>(real.back());
+      k.stage_2 = second ? std::span<const float>(real.back()) : std::span<const float>(fake.back());
+      guides.push_back(k);
+      pixel_frames.push_back(k.pixel_frame);
+    }
+    if (!guides.empty()) ++guided;
+    std::vector<float> base;
+    if (const json::Value& b = golden_field(c, "base"); b.is_array()) base = golden_floats(b);
+
+    // the state's length, every token's position (seconds on the time axis), the mask and the clean latent: the engine's, bit for bit
+    const std::vector<float> want_positions = golden_floats(golden_field(c, "positions"));
+    const std::vector<float> got_positions = video_token_positions(frames, height, width, fps, pixel_frames);
+    const bool positions_match = same_floats(got_positions, want_positions);
+    const ConditionedVideo got = condition_video(pictures, guides, second, base, own, grid, channels);
+    const std::vector<float> want_mask = golden_floats(golden_field(c, "mask"));
+    const std::vector<float> want_clean = golden_floats(golden_field(c, "clean"));
+    // a stream with no picture and no guide is not given a mask or a clean latent at all (the sampler then runs the plain, unconditioned loop); what the
+    // engine holds for it is a mask of ones and the stage's own latent as the clean one, which is what "none" means
+    const bool plain = pictures.empty() && guides.empty();
+    if (plain) {
+      ZT_CHECK(!got.held());
+      ZT_CHECK(got.clean.empty() && got.mask.empty());
+      ZT_CHECK(std::all_of(want_mask.begin(), want_mask.end(), [](float v) { return v == 1.0F; }));
+      ZT_CHECK(same_floats(want_clean, base.empty() ? std::vector<float>(want_clean.size(), 0.0F) : base));
+    }
+    const bool state_matches = got.tokens == tokens && (plain || (same_floats(got.mask, want_mask) && same_floats(got.clean, want_clean)));
+    std::printf("  case '%s' (%s, %zu guide%s): %u tokens, positions %s, mask and clean latent %s the engine's\n", name.c_str(), second ? "stage 2" : "stage 1", guides.size(),
+                guides.size() == 1 ? "" : "s", tokens, positions_match ? "are" : "are NOT", state_matches ? "are" : "are NOT");
+    ZT_CHECK_EQ(got_positions.size(), static_cast<std::size_t>(3) * tokens * 2);
+    ZT_CHECK(positions_match);
+    ZT_CHECK_EQ(got.tokens, tokens);
+    if (!plain) {
+      ZT_CHECK(same_floats(got.mask, want_mask));
+      ZT_CHECK(same_floats(got.clean, want_clean));
+    }
+    ZT_CHECK(got.held() == !plain);
+  }
+  ZT_CHECK(guided >= 8);  // the golden is about guides: nearly all of its cases carry one
+}
+
+ZT_TEST(ltx25_pipeline, with_no_guide_the_positions_are_the_clips_alone_and_a_guide_adds_its_own_grid_after_it) {
+  // no guide: the function with the list is the function without it, bit for bit, whatever the grid and the rate
+  for (const double fps : {24.0, 25.0, 23.976, 30.0}) {
+    const std::vector<float> alone = video_token_positions(3, 2, 3, fps);
+    ZT_CHECK(same_floats(video_token_positions(3, 2, 3, fps, {}), alone));
+  }
+  // a guide at pixel frame 16 of a clip of 3 latent frames over a 2 x 3 grid: 18 tokens of the clip, then 6 of the guide
+  const std::vector<float> clip = video_token_positions(3, 2, 3, 24.0);
+  const std::vector<std::uint32_t> at_16 = {16};
+  const std::vector<float> guided = video_token_positions(3, 2, 3, 24.0, at_16);
+  ZT_REQUIRE_EQ(guided.size(), static_cast<std::size_t>(3) * 24 * 2);
+  const auto at = [](const std::vector<float>& v, std::uint32_t tokens, std::uint32_t axis, std::uint32_t token, std::uint32_t bound) {
+    return v[(static_cast<std::size_t>(axis) * tokens + token) * 2 + bound];
+  };
+  // the clip's own tokens are untouched (every axis)
+  for (std::uint32_t axis = 0; axis < 3; ++axis) {
+    for (std::uint32_t token = 0; token < 18; ++token) {
+      for (std::uint32_t bound = 0; bound < 2; ++bound) ZT_CHECK_EQ(at(guided, 24, axis, token, bound), at(clip, 18, axis, token, bound));
+    }
+  }
+  // the guide's time bounds: its pixel frame to that plus a latent frame's 8, over the rate, with no causal shortening; its rows and columns are the grid's
+  for (std::uint32_t token = 18; token < 24; ++token) {
+    ZT_CHECK_EQ(at(guided, 24, 0, token, 0), 16.0F / 24.0F);
+    ZT_CHECK_EQ(at(guided, 24, 0, token, 1), 24.0F / 24.0F);
+    // the guide's position in the grid is the clip's first latent frame's
+    ZT_CHECK_EQ(at(guided, 24, 1, token, 0), at(clip, 18, 1, token - 18, 0));
+    ZT_CHECK_EQ(at(guided, 24, 1, token, 1), at(clip, 18, 1, token - 18, 1));
+    ZT_CHECK_EQ(at(guided, 24, 2, token, 0), at(clip, 18, 2, token - 18, 0));
+    ZT_CHECK_EQ(at(guided, 24, 2, token, 1), at(clip, 18, 2, token - 18, 1));
+  }
+  // at pixel frame 0 the first latent frame's causal shortening applies to the guide as to the clip's: [0, 8) is [0, 1)
+  const std::vector<std::uint32_t> at_0 = {0};
+  const std::vector<float> first = video_token_positions(3, 2, 3, 24.0, at_0);
+  ZT_CHECK_EQ(at(first, 24, 0, 18, 0), 0.0F);
+  ZT_CHECK_EQ(at(first, 24, 0, 18, 1), 1.0F / 24.0F);
+  // two guides follow each other in the order given
+  const std::vector<std::uint32_t> two = {8, 16};
+  const std::vector<float> both = video_token_positions(3, 2, 3, 24.0, two);
+  ZT_REQUIRE_EQ(both.size(), static_cast<std::size_t>(3) * 30 * 2);
+  ZT_CHECK_EQ(at(both, 30, 0, 18, 0), 8.0F / 24.0F);
+  ZT_CHECK_EQ(at(both, 30, 0, 24, 0), 16.0F / 24.0F);
+  const std::vector<std::uint32_t> reversed = {16, 8};
+  const std::vector<float> flipped = video_token_positions(3, 2, 3, 24.0, reversed);
+  ZT_CHECK_EQ(at(flipped, 30, 0, 18, 0), 16.0F / 24.0F);
+  ZT_CHECK_EQ(at(flipped, 30, 0, 24, 0), 8.0F / 24.0F);
+}
+
+ZT_TEST(ltx25_pipeline, guides_that_do_not_fit_the_job_are_refused_by_name) {
+  const std::uint32_t frames = 17, height = 4, width = 6, channels = 4;  // stage 2: 24 tokens a frame; stage 1: 6
+  const std::vector<float> small = picture_latent(6, channels, 41);
+  const std::vector<float> large = picture_latent(24, channels, 42);
+  KeyframeCondition good;
+  good.pixel_frame = 16;
+  good.stage_1 = small;
+  good.stage_2 = large;
+  const std::vector<KeyframeCondition> none;
+  ZT_CHECK(check_keyframe_conditions(none, frames, height, width, channels).ok());
+  ZT_CHECK(check_keyframe_conditions(std::vector<KeyframeCondition>{good}, frames, height, width, channels).ok());
+  KeyframeCondition middle = good;
+  middle.pixel_frame = 8;
+  middle.strength = 0.0;  // a guide that is not held is a guide all the same
+  ZT_CHECK(check_keyframe_conditions(std::vector<KeyframeCondition>{good, middle}, frames, height, width, channels).ok());
+  KeyframeCondition first = good;
+  first.pixel_frame = 0;
+  ZT_CHECK(check_keyframe_conditions(std::vector<KeyframeCondition>{first}, frames, height, width, channels).ok());
+
+  const auto refused = [&](const std::vector<KeyframeCondition>& guides, const char* what) {
+    ZT_CHECK_ERR_MSG(check_keyframe_conditions(guides, frames, height, width, channels), Errc::InvalidArgument, what);
+  };
+  KeyframeCondition beyond = good;
+  beyond.pixel_frame = 17;
+  refused({beyond}, "keyframe 0 sits at pixel frame 17, and the clip has 17 frames");
+  refused({middle, beyond}, "keyframe 1 sits at pixel frame 17");
+  refused({good, good}, "keyframes 0 and 1 both sit at pixel frame 16");
+  KeyframeCondition strong = good;
+  strong.strength = 1.5;
+  refused({strong}, "keyframe 0 has strength 1.5");
+  strong.strength = -0.1;
+  refused({strong}, "keyframe 0 has strength -0.1");
+  strong.strength = std::numeric_limits<double>::quiet_NaN();
+  refused({strong}, "keyframe 0 has strength nan");
+  KeyframeCondition short_1 = good;
+  short_1.stage_1 = std::span<const float>(small).first(small.size() - 1);
+  refused({short_1}, "keyframe 0's stage-1 latent has 23 values, and its grid holds 24");
+  KeyframeCondition long_2 = good;
+  const std::vector<float> too_long = picture_latent(25, channels, 43);
+  long_2.stage_2 = too_long;
+  refused({long_2}, "keyframe 0's stage-2 latent has 100 values, and its grid holds 96");
+  KeyframeCondition swapped = good;
+  swapped.stage_1 = large;  // the stage-2 picture where the stage-1 one belongs
+  swapped.stage_2 = small;
+  refused({swapped}, "keyframe 0's stage-1 latent has 96 values");
+  std::vector<float> infinite = large;
+  infinite[17] = std::numeric_limits<float>::infinity();
+  KeyframeCondition bad_value = good;
+  bad_value.stage_2 = infinite;
+  refused({bad_value}, "keyframe 0's stage-2 latent holds a value that is not finite");
+  std::vector<float> not_a_number = small;
+  not_a_number[0] = std::nanf("");
+  bad_value = good;
+  bad_value.stage_1 = not_a_number;
+  refused({bad_value}, "keyframe 0's stage-1 latent holds a value that is not finite");
+  // a clip of no frames has no frame to hold anything at
+  ZT_CHECK_ERR_MSG(check_keyframe_conditions(std::vector<KeyframeCondition>{first}, 0, height, width, channels), Errc::InvalidArgument, "the clip has 0 frames");
+}
+
+ZT_TEST(ltx25_pipeline, a_job_with_a_guide_that_does_not_fit_is_refused_before_anything_is_made) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::vector<float> stage_1 = picture_latent(1, kTinyChannels, 45);
+  const std::vector<float> stage_2 = picture_latent(4, kTinyChannels, 46);
+  PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "guide_refused");
+  std::filesystem::remove_all(job.work_dir);
+  KeyframeCondition guide;
+  guide.pixel_frame = job.frames;  // one past the last
+  guide.stage_1 = stage_1;
+  guide.stage_2 = stage_2;
+  job.keyframes.push_back(guide);
+  std::vector<std::string> phases;
+  PipelineCallbacks callbacks;
+  callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+  Result<PipelineResult> done = runner.run(job, callbacks);
+  ZT_REQUIRE(!done.ok());
+  ZT_CHECK(done.error().code == Errc::InvalidArgument);
+  ZT_CHECK(done.error().message.find("keyframe 0 sits at pixel frame 9, and the clip has 9 frames") != std::string::npos);
+  ZT_CHECK(phases.empty());
+  ZT_CHECK(!std::filesystem::exists(job.work_dir));
+}
+
+ZT_TEST(ltx25_pipeline, the_last_frame_is_a_guide_at_the_clips_last_pixel_frame_and_unset_strength_is_whole) {
+  StagedPicture picture;
+  picture.stage_1 = {1.0F, 2.0F, 3.0F, 4.0F};
+  picture.stage_2 = {5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F, 12.0F};
+  // a strength of 0 is the generate spec's "not set": the engine's default of 1; every other strength is its own
+  const std::array<std::pair<double, double>, 5> cases = {{{0.0, 1.0}, {1.0, 1.0}, {0.8, 0.8}, {0.25, 0.25}, {1e-3, 1e-3}}};
+  for (const std::pair<double, double>& c : cases) {
+    const KeyframeCondition last = last_frame_condition(picture, 121, c.first);
+    ZT_CHECK_EQ(last.pixel_frame, 120u);  // the engine's output_frame_num - 1
+    ZT_CHECK_EQ(last.strength, c.second);
+    // the latents are the picture's own (not copies that could be outlived), stage 1 and stage 2 each where it belongs
+    ZT_CHECK(last.stage_1.data() == picture.stage_1.data() && last.stage_1.size() == picture.stage_1.size());
+    ZT_CHECK(last.stage_2.data() == picture.stage_2.data() && last.stage_2.size() == picture.stage_2.size());
+  }
+  // the last frame follows the clip's length
+  for (const std::uint32_t frames : {1u, 9u, 25u, 241u}) ZT_CHECK_EQ(last_frame_condition(picture, frames, 1.0).pixel_frame, frames - 1);
+}
+
+// The last frame on the mock plugin, end to end. What a stage hands on is the clip's own tokens: the guide's are cut away from the latents the run writes (so
+// they have the shape a job without a guide makes, and the upsampler and the decoders see nothing else), and yet the guide is part of every pass: it changes
+// the clip, the same job makes the same bytes, and the picture, the frame it sits at and its strength each make a different clip.
+ZT_TEST(ltx25_pipeline, a_last_frame_guide_leads_the_clip_and_is_cut_away_from_the_latents) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::vector<float> picture_1 = picture_latent(1, kTinyChannels, 51);  // 1 x 1 tokens of one latent frame at stage 1
+  const std::vector<float> picture_2 = picture_latent(4, kTinyChannels, 52);  // 2 x 2 at stage 2
+  const std::vector<float> other_1 = picture_latent(1, kTinyChannels, 53);
+  const std::vector<float> other_2 = picture_latent(4, kTinyChannels, 54);
+
+  struct Made {
+    std::vector<std::uint8_t> stage_1_file, stage_2_file;
+    std::filesystem::path stage_1_path, stage_2_path;
+    std::uint64_t events{0};
+  };
+  const auto make = [&](const std::string& tag, const std::vector<KeyframeCondition>& guides, const std::vector<FrameCondition>& pictures = {}) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    job.keyframes = guides;
+    job.conditions = pictures;
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    Made made;
+    made.stage_1_path = job.work_dir / "latent_stage1.safetensors";
+    made.stage_2_path = job.work_dir / "latent_stage2.safetensors";
+    made.stage_1_file = zt::read_file(made.stage_1_path);
+    made.stage_2_file = zt::read_file(made.stage_2_path);
+    for (const float v : latent_tokens_of(made.stage_1_path, kTinyChannels, kTinyFrames, 1, 1)) ZT_CHECK(std::isfinite(v));
+    for (const float v : latent_tokens_of(made.stage_2_path, kTinyChannels, kTinyFrames, 2, 2)) ZT_CHECK(std::isfinite(v));
+    return made;
+  };
+  const auto guide_at = [&](std::uint32_t pixel_frame, double strength, bool other) {
+    KeyframeCondition k;
+    k.pixel_frame = pixel_frame;
+    k.strength = strength;
+    k.stage_1 = other ? other_1 : picture_1;
+    k.stage_2 = other ? other_2 : picture_2;
+    return k;
+  };
+  const std::uint32_t last = tiny_job(text, sigmas_1, sigmas_2, "probe").frames - 1;
+
+  const Made plain = make("guide_plain", {});
+  const Made guided = make("guide_last", {guide_at(last, 1.0, false)});
+
+  // the latents are the shape a job with no guide makes: the guide's tokens are cut away, in both stages (the files differ in their values, not their size)
+  ZT_CHECK_EQ(guided.stage_1_file.size(), plain.stage_1_file.size());
+  ZT_CHECK_EQ(guided.stage_2_file.size(), plain.stage_2_file.size());
+  Result<SafetensorsFile> stage_1_file = SafetensorsFile::open(guided.stage_1_path);
+  ZT_REQUIRE_OK(stage_1_file);
+  const TensorInfo* stage_1_tensor = stage_1_file->index().find("latent");
+  ZT_REQUIRE(stage_1_tensor != nullptr);
+  ZT_CHECK_EQ(stage_1_tensor->element_count, static_cast<std::uint64_t>(kTinyChannels) * kTinyFrames * 1 * 1);
+  Result<SafetensorsFile> stage_2_file = SafetensorsFile::open(guided.stage_2_path);
+  ZT_REQUIRE_OK(stage_2_file);
+  const TensorInfo* stage_2_tensor = stage_2_file->index().find("latent");
+  ZT_REQUIRE(stage_2_tensor != nullptr);
+  ZT_CHECK_EQ(stage_2_tensor->element_count, static_cast<std::uint64_t>(kTinyChannels) * kTinyFrames * 2 * 2);
+
+  // and yet the guide is in every pass: the clip is not the clip made with none
+  ZT_CHECK(guided.stage_1_file != plain.stage_1_file);
+  ZT_CHECK(guided.stage_2_file != plain.stage_2_file);
+
+  // the same job makes the same bytes
+  const Made again = make("guide_last_again", {guide_at(last, 1.0, false)});
+  ZT_CHECK(again.stage_1_file == guided.stage_1_file);
+  ZT_CHECK(again.stage_2_file == guided.stage_2_file);
+
+  // another picture, another frame, another strength: each is another clip
+  const Made other = make("guide_other_picture", {guide_at(last, 1.0, true)});
+  ZT_CHECK(other.stage_2_file != guided.stage_2_file);
+  ZT_CHECK(other.stage_1_file != guided.stage_1_file);
+  const Made earlier = make("guide_earlier", {guide_at(4, 1.0, false)});
+  ZT_CHECK(earlier.stage_2_file != guided.stage_2_file);
+  const Made at_zero = make("guide_at_zero", {guide_at(0, 1.0, false)});
+  ZT_CHECK(at_zero.stage_2_file != guided.stage_2_file);
+  ZT_CHECK(at_zero.stage_2_file != earlier.stage_2_file);
+  const Made half = make("guide_half", {guide_at(last, 0.5, false)});
+  ZT_CHECK(half.stage_2_file != guided.stage_2_file);
+  ZT_CHECK(half.stage_2_file != plain.stage_2_file);
+
+  // two guides are two guides: not either of them alone
+  const Made two = make("guide_two", {guide_at(4, 1.0, false), guide_at(last, 1.0, true)});
+  ZT_CHECK(two.stage_2_file != guided.stage_2_file);
+  ZT_CHECK(two.stage_2_file != earlier.stage_2_file);
+
+  // the first frame held in place and the last frame as a guide are the two ends of one clip, and make a clip of their own
+  FrameCondition first_picture;
+  first_picture.latent_frame = 0;
+  first_picture.stage_1 = other_1;
+  first_picture.stage_2 = other_2;
+  const Made both_ends = make("guide_both_ends", {guide_at(last, 1.0, false)}, {first_picture});
+  ZT_CHECK(both_ends.stage_2_file != guided.stage_2_file);
+  const Made first_only = make("guide_first_only", {}, {first_picture});
+  ZT_CHECK(both_ends.stage_2_file != first_only.stage_2_file);
+}
+
+ZT_TEST(ltx25_pipeline, the_denoise_with_guides_is_the_pieces_run_in_the_contracts_order_to_the_bit) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.6F, 0.0F};  // two steps at stage 2: a token scale formed at the wrong sigma meets a second one
+  const std::vector<float> picture_1 = picture_latent(1, kTinyChannels, 61);
+  const std::vector<float> picture_2 = picture_latent(4, kTinyChannels, 62);
+  const std::vector<float> other_1 = picture_latent(1, kTinyChannels, 63);
+  const std::vector<float> other_2 = picture_latent(4, kTinyChannels, 64);
+  const std::uint32_t last = tiny_job(text, sigmas_1, sigmas_2, "probe").frames - 1;
+  const auto guide = [&](std::uint32_t pixel_frame, double strength, bool other) {
+    KeyframeCondition k;
+    k.pixel_frame = pixel_frame;
+    k.strength = strength;
+    k.stage_1 = other ? other_1 : picture_1;
+    k.stage_2 = other ? other_2 : picture_2;
+    return k;
+  };
+  const auto picture = [&](std::uint32_t frame, double strength, bool other) {
+    FrameCondition c;
+    c.latent_frame = frame;
+    c.strength = strength;
+    c.stage_1 = other ? other_1 : picture_1;
+    c.stage_2 = other ? other_2 : picture_2;
+    return c;
+  };
+  struct Case {
+    std::string name;
+    std::vector<FrameCondition> pictures;
+    std::vector<KeyframeCondition> guides;
+  };
+  const std::vector<Case> jobs = {
+      {"last", {}, {guide(last, 1.0, false)}},
+      {"last_half", {}, {guide(last, 0.5, false)}},
+      // a mask that is not a float32 of its strength: the guide's is 1 - 0.8 rounded to bfloat16 (0.2001953125), a replaced frame's the float32 (0.2)
+      {"last_fifth", {}, {guide(last, 0.8, false)}},
+      {"last_nineteenth", {}, {guide(last, 0.19, true)}},
+      {"first_and_last", {picture(0, 1.0, false)}, {guide(last, 1.0, true)}},
+      {"first_and_last_partial", {picture(0, 0.8, false)}, {guide(last, 0.57, true)}},
+      {"both_frames_and_a_guide", {picture(0, 1.0, false), picture(1, 1.0, true)}, {guide(last, 1.0, false)}},
+      {"guide_at_the_first_frame", {}, {guide(0, 1.0, false)}},
+      {"guide_in_the_middle", {}, {guide(4, 0.9, true)}},
+      {"two_guides", {}, {guide(4, 1.0, false), guide(last, 1.0, true)}},
+      {"guide_not_held", {}, {guide(last, 0.0, false)}},
+  };
+  for (const Case& c : jobs) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "guide_ref_" + c.name);
+    job.conditions = c.pictures;
+    job.keyframes = c.guides;
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    const std::vector<float> got_1 = latent_tokens_of(job.work_dir / "latent_stage1.safetensors", kTinyChannels, kTinyFrames, 1, 1);
+    const std::vector<float> got_2 = latent_tokens_of(job.work_dir / "latent_stage2.safetensors", kTinyChannels, kTinyFrames, 2, 2);
+    const ReferenceLatents want = reference_denoise(fixture, ctx, projection.value(), text, job);
+    const bool match = same_floats(got_1, want.stage_1) && same_floats(got_2, want.stage_2);
+    std::printf("  guides '%s': stage 1 and stage 2 latents %s the pieces run in order\n", c.name.c_str(), match ? "are" : "are NOT");
+    ZT_CHECK(same_floats(got_1, want.stage_1));
+    ZT_CHECK(same_floats(got_2, want.stage_2));
   }
 }

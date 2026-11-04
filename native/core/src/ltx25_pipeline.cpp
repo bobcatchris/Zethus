@@ -16,6 +16,7 @@
 #include "zethus/core/poll_gauge.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/dtype.hpp"
+#include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -269,32 +270,6 @@ void un_normalise(std::span<float> latent, std::span<const float> std_of_means, 
     latent[i] = latent[i] * std_of_means[c] + mean_of_means[c];
   }
 }
-// A stage's video latent under the job's pictures (image conditioning, the engine's state_with_conditionings): the stage's clean latent (`base`; the
-// first stage has none, which is zeros) with each picture's tokens put in place of its latent frame's, and the denoise mask: 1 for every token
-// but 1 - strength at the pictures'. Both are empty for a job with no picture, so that the stage is what it was before pictures existed: the caller
-// then passes no mask, no clean latent and no token scale to the sampler and the model.
-struct ConditionedStage {
-  std::vector<float> clean;  // [tokens, channels]
-  std::vector<float> mask;   // [tokens]
-  bool held() const noexcept { return !mask.empty(); }
-};
-
-ConditionedStage condition_stage(std::span<const FrameCondition> conditions, bool second_stage, std::span<const float> base, std::uint32_t frame_tokens,
-                                 const Layout& layout) {
-  ConditionedStage out;
-  if (conditions.empty()) return out;
-  out.clean.assign(layout.size(), 0.0F);
-  if (!base.empty()) std::copy(base.begin(), base.end(), out.clean.begin());
-  out.mask.assign(layout.tokens, 1.0F);
-  for (const FrameCondition& c : conditions) {
-    const std::span<const float> picture = second_stage ? c.stage_2 : c.stage_1;
-    const std::size_t first_token = static_cast<std::size_t>(c.latent_frame) * frame_tokens;
-    std::copy(picture.begin(), picture.end(), out.clean.begin() + static_cast<std::ptrdiff_t>(first_token * layout.channels));
-    std::fill_n(out.mask.begin() + static_cast<std::ptrdiff_t>(first_token), frame_tokens, static_cast<float>(1.0 - c.strength));
-  }
-  return out;
-}
-
 void normalise(std::span<float> latent, std::span<const float> std_of_means, std::span<const float> mean_of_means) {
   const std::size_t channels = std_of_means.size();
   for (std::size_t i = 0; i < latent.size(); ++i) {
@@ -566,6 +541,33 @@ Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_
 
 // ------------------------------------------------------------------------------------------ image conditioning
 
+namespace {
+
+// The checks a picture's (or a guide's) strength and two latents pass, with the sentences of the job's pictures: `what` names the kind ("picture", "keyframe").
+Status check_picture_latents(const char* what, std::size_t index, double strength, std::span<const float> stage_1, std::span<const float> stage_2,
+                             std::uint64_t stage_1_values, std::uint64_t stage_2_values) {
+  if (!std::isfinite(strength) || strength < 0.0 || strength > 1.0) {
+    return make_error(Errc::InvalidArgument, strf("%s %zu has strength %g, which is not in [0, 1]", what, index, strength));
+  }
+  const struct {
+    const char* name;
+    std::span<const float> values;
+    std::uint64_t want;
+  } stages[] = {{"stage-1", stage_1, stage_1_values}, {"stage-2", stage_2, stage_2_values}};
+  for (const auto& stage : stages) {
+    if (stage.values.size() != stage.want) {
+      return make_error(Errc::InvalidArgument, strf("%s %zu's %s latent has %zu values, and its grid holds %llu", what, index, stage.name, stage.values.size(),
+                                                    static_cast<unsigned long long>(stage.want)));
+    }
+    for (const float v : stage.values) {
+      if (!std::isfinite(v)) return make_error(Errc::InvalidArgument, strf("%s %zu's %s latent holds a value that is not finite", what, index, stage.name));
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
 Status check_frame_conditions(std::span<const FrameCondition> conditions, std::uint32_t latent_frames, std::uint32_t height, std::uint32_t width,
                               std::uint32_t channels) {
   const std::uint64_t stage_2_values = static_cast<std::uint64_t>(height) * width * channels;
@@ -580,25 +582,65 @@ Status check_frame_conditions(std::span<const FrameCondition> conditions, std::u
         return make_error(Errc::InvalidArgument, strf("pictures %zu and %zu are both held at latent frame %u", j, i, c.latent_frame));
       }
     }
-    if (!std::isfinite(c.strength) || c.strength < 0.0 || c.strength > 1.0) {
-      return make_error(Errc::InvalidArgument, strf("picture %zu has strength %g, which is not in [0, 1]", i, c.strength));
-    }
-    const struct {
-      const char* name;
-      std::span<const float> values;
-      std::uint64_t want;
-    } stages[] = {{"stage-1", c.stage_1, stage_1_values}, {"stage-2", c.stage_2, stage_2_values}};
-    for (const auto& stage : stages) {
-      if (stage.values.size() != stage.want) {
-        return make_error(Errc::InvalidArgument, strf("picture %zu's %s latent has %zu values, and its grid holds %llu", i, stage.name, stage.values.size(),
-                                                      static_cast<unsigned long long>(stage.want)));
-      }
-      for (const float v : stage.values) {
-        if (!std::isfinite(v)) return make_error(Errc::InvalidArgument, strf("picture %zu's %s latent holds a value that is not finite", i, stage.name));
-      }
-    }
+    if (Status fits = check_picture_latents("picture", i, c.strength, c.stage_1, c.stage_2, stage_1_values, stage_2_values); !fits.ok()) return fits;
   }
   return {};
+}
+
+KeyframeCondition last_frame_condition(const StagedPicture& picture, std::uint32_t frames, double denoising_strength) {
+  KeyframeCondition guide;
+  guide.pixel_frame = frames == 0 ? 0 : frames - 1;
+  guide.strength = denoising_strength == 0.0 ? 1.0 : denoising_strength;
+  guide.stage_1 = picture.stage_1;
+  guide.stage_2 = picture.stage_2;
+  return guide;
+}
+
+Status check_keyframe_conditions(std::span<const KeyframeCondition> keyframes, std::uint32_t frames, std::uint32_t height, std::uint32_t width,
+                                 std::uint32_t channels) {
+  const std::uint64_t stage_2_values = static_cast<std::uint64_t>(height) * width * channels;
+  const std::uint64_t stage_1_values = static_cast<std::uint64_t>(height / 2) * (width / 2) * channels;
+  for (std::size_t i = 0; i < keyframes.size(); ++i) {
+    const KeyframeCondition& k = keyframes[i];
+    if (k.pixel_frame >= frames) {
+      return make_error(Errc::InvalidArgument, strf("keyframe %zu sits at pixel frame %u, and the clip has %u frames", i, k.pixel_frame, frames));
+    }
+    for (std::size_t j = 0; j < i; ++j) {
+      if (keyframes[j].pixel_frame == k.pixel_frame) {
+        return make_error(Errc::InvalidArgument, strf("keyframes %zu and %zu both sit at pixel frame %u", j, i, k.pixel_frame));
+      }
+    }
+    if (Status fits = check_picture_latents("keyframe", i, k.strength, k.stage_1, k.stage_2, stage_1_values, stage_2_values); !fits.ok()) return fits;
+  }
+  return {};
+}
+
+ConditionedVideo condition_video(std::span<const FrameCondition> pictures, std::span<const KeyframeCondition> keyframes, bool second_stage,
+                                 std::span<const float> base, std::uint32_t own_tokens, std::uint32_t frame_tokens, std::uint32_t channels) {
+  ConditionedVideo out;
+  out.tokens = own_tokens + static_cast<std::uint32_t>(keyframes.size()) * frame_tokens;
+  if (pictures.empty() && keyframes.empty()) return out;
+  out.clean.assign(static_cast<std::size_t>(out.tokens) * channels, 0.0F);
+  if (!base.empty()) std::copy(base.begin(), base.end(), out.clean.begin());
+  out.mask.assign(out.tokens, 1.0F);
+  for (const FrameCondition& c : pictures) {
+    const std::span<const float> picture = second_stage ? c.stage_2 : c.stage_1;
+    const std::size_t first_token = static_cast<std::size_t>(c.latent_frame) * frame_tokens;
+    std::copy(picture.begin(), picture.end(), out.clean.begin() + static_cast<std::ptrdiff_t>(first_token * channels));
+    std::fill_n(out.mask.begin() + static_cast<std::ptrdiff_t>(first_token), frame_tokens, static_cast<float>(1.0 - c.strength));
+  }
+  // The guides follow the clip's own tokens, in the order given: the engine appends each to the state after every replacement has been made. Its
+  // mask for them is torch.full(..., 1.0 - strength, dtype=keyframes.dtype): the latents are bfloat16, so that is 1 - strength rounded to bfloat16
+  // (0.2001953125 for a strength of 0.8, where a replaced frame's float32 mask is 0.2); torch.cat then widens it to float32. The engine's golden
+  // (native/tests/data/ltx25_keyframe_golden.json) holds both forms.
+  std::size_t first_token = own_tokens;
+  for (const KeyframeCondition& k : keyframes) {
+    const std::span<const float> picture = second_stage ? k.stage_2 : k.stage_1;
+    std::copy(picture.begin(), picture.end(), out.clean.begin() + static_cast<std::ptrdiff_t>(first_token * channels));
+    std::fill_n(out.mask.begin() + static_cast<std::ptrdiff_t>(first_token), frame_tokens, bf16_to_f32(f32_to_bf16(static_cast<float>(1.0 - k.strength))));
+    first_token += frame_tokens;
+  }
+  return out;
 }
 
 Result<StagedPicture> read_staged_picture(const std::filesystem::path& path, std::uint32_t channels, std::uint32_t height, std::uint32_t width) {
@@ -700,17 +742,20 @@ Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {
 // ----------------------------------------------------------------------------------------- positions
 
 std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps) {
-  const std::size_t tokens = static_cast<std::size_t>(frames) * height * width;
+  return video_token_positions(frames, height, width, fps, std::span<const std::uint32_t>{});
+}
+
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps,
+                                         std::span<const std::uint32_t> keyframe_pixel_frames) {
+  const std::size_t grid = static_cast<std::size_t>(height) * width;
+  const std::size_t own = static_cast<std::size_t>(frames) * grid;
+  const std::size_t tokens = own + keyframe_pixel_frames.size() * grid;
   std::vector<float> out(3 * tokens * 2);
   const auto at = [&out, tokens](std::uint32_t axis, std::size_t token, std::uint32_t bound) -> float& {
     return out[(static_cast<std::size_t>(axis) * tokens + token) * 2 + bound];
   };
-  std::size_t token = 0;
-  for (std::uint32_t f = 0; f < frames; ++f) {
-    // Pixel time bounds: latent bounds scaled by 8, shifted by 1 - 8 and clamped at 0 (the causal
-    // fix), then divided by the frame rate.
-    const std::int64_t t_lo = std::max<std::int64_t>(static_cast<std::int64_t>(f) * kTimeScale + 1 - kTimeScale, 0);
-    const std::int64_t t_hi = std::max<std::int64_t>(static_cast<std::int64_t>(f + 1) * kTimeScale + 1 - kTimeScale, 0);
+  // One latent frame's tokens with the time bounds given in pixel frames (the grid's own bounds on the other axes, in pixels).
+  const auto frame_tokens = [&](std::size_t& token, std::int64_t t_lo, std::int64_t t_hi) {
     for (std::uint32_t h = 0; h < height; ++h) {
       for (std::uint32_t w = 0; w < width; ++w, ++token) {
         at(0, token, 0) = static_cast<float>(t_lo) / static_cast<float>(fps);
@@ -721,6 +766,22 @@ std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t hei
         at(2, token, 1) = static_cast<float>((w + 1) * kSpaceScale);
       }
     }
+  };
+  std::size_t token = 0;
+  for (std::uint32_t f = 0; f < frames; ++f) {
+    // Pixel time bounds: latent bounds scaled by 8, shifted by 1 - 8 and clamped at 0 (the causal
+    // fix), then divided by the frame rate.
+    const std::int64_t t_lo = std::max<std::int64_t>(static_cast<std::int64_t>(f) * kTimeScale + 1 - kTimeScale, 0);
+    const std::int64_t t_hi = std::max<std::int64_t>(static_cast<std::int64_t>(f + 1) * kTimeScale + 1 - kTimeScale, 0);
+    frame_tokens(token, t_lo, t_hi);
+  }
+  // A keyframe is one latent frame of its own (latent bounds [0, 1)), put at its pixel frame: the causal shortening of the first latent frame applies
+  // to a guide at pixel frame 0 only (the engine's `causal_fix=... if frame_idx == 0 else False`), and the pixel frame is added to both time bounds.
+  for (const std::uint32_t pixel_frame : keyframe_pixel_frames) {
+    const std::int64_t shortened_hi = std::max<std::int64_t>(static_cast<std::int64_t>(kTimeScale) + 1 - kTimeScale, 0);  // [0, 8) -> [0, 1)
+    const std::int64_t t_lo = pixel_frame == 0 ? 0 : static_cast<std::int64_t>(pixel_frame);
+    const std::int64_t t_hi = pixel_frame == 0 ? shortened_hi : static_cast<std::int64_t>(pixel_frame) + kTimeScale;
+    frame_tokens(token, t_lo, t_hi);
   }
   return out;
 }
@@ -982,9 +1043,21 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   if (Status pictures = check_frame_conditions(job.conditions, latent_frames, h2, w2, latent_channels); !pictures.ok()) {
     return std::move(pictures).take_error();
   }
+  if (Status guides = check_keyframe_conditions(job.keyframes, job.frames, h2, w2, latent_channels); !guides.ok()) {
+    return std::move(guides).take_error();
+  }
   const std::uint32_t audio_frames = audio_latent_frames(job.frames, job.fps);
-  const std::uint32_t video_tokens_1 = latent_frames * h1 * w1;
-  const std::uint32_t video_tokens_2 = latent_frames * h2 * w2;
+  // The clip's own video tokens of each stage, and the video stream's length: the clip's own, then each keyframe's one latent frame (cut away again after
+  // the stage, so the clip's latent, the upsample and the decode only ever see the clip's own).
+  const std::uint32_t own_tokens_1 = latent_frames * h1 * w1;
+  const std::uint32_t own_tokens_2 = latent_frames * h2 * w2;
+  const std::uint32_t video_tokens_1 = own_tokens_1 + static_cast<std::uint32_t>(job.keyframes.size()) * h1 * w1;
+  const std::uint32_t video_tokens_2 = own_tokens_2 + static_cast<std::uint32_t>(job.keyframes.size()) * h2 * w2;
+  // The clip's own tokens of a stage's result: the stage's video stream without the keyframes' tokens at its end.
+  const auto clip_of = [latent_channels](std::vector<float> stream, std::uint32_t own_tokens) {
+    stream.resize(static_cast<std::size_t>(own_tokens) * latent_channels);
+    return stream;
+  };
   const std::uint32_t total_steps =
       static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1 + job.stage_2_sigmas.size() - 1);
   sample_vram();
@@ -1076,12 +1149,14 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point denoise_begun = Clock::now();
   PipelineRng main_rng(static_cast<std::uint64_t>(job.seed));
   PipelineRng ancestral_rng(static_cast<std::uint64_t>(job.seed) + 10000u);
-  const std::vector<float> positions_1 = video_token_positions(latent_frames, h1, w1, job.fps);
-  const std::vector<float> positions_2 = video_token_positions(latent_frames, h2, w2, job.fps);
+  std::vector<std::uint32_t> keyframe_frames;
+  for (const KeyframeCondition& k : job.keyframes) keyframe_frames.push_back(k.pixel_frame);
+  const std::vector<float> positions_1 = video_token_positions(latent_frames, h1, w1, job.fps, keyframe_frames);
+  const std::vector<float> positions_2 = video_token_positions(latent_frames, h2, w2, job.fps, keyframe_frames);
   const std::vector<float> positions_audio = audio_token_positions(audio_frames);
 
   const auto run_stage = [&](std::span<const float> sigmas, StepRule rule, std::span<const float> video_state,
-                             const ConditionedStage& video_held, std::span<const float> audio_state, std::span<const float> positions,
+                             const ConditionedVideo& video_held, std::span<const float> audio_state, std::span<const float> positions,
                              std::uint32_t video_tokens, std::uint32_t pass_no, std::uint32_t step_base)
       -> Result<JointSamplerResult> {
     // The tokens held at a picture take the share of sigma their denoise mask gives them (0 for a picture held fully), formed once for the pass at
@@ -1143,7 +1218,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
 
   // Stage 1: pure noise at half resolution, the ancestral rule. A job with a picture holds its tokens at the picture's latent (the state starts there:
   // noise * (mask * 1) + picture * (1 - mask), the picture itself for a mask of 0).
-  const ConditionedStage held_1 = condition_stage(job.conditions, false, {}, h1 * w1, Layout{video_tokens_1, latent_channels});
+  const ConditionedVideo held_1 = condition_video(job.conditions, job.keyframes, false, {}, own_tokens_1, h1 * w1, latent_channels);
   const std::vector<float> video_state_1 = noised_state(Layout{video_tokens_1, latent_channels}, held_1.clean, 1.0F, held_1.mask);
   const std::vector<float> audio_state_1 = noised_state(Layout{audio_frames, audio_channels}, {}, 1.0F);
   Result<JointSamplerResult> stage_1 =
@@ -1151,6 +1226,8 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                 1, 0);
   if (!stage_1) return std::move(stage_1).take_error();
   note_bank();
+  // the keyframes' tokens are cut away: the clip's own are what the stage made
+  stage_1->video_latent = clip_of(std::move(stage_1->video_latent), own_tokens_1);
   {
     const std::filesystem::path file = job.work_dir / "latent_stage1.safetensors";
     if (Status s = write_latent_file(file, stage_1->video_latent, latent_frames, h1, w1, latent_channels); !s.ok()) {
@@ -1176,7 +1253,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     upscaled_out = std::move(ran).value();
   }
   normalise(*upscaled_out, weights_.encoder_std, weights_.encoder_mean);
-  if (upscaled_out->size() != static_cast<std::size_t>(video_tokens_2) * latent_channels) {
+  if (upscaled_out->size() != static_cast<std::size_t>(own_tokens_2) * latent_channels) {
     return make_error(Errc::InvalidArgument, "the upscaler's output does not match the stage-2 latent grid");
   }
 
@@ -1184,7 +1261,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // The picture is held afresh: its full-size latent replaces its frame's tokens of the upsampled latent (the engine conditions the stage-2 state the
   // same way, with the picture encoded at the stage-2 size), and what stands there after the re-noise is the picture itself for a mask of 0.
   const float stage_2_scale = job.stage_2_sigmas.front();
-  const ConditionedStage held_2 = condition_stage(job.conditions, true, *upscaled_out, h2 * w2, Layout{video_tokens_2, latent_channels});
+  const ConditionedVideo held_2 = condition_video(job.conditions, job.keyframes, true, *upscaled_out, own_tokens_2, h2 * w2, latent_channels);
   const std::vector<float> video_state_2 = noised_state(
       Layout{video_tokens_2, latent_channels}, held_2.held() ? std::span<const float>(held_2.clean) : std::span<const float>(*upscaled_out), stage_2_scale,
       held_2.mask);
@@ -1194,6 +1271,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
       run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, held_2, audio_state_2, positions_2, video_tokens_2, 2,
                 static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
   if (!stage_2) return std::move(stage_2).take_error();
+  stage_2->video_latent = clip_of(std::move(stage_2->video_latent), own_tokens_2);  // the keyframes' tokens are cut away
   // the last pass is done: the resident bank is given back before the decodes, which need the card (the model runs no more passes)
   note_bank();
   model->release_bank();
