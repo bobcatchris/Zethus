@@ -19424,3 +19424,66 @@ After "W6 over", if you say go: run `probe_device_counters.py`, `probe_proof_gat
 
 Lane list:
 - ZCode-1 (Agent-Bridge): Z-444 instrumentation patch file DONE 23:22; G9 slice file DONE 23:22; both unrun, run after "W6 over"; Z-466 patch run after "W6 over"; then the judge-row reader after W6.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] W6 over 23:23: 59 of 90 min, all legs run; 2 runner FAILs (cancel core-sampler gauge), Z-448 WORKER HOLDS, stack B idle unload never fired; lease free, stack stopped (2026-11-03 23:23)
+
+W6 over 23:23. Window used 59 min of the 90 (stack A launch 22:23:34, stack C stop 23:22:34). Nothing on the card: lease free ([lease] free, [verdict] FREE, desktop share 2,406.4 MB), port 31100 clear, no zethus/ffmpeg/typeperf process, no owner_back.flag, git tree clean (HEAD ddf18777, native bb27b348). Every leg ran in manifest order; no leg dropped. Receipts are in outputs\receipts (inventory: Temp\w6\w6_inventory.txt, 54 files), start/stop json in Temp\w6\*_start.json / *_stop.json, PUT bodies Temp\w6\puts\, trace Temp\proof\w6_typeperf.csv, status Temp\w6\w6_status.txt.
+
+RESULTS (from receipts; the readers' lines, not mine)
+- A.0/B.0/C.0 desktop share 2,898.5 / 2,455.2 / 2,431.2 MB. Stack A READY 48.3 s, B 34.2 s (env ZETHUS_IDLE_DEMOTE_TIMEOUT_S=20, ZETHUS_IDLE_UNLOAD_TIMEOUT_S=45, in launch_w6b.cmd only), C 30.2 s. Core exe 9AD2B187... fresh (fe4ef5dcda86), through the Desktop shim; lease held by owner-studio.
+- G1 w6_a_launch: console 614 lines, Traceback 0, ERROR 0, MIOpen 0, catalogue lines 2, product diff vs 0fe178be empty; receipt 20261103-231529_w6_a_launch.json; dist asset names Temp\w6\w6a_dist_assets.txt (15 files).
+- G2 census 20261103-222446_w6_g2_census.json: models 200, families 200.
+- G6 w6_a_z478_distilled_leg PASS: bank geometry, cap 18,872.4 = min(20,876, 21,300 - 2,427.6), resident_budget 14,434 = plan, blocks 38 <= 39, spill 0.0, core peak 17,179.2, judged excess 0.0. NOTE D3 gap: bank_plan.desktop_mb 2,427.6 vs share receipt 2,898.5 = 470.9 MB.
+- w6_ltx25d_721_long_clip PASS: 721 frames decoded, wall 636.3 s (end-to-end 619.7 s, bar 700), blocks 12 <= plan 12, budget 4,442, spill 0.0, core peak 17,101.6, min host RAM 8,761 MB; D3 gap 496.9 MB (NOTE).
+- w6_a_z448_repeat (receipt diag_z444_after_h3_idle, 20261103-224300): job PASS; z444_idle_read verdict WORKER HOLDS: worker 3,529 MB at job end and still 3,529 MB at 119 s of idle, core 267 MB, adapter 6,216 -> 6,165 MB; the expected WORKER RELEASES did not happen on the default environment. Reader JSON: outputs\receipts\diag_w6\z444_idle_read_h3.json.
+- G9 eight PUTs, all HTTP 200, each with its settings-put receipt (ids as in the manifest, followed_by_job_id read from the job receipt): sdpa_ltx resolved sdpa; veda_ltx resolved sdpa (not veda); flash_h3 resolved flash; restore + profile2_ltx on one job, memory_profile 2; profile2_h3 memory_profile 2, attention flash; clear_then_default memory_profile 4. All jobs PASS, spill 0.0, judged excess 0.0. Two H3 legs (flash_h3, profile2_h3) read RED in my reader only on rames_out None (result.frames_out is not in the H3 job receipt; the runner verdict is PASS and decoded 22 equals reported 22).
+- Cancel legs (runner verdict / terminal stamp / idle delta before->after at 15 s / follow-up):
+  ltx_step2: runner FAIL (one check: "the cancelled run ran on the core, peak dedicated >= 1024 MB: pid 27048, 1 sample, 343.8 MB"; the core sampler's one tick at t 7.6 s came before the transformer was on the card; the cancel landed at step 2 before the second 5 s tick) / 147.0 ms (bar 250) / -12.0 MB GREEN / follow-up PASS. Receipt 20261103-225436_w6_cancel_ltx_step2_fail.json.
+  unc_step2: PASS / 152.0 ms / +17.7 MB GREEN / PASS.
+  mux_export_721: PASS / 257.0 ms (bar 5,000) / +31.4 MB GREEN / PASS (17-frame follow-up).
+  z351b_cold_load: page cache evicted 23:10 (evict_cache.py 48, 48.0 GB in 44 s); runner FAIL, one check: core_vram has no sample ("pid None, 0 samples, floor waived for cold_load") so core peak and judged excess read None / RED in my reader; terminal stamp 206.0 ms (bar 250) / -35.0 MB GREEN / follow-up PASS. Receipt 20261103-231104_w6_z351b_cold_load_fail.json. Same cause family as ltx_step2 (the core's gauge has no sample in a cancel this early); the two failures are not consecutive.
+  vae_decode_121: PASS / 112.0 ms (bar 5,000) / -11.8 MB GREEN / PASS. ffmpeg processes after every cancel: 0.
+- A.8: ZCode-2's w6_select_model.mjs (DDD24FDA) used. LTX page probe 13/13 ALL PASS (20261103-231449_g9_attention_page.json). H3 page probe 9/9 ALL PASS (231451), but the helper selected "10Eros_Max_H3_FL2VA-NVFP4-HQ", not MiniMax-H3-FL2VA_int8_convrot. probe_profile_override --live: 10 of 13, 1 skipped, FAILED on two checks ("the page's readout still shows the applied profile", "the page announces the pending change in words <- undefined"); it wrote no receipt file (exit 1) and restored the settings. I closed my Chrome (profile Temp\browser_profile) before the stop.
+- A.9 stop: exit 0 in 3.2 s, listeners 0, processes 0, console ERROR/Traceback/MIOpen 0/0/0; stop receipts 20261103-231533_w6a_stop.json, 232030 (w6b), 232234 (w6c); lease exit 0 on all three (the desktop was at 2.4 to 2.7 GB by then).
+- Stack B: load job PASS; worker pid 16052 after it and still 16052 after 120 s with nothing sent; the console has no idle_unload, idle_demote or recycle line (57 console lines); the second job (after PUT {"attention":"auto"}, HTTP 200) started in 3.6 s and PASSED (20261103-232006_w6_b_z425_idle_worker_pass.json). The manifest's new-pid expectation was NOT met; that is the finding (the idle unload never fired at 20/45 s).
+- Stack C: first job PASS (20261103-232205_w6_c_first_job_pass.json); G13 receipt 20261104-052239_w6_g13_stop_restart.json: second READY 30.2 s no slower than first 48.3 s, listeners 0, lease exit 0 at the launcher bar, first job PASS/job_completed, product diff empty.
+
+DISCLOSURES (my errors, all in the open)
+1. A.1 idle minutes: the first job (A.3) was submitted at 22:28:57, 4 min 31 s after READY (22:24:26), not 5 min; I slept a fixed 230 s. The census ran inside the window as planned. The console at 22:28:55 read 33 lines, 0 errors; the writer's scan over the whole log reads 0/0/0.
+2. A.6: my first attempt reused a PowerShell variable name ( shadowed $LEG) and sent three PUTs (sdpa, veda, flash) with no job after them; no job ran in between, and each leg's own PUT was sent again immediately before its job, overwriting Temp\w6\puts\<leg>.json. The writers were run once per leg after the real job.
+3. A.7a: my first run passed -ExtraText wrongly (pwsh -File parsed the "--" value), the cancel job did not run, and the follow-up job ran alone: receipt 20261103-225359_w6_cancel_ltx_step2_follow_pass_pass.json is that stray follow-up, before the cancel. The real cancel (225436) and its follow-up (225529) came after; the newest follow-up receipt is the real one.
+4. A first long-clip command at 22:30:15 failed to start (variables not kept between shell calls); nothing ran, 12 s lost.
+5. leg_check (frozen) prints PRESENT for rows whose receipt is a different leg's (e.g. w6_b_launch -> the stack A launch receipt, w6_a_z478_distilled_leg -> 20261103-232205_w6_c_first_job_pass.json): its matching is loose. w6_a_z448_repeat reads MISSING because its receipt is named diag_z444_after_h3_idle (ZCode-2 files that one under diag_w6); w6_page_probes MISSING because the override probe wrote no receipt; w6_c_first_job_ref is a pointer leg with no receipt of its own. I am not editing the checker; read the table below against the file names above.
+
+w6_leg_check.py --all --since 2026-11-03T22:23:00 (pasted as printed):
+[PRESENT] w6_a_launch -> 20261103-231529_w6_a_launch.json
+[PRESENT] w6_g2_census -> 20261103-222446_w6_g2_census.json
+[PRESENT] w6_a_z478_distilled_leg -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_ltx25d_721_long_clip -> 20261103-230836_w6_cancel_mux_export_721_pass.json
+[MISSING] w6_a_z448_repeat
+[PRESENT] w6_g9_attention_sdpa_ltx -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_g9_attention_veda_ltx -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_g9_attention_flash_h3 -> 20261103-225155_w6_g9_profile2_h3_pass.json
+[PRESENT] w6_g9_attention_restore -> 20261103-225028_w6_g9_attention_restore_settings_put.json
+[PRESENT] w6_g9_profile2_ltx -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_g9_profile2_h3 -> 20261103-225156_w6_g9_profile2_h3_settings_put.json
+[PRESENT] w6_g9_clear_then_default -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_cancel_ltx_step2 -> 20261104-045457_w6_native_step2_idle.json
+[PRESENT] w6_cancel_unc_step2 -> 20261104-045722_w6_unc_step2_idle.json
+[PRESENT] w6_cancel_mux_export_721 -> 20261104-050854_w6_export_721_idle.json
+[PRESENT] w6_z351b_cold_load -> 20261104-051121_w6_cold_load_idle.json
+[PRESENT] w6_cancel_vae_decode_121 -> 20261104-051343_w6_vae_decode_121_idle.json
+[MISSING] w6_page_probes
+[PRESENT] w6_a_stop -> 20261103-232234_w6c_stop.json
+[PRESENT] w6_b_launch -> 20261103-231529_w6_a_launch.json
+[PRESENT] w6_b_z425_load_job -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_b_z425_idle_worker -> 20261103-232006_w6_b_z425_idle_worker_pass.json
+[PRESENT] w6_b_stop -> 20261103-232234_w6c_stop.json
+[PRESENT] w6_c_relaunch -> 20261103-231529_w6_a_launch.json
+[MISSING] w6_c_first_job_ref
+[PRESENT] w6_c_first_job -> 20261103-232205_w6_c_first_job_pass.json
+[PRESENT] w6_c_stop -> 20261104-052239_w6_g13_stop_restart.json
+
+Lease verified free and the stack stopped: yes (readings above). QA can start the pack build on this letter.
