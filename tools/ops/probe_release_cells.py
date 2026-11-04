@@ -107,7 +107,7 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                        "(ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: its hidden states differ from the worker's "
                        "by 0.5 to 0.8 percent in relative L2 over all values (a clip made on it is the same prompt's clip and not the worker route's clip), the core keeps "
                        "no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; NVIDIA TP1 lane, RTX 5070 Ti, receipt "
-                       "20261104-064946_nvtp1_linux_cell_check_pass.json",
+                       "20261104-071807_nvtp1_linux_cell_check_pass.json",
     },
 }
 
