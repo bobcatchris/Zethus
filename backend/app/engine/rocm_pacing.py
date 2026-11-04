@@ -351,34 +351,102 @@ last_core_query_pid = None
 # together (gpu_lease.adapter_dedicated_mb, Z-336); this process's and the core's own rows are taken off it, so what is left is what is not ours: the compositor, the browser,
 # whatever else holds the card. One PowerShell round trip (about 1.5 s), run once per native job of a family that has a demand curve. Single backslashes in the counter
 # paths and no variable named `$pid` (see _SHARED_QUERY).
+_TOP_HOLDERS = 3        # Z-547: how many processes the one query reports beside the figure (no second round trip)
 _DESKTOP_QUERY = (
     r"$a = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; "
-    r"$o = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Where-Object { $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
-    r"'{0} {1}' -f ($a.Sum + 0), ($o.Sum + 0)"
+    r"$p = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+    r"$o = $p | Where-Object { $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
+    r"$t = $p | Sort-Object -Property CookedValue -Descending | Select-Object -First __TOP__ | "
+    r"ForEach-Object { '{0}:{1}' -f ($_.InstanceName -replace '^pid_(\d+)_.*$', '$1'), [math]::Round($_.CookedValue / 1MB, 1) }; "
+    r"'{0} {1} {2} TOPS {3}' -f ($a.Sum + 0), ($o.Sum + 0), ([math]::Round($a.Sum / 1MB, 1)), ($t -join ',')"
 )
 
 
 def desktop_dedicated_mb():
     """MiB of the card's dedicated memory held by everything but this process and the native core, read now; None when it cannot be read (a non-Windows host, a counter
-    that fails or answers nothing): the caller (engine_bridge._bank_desktop_mb) then fails closed on Windows, and says so. Never a guess."""
+    that fails or answers nothing): the caller (engine_bridge._bank_desktop_mb) then fails closed on Windows, and says so. Never a guess.
+
+    Z-547: this is `desktop_reading()["mb"]`, so the read that produces the plan's figure is the read that leaves the
+    stash. Answering here and stashing in another function is how the second version would have shipped three fields
+    that are always empty: `_bank_desktop_mb` calls THIS, never `desktop_reading`, so a stash filled only there would
+    never be filled at all. The answer, the fail-closed cases and the single round trip are unchanged."""
+    return desktop_reading()["mb"]
+
+
+_LAST_READING: dict | None = None       # Z-547: the last `desktop_reading()`, a NEW dict per read, never mutated
+
+
+def desktop_reading() -> dict:
+    """One counter read, everything it saw, as a NEW dict: the figure, the adapter row, our own rows, the holders.
+
+    Z-547 (second version, Argon msg-353): the stash lives HERE, where the reading is made, not in a module list
+    the dispatch writes into a plan. `desktop_dedicated_mb` delegates to this function, so the ONE read per job is
+    also the read that leaves the stash; it keeps its answer, its fail-closed cases and its single round trip, and
+    `engine_bridge._bank_desktop_reading` / `_bank_desktop_mb` are untouched. The extended query appends its extra
+    fields AFTER the two numbers the old body parsed, so the figure is bit for bit the same number.
+
+        mb          the figure `desktop_dedicated_mb` returns: adapter minus our rows         (the plan uses this)
+        adapter_mb  the adapter's own row, every process together                            Z-547 (b)
+        own_mb      our rows (this process + the core), what `mb` already took off            Z-547 (b)
+        holders     the top `_TOP_HOLDERS` RAW PROCESS rows, largest first - NOT a share:
+                    they do not sum to `mb`, and a reader must not subtract them from it
+        at          `time.monotonic()` when the read was made, so a caller can reject a stale stash
+
+    `mb + own_mb == adapter_mb` is the only arithmetic a reader may do. Measured on this machine the process
+    rows sum to three times the adapter row (Windows books a shared surface once per process), so a holder can be
+    LARGER than the figure beside it; that is why the two are named apart.
+    """
     if os.name != "nt":
-        return None
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": time.monotonic()}
     pids = [os.getpid()]
     core = core_pid()
     if core is not None:
         pids.append(core)
+    query = (_DESKTOP_QUERY.replace("__PIDS__", "|".join(str(p) for p in pids))
+                          .replace("__TOP__", str(_TOP_HOLDERS)))
+    at = time.monotonic()
     try:
         import subprocess
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", _DESKTOP_QUERY.replace("__PIDS__", "|".join(str(p) for p in pids))],
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", query],
                              capture_output=True, text=True, timeout=15)
-        adapter_bytes, own_bytes = (float(token) for token in out.stdout.split()[:2])
+        tokens = out.stdout.split()
+        adapter_bytes, own_bytes = float(tokens[0]), float(tokens[1])
+        adapter_mb = float(tokens[2]) if len(tokens) > 2 else round(adapter_bytes / 1048576, 1)
+        tops = tokens[4] if len(tokens) > 4 and tokens[3] == "TOPS" else ""
     except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
         _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
-        return None
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": at}
     if adapter_bytes <= 0:
-        return None                                             # the adapter counter answered nothing: that is no reading, not a desktop of 0 MB
-    return round(max(0.0, adapter_bytes - own_bytes) / (1024 * 1024), 1)
+        # the adapter counter answered nothing: no reading, and NO holders - a receipt with holders beside no
+        # figure is the silent-zero failure Z-333 names.
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": at}
+    holders = []
+    for row in (tops or "").split(","):
+        pid_s, _, mb_s = row.partition(":")
+        try:
+            holders.append({"pid": int(pid_s), "mb": float(mb_s)})
+        except (TypeError, ValueError):
+            continue                                            # a malformed row is skipped, never guessed at
+    reading = {"mb": round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1),
+               "adapter_mb": round(adapter_mb, 1),
+               "own_mb": round(own_bytes / 1048576, 1),
+               "holders": holders,
+               "at": at}
+    global _LAST_READING
+    _LAST_READING = reading                                     # a NEW dict per read: nothing aliases a previous one
+    return reading
+
+
+def last_desktop_reading(since: float | None = None) -> dict | None:
+    """The last reading, or None when there is none or it was taken before `since`.
+
+    Z-547: the dispatch passes its own start time, so a plan never carries process rows from an earlier job; a
+    stash older than the job's start reads as no reading at all."""
+    if _LAST_READING is None:
+        return None
+    if since is not None and _LAST_READING.get("at", 0.0) < since:
+        return None
+    return _LAST_READING
 
 
 def core_pid():
