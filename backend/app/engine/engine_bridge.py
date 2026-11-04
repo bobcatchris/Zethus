@@ -3699,6 +3699,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     bank_plan["desktop_own_mb"] = _reading.get("own_mb") if _reading else None
     # Z-547 (b): the pids the figure subtracted, so the W8 poller can recompute adapter minus those rows offline.
     bank_plan["desktop_own_pids"] = list(_reading.get("own_pids") or []) if _reading else []
+    # Z-547 (g): the reading's own wall clock and how long its query took, copied from the reading the figure came
+    # from. A failed read leaves both None, never 0: no query ran, so there is no stamp and no duration to report.
+    bank_plan["desktop_read_at"] = _reading.get("read_at") if _reading else None
+    bank_plan["desktop_read_s"] = _reading.get("read_s") if _reading else None
     bank_plan["desktop_holders"] = [dict(h) for h in (_reading.get("holders") or [])] if _reading else []
     # rows larger than the adapter row (dwm): they are not in its sum, so they are named apart and never counted as
     # holders of the figure.

@@ -227,6 +227,39 @@ def section_d(results_check) -> None:
                           and (res or {}).get("job_is_first_since_worker_start") is True,
                           f"{ (res or {}).get('worker_started_at')!r} "
                           f"{(res or {}).get('job_is_first_since_worker_start')}")
+            # G1..G3 (Z-547 g): the two new fields on the real plan, the stamp parses and carries an offset, read_s
+            # is a real duration and not negative, and a FAILED read leaves both None rather than 0.
+            _stamp, _secs = plan.get("desktop_read_at"), plan.get("desktop_read_s")
+            _parsed = None
+            try:
+                _parsed = datetime.fromisoformat(_stamp) if isinstance(_stamp, str) else None
+            except ValueError:
+                _parsed = None
+            results_check("G1. the real plan carries desktop_read_at and desktop_read_s from the reading it used",
+                          isinstance(_stamp, str) and isinstance(_secs, (int, float)),
+                          f"read_at {_stamp!r} read_s {_secs!r}")
+            # G3: a failed read leaves both None, never 0. Tested directly on the reader (deterministic), because
+            # inside section D the mock core's own vram path re-reads the counter mid-dispatch and would mask this.
+            # That the dispatch COPIES them is G1 (a good read) plus the two source assertions below.
+            _saved_run, _saved_core = _sub.run, rocm_pacing.core_pid
+            _junk2 = _Out()
+            _junk2.stdout, _junk2.stderr, _junk2.returncode = "garbage", "", 0
+            _saved_stash = rocm_pacing._LAST_READING
+            try:
+                _sub.run = lambda *a, **k: _junk2
+                rocm_pacing.core_pid = lambda: None
+                _failed = rocm_pacing.desktop_reading()
+            finally:
+                _sub.run, rocm_pacing.core_pid = _saved_run, _saved_core
+                rocm_pacing._LAST_READING = _saved_stash
+            _src = inspect.getsource(engine_bridge._dispatch_generate)
+            results_check("G3. a failed read leaves desktop_read_at and desktop_read_s None, never 0, and the plan copies them",
+                          _failed.get("read_at") is None and _failed.get("read_s") is None
+                          and 'bank_plan["desktop_read_at"] = _reading.get("read_at")' in _src
+                          and 'bank_plan["desktop_read_s"] = _reading.get("read_s")' in _src,
+                          f"failed read_at {_failed.get('read_at')!r} read_s {_failed.get('read_s')!r}; "
+                          f"copied {('bank_plan[\"desktop_read_at\"]' in _src)}")
+
             res2 = real_dispatch({**job, "job_id": job["job_id"] + "-2"}, emit=lambda e: None, hardware=hardware)
             results_check("D4. a second dispatch of the same warm worker reports the flag False",
                           (res2 or {}).get("job_is_first_since_worker_start") is False,

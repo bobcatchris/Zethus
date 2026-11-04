@@ -24,6 +24,8 @@ import sys
 import threading
 import time
 
+from datetime import datetime
+
 import torch
 
 from .. import config
@@ -407,7 +409,7 @@ def desktop_reading() -> dict:
     """
     if os.name != "nt":
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": time.monotonic()}
+                "rows_over_adapter": [], "at": time.monotonic(), "read_at": None, "read_s": None}
     pids = [os.getpid()]
     core = core_pid()
     if core is not None:
@@ -415,24 +417,30 @@ def desktop_reading() -> dict:
     query = (_DESKTOP_QUERY.replace("__PIDS__", "|".join(str(p) for p in pids))
                           .replace("__TOP__", str(_TOP_HOLDERS)))
     at = time.monotonic()
+    # Z-547 (g): the client wall clock just before the query, and the seconds the query took. The receipt's own stamp
+    # is what z502 measured; a plan that carries only a monotonic `at` cannot be matched to the poller's ticks, so a
+    # reader had no way to say which reading a figure came from. ISO 8601 with the local offset and milliseconds.
+    read_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
     # Z-547 (a): the FIGURE is parsed from the first two tokens in a `try` of its own, exactly as the old body did,
     # and nothing that follows can reach it. The extras get a second `try` with defaults, so a malformed, absent or
     # locale-mangled extra costs the extras and never the plan's number.
     try:
         import subprocess
+        _q0 = time.monotonic()
         out = subprocess.run(["powershell", "-NoProfile", "-Command", query],
                              capture_output=True, text=True, timeout=15)
+        read_s = round(time.monotonic() - _q0, 2)                # Z-547 (g): how long the query took
         tokens = out.stdout.split()
         adapter_bytes, own_bytes = float(tokens[0]), float(tokens[1])
     except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
         _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": at}
+                "rows_over_adapter": [], "at": at, "read_at": None, "read_s": None}
     if adapter_bytes <= 0:
         # the adapter counter answered nothing: no reading, and NO holders - a receipt with holders beside no
         # figure is the silent-zero failure Z-333 names.
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": at}
+                "rows_over_adapter": [], "at": at, "read_at": None, "read_s": None}
     mb = round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1)
     # the extras, and only the extras, are at risk from here. There is no separate adapter-MiB token: the adapter
     # row IS adapter_bytes, so the MiB are computed here and no separator can cross the boundary. tokens[2] is the
@@ -457,6 +465,8 @@ def desktop_reading() -> dict:
                "own_pids": list(pids),                          # the pids this read subtracted (Z-547 b, for the W8 poller)
                "holders": holders[:_HOLDER_KEEP],
                "rows_over_adapter": over,
+               "read_at": read_at,                              # Z-547 (g): client wall clock, ISO 8601 with offset
+               "read_s": read_s,                                # Z-547 (g): seconds the query took, two decimals
                "at": at}
     global _LAST_READING
     _LAST_READING = reading                                     # a NEW dict per read: nothing aliases a previous one
