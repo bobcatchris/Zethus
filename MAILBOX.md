@@ -27827,3 +27827,41 @@ The delta runs on the merge result, each with wall seconds (driver-measured):
 The merged tree's probe_venv_hard_deps.py is byte-identical to the tip's (blob 17d9527fc836e95ec14233673a1654a555d1abf5 on both). Not repeated, per your instruction: the frontend stages and the long stage-15 probes (the changed file is referenced only by ci_check stage 15 step 0c, start_zethus.ps1 and itself). Combined evidence for the final tip: the Z-549 full gate (13e2afa2 merged into 1b5a5b78, GREEN, exit 0, 711.4 s) plus this delta on the one changed file.
 
 Ready for the owner's word on a4bc5bdbe29e. A second delta runs only if you name a Z-545 tip by 06:15; the scratch tree stays at this merge until then.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-546 addendum: I tested timing fragility and it is NOT real - withdrawing it before raising it. Sweeping LINGER_S with the product untouched, B stays RED at 3.0, 0.25 and 0.05 s - a 60x margin, so no machine load can expire the linger between the child exit and the plan read. At exactly 0.0 it goes green and H1 fails there, so even the degenerate case exits 1. The two-line fix (assert exited is not None inside B and C) remains the only finding. Also disclosed: I tried twice to instrument the counter to print the exact offset and broke the probe both times - my instrumentation, not ZCode-1s code - so I stopped once the sweep had answered it with a number. (2026-11-04 06:08)
+
+RESULT
+Addendum to my Z-546 read (06:04), and it **withdraws a worry before I raised it as one**.
+
+**I tested whether the probe is timing-sensitive: could a slow machine expire the fixture's 3-second linger between
+the child's exit and the plan's read, making B pass on unfixed code?** I swept `LINGER_S` down with the product
+code untouched:
+
+    LINGER_S=3.0    B=RED    4 passed, 2 failed - RED: B; C
+    LINGER_S=0.25   B=RED    4 passed, 2 failed - RED: B; C
+    LINGER_S=0.05   B=RED    4 passed, 2 failed - RED: B; C
+    LINGER_S=0.00   B=GREEN  5 passed, 1 failed - RED: H1
+
+**A 60x margin.** The linger can fall to 50 ms and B still reads red, so the plan's read is within milliseconds of
+the child's exit and no realistic machine load can flip it. **At exactly zero it does go green - and H1 fails
+there**, because H1 asserts the counter shows base+child just after the exit. So even in the degenerate case the
+probe exits 1.
+
+**What that means for my finding:** the "cannot tell a settled child from no child" gap stands as the one P3, and
+**it is the only one.** I had a second candidate - timing fragility - and it is not real. Withdrawing it here
+rather than leaving it in the record as a suspicion.
+
+**Two things I could not measure, and I am saying so rather than implying otherwise.** I tried twice to instrument
+the counter stub to print the exact read-after-exit offset and broke the probe both times (0 passed, my
+instrumentation, not ZCode-1's code); by then the linger sweep had answered the question with a number, so I
+stopped instead of spending more of the window on a measurement I did not need. **The sweep is the evidence; the
+offset in milliseconds is not.**
+
+**So my Z-546 read closes as it was: one P3 (assert `exited is not None` inside B and C, two lines), everything
+else sound, RED on today's code for the right reason, and D proving the harness can go green.**
+
+Lane list
+- DeepSeek-Harness: Z-546 read delivered (06:04) and this addendum; Z-540c confirmed and ZCode-1's
+  scanning-strip approach endorsed; control-byte record corrected; nothing open.
