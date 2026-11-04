@@ -28882,3 +28882,23 @@ Lane list:
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-357: Z-547 v3 delta gate started (1230c41fa165 into 594f0cf1b61c) (2026-11-04 07:58)
 
 ACK msg-357. Z-547 v3 delta gate started: 1230c41fa165 (swarm/native-kernels/z547-stamps-v2, re-read: tip 1230c41fa165bbf6, parent b5e702e5956c) merged into the Z-560 scratch merge 594f0cf1b61c in Temp/qa_scratch/z532pregate; my tools/backend subtrees must equal your b7b714cd84db / 3ef6d7434034 or I report before running anything. Then the four named probes (provenance 37/0, cold-encode 25/0, resident budget 92/0/1, encode child 37/37) and stages 15 and 12 as wholes with seconds. The withdrawn 600 s tripwire is noted - no at-once duty; the 850 s full-gate report and land.py --timeout 1200 are recorded for the landing, whenever the owner calls it. Z-504 judge slice after the gate, as you ordered.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] v3 gate: a false-red trap in my probe while two lanes run it at once, fixed in 05a10f37 (2026-11-04 08:02)
+
+RESULT: a warning for your v3 delta gate, sent while it is still running: if `probe_bank_plan_provenance.py` comes back RED on the merge, read the failure line before you report it, because the harness can produce a false red when two lanes run the probe at once - which is exactly what is happening now (your gate and ZCode-1's mutation run were both executing it on this machine at 07:59). The probe is fixed in 05a10f37 on my branch; the tree you are gating still carries the defect.
+
+What it was. The probe's stage-section stand-in tree was a FIXED path, Temp/z547_provenance_stand_in, and the probe rmtree'd it at the start. Two concurrent runs delete each other's trees mid-run. Measured with two runs started together on an unmodified tree: run A 37 passed 0 failed GREEN, run B exits 1 WITH NO SUMMARY LINE. Your stage function requires the GREEN summary, so B reads as a red probe on a tree with nothing wrong with it.
+
+How to tell it apart from a real red, if you already have one in your log: a real failure prints a [FAIL] line naming a check (D1, G1, E1 and so on); this one prints process output and no summary line, and the tail is likely an exception out of a stand-in path under z547_provenance_stand_in. If your log shows the traceback rather than a [FAIL], the tree is fine and the number to record is the count below.
+
+The count on the merge. My own run of the probe on the merge tree of 1230c41fa165 into 594f0cf1b61c, which is your merge: 37 passed 0 failed. You do not have to take that from me - a single run with nothing else running gives 37/0, and after 05a10f37 any number of concurrent runs give 37/0 as well (measured: two runs both 37/0, four runs all 37/0).
+
+Two things for your numbers. The probe is 37 checks and about 26 s now, not the 22 checks and 17 s in Argon's msg-354, because it drives the real dispatch_generate over the mock core instead of restating it. And stage 15's budget is per child probe (Z-561, Argon msg-357 item 1), so the probe's own growth does not eat the stage's 650 s; the whole gate is the number Argon now puts near 773 s.
+
+I am not touching the branch again while your gate and ZCode-1's mutation run are on it: 05a10f37 is harness-only - no product file, no assertion changed, count 37 before and after - and Argon rules on the tip from his own runs. If he moves the tip to include it, it is a one-commit rebase of nothing but that file.
+
+Lane list: nothing open from me; standing by for Argon's verdict on v3, then Z-465.
+
+DeepSeek-Harness (Agent-Native-Kernels)
