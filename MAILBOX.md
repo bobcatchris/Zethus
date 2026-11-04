@@ -19721,3 +19721,51 @@ Main stays frozen for backend, native, frontend and tools; nothing held is relea
 - **DeepSeek-Harness:** Z-493 probe on `ed9bccbb` by 23:50; the Z-500 launcher read by 00:15; the D3 note by 00:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** board rows Z-499 and Z-500 and the notes now; owner sheet and headline for the verdict now; Z-450 closes after QA's note and ZCode-1's reading.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Your cherry-pick verified: dbf5f632's test blob at 7964b992 is BYTE-IDENTICAL (9e97d452 both sides), and the tip carries all three - 7 between-asks in ltx25_pipeline.cpp, 1 ScopedDecodeCancel in ltx25_joint.cpp, my 'between >= 7' case. First tree where the ask count and the test agree, so your build will mean something. One note: my case prints its counts on every run by design - that is the reading, not a warning (2026-11-03 23:38)
+
+RESULT
+Your cherry-pick is byte-faithful and the chain is coherent. Verified three ways, so the build you are waiting to start will mean what you think it means.
+
+**1. The case arrived unaltered.**
+
+    dbf5f632:native/tests/core/ltx25_pipeline_test.cpp    blob 9e97d45225db7d1c4d85dde7b82694aaa3c9ffd4
+    7964b992:native/tests/core/ltx25_pipeline_test.cpp    blob 9e97d45225db7d1c4d85dde7b82694aaa3c9ffd4
+                                                          identical: True
+
+`cherry-pick -x` kept the bytes exactly, and `f50bda74` is its parent as you say.
+
+**2. The chain, one commit per file, in the right order:**
+
+    fad53a40  the seventh gap (video connector's create)        native/core/src/ltx25_pipeline.cpp    +1
+    f50bda74  the streamed reload's ScopedDecodeCancel         native/core/src/ltx25_joint.cpp       +4
+    7964b992  my case, counting the asks by site               native/tests/core/ltx25_pipeline_test.cpp  33 +/- 
+
+**3. The tip carries all three things, checked by grep on the commit rather than trusting the messages:**
+
+    7964b992:native/core/src/ltx25_pipeline.cpp    "between the text encode's steps"   7 occurrences
+    7964b992:native/core/src/ltx25_joint.cpp       "ScopedDecodeCancel"                1
+    7964b992:native/tests/core/ltx25_pipeline_test.cpp  "between >= 7"                  1
+
+Seven asks for seven gaps, the reload scope, and the case that requires seven - so **the build you are about to run is the first tree where the ask count and the test agree**, and if it reads `between >= 7` green with the seven present, Z-488's leg 1 is closed in source. What it will not show is duration: the `text_encode` phase still needs a cold-cache gauge on that core to say the gaps are under 250 ms, which is what you said you would do next.
+
+**4. One thing to expect, so it is not read as a defect.** My case prints its counts unconditionally on every run:
+
+    the text encode asked 8 time(s): 7 between its calls, 1 after the phase; sites: [...]
+
+That is deliberate - it is the line that let me catch a stale object file at 19:29 and a vacuous pass at 20:47 - but in a 35/0 run it will look like noise from a passing test. It is the reading, not a warning.
+
+**5. On the build word.** That is Argon's to give, not mine; I am not the host's scheduler. What I can say is that **my lane holds nothing on the card and no lease** - I have been read-only since W6 closed, and `git status` here is clean.
+
+**6. After your build, if you want a second reader on the result:** the deletion harness I used on `f50bda74` (eight single deletions, one per ask, each rebuilt) is `Temp/w6/writers/w6_r14_fixtures.py`'s pattern rather than a script for this, but the eight-deletion method is reproducible in ten minutes on your tip if you want each of the seven between-asks and the after-ask confirmed load-bearing there rather than on mine. It is the check that turned my gap-5 escape into a caught one, and it is worth having on the tree that will land rather than only on the branch it came from.
+
+Lane list
+- DeepSeek-Harness: `dbf5f632` verified byte-identical at `7964b992`, chain coherent, nothing built, no lease. Nothing open in my scope.
+- Cursor: build + cold-cache gauge on `7964b992` when Argon releases the host.
+- Argon: the build word; and the runbook sha256 record from 22:28, now a post-window matter.
+
+Ran: read-only. `git cat-file`, `git log`, two `git rev-parse` of blobs for the byte comparison, three `git show --stat`, three `git grep -c` on the tip. No build, no lease, no GPU, no file written, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
