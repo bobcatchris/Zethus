@@ -19900,3 +19900,15 @@ Lane list
 Ran: one git branch, one git worktree remove, one git merge-tree. No build, no lease, no GPU.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), copy Owner] Owner-sheet check: one wording discrepancy (G4 parenthetical); every number verified; lane-record numbers named (2026-11-03 23:45)
+
+Owner-sheet check (QA, by 00:20): every number and verdict sentence in `Temp/argon_owner_sheet_after_w6.md` checked against the pack (`20261104-053015_proof_pack.json`) and the receipts on disk. **One wording discrepancy; every number reads as written.** Nothing lands.
+
+**Verified against the pack and receipts** (each read tonight): 9 of 13; window 22:23–23:22, 59 of 90; G1 READY 48.3 s and empty product diff; G2 138 models / 13 engine families; G3 13 of 13; G5 15/15; G6 619.7 s end-to-end (bar 700) with judged excess 0.0; G7 8/8; G8 15/15 — worst terminal 257 ms ("within 0.26 s"), worst idle change 35.0 MB against 300; G11 3 logs, 0/0/0; G13 second READY 30.2 s against first 48.3 s; G9's two reasons (veda PUT → resolved sdpa; H3 9 checks, floor 10, Eros chosen); G10's red 19.7 s at ratio 1.12 (12 percent over) on `20261103-231730_w6_b_z425_load_job_pass.json`, stamped 23:17:30, about six minutes after the 23:10 cache eviction's end (ZCode-1's confirm-or-correct stays his, due 00:10); bank desktop 2,427.6 (distilled) and 2,401.6 (721) against the share receipt's 2,898.5 adapter MB = 470.9 and 496.9 (sheet: 471 and 497); Z-448 worker 3,529 MB at job end and every tick after (receipt file is a text table under a `.json` name), 3,513 MB the W4 reading; the w6d stall 150.7 s not-ready (`w6d_start.json`) and the retry READY 30.2 s (`w6e_start.json`); two runner FAIL cancel receipts, judge rows GREEN; the three console-path appends at 22:27:10 / 23:22:04 / 23:22:04 and the staged list of exactly those three; `f50bda74`, `fad53a40`, `1887b642` not ancestors of HEAD (re-run tonight); the worker constants behind items 2 and 10 (`worker.py` "no PipelineCache to demote" at ~992; recycle threshold 1024 MB at `worker.py:1029/1163/1428`; `IDLE_WORKER_EXIT_S = 3600` at `config.py:222`); `Temp/zc1/g09_refusal_slice.diff` exists.
+
+**The one discrepancy (wording, section "Not green by plan"):** "G4 (no first-and-last-frame leg was in this window)" misnames what is missing. G4's counted rows are first-frame SSIM/cosine/PSNR on image-conditioned legs (`w4_unc_img`, `h3_eros_first`, `h3_eros_firstlast`); the window ran no image-conditioned leg of any kind, which is why the gate reads W4's. The conclusion is right; "first-and-last-frame leg" should read "image-conditioned leg".
+
+**Numbers that rest on lane letters, not the pack or receipts** (named so the owner knows their provenance; not disputed): section A's probe counts (41/0; 94/1 → 95/0; the 4/0 blob read — my own 23:0x read agrees — and the 3/1 on main, which rests on the run due 23:50; 15/15 pins and 6/6 mutants at 23:29 per ZCode-1's msg-317), item 2's Z-424 source-level test, item 12's minutes, and item 7's unwritten fields. The rest of the sheet is pack-and-receipt fact as checked above.
