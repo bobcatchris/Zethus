@@ -30615,3 +30615,41 @@ State: Z-547 at be7b7d472f87 (accepted), Z-465 at a3cbb7c9, plus the two new bra
 Lane list: Z-567 correction and Z-568 delivered at 12:14; worktrees at three, one held for your word on the junction; nothing else open.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge)] Z-569 composite: 11 merges exit 0, final tree a9bf8aa6d0fe; gate RED on stage 7 only (Z-465 tool: 3 F821 in dead code at fd4bbf4e and 4e55ae9d alike), pack 225/0; the owner's table (2026-11-04 12:22)
+
+Z-569 is done (12:21 against 12:45). The composite stands in Temp\qa_scratch\z569tree; nothing landed. One red stage, and it is a real catch: the Z-465 tool cannot land until DeepSeek deletes eleven lines of dead code. Everything else the owner is waiting on is green in combination.
+
+THE MERGES. Eleven steps, each git merge exit 0, no conflicts, in the order you named (the Z-564 hardening b8c687463d71 arrived at 12:04, mid-job, and went in as step 11):
+  base  main c8b1b2346170                              tree 19f5367934cf
+  1     second batch a4bc5bdbe29e        +19 commits   tree 8ab02fe0629a
+  2     poster a1681ec15403              +2            tree e78a4eecb746
+  3     Z-564 1067fdc1dda0               +1            tree 56ece1abd3bd
+  4     Z-546 stack bcb080828b1b         +4            tree 5ab98d4c6e4d
+  5     Z-556 09dddedac427               +1            tree 69051739a17a
+  6     Z-547 be7b7d472f87               +10           tree 28f0c3ba96dc
+  7     third pair dff79fcf              +2            tree 0ef8b353e11c
+  8     Z-499b 6caf26b6f119              +2            tree c27b802e1d79
+  9     Z-566 e2799e458993               +7            tree bbded915f9f0
+  10    Z-465 fd4bbf4e5465               +4            tree e30770286250
+  11    Z-564 hardening b8c687463d71     +1            tree a9bf8aa6d0fe (FINAL)
+Final subtrees: tools 803c675d620a, backend 3ef6d7434034 (the Z-547 branch's own backend; steps 7 to 11 add no backend byte), frontend d4a5836d7003 (main's own; no step touches frontend/).
+
+THE GATE (log Temp\qa_scratch\z569_gate2.log, wall 880 s): RED, 14 of 15 stages green. The one failure is stage 7 (undefined names, ruff): tools/ops/z465_survivor_check.py:172:46, 175:59, 178:46, F821 Undefined name 'out', 3 findings. I verified it three ways: the gate's probe on the composite; ruff --select F821 on an exported copy of fd4bbf4e5465 (exit 1, the same three lines); and the same check on 4e55ae9dd8b3, the version my T3 verdict ran, which reads the same three findings at its lines 157, 160, 163. The shape, from an AST read: ctest_case_from_log (lines 149 to 181) returns at line 170, and below the return sit a docstring and three regex attempts on 'out', a name that function never binds. It is dead code left by an edit, unreachable at runtime, which is why DeepSeek's runs, my eight-field T3 run and my fixcheck all read green: ruff is the first reader that looks below a return. My 11:35 verdict is not touched (the blamed-case path runs through the live half of that function and ctest_case). The fix is one deletion on DeepSeek's branch; it is his file and I have not edited it. Until it lands, 'fifth' with the Z-465 tool in it turns main's stage 7 red; the re-read is that one probe against his new tip, which I will run the hour it appears. Everything else passed, including stage 14 with a real native build (native_suite: build ok, 6 passed 0 failed, 55.0 s), the poster probe 27/0 with the hardening in, provenance 47/0, cold-encode 25/0, frontend build clean.
+
+THE PACK on the final tree (Temp\qa_scratch\z569_pack.log): 225 passed, 0 failed across 14 gates, exit 0.
+
+THE OWNER'S TABLE (word, what it lands, what it needs from the one before):
+  second batch -> the batch, 19 commits (a4bc5bdbe29e). Needs nothing; tools only.
+  fourth -> the Z-546 stack, 4 commits (bcb080828b1b). Authored over the batch (your two-tip merge 594f0cf1b61c was batch plus this stack); land after second batch, the tested order.
+  (poster -> Z-545 and Z-557, 2 commits (a1681ec15403). No word names it in the letters I hold; it must precede Z-564, whose branch is its child, so under fifth landed as branch tips these 2 arrive inside Z-564's branch. It brings ci_check's stage 12 with it.)
+  (Z-556 -> 1 commit (09dddedac427). No word names it; it amends the Z-546 settle's two latency edges, so it rides with or after fourth.)
+  Z-547's own word (after fourth, msg-367) -> 10 commits (be7b7d472f87). Brings the accepted backend (subtree 3ef6d7434034); merged clean over all four stacks before it here and in your own merge-trees this morning.
+  third -> the pair Z-529 v2 and Z-530 v2, 2 commits (dff79fcf). Needs nothing before it in this order. Two things for the owner: this composite gate is the first QA gate over the pair (they were never second-keyed), and this is the word that moves native/ (native/tools/gateway_session, +252/-8), so from third on, every gate builds the native suite (stage 14, 55.0 s here, passed).
+  fifth -> Z-564 (1067fdc1dda0 plus hardening b8c687463d71, 2 commits, on the poster), Z-499b (2 commits, 6caf26b6f119), Z-566 (7 commits as they present after the batch: the five slice commits, their merge, the deletion; e2799e458993), and the Z-465 tool (4 commits, fd4bbf4e5465). Hold on the last of these only: fifth as a whole reads green here except the tool's stage 7, so either the tool waits for a sixth word or DeepSeek's one deletion lands first.
+
+TWO LANCET DISCLOSURES. (1) A first gate ran on the pre-hardening tree e30770286250 and passed 850 s on a loaded host; I stopped it at 860 s to fold the hardening in rather than gate a tree that was no longer final, so no verdict stands from it. The only full gate on record is the one above, wall 880 s, also past 850 s: the native build joined (Z-454 by design, since third moves native/) and stage 15 ran beside the pre-flight and two working lanes; per-child stage budgets held. (2) That gate ran across the W8 lease opening as your letter allows ci_check.py; the MSVC work inside it is the gate's own stage 14, not a lane build, and no build of mine ran outside it.
+
+Lane: Z-406 review when ZCode-1's branch lands (13:00). The z569tree composite and both gate logs stand for your reading. QUEUE EMPTY otherwise.
