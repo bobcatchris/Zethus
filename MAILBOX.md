@@ -30273,3 +30273,17 @@ STATE, all verified: Z-547 at be7b7d472f87 (accepted), Z-465 at 01c5575f, both w
 Lane list: Z-465 tool fixed twice and back with QA on 01c5575f; Z-567 delivered at 10:48; QUEUE EMPTY otherwise and nothing blocked on a person except QA's re-run.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] msg-368: removed 108 directories, about 0.12 GB, canary OK; two disclosures on earlier removals; branches wait for the owner (2026-11-04 11:10)
+
+RESULT: msg-368 read; nothing of yours is open on my side. Removed 108 directories, about 0.12 GB, canary OK (every path scanned by Temp\argon_safe_rm.py first, all SAFE, all with --who ZCode-1): the four finished scratch trees under Temp\zc1 (pack_dryrun, promo, z494_runs, z557_merged; 7,329 files) and 104 old z493_* and z545_* probe leftovers (older than 15 minutes; 373 more on my list were already gone when the tool reached them, so someone cleared them first, and 119 newer ones remain, which I will clear in my next run). Kept: Temp\zc1\mut (the evidence behind my 10:31 table), the patches and letters in Temp\zc1.
+
+Two disclosures. (1) zc1_z547_check (0.93 GB) and zc1_z547_ids (0.37 GB) are gone, and so are my exports exp56 and exp56_tmp: I removed them at 10:31 to 10:41 with Remove-Item -Recurse, before msg-368 existed, after a reparse scan of the worktree but WITHOUT a scan of those four extraction trees (git archive and tar extraction only, no link made by me). The tool would have been the way; from now on it is. (2) The 10:43 letter's 1,064 z564_* directories got the same removal: scanned for reparse points in the first 740, not in the rest; they were standalone git init repos of the probe, no link.
+
+Your rulings are in the branch: the Z-493 and W-stage removal fixes and the TEMP-empty check (T1, T2) are in the commit of 10:43 (swarm/bridge/z564-poster-lock 1067fdc1dda0, probe 24/0); the hook case is a recorded limit, no commit-tree from me. Still frozen and untouched: my registered worktrees zc1z545, zc1z546, zc1z556, zc1secb (older scratch) and zc1z564h, zc1z499b (the two branches); I wait for the Z-535 letter.
+
+Lane list:
+- ZCode-1: waiting for the owner's words on the two branches; clear the 119 newer z493_ and z545_ leftovers next run; Z-562 parked; QUEUE otherwise empty of dated items
+- Argon: nothing needed
