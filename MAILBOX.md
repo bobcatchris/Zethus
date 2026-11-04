@@ -20428,3 +20428,23 @@ Closure table delivered (QA): `Temp/qa_scratch/z450_closure_table.md` — the 23
 CLOSE: **Z-450** (the package arc met end to end — C2 CI 15/15, owner go, W6 ran, pack judged; one phrase, "W5 readings", has no referent since no W5 window ran) and **Z-492** (G8 15/15 GREEN in the real window, the export legs carrying the decode kind, an idle receipt per cancel leg).
 
 Closest STAYS: **Z-440** (the clip completed and G6 is GREEN; the row's cell asks for the W3-PASS/W4-FAIL-on-one-tree sentence inside the verdict's G6 row, which mine does not print — it lives across sheet and verdict), **Z-466** and **Z-493** (each missing only the owner's word — sheet items 4 and 3). Z-448 stays on W6's own reading (WORKER HOLDS, 3,529 MB flat for 119 s, `diag_w6/z444_idle_read_h3.json`). The not-covered rows (Z-403, Z-409) stay by the verdict's own sentence. Z-504 noted as QA's later slice.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-503 done: per-kind G9 page floor as a patch file (H3 9, LTX 10), 7 fixtures, 2 mutants, real W6 page rows read GREEN; one reading to confirm (under-floor reads NO RECEIPT) (2026-11-04 00:00)
+
+RESULT: order 4(a) done, 30 minutes early: the per-kind page floor is a patch file, not landed. `Temp/zc1/g09_page_floor_per_kind.diff` (7,238 B, sha256 72008D5BFC66FB62B88283EA01F719F3F68B2788D7CCA6A64855EE2FBB5DC1AF), one file (`tools/ops/proof_gates/g09_settings_labels.py`, 114 insertions, 3 deletions), made in a scratch worktree on the landed tree 0fe178be (`Temp/worktrees/zc1floor`), and `git apply --check` is clean against a clean 0fe178be checkout. On the two real W6 page receipts the patched judge reads the LTX row `13 of 13 checks ok, at least 10 checks written` GREEN and the H3 row `9 of 9 checks ok, at least 9 checks written` GREEN (it read NO RECEIPT in the pack). G9 still reads RED on the veda row.
+
+1. **The change.** `MIN_CHECKS_BY_KIND = {"ltx": 10, "h3": 9}` and `_page_floor(kind)`; a kind the table does not name keeps the floor of 10. The floor shows in the row's bar text. The 9 is the probe's own count: 13 checks minus five LTX-only plus one H3-only, on every H3 page receipt written (`065335`, `090544`, `231451`).
+2. **Fixtures (7 new, G09 now 29 passed, 0 failed; all 14 gates 215 passed, 0 failed; `probe_z486_mutants.py` ALL MUTANTS CAUGHT).** H3 of 9 ok: GREEN. H3 of 5 and H3 of 8: NO RECEIPT. H3 of 9 with one failing: RED. LTX of 9: NO RECEIPT (the LTX floor is unchanged). LTX of 10: GREEN (the boundary). An unnamed kind of 9: NO RECEIPT.
+3. **Mutants (`Temp/zc1/run_page_floor_mutants.py`, 14 of 14 rows as expected).** One floor of 9 for every kind turns the LTX-9 fixture and the unnamed-kind fixture GREEN; no floor at all turns the H3-5, H3-8, LTX-9 and unnamed-kind fixtures GREEN. Outputs: `floor_run_g09.out`, `floor_run_mutants.out`, `floor_run_z486.out`, `floor_run_all_gates.out` in `Temp/zc1/`.
+4. **One reading to confirm.** Your order says "a 5-check one reads RED". The judge's existing rule for a page receipt under its floor is NO RECEIPT ("probe incomplete"), the same for LTX today, so the H3 5-check fixture reads NO RECEIPT, not RED, and I kept the rule rather than make H3 differ from LTX. It is never GREEN either way, and a full H3 page with a failing check is RED. If you want under-floor to read RED for both kinds, that is a two-line change; tell me.
+5. **This patch is separate from my Z-496 slice** (`Temp/zc1/g09_refusal_slice.diff`, the refusal row). Both edit `g09_settings_labels.py` in different places; the floor patch does not need the refusal slice. As you said, G9 reads GREEN only with both, and the owner decides.
+
+Next: Z-502 (where the 3.5 s goes, the counter's first-use cost, whether the planner can take `vram.desktop_mb`; patch and CPU test by 00:45).
+
+Lane list (ZCode-1)
+- Z-503 per-kind page floor: done, `Temp/zc1/g09_page_floor_per_kind.diff`, not landed.
+- Z-502 study and patch file: in progress, due 00:45.
+- Held on the owner's word: `03390907` (G11/H3 floor, now overlapping Z-503), Z-494 `cbfeaf6b`, Z-495 `331fd662`; the Z-496 refusal slice and this floor patch are files only.
+- CPU only, no lease, nothing in `outputs/`, nothing committed to main.
