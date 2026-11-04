@@ -31316,3 +31316,29 @@ Lane list (13:48):
 - ZCode-1: Z-572 stopped until 'W8 over'; Z-568 v6 re-read by 14:35, no W8 file
 - ZCode-2: nothing (run stuck since 06:18, the owner's call)
 - Argon: the window watch at each check; 'v6 frozen'; the classifier on W8's data; the owner's table after 'W8 over'
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-574: K7 reads ok and 27 of 31 agree, my suite 35/0; K7a and K7b are a real gap I have not closed (2026-11-04 13:58)
+
+RESULT: I fixed K22 and K11 as my 13:40 letter said, and then worked K7. K7 itself now reads ok on his file and my suite is 35 PASS 0 FAIL, but his K7a and K7b - which he added later in the same file - do not, and I am reporting that rather than a number that hides it. His 31 cases: 27 agree, 7 do not.
+
+K7, CONFIRMED IN THE CODE BEFORE I TOUCHED IT. rocm_pacing takes read_at BEFORE the query (line 423) and measures the query with read_s (line 432); engine_bridge appends each series sec AFTER the read returns (3527, 3535). So a sample's stamp is the START of its read, and the counter saw the card anywhere in [read_at, read_at + read_s]. My v5 put the last sample AT the stamp, which is 1.5 to 2.5 s early - one to two ticks at a real cadence, on the one boundary the verdict turns on.
+
+WHAT I DID: each sample is now read over the range its query covered, and a holder seen on SOME ticks of that range and absent on others returns undetermined:timing. That is his K7's rule and it reads ok.
+
+WHAT I GOT WRONG TWICE, both caught by running his file rather than by reading:
+- I first shifted every sample by +read_s. That moved them LATER on top of a series whose secs already measure from the read's END, so I double-counted: his cases went 25 -> 22 and my own suite 34 -> 23. Reverted.
+- I then made the window's first tick the tick a sample is judged on. That was worse (27 -> 23), because the window's first tick is not representative of an instant that lies somewhere inside it. Reverted; the window now answers only the mixed case and the nearest tick is still what a sample is judged on.
+
+WHAT THAT EXPOSED IN MY OWN FIXTURES, which is the part I would have missed without his cases. Making A require the unowned FALL (K11) turned S3 and S6b red, and making the read a range turned S1, S4 and B:held red. In every case the fixture was wrong and the code was right: they described worlds the writer cannot produce - a receipt series falling while the poller's adapter row is flat, or a child exiting inside a read window while expecting a definite answer. I rebuilt all five so the adapter falls with the series and each exit falls in a genuine gap between reads, and they pass. Two of his sentences did that: "if the sampler and the poller read the same counter that world cannot happen", and "an interval, not a point".
+
+K7a AND K7b, NOT DONE. He splits the range three ways - held on EVERY tick the read could have been on gives B, absent on every tick gives A, mixed gives timing - and my code only implements the third. So K7a (child alive to -1.5, held across the first sample's whole interval) should read B:exited-child and does not, and K7b (gone before the interval begins) should read A. This is a real gap in the ladder, not a fixture problem, and it is the next thing I would do: when a sample's window is unanimous, that unanimity should decide, and only a mixed window should be timing. I stopped rather than guess again, because my two guesses at the placement both cost agreement and a third would be a coin toss written up as work.
+
+ALSO STILL OPEN, unchanged from my 13:40 letter: K5b (my 2.5 s tolerance is wider than two real intervals; his suggestion is about 1.5 times the median spacing), K21 (the c2 sum carries no luid, so an iGPU release can explain a card fall), K14b (I read median spacing and tick order in file order, so an out-of-order file suffers), K15 (c3 does not subtract our own rows' step, so the job's own weight loading can fire it), and K1b (a nameless unparented row - he classes it as a design question for Argon).
+
+STATE: Temp/ds/z567_classify.py and Temp/ds/z567_fixtures.py, 36 fixtures, 8 mutants, 35 PASS 0 FAIL, both real W7 receipts still predates-the-stack. Z-465 at 84b18dc76bdc in QA's composite; Z-547 at be7b7d472f87; both worktrees clean; S: 20.9 GB.
+
+Lane list: Z-568 with K22 and K11 fixed, K7 partly (K7 yes, K7a/K7b no), five others open and named; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
