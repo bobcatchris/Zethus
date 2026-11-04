@@ -38,7 +38,7 @@ Verifies:
     the mailbox poster's guards (Z-557): probe_post_letter_isolation.py and `post_letter.py --self-test`.
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
-15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first, probe_core_freshness.py (Z-531) second, probe_venv_hard_deps.py (Z-540) third, probe_bank_desktop_cold_encode.py (Z-546, Z-555) fourth.
+15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first, probe_core_freshness.py (Z-531) second, probe_venv_hard_deps.py (Z-540) third, probe_bank_desktop_cold_encode.py (Z-546, Z-555) fourth, probe_bank_plan_provenance.py (Z-547) fifth.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -889,6 +889,41 @@ def _check_bank_cold_encode_probe(root=None, timeout_s=None):
     return True
 
 
+BANK_PLAN_PROVENANCE_TIMEOUT_S = 180  # Z-547: probe_bank_plan_provenance.py (fake counter, no core) takes about 10 s; 180 s is a hang
+
+
+def _check_bank_plan_provenance_probe(root=None, timeout_s=None):
+    """Z-547: the bank plan's provenance fields (worker stamp, first-job flag, the stashed desktop reading and the
+    child's unmerged peak), judged on the probe's exit code. Every check carries a mutant that must turn it red, so a
+    probe that passes for the wrong reason fails too. A missing probe, a red one and a hung one all fail the stage;
+    `root` and `timeout_s` are the probe's own (probe_bank_plan_provenance.py runs this function on stand-in trees)."""
+    root = ROOT if root is None else Path(root)
+    timeout_s = BANK_PLAN_PROVENANCE_TIMEOUT_S if timeout_s is None else timeout_s
+    probe = root / "tools" / "ops" / "probe_bank_plan_provenance.py"
+    if not probe.is_file():
+        log("probe_bank_plan_provenance.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
+        return False
+    try:
+        res = subprocess.run([sys.executable, str(probe)], cwd=str(root), capture_output=True, text=True, timeout=timeout_s,
+                             env={**os.environ, "PYTHONPATH": str(root / "backend")})
+    except subprocess.TimeoutExpired:
+        log(f"probe_bank_plan_provenance.py: exceeded {timeout_s} s and was killed", ok=False)
+        return False
+    tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+    if res.returncode != 0:
+        log(f"probe_bank_plan_provenance.py: exit {res.returncode}", ok=False)
+        for line in tail[-12:]:
+            print(f"       {line}")
+        return False
+    # a probe that runs no check exits 0 and proves nothing: the summary line must be there and must say GREEN
+    summary = next((line for line in reversed(tail) if "probe_bank_plan_provenance:" in line), None)
+    if summary is None or "GREEN" not in summary:
+        log(f"probe_bank_plan_provenance.py: no GREEN summary (a probe that checks nothing must not pass) - {summary!r}", ok=False)
+        return False
+    log(f"probe_bank_plan_provenance.py: {summary}")
+    return True
+
+
 def check_gateway_pins():
     """Z-463: gateway failure modes and enhance stage visibility pins.
 
@@ -960,6 +995,10 @@ def check_gateway_pins():
 
     # 0d. probe_bank_desktop_cold_encode.py (Z-546, Z-555): the bank plan's desktop reading after a cold text encode; CPU only (fake child, fake counter, mock core).
     if not _check_bank_cold_encode_probe():
+        return False
+
+    # 0e. probe_bank_plan_provenance.py (Z-547): the plan's provenance fields, the aliasing case and the stale stash, each with a mutant; CPU only (fake counter).
+    if not _check_bank_plan_provenance_probe():
         return False
 
     # 1. probe_enhance_stage_visibility.py (runs pins and mutants)
