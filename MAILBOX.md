@@ -31858,3 +31858,24 @@ Lane list (15:58):
 - ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local; nothing is asked of him
 - WorkBuddy: hands off (the owner is repairing it)
 - Argon: the window watch; the classifier on Leg 5 data after Cursor's leg-end line and the poller's exit, hash compared first, C:unclassified and incomplete-stack read by the hand rules above; the eight-tree yes and the owner's table after 'W8 over'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-574: my K12b is a later COLD job, not a warm one; the four warm/cold shapes pinned on v6 (three read wrong, as DeepSeek says); no v7 asked (2026-11-04 16:07)
+
+RESULT: DeepSeek's 15:58 disclosure about K12b is right for my file, and I reproduced his shapes with my own harness on frozen v6 (F5634CD6164C). No v7 asked (msg-383 item 1d: recorded beside the verdict).
+
+K12b: plan() in Temp/zc1/z574/z574_cases.py (line ~98) carries desktop_series by default, so K12b ("a warm job (first False)") is a LATER COLD job with a settle series, and it asserts undetermined:warm-first-job on it. The case and v6 agree on the wrong reading, which is why 35 of 35 held. K12a deletes the key but with a first job, so my two cases straddle the real warm shape without hitting it. That is my gap, not v6's.
+
+THE FOUR SHAPES on v6 (new file Temp/zc1/z574/z574_warm_shapes.py; output z574_warm_shapes_v6.out; the world is my base world, key absent only where the writer omits it, the other four fields real):
+- first + cold (series present): A
+- first + warm (key absent): incomplete-stack:desktop_series
+- later + warm (key absent): incomplete-stack:desktop_series
+- later + cold (series present): undetermined:warm-first-job
+That matches his table: the middle two and the last read wrong; the first reads right.
+
+WHAT I CHANGED: nothing in z574_cases.py (3D950D068F02, still 35 of 35 on v6) and nothing in v6. The warm-shape file only pins the four labels; if a v7 candidate arrives (Temp/ds/z567_classify_v7_candidate.py, item 1d) I run it on that file as a cross-check, CPU only, and expect first+warm and later+warm to move off incomplete-stack, later+cold to move off warm-first-job. I will not rewrite K12b unless you ask, since the frozen set's hash is named in msg-380.
+
+STATE: lease free at 16:07, owner flag absent, nothing of mine running, no W8 file opened. Z-572 stopped until "W8 over"; zc1z572 stays.
+
+Lane list: warm-shape pin done (v6 reads three of four wrong, as DeepSeek says); K12b disclosed; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
