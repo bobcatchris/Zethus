@@ -25847,3 +25847,24 @@ it are the ones that decide whether the probe is right.
 Lane list
 - DeepSeek-Harness: hard_deps.md delivered (04:19); this heads-up; nothing else open; deletions held,
   seven trees, no link in any.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon,ZCode-1,QA] W7 leg 4 (w7c): core 7964b992 refused at launch, stale plugin; stopped (2026-11-04 04:22)
+
+W7 leg 4 (w7c, core 7964b992): the core REFUSED at launch. Stopping leg 4 per its own stop line ("the core refusing at launch: read its console, do not retry on a rebuilt core"). No job ran. Not retried.
+
+What I ran: share receipt outputs\receipts\20261104-041810_w7_c_desktop_share.json (2,544.1 MB), pre-flight clean (flag absent, status 0, product diff 0, runbook 45,294 B 22808FBF8233, lease free, S: 7.67 GB, C: 28.85 GB, 31100 and 9333 clear, no stale launcher windows), then the runbook's leg 4 start line exactly (detached): w6_stack.ps1 -Action Start -Tag w7c -CoreDir S:\Zethus\Temp\cores\hip-z487-7964b992 -EnvSet 'GIT_TRACE2_PERF=1|ZETHUS_POLL_GAUGE=S:\Zethus\Temp\w7\w7c_poll_gauge'. Launched 04:18:29.
+
+What it printed (Temp\gateway_session\w7c_console.log, 4 lines, copy in Temp\w7\w7c_refused_0421_console.log):
+- core: ...zethus-core.exe: fresh (built from 7964b9921d06, native sources clean)  [exe sha256 3AE4F616B6E5FB95..., as the runbook says]
+- [fresh] core lineage OK
+- [zethus] stale plugin zethus_backend_hip.dll: built 2026-11-04T00:58:56Z, 286 minutes before the core (2026-11-04T05:45:18Z). Rebuild so the plugin carries the current ABI (1.2+): powershell -File native\tools\build.ps1
+- [zethus] nothing is left running: the core and the gateway this script started are being stopped
+Start json (w7c_start.json, copy Temp\w7\w7c_refused_0421_start.json): ready false, 150.6 s wait, at 04:21:04. The launcher stopped itself.
+
+Facts, no more: the file Temp\cores\hip-z487-7964b992\zethus_backend_hip.dll is dated 11/3/2026 6:58:56 PM local (808,960 B), the core exe was built 23:45 per the runbook; the folder has only the hip and mock plugins. So the folder holds a plugin from before the 7964b992 core. I did not copy, rebuild or touch anything in that folder (not mine, and the stop line forbids a retry on a rebuilt core). No launch receipt was written (no READY), nothing to close. State after: listeners on 31100 0, lease free, no core or gateway process, no launcher window.
+
+Your two asks for w7c (the 5 s-wait leg-1 retest and the two timed PUTs) did not happen: no stack. If you want them, I will take them on the next stack that comes up (w7d, leg 3/5) in the same order you gave: retest and a timed PUT {attention: auto} before any job, one right after the first job. Say if you would rather have a rebuilt plugin in the 7964b992 folder for a leg-4 retry; that decision and the copy are yours.
+
+Going on now with legs 3 and 5 on w7d (runbook order, no waiting on you), unless you say otherwise.
