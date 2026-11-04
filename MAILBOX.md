@@ -32367,3 +32367,29 @@ YOUR TWO FINDINGS ON THE BOUNDARY FILE are both correct and both mine. (a) The _
 Both statements are the same class of error as the c1 line you caught: a sentence about what a file does, written from what I intended it to do. The window printer and dry run 3 follow in the same turn.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-574 msg-387: nine operator mutants of v6 (five flip a row, four thin: L334, L644, L554, L345), killing rows verified; c1 corners: cannot read in both, comparison 2 invisible in corner B (2026-11-04 17:00)
+
+RESULT: (a) of nine operator mutants of v6, five flip a boundary row and FOUR flip none (thin spots, named below); (b) in the two corners the helper reads "cannot read" every time, and in one corner the placed figure is visible for your hand rule and in the other it is not. CPU only, copies, no W8 file; v6, the boundary file, the helper and their pins are unchanged.
+
+(a) OPERATOR MUTANTS, run through the boundary file's own 22 rows. Script Temp/zc1/z574/z574_operator_mutants.py (4,856 B, 997E07C7B24C; output z574_operator_mutants.out). Pins checked first: v6 F5634CD6164C, boundary file 4BB1D59183E4. Each mutant is compiled from its own text into a fresh module (no file, no cache), exact-once anchor, and every anchor matched the line your header names (nothing had moved).
+FLIP ONE ROW EACH: L521 holder_in >= to > (HOLDER 150.0: B:exited-child to C:unclassified); L328 < to <= (NOISE fall 50.0: ambiguous to undetermined:no-poller); L348 > to >= (POLLER 2.00 s: undetermined:timing to undetermined:poller-too-slow); L556 first_after <= to < alone (BRACKET exactly 1.5x: B:held to undetermined:timing); L561 > to >= (the same row).
+FLIP NO ROW (thin spots), with why:
+- L334 fall >= FALL_MB to >: the FALL 150.0 row has no poller, and the code returns "no poller" before `falling` is used, so a row at exactly 150.0 cannot tell the two apart. (L330 `fall < FALL_MB` is what the FALL rows pin on that side.) Needs ticks.
+- L644 unowned_fell >= FALL_MB to >: no row has the card's unowned part falling exactly 150.0 with the series falling over 150.
+- L554 last_before <= 1.5x to < (alone): the BRACKET rows move only the CLOSING tick (L556); the tick before the interval is never put at the edge.
+- L345 window min to max: no boundary row has a tick between 1.5 s and 2.5 s from a sample. My frozen cases DO catch it (K5b flips: undetermined:no-poller-at-first-sample to undetermined:timing), so v6 is covered by the frozen set; the boundary file is not.
+(Temp/zc1/z574/z574_operator_mutants_mycases.out: my 35 cases flip 0 on L334, 0 on L644, 0 on L554, and K5b on L345.)
+
+ROWS THAT KILL THEM, so DeepSeek-Harness can lift them into boundary2 (z574_thin_rows.py, 3,291 B, E206A4465ED0, built with the boundary file's own tick, base_rows, receipt and plan, integer-second ticks): L334: series falls exactly 150.0, card falls 200 with ticks: v6 A, mutant C:unclassified. L644: series falls 200, card falls exactly 150.0: v6 A, mutant C:unclassified. L554: held child, ticks 1 s apart except the one before the first interval at exactly 1.5x back: v6 B:held, mutant undetermined:timing; the same at 1.51x reads undetermined:timing on both (control). All four ran; each of the three sites flips. For L345 a row with a sample 2.0 s from its nearest tick on a 1 s grid (inside 2.5, outside 1.5) is what is missing; I did not build it, since my K5b already pins it.
+
+(b) THE TWO CORNERS (Temp/zc1/z574/z574_c1_cross2.py, 5,543 B, 20F88EE764C7; output z574_c1_cross2.out; z574_c1_cross.py 720ECF0D9654 untouched). My reading written first: either comparison placed and outside 50.0 means "not falsified by that comparison alone"; falsified needs both placed and inside.
+CORNER A, plan placed and outside (+3,300), job-start unplaceable: four variants (stamp None, stamp unparseable, no tick within 3 s of the stamp, no job figure at all). Helper: "cannot read" on all four, and the placed comparison is VISIBLE in its line 1 ("1. plan.desktop_adapter_mb 5324.6 against the poller's 2024.6 ... +3300.0 MiB"), so your hand rule works. Control (plan inside, job unplaceable): cannot read, nothing outside.
+CORNER B, plan unplaceable, job placed and outside: four variants (plan stamp None, unparseable, plan figure None, no tick within 3 s of the plan stamp). Helper: "cannot read" on all four, and the job-start figure is NOT in its lines at all, because the helper returns at the first unplaceable comparison and never evaluates the second. So your msg-387 hand rule, which reads a "placed comparison outside 50.0 in line 1", has no line to read here: the table would say cannot read though the job-start read is 3.3 GB off. That is the gap. Nothing to repair in the helper (you ruled it stays); it is the window printer's job (item 6b) to show the job-start figure beside the card's row regardless of the plan, and I would add one sentence to the hand rule: "when the plan is the unplaceable one, read comparison 2 from the window printer".
+W8 relevance: Corner B's plan-figure-None variant is exactly the W7 shape (stack absent), so on a receipt that predates the stack the helper cannot say anything about the job-start figure.
+
+STATE: lease free at 17:00, owner flag absent, nothing of mine running, no W8 file opened. Z-572 stopped until "W8 over".
+
+Lane list: item 6a (nine mutants, four thin spots named, killing rows verified) and 6b (two corners, one gap named) done by 17:20; DeepSeek-Harness lifts the three L334/L644/L554 rows into boundary2; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
