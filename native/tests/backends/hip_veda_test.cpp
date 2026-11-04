@@ -770,7 +770,9 @@ ZT_TEST(hip_veda_golden, the_host_reference_reproduces_the_goldens_reference_out
 // ------------------------------------------------------------------------------------------------ CPU: the image
 ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_architecture) {
   const std::vector<Image> images = attn_images();
-  ZT_REQUIRE(!images.empty());
+  // A build for an architecture nobody has written the attention kernels for (ZETHUS_HIP_ATTN_ARCH names none of the
+  // architectures built) has no attention code object to read: a skip, never a pass.
+  if (images.empty()) ZT_SKIP("no attention code object was built: ZETHUS_HIP_ATTN_ARCH lists none of ZETHUS_HIP_OFFLOAD_ARCH");
   const char* const entries[] = {"zethus_veda_v_transpose_bf16", "zethus_veda_fwd_bf16", "zethus_flash_v_transpose_bf16",
                                  "zethus_flash_fwd_bf16"};
   for (const Image& image : images) {

@@ -110,6 +110,19 @@
       }
     },
     {
+      "name": "linux-gcc-hip-release",
+      "displayName": "Linux GCC Release with the HIP backend plugin built against an installed ROCm (gfx1201, the Radeon RX 9000 series; pass the SDK with ROCM_PATH or -DZETHUS_HIP_ROOT). The device tests carry the label gpu and run only through the lease-gated runner",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "g++",
+        "ZETHUS_ENABLE_HIP": "ON",
+        "ZETHUS_GPU_ARCH": "gfx1201",
+        "ZETHUS_HIP_OFFLOAD_ARCH": "gfx1201"
+      }
+    },
+    {
       "name": "linux-clang-asan",
       "displayName": "Linux Clang with AddressSanitizer and UBSan (not built here: no clang on the development host)",
       "inherits": "base",
@@ -131,6 +144,7 @@
     { "name": "linux-gcc-asan", "configurePreset": "linux-gcc-asan" },
     { "name": "linux-gcc-cuda-syntax", "configurePreset": "linux-gcc-cuda-syntax" },
     { "name": "linux-gcc-cuda-release", "configurePreset": "linux-gcc-cuda-release" },
+    { "name": "linux-gcc-hip-release", "configurePreset": "linux-gcc-hip-release" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" }
   ],
   "testPresets": [
@@ -188,6 +202,13 @@
     {
       "name": "linux-gcc-cuda-release",
       "configurePreset": "linux-gcc-cuda-release",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "gpu" } },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "linux-gcc-hip-release",
+      "configurePreset": "linux-gcc-hip-release",
       "output": { "outputOnFailure": true },
       "filter": { "exclude": { "label": "gpu" } },
       "execution": { "noTestsAction": "error", "stopOnFailure": false }

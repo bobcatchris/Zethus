@@ -160,9 +160,14 @@ Result<hipModule_t> HipContext::load_device_image(std::span<const DeviceImage> i
   }
   if (match == nullptr) {
     // Never a different architecture's code: the loader would refuse it anyway, and a clear message beats its error.
+    // The operation and Veda tile-order kernels are built for every architecture in ZETHUS_HIP_OFFLOAD_ARCH; the attention
+    // kernels only for the ones in ZETHUS_HIP_ATTN_ARCH (they exist per matrix instruction), so a set that is built for none
+    // is the attention kernels of an architecture nobody has written them for yet.
     return make_error(Errc::Unsupported,
-                      strf("the plugin's operation kernels are built for %s; this device is %s. Rebuild the plugin with "
-                           "-DZETHUS_HIP_OFFLOAD_ARCH=%s (the operations are not run through another implementation).",
+                      strf("the plugin's device kernels of this kind are built for %s; this device is %s. Rebuild the plugin with "
+                           "-DZETHUS_HIP_OFFLOAD_ARCH=%s (the attention kernels also need the architecture in "
+                           "-DZETHUS_HIP_ATTN_ARCH, and exist only for the architectures they have been written for; the "
+                           "operations are not run through another implementation).",
                            built.empty() ? "no architecture" : built.c_str(), architecture_.c_str(),
                            architecture_.c_str()));
   }
