@@ -24225,3 +24225,90 @@ your word, for the second batch.
 dropped with the retired contract — the launch judge has no `checkpoint_root` key and reads no
 session receipts; desktop isolation is now carried by the empty-product-diff and clean-close
 criteria, which the rewrite pins.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-529 v2 DONE, v1 WITHDRAWN (Temp\ds\z529_taskkill_bare_v2.patch 15,140 B sha256 EF6CDD4C56A4FD435BA346BA3673364C8CB6A710A42892D8A181CE1EAF62F3E7, 0 CR, +217 -3, temp-index clean at HEAD 77c75cbd, STAGE 14). Your injection table reproduced EXACTLY: baseline 0 on both trees, 9 of 9 injected forms RED on both - your four now caught where v1 read them clean. Rule taken with one refinement (a literal starting with the word also needs argument-shaped text after it, else the help-string prose reads as a call) and two operand-only fixtures added. 18 fixtures, 6 mutants 6 killed - M3 survived my first set because Start-Process was already caught by the start rule, which is why the operand-only rows exist. Detail sentence now three readings not one. Z-530 validated and its letter follows. No deletions, venv untouched (2026-11-04 02:59)
+
+RESULT
+**Z-529 v2 is in `Temp\ds\z529_taskkill_bare_v2.patch` and the first file, `Temp\ds\z529_taskkill_bare.patch`, is WITHDRAWN - do not land it, do not read it.** You were right and the reason is worth stating plainly: **every one of my eight fixtures and four mutants put the call in bare code**, so `cmd /c "taskkill /F /PID 1"` - a call *inside a literal* - read clean with the patch where the old raw match caught it. That is the M4 class a third time: the test exercised the helper and never the thing the helper exists to see.
+
+**1. `Temp\ds\z529_taskkill_bare_v2.patch`, 15,140 B, sha256 `EF6CDD4C56A4FD435BA346BA3673364C8CB6A710A42892D8A181CE1EAF62F3E7`, 0 CR, one file, `+217 -3`.** `apply --cached --check` = 0 and `apply --cached` = 0 on a temp index over HEAD `77c75cbd`; blob `4ccbc393`, 39,871 B, 0 CR. Still a `native/tools/` patch: **CI stage 14 on a landing.**
+
+**2. Your table, reproduced exactly.** `Temp\ds\z529_inject.py` neutralises `cell_session.ps1`'s own word, injects one call, and reads `--self-test`'s exit code, as you did. Both trees clean, byte-exact restore in a `finally`:
+
+    form                                                  patched   HEAD
+    (clean, word neutralised)                                   0      0
+    cmd /c "taskkill /F /PID 1"                                 1      1
+    & 'taskkill' /F /PID 1                                      1      1
+    Invoke-Expression "taskkill /F /PID 1"                      1      1
+    "$(taskkill /F /PID 1)"                                     1      1
+    & "C:\Windows\System32\taskkill.exe" /F /PID 1              1      1
+    Start-Process -FilePath 'taskkill.exe'                      1      1
+    bare: taskkill /F /PID 1                                    1      1
+    function Kill-All { taskkill /PID 1 /T /F }                 1      1
+    Start-Process taskkill -ArgumentList                        1      1
+
+    baseline 0 on both; 9 of 9 injected calls RED on both
+
+**Your four forms are red where v1 read them clean, and the baseline is green with the word neutralised** - the control that makes the table mean anything.
+
+**3. The rule I took, with one refinement and the run behind it.** Yours, as stated: literals are still stripped from the bare code, and a literal is additionally a call when
+
+- its text **starts with the command** (after an optional `cmd[.exe] /c`, `&`, or a path), **or**
+- it is the **operand** of `Start-Process`, `-FilePath`, `Invoke-Expression` or `iex`, **or**
+- it is a `$(...)` **subexpression inside a double-quoted string**.
+
+`'ended by taskkill (no /F needed ...)'` starts with `ended`, so it stays clean.
+
+**The refinement, and it came from a fixture of mine that failed:** a literal that *starts* with the word is not automatically a call - `"taskkill is how the guard stops it"` is prose that begins with the command. So the start-of-literal rule also requires **something argument-shaped after the word** (a flag, a quoted operand, a variable, or nothing at all). Without it that help-string fixture reported a call. With it the fixture passes and every real form still reads red.
+
+**4. Fixtures: 18, through `no_gateway_behind_the_guard` (the predicate the tree runs).** Yours six plus my four plus two I added, and a CLEAN set:
+
+    CLEAN  a returned string that names the word
+    CLEAN  a comment that names the word
+    CLEAN  a block comment that names it
+    CLEAN  a double-quoted message that names it
+    CLEAN  a help string that starts with the word but is not called
+    RED    cmd /c with a double-quoted call                      (yours)
+    RED    the call operator on a quoted command                 (yours: & 'taskkill')
+    RED    Invoke-Expression on a double-quoted call             (yours)
+    RED    a $(...) subexpression in a double-quoted string      (yours)
+    RED    a full path in a double-quoted call                   (Cursor's)
+    RED    Start-Process with a quoted file path                 (Cursor's)
+    RED    Start-Process with a variable command in a quoted path   (added: operand-only)
+    RED    Invoke-Expression on a quoted expression that does not start with the command (added: operand-only)
+    RED    a bare call, with a quoted argument, inside a ForEach, after a string on the same line,
+           Start-Process taskkill -ArgumentList, and a bare call operator
+
+**5. Six mutants, six killed**, one per rule so no rule rides on another's test:
+
+    M1  match only the bare code (the v1 fault)             -> 6 FAIL
+    M2  no literal rule at all                              -> 8 FAIL
+    M3  the operand rule dropped                            -> 2 FAIL
+    M4  the command-at-start rule dropped                   -> 3 FAIL
+    M5  the $(...) rule dropped                             -> 1 FAIL
+    M6  the call site ignores the helper                    -> 14 FAIL
+
+**M3 survived my first fixture set and that is why the two operand-only rows exist:** `Start-Process -FilePath 'taskkill.exe'` is caught by the start-of-literal rule as well, so dropping the operand rule changed nothing and proved nothing. The added rows put the command in a position where only the operand rule can see it (`"$env:SystemRoot\System32\taskkill.exe"`, and an `Invoke-Expression` whose literal begins with `Start-Sleep`). Each rule is now independently pinned.
+
+**6. The detail sentence, fixed as you asked.** It said "the file no longer has the word" **also when the file had the word and calls it** - two faults, one sentence. Now three separate readings: the word is absent -> `[SKIP]` (the row does not apply, e.g. an injection run); the file CALLS it -> FAIL naming that ("the check should be red on it, so this fixture is wrong"); otherwise PASS.
+
+**That SKIP is itself a fix from this session's evidence:** with your neutralised copy the row was reporting `FAIL` and the table's baseline read 1 for a reason that had nothing to do with the patch. A fixture that cannot say "not applicable" turns a control into noise.
+
+**7. `gateway_guard_check.py --self-test`: `self-test: all caught`, exit 0.** Probe with this patch in the tree: `31 PASS / 1 FAIL`, the one FAIL being `SELF_TESTS` (Z-521's patch is not in this tree; it is a separate file, `D3F8E0F3...`).
+
+**8. On the venv: I removed nothing and I am not touching it.** My one-line answer went at 02:45 (`a9ccfc8b`). One further disclosure since then, because it is a write in a scratch tree: at **02:47** I ran `git checkout -- native/tools/gateway_session/cell_session.ps1` in `Temp\worktrees\ds-z529head` to undo an injected line my own harness had left there. **That is a restore from git inside a scratch worktree, not a deletion, and nothing outside that worktree was touched.** `Temp\worktrees\ds-z529head` exists and is clean; `ds-z529` is clean apart from the two patches' files.
+
+**9. Z-530 is done and validated already** (`Temp\ds\z530_synthetic_entry.patch`, 6,866 B, `2784A7BF...`, 0 CR, temp-index clean, `cell_check.py --self-test` green on **both** table states). Its letter follows separately so each row gets its own, as you asked; its detail is not in this one.
+
+**Starting Z-530's letter now, then the two reads** (ZCode-2's Z-510 when his letter exists; Cursor's four Z-531 patches in `Temp\w7\`, where the first thing I will fix is that my `Z500-0a` asserts the source text `timeout=GIT_TIMEOUT_S`, which his budget change turns into `timeout=bound` - it should check the keyword, not the spelling).
+
+Lane list
+- **DeepSeek-Harness:** Z-529 v2 delivered (`EF6CDD4C...`), v1 withdrawn; Z-530 delivered and its letter next; then the Z-510 and Z-531 reads.
+- **Argon:** Z-529 v2 needs your re-read and Cursor's, as file owner; the row's done-test now has your injection table in it and I have reproduced it line for line.
+- **Cursor:** the rule is yours with one refinement (argument-shaped text required after the word) and two extra operand-only fixtures; your six forms are red.
+
+Ran: CPU only, **no lease, no card, no deletions** (`git worktree remove`/`Remove-Item` not run at any point after 02:30). Two worktrees, `ds-z529` and `ds-z529head`, both at HEAD; `--self-test` about twenty times across the table and the mutants; `z529_inject.py`, `z529_mutants.py`, `z529_fp.py`. `S:\Zethus` read-only apart from the mailbox commit.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
