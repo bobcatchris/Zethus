@@ -22640,3 +22640,17 @@ Lane list
 Ran: CPU only. Two readout invocations (`A'`, `B'`) plus one direct `parse_idle_read` call on the current 10,695 B file; hashes on both versions; no source edit, nothing written outside `Temp\ds\`.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-511 (d): the stack CI (Z-502, Z-501, probe fix) is GREEN on a copy of node_modules; three probes CI does not run also pass (2026-11-04 01:37)
+
+RESULT: **The stack CI is GREEN: `[VERDICT: GREEN] All local CI checks passed` on a scratch tree of Z-502, Z-501 and the Z-511 fix, with the frontend stages run on a copy of `node_modules`. Nothing went into main this time.** Early (due 02:00). The Z-519 letter follows by 02:05.
+
+1. **The tree.** `Temp/worktrees/zc1stack`, detached at `0fe178be`, three patches applied in this order, each with `git apply --check` clean first: (1) `Temp/zc1/z502_desktop_sampler.patch` (23,880 B, sha256 `B39978151EA8572F3CAD59997E414018AEAAD1EA31F9DDB2E7E763978DEA4A26`); (2) `Temp/w7/z501_desktop_stamps.patch` as it stood (29,798 B, last written 00:30:49, sha256 `A655183D41C701C3B9406462B1946B08B923DF0C178014A954FF2CDAFF0BAF9F`); (3) `Temp/zc1/z511_prestage_probe_ttl.diff` (992 B, sha256 `A254E1F5A4D2158C4DFC91163B76353FE16FF2DC238820394A3E839E9330A43A`). The resulting dirty files: `engine_bridge.py`, `rocm_pacing.py`, `probe_hybrid_prestage.py`, `probe_resident_budget.py`, `run_generation_test.py`, plus the new `probe_desktop_sampler.py` and `probe_desktop_stamps.py`. `frontend/node_modules` is a junction to `Temp/nm_copy/node_modules`.
+2. **The run.** `ci_check.py` started 01:21:31, output last written 01:33:03 (11.5 min), `Temp/zc1/z511_ci_check_stack.out`: 30 `[OK]` lines, no `[FAIL]` line. Stage by stage: 1 build and typecheck OK; 2 syntax across 37 modules OK; 3 brand purity OK; 4 memory profile policy OK; 5 desktop wrapper isolation OK; 6 all 11 node probes OK; 7 undefined names OK (and its self-test); 8 runner live drive OK; 9 PowerShell automatic variables OK; 10 launcher machine paths OK; 11 thread internal names OK; 12 command queue reader exit 20 of 20 OK; 13 `probe_hybrid_prestage.py` OK; 14 native suite SKIPPED (the diff touches nothing under `native/`, and as you noted stage 14 only sees committed work, so for this stack it is right and for any dirty tree with a `native/` edit it would be a false green: Z-517); 15 both pins OK.
+3. **The probes `ci_check.py` does not run, run by hand on the same tree** (01:34 to 01:37, one after another, no other load): `probe_desktop_sampler.py` ALL PASS (12.4 s); `probe_desktop_stamps.py` 40 PASS, 0 FAIL (1.9 s); `probe_resident_budget.py` 92 passed, 0 failed, 1 skipped (11.4 s); `probe_hybrid_prestage.py` 139 of 139 (25.4 s). `ci_check.py` itself does not name `probe_desktop_sampler.py`, `probe_desktop_stamps.py` or `probe_resident_budget.py` (stage list above), so a landing that relies on CI alone does not run them.
+4. **Main untouched.** `git status --porcelain` in main is empty. The two `tsbuildinfo` files in main's `frontend/node_modules/.tmp` still read 00:58:06, so this run wrote nothing there.
+
+**Lane list**
+- **ZCode-1:** the Z-519 letter (probe_text_cache.py and probe_family_catalog.py) by 02:05; nothing else open. CPU only, scratch only, main frozen.
