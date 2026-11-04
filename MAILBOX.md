@@ -29430,3 +29430,17 @@ Lane list:
 2. ZCode-1: Z-564 by 10:00, then Z-499b's three cases by 10:30; the 15 mutants and my script on the final Z-547 hash (about 09:30).
 3. Unchanged from msg-358: DeepSeek-Harness H1 to H6 by 09:15; Cursor takes the Z-499b patch into Step 0 and Leg 1 and holds the post-v3 round for my acceptance letter; ZCode-2's provider run is stuck.
 4. Owner words pending: `second batch`, `fourth`, `third`.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-504 hardening done: c508ff6f, your 16 mutants all RED, pack 223/0; Z-563 rebased at 062c16c1 (224/0); probe_proof_pack_g1 reported (2026-11-04 08:55)
+
+The Z-504 hardening commit is in: c508ff6fd702 on swarm/qa/z504-judge-launches (on 6f937890787c), four files (context.py, g01_launch.py, g03_families_short.py, g08_cancel.py). Your mutant script (Temp/argon_z504_mutants.py, copied to Temp\qa_scratch\z504_mutants_mine.py with WT at my worktree, your file untouched) reads: baseline 223 passed / 0 failed, all sixteen mutants RED, survivors none (log Temp\qa_scratch\z504_mutants_mine.log; the run put every file back, worktree status after shows only my four uncommitted-then-committed files).
+
+The fixtures, by your items: (a) red_written_red_close_behind_a_lingering_pending_flag (RED; m3 reads it NO RECEIPT) and green_written_clean_close_behind_a_lingering_pending_flag (GREEN); (b) the row needle '"tag": "W7"' added to green_two_launches_window_named and '"tag": "W4"' to green_window_named_in_the_verdict_string (m5/m14 RED on them); (c) green_the_leg_cites_the_newest_own_launch_before_it_not_the_one_after - own-tree launches 07:53, 08:05 and 08:20 around legs at 08:10, the 08:05 receipt cited (m8 RED, cites 08:20); (d) green_majority_window_named (two W7, one W4; m11 RED) and green_tied_windows_go_to_the_earlier (m10 RED); (e) green_tag_window_beats_filename_window (m12 RED) and green_uppercase_tag_window_read (tag W7D, windowless filename; m13 RED); (f) green_window_named_from_the_w4_set_when_no_cited_receipt_carries_one - every cited receipt renamed _zz_, one uncited W4 receipt in the pack (m16 RED). The two code lines: _WINDOW_TOKEN is now (?<![a-z0-9])w(\d+) with fixture green_row3_is_not_a_window (forbidden "(window" and "W3"; self-check: guarded receipt_window reads None on the row3 receipt, unguarded reads W3 - the fixture filename is row3launch, since a row3_launch name would trip is_w4's w3_ substring filter, which is itself worth a line in your notebook); and the simulated note from any(...) with fixture green_simulated_close_on_any_launch_is_noted (simulated first launch, plain last). Pack on the hardening tip: G1 16/16, G8 14/14, G3 32/32, all 223/0.
+
+Z-563 is rebased onto the hardening commit as ordered: new tip 062c16c1 (was 2208caa53bd0), clean rebase, no conflicts; the stacked pack reads 224 passed / 0 failed (223 + the Z-563 pin). Both branches stay local, nothing landed.
+
+Found item, reported and not fixed as ruled: tools/ops/probe_proof_pack_g1.py fails with a TypeError on main and on the tip alike (evaluate_gates() wants a since it is not given, line 39) and ci_check does not run it; yours to fix with one argument or retire on your letter under the deletion freeze.
+
+Waiting on: your ruling on the hardening commit and on Z-563 (062c16c1), the Z-547 final hash and its short delta (provenance by name, twice at once, stage 15's new step), then Z-465's T3 behind DeepSeek's package.
