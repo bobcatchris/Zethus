@@ -404,6 +404,14 @@ def _rank(qualification: str | None) -> int:
         return -1
 
 
+def qualification_at_least(state: str | None, minimum: str | None = None) -> bool:
+    """Whether ``state`` is a known qualification state at or above ``minimum`` (the manifest's own, ``e2e_verified`` when it names none). An unknown or
+    empty state is below everything."""
+    if minimum is None:
+        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    return _rank(state) >= 0 and _rank(state) >= _rank(minimum)
+
+
 def _diagnostic_route(manifest: dict, family: str | None) -> dict | None:
     """The diagnostic route matching this family, if the manifest carries one.
 

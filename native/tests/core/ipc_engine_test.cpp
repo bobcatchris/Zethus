@@ -176,6 +176,46 @@ ZT_TEST(ipc_engine, a_family_is_advertised_at_the_state_its_claim_names_on_the_b
   }
 }
 
+ZT_TEST(ipc_engine, the_text_stage_is_advertised_at_the_state_its_own_claim_names_on_the_backend_the_claim_names) {
+  // IPC 1.4: the capability text.gemma4 is the core's own Gemma 4 stage, claimed under that name the way a family is. Without a claim it is build_verified
+  // (a gateway uses it only when asked to), with one for this backend it is the claim's state (which is what lets a gateway use it by default), and a claim
+  // earned on another backend does not hold here. The family keeps its own claim: the stage's does not lift it.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_REQUIRE(find_capability(f.engine.capabilities(), "text.gemma4").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("text.gemma4"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "text.gemma4";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "text.gemma4").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[0].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "text.gemma4")), std::string("build_verified"));
+  }
+  // Which families have the stage: the LTX ones, under either spelling of the key; not the H3 families (their text is the gateway's), not the conformance workload.
+  ZT_CHECK(has_core_text_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_text_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_text_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_text_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_text_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_text_stage("conformance"));
+  ZT_CHECK(!has_core_text_stage(""));
+}
+
 ZT_TEST(ipc_engine, a_model_id_resolves_by_family_by_file_or_by_a_reserved_name) {
   Fixture f(zt::rig::engine_config());
   ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));

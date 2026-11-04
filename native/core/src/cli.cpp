@@ -1122,8 +1122,19 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
     if (!loaded) return fail(err, loaded.error());
     qualifications = std::move(loaded).value();
+    bool carries_text_stage = false;  // a carried family has a text encoder the core runs itself (IPC 1.4)
+    for (const std::string& family : families) carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
     for (const models::Qualification& q : qualifications) {
       const std::string_view claimed = models::canonical_family(q.family);
+      if (claimed == "text.gemma4") {
+        // Not a family: the core's own Gemma 4 text stage, claimed under its capability's name (what the core advertises as text.gemma4). It is a claim
+        // only a core that carries a family with the stage can use, so one that carries none is a misspelling or a wrong directory like any other.
+        if (!carries_text_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for 'text.gemma4' in '" + path_to_utf8(*qualification_dir) +
+                                                                 "' names a text stage that no family carried here has"));
+        }
+        continue;
+      }
       if (std::find(families.begin(), families.end(), claimed) == families.end()) {
         return fail(err, make_error(Errc::InvalidArgument,
                                     "the claim for the family '" + q.family + "' in '" + path_to_utf8(*qualification_dir) +
@@ -1367,9 +1378,13 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.end_array();
   // The state each carried family is advertised at on this backend, so a log shows what the core claims.
   ready.key("qualifications").begin_object();
+  bool carries_core_text = false;
   for (const std::string& family : families) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
+    carries_core_text = carries_core_text || ipc::has_core_text_stage(family);
   }
+  // IPC 1.4: the state of the core's own text stage (the capability text.gemma4), beside the families', when a carried family has one.
+  if (carries_core_text) ready.key("text.gemma4").value(std::string(models::claimed_state(qualifications, "text.gemma4", backend)));
   ready.end_object();
   // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
   ready.key("adapter_families").begin_array();

@@ -3447,17 +3447,30 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
 CORE_TEXT_CAPABILITY = "text.gemma4"        # IPC 1.4: the core advertises it when it can encode a prompt itself
 
 
+def core_text_setting() -> str | None:
+    """The owner's word in ``ZETHUS_GEMMA_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_text_wanted``)."""
+    raw = os.environ.get("ZETHUS_GEMMA_CORE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
 def core_text_requested() -> bool:
-    """``ZETHUS_GEMMA_CORE=1`` asks for the core's own Gemma 4 text encoder (opt-in until it is judged); anything else keeps the
-    worker's encoder and the staged states."""
-    return os.environ.get("ZETHUS_GEMMA_CORE", "").strip().lower() in ("1", "true", "yes", "on")
+    """``ZETHUS_GEMMA_CORE=1`` asks for the core's own Gemma 4 text encoder by name, whatever state the core claims it at."""
+    return core_text_setting() == "on"
 
 
 def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | None = None) -> bool:
-    """Whether this job's text is encoded by the core (IPC 1.4) in place of the staged states of the worker's encoder: asked for
-    (``ZETHUS_GEMMA_CORE``), an LTX family whose route keeps nothing but the text encoder here, and a connected core that advertised
-    ``text.gemma4`` (a core that did not would refuse the ids by name, so none are sent to it)."""
-    if not core_text_requested() or not family.startswith("ltx25"):
+    """Whether this job's text is encoded by the core (IPC 1.4) in place of the staged states of the worker's encoder: an LTX family whose route keeps
+    nothing but the text encoder here, and a connected core that advertised ``text.gemma4`` (a core that did not would refuse the ids by name, so none are
+    sent to it). Then ``ZETHUS_GEMMA_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the
+    core's is used only if the core's own claim for ``text.gemma4`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an
+    unjudged one (a build that carries it and no claim, like the AMD cell's) stays opt-in."""
+    setting = core_text_setting()
+    if setting == "off" or not family.startswith("ltx25"):
         return False
     if tuple(hybrid_components or ()) != (HYBRID_TEXT_ENCODER,):
         return False
@@ -3465,7 +3478,13 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
     if capabilities is None:
         from .ipc import connected_core_capabilities
         capabilities = connected_core_capabilities()
-    return bool(capabilities) and bool(capabilities.get(CORE_TEXT_CAPABILITY))
+    state = (capabilities or {}).get(CORE_TEXT_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on":
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
 
 
 def text_token_ids_digest(ids) -> str:

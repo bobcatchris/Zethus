@@ -109,12 +109,6 @@ bool has_native_pipeline(std::string_view family) {
   return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family);
 }
 
-// The families whose text encoder (the manifest's text_encoder component, Gemma 4) the core runs itself when a job sends token ids (IPC 1.4).
-bool has_core_text_stage(std::string_view family) {
-  const std::string_view canonical = models::canonical_family(family);
-  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
-}
-
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
 // not a mode of that model, so `auto` never falls to it and is the family's own sparse mode. For every family that declares a dense mode
 // (or none at all) `auto` stays `auto`, which the pipeline resolves by the sparse module's advice.
@@ -231,6 +225,12 @@ std::int64_t pick_seed() {
 }
 
 }  // namespace
+
+// The families whose text encoder (the manifest's text_encoder component, Gemma 4) the core runs itself when a job sends token ids (IPC 1.4).
+bool has_core_text_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
 
 // ------------------------------------------------------------------------------------------- helpers
 
@@ -380,8 +380,9 @@ Capabilities JobEngine::capabilities() const {
     if (is_fasth3_family(family) && !config_.h3_vsa_attention) continue;
     add("model." + family, qualification_for(family));
     if (has_core_text_stage(family) && !core_text_advertised) {
-      // IPC 1.4: this core can encode the prompt itself from its token ids (ltx25_gemma.hpp). The gateway sends ids only to a core that says so.
-      add("text.gemma4", "build_verified");
+      // IPC 1.4: this core can encode the prompt itself from its token ids (ltx25_gemma.hpp). The gateway sends ids only to a core that says so, and by
+      // default only to one whose claim for it reaches the route's minimum: the state is the claim named "text.gemma4" on this backend, else build_verified.
+      add("text.gemma4", qualification_for("text.gemma4"));
       core_text_advertised = true;
     }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is

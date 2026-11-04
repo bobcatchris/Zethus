@@ -329,6 +329,10 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     ready_quals = (ready[0].get("qualifications") if ready else None) or {}
     v.add(2, "the core loaded a claim for this family at or above the minimum", rank(ready_quals.get(family)) >= rank(minimum),
           f"{family}: {ready_quals.get(family)}")
+    if core_text:
+        env_word = (legs.get("text_route") or {}).get("env_gemma_core")
+        v.add(2, "the core's claim for its text stage (text.gemma4) is at or above the minimum, which is what makes the stage the product's default; a session that forced the stage on (ZETHUS_GEMMA_CORE=1) needs none",
+              env_word == "1" or rank(ready_quals.get("text.gemma4")) >= rank(minimum), f"text.gemma4: {ready_quals.get('text.gemma4')}, ZETHUS_GEMMA_CORE {env_word!r}")
     hb = legs.get("health_before") or {}
     v.add(2, "the gateway read the table the session named and its minimum", dig(hb, "native_routes.minimum_qualification") == repo_table.get("minimum_qualification"),
           f"{dig(hb, 'native_routes.manifest')}")
@@ -350,8 +354,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
             v.add(3, f"{item['id']}: accepted and ended cancelled", (job or {}).get("post_status") == 200 and final.get("event") == "job_cancelled", str(final.get("event")))
     route_rec = legs.get("text_route") or {}
     if core_text:
-        v.add(3, "the session ran the baseline's declared text route: the core's own Gemma 4 stage (ZETHUS_GEMMA_CORE=1 in the stack's environment)",
-              route_rec.get("declared") == "core" and route_rec.get("env_gemma_core") == "1", json.dumps(route_rec))
+        v.add(3, "the session ran the baseline's declared text route: the core's own Gemma 4 stage (ZETHUS_GEMMA_CORE unset in the stack's environment, the product's default, or 1)",
+              route_rec.get("declared") == "core" and route_rec.get("env_gemma_core") in (None, "1"), json.dumps(route_rec))
     elif route_rec:   # a record that names its route (every session since the core's text stage) must not have had the opt-in on under a worker baseline
         v.add(3, "the session ran the worker's text pre-stage (ZETHUS_GEMMA_CORE was not 1 in the stack's environment)",
               route_rec.get("declared") == "worker" and route_rec.get("env_gemma_core") != "1", json.dumps(route_rec))
@@ -707,9 +711,10 @@ def print_report(verdict: Verdict, readings: dict) -> None:
 
 # ------------------------------------------------------------------------------------------------ the self-test
 
-def synthetic(tmp: Path, text_route: str = "worker") -> tuple[dict, dict, dict, Path, Path]:
+def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified") -> tuple[dict, dict, dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
-    text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from)."""
+    text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from): text_env is
+    the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4."""
     core_text = text_route == "core"
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
@@ -786,7 +791,7 @@ def synthetic(tmp: Path, text_route: str = "worker") -> tuple[dict, dict, dict, 
               "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": 13458}}
     jobs, core_lines, clock = [], [], 1000.0
     core_lines.append(json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": "cuda",
-                                  "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified"}}))
+                                  "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified", **({"text.gemma4": text_state} if core_text else {})}}))
     for n in (1, 3):
         core_lines.append(f"[core] control session {n} opened (peer process 4343)")
         core_lines.append(f"[core] events session {n + 1} opened (peer process 4343)")
@@ -841,7 +846,7 @@ def synthetic(tmp: Path, text_route: str = "worker") -> tuple[dict, dict, dict, 
                                 "host_allocation_sites": [{"file": "native/backends/cuda/src/cuda_context.cpp", "line": 369, "flags": "cudaHostAllocDefault"}]},
             "text_cache": ({"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [], "keys_after": []} if core_text else
                            {"family_dir": "Temp/ipc_text_cache/ltx25_distilled", "purged": [{"key": "k1", "bytes": 5}], "keys_after": ["k1"]}),
-            "text_route": {"declared": "core" if core_text else "worker", "env_gemma_core": "1" if core_text else "0"},
+            "text_route": {"declared": "core" if core_text else "worker", "env_gemma_core": text_env if core_text else "0"},
             "gateway_python": {"torch": "2.15.0"}}
     refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": None if core_text else text_sha[wl],
                  "ids_count": 30 if core_text else None, "ids_sha256": ids_sha if core_text else None,
@@ -931,7 +936,17 @@ def self_test() -> int:
                 for c in verdict_k.failed:
                     print(f"  [{c['group']}] {c['name']}: {c['detail']}")
                 return 1
-            print(f"clean session on the core's own text stage: PASS ({len(verdict_k.checks)} checks)")
+            print(f"clean session on the core's own text stage (the product's default, the stage claimed): PASS ({len(verdict_k.checks)} checks)")
+
+        with tempfile.TemporaryDirectory(prefix="linux_cell_corefix_", dir=scratch) as forced_tmp:
+            legs_f, refs_f, clips_f, session_f, repo_f = synthetic(Path(forced_tmp), "core", text_env="1", text_state="build_verified")
+            verdict_f, _ = judge(legs_f, session_f, refs_f, clips_f, repo_f)
+            if verdict_f.failed:
+                print("SELF-TEST FAIL: the clean synthetic core-text session that forced the stage on (ZETHUS_GEMMA_CORE=1, the stage not yet claimed) does not pass:")
+                for c in verdict_f.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session on the core's own text stage, forced on before any claim: PASS ({len(verdict_f.checks)} checks)")
 
         def job(legs_, jid):
             return next(j for j in legs_["jobs"] if j["id"] == jid)
@@ -1264,6 +1279,15 @@ def self_test() -> int:
         def mut_core_route_unrecorded(l, r, s):
             del l["text_route"]
 
+        def mut_core_env_other(l, r, s):
+            l["text_route"]["env_gemma_core"] = "0"
+
+        def mut_core_claim_below(l, r, s):
+            edit_core_log(s, lambda line: line.replace('"text.gemma4": "e2e_verified"', '"text.gemma4": "build_verified"'))
+
+        def mut_core_claim_unsaid(l, r, s):
+            edit_core_log(s, lambda line: line.replace(', "text.gemma4": "e2e_verified"', ""))
+
         def mut_core_latents_differ(l, r, s):
             r["short"]["stage1"] = ["ee" * 32]
 
@@ -1290,6 +1314,9 @@ def self_test() -> int:
             ("a stack that ran without ZETHUS_GEMMA_CORE=1", mut_core_env_off, "declared text route"),
             ("a record that declares the worker's route under a core baseline", mut_core_declared_worker, "declared text route"),
             ("a record that names no text route", mut_core_route_unrecorded, "declared text route"),
+            ("a stack that ran with ZETHUS_GEMMA_CORE=0 under a core baseline", mut_core_env_other, "declared text route"),
+            ("a core whose claim for the text stage is below the minimum, the stage left to the default", mut_core_claim_below, "claim for its text stage"),
+            ("a core whose ready line says nothing of the text stage, the stage left to the default", mut_core_claim_unsaid, "claim for its text stage"),
             ("latents that are not the core-text reference's", mut_core_latents_differ, "reference's bytes"),
         ]
         for name, mutate, needle in core_mutants:

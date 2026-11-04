@@ -1092,6 +1092,38 @@ ZT_TEST(ipc_pipe, serve_says_in_its_ready_line_what_it_claims_and_claims_only_on
   }
 }
 
+ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_text_stage_and_says_its_state_beside_the_families) {
+  // IPC 1.4: the core's own Gemma 4 stage is claimed under its capability's name, "text.gemma4", though it is not a family: a core that carries a
+  // family with the stage takes the claim and says its state in the ready line (beside the families', which a claim for the stage does not lift); a claim
+  // earned on another backend does not hold; with no claim it says build_verified.
+  struct Case {
+    const char* tag;
+    const char* claim_backend;
+    const char* advertised;
+  };
+  for (const Case c : {Case{"stagehere", "mock", "e2e_verified"}, Case{"stageelsewhere", "hip", "build_verified"}}) {
+    const ServeDirs dirs = serve_dirs(c.tag, {{"t.json", claim_text("text.gemma4", "e2e_verified", c.claim_backend)}});
+    const std::string base = unique_base(c.tag);
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
+                                             "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
+                                            base);
+    ZT_REQUIRE(!line.empty());
+    Result<json::Value> ready = json::parse(line);
+    ZT_REQUIRE_OK(ready);
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "text.gemma4"}), std::string(c.advertised));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+  }
+  const ServeDirs none = serve_dirs("stagenone", {});
+  const std::string base_none = unique_base("stagenone");
+  const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests),
+                                                "--qualifications", path_to_utf8(none.qualifications), "--step-delay-ms", "1"},
+                                               base_none);
+  ZT_REQUIRE(!line_none.empty());
+  Result<json::Value> ready_none = json::parse(line_none);
+  ZT_REQUIRE_OK(ready_none);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "text.gemma4"}), std::string("build_verified"));
+}
+
 ZT_TEST(ipc_pipe, serve_finds_the_claims_beside_the_manifests_and_says_build_verified_without_any) {
   // No claims anywhere: every carried family is claimed at the baseline.
   const ServeDirs none = serve_dirs("none", {});

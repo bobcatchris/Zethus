@@ -20,8 +20,10 @@ gateway to keep each job's staging directory (ZETHUS_KEEP_H3_STAGING, recorded a
 
 A baseline also declares the LTX text route ("text_route"): version 3 (tools/baselines/ltx25_distilled_sm120_v3_coretext.json) is "core", the Gemma 4 text encoder
 inside zethus-core (IPC 1.4, capability text.gemma4): the stack starts with ZETHUS_GEMMA_CORE=1, c1 and c2 both encode (the core keeps no text between jobs), the
-job carries no Python component, and the judge expects execution_mode native. Every other plan baseline is the worker's route and its stack starts with
-ZETHUS_GEMMA_CORE=0, whatever the environment the session was started in. The record names the route it ran (legs.text_route).
+job carries no Python component, and the judge expects execution_mode native. A "core" baseline starts the stack WITHOUT ZETHUS_GEMMA_CORE, so that the product's own
+default decides (the core's stage once its claim for text.gemma4 reaches the route's minimum: the committed claim native/qualification/text_gemma4_cuda.json); every other
+plan baseline is the worker's route and its stack starts with ZETHUS_GEMMA_CORE=0, whatever the environment the session was started in. The record names the route
+it ran (legs.text_route).
 
 What it starts: zethus-core serve --backend cuda, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
 group, under the lane's GPU lease (the same flock as native/tools/run_gpu_check.py: one process on the card at a time, refused when a foreign
@@ -504,14 +506,18 @@ def inner(args: argparse.Namespace) -> int:
     else:
         env.pop("ZETHUS_NATIVE_ROUTES", None)
     env.pop("ZETHUS_QUALIFICATIONS_DIR", None)   # the core is handed its claims by --qualifications, nothing else
-    # The text route. A baseline declares it ("text_route": "core" = the core's own Gemma 4 stage, IPC 1.4; "worker" = the worker's pre-stage), and the stack is started with
-    # the opt-in set to match, whatever the environment this session was started in. A plan session without a declaration is the worker's (it never inherits an opt-in, so
-    # a record of the hybrid route cannot be made by accident on the core's); a serving session without one leaves the environment alone: the owner's launcher decides.
+    # The text route. A baseline declares it ("text_route": "core" = the core's own Gemma 4 stage, IPC 1.4; "worker" = the worker's pre-stage) and the stack is started
+    # to match, whatever the environment this session was started in: "worker" sets ZETHUS_GEMMA_CORE=0; "core" REMOVES the variable, so that what runs is the product's
+    # default (the core's stage when the core's own claim for text.gemma4 reaches the route's minimum), which is what the owner's Studio does. A plan session without a
+    # declaration is the worker's (it never inherits an opt-in, so a record of the hybrid route cannot be made by accident on the core's); a serving session without one
+    # leaves the environment alone: the owner's launcher decides.
     declared = baseline.get("text_route") or (None if args.serve else "worker")
     if declared not in (None, "core", "worker"):
         raise SystemExit(f"the baseline's text_route is {declared!r}: it is 'core' or 'worker'")
-    if declared:
-        env["ZETHUS_GEMMA_CORE"] = "1" if declared == "core" else "0"
+    if declared == "worker":
+        env["ZETHUS_GEMMA_CORE"] = "0"
+    elif declared == "core":
+        env.pop("ZETHUS_GEMMA_CORE", None)
     legs["text_route"] = {"declared": declared, "env_gemma_core": env.get("ZETHUS_GEMMA_CORE")}
     if args.studio:
         env["ZETHUS_SERVE_STUDIO"] = "1"         # the gateway then serves frontend/dist on its own port, registered after every API route

@@ -9,8 +9,10 @@ worker encoder's hidden states, and this probe holds the contract that makes tha
      keeps every other field (minor-additive);
   B. the spec the client builds: the ids go inline as int32 little endian and nothing else about the text moves; a job with staged states
      carries no ids;
-  C. who gets ids: core_text_wanted is true only with ZETHUS_GEMMA_CORE on, an LTX family, a route that keeps nothing but the text encoder here,
-     and a core that advertised text.gemma4; a core that did not is sent the old staged states (it would refuse the ids by name);
+  C. who gets ids: an LTX family, a route that keeps nothing but the text encoder here, and a core that advertised text.gemma4 (a core that did not is
+     sent the old staged states: it would refuse the ids by name). Then ZETHUS_GEMMA_CORE decides: 0 is off, 1 is on whatever the core claims, and
+     when it says nothing the core's own claim for the stage decides: ids only to a core that claims it at the route table's minimum (e2e_verified), so
+     a build that carries the stage with no judged claim (the AMD cell's) keeps the worker's encoder;
   D. the pre-stage: core_text_prestage tokenises (the tokenizer injected here), releases the worker's warm encoder and flushes the card AFTER it
      has the ids, keeps no component (hybrid_components empty, so the receipt's component_routes are the core's own words), stages nothing, and
      refuses a benchmark/strict run as the hybrid pre-stage does;
@@ -145,27 +147,57 @@ class _Env:
 
 def section_who() -> None:
     text_only = (bridge.HYBRID_TEXT_ENCODER,)
-    caps = {"model.ltx25_distilled": "e2e_verified", bridge.CORE_TEXT_CAPABILITY: "build_verified"}
+    caps = {"model.ltx25_distilled": "e2e_verified", bridge.CORE_TEXT_CAPABILITY: "build_verified"}   # a core that carries the stage and has no claim for it
+    claimed = {"model.ltx25_distilled": "e2e_verified", bridge.CORE_TEXT_CAPABILITY: "e2e_verified"}  # one whose claim for it reaches the minimum
+    higher = {"model.ltx25_distilled": "e2e_verified", bridge.CORE_TEXT_CAPABILITY: "production_enabled"}
     with _Env(None):
-        check("off by default: no ids without ZETHUS_GEMMA_CORE", not bridge.core_text_wanted("ltx25_distilled", text_only, caps))
-    with _Env("0"):
-        check("ZETHUS_GEMMA_CORE=0 is off", not bridge.core_text_wanted("ltx25_distilled", text_only, caps))
+        check("no word, no claim: the worker's encoder (the stage stays opt-in until it is claimed)", not bridge.core_text_wanted("ltx25_distilled", text_only, caps))
+        check("no word, a claim at the minimum: the core's own stage is the default", bridge.core_text_wanted("ltx25_distilled", text_only, claimed))
+        check("no word, a claim above the minimum: the default too", bridge.core_text_wanted("ltx25_distilled", text_only, higher))
+        check("no word, an unknown state is below the minimum", not bridge.core_text_wanted("ltx25_distilled", text_only, {bridge.CORE_TEXT_CAPABILITY: "verified-ish"}))
+        check("no word, a claim one rung short (graph_verified) is not enough", not bridge.core_text_wanted("ltx25_distilled", text_only, {bridge.CORE_TEXT_CAPABILITY: "graph_verified"}))
+        check("the default is for the uncensored LTX family too", bridge.core_text_wanted("ltx25_uncensored", text_only, claimed))
+        check("a family that is not LTX never gets ids by default", not bridge.core_text_wanted("h3_fl2va", text_only, claimed) and not bridge.core_text_wanted("h3_fasth3_omni", text_only, claimed))
+        check("a core that did not advertise the stage is sent the staged states by default", not bridge.core_text_wanted("ltx25_distilled", text_only, {"model.ltx25_distilled": "e2e_verified"}))
+        check("core_text_requested is the word 'on' and nothing else", not bridge.core_text_requested() and bridge.core_text_setting() is None)
+    for word in ("0", "false", "no", "OFF", " off "):
+        with _Env(word):
+            check(f"ZETHUS_GEMMA_CORE={word!r} is off, even for a core that claims the stage", not bridge.core_text_wanted("ltx25_distilled", text_only, claimed) and bridge.core_text_setting() == "off")
+    for word in ("1", "true", "Yes", "ON"):
+        with _Env(word):
+            check(f"ZETHUS_GEMMA_CORE={word!r} is on", bridge.core_text_wanted("ltx25_distilled", text_only, caps) and bridge.core_text_requested() and bridge.core_text_setting() == "on")
+    with _Env("maybe"):
+        check("a word that is neither says nothing: the default decides", bridge.core_text_setting() is None and not bridge.core_text_wanted("ltx25_distilled", text_only, caps)
+              and bridge.core_text_wanted("ltx25_distilled", text_only, claimed))
     with _Env("1"):
-        check("on: an LTX family, a text-only route, a core that advertised the capability", bridge.core_text_wanted("ltx25_distilled", text_only, caps))
+        check("on: an LTX family, a text-only route, a core that advertised the capability (claimed or not)", bridge.core_text_wanted("ltx25_distilled", text_only, caps)
+              and bridge.core_text_wanted("ltx25_distilled", text_only, claimed))
         check("on for the uncensored LTX family too", bridge.core_text_wanted("ltx25_uncensored", text_only, caps))
         check("a core that did not advertise text.gemma4 is sent the staged states", not bridge.core_text_wanted("ltx25_distilled", text_only, {"model.ltx25_distilled": "e2e_verified"}))
         check("an empty capability value is not an advertisement", not bridge.core_text_wanted("ltx25_distilled", text_only, {bridge.CORE_TEXT_CAPABILITY: ""}))
         check("a family that is not LTX never gets ids", not bridge.core_text_wanted("h3_fl2va", text_only, caps) and not bridge.core_text_wanted("wan22", text_only, caps))
         check("a route that keeps more than the text encoder here does not", not bridge.core_text_wanted("ltx25_distilled", ("text_encoder", "video_vae"), caps))
         check("a route that keeps nothing here is not the text-only hybrid route either", not bridge.core_text_wanted("ltx25_distilled", (), caps))
+    with _Env(None):
+        check("a route that keeps more than the text encoder here does not, by default either", not bridge.core_text_wanted("ltx25_distilled", ("text_encoder", "video_vae"), claimed)
+              and not bridge.core_text_wanted("ltx25_distilled", (), claimed))
+        # the minimum is the route table's own: a table that asks for more than the core claims keeps the worker's encoder
+        from app.engine.ipc import routing
+        minimum = routing.load_manifest().get("minimum_qualification", routing.DEFAULT_MINIMUM_QUALIFICATION)
+        check("qualification_at_least reads the route table's minimum when none is given", minimum == "e2e_verified" and routing.qualification_at_least("e2e_verified")
+              and not routing.qualification_at_least("graph_verified") and not routing.qualification_at_least(None))
+        check("qualification_at_least with an explicit minimum", routing.qualification_at_least("graph_verified", "e2e_verified") is False and routing.qualification_at_least("e2e_verified", "e2e_verified") is True
+              and routing.qualification_at_least("production_enabled", "e2e_verified") is True and routing.qualification_at_least(None, "build_verified") is False and routing.qualification_at_least("", "build_verified") is False)
         # no capabilities given: the connected core is asked (a cached read); none connected means no ids
         import app.engine.ipc as ipc_package
         real = ipc_package.connected_core_capabilities
         try:
             ipc_package.connected_core_capabilities = lambda *a, **k: None
             check("no core to ask: no ids", not bridge.core_text_wanted("ltx25_distilled", text_only))
+            ipc_package.connected_core_capabilities = lambda *a, **k: dict(claimed)
+            check("no capabilities given: the connected core is asked and its answer decides (by default, a claimed stage)", bridge.core_text_wanted("ltx25_distilled", text_only))
             ipc_package.connected_core_capabilities = lambda *a, **k: dict(caps)
-            check("no capabilities given: the connected core is asked and its answer decides", bridge.core_text_wanted("ltx25_distilled", text_only))
+            check("... and an unclaimed stage is not used by default", not bridge.core_text_wanted("ltx25_distilled", text_only))
         finally:
             ipc_package.connected_core_capabilities = real
 
