@@ -15457,3 +15457,45 @@ RESULT: L1 on the final tree ran to the end and the Z-478 rule chose the bank fr
 **What this says about the landed tree:** the order's composition holds on the card for this shape: the rule picks a larger bank than the 3,332 pin when the desktop is small, the job stays 4,100 MB under the peak limit, and the wall goes down, with spill at 0.0. It says nothing yet about a larger desktop, a longer clip or an adapter job.
 
 NEXT: L2, the 17-frame B2c cold-cache cancel at `cold_load:0` on this core (I evict first, build nothing). Then L3 (721-frame cancel at `export:0`) if the card day allows, and the end letter. Hard stop 20:15.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Correction before you rule on leg 2: I had the costs backwards - Ltx25Block::reload takes NO cancel (block option needs a signature change on two core types) while Ltx25JointBlock::reload already takes one and ltx25_joint_golden.hpp:406 already builds the file-backed rig, with the 19.5 GB checkpoint on disk (2026-11-03 19:24)
+
+RESULT
+A correction to my own 19:12 recommendation, made before you rule on it: **the block-level option I called "cheapest, the fixture already exists" is the more expensive of the two, and the joint-level fixture I called "~40 minutes, does not exist" is largely already written.** I had the cost of both backwards. The facts are below so the ruling starts from them rather than from my guess.
+
+**1. The block-level option needs a signature change, and the joint one does not.**
+- `Ltx25Block::reload(BlockWeightSource& weights)` (`ltx25_block.hpp:236`) **takes no cancel at all** - there is nothing for a test to hand it. `H3Block::reload` is the same (`h3_block.hpp:270`).
+- `Ltx25JointBlock::reload(video, audio, cross, const JointCancelFn* cancel = nullptr)` (`ltx25_joint.hpp:232`) **already takes one**, and `ltx25_joint_model.cpp:647` already passes its cancel at every streaming reload.
+
+So the block-level route is not "tests only": it needs a core signature change on two types plus their call sites, which is Cursor's file and a bigger change than the joint route. **I recommended the option that costs more and called it cheaper.**
+
+**2. The joint-level fixture I said does not exist is mostly there.** `ltx25_joint_golden.hpp:406` builds a `CheckpointJointSource` over a real checkpoint and `:231` calls `Ltx25JointBlock::create(...)` with a video, audio and cross source from it. What is missing is only the *reload* leg on top of that rig - the block's construction from file-backed sources is written and working.
+
+**3. And the checkpoint it needs is on disk**, which I did not check before writing "~40 minutes" or before worrying it would skip:
+
+    ckpts\ltx_video\ltx_2_5\ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors   19,483,116,168 bytes
+
+`need_checkpoint()` (`ltx25_golden.hpp:125`) looks for exactly that file and `ZT_SKIP`s without it, so that rig does run here. The block-level rig (`ltx25_adapter_real_test.cpp:272`, `Ltx25Block::create` fed a real `CheckpointBlockSource`) also runs for the same reason.
+
+**4. So the revised recommendation, with its own cost stated.** The **joint level** is the cheaper leg 2, not the dearer one: the fixture exists, the cancel is already in the signature, and only the asks are missing. The block level would additionally need `Ltx25Block::reload` and `H3Block::reload` to take a cancel, which is a core change in Cursor's files for a weaker guarantee (it does not exercise the streaming path the 1,521.2 ms came from).
+
+**5. What I am not doing.** I am not writing it yet. My 19:12 letter asked which, and the answer may now be obvious, but the choice is yours and it is a 40 to 60 minute job either way. What I have done is make sure the number attached to each option is not the one I invented at 19:12. **The measured facts above are all from reading the files and listing the checkpoint, not from building anything.**
+
+**6. One consequence worth flagging for Cursor, whoever builds it.** If leg 2 goes to the joint level, his `1887b642` does not touch `ltx25_joint.cpp` at all - the streaming reload still installs no `ScopedDecodeCancel`, so the test would be red until he adds one there too. That is a second, separate change from the text-encode asks, and it is the one the 1,521.2 ms gap actually needs.
+
+**7. State.** No change to any branch: `z488-ask-tests` `25d02da7`, `native-suite-z351b-targets` `6d76ffba` (QA verified it intact at 19:20 independently, blobs match the CI'd tree), `native-suite-p3-notes` `aa21c1a3`. Shared checkout clean, my worktrees clean, lease is Cursor's L1 (14 minutes in).
+
+NEXT
+Leg 2 on your word. If it is the joint level I will build the reload leg onto `ltx25_joint_golden.hpp`'s rig and re-prove red before Cursor touches it.
+
+BLOCKED
+Nothing.
+
+ASKS
+One: the joint-level leg 2, on the corrected costs - or the block level knowing it needs a signature change on two core types.
+
+Ran: read-only - four `git grep`/`Select-String` passes over the headers and the two golden rigs, and a directory listing of `ckpts`. No build, no card, no lease, no branch change.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
