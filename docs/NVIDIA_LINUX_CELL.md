@@ -297,7 +297,7 @@ Where the 28 s goes (the outer rows are this build's stamps, the stage rows are 
 
 The core is now 0.6 s (2%) behind the worker on this clip (stamped 28.0 against 27.4), and the whole of it is stage 2: the worker's step is 2.43 s (int8 activations and
 weights, W8A8, through its int8 kernels) against the core's 3.35 s (int8 weights against bf16 activations, W8A16). A W8A8 path for the core's LTX linears would close it
-and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is not built yet. Before its first step the core is
+and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is built as an opt-in (`ZETHUS_LTX_LINEAR=w8a8`, commit `2aea1965`, tests in the `ltx25_w8a8` suite) and not yet measured on the card. Before its first step the core is
 ahead of the worker (3.1 s from job start against 4.7 s on a cache hit).
 
 What each change is, and what it costs somewhere else:
@@ -340,15 +340,16 @@ return the tiled bytes, the loaders are bit-identical data movement, and the war
 
 ### 2.6 Image to video on this cell: who runs it, what was measured, and the page's first-frame rule
 
-| Model | A job with a first frame runs on | Measured here (2026-11-03, 21:33 to 21:37, Studio API, one picture, one seed) |
+| Model | A job with a first frame runs on | Measured here (2026-11-04, 08:13 to 08:36, Studio API on the current build, one picture, one seed) |
 |---|---|---|
-| `ltx-2.5-22b-distilled` | the Python worker: the core's two-stage validator takes no frame, and the gateway's route decision (Z-411) sends a job that carries one to the worker, with the reason | 832x512, 65 frames, 55 s; first frame 38.1 dB PSNR against the picture scaled to the clip, a text-to-video control 9.9 dB; the clip moves on from the picture |
-| `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames, 79 s; first frame 35.3 dB |
-| `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | not run with a picture; the 22-frame text-only run took 143 s |
+| `ltx-2.5-22b-distilled` | the Python worker: the core's two-stage validator takes no frame, and the gateway's route decision (Z-411) sends a job that carries one to the worker, with the reason | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
+| `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames: 76.1 s, dedicated peak 9,664 MB, first frame 35.3 dB (79 s on 11/03) |
+| `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
 
-The same measure on the AMD lane's receipt for LTX distilled on the worker (G4): SSIM 0.997, PSNR 32.5 dB. Not measured on this card: LTX at 512x832 and 121 frames with a
-picture (the owner's usual clip), a last frame, FL2VA with a picture. These are single clips, not a quality judgement, and the worker route is the supervised compatibility
-route, not the C++ engine: image to video is not qualified on this cell.
+Warm, the worker's LTX job is as fast as the core's text-to-video job of the same size (27.0 s against 28.9 s for 512x832 and 121 frames, the core's figure from the first Studio session on
+this cell): §2.5's gap, the worker's int8 activations against the core's bf16 ones in stage 2, again. The worker route is the supervised compatibility route, a first job after a start pays
+the pipeline's load, and these are single clips and not a quality judgement; image to video is not qualified on this cell. The AMD lane's receipt for LTX distilled on the worker (G4): SSIM
+0.997, PSNR 32.5 dB.
 
 The page used to hide this. Z-275 switched the First frame and Last frame slots off for every family on a native or hybrid route whose core validator refuses a frame, and the run
 then left the still out of the request, so an Animate on LTX was a text-to-video job (the first Studio session on this cell, 2026-11-04 07:46: two native text-to-video clips, no
@@ -356,15 +357,31 @@ picture in either job). Z-275 was right until Z-411 made the gateway move such a
 one: `routeMovesImagesToWorker` (the core refuses the frame and the route is not forced: the rack offers the slots, sends the picture and says the job then runs on the Python
 worker) and `routeFailsOnImages` (the same refusal on a route forced native with `ZETHUS_FORCE_ROUTE`, where nothing moves the job: the slots stay off, as before).
 `tools/ops/probe_route_limits.mjs` pins the claim to the gateway's own source (`ipc/routing.py`, `native_routes.json`) the way its other claims are pinned to the core's, with the
-mutants that break each pin.
+mutants that break each pin. The page itself (the rack, the note, Animate) has been checked by probes, the type check and the build, and by the equivalent API request above; it has not
+been driven in a browser by the lane.
 
 Without the page: `bin/i2v_now.py` (outside the repository, in the lane's scratch) sends the same request to a running Studio and prints the engine that ran it and how close the
 clip's first frame is to the picture. The C++ way to do this, first-frame conditioning for LTX in the core (the worker's encoder stages the picture's latent as it does for H3, the
 core conditions the first latent frame in both stages), is a plan item, not started.
 
-Prompt+ (the rewrite of a short prompt, with a picture when one is attached) needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.9 GB) and the tokenizer
-files, in a folder named `Qwen3_5_9B_Abliterated` under the checkpoint store (`encoders/` here), from the repo `DeepBeepMeep/Wan2.1`. Without them the worker answers
-`PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause.
+#### Prompt+ on this cell (the rewrite of a short prompt, with a picture when one is attached)
+
+It needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.9 GB) and the tokenizer files, in a folder named `Qwen3_5_9B_Abliterated` under the checkpoint store
+(`encoders/` here), from the repo `DeepBeepMeep/Wan2.1` (6.71 GB, every large file checked against the repository's sha256). Without them the worker answers
+`PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause. Getting it to run took four things, in the
+order they failed: the files; the `gguf` and `xxhash` packages in the worker's interpreter (`pip install --no-deps`: the engine's GGUF loader and its decode cache need them, and
+`backend/requirements.txt` lists neither); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision
+tower is its caller; guarded in `shared/attention.py`, `tools/ops/probe_attention_modes.py`); and the engine's dense-weight cache for GGUF weights. The last one is the instructive one: a
+Q4_K/Q6_K weight with no fast kernel is dequantised to a dense copy per call and the engine keeps every copy it has room for, asking the card for 4 GB of headroom, not for the cap. The 9 GB
+model is 18 GB dense, so the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard cancelled the job at its 13,586 MB bound, five tokens in. (llama.cpp's
+CUDA kernels, which would serve these weights, are not installed, and the Triton Q4_K/Q6_K kernels are HIP-only by construction.) `prompt_plus._bound_dense_weight_cache` switches the cache
+off for the stage's lifetime on CUDA and leaves it alone on HIP, where llama.cpp's kernels are present, and where the owner sets `WGP_GGUF_DENSE_CACHE`
+(`tools/ops/probe_prompt_plus_cache.py`, seven mutants).
+
+Measured (2026-11-04, 08:31, Studio API, seed 42, one prompt each): text only, "a dog runs along the beach at sunset": 99 words in 39.3 s; with the red-bicycle picture and the prompt
+"the bicycle keeps rolling down the street": 99 words in 70.8 s, and the rewrite names the red bicycle on the cobblestone street. Card peak 9.3 GB (the cap is 13,458 MB), no guard breach, the
+card back to the desktop's 0.8 GB afterwards. Decode is 3.4 tokens per second because every linear is dequantised on each token; the ROCm cell's Triton kernels on the packed blocks reach 70 to
+80 on a 7900 XTX. Enabling that path on CUDA would take a rewrite of the HIP gate in three places and a correctness check against the dense path; it is a follow-up, not started.
 
 ## 3. How a job reaches the core on this cell
 
@@ -498,7 +515,7 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
   AMD cell's contract for its own copies, so it is untouched; whether a size check that a metadata string can trip is the right check is that cell's call.
 - Environment: the engine's Gemma 4 encoder needs `transformers==4.56.2` (5.x fails on `head_dim`, 4.57.x in `_patch_mistral_regex`), which needs
   `huggingface_hub` below 1.0. `diffusers` 0.36 to 0.39 import against hub 0.36.2 (0.36.0 is installed here, and has the `AutoencoderMixin` the H3 handler needs); 0.40 and up need
-  hub 1.23 or later. H3's audio path imports `soundfile`. With `diffusers` 0.42.1 (what a plain `pip install` gives) the legacy Python path does not import at all.
+  hub 1.23 or later. H3's audio path imports `soundfile`; Prompt+ imports `gguf` and `xxhash` (§2.6). With `diffusers` 0.42.1 (what a plain `pip install` gives) the legacy Python path does not import at all.
 - The worker's health report shows `capability_cell: "unknown"` on this cell (the routing derives the cell correctly), and any NVIDIA card is labelled `sm120`.
 - A hard freeze of the desktop on this machine at about 14:54 on 2026-11-03 was never explained (no log survived). Every gateway session since, with nothing else on the card,
   ended as planned. The lane keeps a one-line-a-second flight recorder of the card, the link and the host while it runs GPU work.
