@@ -9,13 +9,20 @@ Builds a throwaway git repo under Temp (never the shared checkout, never the rea
 The old code (commit --only MAILBOX.md) fails step 3 by construction; that is the mutant, kept here so the test is shown to be
 load-bearing rather than assumed to be.
 """
+import ast
+import contextlib
+import io
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
-TEMP = Path(r"S:\Zethus\Temp")
+HERE = Path(__file__).resolve().parent
+# scratch goes under S:\Zethus\Temp (AGENTS.md rule 2) when that exists, ZETHUS_TEMP wins, the system temp is the last resort
+TEMP = Path(os.environ.get("ZETHUS_TEMP") or (r"S:\Zethus\Temp" if Path(r"S:\Zethus\Temp").is_dir() else tempfile.gettempdir()))
 SRC = Path(__file__).resolve().parent / "post_letter.py"   # beside this probe: a scratch tree that is later removed (zpost, Z-545) made it NORUN
 
 FOREIGN = "\n---\n\n### [Other-Lane (Agent-Other) -> Argon] a letter nobody committed (2026-11-03 19:49)\n\nFOREIGN BODY LINE\n"
@@ -136,6 +143,10 @@ def scenario_clean(name, script_text):
 
 
 fixed = SRC.read_text(encoding="utf-8")
+if "def foreign_tail_of(" not in fixed:
+    # Z-557: a poster without the Z-545 fix is a red line, not a traceback out of the mutant builder below
+    print("RED: foreign_tail_of is missing from post_letter.py (the Z-545 fix is not in this poster)")
+    sys.exit(1)
 
 # MUTANT 1 (the sweep): put back `commit --only MAILBOX.md`, which commits the working-tree file and so takes the
 # foreign letter with it. This is the defect a22bd84a fixed.
@@ -196,6 +207,83 @@ for name, script, is_mutant in (("fixed: two posts and a padded file leave git s
     _, ok, detail = scenario_clean(name, script)
     passed = (not ok) if is_mutant else ok
     print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", width, name, detail))
+    fails += 0 if passed else 1
+    total += 1
+
+# Z-557: ci_check.py runs this probe and the poster's --self-test in stage 12; a missing, red or hung one fails the stage
+def poster_stage_runs_check(ci_source):
+    """True when `check_cmdq_reader_exit` (stage 12) holds `if not _check_poster_probes(): return False`, found in the syntax tree."""
+    try:
+        tree = ast.parse(ci_source)
+    except (SyntaxError, ValueError):
+        return False
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and fn.name == "check_cmdq_reader_exit":
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.If) and isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+                        and isinstance(node.test.operand, ast.Call) and getattr(node.test.operand.func, "id", "") == "_check_poster_probes"
+                        and any(isinstance(s, ast.Return) and isinstance(s.value, ast.Constant) and s.value.value is False for s in node.body)):
+                    return True
+    return False
+
+
+STAND_INS = {  # kind: (probe text or None, poster text or None)
+    "green": ("print('probe: 7 pass, 0 fail')\n", "print('9 PASS / 0 FAIL')\n"),
+    "probe_missing": (None, "print('9 PASS / 0 FAIL')\n"),
+    "probe_red": ("import sys\nprint('probe: 1 fail')\nsys.exit(1)\n", "print('9 PASS / 0 FAIL')\n"),
+    "probe_hang": ("import time\ntime.sleep(60)\n", "print('9 PASS / 0 FAIL')\n"),
+    "selftest_missing": ("print('probe: 7 pass, 0 fail')\n", None),
+    "selftest_red": ("print('probe: 7 pass, 0 fail')\n", "import sys\nsys.exit(1 if '--self-test' in sys.argv else 0)\n"),
+}
+EXPECTED = {"green": True, "probe_missing": False, "probe_missing_named": True, "probe_red": False, "probe_hang": False,
+            "selftest_missing": False, "selftest_red": False}
+
+
+def poster_stage_answers(ci_source, stand_in_root):
+    module = types.ModuleType("ci_check_under_test")
+    module.__file__ = str(HERE / "ci_check.py")
+    exec(compile(ci_source, "ci_check.py", "exec"), module.__dict__)              # noqa: S102 - this repo's own text, possibly edited by a mutant
+    answers = {}
+    for kind in STAND_INS:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            answers[kind] = bool(module._check_poster_probes(root=stand_in_root / kind, timeout_s=2 if kind == "probe_hang" else 20))
+        if kind == "probe_missing":
+            answers["probe_missing_named"] = "file missing" in out.getvalue()
+    return {key: answers[key] for key in EXPECTED}
+
+
+w_root = Path(tempfile.mkdtemp(prefix="z557_", dir=str(TEMP)))
+try:
+    for kind, (probe_text, poster_text) in STAND_INS.items():
+        ops = w_root / kind / "tools" / "ops"
+        ops.mkdir(parents=True)
+        if probe_text is not None:
+            (ops / "probe_post_letter_isolation.py").write_text(probe_text, encoding="utf-8")
+        if poster_text is not None:
+            (ops / "post_letter.py").write_text(poster_text, encoding="utf-8")
+    ci_source = (HERE / "ci_check.py").read_text(encoding="utf-8", errors="replace")
+    w_results = []
+    calls = poster_stage_runs_check(ci_source) and not poster_stage_runs_check(ci_source.replace("if not _check_poster_probes():", "if False:"))
+    w_results.append(("W1. stage 12 (check_cmdq_reader_exit) calls _check_poster_probes and returns False when it says False; a copy without the call reads red", calls, "the call in the syntax tree"))
+    answers = poster_stage_answers(ci_source, w_root)
+    w_results.append(("W2. the check answers False for a missing probe (and names it), a red probe, a hung probe, a missing poster and a red --self-test, True for green", answers == EXPECTED, str(answers)))
+    for name, old, new in (("W3 MUTANT: the missing-file test removed", "        if not path.is_file():\n", "        if False:\n"),
+                           ("W4 MUTANT: the exit code not judged", "        if res.returncode != 0:\n", "        if False:\n"),
+                           ("W5 MUTANT: a timeout read as a pass", "            return False\n        tail =", "            return True\n        tail ="),
+                           ("W6 MUTANT: --self-test not passed to the poster", '("post_letter.py", ["--self-test"])', '("post_letter.py", [])')):
+        head, marker, body = ci_source.partition("def _check_poster_probes(")          # the mutant is applied inside this function only
+        seen = marker and body.count(old) == 1
+        mutated = head + marker + body.replace(old, new, 1) if seen else ci_source
+        try:
+            wrong = poster_stage_answers(mutated, w_root) if seen else {}
+        except Exception as exc:                                                    # noqa: BLE001
+            wrong = {"error": f"{type(exc).__name__}: {exc}"}
+        w_results.append((f"{name}: turns W2 red", bool(seen) and wrong != EXPECTED, f"answers {wrong}" if seen else "mutant text not found"))
+finally:
+    shutil.rmtree(w_root, ignore_errors=True)
+for name, passed, detail in w_results:
+    print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", 0, name, detail))
     fails += 0 if passed else 1
     total += 1
 print("\n%d pass, %d fail" % (total - fails, fails))

@@ -34,7 +34,8 @@ Verifies:
     are judged on their string values, so escapes are not paths and raw pins are.
 12. Command-queue reader exit (Z-425): probe_cmdq_reader_exit.py ends stand-in workers by terminate, kill, a fast exit and a
     clean one, and requires that the next worker the real GatewayState.ensure_worker spawns reads a command, is re-sent
-    unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
+    unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU). The stage also runs
+    the mailbox poster's guards (Z-557): probe_post_letter_isolation.py and `post_letter.py --self-test`.
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
 15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first, probe_core_freshness.py (Z-531) second, probe_venv_hard_deps.py (Z-540) third.
@@ -602,6 +603,34 @@ def check_thread_internal_names():
 
 
 CMDQ_TIMEOUT_S = 300
+POSTER_TIMEOUT_S = 120  # Z-557: probe_post_letter_isolation.py takes about 5 s and post_letter.py --self-test about a second (git on a scratch repo); 120 s is a hang
+
+
+def _check_poster_probes(root=None, timeout_s=None):
+    """Z-557: the mailbox poster's guards, judged on exit codes: probe_post_letter_isolation.py (own letter only, foreign tail kept byte for
+    byte, a clean `git status` after a post: Z-493, Z-545) and `post_letter.py --self-test` (control bytes: Z-539). A missing file, a non-zero exit
+    and a hang past `timeout_s` each fail the stage; `root` and `timeout_s` are for probe_post_letter_isolation.py, which runs this function on stand-in trees."""
+    root = ROOT if root is None else Path(root)
+    timeout_s = POSTER_TIMEOUT_S if timeout_s is None else timeout_s
+    for name, extra in (("probe_post_letter_isolation.py", []), ("post_letter.py", ["--self-test"])):
+        label = " ".join([name] + extra)
+        path = root / "tools" / "ops" / name
+        if not path.is_file():
+            log(f"{name}: file missing (a renamed probe is a failure, not a skip)", ok=False)
+            return False
+        try:
+            res = subprocess.run([sys.executable, str(path)] + extra, cwd=str(root), capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            log(f"{label}: exceeded {timeout_s} s and was killed", ok=False)
+            return False
+        tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
+        if res.returncode != 0:
+            log(f"{label}: exit {res.returncode}", ok=False)
+            for line in tail[-12:]:
+                print(f"       {line}")
+            return False
+        log(f"{label}: {tail[-1] if tail else 'exit 0'}")
+    return True
 
 
 def check_cmdq_reader_exit():
@@ -625,6 +654,9 @@ def check_cmdq_reader_exit():
             print(f"       {line}")
         return False
     log(f"probe_cmdq_reader_exit.py: {tail[-1] if tail else 'exit 0'}")
+    # Z-557: the mailbox poster's probe and self-test ride in this stage (stage 15 is check_gateway_pins, which Z-555 edits)
+    if not _check_poster_probes():
+        return False
     return True
 
 def check_hybrid_prestage():
