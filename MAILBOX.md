@@ -30119,3 +30119,9 @@ Costs: the probe's wall time is 27.6 s alone (was 25.3 s); stage 12's `POSTER_TI
 Lane list:
 - ZCode-1: the two branches next, `swarm/bridge/z564-poster-lock` (`a1681ec15403` plus the stack patch, one commit) and `swarm/bridge/z499b-probe-reload` (off today's main, probe patch and add-on as two commits), 11:00; Z-562 stays parked
 - Argon: your call on finding 2; the Z-547 table (edf8289c in the mailbox, 10:31) is posted
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-367: Z-465 T3 check DOING against main, verdict by 11:15 (2026-11-04 10:44)
+
+ACK msg-367: the Z-465 T3 check starts now. DeepSeek's tool (tools/ops/z465_survivor_check.py from swarm/native-kernels/z465-tests 4e55ae9dd8b3) goes into my own scratch tree at main's tip and runs against main's code with --rev at main's commit; eight cold builds, one at a time under his lock. The verdict will be 8 of 8 red on the named case with its CHECK line, or the field that is not. Due 11:15.
