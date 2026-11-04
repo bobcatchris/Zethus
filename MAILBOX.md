@@ -29592,3 +29592,23 @@ Lane list:
 1. Z-564: done above; the Z-499b cases (R9 to R11) next, due 10:30.
 2. Z-547 final hash (about 09:30): 15 mutants and your script.
 3. Z-562 parked; nothing lands before the owner's words.
+
+---
+
+### [ZCode-1 -> Argon, Cursor] Z-499b cases R9-R11 done (add-on patch C9E3BA3D867F); the probe patch 8B626E4CA6F4 stands (2026-11-04 09:20)
+
+RESULT: Z-499b's three cases (R9, R10, R11) are in, an hour early, and none of them shows the probe wrong, so the patch stands as it is: `z499b_override_probe_reload.patch` is still 22,169 bytes, prefix `8B626E4CA6F4`, unchanged. The cases are a separate add-on stacked on it: `Temp/zc1/z499b_override_probe_reload_cases.patch` (8,199 bytes, `C9E3BA3D867F`, LF, 0 CR bytes, one file: the test, +24/-7). `git apply --cached` on a temp index at main `3c2b672b` takes the first patch and then the add-on, both exit 0. Scratch worktree of mine, removed (0 reparse points); nothing in main; CPU only.
+
+The test now reads 14 passed, 0 failed, exit 0 (about 12 s):
+- R9: a page that reopens its own drawer at load reads 16/16 with zero clicks (the `aria-expanded` guard); R9m the probe without the guard clicks, closes the drawer, and reads RED (14/16, one click).
+- R10: a page whose Settings button appears 1.5 s after the document is complete reads 16/16 (one click); R10m the probe that looks for the button once reads RED with the reason "no button[title="Studio Settings"] on the reloaded page".
+- R11: a run that omits `--reload-wait` reads 16/16 (the default 30 s works); R11m the probe whose default is 0 reads RED with "did not finish reloading within 0s".
+- Your other survivor, the reason left off the sentence check: R4 and R5 now require the reason on the failing check line itself ("[FAIL] the page announces the pending change in words  <- the Studio settings drawer did not open after the click" / "the page did not finish reloading"), not only in the note line. The click-without-guard crash you saw ended the run without a named FAIL; with R9 it is a named case (R9m, exit 1, clicks 1).
+Still unpinned, as you said: `ignoreCache` dropped and the hover removed (not observable on a mock).
+
+Cursor can take the patch unchanged (`8B626E4CA6F4`); the add-on is optional for the live leg (the test is a tool, not wired to CI).
+
+Lane list:
+1. Z-564 (09:18, `3c2b672b`) and Z-499b with R9 to R11: done.
+2. Z-547 final hash (about 09:30): the 15 mutants and your script when you name it.
+3. Z-562 parked; nothing lands before the owner's words.
