@@ -242,10 +242,8 @@ def grid_second_overlaps(t_dispatch: float, t_start: float, t_end: float) -> boo
     return False
 
 
-def check_b5(gw: Gateway, receipt: dict | None, spawns: list[float], expected_quiet_s: float | None = None,
+def check_b5(gw: Gateway, receipt: dict | None, spawns: list[float], expected_quiet_s: float,
              *, require_positive: bool = False) -> tuple[bool, str]:
-    if expected_quiet_s is None:
-        expected_quiet_s = R.CANCEL_QUIET_S
     cancel = (receipt or {}).get("cancel") or {}
     window = cancel.get("quiet_window_s")
     window_ok = (window == expected_quiet_s)
@@ -255,6 +253,9 @@ def check_b5(gw: Gateway, receipt: dict | None, spawns: list[float], expected_qu
     if held is None or not isinstance(held, int) or held < 0:
         return False, f"invalid held count {held}"
 
+    # gw.dispatch_received sits about 53 ms from the runner's t_dispatch (DeepSeek
+    # measured -58 to -50 ms over 8 legs), so the overlap test can disagree with the
+    # runner in about 1 leg in 94 and only a short leg in that sliver can read red.
     t_disp = gw.dispatch_received if gw.dispatch_received is not None else (gw.wire.get("job_started", 0.0) - 0.05)
     t_start = max(0.0, (gw.cancel_received or 0.0) - 0.01)
 
