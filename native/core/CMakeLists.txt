@@ -15,6 +15,7 @@
 #                        gather / pool / score / select / sparse attention / scatter sequence of one layer
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
+#   zethus_h3_vae_cli    the video VAE's decode as a command, and zethus-h3-vae-decode, the program that fronts it
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
 #   zethus-core          the executable
 find_package(Threads REQUIRED)
@@ -83,6 +84,17 @@ add_library(zethus_h3_vae STATIC src/h3_video_vae_weights.cpp src/h3_video_vae_d
 target_include_directories(zethus_h3_vae PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(zethus_h3_vae PUBLIC zethus_h3 zethus_h3_vae_plan zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3_vae)
+
+# zethus_h3_vae_cli, zethus-h3-vae-decode: the video VAE's decode as a command (a staged video latent in, the clip's frames out as raw RGB24, a JSON report).
+# A hybrid H3 job that opts in runs it in place of the worker's video VAE; the library is static so the tests can drive the same code.
+add_library(zethus_h3_vae_cli STATIC src/h3_vae_cli.cpp)
+target_include_directories(zethus_h3_vae_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_h3_vae_cli PUBLIC zethus_h3_vae zethus_backend_host zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_h3_vae_cli)
+
+add_executable(zethus-h3-vae-decode src/h3_vae_main.cpp)
+target_link_libraries(zethus-h3-vae-decode PRIVATE zethus_h3_vae_cli)
+zethus_target_defaults(zethus-h3-vae-decode)
 
 # zethus_h3_veda: the Veda sparse attention behind the H3 transformer's attention seam (Z-126). It drives the device operations of ABI 1.4 to 1.7
 # through the plugin and takes the module's host half (tile layout, plans, predictor, selection) from the backend kit, which carries it

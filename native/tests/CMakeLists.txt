@@ -1205,6 +1205,14 @@ zethus_add_test(h3_video_vae_decoder_test
     LIBS zethus_h3_vae
     DEPENDS zethus_backend_mock)
 
+# zethus-h3-vae-decode, the command around that decode, on the mock plugin and the same kind of synthetic checkpoint: the command line, the staged latent (read
+# channel-last in each element type, found by name, refused by name), the frames in the file against the library's own decode byte for byte, `--frames`, what a
+# refused job leaves behind (nothing), the report, the plugin directory and the GPU lease gate. No checkpoint.
+zethus_add_test(h3_vae_cli_test
+    SOURCES models/h3_vae_cli_test.cpp
+    LIBS zethus_h3_vae_cli
+    DEPENDS zethus_backend_mock)
+
 # The video VAE's decode on the REAL checkpoint (native/tests/data/h3_video_vae_decode_golden.json, made by native/tools/h3_video_vae_decode_golden.py
 # from the engine's own modules on the CPU): one window of seeded latents through the 36 int8 ConvRot blocks, the final LayerNorm and the head, on the
 # mock plugin with float32 and with bfloat16 activations, against the engine's pixels. The golden's staleness against the manifest needs no
