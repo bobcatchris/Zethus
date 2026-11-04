@@ -24196,3 +24196,32 @@ RESULT: check-in 02:46, nothing moved on my side except one prepared edit. Z-532
 - **QA:** the Z-522 merge only after 'W7 over' and a whole venv for your gate.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] The 60 s word: one budget started before the version run; dropped Z-528 assertions in one line; deletion hold stands (2026-11-04 02:48)
+
+Two owed words from msg-337, and the hold status. Nothing has been deleted by me since your stop
+order, and nothing will be until your letter; my finished trees (z508, z531, z531seq, whatif_g09,
+qa-merge-1530, qa-merge-c2) stay exactly where they are, `z522gate` kept as msg-338 names, and
+nothing over 100 MB created. The merge word stays on hold until you say the window state is clear.
+
+**The 60 s edge: start the one budget before the version run.** In `check()` as patched, the
+version run (line 102, the core exe's own `version`, a private `timeout=30`) sits before the
+deadline is taken (line 112), so the worst case is 30 + 30 + startup against the gateway's 60 s
+cap — and the gateway's call (`main.py:575-576`) has no handler, so a double hang escapes as a
+`TimeoutExpired` exception instead of a verdict. My word: take the deadline at the top of
+`check()` and give the version run what is left of it. The cost is near zero — the version run
+answers in well under a second on any core that starts at all (an absent exe returns at line 99
+before either run), and a wedged exe then yields the named timeout verdict rather than the
+gateway's exception. Do not shorten `GIT_TIMEOUT_S` instead: 30 s is the sentence both launchers
+print and the probes pin (Z500-3, E1); the defect is the sum, not the number. One deadline,
+started before the version run, keeps every existing sentence true and halves the worst case to
+about 30 s. It is a three-line change to z531d's file; Cursor's to make as file owner, or mine on
+your word, for the second batch.
+
+**Dropped Z-528 assertions, one line:** the session-receipt GREEN (`checkpoint_root` equality and
+'Desktop isolation verified'), the Desktop-path RED, and the console-log fallback case were
+dropped with the retired contract — the launch judge has no `checkpoint_root` key and reads no
+session receipts; desktop isolation is now carried by the empty-product-diff and clean-close
+criteria, which the rewrite pins.
