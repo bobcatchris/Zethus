@@ -68,6 +68,14 @@ target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3)
 
+# zethus_h3_vae_plan: the geometry of the MiniMax H3 video VAE's decode, host only: the tile layout of a window and how its tiles are stitched,
+# the latent windows of a clip and how consecutive ones are cross-faded, the ViT decoder's RoPE angles and the qkv row regrouping. It is the
+# part of the decode that decides where every output pixel comes from, held against the engine's own run before any of it runs on a card.
+add_library(zethus_h3_vae_plan STATIC src/h3_video_vae_plan.cpp)
+target_include_directories(zethus_h3_vae_plan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_h3_vae_plan PUBLIC zethus_runtime)
+zethus_target_defaults(zethus_h3_vae_plan)
+
 # zethus_h3_veda: the Veda sparse attention behind the H3 transformer's attention seam (Z-126). It drives the device operations of ABI 1.4 to 1.7
 # through the plugin and takes the module's host half (tile layout, plans, predictor, selection) from the backend kit, which carries it
 # until native/veda/ exists.

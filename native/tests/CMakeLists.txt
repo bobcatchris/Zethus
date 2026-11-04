@@ -1157,6 +1157,13 @@ zethus_add_test(h3_layout_test
     SOURCES models/h3_layout_test.cpp
     LIBS zethus_h3)
 
+# The geometry of the MiniMax H3 video VAE's decode: the tile layouts, the latent windows and frames the engine's `_decode` keeps and cross-fades,
+# the stitched tiles of `_decode_clip`, the ViT decoder's RoPE angles and the qkv row regrouping, against what the engine's own code produced
+# (native/tests/data/h3_video_vae_plan_golden.json). No checkpoint, no backend.
+zethus_add_test(h3_video_vae_plan_test
+    SOURCES models/h3_video_vae_plan_test.cpp
+    LIBS zethus_h3_vae_plan zethus_formats)
+
 # The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
 # tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
 # engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.
