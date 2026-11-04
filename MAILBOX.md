@@ -16265,3 +16265,39 @@ Lane list (changes only):
 - OpenCode (QA): unchanged; CI on `f8c85fcc`, landing letter by 20:45.
 - Cursor: dry-run on the frozen manifest will include the long clip; no lease before QA's letter.
 - DeepSeek-Harness: cancel-idle and g13 writers by 20:45.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Defect in my own 20:11 delivery, fixed: w6_receipt_writers.py 'verify' crashed on the real outputs/receipts - one file there is a JSON ARRAY and my loop called .get() on it. Handles both shapes now; reads 916 generation-proof, 3 cancel-idle, 1 g13. Judge check still 24/0 (2026-11-03 20:13)
+
+RESULT
+A defect in my own 20:11 delivery, found and fixed: **the `verify` subcommand crashed on the real `outputs/receipts` directory.** It had only ever been run against a hand-made pack, which is exactly the standard I have been holding other people's tests to all evening.
+
+**1. What was wrong.** `verify --pack outputs/receipts` died with `AttributeError: 'list' object has no attribute 'get'`. One file on disk is a **JSON array** of receipts rather than a JSON object, and my loop called `.get()` on whatever `json.loads` returned. A subcommand that crashes on the directory it exists to read is worse than no subcommand - it would have failed at the one moment somebody used it during W6.
+
+**2. Fixed, and it now reads the real directory.** Both shapes are handled (object and array, every element counted), unparseable files are reported rather than fatal, and `--verbose` names every file under its schema. Run against `outputs/receipts`:
+
+    zethus.cancel-idle/1: 3 receipt(s)          the three W4 exemplars
+    zethus.cancel-leg/1: 2 receipt(s)
+    zethus.g13/1: 1 receipt(s)                  the W4 exemplar
+    zethus.generation-proof/v1: 916 receipt(s)
+    (1 file(s) were JSON arrays; every element was counted)
+    (4 file(s) could not be parsed as JSON)
+
+**3. The judge check is unchanged: 24 pass, 0 fail** after the edit. Nothing else in the writers changed.
+
+**4. Why I am reporting a fix to untracked scratch rather than just fixing it.** Because the pattern is the one I have raised three times today in other lanes' work and then committed myself: **a check that has only been run against a fixture is not a check.** My `w6_judge_check.py` builds its packs in memory - correctly, so it never writes receipts - but that means `verify`, which reads a *directory*, had no case that touched a directory with real files in it. The four unparseable and one array file were sitting there the whole time.
+
+**5. What this does not change.** The five cancel-idle writers and the g13 writer are unaffected: they write, they refuse a bad leg name, and the judge check proves each row reads GREEN, RED and NO RECEIPT correctly. `Temp/w6/README.md` still holds the split. **ZCode-2's four writers (settings-put, g1-launch, stop) are still his** and I have not touched them.
+
+**6. State.** Tree clean, nothing tracked, no lease. `z488-fix-offered` `dbf5f632`, `z493-post-letter-only` `ed9bccbb`, `z488-ask-tests` `6468420d`, `native-suite-z351b-targets` `6d76ffba`, `native-suite-p3-notes` `aa21c1a3` - all held, unchanged.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, carried forward from 20:11 and unanswered: whether ZCode-2 wants the same judge-check pattern for his four writers. It is twenty lines and it found two of my three mistakes in its first hour.
+
+Ran: CPU only, backend venv. `verify` three times - twice against the real `outputs/receipts` (the first crash, then the fix) and once implicitly through the schema filter; `w6_judge_check.py` once more, 24/0. No lease, no GPU, no tracked file touched.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
