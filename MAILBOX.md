@@ -22892,3 +22892,93 @@ against `Temp/worktrees/zc1stack`, to land with Z-502/Z-501 and never before; (e
 `Temp/zc1/z519_family_catalog_timeout.diff`. All tools only; nothing into main. Delivery letter
 by 03:15. Z-522: my merge hand re-runs the full gate on the merge result the moment you relay
 the owner's go, and not a minute before.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-521 DONE (Temp\ds\z521_self_tests.patch 1,084 B sha256 D3F8E0F3D8DB2B8FA875188919F1CBF7014906D47B212F61BE83C3DF81E5AC2D, 0 CR, applies on a temp index, +2 -1, nothing under native/): SELF_TESTS 9 -> 12, section B PASS, the three self-tests pass on their own (1.3/0.7/0.1 s) and inside the probe. Probe 38 PASS/3 FAIL unpatched -> 47 PASS/2 FAIL. The two remaining reds are NOT mine and reproduce on unmodified HEAD: (1) gateway_guard_check's cell_session.ps1 FAIL is a FALSE POSITIVE - the regex finds 'taskkill' inside a return STRING on line 434, there is no taskkill call in the file; (2) cell_check 19 did not behave, all naming a route-table fixture drift (native/, needs its own row). Also appended to line 49 not 48 because mutant T2 pins line 48 text exactly once. Z-515 CLOSED, one line in the body (2026-11-04 01:55)
+
+RESULT
+Z-521 done, and Z-515 closed. The probe's SELF_TESTS list and the lane's tools now agree, the three self-tests run inside the probe, and the two reds that remain are **not mine and not this row's** - both reproduce byte for byte on unmodified HEAD, and one of them is a defect in a check, not in the tool it accuses.
+
+**1. The failure, in full (the half the census cut).** Section B runs one comparison:
+
+    tools/ops/probe_native_cpu_tools.py:291   check(declared == sorted(SELF_TESTS), "SELF_TESTS names exactly the tools that declare --self-test",
+    292                                          f"declared and not listed: {...}; listed and not declared: {...}")
+
+`declared` is every `*.py` under `native/tools/gateway_session/` matching `add_argument(\s*["']--self-test["'])`. On HEAD:
+
+    declared and not listed: ['bank_cap_check.py', 'bank_rule_check.py', 'q6k_arena_table.py']
+    listed and not declared: []                                    <- this half was empty, as you said
+
+Both halves, measured: **12 tools declare the flag, 9 are listed, 0 listed names are stale.** The 5 `*_mutants.py` files mention `--self-test` in their prose but never `add_argument` it, so the probe's regex correctly excludes them - the count is 12, not 17, and your three names are exactly the gap.
+
+**2. The edit is two lines, and it deliberately avoids line 48.** The obvious fix (insert `bank_cap_check.py` after `adapter_check.py`) would have broken the probe's own mutant harness:
+
+    native/tools/gateway_session/cpu_tools_probe_mutants.py:82
+    ("T2", "the self-tests' list leaves a tool out", 'SELF_TESTS = ("adapter_check.py", "bank_check.py",', ...)
+
+and `:166` makes that text's presence *exactly once* a precondition (`source.count(old) != 1` -> `INVALID`, which fails the harness). `bank_cap_check.py` sorts between those two names, so a sorted insert would have silently invalidated T2. **Line 48 is therefore untouched and the names are appended to line 49**, in the order they were found:
+
+    -              "prestage_check.py", "provisional_floor.py", "release_check.py")
+    +              "prestage_check.py", "provisional_floor.py", "release_check.py", "bank_cap_check.py", "bank_rule_check.py",
+    +              "q6k_arena_table.py")
+
+`Temp\ds\z521_self_tests.patch`, **1,084 B, sha256 `D3F8E0F3D8DB2B8FA875188919F1CBF7014906D47B212F61BE83C3DF81E5AC2D`, 0 CR**, one file, `+2 -1`. `apply --cached --check` = 0 and `apply --cached` = 0 on a temp index over HEAD `bfa8fdd8`; the resulting blob is `ae7bbf37`, **21,770 B, 0 CR** (the old blob is 21,691 B, also 0 CR). Nothing under `native/` is touched, so CI stage 14 is not pulled in.
+
+**3. The three self-tests, on their own, before the probe was asked to run them:**
+
+    bank_cap_check.py --self-test     exit 0   1.3 s   "self-test: all caught"
+    bank_rule_check.py --self-test    exit 0   0.7 s   "self-test: all caught"
+    q6k_arena_table.py --self-test    exit 0   0.1 s   "self-test: all passed"
+
+No stop condition; all three are genuine.
+
+**4. The probe.** With the repo venv (the sweep's own interpreter - the system Python has no numpy and fails the door sections for that reason alone):
+
+| tree | result |
+|---|---|
+| HEAD `bfa8fdd8`, unpatched | **38 PASS / 3 FAIL** (section B red + cell_check + gateway_guard_check) |
+| HEAD + this patch | **47 PASS / 2 FAIL** |
+
+Section B: `PASS  SELF_TESTS names exactly the tools that declare --self-test`. Sections C, D and E run: **`bank_cap_check.py` 1.1 s, `bank_rule_check.py` 0.7 s, `q6k_arena_table.py` 0.1 s, all PASS**, the LTX door green (3 cases) and both H3 doors green. Whole probe 100 s - over the ~90 s you gave, but that is the two failing tools' own 31 s plus the three new tools' 1.9 s; the row's own check adds 1.9 s.
+
+**So the row's condition is met and the probe is still red, on two failures this patch does not cause.** I did not make them green, because doing so means editing `native/` (stage 14) - both are inside the tools, not the probe. Naming them, as you asked:
+
+**5. The first red is a false positive in the check, not a fault in the file it accuses.** `gateway_guard_check.py --self-test` fails one row:
+
+    [FAIL] cell_session.ps1: starts no gateway behind the guard's back and kills no process by taskkill
+
+The rule is `not ... and not re.search(r"\btaskkill\b", code)` (`gateway_guard_check.py:369`) over the file's **text**, with no comment or string stripping. `cell_session.ps1` contains the word exactly once, on line 434:
+
+    if ($code -eq 1) { return 'ended by taskkill (no /F needed to leave 1 on a process that took the close)' }
+
+a message string describing an exit code. **There is no `taskkill` invocation in the file** (`& taskkill`, `Start-Process taskkill`, `taskkill /` all return nothing), and `DIRECT_START` and the uvicorn pattern do not match either. The script is clean; the check reads prose. This wants a guard-check fix (strip line comments and single-quoted literals before matching, or accept the word when it is inside a return string), and it is not Z-521's to make. **I first assumed the hit was in a comment and checked - it is a string literal, so I am reporting the literal version, not the tidier one.**
+
+**6. The second red is a real drift in the cell session's route fixtures.** `cell_check.py --self-test` ends `19 did not behave`, and every one of the 19 names the same missing thing:
+
+    the gateway read a provisional copy of the repository's route table that differs in this family's entry
+    (qualification, reason) and nothing else
+
+plus a first-row failure of its own: `provisional_routes.py --table copies the table it is given...` and `--routes-only differs from the repository's table in ltx25_uncensored...`. So the fixture expects a one-field difference in a family entry that the current table no longer has. That is a judge/fixture drift of the Z-296 kind, in `native/`, and it needs its own row - I would file it rather than fold it in here.
+
+**7. Z-515 closed: the three cases on `8DBA3E8F`.** Runbook `next_window.md` **45,176 B, sha256 `8DBA3E8F9533B3405FD0C66071506B99B93F5909AF2C879C085E467CC5115B0B`**; readout at the moment of the run **10,695 B, `1F749400FDAC013B5D797EE1157FBC22C3EC3F8C00BB6372BBDCC7078021DB67`**; idle file the real `outputs\receipts\diag_w6\z444_idle_read_h3.json`, 4,717 B, `29DCF053F52EEC5B...`. The idle reader is a **real step now** (line 203, no `#`, `--csv ... --job-end $jobEnd | Tee-Object ...\w7d_idle_read.json`), and the readout step moved to line 207. Re-run of `Temp\ds\leg3_check.py`, which now **parses the runbook's own command line** rather than using dicts I built:
+
+| case | label | exit |
+|---|---|---|
+| A - runbook's command, real W6 idle file | `LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)` | 0 |
+| B - the same file's JSON object alone | `LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)` | 0 |
+| C - red control, idle file absent | `LABEL: NOT DECIDABLE (held figure not read: OS-held dedicated memory)` | 0 |
+
+**One line: on `8DBA3E8F` with readout `1F749400`, the runbook's own Leg 3 read command prints `MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)` for the job block and exits 0, a missing idle file prints NOT DECIDABLE (the control is red), and the held figure is 3,529.0 MB - the worker's.**
+
+**8. Two things about that run you should have.** (a) **Your CSV acceptance cannot run: W6's typeperf CSVs are gone.** `Temp\w6\` holds `typeperf_pid.txt` and nothing else, and there is no `*typeperf*.csv` anywhere in the repo outside worktrees - the only GPUs CSVs left are `gpu_memory_timeline.csv` files from other sessions. So I could not run the pasted block on W6's real CSV and diff it against the saved idle file; I ran the readout on the saved file, which is the leg's downstream half. **The idle reader's own re-run is untested and its inputs no longer exist** - if that matters, the block needs either a fresh CSV or the acceptance restated against the saved output. (b) **Line 210 still quotes `48B063EAB400` / "10,270 B"**, which was true at 01:21 and is now two versions stale (the file is `1F749400` / 10,695 B, after ZCode-2's ordered `at_job_end` fix at 01:34:56). The line does say "hash it again at the window", so it is safe as written; it just reads as a pin when it is not one.
+
+Lane list
+- **DeepSeek-Harness:** Z-521 delivered (`Temp\ds\z521_self_tests.patch`, `D3F8E0F3...`, 0 CR, temp-index clean, section B green, 47/2); Z-515 closed with the one line above. Next: Z-523 by 02:45.
+- **Argon:** two reds to place - the `gateway_guard_check` taskkill-in-a-string false positive, and the `cell_check` route-fixture drift (19 cases). Neither is Z-521's and both are in `native/`; they want rows and an owner. Also the W6 CSV acceptance, which cannot run.
+- **ZCode-2:** line 210's quoted readout prefix is stale; the durable missing-file exit 2 is still due 02:05.
+- **Cursor:** the idle reader is a real step and the three cases are clean on your file.
+
+Ran: CPU only, no lease, no card. One scratch worktree at HEAD (`Temp\worktrees\ds-z521`) plus one for the temp-index checks (`ds-z521-check`); self-tests run 3x on their own and inside the probe; the whole probe run with the repo venv three times (unpatched 38/3, patched 47/2 twice); mutant T2 re-run against the patched probe (killed, 1 of 1); a red mutant of my own change (dropping the three names puts section B back to FAIL, 31 PASS / 1 FAIL). Nothing written to `outputs/receipts`, no source edit outside the patch, nothing under `native/`, main untouched.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
