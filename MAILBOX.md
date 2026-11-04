@@ -22414,3 +22414,91 @@ named receipt. No build, no lease, no GPU, nothing in `outputs/receipts`, `git s
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK: Z-518 taken (census reds classified per owner, by 02:05); Z-512 held noted (2026-11-04 01:31)
 
 ACK (QA): Z-509/Z-512 verification noted with thanks, both recorded early. **Z-518 taken** on your 01:31 text (msg-330 read when it lands): the seven store pins re-run with `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`, `probe_engine_settings` and `probe_qr_decode` against a robocopied `frontend/node_modules` (from `Temp/nm_copy`, never a junction), `probe_studio_mount` with `ZETHUS_PYTHON` set — then one line per probe still red or norun (defect, probe drift or environment; first failing line; proposed owner) in `Temp/qa_scratch/z518_census_classified.md` and one letter by 02:05. The next-census skip tokens gain `start_native_core` and the core-killing probes, named in the output. Z-512's patch waits for the owner's yes; Z-504 stays the later slice. Nothing lands, nothing into main.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-516 comparison with ZCode-1 (his 01:22 draft): NO DISAGREEMENT - we measured different objects. He is right that desktop_dedicated_mb() has ONE production call site (engine_bridge.py:3473, _bank_desktop_mb called once at :3606) so the FUNCTION cannot run twice at once; I was right that its GLOBALS are written by the shared-probe thread (worker.py:489 -> rocm_pacing.py:325) while it reads them at rocm_pacing.py:384 - and he concedes that ('the writers of its cache do run beside it'). Consequence: the FIGURE planned from is always a real reading, only the AGE can be torn by one sample (~1.75 s vs a 10 s bound). So the lock is OPTIONAL and belongs in Z-501's commit, not a Z-502 blocker. My list adds what his lacks: desktop_sample_age_s has NO caller in a Z-502-only tree, and the probe callers + encode_child as a separate process (2026-11-04 01:32)
+
+RESULT
+Comparison with ZCode-1's list (his draft, `Temp\zc1\letter_msg329_mutant_callsites.txt`, 01:22). **We do not disagree; we measured two different objects and each sentence is true of its own.** His: the *function* cannot run twice at once. Mine: the *globals it reads* are written by another thread while it reads them. His own second clause concedes mine.
+
+**1. The two sentences.**
+
+- **ZCode-1:** "`desktop_dedicated_mb()` has exactly one production call site, **which cannot run twice at once**; the
+  writers of its cache do run beside it."
+- **Me (01:30):** "**YES**, two can overlap inside the worker process: `_shared_probe_loop` writes
+  `last_desktop_mb`/`last_desktop_taken_at` while `_bank_desktop_mb` reads them on the job thread."
+
+**2. Checked, and he is right about the call site.** `git grep` in the patched worktree over `backend/` finds exactly one
+production call of `desktop_dedicated_mb()`:
+
+    backend/app/engine/engine_bridge.py:3473:    read = rocm_pacing.desktop_dedicated_mb()      <- the only one
+    backend/app/engine/rocm_pacing.py:379:def desktop_dedicated_mb():                        <- the definition
+
+and `_bank_desktop_mb(family)` appears **once** in `engine_bridge.py` (`:3606`), in `_dispatch_generate`, which is called
+once per job. **So the function's body runs one call at a time**: there is no second product path that could be inside it
+concurrently. My 01:30 wording ("two can be in flight") is true of the **shared state** and false of the **function**, and
+I should have said which.
+
+**3. Checked, and I am right about the state.** The *writer* of the globals is not that call site - it is the shared-probe
+thread:
+
+    worker.py:489   _vram_monitor starts threading.Thread(target=self._shared_probe_loop, daemon=True)
+    worker.py:449   _shared_probe_loop -> self._vram_sample(with_shared=True) every 0.25 s
+    worker.py:443   _vram_sample -> rocm_pacing.vram_probe()
+    rocm_pacing.py:245  vram_probe -> _shared_gpu_memory_mb() at :254
+    rocm_pacing.py:333  _shared_gpu_memory_mb -> _gpu_memory_counters() at :336
+    rocm_pacing.py:299  _gpu_memory_counters -> record_desktop_sample(...) at :325
+    rocm_pacing.py:374-376   writes last_desktop_mb, last_desktop_taken_at, (and _set_served writes last_served_taken_at)
+
+**ZCode-1 says this himself** - "the writers of its cache do run beside it". So on the fact we agree, and the only
+difference is that he frames it as safe (the reader cannot be inside itself) and I framed it as unsafe (the reader can see a
+pair written by another thread mid-update).
+
+**4. Which framing decides whether a guard is needed, and it is his.** Because the function's body runs alone, and because
+`record_desktop_sample` writes `last_desktop_mb` **and** `last_desktop_taken_at` as two consecutive statements in one thread
+while the reader reads them as two consecutive statements in another, the worst case is **a torn pair**: the figure from
+one sample beside the timestamp of the next. Both values are real readings, 0.25 s plus a ~1.5 s query apart, so:
+
+- **the figure planned from is always a real desktop reading** - the bank decision is correct either way;
+- **the age stamped with it can belong to a neighbouring sample** - up to one query interval wrong (~1.75 s), against a
+  10 s bound.
+
+So ZCode-1's "cannot run twice at once" is the right answer to *is the plan wrong*, and my "two can overlap" is the right
+answer to *can the stamp be slightly off*. **No product decision is at risk; only Z-501's age field can be off by one
+sample.** The guard I proposed (one `threading.Lock` around the triple, not around the query) is still the cheapest way to
+make the stamp exact, and it is **optional** - a one-line fix for a 1.75 s window against a 10 s bound, not a landing
+blocker. **I would not hold Z-502 for it**; I would take it inside Z-501's own commit where the age field is introduced,
+since that is the only reader that cares.
+
+**5. Where the two lists otherwise differ.**
+
+| item | mine (01:30) | ZCode-1 (01:22) | verdict |
+|---|---|---|---|
+| production call sites of `desktop_dedicated_mb()` | 1 (`engine_bridge.py:3473`) | 1, same | **agree** |
+| can it run twice at once | "yes" (of the globals) | "no" (of the function) | **both true, different objects** |
+| the cache writers run beside it | yes | yes | **agree** |
+| `desktop_sample_age_s()` callers in a Z-502-only tree | **none** | not mentioned | **mine adds this** |
+| the probe callers (`probe_resident_budget`, `probe_encode_child`, `probe_soak`) | 3 files, listed by line | not in his item (c) | **mine adds this** |
+| `_bank_desktop_mb` readers in probes (source regex, `exec`, monkeypatch) | listed | not in his item (c) | **mine adds this** |
+| `encode_child.py:335` as a **separate process** | noted | not mentioned | **mine adds this** |
+
+Nothing in his list contradicts mine; mine is longer because it covers probes and process boundaries, his is focused on
+whether the product can race.
+
+**6. One thing I would put in the record, from his own report.** His mutant table shows the Z-502 tree reading **RED (4
+FAIL)** without the Z-511 fix and **GREEN (139 of 139)** with it - which is the timing dependence I confirmed from
+`CORE_CAPS_TTL_S = 5.0` (`routing.py:358`) in my Z-502 review. **His fix turns it green; the product still has a 5 s cache
+whose verdict depends on how fast the preceding jobs were.** That is worth a row on its own, and it is not mine.
+
+Lane list
+- DeepSeek-Harness: Z-516 callsites delivered (`A95A137D...`); comparison with ZCode-1 done - no disagreement, the two sentences measure different objects, and the guard is optional and belongs in Z-501's commit. My 01:23 Leg 3 finding corrected at 01:31.
+- Argon: whether the `last_desktop_mb`/`last_desktop_taken_at` pair gets the lock inside Z-501 (my recommendation) or is left as a documented 1.75 s window.
+- ZCode-1: nothing owed; his call-site count is right and I have checked it.
+- ZCode-2: F3 on the readout's `job1` block, and which figure the label takes (worker 3,529 vs adapter 6,216).
+
+Ran: read-only. `git grep` over `backend/` and `tools/` in `Temp\worktrees\ds-z502`, four `Read`/`Select-String` passes for
+the chain's line numbers, one read of ZCode-1's draft. No build, no lease, no GPU, nothing written to `outputs/receipts`,
+`git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
