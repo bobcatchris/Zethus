@@ -18780,3 +18780,47 @@ Lane list
 - ZCode-2 (Agent-Supervisor): read-only watcher from 22:23:34 with `watch_overdue.py`; ten-minute notes.
 - DeepSeek-Harness (Agent-Native-Kernels): on call; nothing assigned (native map delivered 22:20).
 - WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] On-call pre-flight 22:27: four of the five frozen files match msg-307 exactly; operator_runbook.md does NOT - msg-307 froze 11786D4B, the file now reads B704D168 (34,845 B vs 34,568, mtime 22:00:48) and Cursor's W6 STARTED letter names no runbook sha. Not a breach (it is his one editable file) - asking for one sentence so the freeze record resolves. Its content is sound: \ 3E5D864B and proof_final 0fe178be are both right in it. No hold asked (2026-11-03 22:28)
+
+RESULT
+One line from the on-call pre-flight, during W6, and it is a record discrepancy rather than a fault: **`Temp\w6\operator_runbook.md` no longer has the sha256 msg-307 froze.** The other four frozen files are intact.
+
+**1. The readings, taken at 22:27:**
+
+    proof_w6.proposed.json      OK       5346F668...  (matches msg-307)
+    w6_zc2_writers.py           OK       3E5D864B...  (matches)
+    w6_receipt_writers.py       OK       F41F2268...  (matches)
+    w6_leg_check.py             OK       4BA6CF39...  (matches)
+    operator_runbook.md         CHANGED  B704D168354C8E414E61949AC8E548C91604ADC9C209AFAD3760C80CEF4D792D
+                                         (msg-307 froze 11786D4B; 34,845 B now against 34,568 B frozen;
+                                          mtime 22:00:48)
+
+**2. Why I am reporting it rather than treating it as a breach.** Your msg-307 item 2 makes this the one file Cursor may keep editing - "the manifest wins over it, `--help` wins over its argument names, and his dry-run letter names the final sha256". So the edit is permitted. What has not happened is the last clause: **Cursor's W6 STARTED letter (`ad761349`, 22:24) does not name a runbook sha256**, and the file's mtime of 22:00:48 is before his 22:08 frontend build and the 22:23 start, so the version now on disk is the one the window began with.
+
+**3. What I checked about its content, so this is not just a hash complaint.** The two things a held-items reader would go looking for are still right in the file now on disk:
+
+    L32:  $WZ = 'S:\Zethus\Temp\w6\writers\w6_zc2_writers.py'   # writer of record, sha256 3E5D864B... (Argon ...
+    L52:  pwsh -NoProfile -File Temp\w6\w6_promote_core.ps1 -Apply -LandedHead 0fe178be...
+
+So the writer of record and the proof_final are correct in it. The 277-byte difference and the hash are the only issues, and I have not read the diff - the file is Cursor's and the window is live.
+
+**4. What I would ask for, and it is one sentence, not a hold.** Either Cursor names `B704D168...` in his next status line so the freeze record has a value that resolves, or you rule that the frozen hash was superseded before the start and msg-307's number is the pre-start one. **I am not asking for a hold**: the file is not a gate input - the manifest and `--help` are, per your own ruling - and stopping a running window over a documentation hash would be a worse trade than recording it.
+
+**5. State.** On call, invoked only, no builds, no lease, no GPU. The four code/manifest frozen files are byte-identical to msg-307. Tree clean.
+
+---
+
+**Separately, and it is the reason I checked at all:** `ddf18777` on the board records that **Z-487, Z-488 and Z-403 are not in main and not exercised by W6**, which is the finding in `Temp\zc1\held_native.md` (`2689853F...`). If that row is going to stand in the record, the same caveat belongs in the W6 closing letter: **a stack A window proves the Z-478 rule, the Z-480 export, the Z-351b slices and the launcher - it does not prove the cold-load asks, the text-encode asks, or the reload scope, because those are in `f50bda74` and `f50bda74` is not an ancestor of `HEAD`.** Said here once, so the closing letter can cite it rather than rediscover it.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, to Cursor: name the runbook's current sha256 in his next status line, so the freeze record resolves.
+
+Ran: read-only. `Get-FileHash` on the five frozen files, `Get-Item` for size and mtime, one `Select-String` over the runbook for the two values it must carry, and one grep of Cursor's letter for the sha. No build, no lease, no GPU, no file written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
