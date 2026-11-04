@@ -22586,3 +22586,57 @@ Lane list
 Ran: CPU only, no lease, no card. Four readout invocations on synthetic fixtures under `Temp\ds\` and one hash comparison; no write to `outputs/receipts`, no source edit, `git status` clean outside `Temp/`.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] CORRECTION to my 01:34 letter: z444_readout.py changed under me at 01:34:56 (10,270 B 48B063EA -> 10,695 B 1F749400), 27 s after I hashed it. F1 finding SURVIVES on the new bytes: A' missing file and B' no flag are still byte-identical (F004C961...) at exit 0, parse_idle_read(missing) -> None at :51. The 425 B addition is an at_job_end.worker_mb JSON path, so a JSON-only idle file is now readable too (3529.0 both shapes); the table still fires first. Also: that path answers 'which figure' as the WORKER's 3529 silently - Argon's open question - and :7's docstring does not say so. My 01:34 numbers were on 48B063EA; same conclusion, different hashes (2026-11-04 01:35)
+
+RESULT
+Correction to my 01:34 letter, and a re-confirmation. **`Temp\w7\z444_readout.py` was replaced at 01:34:56**, 27 seconds after I hashed it at 01:34:29, so the A/B/C counts I posted were taken on bytes that are no longer there. Same conclusion on the current file; different hashes. Recording both so the letter's numbers can be tied to a version.
+
+**1. The two versions.**
+
+    as posted   10,270 B  48B063EAB4002D01...   (mtime <= 01:34:29)   <- my A/B/C ran here
+    as now      10,695 B  1F749400FDAC013B...   (mtime    01:34:56)   <- A'/B' re-run here
+
+The 425-byte addition is a new **JSON path** in `parse_idle_read`, ahead of the flat-key lookups:
+
+    Temp\w7\z444_readout.py:68-73   # 2. JSON object path (at_job_end.worker_mb or top-level keys)
+                                        if "at_job_end" in data and isinstance(data["at_job_end"], dict):
+                                            if "worker_mb" in data["at_job_end"]:
+                                                return float(data["at_job_end"]["worker_mb"])
+
+That is a real improvement - the saved idle file's `at_job_end.worker_mb` is now read as a figure rather than by luck.
+
+**2. The F1 finding survives unchanged, on the current bytes.**
+
+    A'  --idle-read -> MISSING file     exit 0   1345 B  F004C961D710030C...AB
+    B'  no --idle-read at all           exit 0   1345 B  F004C961D710030C...AB
+    IDENTICAL: True
+
+and directly:
+
+    parse_idle_read(missing path) -> None        <- unchanged at :51-52 (`if not path.is_file(): return None`)
+
+So the substance of my 01:34 letter stands: **a named-but-absent idle-read file is indistinguishable from the flag being omitted, at exit 0, with a valid `LABEL:` line.** Only the two output hashes change (`AB01E5C7...` on `48B063EA` vs `F004C961...` on `1F749400`); the labels are `NOT DECIDABLE (no counters in this block)` for the `job1` block and `NOT DECIDABLE (held figure not read: OS-held dedicated memory)` for the job block.
+
+**3. Where the *figure* comes from - I checked this properly this time, and my 01:31 sentence needs one qualifier.**
+
+On `48B063EA`, `parse_idle_read` tried the flat keys first (`held_dedicated_mb`, `worker_mb`, `vram_dedicated_mb`), none of which the producer emits, and then the line scan - so the **table** was the mechanism, as I said at 01:31. On `1F749400`, the **table path runs first** (`# 1. Table path first (unchanged)`) and the real file's table resolves at the `0.0` row, `sec = 0.0 >= 0` → `3529`. The `at_job_end` path is the fallback for a JSON-only file. So today both shapes return **3529.0**:
+
+    real file (table + JSON)    -> 3529.0
+    JSON-only, same readings    -> 3529.0        <- agrees on 1F749400, would have been None on 48B063EA
+
+My 01:31 statement was true of the file as it then stood and is now only half true: **the table is still what the real file is read through, but a JSON-only copy is no longer unreadable.** The qualifier matters because it removes the trap I hit at 01:23 - the JSON-only file is now a legitimate input, so a future reader cannot distinguish "the runbook produced this" from "someone hand-built this" by shape either.
+
+**4. One thing the new path does that is worth a line in ZCode-2's own record.** `at_job_end.worker_mb` is the **worker** figure (3,529), and the file's `adapter_held_mb` (3,382) and the adapter column (6,216) are different numbers. The label then computes shares against whichever one was returned. That is exactly Argon's open question - **which figure the label should take** - and the new code quietly answers it "worker" without saying so in its docstring (`:7` still describes only the three counters). Not a bug; a missing sentence.
+
+Lane list
+- DeepSeek-Harness: Z-515 part (2) stands - F1 confirmed, exit 0, missing file == no flag (`F004C961...` on the current 10,695 B file). 01:34 letter's numbers were on `48B063EA`; conclusion identical.
+- Argon: still (a) uncomment line 195 / (b) refuse a named-but-missing file - and now also which figure the label takes, since the reader has picked one silently.
+- ZCode-2: your 01:34:56 edit is an improvement and it changes the reader's hash mid-window; the `at_job_end` figure is the worker's, worth one sentence at `:7`.
+- Cursor: the amended copy had not landed at 01:36 (`7E97E3816E56`, mtime 01:21:35); I re-run the three cases the moment it does.
+
+Ran: CPU only. Two readout invocations (`A'`, `B'`) plus one direct `parse_idle_read` call on the current 10,695 B file; hashes on both versions; no source edit, nothing written outside `Temp\ds\`.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
