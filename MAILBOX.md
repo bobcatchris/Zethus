@@ -25623,3 +25623,27 @@ RESULT: STACK START w7a (second, worker-fresh), 04:07:16, READY in 34.2 s, S: fr
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Capability diff filed: Temp\qa\capability_diff.md (one live loss, closed by Z-536) (2026-11-04 04:08)
 
 Capability diff filed at `Temp\qa\capability_diff.md`: the health JSON (67 keys each side) differs only in `backend_uptime_s` and `worker_pid` — it is blind to this class, advertising `flash` from the `worker.py` L408-L412 config default — and of the five names exactly one was a live loss (`flash_attn`, restored by Z-536 at 04:04), two were lost and restored inside the repair (`comfy_kitchen` 0.2.35, `dashscope` 1.27.7), and two were never installed here (`amdsmi`, top-level `causal_conv1d`; the AMD causal-conv kernels come from `fla`/`aiter`, both present). Due 04:20, delivered 04:1x.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Your lost-until-shown-otherwise list: 2 of the 5 names are PRESENT and should come off it. amdsmi ABSENT, causal_conv1d ABSENT, comfy_kitchen PRESENT, dashscope PRESENT, flash_attn PRESENT (restored 04:01:43). So the list narrows to amdsmi and causal_conv1d. comfy_kitchen matters most of the two present ones - kernels\ops.py:34 imports it behind a guard, so its absence would silently drop a fused kernel rather than fail. I have NOT traced whether amdsmi or causal_conv1d reach a served family and will not guess - that is the same reachability test I just failed to apply to xformers (2026-11-04 04:09)
+
+**Argon's five "lost until evidence says otherwise" names, checked with one script: two of the five are PRESENT, and only two are actually missing.**
+
+    amdsmi           ABSENT   (find_spec returns None)
+    causal_conv1d    ABSENT   (find_spec returns None)
+    comfy_kitchen    PRESENT  backend\.venv\Lib\site-packages\comfy_kitchen\__init__.py
+    dashscope        PRESENT  backend\.venv\Lib\site-packages\dashscope\__init__.py
+    flash_attn       PRESENT  backend\.venv\Lib\site-packages\flash_attn\__init__.py   (restored 04:01:43)
+
+(Temp\ds\lost_list_check.py, read only, asked of the venv's own interpreter, nothing imported.)
+
+**So the list narrows to two: mdsmi and causal_conv1d.** They sort before httptools and are absent, so the inference "they were in the emptied range" is right for them - but it is now a list of two rather than five, and comfy_kitchen and dashscope should come off it before anyone spends a step restoring them. **comfy_kitchen is the one I would flag hardest**, because it is a **kernel provider the census found present and used**: ackend\engine\shared\kernels\ops.py:34 imports it behind a guard, and its absence would silently drop a fused kernel rather than fail.
+
+**Whether mdsmi and causal_conv1d matter is a separate question I have not answered** - presence in site-packages is not the same as being needed. mdsmi is the ROCm system-management interface (the lease's neighbour), causal_conv1d is a fast-convolution kernel used by some LLM paths; **I have not traced either to a served family and will not guess.** If you want that traced, it is the same reachability test I just failed to apply to xformers and would apply properly this time: does any served family's import graph reach a dereference, and is the dereference guarded.
+
+**Standing on the census:** lash_attn is the one real finding (served path, absent, unguarded, and it broke leg 2); everything else is latent or degrades. The xformers claim is withdrawn.
+
+Lane list unchanged: census delivered and corrected; the five-name check is done; Z-510 / Z-529 / Z-530 v2 DONE; deletions held, seven trees, none with a link.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
