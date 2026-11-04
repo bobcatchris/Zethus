@@ -206,6 +206,32 @@ clamps `veda` to `auto` on the wire (`h3_hybrid.wire_attention_mode`), so a job 
 ratified for this card (a noise-floor study like the one behind FastH3's envelope) or the Veda pair brought inside 0.95, and neither is mine to change: the bounds are the AMD
 cell's, and an optimisation may not widen its own tolerance. FL2VA keeps running on the Python worker, which is the Studio's route for it.
 
+### 2.4 The H3 video VAE on the core: an opt-in, measured, not claimed
+
+The 36-block ViT decoder of the H3 video VAE is written in C++ on the core (`h3_video_vae_decoder.hpp`), held to the engine's own modules on the real checkpoint
+(`h3_video_vae_golden_test`) and to a float64 definition on synthetic ones. It runs a hybrid FastH3 job's staged video latent through `zethus-h3-vae-decode`
+(`native/core/src/h3_vae_cli.cpp`: `--vae CKPT --latent STAGED --out FRAMES.rgb [--report R.json --frames N --backend cuda --linear w8a8|w8a16 --attention flash|dense|auto
+--activation bf16|f32 --tensor NAME --plugin-dir DIR --device N]`; it refuses a device backend without the GPU lease, writes `FRAMES.rgb.part` and renames it, and exits 0, 1 with
+the reason in the report, or 2 on a bad command line). In the gateway it is off. `ZETHUS_NATIVE_VAE=1` makes `h3_poststage` run it in place of the worker's video VAE
+(`ZETHUS_NATIVE_VAE_BIN` names the program, otherwise `Temp/build/*/bin` is searched; `ZETHUS_VAE_LINEAR=w8a8` and `ZETHUS_VAE_ATTENTION` pick the variants), the worker then
+loads only the audio VAE, the receipt reads `component_routes.video_vae = native_opt_in` with a `native_vae` block (program, wall time, the program's report), and every
+failure fails the job with its staging kept: there is no silent fallback.
+
+Measured on this card, FastH3 175 frames at 832x480 (seed 1000, 8 steps; one real latent, so a measurement and not a claim). Quality is against the engine's own decode of the
+same latent with the same truncating 8-bit conversion:
+
+| Video VAE | Decode | PSNR (min frame) | Through the stack, job wall |
+|---|---|---|---|
+| the engine's torch decode (fp16) | 14.7 s steady, 15.6 s first, 16.0 s in the job | reference | 72.0 s |
+| core, float32 activations, dense attention | 65.3 s | 58.47 dB (56.73) | |
+| core, bf16, W8A16, dense attention | 27.3 s | 55.82 dB (54.15) | |
+| core, bf16, W8A16, flash attention on heads of 64 (ABI 1.17), the program's default | 20.9 s | 55.83 dB (54.11) | 78.0 s |
+| core, bf16, W8A8 with the layer bias, flash attention (`ZETHUS_VAE_LINEAR=w8a8`) | 13.4 s | 54.28 dB (52.30) | 69.0 s, twice, byte-identical clips |
+
+After x264 the two served clips each sit at 38.5 dB against the raw torch frames (the codec's own cost) and 39.5 dB from each other: the pixel comparison is the PSNR column,
+not the mp4s. The route stays on the worker's VAE because the opt-in's best case is 3 s of 72 and is one clip: it needs a perceptual check on more latents and the owner's
+word before it is a default, and a route entry and a claim would need a judged session of their own. Everything above is exploratory (no receipt).
+
 ## 3. How a job reaches the core on this cell
 
 `capability_cell(hardware)` returns `linux+sm120+single` for a CUDA worker on Linux. A job runs native only when a route entry names that cell **and** the
@@ -318,6 +344,13 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
   the Linux gate, the judge can stamp the state; until then this cell stops at `e2e_verified`.
 - The `probe_release_cells.py` row for this cell is a release decision; it is an ordinary commit and can be reverted.
 - `tools/ops/ci_check.py` does not run `probe_ipc_close.py` or the judge's `--self-test`; both are CPU-only and quick if you want them there.
+- The whole native test suite now builds under GCC with warnings as errors (six test files had only ever been compiled by the Windows toolchains). The CPU half of it
+  (`ctest -LE gpu`: 98 tests, about 35 minutes because the real-checkpoint goldens run on the CPU) passes with five skips for want of files (the uncensored GGUF, adapters,
+  and goldens that need them) and one exception, below; the 41 GPU tests need the lease and run one at a time.
+- `models_real_test.the_committed_manifest_matches_every_file` fails on this machine, on `file_size` alone, for four LTX components (transformer +72 bytes, video connector +64,
+  audio connector +72, text encoder +72): the safetensors header metadata of the copies here is longer than the manifest's. Tensor counts and tensor-table digests match, every tensor
+  is addressable and the sampled windows hash as the independent hashes say (the other `real.*` tests pass), and the LTX route runs and is judged on these files. The manifest is the
+  AMD cell's contract for its own copies, so it is untouched; whether a size check that a metadata string can trip is the right check is that cell's call.
 - Environment: the engine's Gemma 4 encoder needs `transformers==4.56.2` (5.x fails on `head_dim`, 4.57.x in `_patch_mistral_regex`), which needs
   `huggingface_hub` below 1.0. `diffusers` 0.36 to 0.39 import against hub 0.36.2 (0.36.0 is installed here, and has the `AutoencoderMixin` the H3 handler needs); 0.40 and up need
   hub 1.23 or later. H3's audio path imports `soundfile`. With `diffusers` 0.42.1 (what a plain `pip install` gives) the legacy Python path does not import at all.
