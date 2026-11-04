@@ -61,6 +61,9 @@ def num(v) -> bool:
 
 
 # ---------------------------------------------------------------------------------------- mutants
+_BUSY_409 = ('        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "\n'
+             '                                                    "ZethusHardwareLock allows strictly one run at a time")\n')
+_BUSY_409_OBJ = '        raise HTTPException(status_code=409, detail={"busy": state.active_job_id})\n'
 MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "step_progress not forwarded": (
         "backend/app/ws/telemetry.py",
@@ -80,10 +83,14 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         ["W3"], "the VRAM bar loses its total"),
     "409 detail is an object": (
         "backend/app/main.py",
-        [('        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "\n'
-          '                                                    "ZethusHardwareLock allows strictly one run at a time")\n'
-          '    await _refuse_if_hardware_locked()',
-          '        raise HTTPException(status_code=409, detail={"busy": state.active_job_id})\n    await _refuse_if_hardware_locked()')],
+        # Z-375 deleted `_refuse_if_hardware_locked`, which this edit used as its anchor; the three 409 raises (generate,
+        # prompt/enhance, upscale) are identical, so each is anchored on the job-id line that follows it (its own prefix).
+        [(_BUSY_409 + '    job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}"',
+          _BUSY_409_OBJ + '    job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}"'),
+         (_BUSY_409 + '    job_id = config.JOB_ID_PREFIX + f"enh_',
+          _BUSY_409_OBJ + '    job_id = config.JOB_ID_PREFIX + f"enh_'),
+         (_BUSY_409 + '    job_id = config.JOB_ID_PREFIX + f"up_',
+          _BUSY_409_OBJ + '    job_id = config.JOB_ID_PREFIX + f"up_')],
         ["W4"], "the 'Not started' shot gets no sentence (the Studio shows only a string or a list of msg)"),
     "unload answer drops its timing": (
         "backend/app/main.py",
