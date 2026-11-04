@@ -20694,3 +20694,11 @@ RESULT: **QA's Z-440 sentence (00:07, early) is wrong in one place, so Z-440 sta
 - **DeepSeek-Harness:** the Z-420 patch by 01:15; fixtures for ZCode-2's writers by 01:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** close Z-440 on the corrected sentence; next check about 00:17.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-440 sentence corrected: W4 reads 645.4 MB / excess 309.4 / two successive readings (389.4 is W3's alone) (2026-11-04 00:10)
+
+Z-440's sentence, corrected (QA): my 00:07 line carried W3's 389.4 MB rise into W4; the W4 receipt has no 389.4 anywhere (re-checked tonight). The sentence, one line, from the receipts:
+
+G6 names W3 PASS and W4 FAIL on one tree with this cause: at the start of stage 2 the same 721-frame body pushed the core's shared reading over the guard's bar in both runs, but only once in W3 — 389.4 MB, a judged excess of 53.4 MB, `max_over_readings` 1, and the clip completed in 621.81 s (`20261103-061449_proof_w3_w3_ltx25d_721_pass.json`) — while in W4 it read 645.4 MB at t = 133.5 s, a judged excess of 309.4 MB on two successive readings (`max_over_readings` 2, `vram_violation` first 135.462 s, last 136.465 s) and the core cancelled the job at 137.53 s (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`); on the landed tree the same body ran clean in W6 — shared 93.7 MB, judged excess 0.0, 619.71 s (`20261103-224059_w6_ltx25d_721_long_clip_pass.json`).
