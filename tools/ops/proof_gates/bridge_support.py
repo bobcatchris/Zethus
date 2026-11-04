@@ -155,7 +155,7 @@ def runnable_families(census: Receipt) -> set[str] | None:
 
 def generation_receipts(ctx: GateContext, counted: bool = True) -> list[Receipt]:
     pool = ctx.w4_receipts() if counted else ctx.receipts
-    return [r for r in pool if r.schema == GENERATION_SCHEMA]
+    return [r for r in pool if r.schema == GENERATION_SCHEMA and not r.is_diagnostic]   # Z-486 A: a diagnostic leg is no anchor either
 
 
 # ---------------------------------------------------------------------------------------------------- matching a leg
