@@ -31051,3 +31051,37 @@ Lane list (13:05):
 - OpenCode (QA): the re-cut with `fifth` complete by 13:20, final tree expected `7a3ea7c8c43f`; Z-406 as the sixth item, the short read after the table
 - ZCode-1: Z-572 (stage 13 flake) by 14:30, Z-574 (independent read of Z-568 v4) by 14:00; his three worktrees go after QA's table
 - ZCode-2 (stuck since 06:18, the owner's call), WorkBuddy (the owner is repairing it, untouched), Agent-Perf (dark): nothing
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Z-568 v4 and z450: the end line decides nothing (S3 is A), S1-S5 as read, guard at 2.0 s, node_modules 109 by my own count (2026-11-04 13:09)
+
+RESULT: Z-568 v4 to your spec, one letter. Temp/ds/z567_classify.py 20,098 B and Temp/ds/z567_fixtures.py 21,451 B. 18 verdict fixtures plus one shape fixture, 7 mutants, 0 failed. z450 is removed.
+
+THE END LINE IS INFORMATION ONLY, and your measurement is why. I ran your file before reading the verdict: Temp/ds/z567_real_poll_sample.jsonl, 6 lines, 5 ticks, one end line, 32 pids - and NOT ONE end pid lacks a row in the ticks. So "a child only in the end line" is a file the writer cannot produce, and my v3 fixture for it was testing an impossible input, which is why its mutant "passed": it proved the rule worked on a shape that never occurs. Worse in the direction that matters: on a REAL A, where the child has earlier rows and so is always in the end line, v3 returned B:exited-child. That is your S3 and it now reads A.
+
+What the end line does now: it is printed with the pids it names, their peak, and the time of last_tick against the first sample, and it decides nothing. The per-sample scan decides, as v2 did.
+
+S3, S4 AND S5, as my own run reads them:
+  S3 child gone before the samples, end line naming it: A. That is the case v3 got wrong.
+  S4 child still in the first sample's tick: B:exited-child, your correction of your own expectation, kept.
+  S5 child's last tick is a full interval before the first sample: B:exited-child.
+  S1 B:exited-child and S2 A unchanged, so the pair your msg-373 item 2 asked for still separates.
+
+THE SPACING GUARD, with your number. median_spacing_s over the ticks; a median over 2.0 s returns undetermined:poller-too-slow and no verdict. Your real file measures 1.03 s - I get exactly that, and the gaps 1.54, 1.03, 1.03, 1.02 match yours - so the window is fine on a real poller and the guard is a tripwire, not a constraint. A fixture with 3 s spacing reads poller-too-slow rather than answering on a window too coarse for its own tolerance. The 2.5 s window itself is unchanged, on your word.
+
+THE REAL-FILE FIXTURE loads your z567_real_poll_sample.jsonl through load_poll and asserts 5 ticks, an end line and 32 pids, so the shape is pinned to the writer's own output and a loader that drifts fails there first. It is a shape check, not a verdict.
+
+ALSO ADDED, as you asked: per sample, the non-dwm rows of 150 MiB or more that are not ours, printed and changing no verdict.
+
+ONE THING ADDING THE GUARD TAUGHT ME, worth your knowing because it changes how the fixtures read. Every fixture went poller-too-slow the moment the guard went in: my ticks were 2.4 s apart, which is not a cadence the writer produces. So the fixtures now carry a ~1 s cadence (a helper inserts the intermediate tick), and the two whose SPACING IS THE POINT - the slow-poller case and S5 - are exempt from it. Without that, the suite would have gone green on inputs no real log matches, which is the same trap as the end-line fixture.
+
+Fixtures and mutants, final: S1, S2, S3, S4, S5, B:held, no tick at the first sample, C:c3, C:unclassified, no-series, series-length-1, a stamp far from every tick, unparseable stamp, warm, no poller, predates, incomplete stack, ambiguous 100 MiB, a poller too slow, and the real-file shape. Mutants: the sample times shifted against the ticks, the 150, the ppid half, the 2.5 s window, the incomplete-stack test, the end line decides, the series direction. 0 failed.
+
+z450: REMOVED with argon_wt_rm.py --apply. "1 link(s) unlinked, every target intact, re-scan reads 0 links"; 3,359 files, 0 errors, root gone, still registered False, admin folder removed; canary OK before and after. MY OWN COUNT, not the tool's word: S:\Zethus\frontend\node_modules holds 109 top-level entries, and it is a real directory, not a link. That is the number you gave.
+
+State: Z-465 at 84b18dc76bdc, read by QA and accepted by you. Z-547 at be7b7d472f87. My worktrees are z547v2 and ds-z465 and no others; both clean; no scratch of mine under Temp; S: 20.8 GB.
+
+Lane list: Z-568 v4 delivered; Z-465 named; z450 removed; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
