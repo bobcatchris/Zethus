@@ -462,6 +462,69 @@ def case_late_lost(script):
         drop_tree(root)
 
 
+def case_undo_tail(script):
+    """P6: an undo (exit 5) carries another lane's uncommitted line through, and leaves nothing staged. The hand commit is made from the
+    index alone, so the foreign line stays in the working file; after the undo the file must be HEAD plus that line, and `git diff --cached`
+    must be empty (a undo that leaves MAILBOX.md staged with the rejected commit's text is a trap for the next `git commit`)."""
+    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        foreign = b"\n---\n\n### [Other -> All] a letter nobody committed (2026-11-04 11:00)\n\nFOREIGN TAIL LINE\n"
+        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes() + foreign)
+        proc = start_post(root, "A", "letter_a.md")
+        a1 = wait_flag(root, "asleep.flag")
+        head0 = run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout
+        hand = head0 + b"\n---\n\n### [Hand -> All] a hand commit while the post is asleep (2026-11-04 08:34)\n\nHAND BODY LINE\n"
+        blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input=hand, capture_output=True).stdout.decode("ascii").strip()
+        u = run(root, "git", "update-index", "--cacheinfo", "100644,%s,MAILBOX.md" % blob)
+        h = run(root, "git", "commit", "-qm", "hand")
+        (root / "go.flag").write_text("x")
+        rc, out, err = finish(proc)
+        head = run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout
+        tree = (root / "MAILBOX.md").read_bytes()
+        staged = (run(root, "git", "diff", "--cached", "--name-only").stdout or "").strip()
+        tail_kept = tree.startswith(head) and tree.count(b"FOREIGN TAIL LINE") == 1 and b"FOREIGN TAIL LINE" not in head
+        ok = a1 and u.returncode == 0 and h.returncode == 0 and rc == 5 and b"HAND BODY LINE" in head and b"LETTER A BODY LINE" not in head and tail_kept and staged == ""
+        return ok, "exit %s; hand letter in HEAD %s, ours absent %s; the foreign line is in the file after the undo and not in HEAD %s; staged after the undo: %r; %s" % (
+            rc, b"HAND BODY LINE" in head, b"LETTER A BODY LINE" not in head, tail_kept, staged, err.strip()[:80])
+    finally:
+        drop_tree(root)
+
+
+LOCK_DRIVER = """import os, pathlib, sys, time
+src = open(sys.argv[1], encoding="utf-8").read()
+ns = {"__name__": "poster_under_test", "__file__": sys.argv[1]}
+exec(compile(src, sys.argv[1], "exec"), ns)
+def refuse(*a, **k):
+    raise PermissionError("denied")
+os.open = refuse
+t0 = time.monotonic()
+try:
+    with ns["post_lock"](pathlib.Path(sys.argv[2]), wait_s=0.6, stale_s=60.0):
+        print("ENTERED")
+except ns["PostLockTimeout"]:
+    print("TIMEOUT %.1f" % (time.monotonic() - t0))
+"""
+
+
+def case_unmakeable(script):
+    """P7: a lock that can neither be created (the open is refused) nor found (no such file) is refused at its deadline, not retried for ever."""
+    root = Path(tempfile.mkdtemp(prefix="z564_", dir=str(TEMP)))
+    try:
+        (root / "post_letter.py").write_text(script, encoding="utf-8")
+        try:
+            r = subprocess.run([sys.executable, "-c", LOCK_DRIVER, str(root / "post_letter.py"), str(root / "absent.lock")], capture_output=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return False, "no answer in 20 s: the wait looped past its deadline"
+        out = r.stdout.decode("utf-8", "replace").strip()
+        secs = float(out.split()[1]) if out.startswith("TIMEOUT") else -1.0
+        return (r.returncode == 0 and out.startswith("TIMEOUT") and secs < 5.0), "exit %s; answer %r; %s" % (r.returncode, out, r.stderr.decode("utf-8", "replace").strip()[:80])
+    finally:
+        drop_tree(root)
+
+
 def mutate(text, old, new):
     return text.replace(old, new, 1) if text.count(old) == 1 else None
 
@@ -473,11 +536,16 @@ l_hdrs = mutate(fixed, "if h not in have]", "if False]")
 l_hard = mutate(fixed, '"reset", "-q", "--soft", "HEAD~1"', '"reset", "-q", "--hard", "HEAD~1"')
 l_head = mutate(mutate(fixed, 'f"{ours}:MAILBOX.md"', '"HEAD:MAILBOX.md"') or "", 'f"{ours}^:MAILBOX.md"', '"HEAD~1:MAILBOX.md"')
 l_noours = mutate(fixed, "        if now != ours:\n", "        if False:\n")
+l_tail = mutate(fixed, "            MAILBOX.write_bytes(moved.stdout + foreign_tail)\n", "            MAILBOX.write_bytes(moved.stdout)\n")
+l_unstage = mutate(fixed, '        subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "HEAD", "--", "MAILBOX.md"], capture_output=True)\n', "")
+l_loop = mutate(fixed, '                if time.monotonic() >= deadline:\n                    raise PostLockTimeout(f"cannot create', '                if False:\n                    raise PostLockTimeout(f"cannot create')
 l_leak = mutate(fixed, "    finally:\n        try:\n            os.unlink(str(path))\n", "    finally:\n        try:\n            pass\n")
 CASES = (("P1 two posts started together land both letters", case_race), ("P2 a held lock refuses (exit 7) and is not removed", case_held),
          ("P3 a stale lock is taken over", case_stale), ("P4 a hand commit between the read and the commit is not overwritten, an unrelated edit survives", case_moved),
          ("P5a a clean post whose HEAD moved after it exits 0 and undoes nothing", case_late_clean),
-         ("P5b a lost letter with HEAD moved on exits 6 and resets nothing", case_late_lost))
+         ("P5b a lost letter with HEAD moved on exits 6 and resets nothing", case_late_lost),
+         ("P6 an undo carries another lane's uncommitted line through and leaves nothing staged", case_undo_tail),
+         ("P7 a lock that can be neither made nor found is refused at its deadline", case_unmakeable))
 SCRIPTS = (("fixed", fixed, False),
            ("MUTANT no lock (the Z-564 defect)", l_none, True),
            ("MUTANT stale locks never taken over", l_stale, True),
@@ -486,7 +554,10 @@ SCRIPTS = (("fixed", fixed, False),
            ("MUTANT the lock is never released", l_leak, True),
            ("MUTANT undo by reset --hard (m_undo_hard)", l_hard, True),
            ("MUTANT judge HEAD~1 against HEAD, not ours^ against ours", l_head, True),
-           ("MUTANT undo without asking whether HEAD is still ours", l_noours, True))
+           ("MUTANT undo without asking whether HEAD is still ours", l_noours, True),
+           ("MUTANT undo drops the other lane's tail (m_tail_dropped_on_undo)", l_tail, True),
+           ("MUTANT undo leaves MAILBOX.md staged (m_no_unstage)", l_unstage, True),
+           ("MUTANT the unmakeable lock loops past its deadline (m_lock_loop)", l_loop, True))
 jobs = []
 with ThreadPoolExecutor(max_workers=48) as pool:
     for sname, script, is_mutant in SCRIPTS:
@@ -506,7 +577,7 @@ for (sname, is_mutant), rows in by_script.items():
         detail = "red on " + ", ".join(c.split()[0] for c in red) if red else "every case stayed green: this mutant is alive"
     else:
         passed = all(ok for _, ok, _ in rows)
-        detail = "; ".join("%s: %s" % (c.split()[0], d) for c, ok, d in rows) if not passed else "P1 to P5b hold (%s)" % "; ".join(d[:60] for _, _, d in rows[:1])
+        detail = "; ".join("%s: %s" % (c.split()[0], d) for c, ok, d in rows) if not passed else "P1 to P7 hold (%s)" % "; ".join(d[:60] for _, _, d in rows[:1])
     print("[%s] Z-564 %-70s -- %s" % ("PASS" if passed else "FAIL", sname + (": the mutant is caught" if is_mutant else ": two posts, a held lock, a stale lock, a moved HEAD, an unrelated edit, a late commit"), detail))
     fails += 0 if passed else 1
     total += 1

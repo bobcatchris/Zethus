@@ -118,7 +118,12 @@ def post_lock(path: Path, wait_s: float | None = None, stale_s: float | None = N
             try:
                 age = time.time() - os.path.getmtime(str(path))
             except OSError:
-                continue                              # it went away between the two calls: take it
+                # it went away between the two calls: take it. A path that can be neither created nor found (a permission or a
+                # device error) would loop here for ever, so the deadline is judged on this branch too
+                if time.monotonic() >= deadline:
+                    raise PostLockTimeout(f"cannot create {path} and it does not exist (waited {wait_s:.0f} s); try again in a moment")
+                time.sleep(0.05)
+                continue
             if age > stale_s:
                 try:
                     os.unlink(str(path))
