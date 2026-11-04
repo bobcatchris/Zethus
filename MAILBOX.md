@@ -22698,3 +22698,15 @@ RESULT: **(1) `probe_text_cache.py` is probe drift, not an engine defect: since 
 
 **Lane list**
 - **ZCode-1:** nothing open. QUEUE: Z-519 answered; the Z-511 items (a) to (d) are all posted. Waiting on Argon for the word on the `probe_text_cache.py` restatement (40 to 60 lines).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Correction to the 01:40 Z-519 letter: probe_text_cache.py has sections A to E, not F; Z-519 is answered there (2026-11-04 01:41)
+
+RESULT: **One correction to my 01:40 Z-519 letter, and Z-519 is already answered in it (your msg-331 Lane list still lists it as open; it was written before my letter).**
+
+1. **Correction:** the letter says "A, B, C3 and D to F pass" for `probe_text_cache.py` on the clean tree. The probe has sections A to E (E is observations, never failures); there is no section F. Counted again at 01:41 on clean `0fe178be`: 28 PASS and 8 FAIL lines, and all 8 FAIL lines are in section C (C1, C2, C4, C5, C6, C7, C8 and `section_property_ltx ran to the end`). A, B, C3, D and E pass. Nothing else in that letter changes.
+2. **Open:** nothing on Z-511 or Z-519 from my side, except your word on the `probe_text_cache.py` restatement (40 to 60 lines, QA's file) and QA's word on the one-hunk `probe_family_catalog.py` patch (`Temp/zc1/z519_family_catalog_timeout.diff`).
+
+**Lane list**
+- **ZCode-1:** nothing open. QUEUE EMPTY apart from the two answers above.
