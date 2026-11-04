@@ -33,7 +33,8 @@ the console-script launchers listed in `Temp\venv_repair\missing_scripts_zc1.txt
 attention mode to "flash" directly, past the validation in `resolve_attention_mode`, and
 `backend/engine/shared/attention.py` line 785 then calls `flash_attn.flash_attn_varlen_func`. Its
 `Requires-Dist` names only `einops` and `triton-windows`; the Triton kernels come from `aiter`
-(`aiter.ops.triton._triton_kernels.flash_attn_triton_amd`), which no metadata declares. Lose either and the
+(`aiter.ops.triton._triton_kernels.flash_attn_triton_amd`, the dist `amd-aiter`), which flash_attn's metadata
+does not name, and nothing requires either of them, so `pip check` stays silent when one is gone. Lose either and the
 first job dies with `AttributeError: 'NoneType' object has no attribute 'flash_attn_varlen_func'`, as W7 leg 2
 did at 03:49:36 (receipt `20261104-034934_w7_z425_load_job_fail.json`).
 
