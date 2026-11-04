@@ -3024,7 +3024,10 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
 
     staging = _tempfile.mkdtemp(prefix="z343_encode_")
     work = Path(staging)
-    request = {"family": family, "prompt": prompt, "negative": negative}
+    # the user's Settings choice (1, 2 or 4; null while the split default decides) is process-local to this
+    # worker, so it has to travel in the request or the child encodes under the default whatever was chosen
+    request = {"family": family, "prompt": prompt, "negative": negative,
+               "memory_profile": config.memory_profile_override()}
     try:
         result = _child.run_child(
             request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],

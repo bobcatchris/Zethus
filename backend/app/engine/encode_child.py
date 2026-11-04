@@ -422,6 +422,23 @@ def _mb(value) -> str:
     return "n/a" if value is None else f"{float(value):.1f} MB"
 
 
+def apply_request_profile(request: dict) -> int | None:
+    """Give the child the memory profile the user chose in Settings, if they chose one.
+
+    The choice lives in ``config`` of the worker process (``config.set_memory_profile``), and a child
+    is a fresh interpreter: without this it always rebuilt the encoder under the family's split
+    default (video: Profile 4) whatever the Settings drawer said, so the one stage that runs before
+    every new prompt ignored a choice the text beside the chip promises for "every later job". The
+    parent sends the override (or null while the split default decides); a null changes nothing, so
+    an unchosen profile behaves exactly as before. Returns the profile applied, or None."""
+    chosen = request.get("memory_profile")
+    if not chosen:
+        return None
+    from .. import config
+    config.set_memory_profile(int(chosen))      # raises ValueError for anything but 1, 2 or 4: a named failure
+    return int(chosen)
+
+
 def child_main(argv: list[str]) -> int:
     """The child: encode, sample, write the result. Runs only inside the spawned process."""
     if len(argv) < 2:
@@ -429,6 +446,7 @@ def child_main(argv: list[str]) -> int:
         return 2
     request = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
     result_path = Path(request["result_path"])
+    apply_request_profile(request)
     from . import engine_bridge
 
     sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
