@@ -1434,6 +1434,7 @@ class PipelineCache:
         if self.key == key and self.handle is not None:
             return self.handle
         self.release()
+        release_warm_encoders()                 # a pipeline brings its own text encoder: never two of them in one worker
         prepare_environment()
         import torch
         note = load_note or (lambda _msg: None)
@@ -2949,9 +2950,10 @@ def stack_text_states(raw) -> tuple:
     return stacked, mask
 
 
-def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
-    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
-    import gc                                                       # noqa: PLC0415
+def _build_text_only_encoder(family: str, note=None):
+    """Build the family's text encoder on its own (no DiT, no VAE) and hand it to the memory manager.
+
+    Returns ``(encoder, offload, encoder_load_ms)``; the caller owns the encoder and releases it."""
     import torch                                                    # noqa: PLC0415
     from pathlib import Path                                        # noqa: PLC0415
 
@@ -2976,15 +2978,33 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
         torch.set_default_device(previous_device)
     encoder.eval().requires_grad_(False)
     offload = _profile_pipe({"text_encoder": encoder}, None)
-    encoder_load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
+    return encoder, offload, round((time.perf_counter() - load_started) * 1000.0, 1)
 
+
+def _encode_raw_states(encoder, prompt: str, negative: str, family: str, encoder_load_ms: float) -> dict:
+    """Run a built encoder over the prompt (and the negative, when there is one) and shape what the staging writes."""
+    import torch                                                    # noqa: PLC0415
+
+    with torch.no_grad():
+        positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
+        negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
+                         if negative else (None, None))
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    return {"text_hidden_states": positive, "text_attention_mask": mask,
+            "negative_text_hidden_states": negative_pair[0],
+            "negative_text_attention_mask": negative_pair[1],
+            "prompt": prompt, "negative_prompt": negative, "family": family,
+            "encoder_load_ms": encoder_load_ms}
+
+
+def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
+    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
+    import torch                                                    # noqa: PLC0415
+
+    encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
     try:
-        with torch.no_grad():
-            positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
-            negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
-                             if negative else (None, None))
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
+        return _encode_raw_states(encoder, prompt, negative, family, encoder_load_ms)
     finally:
         try:
             offload.release()
@@ -2995,11 +3015,182 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    return {"text_hidden_states": positive, "text_attention_mask": mask,
-            "negative_text_hidden_states": negative_pair[0],
-            "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family,
-            "encoder_load_ms": encoder_load_ms}
+
+# ---------------------------------------------------------------------------
+# The warm text encoder (CUDA only; on by default on Linux, `ZETHUS_WARM_ENCODER=0` turns it off): a cold text encode on a
+# worker with no resident pipeline keeps its encoder between jobs instead of building it again in a child process
+# ---------------------------------------------------------------------------
+# The child exists because the HIP runtime keeps the segments it committed for an encoder until the process exits
+# (Z-343, `rocm_pacing.py:296-302`). The CUDA runtime does not: the memory manager's release and the allocator's
+# `empty_cache` return the card. So on a CUDA worker the encoder can stay in the worker's host memory (Gemma 4 int8 is
+# 12 GiB there) and a new prompt costs its forward pass (about 2 s) instead of a process start, the imports, the weight
+# read and the forward (8.6 to 10.3 s measured on the 5070 Ti cell, `docs/NVIDIA_LINUX_CELL.md` section 2.5).
+#
+# What it costs, and the three things that bound it: the host memory of the encoder (so it is only kept while the host
+# has room: `ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB`, default 16, and a host that has less uses the child as before);
+# the time it is kept (`ZETHUS_WARM_ENCODER_IDLE_S`, default 900 s, 0 = until the process ends or a pipeline loads); and
+# the card, which gets everything but the CUDA context back after every encode (`unload_all` + `empty_cache`). A resident
+# pipeline loading in the same worker releases it first (`PipelineCache.ensure`), so the encoder never exists twice.
+_WARM_ENCODERS: dict[str, dict] = {}
+_WARM_LOCK = threading.RLock()
+WARM_ENCODER_IDLE_S_DEFAULT = 900.0
+WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT = 16.0
+
+
+def warm_encoder_wanted() -> bool:
+    """On by default on a Linux CUDA worker; ``ZETHUS_WARM_ENCODER=0`` turns it off, ``=1`` asks for it on another host OS.
+
+    It is never taken on a HIP runtime or without a CUDA device, whatever the variable says."""
+    setting = os.environ.get("ZETHUS_WARM_ENCODER", "").strip().lower()
+    if setting in ("0", "off", "false", "no"):
+        return False
+    if setting not in ("1", "on", "true", "yes") and not sys.platform.startswith("linux"):
+        return False                                                # the default is Linux's; elsewhere it has to be asked for
+    try:
+        import torch                                                # noqa: PLC0415
+    except ImportError:
+        return False
+    return bool(torch.cuda.is_available()) and not getattr(torch.version, "hip", None)
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _host_available_gib() -> float | None:
+    """MemAvailable from /proc/meminfo in GiB; None where the host does not say (the brake then does not apply)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024.0 * 1024.0)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def warm_encoder_state() -> dict:
+    """What is warm right now (for the job's notes and the probes): family -> profile, encodes served and seconds idle."""
+    with _WARM_LOCK:
+        return {family: {"profile": entry["profile"], "encodes": entry["encodes"],
+                         "idle_s": round(time.monotonic() - entry["last_used"], 1), "busy": entry["busy"]}
+                for family, entry in _WARM_ENCODERS.items()}
+
+
+def release_warm_encoders(*, only_idle: bool = False) -> int:
+    """Drop the warm encoders (the memory manager's hold, the host weights, the allocator's cache). Returns how many went.
+
+    A busy entry is never dropped from under its encode. ``only_idle`` is the timer's call: it also leaves an entry
+    alone that was used again after the timer was set."""
+    gone = []
+    with _WARM_LOCK:
+        for family, entry in list(_WARM_ENCODERS.items()):
+            if entry["busy"]:
+                continue
+            if only_idle and entry["idle_limit"] > 0 and time.monotonic() - entry["last_used"] < entry["idle_limit"] - 0.5:
+                continue
+            gone.append(_WARM_ENCODERS.pop(family))
+    for entry in gone:
+        timer = entry.get("timer")
+        if timer is not None:
+            timer.cancel()
+        try:
+            entry["offload"].release()
+        except Exception:
+            pass
+        entry["encoder"] = None
+    if gone:
+        gc.collect()
+        try:
+            import torch                                            # noqa: PLC0415
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
+    return len(gone)
+
+
+def _arm_warm_timer(entry: dict) -> None:
+    """(Re)start the idle timer of an entry; a limit of 0 or less means no timer."""
+    timer = entry.get("timer")
+    if timer is not None:
+        timer.cancel()
+        entry["timer"] = None
+    limit = entry["idle_limit"]
+    if limit <= 0:
+        return
+    timer = threading.Timer(limit, release_warm_encoders, kwargs={"only_idle": True})
+    timer.daemon = True
+    entry["timer"] = timer
+    timer.start()
+
+
+def _encode_text_warm(family: str, prompt: str, negative: str, note=None) -> dict | None:
+    """The cold text encode on a warm encoder: build it once, keep it, encode every prompt on it.
+
+    Returns the same dict as ``_encode_text_only``, or None when the host has less than the floor of memory available and
+    the encoder is not already kept (the caller then takes the child). The card is handed back after every encode."""
+    import torch                                                    # noqa: PLC0415
+
+    note = note or (lambda _message: None)
+    spec = FAMILY_SPECS[family]
+    config.set_profile_for_kind(spec.get("kind", "video"))
+    profile = config.MEMORY_PROFILE
+    with _WARM_LOCK:
+        entry = _WARM_ENCODERS.get(family)
+        if entry is not None and entry["busy"]:
+            return None                                             # a second encode at once: the caller takes the child
+    if entry is not None and entry["profile"] != profile:
+        note(f"{family}: the memory profile changed ({entry['profile']} -> {profile}); the warm text encoder is built again")
+        release_warm_encoders()
+        entry = None
+    encoder_load_ms = 0.0
+    if entry is None:
+        release_warm_encoders()                                     # one warm encoder at a time: another family's goes first
+        floor = _env_float("ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB", WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT)
+        available = _host_available_gib()
+        if available is not None and available < floor:
+            note(f"{family}: host memory {available:.1f} GiB available is under the {floor:.1f} GiB the warm text encoder needs; "
+                 "this encode takes the child")
+            return None
+        encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
+        entry = {"encoder": encoder, "offload": offload, "profile": profile, "encodes": 0, "busy": False,
+                 "last_used": time.monotonic(), "timer": None,
+                 "idle_limit": _env_float("ZETHUS_WARM_ENCODER_IDLE_S", WARM_ENCODER_IDLE_S_DEFAULT)}
+        with _WARM_LOCK:
+            _WARM_ENCODERS[family] = entry
+    else:
+        note(f"{family}: warm text encoder (encode {entry['encodes'] + 1}, idle {time.monotonic() - entry['last_used']:.0f} s)")
+    timer = entry.get("timer")
+    if timer is not None:
+        timer.cancel()                                              # no release while this encode runs
+        entry["timer"] = None
+    entry["busy"] = True
+    try:
+        result = _encode_raw_states(entry["encoder"], prompt, negative, family, encoder_load_ms)
+        entry["encodes"] += 1
+    except BaseException:
+        entry["busy"] = False
+        release_warm_encoders()                                      # an encoder that failed mid-pass is not kept
+        raise
+    finally:
+        # the card goes back to the job that follows: the manager's blocks first, then the allocator's cache
+        try:
+            unload = getattr(entry["offload"], "unload_all", None)
+            if unload is not None:
+                unload()
+        except Exception:
+            pass
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    entry["busy"] = False
+    entry["last_used"] = time.monotonic()
+    _arm_warm_timer(entry)
+    return result
 
 
 from . import encode_child as encode_child          # noqa: E402  (torch-free; Z-343's child side)
@@ -3069,6 +3260,15 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
         # consequence: an in-process release, a counter that did not move, 3,543 MB held after a new
         # prompt. The child dies and returns the commit. There is no in-process fallback: one would
         # recreate the residue and make the acceptance unmeasurable.
+        #
+        # The one exception is a CUDA worker that takes a warm encoder (the default on Linux, ZETHUS_WARM_ENCODER=0 refuses
+        # it): the CUDA runtime gives its memory back without the process ending, so the encoder stays in this worker
+        # between jobs and a new prompt costs its forward pass. A host short of memory, or an encode already running,
+        # takes the child.
+        if warm_encoder_wanted():
+            warm = _encode_text_warm(family, prompt, negative, note)
+            if warm is not None:
+                return warm
         return _encode_text_via_child(family, prompt, negative, note, job_id=job.get("job_id"))
 
     handle = cache.ensure(family, note)
