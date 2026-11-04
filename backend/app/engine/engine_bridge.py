@@ -3697,7 +3697,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         _reading = None
     bank_plan["desktop_adapter_mb"] = _reading.get("adapter_mb") if _reading else None
     bank_plan["desktop_own_mb"] = _reading.get("own_mb") if _reading else None
+    # Z-547 (b): the pids the figure subtracted, so the W8 poller can recompute adapter minus those rows offline.
+    bank_plan["desktop_own_pids"] = list(_reading.get("own_pids") or []) if _reading else []
     bank_plan["desktop_holders"] = [dict(h) for h in (_reading.get("holders") or [])] if _reading else []
+    # rows larger than the adapter row (dwm): they are not in its sum, so they are named apart and never counted as
+    # holders of the figure.
+    bank_plan["desktop_rows_over_adapter"] = [dict(h) for h in (_reading.get("rows_over_adapter") or [])] if _reading else []
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
@@ -3715,7 +3720,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # Z-547: the two worker stamps ride on the RESULT, so a receipt can tell a cold plan from a warm one without
         # arithmetic on a 48 s first step. `worker_started_at` is this process's start; the flag counts bank plans.
         result["worker_started_at"] = _WORKER_STARTED_AT
-        result["job_is_first_since_worker_start"] = _first_job_since_worker_start()
+        result["job_is_first_since_worker_start"] = job_is_first
     if decision.mode == "hybrid":
         components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
         if any(component in ("video_vae", "audio_vae") for component in components):

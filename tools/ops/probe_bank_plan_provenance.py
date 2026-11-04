@@ -72,34 +72,195 @@ def stage_runs_probe(ci_source: str) -> bool:
     return False
 
 
-def stage_answers(ci_source: str, stand_in: Path) -> dict:
-    """What `_check_bank_plan_provenance_probe` of the given ci_check text answers for each stand-in tree."""
+def stage_answers(ci_source: str, stand_in: Path, host_is_windows: bool = True) -> dict:
+    """What `_check_bank_plan_provenance_probe` of the given ci_check text answers for each stand-in tree. The host
+    is passed in rather than read, so the SKIP branch can be exercised on a Windows host (where it is unreachable)."""
     module = types.ModuleType("ci_check_under_test")
     module.__file__ = str(HERE / "ci_check.py")
     exec(compile(ci_source, "ci_check.py", "exec"), module.__dict__)              # noqa: S102 - this repo's own text, possibly edited by a mutant
     answers = {}
-    for kind in ("missing", "red", "green", "quiet", "hang"):
+    for kind in ("missing", "red", "green", "quiet", "skip", "hang"):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             answers[kind] = bool(module._check_bank_plan_provenance_probe(
-                root=stand_in / kind, timeout_s=2 if kind == "hang" else 20))
+                root=stand_in / kind, timeout_s=2 if kind == "hang" else 20, host_is_windows=host_is_windows))
         if kind == "missing":
             answers["missing_named"] = "probe file missing" in out.getvalue()
         if kind == "quiet":
             answers["quiet_named"] = "no GREEN summary" in out.getvalue()
-    return {key: answers[key] for key in ("missing", "missing_named", "red", "green", "quiet", "quiet_named", "hang")}
+    return {key: answers[key] for key in ("missing", "missing_named", "red", "green", "quiet", "quiet_named", "skip", "hang")}
 
 
 def answers_expected() -> dict:
     """A missing probe fails and says so; red fails; a probe that runs NO check (exit 0, no summary) fails and says
-    so; a hung one fails; only a GREEN summary passes."""
+    so; a SKIP fails ON WINDOWS (a skip here would be a lie; off Windows the stage accepts it); a hung one fails;
+    only a GREEN summary passes."""
     return {"missing": False, "missing_named": True, "red": False, "green": True,
-            "quiet": False, "quiet_named": True, "hang": False}
+            "quiet": False, "quiet_named": True, "skip": False, "hang": False}
+
+
+def off_windows_expected() -> dict:
+    """The same answers on a host that is not Windows: only `skip` changes, to a pass."""
+    return {**answers_expected(), "skip": True}
+
+
+def section_d(results_check) -> None:
+    """Z-547 (d), Argon msg-354 item 4: drive the REAL `engine_bridge.dispatch_generate` over the mock core and read
+    the plan's fields and the result's two stamps. The second version restated the dispatch in a helper, so four
+    edits of the real dispatch lines left the probe at 22 of 22 - the check tested a copy. This one runs the real
+    function, with the stub counter feeding `rocm_pacing` (not `_bank_desktop_mb`, which is the seam Z-555's probe
+    patches), and each of those four edits must turn it red."""
+    import json
+    import os as _os
+    import subprocess as _sub
+    import tempfile
+
+    from app import config
+    from app.engine import encode_child, engine_bridge, rocm_pacing
+    from app.engine.ipc import mock_core, routing
+
+    family, model_id = "ltx25_distilled", "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
+    hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+    card_cap_mb = 20_876
+    base_bytes = 2615097754          # the adapter row
+    own_bytes = 104857600            # our two rows
+    dwm_bytes = 6130212864           # larger than the adapter row: a row over the adapter, never a holder
+
+    _os.environ.setdefault("TEMP", str(ROOT / "Temp"))
+    scratch = Path(tempfile.mkdtemp(prefix="z547d_", dir=str(_os.environ.get("TEMP") or ROOT / "Temp")))
+    manifest = scratch / "routes.json"
+    manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
+                                    "routes": [{"family": family, "capability_cell": "windows+gfx1100",
+                                                "qualification": "e2e_verified", "mode": "hybrid",
+                                                "hybrid_components": ["text_encoder"],
+                                                "reason": "Z-547 probe fixture"}],
+                                    "diagnostic_routes": []}), encoding="utf-8")
+    _os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
+    _os.environ.setdefault("ZETHUS_CORE_PIPE_BASE", f"zethus-z547-{_os.getpid()}")
+
+    class _Out:
+        pass
+
+    def counter_stdout() -> str:
+        return (f"{base_bytes} {own_bytes} "
+                f"{dwm_bytes}:{dwm_bytes},8765:654311424,111:260308992")
+
+    real_run = _sub.run
+    original_pinned, original_cap = config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB
+    real_dispatch = engine_bridge.dispatch_generate
+    # the hybrid pre-stage spawns the real text-encode child, which needs the worker's own torch entry: a warm job
+    # has the encoder resident and runs no child, so the stub returns the components and stages nothing (Z-555's
+    # probe does the same, for the same reason).
+    real_prestage = engine_bridge.hybrid_prestage
+
+    def _prestage(job, *, emit, **_kwargs):
+        return {"hybrid_components": ["text_encoder"], "staging": {"dir": str(scratch)}}
+
+    # D6/D7 come FIRST: they are source-and-guard facts and must not depend on the dispatch below succeeding (a
+    # dispatch that raises would otherwise hide the very edit that broke it).
+    # D6: `since` is only observable through a stash older than the plan; a direct test of the guard is deterministic.
+    saved_stash = rocm_pacing._LAST_READING
+    try:
+        rocm_pacing._LAST_READING = {"mb": 1.0, "adapter_mb": 2.0, "own_mb": 1.0, "own_pids": [],
+                                     "holders": [], "rows_over_adapter": [], "at": 100.0}
+        fresh_answer = rocm_pacing.last_desktop_reading(since=50.0)
+        stale_answer = rocm_pacing.last_desktop_reading(since=200.0)
+    finally:
+        rocm_pacing._LAST_READING = saved_stash
+    results_check("D6. the stash honours `since`: a reading older than the plan reads as no reading",
+                  fresh_answer is not None and stale_answer is None,
+                  f"fresh {fresh_answer is not None}, stale {stale_answer is None}")
+
+    # D7: the dispatch must take its start BEFORE the read it guards, and ask the stash with it. The anchor is the
+    # `_bank_desktop_reading` CALL, not the stash lookup: a start taken between them is still before the lookup in the
+    # text, and would leave every plan reading an earlier job's stash.
+    dispatch_src = inspect.getsource(engine_bridge._dispatch_generate)
+    asks_with_since = "last_desktop_reading(since=plan_started_at)" in dispatch_src
+    try:
+        start_before_read = (dispatch_src.index("plan_started_at = time.monotonic()")
+                             < dispatch_src.index("_bank_desktop_reading(family"))
+    except ValueError:
+        start_before_read = False
+    results_check("D7. the dispatch takes its start before the read, and asks the stash with it",
+                  asks_with_since and start_before_read,
+                  f"asks with since {asks_with_since}, start taken before the read {start_before_read}")
+
+
+    try:
+        # the only stub: the PowerShell round trip. Everything downstream is the real code path.
+        out = _Out()
+        out.stdout = counter_stdout()
+        out.returncode = 0
+        out.stderr = ""
+        _sub.run = lambda *a, **k: out
+        engine_bridge.hybrid_prestage = _prestage
+        config.NATIVE_RESIDENT_BUDGET_PINNED = False
+        config.VRAM_DEDICATED_CAP_MB = card_cap_mb
+        routing.reset_core_caps_cache()
+        from app.engine.ipc import protocol as P
+        mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(),
+                                        capabilities={f"model.{family}": "e2e_verified"}, steps=2, step_seconds=0.02)
+        mock.start()
+        import time as _t
+        _t.sleep(0.3)
+        try:
+            engine_bridge._BANK_PLANS_MADE = 0
+            job = {"job_id": f"z547d-{_os.getpid()}", "model_id": model_id, "prompt": "p",
+                   "frames": 25, "resolution": "832x512", "seed": 1, "steps": 2}
+            res = real_dispatch(job, emit=lambda e: None, hardware=hardware)
+            plan = (res or {}).get("bank_plan") or {}
+            results_check("D1. the REAL dispatch_generate writes the plan's provenance fields",
+                          plan.get("desktop_adapter_mb") is not None
+                          and plan.get("desktop_own_mb") is not None
+                          and bool(plan.get("desktop_own_pids"))
+                          and abs(plan["desktop_mb"] + plan["desktop_own_mb"] - plan["desktop_adapter_mb"]) <= 0.2,
+                          f"adapter {plan.get('desktop_adapter_mb')} own {plan.get('desktop_own_mb')} "
+                          f"mb {plan.get('desktop_mb')} pids {plan.get('desktop_own_pids')}")
+            holders = plan.get("desktop_holders") or []
+            over = plan.get("desktop_rows_over_adapter") or []
+            results_check("D2. the real plan puts a row larger than the adapter in rows_over_adapter, never in holders",
+                          all(h["mb"] <= (plan.get("desktop_adapter_mb") or 0) for h in holders)
+                          and any(abs(r["mb"] - round(dwm_bytes / 1048576.0, 1)) < 0.2 for r in over),
+                          f"holders {[h['mb'] for h in holders]} over {[r['mb'] for r in over]}")
+            results_check("D3. the real result carries worker_started_at and a True first-job flag on the first job",
+                          isinstance((res or {}).get("worker_started_at"), str)
+                          and (res or {}).get("job_is_first_since_worker_start") is True,
+                          f"{ (res or {}).get('worker_started_at')!r} "
+                          f"{(res or {}).get('job_is_first_since_worker_start')}")
+            res2 = real_dispatch({**job, "job_id": job["job_id"] + "-2"}, emit=lambda e: None, hardware=hardware)
+            results_check("D4. a second dispatch of the same warm worker reports the flag False",
+                          (res2 or {}).get("job_is_first_since_worker_start") is False,
+                          f"{(res2 or {}).get('job_is_first_since_worker_start')}")
+            bridge_src = inspect.getsource(engine_bridge)
+            counted_here = "job_is_first = _first_job_since_worker_start()" in bridge_src
+            results_check("D5. the first-job flag is counted where the plan is made, before the core runs",
+                          counted_here and bridge_src.count("job_is_first = _first_job_since_worker_start()") == 1,
+                          f"counted before the core: {counted_here}")
+        finally:
+            try:
+                mock.stop()
+            except Exception:                                   # noqa: BLE001
+                pass
+    except Exception as exc:                                    # noqa: BLE001 - a probe reports, it does not crash
+        results_check("D. the probe drove the REAL dispatch_generate over the mock core", False,
+                      f"{type(exc).__name__}: {exc}")
+    finally:
+        _sub.run = real_run
+        engine_bridge.hybrid_prestage = real_prestage
+        config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
+        rocm_pacing._LAST_READING = None
 
 
 def main() -> int:
     from app import config
     from app.engine import encode_child, engine_bridge, rocm_pacing
+
+    # The bank's desktop reading exists on Windows only: elsewhere `desktop_reading()` answers the empty dict by
+    # design and leaves NO stash, so F5's `stashed["at"]` would raise TypeError and a crash would be read as a red
+    # probe. Z-555's probe skips for the same reason; this one must too, or stage 15 fails on any non-Windows runner.
+    if os.name != "nt":
+        print("[SKIP] the bank's desktop reading exists on Windows only (_bank_desktop_mb returns None elsewhere)")
+        return 0
 
     # F1 the worker stamp
     stamp = getattr(engine_bridge, "_WORKER_STARTED_AT", None)
@@ -130,7 +291,7 @@ def main() -> int:
     # F4 the arithmetic a reader may do, and the fact that holders are not a share. Driven through the real read
     # with a stubbed counter, so the property is tested deterministically rather than against whatever the desktop
     # happens to hold at CI time; a live read is reported beside it when the host has counters.
-    def f4_probe(src_stdout: str = "2615097754 104857600 2494.1 TOPS 4321:5827.6,8765:624.0,111:248.3"
+    def f4_probe(src_stdout: str = "2615097754 104857600 6130212864:6130212864,8765:654311424,111:260308992"
                  ) -> tuple[bool, str]:
         import subprocess
         real_run = subprocess.run
@@ -147,24 +308,55 @@ def main() -> int:
             subprocess.run = real_run
         mb, ad, own = got.get("mb"), got.get("adapter_mb"), got.get("own_mb")
         arithmetic = mb is not None and ad is not None and own is not None and abs(mb + own - ad) <= 0.2
-        biggest = max((h["mb"] for h in got.get("holders") or []), default=0.0)
-        # the holders are raw rows: the largest one may EXCEED the figure, which is exactly why a reader must not
-        # subtract them. 5827.6 > the ~1200 MiB figure on the stub above is the case Argon measured live.
-        not_a_share = biggest > mb if mb is not None else False
-        return (arithmetic and not_a_share, f"mb {mb} + own {own} = adapter {ad}; largest holder {biggest:.1f}")
+        # Z-547 (b): a holder is a row NO LARGER than the adapter row, and a larger row (dwm) is named apart in
+        # rows_over_adapter instead - it is not in the adapter's sum at all, so carrying it as a holder would always
+        # take the first slot and tell a reader nothing.
+        holders = got.get("holders") or []
+        over = got.get("rows_over_adapter") or []
+        all_within = all(h["mb"] <= (ad or 0) for h in holders)
+        dwm_in_over = any(abs(r["mb"] - round(6130212864 / 1048576.0, 1)) < 0.2 for r in over)
+        capped = len(holders) <= 3
+        return (arithmetic and all_within and dwm_in_over and capped,
+                f"mb {mb} + own {own} = adapter {ad}; holders {[h['mb'] for h in holders]} "
+                f"over {[r['mb'] for r in over]}")
 
-    check("F4. mb + own_mb == adapter_mb, and the holders are raw rows that exceed the figure (never a share)", *f4_probe())
+    check("F4. mb + own_mb == adapter_mb; holders are rows no larger than the adapter, and dwm is named apart in rows_over_adapter", *f4_probe())
 
     # F5 the stash, fresh and stale. `since` is taken from the stash ITSELF, because the stash is whatever read ran
     # most recently (F4 above makes one), and `desktop_reading` stamps `at` BEFORE its ~2.4 s counter round trip - so a
     # `since` derived from an earlier local read can sit behind the stashed one and ask the wrong question.
+    # A stash that was NEVER filled is a real answer, not a crash: the zero-adapter host leaves none by design (F8),
+    # and reading `["at"]` off that None raised TypeError until this check was added.
     stashed = rocm_pacing.last_desktop_reading()
-    latest = stashed["at"]
-    fresh = rocm_pacing.last_desktop_reading(since=latest - 1.0)
-    stale = rocm_pacing.last_desktop_reading(since=latest + 1.0)
-    check("F5. last_desktop_reading honours `since`: a stash older than it reads as no reading",
-          fresh is not None and fresh.get("at") == latest and stale is None,
-          f"fresh {fresh is not None}, stale {stale is not None}, at {latest:.2f}")
+    empty_is_an_answer = True
+    detail_empty = "n/a"
+    if stashed is None:
+        detail_empty = "no stash at all: an answer, and no check below reads it"
+    else:
+        latest = stashed["at"]
+        fresh = rocm_pacing.last_desktop_reading(since=latest - 1.0)
+        stale = rocm_pacing.last_desktop_reading(since=latest + 1.0)
+        empty_is_an_answer = fresh is not None and fresh.get("at") == latest and stale is None
+        detail_empty = f"fresh {fresh is not None}, stale {stale is not None}, at {latest:.2f}"
+    check("F5. last_desktop_reading honours `since`, and an unfilled stash reads as no reading rather than a crash",
+          empty_is_an_answer, detail_empty)
+
+    # F5b NO STASH: the exact state a zero-adapter read leaves. Two things are true and both are checked: the
+    # unprefilled stash answers None, and a bare `["at"]` off it raises (which is why F5 must guard, and why a host
+    # that cannot fill the stash would crash a probe that does not).
+    saved_for_f5b = rocm_pacing._LAST_READING
+    try:
+        rocm_pacing._LAST_READING = None
+        got_none = rocm_pacing.last_desktop_reading()
+        raised = None
+        try:
+            _ = got_none["at"]                      # the UNGUARDED shape: what F5 did before it was fixed
+        except Exception as exc:                    # noqa: BLE001
+            raised = type(exc).__name__
+    finally:
+        rocm_pacing._LAST_READING = saved_for_f5b
+    check("F5b. an unfilled stash answers None, and reading a key off it raises (so F5's guard is load-bearing)",
+          got_none is None and raised is not None, f"stash {got_none!r}, unguarded access raised {raised}")
 
     # F6 the plan's three fields, driven through the PRODUCTION path. This is the check v1 lacked: it inspected the
     # dispatch's source text, so it passed while `desktop_reading()` was never called in production and every plan
@@ -173,7 +365,7 @@ def main() -> int:
     import subprocess
 
     class _Counter:
-        stdout = "2615097754 104857600 2494.1 TOPS 4321:5827.6,8765:624.0,111:248.3"
+        stdout = "2615097754 104857600 6130212864:6130212864,8765:654311424,111:260308992"
 
     real_run, real_core, real_pinned = subprocess.run, rocm_pacing.core_pid, config.NATIVE_RESIDENT_BUDGET_PINNED
     saved = rocm_pacing._LAST_READING
@@ -187,7 +379,9 @@ def main() -> int:
         return {"desktop_mb": mb,
                 "desktop_adapter_mb": reading.get("adapter_mb") if reading else None,
                 "desktop_own_mb": reading.get("own_mb") if reading else None,
-                "desktop_holders": [dict(h) for h in (reading.get("holders") or [])] if reading else []}
+                "desktop_own_pids": list(reading.get("own_pids") or []) if reading else [],
+                "desktop_holders": [dict(h) for h in (reading.get("holders") or [])] if reading else [],
+                "desktop_rows_over_adapter": [dict(h) for h in (reading.get("rows_over_adapter") or [])] if reading else []}
 
     try:
         subprocess.run = lambda *a, **k: _Counter()
@@ -202,10 +396,12 @@ def main() -> int:
     sums = (fields["desktop_mb"] is not None and fields["desktop_own_mb"] is not None
             and fields["desktop_adapter_mb"] is not None
             and abs(fields["desktop_mb"] + fields["desktop_own_mb"] - fields["desktop_adapter_mb"]) <= 0.2)
-    check("F6. the PRODUCTION read fills the stash, so the plan carries adapter, own and holders (v1: all empty)",
-          sums and len(fields["desktop_holders"]) == 3,
+    check("F6. the PRODUCTION read fills the stash, so the plan carries adapter, own, pids and holders (v1: all empty)",
+          sums and len(fields["desktop_holders"]) == 2 and len(fields["desktop_rows_over_adapter"]) == 1
+          and bool(fields["desktop_own_pids"]),
           f"mb {fields['desktop_mb']} adapter {fields['desktop_adapter_mb']} own {fields['desktop_own_mb']} "
-          f"holders {len(fields['desktop_holders'])}")
+          f"pids {fields['desktop_own_pids']} holders {len(fields['desktop_holders'])} "
+          f"over {len(fields['desktop_rows_over_adapter'])}")
 
     # F6b a stale stash: the plan writes an EMPTY answer, not the previous job's rows
     stale_fields = None
@@ -238,7 +434,7 @@ def main() -> int:
         real_run = subprocess.run
 
         class _Out:
-            stdout = "0 0 0 TOPS 4321:500.0,8765:400.0"   # an adapter that answered nothing, beside two live rows
+            stdout = "0 0 524288000:524288000,8765:419430400"   # an adapter that answered nothing, beside two live rows
 
         try:
             subprocess.run = lambda *a, **k: _Out()
@@ -312,7 +508,7 @@ def main() -> int:
         import subprocess
 
         class _Counter:
-            stdout = "2615097754 104857600 2494.1 TOPS 4321:5827.6"
+            stdout = "2615097754 104857600 6130212864:6130212864"
 
         real_run, real_pinned, saved = subprocess.run, config.NATIVE_RESIDENT_BUDGET_PINNED, rocm_pacing._LAST_READING
         try:
@@ -371,16 +567,86 @@ def main() -> int:
              "red": "import sys\nprint('probe_bank_plan_provenance: 16 passed, 0 failed - GREEN')\nsys.exit(1)\n",
              "green": "print('probe_bank_plan_provenance: 16 passed, 0 failed - GREEN')\n",
              "quiet": "print('nothing to do')\n",
+             # a SKIP: honest off Windows, a LIE on Windows, where this probe is running. It must fail here.
+             # Double-quoted on purpose: an apostrophe inside a single-quoted literal is a SyntaxError, which exits 1
+             # and would make this stand-in indistinguishable from a red probe (it did, until W2b caught it).
+             "skip": 'print("[SKIP] the bank desktop reading exists on Windows only")\n',
              "hang": "import time\ntime.sleep(60)\n"}
+
+    # (a) the figure must survive every shape the counter text can take; (e) the child peak only when it is a number.
+    # These are cheap, deterministic and do not need the mock core.
+    import subprocess as _sp
+    _real_run = _sp.run
+
+    class _Txt:
+        pass
+
+    def _figure_for(text: str):
+        o = _Txt()
+        o.stdout, o.stderr, o.returncode = text, "", 0
+        _sp.run = lambda *a, **k: o
+        try:
+            saved = rocm_pacing._LAST_READING
+            return rocm_pacing.desktop_reading()
+        finally:
+            _sp.run = _real_run
+            rocm_pacing._LAST_READING = saved
+
+    _saved_core = rocm_pacing.core_pid
+    rocm_pacing.core_pid = lambda: None
+    try:
+        _a_us = _figure_for("2615097754 104857600 6130212864:6130212864,8765:654311424")
+        _a_comma = _figure_for("2615097754 104857600 2494,1:xxx")     # a comma decimal in the extras
+        _a_garbage = _figure_for("2615097754 104857600 zz qq")        # garbage after the two numbers
+        _a_old = _figure_for("2615097754 104857600")                  # the old two-token shape
+    finally:
+        rocm_pacing.core_pid = _saved_core
+    _figures = {r["mb"] for r in (_a_us, _a_comma, _a_garbage, _a_old)}
+    check("E1. the plan's figure is the same for en-US text, a comma decimal in the extras, garbage extras and the old two-token shape",
+          _figures == {2394.0}, f"figures {sorted(_figures)}")
+
+    _no_num = encode_child.fold_into_vram({"vram_dedicated_mb": 10.0},
+                                          {"peak_shared_process_mb": 301.6, "samples": 4})
+    _with_num = encode_child.fold_into_vram({"vram_dedicated_mb": 10.0},
+                                            {"peak_dedicated_mb": 3284.0, "peak_shared_process_mb": 301.6, "samples": 4})
+    check("E2. child_peak_dedicated_mb is absent when the spill carries no such number, and present when it does",
+          "child_peak_dedicated_mb" not in _no_num and _with_num.get("child_peak_dedicated_mb") == 3284.0,
+          f"absent {('child_peak_dedicated_mb' not in _no_num)}, present {_with_num.get('child_peak_dedicated_mb')}")
     for kind, body in kinds.items():
         ops = stand_in / kind / "tools" / "ops"
         ops.mkdir(parents=True)
         if body is not None:
             (ops / "probe_bank_plan_provenance.py").write_text(body, encoding="utf-8")
 
+    # A stand-in that does not even parse exits 1, which is indistinguishable from a red probe and makes every check
+    # built on it pass for the wrong reason. Each one is compiled, and the skip one is run, before it is used.
+    parse_ok = []
+    for kind, body in kinds.items():
+        if body is None:
+            continue
+        try:
+            compile(body, f"stand_in_{kind}", "exec")
+            parse_ok.append(kind)
+        except SyntaxError:
+            pass
+    skip_run = subprocess.run([sys.executable, str(stand_in / "skip" / "tools" / "ops" / "probe_bank_plan_provenance.py")],
+                              capture_output=True, text=True, timeout=20)
+    check("W0. every stand-in probe compiles, and the SKIP one really prints [SKIP] (a broken stand-in would look red)",
+          len(parse_ok) == len([k for k, b in kinds.items() if b is not None])
+          and skip_run.returncode == 0 and "[SKIP]" in skip_run.stdout,
+          f"parsed {sorted(parse_ok)}; skip exit {skip_run.returncode}, out {skip_run.stdout.strip()[:40]!r}")
+
     answers = stage_answers(ci_source, stand_in)
-    check("W2. the stage's check fails a missing probe (and names it), a red one, a SILENT one that runs no check, and a hung one; passes only a GREEN summary",
+    check("W2. the stage's check fails a missing probe (and names it), a red one, a SILENT one, a SKIP on Windows, and a hung one; passes only a GREEN summary",
           answers == answers_expected(), str(answers))
+
+    # W2b: the same SKIP stand-in on a host that is NOT Windows must PASS - the reading does not exist there, so
+    # there is nothing to judge and a skip is the honest answer. This is the branch that cannot be reached on this
+    # host, which is why the host is a parameter.
+    off_windows = stage_answers(ci_source, stand_in, host_is_windows=False)
+    check("W2b. the same SKIP passes on a non-Windows host (the reading does not exist there)",
+          off_windows.get("skip") is True and answers.get("skip") is False,
+          f"off-Windows skip {off_windows.get('skip')} vs on-Windows {answers.get('skip')}")
 
     for name, old, new in (
             ("W3 MUTANT: the missing-file test removed", "    if not probe.is_file():\n", "    if False:\n"),
@@ -389,16 +655,36 @@ def main() -> int:
              '        log(f"probe_bank_plan_provenance.py: exceeded {timeout_s} s and was killed", ok=False)\n        return False\n',
              "        return True\n"),
             ("W6 MUTANT: a silent probe accepted (the GREEN summary not required)",
-             '    if summary is None or "GREEN" not in summary:\n', "    if False:\n")):
+             '    if summary is None or "GREEN" not in summary:\n', "    if False:\n"),
+            # W7: the exemption's LOAD-BEARING half is `skipped is not None`, not the host test (the probe skips
+            # iff non-Windows, so `not windows` is true exactly when a skip line exists - mutating it changes no
+            # reachable answer, which is why the earlier W7 could not fail). Widen the exemption to accept ANY probe
+            # off Windows and the red, silent and hung stand-ins all pass: that is the silent-green this stage exists
+            # to prevent, and it is what W7 now proves is caught.
+            ("W7 MUTANT: the SKIP exemption widened to accept any probe off Windows",
+             "    if not windows and skipped is not None:\n", "    if not windows:\n")):
         head, marker, body = ci_source.partition("def _check_bank_plan_provenance_probe(")   # applied inside this function only
         seen = body.count(old) if marker and old in body else 0
         mutated = head + marker + body.replace(old, new, 1) if seen else ci_source
+        # W7 can only bite off Windows (the host clause is unreachable here), so it is judged against that baseline;
+        # every other mutant is judged against this host's own answers.
+        off_windows = name.startswith("W7")
+        baseline = off_windows_expected() if off_windows else answers_expected()
         try:
-            wrong = stage_answers(mutated, stand_in) if seen else {}
+            wrong = stage_answers(mutated, stand_in, host_is_windows=not off_windows) if seen else {}
         except Exception as exc:                                              # noqa: BLE001
             wrong = {"error": f"{type(exc).__name__}: {exc}"}
-        check(f"{name}: turns W2 red", bool(seen) and wrong != answers_expected(),
+        check(f"{name}: turns W2 red", bool(seen) and wrong != baseline,
               f"answers {wrong}" if seen else "mutant text not found")
+
+    # section D (Z-547 d): the REAL dispatch, over the mock core. This is the check the second version lacked.
+    def _dcheck(name: str, ok: bool, detail: str = "") -> bool:
+        return check(name, ok, detail)
+
+    try:
+        section_d(_dcheck)
+    except Exception as exc:                                    # noqa: BLE001 - a probe reports, it does not crash
+        check("D. the probe drove the REAL dispatch_generate over the mock core", False, f"{type(exc).__name__}: {exc}")
 
     failed = [r for r in results if not r["pass"]]
     print()

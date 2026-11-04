@@ -270,10 +270,11 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
         folded["child_peak_single_judged_mb"] = round(float(single), 1)
     peak = raw
     folded["vram_dedicated_mb"] = round(max(float(event.get("vram_dedicated_mb") or 0.0), dedicated), 1)
-    # Z-547: the child's OWN dedicated peak, unmerged. vram_dedicated_mb is a max over the worker's readings and
-    # the child's, so the two cannot be told apart after the fold; this keeps the child's figure by itself, which is
-    # what a plan that reads the counter just after the child exits needs in order to explain its own number.
-    folded["child_peak_dedicated_mb"] = round(dedicated, 1)
+    # Z-547 (e): only when the spill CARRIES a dedicated number. A spill block with none would otherwise pin 0.0,
+    # which reads as a measured child peak of zero; `child_peak_single_judged_mb` beside it is absent in that case
+    # and says so, and this key follows the same rule.
+    if isinstance(spill.get("peak_dedicated_mb"), (int, float)):
+        folded["child_peak_dedicated_mb"] = round(float(spill["peak_dedicated_mb"]), 1)
     folded["child_spill_mb"] = round(peak, 1)
     folded["child_spill_samples"] = samples
     folded["child_spill_source"] = spill.get("source") or "text-encode child"

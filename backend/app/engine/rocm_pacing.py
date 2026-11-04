@@ -351,14 +351,18 @@ last_core_query_pid = None
 # together (gpu_lease.adapter_dedicated_mb, Z-336); this process's and the core's own rows are taken off it, so what is left is what is not ours: the compositor, the browser,
 # whatever else holds the card. One PowerShell round trip (about 1.5 s), run once per native job of a family that has a demand curve. Single backslashes in the counter
 # paths and no variable named `$pid` (see _SHARED_QUERY).
-_TOP_HOLDERS = 3        # Z-547: how many processes the one query reports beside the figure (no second round trip)
+_TOP_HOLDERS = 5        # Z-547: how many processes the one query reports beside the figure (no second round trip)
+_HOLDER_KEEP = 3        # Z-547 (b): how many of them a plan carries, after the rows over the adapter are set aside
+# Z-547 (a): every number crosses this boundary as an INTEGER of BYTES and no MiB is formatted here, so no decimal
+# separator is ever the PowerShell side's to choose. `-f` prints a decimal comma under a comma locale, which made the
+# extra tokens able to destroy the plan's figure; `[math]::Round` is gone with them and the MiB are computed in Python.
 _DESKTOP_QUERY = (
     r"$a = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; "
     r"$p = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
     r"$o = $p | Where-Object { $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
     r"$t = $p | Sort-Object -Property CookedValue -Descending | Select-Object -First __TOP__ | "
-    r"ForEach-Object { '{0}:{1}' -f ($_.InstanceName -replace '^pid_(\d+)_.*$', '$1'), [math]::Round($_.CookedValue / 1MB, 1) }; "
-    r"'{0} {1} {2} TOPS {3}' -f ($a.Sum + 0), ($o.Sum + 0), ([math]::Round($a.Sum / 1MB, 1)), ($t -join ',')"
+    r"ForEach-Object { '{0}:{1}' -f ($_.InstanceName -replace '^pid_(\d+)_.*$', '$1'), [long]$_.CookedValue }; "
+    r"'{0} {1} {2}' -f [long]($a.Sum + 0), [long]($o.Sum + 0), ($t -join ',')"
 )
 
 
@@ -388,16 +392,22 @@ def desktop_reading() -> dict:
         mb          the figure `desktop_dedicated_mb` returns: adapter minus our rows         (the plan uses this)
         adapter_mb  the adapter's own row, every process together                            Z-547 (b)
         own_mb      our rows (this process + the core), what `mb` already took off            Z-547 (b)
-        holders     the top `_TOP_HOLDERS` RAW PROCESS rows, largest first - NOT a share:
-                    they do not sum to `mb`, and a reader must not subtract them from it
+        own_pids    the pids those rows were taken for (the W8 poller recomputes offline)      Z-547 (b)
+        holders     up to `_HOLDER_KEEP` RAW PROCESS rows no larger than the adapter row;
+                    they are still rows, NOT a share: they do not sum to `mb`
+        rows_over_adapter  the rows LARGER than the adapter row (dwm): not in its sum at all  Z-547 (b)
         at          `time.monotonic()` when the read was made, so a caller can reject a stale stash
+
+    Every number crosses the PowerShell boundary as an integer of BYTES; the MiB are computed here, so a comma
+    decimal separator cannot reach the figure (Z-547 a, Argon msg-354).
 
     `mb + own_mb == adapter_mb` is the only arithmetic a reader may do. Measured on this machine the process
     rows sum to three times the adapter row (Windows books a shared surface once per process), so a holder can be
     LARGER than the figure beside it; that is why the two are named apart.
     """
     if os.name != "nt":
-        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": time.monotonic()}
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
+                "rows_over_adapter": [], "at": time.monotonic()}
     pids = [os.getpid()]
     core = core_pid()
     if core is not None:
@@ -405,32 +415,48 @@ def desktop_reading() -> dict:
     query = (_DESKTOP_QUERY.replace("__PIDS__", "|".join(str(p) for p in pids))
                           .replace("__TOP__", str(_TOP_HOLDERS)))
     at = time.monotonic()
+    # Z-547 (a): the FIGURE is parsed from the first two tokens in a `try` of its own, exactly as the old body did,
+    # and nothing that follows can reach it. The extras get a second `try` with defaults, so a malformed, absent or
+    # locale-mangled extra costs the extras and never the plan's number.
     try:
         import subprocess
         out = subprocess.run(["powershell", "-NoProfile", "-Command", query],
                              capture_output=True, text=True, timeout=15)
         tokens = out.stdout.split()
         adapter_bytes, own_bytes = float(tokens[0]), float(tokens[1])
-        adapter_mb = float(tokens[2]) if len(tokens) > 2 else round(adapter_bytes / 1048576, 1)
-        tops = tokens[4] if len(tokens) > 4 and tokens[3] == "TOPS" else ""
     except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
         _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
-        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": at}
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
+                "rows_over_adapter": [], "at": at}
     if adapter_bytes <= 0:
         # the adapter counter answered nothing: no reading, and NO holders - a receipt with holders beside no
         # figure is the silent-zero failure Z-333 names.
-        return {"mb": None, "adapter_mb": None, "own_mb": None, "holders": [], "at": at}
-    holders = []
-    for row in (tops or "").split(","):
-        pid_s, _, mb_s = row.partition(":")
-        try:
-            holders.append({"pid": int(pid_s), "mb": float(mb_s)})
-        except (TypeError, ValueError):
-            continue                                            # a malformed row is skipped, never guessed at
-    reading = {"mb": round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1),
+        return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
+                "rows_over_adapter": [], "at": at}
+    mb = round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1)
+    # the extras, and only the extras, are at risk from here. There is no separate adapter-MiB token: the adapter
+    # row IS adapter_bytes, so the MiB are computed here and no separator can cross the boundary. tokens[2] is the
+    # row list; the old two-token shape has none.
+    adapter_mb = adapter_bytes / 1048576.0
+    rows: list[dict] = []
+    try:
+        for row in (tokens[2] if len(tokens) > 2 else "").split(","):
+            pid_s, _, bytes_s = row.partition(":")
+            rows.append({"pid": int(pid_s), "mb": round(float(bytes_s) / 1048576.0, 1)})
+    except Exception:                                           # noqa: BLE001 - a malformed row list costs the rows
+        rows = []
+    # Z-547 (b): a row larger than the adapter row is NOT a holder of the figure - dwm's 5,846 MiB row is not in the
+    # adapter's sum at all (Argon, msg-354 item 4, from Z-558: adapter minus every other row is a flat 334.5 MiB), so
+    # it would otherwise always take the first slot and tell a reader nothing. Those rows are named apart, not lost.
+    holders, over = [], []
+    for row in rows:
+        (over if row["mb"] > adapter_mb else holders).append(row)
+    reading = {"mb": mb,
                "adapter_mb": round(adapter_mb, 1),
                "own_mb": round(own_bytes / 1048576, 1),
-               "holders": holders,
+               "own_pids": list(pids),                          # the pids this read subtracted (Z-547 b, for the W8 poller)
+               "holders": holders[:_HOLDER_KEEP],
+               "rows_over_adapter": over,
                "at": at}
     global _LAST_READING
     _LAST_READING = reading                                     # a NEW dict per read: nothing aliases a previous one

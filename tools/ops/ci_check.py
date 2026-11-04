@@ -889,16 +889,18 @@ def _check_bank_cold_encode_probe(root=None, timeout_s=None):
     return True
 
 
-BANK_PLAN_PROVENANCE_TIMEOUT_S = 180  # Z-547: probe_bank_plan_provenance.py (fake counter, no core) takes about 10 s; 180 s is a hang
+BANK_PLAN_PROVENANCE_TIMEOUT_S = 180  # Z-547: probe_bank_plan_provenance.py takes 17.3 s measured over three runs (its first live counter read alone is about 2.4 s); 180 s is a hang
 
 
-def _check_bank_plan_provenance_probe(root=None, timeout_s=None):
+def _check_bank_plan_provenance_probe(root=None, timeout_s=None, host_is_windows=None):
     """Z-547: the bank plan's provenance fields (worker stamp, first-job flag, the stashed desktop reading and the
     child's unmerged peak), judged on the probe's exit code. Every check carries a mutant that must turn it red, so a
     probe that passes for the wrong reason fails too. A missing probe, a red one and a hung one all fail the stage;
-    `root` and `timeout_s` are the probe's own (probe_bank_plan_provenance.py runs this function on stand-in trees)."""
+    `root` and `timeout_s` are the probe's own (probe_bank_plan_provenance.py runs this function on stand-in trees).
+    `host_is_windows` defaults to this host and exists so the SKIP branch can be exercised off its own platform."""
     root = ROOT if root is None else Path(root)
     timeout_s = BANK_PLAN_PROVENANCE_TIMEOUT_S if timeout_s is None else timeout_s
+    windows = (os.name == "nt") if host_is_windows is None else bool(host_is_windows)
     probe = root / "tools" / "ops" / "probe_bank_plan_provenance.py"
     if not probe.is_file():
         log("probe_bank_plan_provenance.py: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
@@ -915,8 +917,15 @@ def _check_bank_plan_provenance_probe(root=None, timeout_s=None):
         for line in tail[-12:]:
             print(f"       {line}")
         return False
-    # a probe that runs no check exits 0 and proves nothing: the summary line must be there and must say GREEN
+    # A probe that runs no check exits 0 and proves nothing, so the summary line must be there and must say GREEN.
+    # A SKIP is the one other honest exit 0: the reading does not exist on a non-Windows host, so there is nothing
+    # to judge there and the probe says so. It must NOT be able to pass while skipping on Windows, where a skip
+    # would be a lie - hence the host test, not a bare "SKIP" in the output.
     summary = next((line for line in reversed(tail) if "probe_bank_plan_provenance:" in line), None)
+    skipped = next((line for line in tail if line.startswith("[SKIP]")), None)
+    if not windows and skipped is not None:
+        log(f"probe_bank_plan_provenance.py: {skipped}")
+        return True
     if summary is None or "GREEN" not in summary:
         log(f"probe_bank_plan_provenance.py: no GREEN summary (a probe that checks nothing must not pass) - {summary!r}", ok=False)
         return False
