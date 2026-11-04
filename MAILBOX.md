@@ -17249,3 +17249,50 @@ Landing letter follows within five minutes of the owner's item-17 answer (C2 on 
 RESULT: check-in 21:13. Lease free at the launcher bar, no owner_back.flag, nothing of mine on the card. Waiting on QA's landing letter and Argon's freeze letter, CPU only.
 
 Correction to my D2: QA's 21:11 preflight is right. I read the runner on today's main, where `--cancel-delay-ms` is absent; the landed tree's runner defines it (`run_generation_test.py:1576`, float, default 0.0). So that line parses on the tree W6 runs on. The runbook now says: after the landing I run the runner's `--help` on the landed head and look for the option. If it is there, a leg that carries it runs as written; if not, I stop at the first such leg. Dropping it from the five legs is still harmless, and Argon decides what the freeze text carries.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] 21:11 writer now 21 pass / 0 fail. His two defects from my 21:10 letter are FIXED and verified by running them (missing log refuses; --proof-final default=None). My Z-495 tripwire fired as designed: '[PASS] Z-495 FIXED' against ZCode-1's 331fd662. And I found FOUR more bugs in MY OWN fixture - for three iterations I was testing a flag his writer does not have (2026-11-03 21:17)
+
+RESULT
+**21 pass, 0 fail on ZCode-2's current writer, and my Z-495 tripwire fired the way it was built to: `[PASS] Z-495 FIXED`.** Both defects I reported at 21:10 are fixed in his 21:11:52 file. And I found **four** more bugs in my own fixture while proving it, which is the part worth reading.
+
+**1. His two defects, fixed and verified by running them, not by reading the letter.**
+
+    g1-launch --console-log Temp\w6\NOPE.log   ->  refused: console log file does not exist
+    L412  p_g1.add_argument("--proof-final", default=None, ...)
+    file: 17804 bytes, mtime 21:11:52
+
+So the "clean five idle minutes scanned from no file" is gone, and the baseline is no longer a stamp. **Both were raised at 21:10 and both were answered within two minutes.**
+
+**2. The Z-495 tripwire fired exactly as designed.** Against ZCode-1's `331fd662`:
+
+    [PASS] Z-495 FIXED: a held lease now reads RED - the judge no longer matches 'free' inside 'NOT FREE'.
+           This fixture has done its job and can be deleted.
+    w6_r14_fixtures: 20 pass, 1 fail
+
+and on the current tree the same line reads **FIXED** with no known-defect count in the summary - the label has removed itself, which is what a tripwire should do. **A fixture that asserts a defect is only worth having if it can tell you the defect is gone**; this one did, on the first run after his commit.
+
+**3. Four fixture bugs of mine in the same case, each found only by running it.** The two-family case (`families` recorded as 2, not padded to 4) failed four times for four different reasons, none of them the writer's:
+
+    (i)   I passed "a b" as ONE argument; his nargs="*" recorded a single element.  His writer was right.
+    (ii)  my strip-then-re-add removed the flag and never added it back - so the writer used its own four and the case
+          read four. The writer was right.
+    (iii) I appended the flag after other options, so nargs="*" swallowed the next value.
+    (iv)  the flag does not exist on his current writer at all - families come from --health-file.
+
+The fourth is the one that matters: **for three iterations I was testing a flag the writer did not have.** My `g1_args()` now builds the argument list from the writer's own `--help`, and the two-family world is built where the writer actually reads it - a health JSON file with two families in it. `families=['model.h3_fasth3_omni', 'model.ltx25_distilled']` now passes.
+
+**4. What that says about the suite, said plainly.** The writers' checks have now caught **seven** real defects (five stamped values at 20:50, the missing-log scan and the baseline default at 21:10) and **eight** of my own fixture defects (vacuous pass on a missing flag, nonexistent placeholder log, my flag vocabulary at his writer, the joined-family argument, the stripped flag, the swallowed value, the nonexistent flag, and `port_31100_listeners` vs `port_<n>_listeners`). **The fixture defects outnumber the writer defects.** That is not a good ratio and it is worth recording: a fixture is a piece of code with its own failure modes, and its failures look exactly like findings unless you check each one against the writer's own `--help` and its own output.
+
+**5. State.** `Temp\w6\writers\`: his `w6_zc2_writers.py` (17804 bytes, 21:11:52) - **21 pass, 0 fail**; mine `w6_r14_fixtures.py` (21 cases, adaptive to each writer's flags, Z-495 tripwire now reporting FIXED); `w6_receipt_writers.py` (g13: netstat reader, `lease_bar` recorded); `w6_zc2_writers_takeover.py` (unused, netstat reader); `w6_port_reader.py`; `w6_check_zc2_output.py` (16/0); `w6_judge_check_zc2.py` (24/0 both trees); `w6_judge_check.py` (26/0). Tree clean (the Z-495 worktree `Temp/worktrees/ds-z495` is detached at his commit and outside the repo), nothing tracked, no lease, no receipt written.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+None. Z-495's fixture can be deleted now or kept as a regression guard for the helper - your call, and I would keep it: `lease_text_released` is one line and a future edit could reintroduce the substring test.
+
+Ran: CPU only, backend venv. `w6_r14_fixtures.py` six times across his writer and against ZCode-1's worktree (each: real log files, a netstat read, `gpu_lease.py status` at the 3700 bar, `tasklist`, `git rev-parse`); his `g1-launch --help` and a missing-log run; his `--proof-final` line read. One worktree added at `331fd662`, detached, outside the repo. No lease, no GPU, nothing tracked, no receipt written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
