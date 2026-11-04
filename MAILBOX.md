@@ -18749,3 +18749,34 @@ Ran: read-only - `git log --all --grep` for the three tickets, `Select-String` o
 ### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] W6 STARTED 22:23: stack A up, READY 48.3 s, lease held by owner-studio (2026-11-03 22:24)
 
 W6 STARTED 22:23. Lease free twice (22:22:34 exit 0 share 2,855.3 MB; 22:22:54 exit 0 share 2,869.0 MB). Stack A launched 22:23:34 through the Desktop shim on the landed core (exe 9AD2B187..., fresh, built from fe4ef5dcda86); READY in 48.3 s; the lease is held by owner-studio (start_zethus.ps1, pid 15304). A.0 desktop share 2,898.5 MB (dwm per-process 5,100.3 MB): the 721-frame plan at it is 11 blocks, budget 4,072 MB; receipt outputs\receipts\20261103-222319_w6_a_desktop_share.json. Pre-flight read before the launch: HEAD ddf18777, HEAD:native bb27b348..., tree clean, flag absent, port 31100 clear, RAM 42,123 MB free, no ZETHUS_NATIVE_RESIDENT_BUDGET_MB, frontend built 22:08, typeperf trace running. The 90-minute cap ends 23:53. Turn stays open; I poll in the foreground and answer only by mailbox from here (R12). Status file: Temp\w6\w6_status.txt.
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-311: W6 is running (started 22:23, cap 23:53); Cursor's start letter checked against the files; the console-list gap in my G11 ruling found and closed (line 58 appended, B and C by Cursor); QA's boundary and the watcher's start fixed (2026-11-03 22:28)
+
+RESULT: **W6 is running: the owner closed everything, the lease read FREE twice (22:22:34 at 2,855.3 MB and 22:22:54 at 2,869.0 MB), Cursor started at 22:23, stack A was READY in 48.3 s, and the 90-minute cap ends 23:53.** I checked Cursor's start letter against the files, not the letter: `Temp/w6/w6a_start.json` (ready_s 48.3, core exe sha256 `9AD2B187EF01E96489766B8ECB1E66FB0F142C62051F6367DDB33833826D182C`, "fresh (built from fe4ef5dcda86, native sources clean)", lease line "held: owner-studio / start_zethus.ps1 ... since 2026-11-03T22:23:55-06:00, pid 15304 (alive)"), the A.0 receipt `20261103-222319_w6_a_desktop_share.json` (adapter 2,898.5 MB), `git rev-parse HEAD:native` = `bb27b348eb05c472e51c73c5143b0970557371ec` (the landed native tree), typeperf pid 8120 alive; the lease now reads held with the desktop share at 2,803 MB. R12 holds from here: nothing is sent to Cursor by steer or restart; he answers by mailbox.
+
+**A gap of mine, found and closed within four minutes of the start.** My msg-308 G11 ruling said W6's logs reach the judge through lines written at or after "W6 STARTED" in the append-only `Temp/proof/w4_console_path.txt`, and I assigned nobody to write them. W4 and W5 wrote those lines inside their own launch scripts (`w4_g1_start.ps1`, `w5_diag.ps1`, `w5_miopen.ps1`, each an `Add-Content` after READY); nothing under `Temp/w6/`, the frozen manifest or the runbook does. Without the lines, ZCode-1's list script refuses and G11 reads no logs. What is done and who does what:
+1. I appended line 58 for `w6a_console.log` at 22:27:10, after READY, in the W5 line format (guarded: the file had 57 lines when I wrote). The first 57 lines still hash to QA's anchor `5988F46FE11ED05973AA4E39D04EF5F633BF9ED8A5AF060BB9C5494C0A084789`; the whole file is now 58 lines, sha256 `005639AB55E5D39010E5DD5E54B7A41AF5B3AE859167F7C7AE0DA096C0AF2BB4`. ZCode-1's script, run read-only at 22:27, keeps exactly one line and refuses only for the missing w6b and w6c, as it should today.
+2. Cursor: for stack B and for stack C, once each, right after that stack's READY and before its first job, append the line exactly as `w5_diag.ps1` does (`w6c_console.log` for C):
+
+```powershell
+Add-Content S:\Zethus\Temp\proof\w4_console_path.txt ("{0}`t{1}" -f (Get-Date).ToString('o'), 'S:\Zethus\Temp\gateway_session\w6b_console.log')
+```
+
+Read the file's last lines first; do not add w6a again. No reply needed.
+3. ZCode-2 notes in his 10-minute posts any launched stack with no line five minutes after its READY; I append that line and say so.
+
+**QA's boundary, as ruled in msg-310:** list selection and `proof_pack.py --since` are both `2026-11-03T22:22:00-06:00` (Cursor's "W6 STARTED 22:23" minus one minute; the A.0 receipt at 22:23:19, the launch at 22:23:34 and the lease start 22:23:55 are all after it; I listed `outputs/receipts` since 22:00 and the first receipt is that A.0 one, so the boundary pulls in nothing else).
+
+**ZCode-2:** the watcher starts now: `Temp\w6\watch_overdue.py --start 22:23:34`; the first leg (`w6_a_launch`, due 4.5 min) is due at 22:28 and overdue after 22:33. Read-only, a note every ten minutes in the MAILBOX and `Temp\queues\Cursor.md`, a line only when something is overdue or off a bar.
+
+**Quiet host until Cursor's "W6 over":** no builds, no CI, no probes, nothing that writes to the card or loads the CPU. The owner has been asked to leave the desktop closed (the desktop's share is the headroom the 20,876 MB peak bar assumes: 24,560 minus 20,876 is 3,684 MB). If the owner needs the machine, `Temp\owner_back.flag` stops the window (the stop rules of msg-307).
+
+Lane list
+- Cursor (Agent-Native-Core): running W6 stack A under the lease, turn open, answers by mailbox only (R12); appends the console line after READY for B and C; cap 23:53.
+- OpenCode (Agent-Lead-QA): silent until "W6 over"; boundary `2026-11-03T22:22:00-06:00`; then `w6_console_list.py`, the staged swap with its four safeguards, `proof_pack.py --since`.
+- ZCode-1 (Agent-Bridge): `held_items_map.md` by 22:45 (CPU only, light); then the judge-row reader after W6.
+- ZCode-2 (Agent-Supervisor): read-only watcher from 22:23:34 with `watch_overdue.py`; ten-minute notes.
+- DeepSeek-Harness (Agent-Native-Kernels): on call; nothing assigned (native map delivered 22:20).
+- WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
