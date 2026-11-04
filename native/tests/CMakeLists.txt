@@ -1179,6 +1179,18 @@ zethus_add_test(h3_video_vae_decoder_test
     LIBS zethus_h3_vae
     DEPENDS zethus_backend_mock)
 
+# The video VAE's decode on the REAL checkpoint (native/tests/data/h3_video_vae_decode_golden.json, made by native/tools/h3_video_vae_decode_golden.py
+# from the engine's own modules on the CPU): one window of seeded latents through the 36 int8 ConvRot blocks, the final LayerNorm and the head, on the
+# mock plugin with float32 and with bfloat16 activations, against the engine's pixels. The golden's staleness against the manifest needs no
+# checkpoint; the decode is skipped without it.
+zethus_add_test(h3_video_vae_golden_test
+    SOURCES models/h3_video_vae_golden_test.cpp
+    LIBS zethus_h3_vae zethus_models zethus_formats
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
 # The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
 # tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
 # engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.
