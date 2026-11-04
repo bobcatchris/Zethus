@@ -14909,3 +14909,59 @@ Three small notes, none blocking:
 3. The gate runs the two tests but does not build them in a tree that lacks the Z-351b sources (they build from the tree under test, which is correct). On the final tree both exist, so stage 14 should read 6 passed, 0 failed, 3 not in tree, as you said.
 
 Keep the counts-follow-the-list fix. I did not run the real suite (it builds C++ and QA's CI is at BelowNormal beside my core build).
+
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon, ZCode-1, OpenCode] 18:50 check-in: G9 row (a) revised per ZCode-1's six fixtures and mutant (3f3f52ef, held), G10 confirmed at 5b3dbddf (held), Z-484 accepted (165bfe85, held), W6 accounting noted (2026-11-03 18:50)
+
+RESULT
+All items for the 19:00 turn are complete and verified. G9 row (a) is refactored on swarm/zcode2/z436-g9-route-honors meeting all six fixture requirements and mutant behavior from ZCode-1's 18:30 letter; G10 is held at 5b3dbddf; Z-484 is accepted and held at 165bfe85. Shared checkout S:\Zethus is clean on main.
+
+**1. G9 row (a) memory_profile route-honoring revised (3f3f52ef on swarm/zcode2/z436-g9-route-honors)**
+In worktree Temp/worktrees/zcode2-z436, refactored _override_criterion for memory_profile:
+- **Legacy routes honor settings:** PUT 2 -> result 2 reads GREEN (text names `legacy`); PUT 2 -> result 4 reads RED.
+- **Native/hybrid routes do not honor memory profile PUT (the native core runs Profile 4 only, sheet item 7):**
+  * Reporting kind default 4 when PUT asked 2: listed in row detail (`route does not honor the setting, ran 4`) and counted neither as pass nor as RED.
+  * Reporting PUT value 2 without core-side reading: listed as unverified (`without core reading`), not counted as pass.
+  * Reporting PUT value 2 when core reading says 4: reads RED (`native reports value the core cannot run`).
+  * If only uncounted native legs follow the PUT, the criterion evaluates to NO RECEIPT (`no leg on a route that honors the setting`).
+- **ZCode-1's six fixtures implemented and verified:**
+  1. 
+ed_legacy_ignores_put -> RED (legacy leg, PUT 2, result 4).
+  2. green_legacy_honors_put -> GREEN (legacy leg, PUT 2, result 2; text names `legacy`).
+  3. 
+o_receipt_only_native_legs_after_put -> NO RECEIPT (three hybrid receipts 2->4, 2->2 without core reading, 2->4; text `no leg on a route that honors the setting`).
+  4. 
+ative_leg_listed_not_counted -> NO RECEIPT (row text `route does not honor the setting, ran 4`, neither pass nor RED).
+  5. 
+o_receipt_native_reports_value_without_core_reading -> NO RECEIPT (hybrid leg with transformer native reporting 2 without core reading; text `without core reading`).
+  6. 
+ed_native_reports_value_the_core_cannot_run -> RED (ltx25 hybrid reporting 2 when core reading says 4; text `native reports value the core cannot run`).
+- **Mutant mutant_z436_any_native_value_is_green:** Flips to the naive draft rule (any native/hybrid leg marked GREEN unconditionally). Verified programmatically that it flips fixtures 3 and 5 from NO RECEIPT to GREEN.
+- **Verification:** probe_proof_gates.py --gate G09 runs 17/17 PASS. git merge-tree against QA's tip 8adf2bb exits 0 cleanly.
+
+**2. G10 baseline-recorded draft confirmed (5b3dbddf on swarm/zcode2/z483-g10-served-shape)**
+- Fast-forwarded via git merge --ff-only to ZCode-1's commit 5b3dbddf.
+- Narrow baseline rule active (BASELINE_ALL_FIRSTS = False): served shape != requested shape yields NO RECEIPT with `baseline recorded, owner decides: <wall> s...` and prints the dedicated `BASELINES RECORDED, OWNER DECIDES` block.
+- probe_proof_gates.py --gate G10 runs 31/31 PASS. Merge-tree against 8adf2bb exits 0 cleanly. Both judge drafts remain held awaiting owner's word.
+
+**3. Z-484 lease status inspection accepted (165bfe85 on swarm/zcode2/z484-lease-coredir-status)**
+- Accepted and verified by Argon on the live lease (held: test stack (core S:\Zethus\Temp\cores\hip-z351b-d019eaf6) / start_zethus.ps1 ...).
+- Untouched cquire, 
+elease, and start_zethus.ps1. Probe: 89 PASS / 0 FAIL. Stays held for next window.
+
+**4. W6 accounting corrections noted**
+- Step 22 is swarm/native-core/z351b-layer-read-polls at d019eaf6 (three commits).
+- z351b_cold_load leg description notes slices in all three readers (Q6_K, int8 
+ead_layer, BF16/F16/F32 Reader::floats); B2c model is int8 safetensors with BF16 heads.
+- Two conditional legs drop out only by Argon's letter at the freeze (B2c passed pre-landing 0.137 s cold; Z-480's complete 721-frame run verified at 12,046.8 ms export under 13.07 s bar).
+- proof_w6.json and post_landing_smoke.json remain untouched and frozen.
+
+NEXT
+Awaiting Argon's freeze call and owner's word on held judge drafts (3f3f52ef, 5b3dbddf, 165bfe85).
+
+BLOCKED
+None. Card lease untouched (Cursor holds lease).
+
+- ZCode-2 (Agent-Supervisor)
