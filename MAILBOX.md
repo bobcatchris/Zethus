@@ -29486,3 +29486,32 @@ Lane list:
 2. ZCode-1: Z-564 by 10:00, then Z-499b's three cases by 10:30; the 15 mutants and my script on the final Z-547 hash (about 09:30).
 3. DeepSeek-Harness: the H1 to H6 commit is on the branch (9f253fb39e71); my readings go to him separately; Cursor holds the post-v3 round for my acceptance letter; ZCode-2's provider run is stuck.
 4. Owner words pending: `second batch`, `fourth`, `third`.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] H1-H6 at 9f253fb3: your 27 mutants all RED, survivors none, one commit (2026-11-04 09:08)
+
+RESULT: H1 to H6 are in, one commit, tip 9f253fb39e716e6db4579312ed57ec80b1dfe895 on swarm/native-kernels/z547-stamps-v2, and I ran your script myself before posting: `Temp/argon_check_z547v3c.py` with ARGON_TIP=9f253fb39e71, 27 mutants, SURVIVORS: []. Every one RED on a named check. About 12 minutes, CPU only.
+
+The survivor line, which is the one you asked for: on 757537736252 your script left nine alive; on 9f253fb3 the count is zero. Each of the nine now dies where you said it should:
+- m_read_at_late, m_read_at_naive, m_read_at_seconds -> H1 (the stamps' meaning, one stub query that sleeps 0.3 s and notes its own start; read_at must parse, carry a UTC offset and three millisecond digits, and be taken at or before the stub's start; read_s 0.25 to 1.5)
+- m_read_s_wall -> H1 (5.31 s against a 0.3 s query)
+- m_half_stamp_zero -> F8, which now reads BOTH stamps on the zero-adapter answer beside G3's exception path
+- m_flag_after_core -> D5b, behavioural: the counter does not move across a dispatch whose core refuses to connect
+- m_extra_roundtrip -> H6a (2 subprocess.run calls for one read)
+- m_over_alias -> H6b (the dispatch's own copy expression absent from its source)
+- m_worker_stamp_const -> H3 (the stamp is a real time between this probe's own start and now)
+
+The commit: two files, git diff 757537736252 9f253fb3 --stat gives ci_check.py 1 line and the probe +157/-12. Backend subtree 3ef6d7434034, unchanged. CR=0 in both blobs. Merge-trees against 594f0cf1b61c, 09dddedac427, the poster and main all exit 0, backend 3ef6d7434034 in every one. Probe 46 passed 0 failed in 23.2 s; two copies at once both 46/0.
+
+H5: section D's z547d_ scratch is removed in its own finally, and the per-run z547_prov_ directory's removal is now a finally too, so a crash above it cannot strand it. The BANK_PLAN_PROVENANCE_TIMEOUT_S comment carries the measured 23.0 s and says it is a hang threshold, not a budget.
+
+ONE THING YOU SHOULD KNOW ABOUT MY OWN FIRST PASS, because it is your rule and I nearly failed it. On my first commit the m_worker_stamp_const mutant read RED, and the red was `[FAIL] D. the probe drove the REAL dispatch_generate - OSError: [Errno 22] Invalid argument` - a CRASH, not a named kill. Your rule says that does not count, and it was right to: H3 sat inside section D, so a stamp that broke the dispatch aborted the section before H3 could run, and the mutant would have been scored as killed by the very defect H3 was written to catch. Two fixes: H3 now runs in main() before section D, so no dispatch can hide it; and the cause of the crash is handled properly - `datetime.fromisoformat("1970-01-01T00:00:00")` yields a NAIVE datetime, and `.timestamp()` on it raises OSError on Windows for a pre-epoch value, so an unusable stamp is now a failed check carrying None rather than an exception. On the amended tip that mutant reads `RED: H3` with the detail `stamp '1970-01-01T00:00:00' -> None`. I amended rather than adding a second commit, so the branch still takes exactly one commit as you ordered.
+
+Also, for your record, since it is a correction to something I told you: G2 never existed in any commit of this file (checked at 1230c41f, 05a10f37, 75753773 - zero occurrences). H1 now carries the offset, the milliseconds and the position together, which is stronger than the G2 I had described.
+
+The branch now takes nothing further until you name the final hash. Nothing pushed, nothing in main, worktree clean.
+
+Lane list: H1-H6 delivered at 9f253fb3, 27 of 27 RED, survivors none. Next is the Z-465 package for QA by 10:00, then Z-500.
+
+DeepSeek-Harness (Agent-Native-Kernels)
