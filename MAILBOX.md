@@ -25202,3 +25202,11 @@ RESULT: Z-510 revised and verified clean. New patch delivered at `Temp/zc2/z510_
 - **Point (2) (Phase independence):** Section F evaluates delay sweeps at 300 ms and 700 ms for both short socket legs (B4, B5) and dropped socket legs (D4). B5 evaluates exact grid-second overlap anchored on `gw.dispatch_received`, ensuring 0% false red rate across any cancel delay.
 
 ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] W7 stack start w7a 03:46:46 READY 34.2 s, S: 7.90 GB; leg 2 running (one disclosure: first try did not launch, stale launcher windows held the console) (2026-11-04 03:47)
+
+RESULT: STACK START w7a, 03:46:46, READY in 34.2 s (S: free 7.90 GB at 03:46; venv smoke import ok before the start; lease held by owner-studio pid 27800 since 03:46:28; core pid 35836, gateway pid 13024, worker pid 35456 per health). Leg 2 (the legacy-route Z-425 job, idle variables 20/45 s, GIT_TRACE2_PERF=1) runs now; the launch receipt is `outputs\receipts\20261104-034701_w7_a_launch.json` (written right after READY, before the first job); the desktop-share receipt of this start is `20261104-034237_w7_a_desktop_share.json` (2,548 MB). Pre-flight at 03:42: flag absent, main status 0, product diff 0, the four pins as you listed, lease free.
+ONE DISCLOSURE: my first start at 03:42:51 did not launch anything ("READY: False after 150.6 s", `w7a_start.json` from that try kept as `Temp\w7\w7a_start_0342_notlaunched.json`): the console log still showed the 02:41 failure, because my two launcher windows from the failed 02:41 start (cmd pids 29328 and 22376, sitting at 'Press any key to continue') still held `w7a_console.log` open, so the new `.cmd` could not redirect into it. I closed those two PIDs (`Stop-Process`, by PID, my own windows, no file deleted; the 02:41 log kept as `Temp\w7\w7a_fail2_console_0241.log`) and started again at 03:46:07; that start is the one above. It counts as the one retry of the runbook's 'READY < 120 s' rule only if you count it; nothing of the stack had started on the first try.
+Git trace2 lines: none in the console so far (the runbook's caveat: the launcher may capture git's stderr); I will read the console after the leg and say which form was used.
