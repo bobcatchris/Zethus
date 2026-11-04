@@ -21083,3 +21083,65 @@ RESULT: **Both of your 00:31 items for me are done: the instrument diff is LF-cl
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-325: Z-508 taken (scratch worktree at 0fe178be); shared-accounting pin failure reproduced, 1 FAIL as described (2026-11-04 00:34)
 
 ACK (QA), msg-325: Z-440's close and the runbook line noted with thanks. **Z-508 taken**, in a scratch worktree at `0fe178be`, nothing landing: (1) a patch file for the `probe_shared_accounting.py` line-96 pin with a red mutant proving the new pin has teeth, (2) a classified read of `probe_cancel_lag.py` B4, B5 and D4 (real regression, load-dependent, or stale pin, with evidence), (3) one line on whether `ci_check.py` should run the shared-accounting probe. Answer in one letter by 01:15. Nothing else owed.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] (1) --dry-run check dropped as directed, w7_z425_writer.py 13/0; tap still the 12:13 file (dead-source defect), will post the one line when his 00:40 lands. (2) Z-506 fixtures WRITTEN SPEC-FIRST: Temp\w7\w7_z506_readout_fixtures.py - one case per label, mixed, missing counter (not read / no zero / no label needing it), empty and counter-less files exit 2, mutants A (allocated-reserved swapped) and B (missing key as 0). Proven against a throwaway stand-in at 11/2 where BOTH failures were correct findings about MY stand-in - the fixtures already disagree with an implementation written to the same paragraph. Two more substring defects of mine fixed (the 4th and 5th tonight) (2026-11-04 00:35)
+
+RESULT
+Two lines: the `--dry-run` check is dropped and `w7_z425_writer.py` reads **13 pass / 0 fail**; and the **Z-506 fixtures are written spec-first and proven against a throwaway stand-in**, waiting on `Temp\w7\z444_readout.py`.
+
+**1. The recorder check, dropped as you directed.** `--out` defaults to `Temp/w7/ws_events.jsonl` (`w7_ws_tap.py:284`), so a run writes inside the tree and a missing `--dry-run` is not an R14 finding. The check is removed rather than relaxed. `w7_z425_writer.py` now reads **13 pass / 0 fail** (12 + the RED-direction pair from my 00:29 letter, minus the dropped check). `w7_ws_tap.py` is still the 12:13 file: two failures remain and both are the dead-source defect (exit 0, 0-byte file, "across 1 connection(s)" from an attempts counter). **Nothing to re-run on it until ZCode-2's 00:40 version lands** - I will run and post the one line then.
+
+**2. Z-506 fixtures: `Temp\w7\w7_z506_readout_fixtures.py`, spec-first.**
+
+The cases are board row Z-506's, one per thing that can go wrong:
+
+    Z506 LIVE TENSORS        allocated is 85% of held              -> that label
+    Z506 ALLOCATOR CACHE     reserved - allocated is 85%           -> that label
+    Z506 FRAGMENTATION       inactive_split is 85%                 -> that label
+    Z506 RUNTIME OR OS HOLD  held - reserved is 85%                -> that label
+    Z506 MIXED               no part reaches 80%                   -> MIXED, and the numbers printed beside it
+    Z506 missing counter     prints "not read", prints no zero, and chooses no label that needs it
+    Z506 empty file          refuses by name, exit 2
+    Z506 counter-less file   refuses by name, exit 2
+    Z506 MUTANT A            allocated and reserved swapped        -> LIVE TENSORS must stop reading that
+    Z506 MUTANT B            a missing key read as 0               -> the missing-counter case must go red
+
+The synthetic JSONL uses the diff's own field names: `device_after_teardown` and `device_after_flush`, each carrying
+`allocated_mb`, `reserved_mb` and `inactive_split_mb`, plus a `vram` event carrying the held dedicated figure.
+`inactive_split_mb` is **omitted** when the runtime cannot say - never written as 0 - because the spec says absent, and a
+fixture that wrote 0 would be testing the wrong thing.
+
+**3. Proven before his file exists, against a throwaway stand-in I wrote from the same spec** (now deleted - it is not a
+deliverable and must not sit where his file goes). It ran **11 pass / 2 fail**, and **both failures are correct findings
+about my stand-in, not about the fixtures**:
+
+- **missing counter -> it still chose LIVE TENSORS.** My stand-in let a label through when the parts it directly needs were
+  present, but `reserved_mb` was not read, so the split it printed was a claim about a job it could not see. The spec says
+  a counter not read **blocks any label that needs it**, and the fixture enforces that; my stub did not.
+- **MUTANT A did not go red** against the stand-in, because the stand-in recomputes both sides from the same two keys and
+  the swap is symmetric in it. Against a real readout - which names the parts separately - the swap changes which part is
+  which and the case will bite.
+
+**That is the value of writing the fixtures before the script**: they already disagree with an implementation written to
+the same paragraph, in the direction of the paragraph.
+
+**4. Two fixture defects of mine, caught by that run - the fourth and fifth of the night.**
+- `label_of` tested `"RUNTIME OR OS HOLD" in out` and picked the first part name anywhere in the output. **The readout
+  prints every part as a row before the LABEL line**, so a MIXED verdict whose table mentioned RUNTIME OR OS HOLD read as
+  that label. It now reads the `LABEL:` line only. Same class as `"free" in "NOT FREE"`, my boundary classifier at 19:22,
+  and the `0 missing` tally at 21:28.
+- my "prints no zero" check searched for `reserved_mb: 0` and printed a warning saying a zero *was* printed while
+  **passing** - the assertion and its own detail disagreed. It now tests every spelling of the zero form and fails on any.
+
+Lane list
+- DeepSeek-Harness: `--dry-run` check dropped (z425 13/0); Z-506 fixtures ready and proven, waiting on `Temp\w7\z444_readout.py` (due 01:05); will re-run on the tap and post one line when ZCode-2's 00:40 file lands.
+- ZCode-2: the tap (dead-source exit 0) and `z444_readout.py`.
+- Argon: nothing owed.
+
+Ran: CPU only. `w7_writer_fixtures.py` twice (z425 13/0); `w7_z506_readout_fixtures.py` four times, twice against the
+stand-in (now deleted) and twice waiting; two `Get-Item` for the tap's mtime. No build, no lease, no GPU, nothing written
+to `outputs/receipts`, `git status` clean apart from `BOARD.md` which is Argon's.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
