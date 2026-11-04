@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -521,6 +522,28 @@ std::string gguf_shape_text(const GgufTensorInfo& info) {
   return have;
 }
 
+// Z-351b: dequantize_q6_k and its two siblings in slices of about `weight_block_elements()` weights, the cancel in scope (ltx25_weight_load.hpp) asked before each slice after
+// the first. The blocks are independent (210 bytes in, 256 weights out, one template for all three), so the bytes out are those of the one call; with no cancel in scope, or
+// a tensor of one slice, or a size the decoder will refuse, it is that one call.
+template <class Out>
+Status dequantize_q6_k_sliced(Status (*decode)(std::span<const std::byte>, std::span<Out>), std::span<const std::byte> blocks, std::span<Out> out) {
+  const std::uint64_t per_slice = std::max<std::uint64_t>(1, detail::weight_block_elements() / kQ6KBlockElements);
+  const std::uint64_t total = blocks.size() / kQ6KBlockBytes;
+  if (detail::current_decode_cancel.cancel == nullptr || blocks.size() % kQ6KBlockBytes != 0 || out.size() != total * kQ6KBlockElements || total <= per_slice) {
+    return decode(blocks, out);
+  }
+  for (std::uint64_t at = 0; at < total; at += per_slice) {
+    if (at != 0) {
+      if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+    }
+    const std::uint64_t count = std::min(per_slice, total - at);
+    Status done = decode(blocks.subspan(static_cast<std::size_t>(at * kQ6KBlockBytes), static_cast<std::size_t>(count * kQ6KBlockBytes)),
+                         out.subspan(static_cast<std::size_t>(at * kQ6KBlockElements), static_cast<std::size_t>(count * kQ6KBlockElements)));
+    if (!done.ok()) return done;
+  }
+  return {};
+}
+
 // One GGUF tensor decoded to float32, whichever of the supported types stores it.
 Result<std::vector<float>> gguf_floats(const GgufFile& file, const std::string& key, const GgufTensorInfo& info) {
   if (info.element_count > kMaxLayerElements) {
@@ -531,7 +554,7 @@ Result<std::vector<float>> gguf_floats(const GgufFile& file, const std::string& 
   if (!raw) return std::move(raw).take_error();
   std::vector<float> out(static_cast<std::size_t>(info.element_count));
   if (info.type == GgufType::Q6_K) {
-    if (Status s = dequantize_q6_k(raw.value(), out); !s.ok()) return std::move(s).take_error();
+    if (Status s = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), out); !s.ok()) return std::move(s).take_error();
     return out;
   }
   const std::byte* src = raw.value().data();
@@ -600,19 +623,19 @@ Status read_gguf_layer(const GgufFile& file, const std::string& stem, std::optio
       Status decoded;
       switch (*storage) {
         case DType::F32:
-          decoded = dequantize_q6_k(raw.value(), std::span<float>(reinterpret_cast<float*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), std::span<float>(reinterpret_cast<float*>(encoded.weight.get()), elements));
           break;
         case DType::BF16:
-          decoded = dequantize_q6_k_bf16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<std::uint16_t>(&dequantize_q6_k_bf16, raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
           break;
         default:
-          decoded = dequantize_q6_k_f16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<std::uint16_t>(&dequantize_q6_k_f16, raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
           break;
       }
       if (!decoded) return std::move(decoded).take_error();
     } else {
       out.weight.resize(static_cast<std::size_t>(winfo.element_count));
-      if (Status s = dequantize_q6_k(raw.value(), out.weight); !s.ok()) return std::move(s).take_error();
+      if (Status s = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), out.weight); !s.ok()) return std::move(s).take_error();
     }
   } else {
     if (view != nullptr) {

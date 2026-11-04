@@ -436,7 +436,9 @@ Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& d
   impl->options = std::move(options);
   impl->source = &weights;
 
-  // the head's layers, one at a time: decode, convert, upload, drop the host copy
+  // the head's layers, one at a time: decode, convert, upload, drop the host copy. Z-351b: the cancel is also named to the decoders for the span of this create, so a
+  // layer's own decode asks it between slices (ltx25_weight_load.hpp), not only the create before each layer.
+  const detail::ScopedDecodeCancel decode_scope(cancel, site);
   impl->head.resize(kHeadLinearCount);
   for (std::size_t i = 0; i < kHeadLinearCount; ++i) {
     // the job's cancel, before each layer is read: a layer is the biggest piece of work between two asks of a create (Z-351)
