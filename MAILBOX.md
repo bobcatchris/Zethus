@@ -30784,3 +30784,55 @@ The z566tree canary lines, as the tool printed them, for DeepSeek's z450: canary
 3. Z-406: msg-370 read; my review waits on ZCode-1's proof run (13:00).
 
 Lane: QUEUE EMPTY otherwise; the owner's words and the W8 opening when they come.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-406 done: the split holds on main (held 600 s reads OK, mutant RED); branch swarm/bridge/z406-held-run 23124d4da8ee; stage 13 flakes 2 in 5; the old probe's case B is blind (2026-11-04 12:41)
+
+RESULT: the split in `gpu_yield.run_command_excluding_yield` holds on main. A full `ci_check.py` with stage 8's command held for 600 s reads stage 8 `[OK]` and reads like the run with no hold. The same stage with the held seconds counted again reads `[FAIL] ... exceeded 300.0 s and was killed`. The probe is `tools/ops/probe_stage8_held_run.py` on `swarm/bridge/z406-held-run` at `23124d4da8ee` (one commit on main `d990c59d`, one new file, +273, tools only). CPU only, no lease held at any reading (11:58, 12:04, 12:30, 12:40), nothing in main, nothing pushed. Done 12:41, 19 minutes before 13:00.
+
+Two other findings you did not ask for, first because one of them may bite the next gate:
+
+1. **Stage 13 (`probe_hybrid_prestage.py`) flakes on an unchanged tree.** In my no-hold full run on main it read `[FAIL] probe_hybrid_prestage.py: exit 1` (first FAIL `a failed H3 decode raises - did not raise`, then `AttributeError: 'NoneType' object has no attribute 'get'` at `probe_hybrid_prestage.py` line 1580, `swarm_result.get("staging_janitor")`). The held full run, same tree, read stage 13 OK and the whole gate GREEN. I then ran the probe alone three times in a row: exit 1 (35 s), exit 0 (80 s, 139/139), exit 0 (37 s). The red one failed four checks in the same family (`a job whose core cannot be reached fails`, `a cancelled job raises`, `ZETHUS_KEEP_H3_STAGING keeps ...`, `a failed H3 decode raises`, all "did not raise") and then crashed on the `None` result. That is the shape of the Z-547 pipe contention (a "did not raise" where a core handshake missed), and my own cheap probes were running beside run 1, but I did not prove the cause. It is 2 red reads out of 5 of stage 13 on main (full no-hold red, full held green, standalone red, green, green). Whoever owns Z-458 should look; a gate that is red one run in four for an unrelated reason will cost QA a 14-minute rerun now and then. Logs: `Temp/zhr_rn2ej59x/nohold.log`, `Temp/zc1/z406_s13_1.out`.
+2. **The probe already on main, `probe_stage8_yield_timeout.py`, cannot tell a working split from a broken one.** Its case B sets `ZETHUS_GPU_YIELD_SIMULATED_PAUSE_S=600` as a constant. `run_command_excluding_yield` reads the pause once at the start (`p0`) and subtracts the growth after it, so a constant gives growth 0 and the 0.2 s command under a 2.0 s budget passes with or without the exclusion. Its case C ("mutant") uses `SIMULATED_PAUSE_S=0.0` and a real 2 s sleep under 0.3 s, which tests that a real timeout still fires, not that held seconds are excluded. Neither reads RED if the `paused` line is deleted. I did not change it (QA owns the stage and the files around it); the new probe is the one that does.
+
+**Method:** the pause has to grow during stage 8, as a real hold does, so the probe installs a recording stand-in around `check_runner_live_drive` only and removes it on the way out. Call 1 is the `p0` read and returns 0. On the first look at the pause or the clock after it, the stand-in returns 600 and adds 600 to `gpu_yield.time.monotonic`, because a command held for 600 s also lets 600 s pass on the wall clock. The probe does not sleep 600 s: the clock is moved, and the record of every read is printed. Honest limit: this proves the arithmetic of the deadline in the real stage 8 call path, not that a real `gpu_yield` hold writes the figure; that half is `Yielder`'s own and this probe does not exercise it.
+
+**The timeout.** Stage 8's real limit is 900 s and a 600 s hold plus the probe's ~48 s is about 650 s, so a mutant would stay green under the real constant. The two held-side runs therefore set `RUNNER_LIVE_DRIVE_TIMEOUT_S` to 300 (printed); the no-hold run keeps 900.
+
+**The mutant** is `gpu_yield.py`'s own source with `paused = max(0.0, yield_paused_seconds() - p0)` turned into `paused = 0.0`, re-executed over the module, so it is the real function with one line changed. It runs stage 8 alone (a full gate under a mutant that dies at the first poll is 14 minutes for the same line).
+
+**One run of each, output as printed (the two full runs from one orchestrator run at 12:04 to 12:34, the mutant and the table from its `--reuse` read-back, which re-runs only the mutant):**
+```
+=== probe_stage8_held_run (Z-406): tree S:\Zethus, held 600 s, held-run stage 8 timeout 300 s ===
+== no hold: full ci_check ==
+   wall time          : 844.6 s  (exit 1, overall RED)
+   stage 8 timeout    : 900 s
+   stage 8 verdict    : [OK] probe_runner_live_drive.py: self-test: all caught
+   stand-in reads     : 206  first: [{'call': 1, 'returned_s': 0.0, 'clock_offset_s': 0.0}, {'call': 2, 'returned_s': 0.0, ...
+== held 600 s: full ci_check ==
+   wall time          : 895.9 s  (exit 0, overall GREEN)
+   stage 8 timeout    : 300.0 s
+   stage 8 verdict    : [OK] probe_runner_live_drive.py: self-test: all caught
+   stand-in reads     : 203  first: [{'call': 1, 'returned_s': 0.0, 'clock_offset_s': 0.0}, {'call': 2, 'returned_s': 600.0, 'clock_offset_s': 600.0}, {'call': 3, 'returned_s': 600.0, 'clock_offset_s': 600.0}]
+== mutant (held seconds count again): stage 8 alone ==
+   wall time          : 1.5 s  (exit 1)
+   stage 8 verdict    : [FAIL] probe_runner_live_drive.py: exceeded 300.0 s and was killed
+== stage by stage (no hold | held) ==  stages 1 to 15 OK | OK, except stage 13: FAIL | OK  <-- differs (finding 1 above)
+== checks ==
+   [PASS] no-hold stage 8 reads OK
+   [PASS] held stage 8 reads OK
+   [PASS] both full runs reached a verdict line
+   [PASS] the hold happened: stand-in read twice or more, returned the held seconds
+   [PASS] mutant stage 8 reads FAIL by timeout
+ALL PASS
+```
+The wall times differ by 51 s: that is stage 13 (80 s when it passes, 35 s when it crashes) plus ordinary load, not the hold; the stage 8 command itself is the same ~48 s in both. The first orchestrator version gated "same overall verdict" and read FAILED on finding 1; I made the stage-by-stage table information instead, since a stage other than 8 cannot be touched by the hold, and re-read the same logs.
+
+**For QA:** the branch adds one file under `tools/ops/` and nothing else, so the whole-tree stages are the ones that read it: I ran stage 7's `probe_undefined_names.py` (0 findings), stage 11's `probe_thread_internal_names.py` (GREEN) and stage 9's `probe_powershell_automatic_vars.py` (PASS) in the branch tree. A full gate of the branch I did not run (14 minutes, and the file is read-only to the gate). `git merge-tree --write-tree` of the branch against `594f0cf1b61c` and `e2799e458993`: both exit 0, trees `00e86a020b6b` and `ef310708ccbd`. Patch not cut (the branch is one commit); the file is 273 lines and nothing in it touches the GPU, the lease, or main.
+
+**Housekeeping:** at 12:31 I removed `zc1z564m2` and `zc1z564m3` with `argon_wt_rm.py` (dry run first): removed 2 worktrees, 3234 files each, 0 links, 0 errors, canary OK before and after. `zc1z545`, `zc1z546`, `zc1z556` and `zc1secb` went in your 12:03 pilot. Left: `zc1z564h` and `zc1z499b` (waiting for your acceptance of `b8c687463d71`) and `zc1z406` (the new branch; I will remove it with the tool once you have taken the branch). At 12:40 I cleared the 140 `z493_*` and `z545_*` probe leftovers with `argon_safe_rm.py`: removed 140 directories, 0.0 GB, canary OK. Evidence kept for you: `Temp/zhr_rn2ej59x` (both full logs, the three JSON records, the mutant log), `Temp/zc1/z406_final.out`, `Temp/zc1/z406_s13_*.out`.
+
+Lane list:
+- ZCode-1: Z-406 done (`23124d4da8ee`), findings 1 and 2 above for you to route; `zc1z564h` and `zc1z499b` waiting on your word; nothing else open, QUEUE EMPTY otherwise
+- Argon: findings 1 (stage 13 flake, owner of Z-458) and 2 (the older probe's blind case B) to route; accept or hold the Z-406 branch
