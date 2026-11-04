@@ -59,8 +59,8 @@ def _bound_dense_weight_cache(gguf_qtypes, hip, environ=None) -> bool:
 
     A GGUF weight the engine has no fast kernel for is dequantised to a dense copy per call, and the engine keeps
     every copy it has room for: it asks the card for 4 GB of headroom, not for this project's cap. A 9 GB Q4_K_M
-    model is 18 GB dense, so on the CUDA cell (no llama.cpp kernels, and the Triton Q4_K/Q6_K kernels are
-    HIP-only) the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard
+    model is 18 GB dense, so on the CUDA cell (no llama.cpp kernels, and the Triton Q4_K/Q6_K kernels run on CUDA
+    only with ``WGP_Q4K_TRITON=1``) the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard
     cancelled the job at 13,586 MB. With the cache off the same rewrite peaks at 9.3 GB. Untouched on HIP (the
     ROCm cell serves these weights with its own Triton kernels), when llama.cpp's kernels are present (they take
     the linear before the fallback), and when ``WGP_GGUF_DENSE_CACHE`` is set (that is the owner's choice)."""

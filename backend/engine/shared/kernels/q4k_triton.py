@@ -1,4 +1,5 @@
 """Q4_K (GGUF) kernels for ROCm / RDNA3 in Triton: decode GEMV, dequantisation, embedding rows. No dense copy of the weights ever exists.
+They are plain Triton, so a CUDA build can run them too (opt-in, see `vendor_enabled`); the tuning constants below were measured on RDNA3.
 
 Why: llama.cpp's CUDA kernels are NVIDIA-only, so on HIP the GGUF linear fell back to "dequantise the whole weight once to dense bf16 and
 call F.linear" (`GGUFWeightTensor._materialized_weight`). For Qwen3.5-4B that is 7.1 GB of dense projections (+2.5 GB for the embedding and the LM
@@ -120,10 +121,32 @@ if triton is not None:
         tl.store(o + 32, w_hi.to(out.dtype.element_ty), mask=row_ok[:, None, None])
 
 
-def supported(raw, n_rows, n_cols):
-    if _disabled or triton is None or os.environ.get("WGP_Q4K_TRITON", "1") == "0":
+# Whether these kernels serve a CUDA build by default. They are plain Triton (no ROCm intrinsics) and compile for sm_120, but nothing has
+# measured them on a card yet, so a CUDA build runs them only when WGP_Q4K_TRITON=1 asks for it; the NVIDIA cell flips this once the
+# kernels are judged there. A HIP build is unchanged: on unless WGP_Q4K_TRITON=0.
+CUDA_DEFAULT_ON = False
+
+
+def vendor_enabled(environ=None, hip=None, cuda=None):
+    """The one place that decides whether the packed-block kernels may run in this process (Q4_K here, Q6_K in q6k_triton, the
+    enhancer's `_q4k_fast` flag, the GGUF linear's dispatch). `WGP_Q4K_TRITON=0` is off everywhere; HIP is on; CUDA is on only with
+    `WGP_Q4K_TRITON=1` (or CUDA_DEFAULT_ON). Arguments exist for tests (None reads the process, "" says "not this build");
+    the defaults read the process."""
+    environ = os.environ if environ is None else environ
+    hip = torch.version.hip if hip is None else hip
+    cuda = torch.version.cuda if cuda is None else cuda
+    flag = environ.get("WGP_Q4K_TRITON")
+    if flag == "0":
         return False
-    return (torch.version.hip is not None and raw.is_cuda and raw.dtype == torch.uint8 and raw.is_contiguous() and n_cols % QK_K == 0
+    if hip:
+        return True
+    return bool(cuda) and (flag == "1" or CUDA_DEFAULT_ON)
+
+
+def supported(raw, n_rows, n_cols):
+    if _disabled or triton is None or not vendor_enabled():
+        return False
+    return (raw.is_cuda and raw.dtype == torch.uint8 and raw.is_contiguous() and n_cols % QK_K == 0
             and raw.numel() == n_rows * (n_cols // QK_K) * BLOCK_BYTES)
 
 
@@ -139,6 +162,20 @@ def _gemv_rows(n_rows):
     return 8
 
 
+# CUDA launch shape (rows per program, warps, super-blocks per iteration). The RDNA3 shape above is 8 x 2 x 2, which ptxas builds for sm_120 with
+# 251 registers per thread: 4 resident blocks, 8 warps per SM, too few loads in flight for a kernel that streams the weights. 4 x 2 x 2 builds with
+# 64 registers and no spill: 16 blocks, 32 warps per SM. tools/ops/bench_gguf_triton_cuda.py sweeps the candidates on the card; this row is the
+# static choice until a sweep has measured one.
+_GEMV_CUDA = (4, 2, 2)
+
+
+def _gemv_defaults(n_rows):
+    """(rows per program, warps, super-blocks per iteration) when the caller names none."""
+    if torch.version.hip is None:
+        return _GEMV_CUDA
+    return _gemv_rows(n_rows), _GEMV_WARPS, _GEMV_UNROLL
+
+
 _TL_DTYPES = {torch.bfloat16: "bfloat16", torch.float16: "float16"}
 
 
@@ -149,11 +186,12 @@ def gemv(x, raw, n_rows, bias=None, out_dtype=None, weight_dtype=None, bn=None, 
     kb = k // QK_K
     out = torch.empty((m, n_rows), device=x.device, dtype=out_dtype or x.dtype)
     wdt = weight_dtype or x.dtype
-    bn = bn or _gemv_rows(n_rows)
+    d_bn, d_warps, d_unroll = _gemv_defaults(n_rows)
+    bn = bn or d_bn
     _gemv_kernel[(triton.cdiv(n_rows, bn), m)](x, raw, bias if bias is not None else out, out, n_rows, kb, x.stride(0), out.stride(0),
                                                BN=bn, HAS_BIAS=bias is not None, ROUND=round_weights and wdt in _TL_DTYPES,
-                                               WDT=getattr(tl, _TL_DTYPES.get(wdt, "float32")), UNROLL=unroll or _GEMV_UNROLL,
-                                               num_warps=num_warps or _GEMV_WARPS, num_stages=1)
+                                               WDT=getattr(tl, _TL_DTYPES.get(wdt, "float32")), UNROLL=unroll or d_unroll,
+                                               num_warps=num_warps or d_warps, num_stages=1)
     return out
 
 

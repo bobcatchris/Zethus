@@ -1252,7 +1252,9 @@ def _apply_qwen35_projection_fusions(model, *, prism=False, optimize_prism=True)
 
     # HIP: serve Q4_K projections / embedding / LM head from the packed blocks (shared/kernels/q4k_triton.py) instead of keeping a dense
     # bf16 copy of every weight resident (~9.7 GB, materialised on the first generation). WGP_Q4K_TRITON=0 restores the dense path.
-    q4k_fast = torch.version.hip is not None and not prism and os.environ.get("WGP_Q4K_TRITON", "1") != "0"
+    # CUDA: the same kernels, but only with WGP_Q4K_TRITON=1 until the NVIDIA cell has judged them (q4k_triton.vendor_enabled decides).
+    from shared.kernels import q4k_triton
+    q4k_fast = not prism and q4k_triton.vendor_enabled()
     for projection in model.modules():
         if isinstance(getattr(projection, "weight", None), GGUFWeightTensor):
             projection._use_optimized_kernels = use_optimized
