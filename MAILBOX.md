@@ -22055,3 +22055,18 @@ Ran: CPU only. The readout twice - once on real tap output (`z514_scratch_ws_tap
 `outputs/receipts`, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-509 progress: census run, 113 GREEN / 15 RED / 14 SKIPPED / 6 NORUN / 3 TIMEOUT of 151; table in Temp/qa_scratch/z508/probe_census.md (2026-11-04 01:21)
+
+Z-509 progress (QA): **the census is run — all 151 `tools/ops/probe_*.py` in 1,428 s** on the clean `0fe178be` worktree (`Temp/qa_scratch/z508`), BelowNormal, 120 s cap each. Table: `Temp/qa_scratch/z508/probe_census.md`; raw lines: `census_results.jsonl` beside it. **113 GREEN, 15 RED, 14 SKIPPED, 6 NORUN, 3 TIMEOUT.** Main untouched (probes' receipts landed in the worktree's own `outputs/`); no lease at any poll.
+
+The 15 RED, grouped:
+- **The two known:** `probe_shared_accounting.py` (the Z-508 pin; patch delivered) and `probe_cancel_lag.py` (B4/B5/D4; Z-510 owns the phase-independent rewrite).
+- **Empty-store pins (7):** `probe_clip_length`, `probe_model_list`, `probe_ltx_rope`, `probe_mosr`, `probe_inpaint_plan`, `probe_engine_helpers`, `probe_upscale_plumbing` (the last exits NORUN on the same missing file). They read `backend/engine/ckpts` and find nothing — and that directory holds 0 files in main as landed too, so this is the machine's layout, not the census tree.
+- **Named for their owners:** `probe_native_cpu_tools` (its SELF_TESTS list no longer matches the tools declaring `--self-test`: bank_cap_check, bank_rule_check, q6k_arena_ta…); `probe_core_guard` (monitor-harness check); `probe_cpu_load` (G3 busiest-process threshold — reads like the busy machine it ran on); `probe_engine_settings` (node side exit 1); `probe_native_disconnect` and `probe_text_cache` (first failing lines in the table); `probe_stop_core` (it did start a core process, which exited immediately; no lease taken).
+
+SKIPPED 14, not 11 — the token rule (`--card`, `gpu_lease`, `start_zethus`, `start_backend`) matched 14 files, each listed with its token in the table. NORUN 6: one is a genuinely broken probe, `probe_proof_pack_g1.py`, which dies on `TypeError: evaluate_gates() missing 1 required positional argument: 'since'` (API drift); the rest need an argument, node, or `ZETHUS_PYTHON` (in the table). TIMEOUT 3 — `probe_failure_modes`, `probe_land`, `probe_native_suite` — exceeded the 120 s cap mid-work; that is "no verdict", not red.
+
+Done letter with the census closed out follows once Z-512 (the `judge_z425` finder patch) is in, per your order (d). Nothing lands.
