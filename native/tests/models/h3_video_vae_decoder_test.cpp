@@ -11,6 +11,8 @@
 //   * every refusal, and a cancel at the first poll and in the middle leave the decoder able to decode again.
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -18,6 +20,7 @@
 #include <map>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "h3_reference.hpp"
@@ -481,6 +484,7 @@ ZT_TEST(h3_video_vae_decoder, a_clip_is_its_windows_cross_faded_however_the_wind
     VideoVaeDecoder decoder = make_decoder(rig, DType::F32, options);
     together = run_clip(decoder, cells, frames, rows, cols, &together_frames);
     ZT_CHECK_EQ(decoder.timings().windows, plan.value().windows.size());
+    ZT_CHECK_EQ(decoder.timings().sweeps, 1U);
   }
   {
     DecoderOptions options;  // a byte of budget: one window per sweep
@@ -489,9 +493,24 @@ ZT_TEST(h3_video_vae_decoder, a_clip_is_its_windows_cross_faded_however_the_wind
     VideoVaeDecoder decoder = make_decoder(rig, DType::F32, options);
     one_by_one = run_clip(decoder, cells, frames, rows, cols, &single_frames);
     ZT_CHECK_EQ(decoder.timings().windows, plan.value().windows.size());
+    ZT_CHECK_EQ(decoder.timings().sweeps, plan.value().windows.size());
+  }
+  std::vector<float> short_sweeps;
+  std::uint32_t short_frames = 0;
+  {
+    DecoderOptions options;  // a pass per sweep (a window here is one pass): the helper post-processes a window while the card has the next one
+    options.attention = DecoderOptions::AttentionMode::Dense;
+    options.max_passes_per_sweep = 1;
+    VideoVaeDecoder decoder = make_decoder(rig, DType::F32, options);
+    short_sweeps = run_clip(decoder, cells, frames, rows, cols, &short_frames);
+    ZT_CHECK_EQ(decoder.timings().windows, plan.value().windows.size());
+    ZT_CHECK_EQ(decoder.timings().passes, plan.value().windows.size());
+    ZT_CHECK_EQ(decoder.timings().sweeps, plan.value().windows.size());
   }
   ZT_CHECK_EQ(together_frames, want_frames);
   ZT_CHECK_EQ(single_frames, want_frames);
+  ZT_CHECK_EQ(short_frames, want_frames);
+  ZT_CHECK(short_sweeps == together);
   ZT_CHECK(together == one_by_one);  // the passes are independent: batching them does not change one bit
   ZT_REQUIRE_EQ(together.size(), want.size());
   const double err = ref::rel_l2(together, ref::to_double(want));
@@ -511,6 +530,119 @@ ZT_TEST(h3_video_vae_decoder, a_single_latent_frame_is_repeated_into_a_clip) {
   const std::vector<float> got = run_clip(decoder, cells, 1, 1, 1, &frames);
   ZT_CHECK_EQ(frames, plan.value().output_frames);
   ZT_CHECK_EQ(got.size(), static_cast<std::size_t>(frames) * 16 * 16 * 3);
+}
+
+// What the sink sees of the helper thread it runs on.
+struct SinkProbe {
+  std::thread::id caller;
+  std::atomic<int> inside{0};
+  std::atomic<int> overlaps{0};  // calls that began while another was running
+  std::atomic<int> calls{0};
+  std::atomic<int> late{0};      // calls that began after decode() had returned
+  std::atomic<bool> returned{false};
+  std::atomic<bool> off_thread{false};
+  std::atomic<std::uint32_t> frames{0};
+  std::vector<float> out;        // written by the helper only, read after decode() returned
+  int fail_on_call{0};           // the call (1-based) that answers with an error; 0 for none
+  int slow_ms{0};
+
+  Status operator()(const Pixels& block) {
+    if (returned) ++late;
+    if (inside.fetch_add(1) != 0) ++overlaps;
+    if (std::this_thread::get_id() != caller) off_thread = true;
+    if (slow_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms));  // slower than a window: the queue fills and the card waits for it
+    const int call = ++calls;
+    inside.fetch_sub(1);
+    if (call == fail_on_call) return make_error(Errc::Io, "the sink is full");
+    out.insert(out.end(), block.data.begin(), block.data.end());
+    frames += block.frames;
+    return {};
+  }
+};
+
+ZT_TEST(h3_video_vae_decoder, the_sink_runs_on_the_helper_one_call_at_a_time_in_order_and_never_after_the_decode_returns) {
+  Rig rig("vae_dec_g.safetensors", 2);
+  DecoderOptions options;
+  options.attention = DecoderOptions::AttentionMode::Dense;
+  options.max_passes_per_sweep = 1;  // a sweep per window
+  VideoVaeDecoder decoder = make_decoder(rig, DType::F32, options);
+  const std::uint32_t frames = 30;
+  const std::vector<float> cells = make_cells(frames, 1, 1, 0.4);
+  Result<TemporalPlan> plan = make_temporal_plan(frames);
+  ZT_REQUIRE_OK(plan);
+  ZT_REQUIRE(plan.value().windows.size() >= 4);
+
+  // the clip's bytes, from a decoder whose sink is quick
+  std::uint32_t quick_frames = 0;
+  const std::vector<float> baseline = run_clip(decoder, cells, frames, 1, 1, &quick_frames);
+  ZT_CHECK_EQ(quick_frames, plan.value().output_frames);
+
+  // a slow sink: every window waits behind the one before it, the queue is full and the card waits, the answer is the same bytes
+  {
+    SinkProbe probe;
+    probe.caller = std::this_thread::get_id();
+    probe.slow_ms = 12;
+    decoder.reset_timings();
+    ZT_REQUIRE_OK(decoder.decode(cells, frames, 1, 1, [&](const Pixels& block) { return probe(block); }));
+    probe.returned = true;
+    ZT_CHECK(probe.off_thread);
+    ZT_CHECK_EQ(probe.overlaps.load(), 0);
+    ZT_CHECK_EQ(probe.late.load(), 0);
+    ZT_CHECK_EQ(probe.frames.load(), plan.value().output_frames);
+    ZT_CHECK(probe.out == baseline);
+    ZT_CHECK_EQ(decoder.timings().windows, plan.value().windows.size());
+    ZT_CHECK(decoder.timings().stitch_ms >= 12.0 * probe.calls.load() * 0.9);  // the helper's busy time holds the sink's
+  }
+  // a sink that fails on its second call: decode() returns that error, the sink is not called again after it has, and the card is not kept busy with the rest
+  // of a long clip (the queue holds two windows, so the driving thread is at most a few windows ahead of the helper that met the error)
+  {
+    const std::uint32_t long_frames = 100;
+    const std::vector<float> long_cells = make_cells(long_frames, 1, 1, 0.8);
+    Result<TemporalPlan> long_plan = make_temporal_plan(long_frames);
+    ZT_REQUIRE_OK(long_plan);
+    ZT_REQUIRE(long_plan.value().windows.size() >= 16);
+    SinkProbe probe;
+    probe.caller = std::this_thread::get_id();
+    probe.fail_on_call = 2;
+    probe.slow_ms = 3;
+    decoder.reset_timings();
+    const Status refused = decoder.decode(long_cells, long_frames, 1, 1, [&](const Pixels& block) { return probe(block); });
+    probe.returned = true;
+    ZT_CHECK_ERR(refused, Errc::Io);
+    ZT_CHECK(zt::error_text(refused).find("the sink is full") != std::string::npos);
+    const int calls_at_return = probe.calls.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    ZT_CHECK_EQ(probe.calls.load(), calls_at_return);
+    ZT_CHECK_EQ(probe.late.load(), 0);
+    ZT_CHECK_EQ(probe.calls.load(), 2);
+    ZT_CHECK(decoder.timings().windows < long_plan.value().windows.size() / 2);
+  }
+  // a cancel in the middle of the clip: the same, and the decoder decodes the clip again to the same bytes. The polls of a whole clip are counted first, so the
+  // cancels land at its start, in its middle, near its end and at its very last poll.
+  int total_polls = 0;
+  {
+    const std::function<bool()> count = [&] { ++total_polls; return false; };
+    std::uint32_t sink_frames = 0;
+    ZT_REQUIRE_OK(decoder.decode(cells, frames, 1, 1, [&](const Pixels& block) -> Status { sink_frames += block.frames; return {}; }, &count));
+    ZT_CHECK_EQ(sink_frames, plan.value().output_frames);
+    ZT_REQUIRE(total_polls >= 20);
+  }
+  for (const int cancel_at : {1, total_polls / 3, (2 * total_polls) / 3, total_polls - 2, total_polls}) {
+    SinkProbe probe;
+    probe.caller = std::this_thread::get_id();
+    probe.slow_ms = 2;
+    int polls = 0;
+    const std::function<bool()> cancel = [&] { return ++polls >= cancel_at; };
+    const Status cancelled = decoder.decode(cells, frames, 1, 1, [&](const Pixels& block) { return probe(block); }, &cancel);
+    probe.returned = true;
+    ZT_CHECK_ERR(cancelled, Errc::Cancelled);
+    const int calls_at_return = probe.calls.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    ZT_CHECK_EQ(probe.calls.load(), calls_at_return);
+    ZT_CHECK_EQ(probe.late.load(), 0);
+    std::uint32_t again_frames = 0;
+    ZT_CHECK(run_clip(decoder, cells, frames, 1, 1, &again_frames) == baseline);
+  }
 }
 
 ZT_TEST(h3_video_vae_decoder, the_eight_bit_conversion_follows_the_engines_two_roundings) {

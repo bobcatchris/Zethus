@@ -18,6 +18,9 @@ namespace zethus::h3::vae::cpu {
 // float32 values to the bytes of the activation type (F32: a copy; BF16: round to nearest even) and back. Other types are not activations here.
 std::vector<std::byte> encode_rows(DType type, std::span<const float> values);
 std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes);
+// The same into storage the caller keeps between calls (`out` is resized, which costs nothing when the size is the one it already has).
+void encode_rows_into(DType type, std::span<const float> values, std::vector<std::byte>& out);
+void decode_rows_into(DType type, std::span<const std::byte> bytes, std::vector<float>& out);
 
 // LayerNorm over the rows of x, [rows, width]: (x - mean) / sqrt(var + eps) * weight + bias, the sums in double, the result rounded to float32 once.
 void layer_norm_rows(std::span<const float> x, std::size_t rows, std::size_t width, std::span<const float> weight, std::span<const float> bias,

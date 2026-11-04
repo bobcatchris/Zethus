@@ -69,6 +69,22 @@ ZT_TEST(h3_video_vae_host, encode_and_decode_rows_are_the_elementwise_conversion
   }
 }
 
+ZT_TEST(h3_video_vae_host, the_into_variants_are_the_allocating_ones_in_storage_that_is_reused) {
+  std::vector<std::byte> bytes;
+  std::vector<float> floats;
+  // sizes up, down and up again through the same two buffers, so a stale tail or a wrong size shows
+  for (const std::size_t n : {std::size_t{2'000'003}, std::size_t{17}, std::size_t{0}, std::size_t{4'100'009}, std::size_t{4097}}) {
+    const std::vector<float> in = values(n, 0xFEED + n, 6.0F, -0.5F);
+    for (const DType type : {DType::F32, DType::BF16}) {
+      cpu::encode_rows_into(type, in, bytes);
+      ZT_CHECK(bytes == cpu::encode_rows(type, in));
+      cpu::decode_rows_into(type, bytes, floats);
+      ZT_CHECK_EQ(floats.size(), n);
+      ZT_CHECK(floats == cpu::decode_rows(type, cpu::encode_rows(type, in)));
+    }
+  }
+}
+
 ZT_TEST(h3_video_vae_host, layer_norm_rows_is_the_double_precision_definition_row_by_row) {
   constexpr std::size_t kWidth = 2048;
   for (const std::size_t rows : {std::size_t{1}, std::size_t{7}, std::size_t{1031}, std::size_t{2053}, std::size_t{4099}}) {

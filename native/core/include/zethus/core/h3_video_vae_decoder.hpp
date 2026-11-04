@@ -29,15 +29,20 @@ struct DecoderOptions {
   // What the residual streams of the passes of one sweep may take on the device together. A clip's windows are decoded together while they fit (every
   // window in the sweep spares the 36 reloads of the blocks), and in more sweeps when they do not.
   std::uint64_t resident_budget_bytes{std::uint64_t{1536} << 20};
+  // The most passes (tiles of windows) one sweep holds. A shorter sweep costs one more reload of the 36 blocks (0.2 to 0.3 s), and it lets the helper thread's
+  // post-processing of a sweep's windows run beside the card's blocks of the next one instead of after the last of them.
+  std::uint32_t max_passes_per_sweep{36};
 };
 
 struct DecodeTimings {
   double embed_ms{0.0};
   double blocks_ms{0.0};   // loading and running the blocks
-  double head_ms{0.0};     // the final norm, the head, the download and the unpatchify
-  double stitch_ms{0.0};
+  double head_ms{0.0};     // the part of the head that runs on the thread that drives the card: the stream down, the final norm, the float32 head, the tokens back
+  double stitch_ms{0.0};   // the helper thread's busy time: the unpatchify, the stitching, the cross-fade and the sink (beside the blocks, not added to the wall time)
+  double post_wait_ms{0.0};  // the time the driving thread waited for that helper (a full queue, the end of the clip)
   std::uint64_t passes{0};
   std::uint64_t windows{0};
+  std::uint64_t sweeps{0};  // runs of the 36 blocks over a set of windows (each one reads every block's weights once)
 };
 
 class VideoVaeDecoder {
@@ -58,7 +63,9 @@ class VideoVaeDecoder {
   Result<Pixels> decode_window(std::span<const float> latents, std::uint32_t frames, std::uint32_t rows, std::uint32_t cols,
                                const std::function<bool()>* cancel = nullptr);
 
-  // A whole latent video, [frames][rows][cols][24]: the windows of the temporal plan, cross-faded; `sink` gets the finished frames in order.
+  // A whole latent video, [frames][rows][cols][24]: the windows of the temporal plan, cross-faded; `sink` gets the finished frames in order. The sink is
+  // called from a helper thread, one call at a time, while the next windows are on the card; every call has returned when decode() does (and no call is
+  // made after it returns, an error or a cancel included). An error from the sink ends the decode with that error.
   Status decode(std::span<const float> latents, std::uint32_t frames, std::uint32_t rows, std::uint32_t cols, const TemporalAssembler::Sink& sink,
                 const std::function<bool()>* cancel = nullptr, const ClipConfig& config = {});
 

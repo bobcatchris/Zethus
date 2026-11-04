@@ -317,9 +317,10 @@ ZT_TEST(h3_video_vae_golden, the_whole_832x480_clip_of_175_frames_on_the_card) {
     const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ZT_REQUIRE_OK(status);
     const DecodeTimings& t = decoder.value().timings();
-    std::printf("  run %d: %llu frames of %u x %u in %.2f s (embed %.0f, blocks %.0f, head %.0f, stitch %.0f ms; 8-bit conversion in the sink %.0f ms; %llu passes in %llu windows); checksum %llu\n",
-                run, static_cast<unsigned long long>(frames), kCols * 16, kRows * 16, wall_ms / 1000.0, t.embed_ms, t.blocks_ms, t.head_ms, t.stitch_ms, convert_ms,
-                static_cast<unsigned long long>(t.passes), static_cast<unsigned long long>(t.windows), static_cast<unsigned long long>(sum));
+    std::printf("  run %d: %llu frames of %u x %u in %.2f s (driving thread: embed %.0f, blocks %.0f, head %.0f ms, waited %.0f ms for the helper; helper busy %.0f ms with "
+                "the unpatchify, stitch, cross-fade and the sink, whose 8-bit conversion is %.0f ms of it; %llu passes in %llu windows, %llu sweeps); checksum %llu\n",
+                run, static_cast<unsigned long long>(frames), kCols * 16, kRows * 16, wall_ms / 1000.0, t.embed_ms, t.blocks_ms, t.head_ms, t.post_wait_ms, t.stitch_ms, convert_ms,
+                static_cast<unsigned long long>(t.passes), static_cast<unsigned long long>(t.windows), static_cast<unsigned long long>(t.sweeps), static_cast<unsigned long long>(sum));
     ZT_CHECK_EQ(frames, std::uint64_t{plan.value().output_frames});
     ZT_CHECK_EQ(frames, std::uint64_t{175});  // the clip the job asked for: the frame ladder's 175 = 5 + 17 * 10
   }

@@ -4,9 +4,14 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <exception>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -26,6 +31,9 @@ using ltx25::detail::parallel_ranges;
 using ltx25::detail::worker_count;
 using Clock = std::chrono::steady_clock;
 
+// Windows whose post-processing may wait for the helper: each holds the head tokens of its tiles (260 MB at 480 x 832).
+constexpr std::size_t kPostDepth = 2;
+
 double elapsed_ms(Clock::time_point since) { return std::chrono::duration<double, std::milli>(Clock::now() - since).count(); }
 
 }  // namespace
@@ -34,12 +42,12 @@ namespace cpu {
 
 // ------------------------------------------------------------------------------------------------ float32 <-> the activation type, on the host
 
-std::vector<std::byte> encode_rows(DType type, std::span<const float> values) {
+void encode_rows_into(DType type, std::span<const float> values, std::vector<std::byte>& out) {
   const std::size_t width = static_cast<std::size_t>(dtype_size(type));
-  std::vector<std::byte> out(values.size() * width);
+  out.resize(values.size() * width);
   if (type == DType::F32) {
     if (!values.empty()) std::memcpy(out.data(), values.data(), out.size());
-    return out;
+    return;
   }
   // every element on its own, so the bytes do not depend on how many threads share them
   parallel_ranges(values.size(), worker_count(values.size()), [&](std::size_t begin, std::size_t end) {
@@ -48,15 +56,20 @@ std::vector<std::byte> encode_rows(DType type, std::span<const float> values) {
       std::memcpy(out.data() + i * width, &h, width);
     }
   });
+}
+
+std::vector<std::byte> encode_rows(DType type, std::span<const float> values) {
+  std::vector<std::byte> out;
+  encode_rows_into(type, values, out);
   return out;
 }
 
-std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes) {
+void decode_rows_into(DType type, std::span<const std::byte> bytes, std::vector<float>& out) {
   const std::size_t width = static_cast<std::size_t>(dtype_size(type));
-  std::vector<float> out(bytes.size() / width);
+  out.resize(bytes.size() / width);
   if (type == DType::F32) {
     if (!out.empty()) std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
-    return out;
+    return;
   }
   parallel_ranges(out.size(), worker_count(out.size()), [&](std::size_t begin, std::size_t end) {
     for (std::size_t i = begin; i < end; ++i) {
@@ -65,6 +78,11 @@ std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes) {
       out[i] = bf16_to_f32(h);
     }
   });
+}
+
+std::vector<float> decode_rows(DType type, std::span<const std::byte> bytes) {
+  std::vector<float> out;
+  decode_rows_into(type, bytes, out);
   return out;
 }
 
@@ -137,6 +155,137 @@ Status cancelled_check(const std::function<bool()>* cancel, const char* where) {
   return {};
 }
 
+// A helper thread for the host's post-processing of a window (unpatchify, stitching, the cross-fade and the caller's sink), so that the card does not
+// wait for it. Tasks run one at a time in the order they were queued. The first error stops the later ones and is what finish() and the next push()
+// return; `depth` bounds how many wait (each holds a window's head tokens, 260 MB at 480 x 832), and a push beyond it blocks. A queue that is not
+// threaded runs every task inline on the calling thread.
+class PostQueue {
+ public:
+  PostQueue(bool threaded, std::size_t depth) : threaded_(threaded), depth_(std::max<std::size_t>(depth, 1)) {
+    if (threaded_) worker_ = std::thread([this] { loop(); });
+  }
+  PostQueue(const PostQueue&) = delete;
+  PostQueue& operator=(const PostQueue&) = delete;
+  ~PostQueue() { abandon(); }
+
+  Status push(std::function<Status()> task) {
+    if (!threaded_) {
+      if (failed_) return *error_;
+      run(task);
+      return failed_ ? Status(*error_) : Status{};
+    }
+    std::unique_lock<std::mutex> lock(mutex_);
+    not_full_.wait(lock, [&] { return queue_.size() < depth_ || failed_; });
+    if (failed_) return *error_;
+    queue_.push_back(std::move(task));
+    not_empty_.notify_one();
+    return {};
+  }
+
+  // Waits for every queued task, ends the thread and returns the first error.
+  Status finish() {
+    if (threaded_ && worker_.joinable()) {
+      {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+      }
+      not_empty_.notify_all();
+      worker_.join();
+    }
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return failed_ ? Status(*error_) : Status{};
+  }
+
+  // Ends the thread without running what still waits (an error or a cancel elsewhere: the caller's state is going away).
+  void abandon() {
+    if (!threaded_ || !worker_.joinable()) return;
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      queue_.clear();
+      stopping_ = true;
+    }
+    not_empty_.notify_all();
+    not_full_.notify_all();
+    worker_.join();
+  }
+
+  double busy_ms() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return busy_ms_;
+  }
+
+ private:
+  // Runs one task (outside the lock) and records its time and its error.
+  void run(const std::function<Status()>& task) {
+    const Clock::time_point started = Clock::now();
+    Status status;
+    try {
+      status = task();
+    } catch (const std::exception& e) {
+      status = make_error(Errc::Internal, strf("H3 video VAE: post-processing failed: %s", e.what()));
+    } catch (...) {
+      status = make_error(Errc::Internal, "H3 video VAE: post-processing failed");
+    }
+    const double took = elapsed_ms(started);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    busy_ms_ += took;
+    if (!status.ok() && !failed_) {
+      failed_ = true;
+      error_ = status.error();
+      queue_.clear();
+    }
+    not_full_.notify_all();
+  }
+
+  void loop() {
+    for (;;) {
+      std::function<Status()> task;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        not_empty_.wait(lock, [&] { return !queue_.empty() || stopping_; });
+        if (queue_.empty()) return;  // stopping, and nothing left
+        task = std::move(queue_.front());
+        queue_.pop_front();
+        not_full_.notify_one();
+      }
+      run(task);
+    }
+  }
+
+  const bool threaded_;
+  const std::size_t depth_;
+  mutable std::mutex mutex_;
+  std::condition_variable not_empty_, not_full_;
+  std::deque<std::function<Status()>> queue_;
+  bool stopping_{false};
+  bool failed_{false};
+  std::optional<Error> error_;
+  double busy_ms_{0.0};
+  std::thread worker_;
+};
+
+// Float buffers of the size of one pass's head tokens, passed between the thread that drives the card and the helper that unpatchifies them, so that a
+// pass does not allocate (and zero) 22 MB.
+class BufferPool {
+ public:
+  std::vector<float> take() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (free_.empty()) return {};
+    std::vector<float> v = std::move(free_.back());
+    free_.pop_back();
+    return v;
+  }
+  void give(std::vector<float>&& v) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (free_.size() < kKeep) free_.push_back(std::move(v));
+  }
+
+ private:
+  static constexpr std::size_t kKeep = 8;
+  std::mutex mutex_;
+  std::vector<std::vector<float>> free_;
+};
+
 // A device scratch buffer that grows (replaced, never resized in place) and is reused across passes.
 struct Scratch {
   std::optional<host::Buffer> buffer;
@@ -183,6 +332,11 @@ struct VideoVaeDecoder::Impl {
   Scratch in32, out32;
   std::map<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>, RopeTables> rope_cache;
   DecodeTimings timings;
+  // Host storage kept from pass to pass (a resize to the size it has costs nothing): the latents of a pass gathered, a transfer's bytes, the stream as
+  // floats, the normalized rows. Used by the thread that drives the card only.
+  std::vector<float> host_cells, host_stream, host_normed;
+  std::vector<std::byte> host_bytes;
+  BufferPool token_buffers;  // the head tokens of a pass: taken by that thread, given back by the helper that has unpatchified them
 
   // One tile of one window: its tokens ride in `hidden` from the embedder to the head.
   struct Pass {
@@ -202,6 +356,8 @@ struct VideoVaeDecoder::Impl {
     std::uint32_t frames{0};
   };
 
+  // `window` is the window's index among the clip's (the `base` of run_windows plus its place in the sweep). Called from the helper thread of the
+  // PostQueue it was given, one window at a time, in order.
   using Done = std::function<Status(std::size_t window, Pixels&& pixels)>;
 
   Attention attention() const noexcept {
@@ -218,7 +374,8 @@ struct VideoVaeDecoder::Impl {
   Status embed_pass(Pass& pass, const WindowInput& window, std::uint32_t grid_rows, std::uint32_t grid_cols);
   Status head_pass(Pass& pass, std::vector<float>& out_tokens);
   Result<const RopeTables*> rope_for(std::uint32_t frames, std::uint32_t rows, std::uint32_t cols);
-  Status run_windows(std::span<const WindowInput> windows, std::uint32_t rows, std::uint32_t cols, const Done& done, const std::function<bool()>* cancel);
+  Status run_windows(std::span<const WindowInput> windows, std::size_t base, std::uint32_t rows, std::uint32_t cols, PostQueue& post, const Done& done,
+                     const std::function<bool()>* cancel);
 };
 
 // The pass's latent cells through the embedder (float32 on the device), rounded to the activation type with the register tokens and the zero token
@@ -226,37 +383,33 @@ struct VideoVaeDecoder::Impl {
 Status VideoVaeDecoder::Impl::embed_pass(Pass& pass, const WindowInput& window, std::uint32_t grid_rows, std::uint32_t grid_cols) {
   const std::size_t tokens = pass.tokens();
   const std::size_t width = dims.hidden;
-  std::vector<float> z(tokens * kLatentChannels);
+  host_cells.resize(tokens * kLatentChannels);
   {
     std::size_t at = 0;
     for (std::uint32_t f = 0; f < pass.frames; ++f) {
       for (std::uint32_t r = 0; r < pass.rows; ++r) {
         for (std::uint32_t c = 0; c < pass.cols; ++c) {
           const std::size_t cell = (static_cast<std::size_t>(f) * grid_rows + (pass.row0 + r)) * grid_cols + (pass.col0 + c);
-          std::memcpy(z.data() + at, window.latents.data() + cell * kLatentChannels, kLatentChannels * sizeof(float));
+          std::memcpy(host_cells.data() + at, window.latents.data() + cell * kLatentChannels, kLatentChannels * sizeof(float));
           at += kLatentChannels;
         }
       }
     }
   }
-  Result<const host::Buffer*> in = ensure(*ctx, in32, z.size() * sizeof(float));
+  Result<const host::Buffer*> in = ensure(*ctx, in32, host_cells.size() * sizeof(float));
   if (!in) return std::move(in).take_error();
   Result<const host::Buffer*> out = ensure(*ctx, out32, tokens * width * sizeof(float));
   if (!out) return std::move(out).take_error();
-  if (Status s = ops32.upload_into(*in.value(), DType::F32, z); !s.ok()) return s;
+  if (Status s = ops32.upload_into(*in.value(), DType::F32, host_cells); !s.ok()) return s;
   if (Status s = ops32.linear(*embed, *in.value(), tokens, *out.value(), DType::F32); !s.ok()) return s;
 
-  std::vector<float> stream((tokens + kExtraTokens) * width);
-  {
-    std::vector<std::byte> raw(tokens * width * sizeof(float));
-    if (Status s = ctx->download(*out.value(), 0, raw); !s.ok()) return s;
-    std::memcpy(stream.data(), raw.data(), raw.size());
-  }
-  std::memcpy(stream.data() + tokens * width, extras.data(), extras.size() * sizeof(float));
-  const std::vector<std::byte> bytes = cpu::encode_rows(act, stream);
-  Result<host::Buffer> hidden = ctx->allocate(bytes.size());
+  host_stream.resize((tokens + kExtraTokens) * width);
+  if (Status s = ctx->download(*out.value(), 0, std::as_writable_bytes(std::span<float>(host_stream.data(), tokens * width))); !s.ok()) return s;
+  std::memcpy(host_stream.data() + tokens * width, extras.data(), extras.size() * sizeof(float));
+  cpu::encode_rows_into(act, host_stream, host_bytes);
+  Result<host::Buffer> hidden = ctx->allocate(host_bytes.size());
   if (!hidden) return std::move(hidden).take_error();
-  if (Status s = ctx->upload(hidden.value(), 0, bytes); !s.ok()) return s;
+  if (Status s = ctx->upload(hidden.value(), 0, host_bytes); !s.ok()) return s;
   pass.hidden.emplace(std::move(hidden).value());
   return {};
 }
@@ -267,23 +420,19 @@ Status VideoVaeDecoder::Impl::head_pass(Pass& pass, std::vector<float>& out_toke
   const std::size_t tokens = pass.tokens();
   const std::size_t width = dims.hidden;
   const std::size_t patch = dims.patch_values();
-  std::vector<std::byte> raw(tokens * row_bytes());
-  if (Status s = ctx->download(*pass.hidden, 0, raw); !s.ok()) return s;
-  const std::vector<float> stream = cpu::decode_rows(act, raw);
-  std::vector<float> normed;
-  cpu::layer_norm_rows(stream, tokens, width, edges.norm_weight, edges.norm_bias, static_cast<double>(dims.norm_eps), normed);
+  host_bytes.resize(tokens * row_bytes());
+  if (Status s = ctx->download(*pass.hidden, 0, host_bytes); !s.ok()) return s;
+  cpu::decode_rows_into(act, host_bytes, host_stream);
+  cpu::layer_norm_rows(host_stream, tokens, width, edges.norm_weight, edges.norm_bias, static_cast<double>(dims.norm_eps), host_normed);
 
-  Result<const host::Buffer*> in = ensure(*ctx, in32, normed.size() * sizeof(float));
+  Result<const host::Buffer*> in = ensure(*ctx, in32, host_normed.size() * sizeof(float));
   if (!in) return std::move(in).take_error();
   Result<const host::Buffer*> out = ensure(*ctx, out32, tokens * patch * sizeof(float));
   if (!out) return std::move(out).take_error();
-  if (Status s = ops32.upload_into(*in.value(), DType::F32, normed); !s.ok()) return s;
+  if (Status s = ops32.upload_into(*in.value(), DType::F32, host_normed); !s.ok()) return s;
   if (Status s = ops32.linear(*head, *in.value(), tokens, *out.value(), DType::F32); !s.ok()) return s;
   out_tokens.resize(tokens * patch);
-  std::vector<std::byte> bytes(out_tokens.size() * sizeof(float));
-  if (Status s = ctx->download(*out.value(), 0, bytes); !s.ok()) return s;
-  std::memcpy(out_tokens.data(), bytes.data(), bytes.size());
-  return {};
+  return ctx->download(*out.value(), 0, std::as_writable_bytes(std::span<float>(out_tokens)));
 }
 
 Result<const RopeTables*> VideoVaeDecoder::Impl::rope_for(std::uint32_t frames, std::uint32_t rows, std::uint32_t cols) {
@@ -296,8 +445,8 @@ Result<const RopeTables*> VideoVaeDecoder::Impl::rope_for(std::uint32_t frames, 
   return &rope_cache.emplace(key, std::move(tables).value()).first->second;
 }
 
-Status VideoVaeDecoder::Impl::run_windows(std::span<const WindowInput> windows, std::uint32_t rows, std::uint32_t cols, const Done& done,
-                                          const std::function<bool()>* cancel) {
+Status VideoVaeDecoder::Impl::run_windows(std::span<const WindowInput> windows, std::size_t base, std::uint32_t rows, std::uint32_t cols, PostQueue& post,
+                                          const Done& done, const std::function<bool()>* cancel) {
   Result<TileSplit> row_split = split_tiles(rows * kSpatialRatio, kTileEdge, kTileMinOverlap);
   if (!row_split) return std::move(row_split).take_error();
   Result<TileSplit> col_split = split_tiles(cols * kSpatialRatio, kTileEdge, kTileMinOverlap);
@@ -318,6 +467,8 @@ Status VideoVaeDecoder::Impl::run_windows(std::span<const WindowInput> windows, 
       }
     }
   }
+
+  ++timings.sweeps;
 
   // The embedder: every pass's stream goes up before the first block runs.
   const Clock::time_point embed_start = Clock::now();
@@ -368,26 +519,42 @@ Status VideoVaeDecoder::Impl::run_windows(std::span<const WindowInput> windows, 
     return swept;
   }
 
-  // The head, window by window: a window's tiles are stitched as soon as the last of them is out.
-  std::vector<Pixels> tiles;
-  std::vector<float> head_tokens;
+  // The head, window by window. The card's part of it (the stream down, the float32 head, the tokens back) runs here; the rest of a window (the unpatchify of
+  // its tiles, their stitching, the cross-fade and the sink) is a task for the helper, which runs while this thread goes on to the next window's head or the
+  // next sweep's blocks.
+  std::vector<std::vector<float>> window_tokens;
+  std::vector<std::array<std::uint32_t, 3>> window_shapes;
   for (std::size_t i = 0; i < passes.size(); ++i) {
     Pass& pass = passes[i];
     if (Status s = cancelled_check(cancel, "before the head"); !s.ok()) return s;
     const Clock::time_point head_start = Clock::now();
-    if (Status s = head_pass(pass, head_tokens); !s.ok()) return s;
-    tiles.push_back(cpu::unpatchify(head_tokens, pass.frames, pass.rows, pass.cols));
+    std::vector<float> tokens = token_buffers.take();
+    if (Status s = head_pass(pass, tokens); !s.ok()) return s;
     pass.hidden.reset();
+    window_tokens.push_back(std::move(tokens));
+    window_shapes.push_back({pass.frames, pass.rows, pass.cols});
     timings.head_ms += elapsed_ms(head_start);
     ++timings.passes;
     if (i + 1 == passes.size() || passes[i + 1].window != pass.window) {
-      const Clock::time_point stitch_start = Clock::now();
-      Result<Pixels> stitched = stitch_tiles(tiles, row_split.value(), col_split.value());
-      if (!stitched) return std::move(stitched).take_error();
-      tiles.clear();
-      timings.stitch_ms += elapsed_ms(stitch_start);
       ++timings.windows;
-      if (Status s = done(pass.window, std::move(stitched).value()); !s.ok()) return s;
+      auto task = [this, tiles_tokens = std::move(window_tokens), shapes = std::move(window_shapes), row_layout = row_split.value(),
+                   col_layout = col_split.value(), done, index = base + pass.window]() mutable -> Status {
+        std::vector<Pixels> tiles;
+        tiles.reserve(tiles_tokens.size());
+        for (std::size_t t = 0; t < tiles_tokens.size(); ++t) {
+          tiles.push_back(cpu::unpatchify(tiles_tokens[t], shapes[t][0], shapes[t][1], shapes[t][2]));
+          token_buffers.give(std::move(tiles_tokens[t]));
+        }
+        Result<Pixels> stitched = stitch_tiles(tiles, row_layout, col_layout);
+        if (!stitched) return std::move(stitched).take_error();
+        return done(index, std::move(stitched).value());
+      };
+      window_tokens.clear();
+      window_shapes.clear();
+      const Clock::time_point wait_start = Clock::now();
+      const Status pushed = post.push(std::move(task));
+      timings.post_wait_ms += elapsed_ms(wait_start);
+      if (!pushed.ok()) return pushed;
     }
   }
   return {};
@@ -451,7 +618,9 @@ Result<Pixels> VideoVaeDecoder::decode_window(std::span<const float> latents, st
     result.emplace(std::move(pixels));
     return {};
   };
-  if (Status s = impl_->run_windows(window, rows, cols, done, cancel); !s.ok()) return std::move(s).take_error();
+  PostQueue post(/*threaded=*/false, 1);
+  if (Status s = impl_->run_windows(window, 0, rows, cols, post, done, cancel); !s.ok()) return std::move(s).take_error();
+  if (Status s = post.finish(); !s.ok()) return std::move(s).take_error();
   if (!result) return make_error(Errc::Internal, "H3 video VAE: the window finished without pixels");
   return std::move(*result);
 }
@@ -470,11 +639,13 @@ Status VideoVaeDecoder::decode(std::span<const float> latents, std::uint32_t fra
   if (!plan) return std::move(plan).take_error();
   TemporalAssembler assembler(plan.value(), kTemporalRatio, sink);
 
-  // Windows per sweep: what the residual streams of their passes take on the device must fit the budget (one window at least).
+  // Windows per sweep: what the residual streams of their passes take on the device must fit the budget, and a sweep is no longer than
+  // `max_passes_per_sweep` passes, so that the host's post-processing of one sweep runs beside the card's blocks of the next (one window at least).
   Result<TileSplit> row_split = split_tiles(rows * kSpatialRatio, kTileEdge, kTileMinOverlap);
   if (!row_split) return std::move(row_split).take_error();
   Result<TileSplit> col_split = split_tiles(cols * kSpatialRatio, kTileEdge, kTileMinOverlap);
   if (!col_split) return std::move(col_split).take_error();
+  const std::uint64_t passes_per_window = static_cast<std::uint64_t>(row_split.value().sizes.size()) * col_split.value().sizes.size();
   auto window_bytes = [&](const TemporalPlan::Window& w) {
     std::uint64_t total = 0;
     for (const std::uint32_t r : row_split.value().sizes) {
@@ -486,6 +657,10 @@ Status VideoVaeDecoder::decode(std::span<const float> latents, std::uint32_t fra
     return total;
   };
 
+  // The helper that takes a finished window from here: declared after the assembler its tasks push into, so it is gone (joined) first.
+  PostQueue post(/*threaded=*/true, kPostDepth);
+  const Impl::Done done = [&](std::size_t window, Pixels&& pixels) -> Status { return assembler.push(static_cast<std::uint32_t>(window), pixels); };
+
   const std::vector<TemporalPlan::Window>& windows = plan.value().windows;
   std::size_t first = 0;
   while (first < windows.size()) {
@@ -493,7 +668,7 @@ Status VideoVaeDecoder::decode(std::span<const float> latents, std::uint32_t fra
     std::uint64_t bytes = 0;
     while (first + count < windows.size()) {
       const std::uint64_t more = window_bytes(windows[first + count]);
-      if (count > 0 && bytes + more > impl_->options.resident_budget_bytes) break;
+      if (count > 0 && (bytes + more > impl_->options.resident_budget_bytes || (count + 1) * passes_per_window > impl_->options.max_passes_per_sweep)) break;
       bytes += more;
       ++count;
     }
@@ -510,12 +685,14 @@ Status VideoVaeDecoder::decode(std::span<const float> latents, std::uint32_t fra
       }
       inputs[k] = Impl::WindowInput{storage[k], w.count};
     }
-    const Impl::Done done = [&](std::size_t index, Pixels&& pixels) -> Status {
-      return assembler.push(static_cast<std::uint32_t>(first + index), pixels);
-    };
-    if (Status s = impl_->run_windows(inputs, rows, cols, done, cancel); !s.ok()) return s;
+    if (Status s = impl_->run_windows(inputs, first, rows, cols, post, done, cancel); !s.ok()) return s;
     first += count;
   }
+  const Clock::time_point wait_start = Clock::now();
+  const Status posted = post.finish();
+  impl_->timings.post_wait_ms += elapsed_ms(wait_start);
+  impl_->timings.stitch_ms += post.busy_ms();
+  if (!posted.ok()) return posted;
   return assembler.finish();
 }
 
