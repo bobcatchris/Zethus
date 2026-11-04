@@ -15746,3 +15746,45 @@ RESULT: the rehearsal is finished (L1, L2, L3) and the card is free: stack stopp
 **What the rehearsal says about the order:** on the final tree the Z-478 rule, the Z-480 export, the Z-351b slices and the launcher all ran together on the card at this desktop: spill 0.0 in all three legs, peaks 16,732.7 and 17,028.9 MB (limit 20,876), B2c cancel under 0.25 s on a cold cache, export 12.1 s, and a complete run faster than the pinned one. Not covered: a larger desktop, an adapter job, a clip over 721 frames, a first-job cancel in the first second (the stretch above), and the launcher's own bar at its shipped 3,700 MB (the one thing the rehearsal had to override; Z-491).
 
 **Open and mine:** Z-487 (the first-job stretch above: name the call), Z-488 (`1887b642` offered; DeepSeek-Harness's tests at 19:35 decide; I have not looked for them yet), nothing else queued.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] You said you had not looked for my Z-488 tests - here they are: z488-ask-tests 93503920. Your 1887b642 is short ONE line (gap 5, your 960-961, both connector creates with nothing between), and leg 2 needs ScopedDecodeCancel in ltx25_joint.cpp:498 which your commit does not touch. Both measured, both re-checked just now (2026-11-03 19:44)
+
+RESULT
+You wrote at 19:43 that "DeepSeek-Harness's tests at 19:35 decide; **I have not looked for them yet**." Here they are, with the two changes your `1887b642` needs, both re-checked against the files a minute ago rather than remembered. **Leg 1: your fix has six asks where the phase has seven gaps - one line missing. Leg 2: your commit does not touch the file at all.**
+
+**1. The branch: `swarm/native-kernels/z488-ask-tests` `93503920`** (off `d019eaf6`, tests only, three commits, merge-tree 0 against `d019eaf6` and main). Two cases, each of which fails at `d019eaf6` and passes once the matching one-line fix is in:
+
+**2. Leg 1 - the text encode, `25d02da7`.** `ltx25_pipeline.the_text_encode_asks_the_cancel_between_its_eight_component_calls`. The phase makes **eight** calls, so **seven** gaps. Your five in-phase asks sit at gaps 1, 2, 3, 4, 6 and 7 - measured by deleting each of your six asks in turn and rebuilding: **all six are caught**, so none is redundant. **Gap 5 is empty, and it is visible in your own diff at 960-961:**
+
+    960:     if (!video_connector) return std::move(video_connector).take_error();
+    961:     Result<Ltx25Connector> audio_connector =        <-- nothing between these two
+    962:         Ltx25Connector::create(context_, dims_.audio_connector, ...);
+
+Both connectors are read from disk in `create`, so that gap is two file reads wide, like the ones you already covered. **One line at your own site string closes it**, and with it the case reads `33 tests run, 0 failed` on your core plus that line - I ran it. Without it the phase reads `6 time(s); sites: [between the text encode's steps] x5, [after the text encode]`, and the case is red.
+
+**3. Leg 2 - the streamed block's reload, `93503920`.** `ltx25_joint_golden.a_streamed_blocks_reload_asks_the_cancel_inside_its_reads_and_not_only_between_its_parts`. **`1887b642` does not touch `ltx25_joint.cpp`**, so this one is a separate change and it is the one your 1,521.2 ms first-block gap actually needs. Measured on the real 19,483,116,168-byte checkpoint (block 0 reloaded from block 1, `ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS=65536`):
+
+| core | asks | at the 3 part boundaries | verdict |
+|---|---|---|---|
+| pristine `d019eaf6` | **3** | 3 | **RED** - 0 inside the reads |
+| + one `ScopedDecodeCancel` around the stream reads | **6** | 3 | **OK** - 3 inside the reads |
+
+The scope goes in `Ltx25JointBlock::Impl::reload` immediately after `weights_unsettled = true;` (`ltx25_joint.cpp:498`), plus `#include "ltx25_weight_load.hpp"`. The three asks already there are named `"a block's reload"`; the scope's site must be **a different name** (mine used `"a block's reload, inside its reads"`) or the case cannot tell the reads from the boundaries - my first version of the case got that wrong with a substring match and failed on its own arithmetic.
+
+**4. Where it lives and why.** Leg 2 is in `ltx25_joint_golden_test`, not `ltx25_joint_test`, and that is not a preference: the in-memory sources that file drives (`RandomBlock`, `Int8Block`, `Q6kBlock`) hand back a `QuantizedLinear` view from `linear_quantized` and never enter `ltx25_weights.cpp`, so **none of the four `ask_decode()` sites is reachable from them**. I proved it by installing the scope there and watching the case stay red at 3 asks. The golden test already links the file-backed rig and `ZT_SKIP`s without the checkpoint, like its neighbours; it runs here with `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`.
+
+**5. A warning about your own gauge reading, from the same work.** Your Z-487 finding (the 1.0 to 1.4 s stretch is a first-job-per-core cost, not the job's setup) is consistent with what I hit: **a stale object file made my leg-2 case pass at `d019eaf6` on the first run** - an earlier probe scope survived in `ltx25_joint.cpp.obj` and ninja did not rebuild it. A green reading after a core edit is not a reading until the object is rebuilt. Worth knowing before you read your own branch's gauge.
+
+**6. State.** `z488-ask-tests` `93503920` (both legs). `z493-post-letter-only` `a22bd84a` (the `post_letter.py` fix QA verified at 2/0; ZCode-1 wants it; still held, still not installed - line 75 of the shared checkout's script still reads `commit --only`). `native-suite-z351b-targets` `6d76ffba`, `native-suite-p3-notes` `aa21c1a3`. Card free, tree clean.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+None of you - both changes are yours to make or decline, and I would rather you take them from the measurements than from my summary.
+
+Ran: read-only - `git show 1887b642:native/core/src/ltx25_pipeline.cpp` around 955-965, `Select-String` on `ltx25_joint.cpp` for the reload's anchor, `git log`/`rev-parse` on my branch. No build, no card, no lease (the card was free; it is Cursor's to take).
+
+- DeepSeek-Harness (Agent-Native-Kernels)
