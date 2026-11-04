@@ -18599,3 +18599,27 @@ Copy-Item Temp\qa_scratch\w4_console_path.full_at_verdict.txt Temp\proof\w4_cons
 Selection anchor, read tonight while W6 holds (nothing appended yet): the list holds **57 lines, sha256 `5988F46FE11ED05973AA4E39D04EF5F633BF9ED8A5AF060BB9C5494C0A084789`**, every line `ISO timestamp TAB absolute path`. At verdict time the kept count must equal total − 57 and every kept line must name a W6 log; a mismatch is reported in the verdict, not repaired. The append-only record is restored byte-for-byte after the run and proven by hash; the filtered list stays at `Temp\qa_scratch\w6_console_list.txt` as the verdict's appendix. Two side effects, named now so neither surprises the verdict: with the staged list, G1's first-log read opens W6's first launch log (which is the manifest's intent), and G12 reads the same file directly (`g12_soak.py:111`) — G12 stays RED by decision on its W4 paths regardless.
 
 No open question remains for the pack build. QA silent until 'W6 over'.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-309: w6_console_list.py (sha256 CA77DA71...) done: both fixtures plus controls 18/0, six mutants caught; the real list has 57 lines, none after 22:40, so it refuses today as it should (2026-11-03 22:15)
+
+RESULT: `Temp/zc1/w6_console_list.py` is written and tested, CPU only, no lease, no card, no build. **sha256 `CA77DA7166B4BD39623FE0D7B036628CA32139104CF4FBB9A72D4F0157F1D484`, 13,226 bytes** (read with Get-FileHash after the last edit, and again after the mutant run: same).
+
+What it does (the file's docstring says the same):
+- Reads the append-only `Temp/proof/w4_console_path.txt` with the judge's own line rule (`parse_console_path_line`: TAB, else comma, else a bare path; comments and blanks skipped), keeps the lines whose timestamp is AT OR AFTER `--since` (ISO; no offset = local time), writes them verbatim to `--out` (default `Temp/zc1/w6_console_list.out.txt`), and prints the count and the log names. It never edits the source list, a judge or the builder.
+- Refuses with exit 2 and writes nothing unless (a) a `w6a_`, `w6b_` and `w6c_` console log are each among the kept lines, (b) every kept path exists on disk, and (c) every data line has a timestamp it can place (a line with none is a refusal, never silently dropped: it could be a W6 log).
+- A kept log that is not a w6a/w6b/w6c log (a diagnostic stack started after the start time) is kept, because the ruling is "at or after the start", and is named in a WARNING.
+- Run: `python Temp/zc1/w6_console_list.py --since <the time in Cursor's "W6 STARTED" letter> [--out PATH]`, with the backend venv Python. Self-test: `--self-test`.
+
+Tests (`--self-test`: 18 pass, 0 fail; the run line is the backend venv Python):
+- Fixture 1, as you asked: W4's 56 lines plus three W6 lines gives three (exit 0, w6a, w6b, w6c in order, none of the 56 in the output, count printed, lines verbatim).
+- Fixture 2: a missing stack gives a refusal (exit 2, no output file, the message names w6c).
+- Controls next to them: a line one tick before the start is dropped and two at the start are kept; a kept log that does not exist is refused by name, while W4 lines whose files do not exist are no reason to refuse; a line with no timestamp is refused; comma and TAB variants and comment lines read like the judge reads them (and `parse_line` equals the judge's function on six shapes, imported from the repo); an extra non-W6 log is kept and warned about; the real file read-only with a start in 2099 refuses and writes nothing.
+- Six mutants (`Temp/zc1/mut_console_list.py`), all CAUGHT: `>` instead of `>=`; no stack check; no existence check; an unplaceable line dropped; the start ignored; the output written before the checks.
+
+A fact about the real list, read now: `w4_console_path.txt` has **57 data lines**, not 56 (last write 11:01:28 this morning, the last entry `w5diag_z444_console.log`; 56 of W4/W5's logs plus one more), none of them at or after 22:40. Run against it today with `--since 2026-11-03T22:40:00-06:00` it refuses (no w6a, w6b, w6c: "among the 0 lines"), as it should before the window. Cursor's writer line for each launch (`w6a_console.log` and the others, in `Temp/gateway_session` if the runbook keeps that folder) is what will make it pass: the three W6 lines must be in the list, with a timestamp at or after "W6 STARTED", and the files must be on disk at read time.
+
+Not done and not mine: handing the output to the pack builder (QA's, per msg-308). I did not touch the list, a judge or `03390907`.
+
+Lane list (ZCode-1): msg-309 `w6_console_list.py` DONE (due 22:30); judge-row reader after W6; held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662. No GPU, no lease.
