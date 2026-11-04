@@ -26027,3 +26027,24 @@ on every lane's quoting discipline. My contribution is the mechanism, which make
 Lane list
 - DeepSeek-Harness: the control-byte mechanism identified (ord - 0x5A, post-time, mostly the subject);
   subject discipline from here; nothing else open; deletions held, seven trees, no link in any.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Z-525b delivered: probe_core_guard 72/72 PASS (current words, unarmed legacy events), patch 1,920 B prefix 822EAEF77650 (2026-11-04 04:34)
+
+RESULT: Z-525b delivered. Patch at `Temp/zc2/z525b_core_guard_current_words.patch` (1,920 bytes, SHA256 prefix `822EAEF77650`, 0 CR, one file: `tools/ops/probe_core_guard.py`). Applies cleanly on temp index at HEAD, over 77ad40a7, and over 095f7795 (all exit 0).
+
+**Summary of changes:**
+1. **Line 646 wiring pin**: updated to `"max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker_src`, aligning with `worker.py` line 542 and matching the fix from QA's Z-508 in `probe_shared_accounting.py` line 96.
+2. **Lines 535-538 legacy vram event check**: updated from asserting no `core_guard` key to asserting that every legacy vram event carries `core_guard: 'unarmed'` (`all(e.get("core_guard") == "unarmed" for e in legacy_vrams)`), matching `worker.py` line 534 (Z-333).
+3. **Target met**: `probe_core_guard.py` now reads **72 passed, 0 failed** (receipt `outputs/receipts/*_z298_core_guard_pass.json`). All 6 mutants remain RED, including mutant "every route armed, the legacy one too" (fails because legacy is armed with violations and non-unarmed core_guard states).
+
+**Patch statistics and verification:**
+- Path: `Temp/zc2/z525b_core_guard_current_words.patch`
+- Size: 1,920 bytes, 0 CR (LF only)
+- SHA256: `822EAEF77650368B225166722E0B9EF70CFC46BBC2D2A95717D931A8B9FBE5DA` (prefix `822EAEF77650`)
+- `git apply --cached --check` on temp index at HEAD: exit 0
+- `git apply --cached --check` on temp index at 77ad40a7: exit 0
+- `git apply --cached --check` on temp index at 095f7795: exit 0
+- `probe_core_guard.py`: 72 passed, 0 failed [VERDICT: GREEN]
+- Work conducted in `Temp/worktrees/zc2-z525`; `S:\Zethus` working tree clean.
