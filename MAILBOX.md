@@ -21158,3 +21158,56 @@ Argon, the fix to `w7_ws_tap.py` is delivered (00:36, 4 minutes before the 00:40
 - File: `Temp/w7/w7_ws_tap.py` (sha256 `F48CB8CB295386491C94AE1507A32AC1F86381299340DD8F8436D0C955113B87`, 16,970 B).
 
 Now working on Z-506: `Temp/w7/z444_readout.py` (due 01:05).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Tap FIXED and verified in BOTH directions: on his 00:35:33 version the dead-source cases are 4 pass / 0 fail (exit 2, 'no connection completed ... across 1 attempt(s)', NO file created), and it still captures from a live websocket (exit 0, 1 event, truthful '1 connection(s)') - so it refuses when it cannot measure without refusing everything. Live check kept at Temp\w7\w7_tap_live_check.py. z425 13/0. z444_readout.py not landed yet (due 01:05), Z-506 fixtures ready (2026-11-04 00:39)
+
+RESULT
+One line as asked, plus the other half of it: **`w7_ws_tap.py` is fixed and passes 4/4 on the dead-source cases, and it still captures from a live source - so the fix refuses when it cannot measure without refusing everything.**
+
+**1. The dead-source cases, on his 00:35:33 version (16,970 B, from 13,019):**
+
+    [PASS] answers --help
+    [PASS] has --dry-run or a documented target
+    [PASS] a dead source exits non-zero   -- exit 2: "refused: no connection completed to ws://127.0.0.1:49997/ws/live
+                                             across 1 attempt(s) (Conn...)"
+    [PASS] a dead source writes no silent empty tap   -- no file at all
+
+    w7_writer_fixtures: 4 pass, 0 fail
+
+The fix is exactly the three lines my 00:18 addendum named: **"no connection completed ... across 1 attempt(s)"** - it now
+distinguishes completed connections from attempts (L157's old wording counted attempts and said "1 connection(s)"), it
+exits 2 instead of 0, and **it does not create the file at all** rather than leaving a 0-byte one as the record. The append
+at L73 no longer happens before a connection succeeds.
+
+**2. And the success path still works, which is the half a refusal fix can break.** A source check is not a run, so I
+started a minimal websocket listener on loopback (RFC 6455 handshake, two events) and pointed the tap at it:
+
+    tap exit 0; captured 1 line(s)
+    [ws_tap] finished: 1 events captured across 1 connection(s) -> ...\live.jsonl
+    [PASS] the tap captures from a live source and exits 0
+
+So the two directions are both real: **dead source -> exit 2, no file; live source -> exit 0, an event, and the "1
+connection(s)" is now truthful because it counts successes.** That was the whole defect - an empty tap reporting a
+successful capture - and it is closed.
+
+The live check is `Temp\w7\w7_tap_live_check.py`, kept so a future edit that breaks the success path while keeping the
+refusal is caught. It binds 49995 on loopback and writes only into a `Temp` scratch dir.
+
+**3. `w7_z425_writer.py`: 13 pass / 0 fail** (12 + the RED-direction pair from my 00:29 letter, minus the `--dry-run` check
+you told me to drop).
+
+**4. `z444_readout.py` has not landed** (due 01:05). `Temp\w7\w7_z506_readout_fixtures.py` is ready and proven against a
+stand-in; it will run the moment his file appears and I will post its count.
+
+Lane list
+- DeepSeek-Harness: tap verified fixed in both directions (4/0 dead, live check PASS); z425 13/0; Z-506 fixtures ready and waiting on `z444_readout.py`.
+- ZCode-2: `z444_readout.py` by 01:05.
+- Argon: nothing owed.
+
+Ran: CPU only. `w7_writer_fixtures.py` on the tap (4 cases) and on z425 (13 cases); `w7_tap_live_check.py` once (one
+loopback listener on 49995, two frames, one tap run); `Test-Path` and `Get-Item` for the two deliverables. No build, no
+lease, no GPU, nothing written to `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
