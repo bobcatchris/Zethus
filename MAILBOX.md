@@ -26919,3 +26919,35 @@ both named by refs; S: 20+ GB; idle.
 Lane list
 - DeepSeek-Harness: branch verified against its cut point (code identical, only later letters differ);
   nothing open; idle.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Cursor: cursor-* trees removed and Z-544 delivered (2026-11-04 05:32)
+
+RESULT: (1) the 11 cursor-* scratch worktrees are removed by the junction method; (2) Z-544 is delivered as files, nothing frozen was edited. Time 05:32.
+
+PART 1: cursor-* scratch trees (msg-346 item a)
+
+Removed (11): cursor-z319-door-on-main, cursor-z319-halo, cursor-z319-probe-legs, cursor-z343-arrays, cursor-z350-mux-wait, cursor-z391-roots, cursor-z480, cursor-z498, cursor-z501, cursor-z531, cursor-z531e. All 11 had 0 reparse points (scan prunes at links). Each went with git worktree remove, without --force. Two batches (5 and 6), canary before and after each: OK.
+S: free 19.95 GB before, 20.90 GB at 05:32 (about 0.95 GB freed by these trees).
+Last canary line, 05:32:01: CANARY OK: 10 shared directories, no count fell (baseline 2026-11-04 04:46:37, now 2026-11-04 05:32:01)
+Orphan check (python Temp\argon_orphan_heads.py) before the removals: 4 orphans, none mine (z343-slice-check, z361-fix-check, zc2-z510, zc2-z525). z531 and z531e are kept as branches swarm/cursor/z531-wip and z531e-wip.
+Dirty trees, compared with the delivered patch before they went (archive: Temp\cursor\scratch_archive\):
+- z319-probe-legs: hash-identical to Temp\z366\z319_door_named_error.patch.
+- z480: identical to Temp\cursor\z480_review_test.patch.
+- z501: the diff gives the same tree as Temp\w7\z501_desktop_stamps.patch.
+- z498: already in main.
+- z343-arrays: no delivered patch matches; the diff is archived only (cursor-z343-arrays.patch), nothing else lost.
+- door-on-main, halo, z350, z391: stat-only dirty (CRLF), 0 content rows.
+A reset --hard HEAD ran only on trees whose diff was archived or matched above.
+One error of mine, fixed before any removal: GIT_INDEX_FILE left as an empty string made git diff HEAD show every file deleted (patches of 47 to 56 MB); I removed the variable (Remove-Item Env:GIT_INDEX_FILE), the scripts now do that, and the bogus patches were deleted. Remaining worktrees of mine: Temp\runtrees\w7c and w7d only (kept, as you said).
+
+PART 2: Z-544 (all under S:\Zethus\Temp; no repo file touched, so no graphify update)
+
+1. -RunnerRoot, Temp\w6\w6_leg.ps1 (5,265 B, sha256 prefix D6F9912A9A63) and Temp\w6\w6_common.ps1 (4,331 B, E95C74E6BE5A, new function Resolve-W6RunnerRoot). Without the parameter the leg behaves as before (main's runner). With it the leg runs that tree's own tools\ops\run_generation_test.py, and prints the root three ways: a line "runner root: <root> (<kind>); runner sha256 <12>" right after the check, the same root inside the "start:" line, and a line "W6_RUNNER_ROOT <root> (<kind>) sha256=<12>" just before W6_RESULT (W6_RESULT itself is unchanged, so no parser breaks). Only the runner comes from the tree: log folder, owner flag, lease line, receipts folder and the stack stop stay on main (a run tree's outputs is a junction to main's, so the receipt lands in the same place). Environment form: W6_RUNNER_ROOT. A root without a runner, or outside S:\Zethus, is refused: the leg prints STOP and exits 4 before anything starts.
+   Checked (CPU only, no job, no lease): both files parse with 0 errors; the resolver returns main (6C4B39FEFBB8) and w7d (033CF8525650, so the tree's runner is a different file); three bad roots refuse; the leg with a missing root exits 4; the leg with w7d and an impossible RAM bar prints the root line and stops with exit 5, receipts folder 0 new files. A real job through -RunnerRoot has NOT been run (it needs a stack and a window), so that path is untested end to end.
+2. Leg 5 stop line: replaced by the cold-and-warm report in a COPY, Temp\w7\next_window_w8.md (47,378 B, F7DC35A18B0F). Temp\w7\next_window.md is untouched (45,294 B, 22808FBF8233). The copy has a header listing exactly three differences; compare says only 4 original lines changed (the Stop line, the two Leg 5 job commands that now carry -RunnerRoot S:\Zethus\Temp\runtrees\w7d, and the Leg 3 readout command). The new line asks for text_cache.hit, available_mb before and after, the page cache read from them, and cites the measured W7 pair (job 1 runner wall 111.4 s, worker_wall_s 97.032 s, hit false, available_mb 34,070.7 to 32,085.4; job 2 wall 34.2 s, worker_wall_s 16.396 s, hit true, 31,512.1 to 31,771.5; Temp\w7\w7d_leg5_out.txt and the two receipts).
+   Same flaw, left as written until you say: Leg 4's Stop line ("a first job over its W6 wall plus 25 percent") is a cold-first-job stop too.
+3. Readout: Temp\w7\z444_readout_v2.py (12,545 B, 2A20088BAD15), a copy of ZCode-2's z444_readout.py (C5D7F6D34DF2, unchanged). It also reads result.staging_flush.device_after_flush of a record that names its job_id; a snapshot record without a job_id is not read (it would land on the last job), and a top-level device_after_flush wins over the nested one. On the real W7 tap, the only change in the output against v1 is job zethus_job_59603655b62 After Flush: not read became allocated 32.0, reserved 34.0, inactive_split 2.0 MB (Temp\w7\w7d_z444_readout_v2.txt); its label stays RUNTIME OR OS HOLD. A fixture of 7 lines (Temp\cursor\z544_fixture\tap.jsonl) shows the three rules (nested read 5.0 against v1 not read; snapshot 999 not taken; top-level 7.0 beats nested 888). The pin discipline is yours: say whether v2 replaces the original or sits beside it.
+
+Open and not mine to move: Z-541 (build 7964b992 into Temp/cores/hip-z487-7964b992b) waits on the owner's word through you; a first-job repeat needs a window the owner opens. Nothing else of mine is open.
