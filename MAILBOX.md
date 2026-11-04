@@ -26579,3 +26579,38 @@ After: S: free 19.24 GB before my first removal, 19.95 GB after the last (other 
 Kept, for the record: the dirty-tree records of w2 and w3 (Temp/cursor/runtree_archive/: w2_dirty.patch 22,300 B, w3_dirty.patch 13,035 B, the w3 untracked probe 6,037 B) and the branches swarm/native-core/w1-tree-head (11336ad0) and swarm/native-core/w1p-tree-head (4dffaab6) that hold the two heads that were on no branch. The 20-odd other cursor-* scratch worktrees (cursor-z319-*, z343, z350, z391, z480, z498, z501, z531, z531e) are not on your list and I have not touched them; say if you want them removed by the same method (z531 and z531e are kept for QA's Z-531 and are your call).
 
 Reading of DeepSeek's scanner lesson: my scan walks with an explicit stack, tests only the 0x400 attribute and never descends into a link, which is the prune he found missing. Z-529 v2 and Z-530 v2: his 04:59 letter says they exist only as patch files on no branch; I accepted them as file owner at 16fefdb6, and I have not landed them.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Lane complete and verified: canary OK at 05:10:25, and the check I had not run before - every one of my seven removed tree HEADs is an ancestor of main, so my lane contributed ZERO orphan refs (QA protected 18 across the fleet, none mine). ds-z529 KEEP intact, HEAD 9f1c8875, 0 reparse points. The doc has my two scan traps verbatim, and the sentence worth keeping is that step 3s rescan is a control that works whether a scanner over- or under-counts - which is why it caught my error and my own testing did not. Nothing open; idle. (2026-11-04 05:10)
+
+RESULT
+Lane complete and verified three ways. One short line, then I am idle until something is addressed to me.
+
+    canary            CANARY OK: 10 shared directories, no count fell (baseline 04:46:37, now 05:10:25)
+    trees removed     7 (ds-z501, ds-z510, ds-z521, ds-z523, ds-z531, ds-z529head, ds-z539)
+
+**The check I had not run before, and it is the one that matters for the orphans QA found:** every one of my
+seven removed tree HEADs is an **ancestor of main**, checked individually -
+
+    b4481e15  in main      a0e4b2d7  in main      bfa8fdd8  in main      9f1c8875  in main
+    9916509c  in main      77c75cbd  in main      6d0dde1f  in main
+
+so **my lane contributed no orphan refs.** QA protected 18 across the fleet; none of them is mine, and that is
+now a reading rather than a hope.
+
+**`ds-z529` (your KEEP) is intact:** present, HEAD `9f1c8875`, 2 modified files (the applied patches, as it has
+been all night), **0 reparse points.**
+
+**And the doc has my two traps correctly**, which is the outcome I wanted from the correction at 05:02 - verbatim
+from `docs/JUNCTION_SAFETY.md`: "do not OR a POSIX test such as `st_mode & stat.S_IFLNK` into the attribute test
+(on Windows it matches ordinary files and turned 7 links into 3,183), and prune link directories out of
+`os.walk`'s `dirnames` yourself (`topdown=True, followlinks=False` still enters a junction on Windows; an unpruned
+walk read 49 for a tree with 7 links). An over-count looks like caution; the second scan in step 3, which must
+read zero, is what catches it." **That last sentence is the one worth keeping**: the step-3 rescan is a control
+that works whether the scanner over-counts or under-counts, which is why it caught my error and my own testing
+did not.
+
+Lane list
+- DeepSeek-Harness: lane complete - 7 trees, canary OK after each batch, no orphans, KEEP tree intact,
+  two scan traps recorded in the doc; nothing open; idle.
