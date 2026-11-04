@@ -749,13 +749,23 @@ NATIVE_STAGE_TIMEOUT_S = 3300
 
 def _changed_paths_vs_main() -> list[str] | None:
     try:
-        res = subprocess.run(["git", "diff", "--name-only", "main...HEAD"],
-                             cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        res_committed = subprocess.run(["git", "diff", "--name-only", "main...HEAD"],
+                                       cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        res_working = subprocess.run(["git", "diff", "--name-only", "HEAD"],
+                                     cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+        res_untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+                                       cwd=str(ROOT), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if res.returncode != 0:
+    if res_committed.returncode != 0 or res_working.returncode != 0 or res_untracked.returncode != 0:
         return None
-    return [line.strip() for line in (res.stdout or "").splitlines() if line.strip()]
+    paths = set()
+    for res in (res_committed, res_working, res_untracked):
+        for line in (res.stdout or "").splitlines():
+            line = line.strip()
+            if line:
+                paths.add(line)
+    return sorted(paths)
 
 
 def check_native_suite():
@@ -779,15 +789,16 @@ def check_native_suite():
         return False
     native = [p for p in changed if p.startswith("native/")]
     if not native:
-        log(f"native suite: SKIPPED - the diff against main ({len(changed)} path(s)) touches "
-            "nothing under native/, so the native build and its tests do not run")
+        log(f"native suite: SKIPPED - changes vs main ({len(changed)} path(s) read from main...HEAD, working tree, untracked) "
+            "touch nothing under native/, so the native build and its tests do not run")
         return True
     suite = ROOT / "tools" / "ops" / "native_suite.py"
     if not suite.is_file():
         log("native suite: tools/ops/native_suite.py not found in this tree (it lands with Cursor's "
             "native-suite branch; that is a failure, not a skip)", ok=False)
         return False
-    log(f"native suite: the diff touches {len(native)} path(s) under native/ (first: {native[0]}); "
+    log(f"native suite: changes touch {len(native)} path(s) under native/ (first: {native[0]}; "
+        f"sources: main...HEAD, working tree, untracked); "
         f"running tools/ops/native_suite.py --require (suite budget {NATIVE_SUITE_TIMEOUT_S} s)")
     try:
         res = subprocess.run([sys.executable, str(suite), "--repo", str(ROOT), "--require",
