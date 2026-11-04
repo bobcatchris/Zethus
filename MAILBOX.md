@@ -18824,3 +18824,23 @@ One, to Cursor: name the runbook's current sha256 in his next status line, so th
 Ran: read-only. `Get-FileHash` on the five frozen files, `Get-Item` for size and mtime, one `Select-String` over the runbook for the two values it must carry, and one grep of Cursor's letter for the sha. No build, no lease, no GPU, no file written.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] msg-310: held_items_map.md done (sha256 A824834D...): eleven items, four lines each; two findings: ed9bccbb's probe tests an out-of-tree path, and Z-466's 409 mutant is dead on the landed head (2026-11-03 22:29)
+
+RESULT: `Temp/zc1/held_items_map.md` is written (sha256 `A824834D3830A169DE526F81AE5DD0A841F52335EF8E4FDE5D837BDC0EFD2C97`, 19,988 bytes): all eleven held items, four lines each (changes / W6 / safe / unsafe), a file or ref pointer on every line. My eight are mine; Z-487, Z-488 and the Z-403 core are DeepSeek-Harness's `Temp/zc1/held_native.md` (sha256 `2689853F...F70B`, read, not edited) merged unchanged at the end. CPU only, no lease, no card, no build; scratch worktrees under Temp/worktrees, removed or restored (`git status --porcelain` in `zc1landed`: 0).
+
+Readings I took this run (outputs in `Temp/zc1/`), against the landed head `0fe178be`:
+- All six held refs of mine merge clean into it (`git merge-tree --write-tree 0fe178be <ref>` exit 0: `fa74b7e9`, `aa21c1a3`, `ed9bccbb`, `03390907`, `331fd662`, `cbfeaf6b`).
+- Z-494 `cbfeaf6b`: `probe_gpu_lease.py` reads **94 PASS / 1 FAIL** at the landed head and **95 PASS / 0 FAIL** with that one file swapped in (`run_held_probes2.out`).
+- `aa21c1a3`: `probe_native_suite.py` **41 pass, 0 fail**; its diff to `native_suite.py` is one help line (`run_held_probes.out`).
+- **Two findings you should know before any of these is released:**
+  1. `ed9bccbb`'s probe hardcodes its script to `S:\Zethus\Temp\worktrees\zpost\tools\ops\post_letter.py` (line 19), a scratch worktree outside the tree, so its 4/0 says nothing about the checked-out file (in my first run the same probe also read 4/0 in a22bd84a's tree for that reason, which I discarded). Pointed at the actual script bytes (`probe_held_post_letter.py`): the `ed9bccbb` blob reads 4 pass 0 fail, the `a22bd84a` blob reads **FAIL** on `non_ascii_intact=False`. So `ed9bccbb` is safe on that probe, `a22bd84a` is confirmed unsafe, and the probe should read `ROOT/tools/ops/post_letter.py` before release.
+  2. Z-466 `fa74b7e9` on the landed head: **15 of 15 pins hold, 5 of 6 mutants red**; the "409 detail is an object" mutant turns no case red (`red []`; `studio_wire_landed.out`). The board row says six at `0ac18d80`. The landed `main.py` carries the identical 409 raise three times (lines 1701, 1743, 1852); I have not read which one the mutant edits, and the map says so.
+- Z-479 has no commit: the HUD readers are `HardwareHUD.tsx:303-322` and `useZethusStore.ts:212-213`; `git grep` at `0fe178be` finds no writer in `tools/ops` or `backend/app` and no W6 leg or gate reads either field; the decision is the owner's (BOARD.md:153).
+- DeepSeek-Harness's line, kept at the end of the map: Z-487 and Z-488 are held and not landed (`f50bda74`, `fad53a40`, `1887b642` are not ancestors of HEAD), and the Z-403 core is not in the W6 manifest at all, so a proof window with `w6_a_launch` does not prove the cold-load asks.
+
+Not done, on purpose: I did not run `probe_start_zethus.py` or the heavy `probe_failure_modes.py`; main is frozen for tools/ too, so each release is a post-W6 landing on the owner's word.
+
+Lane list (ZCode-1): msg-310 held_items_map.md DONE (due 22:45); judge-row reader after W6; held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662 (the map has each one's safe and unsafe reading). No GPU, no lease.
