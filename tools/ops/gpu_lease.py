@@ -311,6 +311,39 @@ def lease_state(lock: dict | None) -> str:
     return "held" if age <= ttl_s else "stale"
 
 
+def pid_commandline(pid: int | None) -> str:
+    """The command line of a process by PID; "" if unreadable or dead (Z-484)."""
+    if not pid:
+        return ""
+    try:
+        script = f"$ErrorActionPreference = 'SilentlyContinue'; (Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10,
+        )
+        return (res.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def parse_coredir(cmdline: str | None) -> str | None:
+    """Extract -CoreDir argument from a command line, or None if absent (Z-484)."""
+    if not cmdline:
+        return None
+    m = re.search(r"-CoreDir(?:\s*[:=]\s*|\s+)(?:\"([^\"]+)\"|'([^']+)'|(\S+))", cmdline, re.IGNORECASE)
+    if not m:
+        return None
+    return m.group(1) or m.group(2) or m.group(3)
+
+
+def is_default_coredir(core_dir: str | None) -> bool:
+    """True if core_dir is empty or ends with the default 'cores\\hip-main' (Z-484)."""
+    if not core_dir:
+        return True
+    norm = core_dir.replace("/", "\\").rstrip("\\").lower()
+    return norm.endswith(r"cores\hip-main") or norm == r"cores\hip-main"
+
+
 def describe(lock: dict | None, state: str) -> str:
     if lock is None:
         return "free: no lease in Temp/gpu.lock"
@@ -318,7 +351,16 @@ def describe(lock: dict | None, state: str) -> str:
     age_txt = f"{int(age // 60)} min" if age is not None else "unknown age"
     pid = lock.get("pid")
     pid_txt = f"pid {pid} ({'alive' if pid_alive(pid) else 'gone'})" if pid else "no pid recorded"
-    return (f"{state}: {lock.get('agent', '?')} / {lock.get('app', '?')} on {lock.get('task', '?')} "
+    agent = lock.get("agent", "?")
+    cmdline = lock.get("commandline")
+    if cmdline is None and pid:
+        cmdline = pid_commandline(pid)
+    core_dir = parse_coredir(cmdline)
+    if core_dir and not is_default_coredir(core_dir):
+        agent_label = f"test stack (core {core_dir})"
+    else:
+        agent_label = agent
+    return (f"{state}: {agent_label} / {lock.get('app', '?')} on {lock.get('task', '?')} "
             f"since {lock.get('start', '?')} ({age_txt}, {pid_txt})")
 
 

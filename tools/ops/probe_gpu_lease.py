@@ -422,6 +422,51 @@ def main():
         check("Z-295 a stale lease is taken over (exit 0)", code == 0, f"exit {code}")
         check("Z-295 the stale file is kept aside for audit", bool(list(gl.LOCK.parent.glob("gpu.lock.stale.*"))))
         clear_lock()
+
+        # Z-484: status line identifies a test stack started with -CoreDir
+        # 1. Custom CoreDir test stack
+        custom_coredir = r"S:\Zethus\Temp\cores\hip-z480-2ad5b0a9"
+        custom_cmd = f"powershell -NoProfile -File S:\\Zethus\\tools\\ops\\start_zethus.ps1 -CoreDir {custom_coredir}"
+        lock_test_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_test_stack["commandline"] = custom_cmd
+        gl.LOCK.write_text(json.dumps(lock_test_stack, indent=2) + "\n", encoding="utf-8")
+        st_out = status_text()
+        check("Z-484: status line names core directory for test stack",
+              custom_coredir in st_out, st_out[:200])
+        check("Z-484: status line includes the words 'test stack' for custom -CoreDir",
+              "test stack" in st_out, st_out[:200])
+
+        # 2. Default CoreDir stack reads as owner's Studio (agent name)
+        default_cmd = r"powershell -NoProfile -File S:\Zethus\tools\ops\start_zethus.ps1 -CoreDir S:\Zethus\Temp\cores\hip-main"
+        lock_default_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_default_stack["commandline"] = default_cmd
+        gl.LOCK.write_text(json.dumps(lock_default_stack, indent=2) + "\n", encoding="utf-8")
+        st_default_out = status_text()
+        check("Z-484: status line with default core directory still reads as owner's Studio",
+              "owner-studio" in st_default_out and "test stack" not in st_default_out, st_default_out[:200])
+
+        # 3. Stack started without -CoreDir reads as owner's Studio
+        bare_cmd = r"powershell -NoProfile -File S:\Zethus\tools\ops\start_zethus.ps1"
+        lock_bare_stack = live_lock("owner-studio", pid=os.getpid())
+        lock_bare_stack["commandline"] = bare_cmd
+        gl.LOCK.write_text(json.dumps(lock_bare_stack, indent=2) + "\n", encoding="utf-8")
+        st_bare_out = status_text()
+        check("Z-484: status line without -CoreDir reads as owner's Studio",
+              "owner-studio" in st_bare_out and "test stack" not in st_bare_out, st_bare_out[:200])
+
+        # 4. Mutant: status ignoring the command line goes RED
+        real_parse_coredir = gl.parse_coredir
+        try:
+            gl.parse_coredir = lambda cmdline: None  # mutant: ignores commandline
+            gl.LOCK.write_text(json.dumps(lock_test_stack, indent=2) + "\n", encoding="utf-8")
+            st_mutant = status_text()
+            mutant_caught = ("test stack" not in st_mutant) and (custom_coredir not in st_mutant)
+            check("Z-484 mutant (status ignoring command line) is caught (fails to detect test stack)",
+                  mutant_caught, st_mutant[:200])
+        finally:
+            gl.parse_coredir = real_parse_coredir
+
+        clear_lock()
     finally:
         gl.gpu_holders = real_holders
         gl.zethus_workloads = real_workloads
