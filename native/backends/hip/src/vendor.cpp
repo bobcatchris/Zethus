@@ -109,7 +109,11 @@ std::vector<std::filesystem::path> vendor_search_directories() {
     const std::string root = env_or_empty(var);
     if (!root.empty()) add_unique(dirs, path_from_utf8(root) / "lib");
   }
-  add_unique(dirs, std::filesystem::path("/opt/rocm/lib"));
+  // The conventional install is the fallback of a caller that named nothing, not an addition to what it named: a process
+  // that sets ZETHUS_BACKEND_DLL_DIRS gets exactly those directories (and the SDK variables). hip_static_test relies on
+  // it: it points the variable at an empty directory so that a context created by mistake cannot find a runtime, which
+  // on a Linux machine with ROCm installed an unconditional /opt/rocm/lib would defeat.
+  if (configured.empty()) add_unique(dirs, std::filesystem::path("/opt/rocm/lib"));
 #endif
   return dirs;
 }
@@ -191,8 +195,8 @@ Result<const HipblasApi*> load_hipblas() {
   ZETHUS_RESOLVE(*table, destroy, "hipblasDestroy");
   ZETHUS_RESOLVE(*table, set_stream, "hipblasSetStream");
   (void)resolve(*table, "hipblasSetAtomicsMode", table->set_atomics_mode);  // optional, as for rocBLAS
-  ZETHUS_RESOLVE(*table, gemm_ex, "hipblasGemmEx_v2");
-  ZETHUS_RESOLVE(*table, gemm_strided_batched_ex, "hipblasGemmStridedBatchedEx_v2");
+  ZETHUS_RESOLVE(*table, gemm_ex, kHipblasGemmExSymbol);
+  ZETHUS_RESOLVE(*table, gemm_strided_batched_ex, kHipblasGemmStridedBatchedExSymbol);
   ZETHUS_RESOLVE(*table, status_to_string, "hipblasStatusToString");
   g_hipblas = table.release();
   return static_cast<const HipblasApi*>(g_hipblas);

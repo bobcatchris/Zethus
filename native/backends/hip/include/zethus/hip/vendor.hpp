@@ -81,16 +81,32 @@ struct RocblasApi {
   rocblas_status (*get_version_string)(char*, std::size_t) = nullptr;
 };
 
-// hipBLAS 2.x exports the hipDataType / hipblasComputeType_t entry points as *_v2 next to the legacy
-// hipblasDatatype_t ones; the _v2 ones are the interface this plugin speaks.
+// hipBLAS 2.x (ROCm 6.x) exports the hipDataType / hipblasComputeType_t entry points as *_v2 next to the legacy
+// hipblasDatatype_t ones; those are the interface this plugin speaks. hipBLAS 3.x (ROCm 7.x) dropped the legacy
+// entry points and the suffix: its plain hipblasGemmEx / hipblasGemmStridedBatchedEx take the same arguments
+// (hipDataType, hipblasComputeType_t). The names are chosen by the major version of the header the plugin is
+// built against; the library it loads at run time must be of the same major version, and a mismatch is a failed
+// symbol lookup that names the symbol (the plugin does not guess which interface a library speaks).
+#if defined(hipblasVersionMajor) && hipblasVersionMajor >= 3
+#define ZETHUS_HIPBLAS_GEMM_EX hipblasGemmEx
+#define ZETHUS_HIPBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx
+inline constexpr const char* kHipblasGemmExSymbol = "hipblasGemmEx";
+inline constexpr const char* kHipblasGemmStridedBatchedExSymbol = "hipblasGemmStridedBatchedEx";
+#else
+#define ZETHUS_HIPBLAS_GEMM_EX hipblasGemmEx_v2
+#define ZETHUS_HIPBLAS_GEMM_STRIDED_BATCHED_EX hipblasGemmStridedBatchedEx_v2
+inline constexpr const char* kHipblasGemmExSymbol = "hipblasGemmEx_v2";
+inline constexpr const char* kHipblasGemmStridedBatchedExSymbol = "hipblasGemmStridedBatchedEx_v2";
+#endif
+
 struct HipblasApi {
   DynLib library;
   hipblasStatus_t (*create)(hipblasHandle_t*) = nullptr;
   hipblasStatus_t (*destroy)(hipblasHandle_t) = nullptr;
   hipblasStatus_t (*set_stream)(hipblasHandle_t, hipStream_t) = nullptr;
   decltype(&hipblasSetAtomicsMode) set_atomics_mode = nullptr;  // optional, as rocBLAS's
-  decltype(&hipblasGemmEx_v2) gemm_ex = nullptr;
-  decltype(&hipblasGemmStridedBatchedEx_v2) gemm_strided_batched_ex = nullptr;
+  decltype(&ZETHUS_HIPBLAS_GEMM_EX) gemm_ex = nullptr;
+  decltype(&ZETHUS_HIPBLAS_GEMM_STRIDED_BATCHED_EX) gemm_strided_batched_ex = nullptr;
   const char* (*status_to_string)(hipblasStatus_t) = nullptr;
 };
 
@@ -103,7 +119,8 @@ Result<const HipblasApi*> load_hipblas();
 
 // Where vendor libraries are looked for, in order: ZETHUS_BACKEND_DLL_DIRS (path-list separated), then
 // the SDK's own directory from HIP_PATH / ROCM_PATH (the SDK installer sets HIP_PATH on Windows), and
-// on Linux the conventional /opt/rocm/lib. Nothing else: the process PATH is never consulted.
+// on Linux, only when ZETHUS_BACKEND_DLL_DIRS is not set, the conventional /opt/rocm/lib. Nothing else: the
+// process PATH is never consulted.
 std::vector<std::filesystem::path> vendor_search_directories();
 
 // Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.

@@ -93,10 +93,28 @@ set_property(GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES "${_zethus_ops_images_arg}")
 # top-k of this kernel's output, so a kernel that was 5e-5 off in relative L2 drifted the final latents to cosine
 # 0.95-0.98 on a 20-step run. The file must never be #included into zethus_ops_kernels.hip: one code object per
 # source is what keeps these flags their own.
+#
+# The attention kernels are written for one matrix instruction at a time, so an architecture only gets them when
+# someone has written them for it. ZETHUS_HIP_ATTN_ARCH names the architectures that have them (the subset of
+# ZETHUS_HIP_OFFLOAD_ARCH that is built); a device whose architecture is not listed gets the operation kernels and
+# answers FLASH_ATTN and VEDA_SPARSE_ATTN as Unsupported at run time, with the reason, instead of failing the build
+# of everything else. flash_rdna3.hip and veda_sparse_rdna3.hip use RDNA3's WMMA (16-element operands, the
+# accumulator row map 2*i + half), which the gfx12 compiler cannot select ("Cannot select: intrinsic
+# llvm.amdgcn.wmma.f32.16x16x16.bf16"): gfx1201 joins this list with its own kernels.
+set(ZETHUS_HIP_ATTN_ARCH "gfx1100" CACHE STRING
+    "Architectures in ZETHUS_HIP_OFFLOAD_ARCH that the attention kernels (dense flash, Veda sparse) are built for (a ;-separated list)")
+set(_zethus_attn_archs "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  if(_zethus_arch IN_LIST ZETHUS_HIP_ATTN_ARCH)
+    list(APPEND _zethus_attn_archs "${_zethus_arch}")
+  endif()
+endforeach()
+message(STATUS "HIP attention kernels: built for '${_zethus_attn_archs}' (of ${ZETHUS_HIP_OFFLOAD_ARCH})")
+
 set(_zethus_attn_source "${_zethus_kernels_src}/zethus_attn_entry.hip")
 set(_zethus_attn_images "")
 set(_zethus_attn_image_files "")
-foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+foreach(_zethus_arch IN LISTS _zethus_attn_archs)
   set(_zethus_attn_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_attn_${_zethus_arch}.co")
   add_custom_command(
       OUTPUT "${_zethus_attn_image}"
