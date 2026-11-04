@@ -68,11 +68,11 @@ The plan is `tools/baselines/ltx25_distilled_sm120_v2.json`: c1 the short clip c
 long clip (121 frames, the studio's default length), c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel, c6 the xl clip (361
 frames, 15 s, the longest the route claims). The first version of the plan, `ltx25_distilled_sm120.json`, stops at c5 and is the one the two earlier
 receipts name. The judge
-(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 53 faults and runs a clean session beside a desktop app's compute context) holds the record to ten groups of checks: provenance (clean tree,
+(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 55 faults and runs a clean session beside a desktop app's compute context and one with long-lived CUDA contexts on the card between its jobs) holds the record to ten groups of checks: provenance (clean tree,
 the core built from HEAD), the route and the claim, the plan, the hybrid route on the CUDA core, the text pre-stage, byte identity (between jobs, before
 and after the cancel, and to the references), the memory bar (peaks under the cap, no managed or mapped host memory in the plugin sources, the card
 back to its starting level with no compute context on it that was not there at the start: this card is the desktop's, an editor's own context (obsidian holds
-one of a few tens of MiB) may be there before and after, the session is then started with `--allow-proc obsidian` and the record names what was allowed), the cancel (inside 250 ms on the gateway's and the core's own figures, the memory back before the next job loads), the
+one of a few tens of MiB) may be there before and after, the session is then started with `--allow-proc obsidian` and the record names what was allowed), the cancel (inside 250 ms on the gateway's and the core's own figures, the memory back before the next job loads: to within 500 MiB of the level the card sat at between jobs, which is above its level at the session's start by the long-lived CUDA contexts of the core (226 MiB) and of the worker's warm text encoder (332 MiB, §2.5)), the
 core's own log, and the record's health. A record can be judged again without the card: `python native/tools/gateway_session/linux_cell_check.py
 --legs Temp/linux_cell/<stamp>/legs.json`. A receipt written from `e6d6dd10` on names the judge's own digest and commit, so a record judged again by a
 judge that has changed since says so.
@@ -293,7 +293,7 @@ What each change is, and what it costs somewhere else:
 - **A warm text encoder** (`a9998c27`). A hybrid job whose prompt the core has not cached used to run the encoder in a child process that loaded 12 GiB of Gemma from disk every
   time (the child exists because the HIP runtime keeps an encoder's committed segments until the process exits, which the CUDA runtime does not). A CUDA worker on Linux now
   keeps the encoder in its own host memory between jobs (about 10.9 GiB of file-backed pages and 1.4 GiB of anonymous memory); each encode puts it on the card, runs, then
-  `unload_all` and `empty_cache`, so **the card holds nothing between jobs**. The first encode of a session costs 4.5 s, the later ones 1.25 s, and the staged states and the
+  `unload_all` and `empty_cache`, so the card holds no weight between jobs. **What it keeps is the worker's CUDA context: 332 MiB on the card for as long as the worker lives** (`nvidia-smi` per process, between two jobs; the core's own context is another 226 MiB, as before), because the CUDA runtime gives a context back only when its process ends; the child it replaces left nothing, and `ZETHUS_WARM_ENCODER=0` restores that. The first encode of a session costs 4.5 s, the later ones 1.25 s, and the staged states and the
   mp4 of a warm-encoder job equal the child's, byte for byte. It is released after `ZETHUS_WARM_ENCODER_IDLE_S` (900) seconds without a job, when `MemAvailable` falls under
   `ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB` (16), and when a job loads a resident pipeline. It is on by default on a Linux CUDA worker and never on a HIP runtime or without a
   CUDA device; `ZETHUS_WARM_ENCODER=0` turns it off. `tools/ops/probe_warm_encoder.py` has 33 checks and 14 mutants of `engine_bridge.py`, all killed.

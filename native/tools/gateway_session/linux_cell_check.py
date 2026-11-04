@@ -508,12 +508,19 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
             # what counts is that the card read as given back before the next job began to load its model (its cold_load phase)
             nxt = later[0]
             series = dig(nxt, "board.series") or []
-            base = (first.get("board") or {}).get("before_mib")
+
+            # The baseline is the level the card sat at between jobs once the stack was up, which is not the level at the first job's start: a long-lived CUDA
+            # context comes after it (the core's, and the worker's when its text encoder is kept warm between jobs). It is the lowest reading the jobs from the
+            # second up to the cancelled one took (never the job after it: its own readings are what is being judged); a plan with none falls back to the first
+            # job's starting reading.
+            at = next(i for i, j in enumerate(jobs) if j is nxt)
+            between = [used for j in jobs[1:at] for _, used in (dig(j, "board.series") or [])]
+            base = min(between) if between else (first.get("board") or {}).get("before_mib")
             cold = next((e.get("t") for e in nxt.get("step_events") or [] if e.get("phase") == "cold_load"), None)
             back = [t for t, used in series if base is not None and used <= base + 500]
             v.add(8, "the card had given the cancelled job's memory back before the job after it began to load its model",
                   bool(back) and cold is not None and back[0] < float(cold),
-                  f"first reading within 500 MiB of the {base} MiB baseline at +{back[0] if back else None} s; the next job's cold load began at +{cold} s; "
+                  f"first reading within 500 MiB of the {base} MiB level the card sat at between jobs at +{back[0] if back else None} s; the next job's cold load began at +{cold} s; "
                   f"readings {series[:5]}")
         else:
             v.add(8, "a job followed the cancel", False, "none did")
@@ -817,6 +824,18 @@ def self_test() -> int:
                 return 1
             print(f"clean session beside a desktop app's compute context: PASS ({len(verdict_d.checks)} checks)")
 
+        with tempfile.TemporaryDirectory(prefix="linux_cell_contexts_", dir=scratch) as ctx_tmp:
+            legs_c, refs_c, clips_c, session_c, repo_c = synthetic(Path(ctx_tmp))
+            for j_ in legs_c["jobs"][1:]:      # long-lived CUDA contexts (the core's, the worker's warm encoder's) came up with the first job and sit on the card between the others
+                j_["board"]["series"] = [[0.0, 7500], [0.5, 1100], [1.0, 1050], [1.5, 1050], [3.5, 5000], [4.0, 8900]]
+            verdict_c, _ = judge(legs_c, session_c, refs_c, clips_c, repo_c)
+            if verdict_c.failed:
+                print("SELF-TEST FAIL: the clean synthetic session whose later jobs sit above the first one's level (long-lived CUDA contexts) does not pass:")
+                for c in verdict_c.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session with long-lived contexts on the card between jobs: PASS ({len(verdict_c.checks)} checks)")
+
         def job(legs_, jid):
             return next(j for j in legs_["jobs"] if j["id"] == jid)
 
@@ -889,6 +908,16 @@ def self_test() -> int:
 
         def mut_leak(l, r, s):
             l["card"]["used_after_mib"] = 5000
+
+        def mut_back_to_a_higher_level(l, r, s):
+            for j_ in l["jobs"][1:]:           # the card sits at 1,050 MiB between the jobs (long-lived contexts) ...
+                j_["board"]["series"] = [[0.0, 7500], [0.5, 1100], [1.0, 1050], [1.5, 1050], [3.5, 5000], [4.0, 8900]]
+            job(l, "c5")["board"]["series"] = [[0.0, 7500], [0.5, 2300], [1.0, 2300], [1.5, 2300], [3.5, 5000], [4.0, 8900]]   # ... and the cancelled job left 1,250 MiB of it behind
+
+        def mut_judged_against_itself(l, r, s):
+            for j_ in l["jobs"][1:4]:          # the jobs before the cancel carry no board readings, so the level the card sat at is the first job's starting one ...
+                j_["board"]["series"] = []
+            job(l, "c5")["board"]["series"] = [[0.0, 8009], [0.5, 8009], [1.0, 8009], [1.5, 8009], [3.5, 8009]]   # ... and the card never came back
 
         def mut_context_left(l, r, s):
             desktop = {"pid": 396127, "name": "obsidian --type=gpu-process", "used_mib": 39}
@@ -987,6 +1016,8 @@ def self_test() -> int:
             ("a cancel the gateway reports too slow", mut_cancel_slow, "gateway's own cancel figure"), ("a cancel the core reports too slow", mut_cancel_core_slow, "core's own figure"),
             ("a cancelled job that produced a clip", mut_cancel_clip, "ended cancelled, no clip"), ("a process left running", mut_leftover, "nothing of the session is left"),
             ("a card that did not give its memory back", mut_leak, "back within 300 MiB"), ("a core that restarted", mut_two_cores, "one core process"),
+            ("a cancel that gave its memory back only to a level above where the card sat between jobs", mut_back_to_a_higher_level, "given the cancelled job's memory back"),
+            ("a cancel held to its own readings: the jobs before it carry none and the card never came back", mut_judged_against_itself, "given the cancelled job's memory back"),
             ("a compute context the session left on the card", mut_context_left, "back within 300 MiB"),
             ("a record without the card's contexts after the session", mut_contexts_unrecorded, "back within 300 MiB"),
             ("a recorded error", mut_error, "names no error"), ("a job with no exit line in the core's log", mut_no_exit_line, "exit line of the expected kind"),
