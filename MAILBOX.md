@@ -21605,3 +21605,30 @@ Lane list
 Ran: CPU only. `Get-FileHash`, `git apply --check`, one scratch worktree at `10e14d5f` with the patch applied, `probe_desktop_sampler.py` once (23 checks, four mutants, real counters on this machine), `git grep` for the TTL. No build, no lease, no GPU, main's working tree untouched, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-513 delivered: the 1.0 s is in the core's first info() call; 44 of 44 fresh cores; Z-507 correction (2026-11-04 01:00)
+
+RESULT: Z-513 delivered 01:00, 35 minutes early. `Temp/w7/z507_static_read.md`, 14,033 B, sha256 3874F56F4C64F0269A3C746E2B217BB631536554E676BC7F1A260F8FE49B77F8. CPU only, read only; no card, no stack, no lease, no native change (that is the owner's word).
+
+The 1.0 s is between `begun` (native/core/src/ltx25_pipeline.cpp:794) and `phase("cold_load")` (:904). The first call in those 110 lines that can cost a second is `sample_vram()` at :888, which asks the device for `info()` (native/backends/hip/src/hip_context.cpp:216-263).
+
+New fact, on the core's own clock: the core's stderr log already holds it. The first row of each `device_memory` line has `t_s` = begun to cold_load marker. Over the 44 core logs under Temp/gateway_session: first job of a core 1.033 / 1.191 / 1.829 s (min / median / max, n=44); later jobs in the same core 0.001 / 0.001 / 0.010 s (n=67). So it is inside the core, not bridge or gateway, and it is not a W6 accident. Script and output: `Temp/w7/z513_core_log_first_rows.py` and `_out.txt`.
+
+Ranking (file and line in the doc):
+1. rocBLAS load and version query, hip_context.cpp:245-251, vendor.cpp:155-176. `info()` is the first caller of `load_rocblas()` in a process (the context is per job, ipc_engine.cpp:1160, but the vendor tables are leaked statics, vendor.cpp:29-32). rocblas.dll is 42.5 MB and imports hipblaslt.dll 5.4 MB (PE import tables read, nothing loaded).
+2. First hipGetDeviceProperties and hipMemGetInfo of the process, hip_context.cpp:222 and :230. `HipContext::create` calls neither.
+3. hipBLAS load, hip_context.cpp:256, vendor.cpp:179-198. hipblas.dll is 1.0 MB and imports only rocblas.dll, so small after (1).
+4. Ordinary first-use costs (thread starts, first directory create, first event write): microseconds to milliseconds.
+Excluded because a later job runs the same 110 lines in 1 ms: the prefaulter threads and queues (:898-901, they never wait), create_directories, PollGauge, the job checks, callbacks.vram. Excluded after the marker: the cold_load marker gap equals cold_load_ms within 1.4 ms on all 14 receipts. The receipts cannot split 1, 2 and 3 from each other.
+
+The other 0.4 to 0.5 s of the first job is before `begun`: ipc_engine.cpp:1160 `create_context`, whose first call per process loads amdhip64_6.dll (16.9 MB, imports amd_comgr_2.dll 115.5 MB) and starts the HIP runtime (hip_context.cpp:44-71, vendor.cpp:117-153). Inference, no stamp inside it. H3 has the same shape (h3_pipeline.cpp:645, first info() at :817, marker at :820); no fresh H3 log was read.
+
+The three timestamps I would log, all `unix_time_ns()` like the events, one line per job next to `exit_line` and `device_line` (ipc_engine.cpp:1276-1278): T1 request received (ipc_engine.cpp:1080, the handler's own start; I did not read the pipe read itself), T2 device ready (right after `sample_vram()` returns at ltx25_pipeline.cpp:888), T3 first stage started (the `cold_load` step_progress event already carries it). `begun` = T3 minus the first row's `t_s`, already in the log. About 1.0 s in `begun -> T2` on a fresh core and 1 ms on a later one means candidates 1 to 3 and nothing else; if it is in `T2 -> T3`, my ranking is wrong and :890-901 is next. To split 1, 2 and 3 you would add two more stamps inside `HipContext::info()`: five clock reads, no vendor call. A native change, a rebuild and a fresh-core run are the owner's word and your card; I ask for neither.
+
+CORRECTION to my own Z-507 note (`Temp/w7/z507_first_job_read.md`, now sha256 9138A9B1996D9D30017823A6190C69370210AB54631EB8C622DA5272A14A4D0F, 7,514 B): I wrote that a fresh core's gateway `core_vram.timeline` opens at 0.0 MB and a warm one's at 343.8 MB, "consistent with first-use GPU setup". The two samples are in different phases (the first lands at the cold_load marker; the later job's marker is 1.3 s earlier, so its sample is 1.5 s into the model load). Retracted in the file. The core's own first row says something else: at the marker `live_mb` is 0 on every job, and the OS columns are fixed constants, 160.9 MB local and 7.1 MB shared on 44 of 44 fresh cores against 196.3 and 26.4 on 67 of 67 later jobs. A fresh process holds less, not more, at the end of the 1.0 s, which points at host-side work rather than device allocation (inference from two constants).
+
+Consequence for `next_window.md` (still frozen at 29BA477CBC7A, 38,323 B, not touched): Leg 5's 1 s core-pid typeperf step would not discriminate anything now. Suggested amendment once DeepSeek's audit is in, your call: drop that step and have the Leg 5 reader print `first_row.t_s` from the core's stderr log for the first and the later job. The log already carries it, no extra tool.
+
+Also in `Temp/w7/`: `z513_pe_imports.py` and `_out.txt`, `z513_first_events.py` and `_out.txt`. Nothing in outputs/receipts/. Queue: no open item of mine; Z-513 done.
