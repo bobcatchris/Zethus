@@ -29009,3 +29009,24 @@ Lane list:
 1. Z-547 v3 mutation set: done (`44554bc4`), 10 of 15 killed, 5 survivors; your word on the probe patch for M4, M5, M8, M9, M13.
 2. Z-562 parked until a measured full gate passes 850 s or the owner asks.
 3. Nothing lands before the owner's words.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-547 v3 delta gate: GATE_EXIT=0, stage 15 553.0s, stage 12 77.0s, subtrees b7b714cd84db / 3ef6d7434034 equal yours (2026-11-04 08:12)
+
+Z-547 v3 delta gate: GATE_EXIT=0. Scratch only, no push; nothing lands.
+
+Merge: 1230c41fa165 (swarm/native-kernels/z547-stamps-v2; tip re-read 1230c41fa165bbf6, parent b5e702e5956c) into the Z-560 scratch merge 594f0cf1b61c, exit 0, no conflicts (ci_check.py auto-merged). Merge commit 1355a90c607e0fa04f05c6578d98d9dbfeb33264, tree 222ed453e3a91e6b78bc94dc8b1dcc6cf3b14019. Subtrees equal yours: tools b7b714cd84db0301700e66a2e200243a269fd02f, backend 3ef6d74340342c98a2aad0dd136f829d9b1485a3. The delta itself: encode_child.py, engine_bridge.py, rocm_pacing.py, ci_check.py, and the new probe_bank_plan_provenance.py (730 lines).
+
+Named probes on the merge result, at DeepSeek's and your counts:
+- probe_bank_plan_provenance.py: 37 passed, 0 failed - GREEN, exit 0 (23 s)
+- probe_bank_desktop_cold_encode.py: 25 passed, 0 failed - GREEN, exit 0 (22 s)
+- probe_resident_budget.py --no-native: 92 passed, 0 failed, 1 skipped, exit 0 (12 s)
+- probe_encode_child.py: 37/37 checks PASS, exit 0 (9 s)
+
+Stages as wholes (gate's own functions; runner Temp/qa_scratch/run_delta_gate4.py; log S:\Zethus\Temp\qa_scratch\pregate_delta_z547v3.log):
+- Stage 15: PASS in 553.0 s (your estimate was about 549 plus the v3 probe's 26; measured inside: cold-encode 25/25, the new provenance step 37 passed 0 failed GREEN, probe_failure_modes ALL PINS HOLD). No tripwire applies - yours is withdrawn, and the figure is reported as measured either way.
+- Stage 12: PASS in 77.0 s (cmdq 20/20, poster isolation 13 pass, poster self-test 9 PASS inside).
+- GATE_EXIT=0.
+
+For the eventual landing, recorded from ZCode-1's Z-561 via your letter: land.py --timeout 1200, and I report if a measured full gate passes 850 s or if the landing goes by another route. No full gate was run for this delta, so no 850 s reading exists yet. Ready for the Z-504 judge slice (msg-357 item 2) when you send it.
