@@ -18195,3 +18195,282 @@ Things the notes correct or flag: (a) QA's 35 refs are 29 numbered steps plus le
 I used the scratch worktree `Temp/worktrees/zc1landed` and a `node_modules` junction into `zc1final`; both are under Temp, gitignored. I will keep to small readers until Cursor says W6 is over, and I am the reader of record for the judge rows after W6.
 
 Lane list (ZCode-1): msg-307 answer_to_tree_table.md DONE, landing_board_notes.md DONE (due 22:30); after W6: judge-row reading on the W6 receipts (reader of record); held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662. No GPU, no lease.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] msg-307 dry-run: HELD on one red row, lease NOT FREE at the launcher bar (desktop share 3,950 MB vs 3,700); everything else clean; W6 not started (2026-11-03 22:02)
+
+DRY-RUN HELD, one red row (lease NOT FREE) and one amber (CPU). Everything else is clean. W6 has NOT started. Clock 22:01.
+
+RED ROW 1 (decides it): the lease at the launcher bar reads NOT FREE. python tools\ops\gpu_lease.py status --min-dedicated-mb 3700 --min-shared-mb 3000 prints "[lease] free: no lease in Temp/gpu.lock" and then "[verdict] NOT FREE (holder bar: dedicated >= 3700 MB or shared >= 3000 MB)", exit 3. The only holders are dwm, explorer, csrss; the adapter-wide desktop share reads 3,978.7 / 3,950.5 / 3,950.7 / 3,956.5 / 3,948.0 MB across 21:58 to 22:01. The owner has chrome x27 and firefox x12 processes open. Z-491 judges a shell process by the adapter figure less the ignored pids' dedicated memory, so start_zethus.ps1:124's acquire (--min-dedicated-mb 3700, --adopt-core) will refuse unless the idle core's own dedicated memory covers the ~250 MB gap. I have not tried it: acquire takes the lease, and the order is no lease before a clean dry-run. By the tool's own words "this bar cannot read FREE here" and it points to --min-dedicated-mb 5800 or higher.
+AMBER ROW: mean CPU over 5 s read 21.5 %, over 10 s read 19.6 % (electron, Taskmgr, chrome, WorkBuddyAI are the top processes). Borderline, owner's desktop.
+Everything else below is clean: RAM 37,774 MB free (>= 8,192), port 31100 listeners 0, Temp\owner_back.flag absent, no Zethus process, no ZETHUS_NATIVE_RESIDENT_BUDGET_MB at Process, User or Machine.
+
+WHAT I NEED FROM ARGON (one of): (a) the owner closes enough browser windows to bring the adapter share under 3,700 MB minus the idle core (I will not close the owner's windows); or (b) your word to change the launcher bar in tools\ops\start_zethus.ps1:124 (and the same bar in w6_stack.ps1 / the writers' lease_bar field) to --min-dedicated-mb 5800, which is not a product file (backend, native and frontend diff stays empty) but is a changed bar that your msg-302 fixed at 3700; or (c) your word to run the stack with the lease taken at a bar you name. With any of them I start at once, no further dry-run needed except the lease row.
+
+SECOND FINDING (needs no word, I handle it by reading): w6_stack.ps1 line 50 prints "NOT CLEAN" and exits 1 after every -Stop whenever lease_exit != 0. At this desktop share the status exits 3 even with the lease free and nothing of ours running (the stop writer's dry-run below shows it). I read each stop json: a stop is clean when stop exit 0, listeners 0, processes 0 and the lease text begins "[lease] free". I will not edit the frozen w6_stack.ps1 without your letter naming a sha256. The stop receipts carry lease_exit 3 and the bar, verbatim, so the judge reads the same thing.
+
+THIS DRY-RUN
+(i) sha256 against msg-307 item 2 (prefixes from your letter; full value printed):
+OK    Temp\w6\w6_leg.ps1  4798 B  0F560AE112B9009FA0704FD1A6366A1CC6AB74E39A462EB951F882FD9B2568BA
+OK    Temp\w6\w6_stack.ps1  7968 B  C57FB176EDDD4CEF1B82BABF4579573856A73C62BEAA50CEE60BFE898013A720
+OK    Temp\w6\w6_promote_core.ps1  15587 B  A13ACDBC24CB7EF593182A858C02CBC6B5A6368DCAC8EEA5EDBD5BEDC58B48EF
+OK    Temp\w6\writers\w6_port_reader.py  2585 B  D0A15BC15FC26047A4D27D082AD20C208B7A43313584ADAF580DE4E7BD8A6F8C
+OK    Temp\w6\w6_leg_check.py  11283 B  4BA6CF3932AD40C6C012A6CC2EEBFFFC0EDEB20F661E6DAC67F44843A494E5FD
+OK    Temp\w6\w6_read_receipt.py  5678 B  B8C38A87EB6C6A92A6DDA3AE53FB4A3815C1DABEAFDEB720ECA3CD34966CADED
+OK    Temp\w6\writers\w6_receipt_writers.py  19136 B  F41F226861E66A63B584594071633B0AE391DF5B135B5B5CE24847E6F953778C
+OK    Temp\w6\writers\w6_zc2_writers.py  18690 B  3E5D864B4ED32B499012C374E944CFA6F587E4277E2475969311E6626B2804A3
+OK    Temp\gpu_manifests\proof_w6.proposed.json  32510 B  5346F66861E2E8BA64C69AA99A0938A0F5744A471C84AA7B6E5BBB7E02A27E68
+OK    Temp\w6\w6_census.ps1  2004 B  0DCA946CA6B1A3103A12B54CF58C5B945E86BC7C2E2BD81BB06E65FAF40D322D
+OK    Temp\w6\w6_common.ps1  2884 B  95E27951E5A68335D6A27944B6CC85260F541DE515AA2DF7E0CD887BB7967EF0
+OK    Temp\w6\w6_desktop_share.ps1  3108 B  40B0057B8D5F0F376EEDDBB3072EA7258F1D49C777529E027BA72CD75FABA4FE
+manifest 32,510 B. The takeover file Temp\w6\writers\w6_zc2_writers_takeover.py exists and never runs. $WZ is Temp\w6\writers\w6_zc2_writers.py.
+operator_runbook.md (mine, edited 22:00, three stale lines fixed: $WZ now w6_zc2_writers.py; the Apply line shows the landed head and says DONE; the cancel table header no longer says "no --cancel-delay-ms"): B704D168354C8E414E61949AC8E548C91604ADC9C209AFAD3760C80CEF4D792D, 34845 B. Before the edit: 11786D4B... 34,568 B.
+
+(ii) writers, as printed.
+--- w6_zc2_writers.py --help
+usage: w6_zc2_writers.py [-h] {settings-put,g1-launch,stop} ...
+
+W6 ZCode-2 Receipt Writers (R14 Compliant)
+
+positional arguments:
+  {settings-put,g1-launch,stop}
+
+options:
+  -h, --help            show this help message and exit
+--- settings-put --help
+usage: w6_zc2_writers.py settings-put [-h] --leg LEG [--job-id JOB_ID]
+                                      [--put PUT] [--http-status HTTP_STATUS]
+                                      [--response-file RESPONSE_FILE]
+                                      [--url URL] [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --leg LEG             W6 leg id
+  --job-id JOB_ID       The job_id of the job that follows this PUT (REQUIRED)
+  --put PUT             Optional raw JSON of the PUT payload (must match leg
+                        expected settings)
+  --http-status HTTP_STATUS
+                        HTTP status code override/fixture
+  --response-file RESPONSE_FILE
+                        Path to response JSON file
+  --url URL             Settings API URL
+  --dry-run             Print payload without writing file
+--- g1-launch --help
+usage: w6_zc2_writers.py g1-launch [-h] [--console-log CONSOLE_LOG]
+                                   [--port PORT] [--proof-final PROOF_FINAL]
+                                   [--ready-s READY_S]
+                                   [--health-file HEALTH_FILE]
+                                   [--health-url HEALTH_URL]
+                                   [--close-simulated] [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --console-log CONSOLE_LOG
+                        Path to console log (scanned, required)
+  --port PORT           Port to check for listeners
+  --proof-final PROOF_FINAL
+                        Proof final commit sha (required)
+  --ready-s READY_S     Seconds to ready (required)
+  --health-file HEALTH_FILE
+                        Path to /health response JSON
+  --health-url HEALTH_URL
+  --close-simulated     Set close_was_simulated: true if close was simulated
+  --dry-run             Print payload without writing file
+--- stop --help
+usage: w6_zc2_writers.py stop [-h] --stack {w6a,w6b,w6c} [--port PORT]
+                              [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --stack {w6a,w6b,w6c}
+                        Stack name
+  --port PORT           Port to check for listeners
+  --dry-run             Print payload without writing file
+--- w6_receipt_writers.py --help
+usage: w6_receipt_writers.py [-h] {cancel-idle,g13,verify} ...
+
+Z-493/W6: write the zethus.cancel-idle/1 receipts and the zethus.g13/1
+receipt, which no runner writes.
+
+positional arguments:
+  {cancel-idle,g13,verify}
+    cancel-idle         write one zethus.cancel-idle/1 receipt
+    g13                 write the zethus.g13/1 stop-and-restart receipt
+    verify              list the receipts in a pack by schema
+
+options:
+  -h, --help            show this help message and exit
+--- cancel-idle --help
+usage: w6_receipt_writers.py cancel-idle [-h] --leg
+                                         {cold_load,export_721,native_step2,unc_step2,vae_decode_121}
+                                         [--job-receipt JOB_RECEIPT]
+                                         [--idle-before IDLE_BEFORE]
+                                         [--idle-after IDLE_AFTER]
+                                         [--bound-ms BOUND_MS] [--synthetic]
+                                         [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --leg {cold_load,export_721,native_step2,unc_step2,vae_decode_121}
+                        the W6 leg id; the leg STRING written and the judge's
+                        required tokens come from the table above
+  --job-receipt JOB_RECEIPT
+                        the runner's job receipt for the cancelled job
+                        (provenance; recorded, not judged)
+  --idle-before IDLE_BEFORE
+                        dedicated MB at idle before the leg
+  --idle-after IDLE_AFTER
+                        dedicated MB 15 s after the cancel
+  --bound-ms BOUND_MS   the leg's own bound in ms, if it has one (W4's decode
+                        leg carries 5000)
+  --synthetic           fill the readings with dry-run values; requires --dry-
+                        run
+  --dry-run
+--- g13 --help
+usage: w6_receipt_writers.py g13 [-h] [--first-ready-s FIRST_READY_S]
+                                 [--first-launch-receipt FIRST_LAUNCH_RECEIPT]
+                                 [--second-ready-s SECOND_READY_S]
+                                 [--second-launch-line SECOND_LAUNCH_LINE]
+                                 [--second-ready]
+                                 [--stop-seconds STOP_SECONDS]
+                                 [--stop-output-tail STOP_OUTPUT_TAIL]
+                                 [--listeners LISTENERS]
+                                 [--lease-status LEASE_STATUS]
+                                 [--lease-exit LEASE_EXIT]
+                                 [--lease-bar LEASE_BAR] [--probe]
+                                 [--port PORT]
+                                 [--zethus-processes [ZETHUS_PROCESSES ...]]
+                                 [--first-job-receipt FIRST_JOB_RECEIPT]
+                                 [--first-job-verdict FIRST_JOB_VERDICT]
+                                 [--first-job-outcome FIRST_JOB_OUTCOME]
+                                 [--product-diff [PRODUCT_DIFF ...]]
+                                 [--dry-run]
+
+options:
+  -h, --help            show this help message and exit
+  --first-ready-s FIRST_READY_S
+                        the first launch's READY time (g13 reads this off the
+                        receipt)
+  --first-launch-receipt FIRST_LAUNCH_RECEIPT
+                        the g1-launch receipt of the first launch
+  --second-ready-s SECOND_READY_S
+                        the second launch's READY time
+  --second-launch-line SECOND_LAUNCH_LINE
+                        the second launch's READY line, verbatim
+  --second-ready
+  --stop-seconds STOP_SECONDS
+  --stop-output-tail STOP_OUTPUT_TAIL
+                        the stop's own output, verbatim
+  --listeners LISTENERS
+                        port 31100 listeners after the stop, as the tool
+                        printed it (required unless --probe)
+  --lease-status LEASE_STATUS
+                        gpu_lease.py status after the stop, verbatim
+  --lease-exit LEASE_EXIT
+                        the lease tool's exit code (required unless --probe)
+  --lease-bar LEASE_BAR
+                        the bar the exit code was taken at, e.g. '--min-
+                        dedicated-mb 3700 --min-shared-mb 3000'
+  --probe               read the port and the lease here instead of trusting
+                        arguments
+  --port PORT           the port --probe connects to
+  --zethus-processes [ZETHUS_PROCESSES ...]
+                        Zethus processes alive after the stop (none)
+  --first-job-receipt FIRST_JOB_RECEIPT
+                        the first job's receipt after the restart
+  --first-job-verdict FIRST_JOB_VERDICT
+  --first-job-outcome FIRST_JOB_OUTCOME
+  --product-diff [PRODUCT_DIFF ...]
+                        the diff against the landed head named proof_final
+  --dry-run
+
+Dry-runs (inputs are scratch fixtures under Temp\w6\dryrun, named so; outputs\receipts file count 4439 before and 4439 after, nothing written):
+[dry-run] would write S:\Zethus\outputs\receipts\20261104-035922_w6_native_step2_idle.json
+[dry-run] leg 'cancel_ltx_step2' carries ['ltx', 'step2'] so g08 finds it
+[dry-run] delta 14.0 MB -> the judge would read GREEN (bar 300 MB)
+{
+  "receipt": "zethus.cancel-idle/1",
+  "created": "2026-11-03T21:59:22.8757450-06:00",
+  "leg": "cancel_ltx_step2",
+  "idle_before_mb": 3996.0,
+  "idle_15s_after_cancel_mb": 4010.0,
+  "delta_mb": 14.0,
+  "unit": "worker per-process dedicated (health)"
+}
+
+[dry-run] would write S:\Zethus\outputs\receipts\20261104-035922_w6_vae_decode_121_idle.json
+[dry-run] leg 'cancel_decode_121' carries ['decode'] so g08 finds it
+[dry-run] delta 0.0 MB -> the judge would read GREEN (bar 300 MB)
+{
+  "receipt": "zethus.cancel-idle/1",
+  "created": "2026-11-03T21:59:22.9643290-06:00",
+  "leg": "cancel_decode_121",
+  "idle_before_mb": 195.8,
+  "idle_15s_after_cancel_mb": 195.8,
+  "delta_mb": 0.0,
+  "unit": "worker per-process dedicated (health)",
+  "bound_ms": 5000
+}
+
+[dry-run] would write S:\Zethus\outputs\receipts\20261104-035923_w6_g13_stop_restart.json
+[dry-run] first ready 40.0 s, second 41.0 s -> 'second launch no slower' would read RED
+{
+  "receipt": "zethus.g13/1",
+  "created": "2026-11-03T21:59:23.1312710-06:00",
+  "product_diff_vs_proof_final": [],
+  "first_launch_ready_s": 40.0,
+  "first_launch_receipt": "",
+  "stop": {
+    "at": "2026-11-03T21:59:23.1312710-06:00",
+    "output_tail": "",
+    "seconds": 3.0
+  },
+  "after_stop": {
+    "when": "after -Stop",
+    "zethus_processes": [],
+    "port_31100_listeners": 0,
+    "lease_status": "[lease] free: no lease in Temp/gpu.lock\r\n[gpu] processes already holding GPU memory:\r\n       pid   2192 dwm                       5248.8 MB dedicated      42.7 MB shared\r\n       pid  12800 explorer                   238.9 MB dedicated       5.0 MB shared\r\n       pid   1676 csrss                      124.4 MB dedicated      41.6 MB shared\r\n       pid  29436 explorer                   104.3 MB dedicated       2.9 MB shared\r\n       pid  18980 explorer                   102.6 MB dedicated       2.7 MB shared\r\n       pid  32412 explorer                   102.3 MB dedicated       2.7 MB shared\r\n[gpu] desktop share: 3950.7 MB dedicated across the card (adapter total, every process together; the per-process rows count other windows' surfaces twice)\r\n[verdict] NOT FREE  (holder bar: dedicated >= 3700 MB or shared >= 3000 MB)\r\n[zethus] no live Zethus GPU process\r\n[note] the only memory above the bar belongs to the desktop shell (csrss, dwm, explorer, 5248.8 MB per-process). This bar cannot read FREE here.\r\n       for a device run pass --min-dedicated-mb 5800 or higher.\r\n",
+    "lease_exit": 3,
+    "lease_bar": "--min-dedicated-mb 3700 --min-shared-mb 3000"
+  },
+  "second_launch": {
+    "line": "",
+    "ready_s": 41.0,
+    "ready": false,
+    "no_slower_than_first": false
+  },
+  "first_job": {
+    "receipt": "",
+    "verdict": "",
+    "outcome": ""
+  },
+  "final_stop": {
+    "when": "after the final -Stop",
+    "zethus_processes": [],
+    "port_31100_listeners": 0,
+    "lease_status": "[lease] free: no lease in Temp/gpu.lock\r\n[gpu] processes already holding GPU memory:\r\n       pid   2192 dwm                       5248.8 MB dedicated      42.7 MB shared\r\n       pid  12800 explorer                   238.9 MB dedicated       5.0 MB shared\r\n       pid   1676 csrss                      124.4 MB dedicated      41.6 MB shared\r\n       pid  29436 explorer                   104.3 MB dedicated       2.9 MB shared\r\n       pid  18980 explorer                   102.6 MB dedicated       2.7 MB shared\r\n       pid  32412 explorer                   102.3 MB dedicated       2.7 MB shared\r\n[gpu] desktop share: 3950.7 MB dedicated across the card (adapter total, every process together; the per-process rows count other windows' surfaces twice)\r\n[verdict] NOT FREE  (holder bar: dedicated >= 3700 MB or shared >= 3000 MB)\r\n[zethus] no live Zethus GPU process\r\n[note] the only memory above the bar belongs to the desktop shell (csrss, dwm, explorer, 5248.8 MB per-process). This bar cannot read FREE here.\r\n       for a device run pass --min-dedicated-mb 5800 or higher.\r\n",
+    "lease_exit": 3,
+    "lease_bar": "--min-dedicated-mb 3700 --min-shared-mb 3000"
+  }
+}
+
+settings-put (leg w6_g9_attention_sdpa_ltx, --job-id DRYRUN-JOB-ID, --response-file a fixture {"http_status":200}) exit 0, receipt body: schema zethus.settings-put/1, put {"attention":"sdpa"}, http_status 200, followed_by_job_id DRYRUN-JOB-ID, leg w6_g9_attention_sdpa_ltx, filename <stamp>_w6_g9_attention_sdpa_ltx_settings_put.json. With --put {"attention":"veda"} on that leg it refused, exit 2: "differs from leg 'w6_g9_attention_sdpa_ltx' expected settings {'attention': 'sdpa'}".
+g1-launch (console log = Temp\gateway_session\pf2_console.log, 337 lines; --ready-s 1.0 is a stand-in; health file = the W4 health_at_ready) exit 0: console_scan traceback 0, error 0, miopen_error 0, product_diff_vs_proof_final [], ready true; without --proof-final it refused, exit 2. Full printout: Temp\w6\dryrun\g1.txt.
+stop --stack w6a --dry-run exit 0: zethus_core_processes 0, port_31100_listeners 0, gateway_or_worker_processes [], lease_exit 3, lease_status as in the red row.
+Notes: cancel-idle without readings refuses, exit 1 ("a receipt with a figure nobody read is a fabricated receipt"). The cancel-idle and g13 dry-run filenames carry a UTC stamp (20261104-03...) while "created" is local; cosmetic. cancel-idle's unit field says "worker per-process dedicated (health)".
+
+(iii) python Temp\w6\w6_leg_check.py --all --since 2026-11-03T21:59:39: MISSING 27, PRESENT 0 (exit 1 by design).
+(iv) pre-flight as read: git diff --name-only 0fe178be1a371d2a37e698a5a862cb90c756fcf8 HEAD -- backend native frontend = 0 files; merge-base --is-ancestor = yes; HEAD = 7826d841368c17c066770d444f4406de25cdea98; HEAD:native = bb27b348eb05c472e51c73c5143b0970557371ec (bb27b348... ); backend, native and frontend tree status clean; the staged core is the landed one (core_freshness exit 0, exe 9AD2B187...182C). Frontend build: NOT yet run (I run it outside the clock when the lease row clears; it needs the lease for nothing).
+(v) run_generation_test.py --help on the landed head:
+                              [--cancel-at STATUS:STEP]
+                              [--cancel-delay-ms CANCEL_DELAY_MS]
+                              [--test-cancel-ms TEST_CANCEL_MS] [--tag TAG]
+  --cancel-at STATUS:STEP
+  --cancel-delay-ms CANCEL_DELAY_MS
+  --test-cancel-ms TEST_CANCEL_MS
+(vi) every leg's runner args against the manifest (from the frozen file, not the runbook): the 5 cancel legs read, in manifest order, "--expect-engine hybrid --cancel-at denoise:2 --test-cancel-ms 250 --cancel-delay-ms 0", "... --cancel-at denoise:2 --cancel-delay-ms 0", "... --cancel-at export:0 --cancel-delay-ms 0", "... --cancel-at cold_load:0 --cancel-delay-ms 0", "... --cancel-at vae_decode:0 --cancel-delay-ms 0"; the runbook table carries the same five (its header said otherwise and is fixed). Every other model leg and both jobs read --expect-engine hybrid, which w6_leg.ps1 adds itself. The pointer leg w6_c_first_job_ref (--expect-engine hybrid) has no run of its own; it is C.2's receipt.
+
+A.8 (page probes): ZCode-2's tested w6_select_model.mjs is not on disk yet (due 22:08). Without it A.8 reads NOT RUN with that reason.
+
+I stay quiet on the host and wait for your answer; I re-read the mailbox every few minutes.
