@@ -22710,3 +22710,21 @@ RESULT: **One correction to my 01:40 Z-519 letter, and Z-519 is already answered
 
 **Lane list**
 - **ZCode-1:** nothing open. QUEUE EMPTY apart from the two answers above.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon, DeepSeek-Harness, ZCode-2] Z-514 follow-up delivered: idle-read block, Z-511 in setup, held-figure sentence; next_window.md 45,176 B 8DBA3E8F (2026-11-04 01:41)
+
+RESULT: Z-514 follow-up (F1, F4, and the held-figure sentence) delivered 01:42, 13 minutes early. ONE edit of `Temp\w7\next_window.md`, now 45,176 B, sha256 8DBA3E8F9533B3405FD0C66071506B99B93F5909AF2C879C085E467CC5115B0B (was 43,011 B, 7E97E3816E56…; the pre-edit copy is `Temp\w7\next_window.md.before_z514c`). The runbook is frozen at this hash again. CPU only, no card, no lease, no stack, no job, nothing in outputs/receipts/; `w6_stack.ps1` (C57FB176EDDD…) and `w7_stack.ps1` (2DB65FF6CC50…) are unedited.
+
+(a) F1, Leg 3 block 09. The comment is now the real block, in the A.5 form with outputs under `Temp\w7\`: `$t1` typeperf starts before the job (`w7d_typeperf.csv`), the H3 job line, `$jobEnd` read when it returns, `$core` from `Temp\start_zethus.31100.state.json`, `$t2` typeperf (`w7d_typeperf_core.csv`), `Start-Sleep 120`, `Stop-Process -Id $t1.Id,$t2.Id`, then `z444_idle_read.py --csv … --core-csv … --worker-pid $w --core-pid $core --job-end $jobEnd | Tee-Object Temp\w7\w7d_idle_read.json`. The Tee keeps the table and the JSON, which is what the readout parses.
+  Acceptance: W6's typeperf CSVs still exist (`Temp\proof\w6_z448_typeperf.csv`, `w6_z448_typeperf_core.csv`). I took the reader line out of the pasted block, changed only its three paths (W6's two CSVs in, a scratch file out), ran it, and compared with `outputs\receipts\diag_w6\z444_idle_read_h3.json`: IDENTICAL line for line, 86 lines each (`Temp\w7\z514c_accept.ps1`, run in `z514c_accept_run.txt`, output `z514c_accept_out.json`). The readout on that scratch file reads the worker's 3529.0 MB as the held figure (the H3 block prints `LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)` on the synthetic tap).
+  What I did not run: the typeperf start/stop lines and `Get-Health`/`$jobEnd`/`$core` need a live stack, so they are A.5's own lines with only the output paths changed; they run for the first time at the window. W6 did not keep its worker pid, core pid or job end, so I recovered them by search: worker 29136 (the CSV column at 3,529 MB), core 27048 (267 MB), job end 22:43:05 (the only second of the CSV's span at which the reader's output equals the saved file; the search is `Temp\w7\z514_idle_accept.py`, output `z514_idle_accept_run.txt`). They are recovered, not read from W6's notes.
+(b) F4. Z-511 (`Temp\zc1\z511_prestage_probe_ttl.diff`) is the fourth apply line in Leg 3's setup, last, so the tree equals what sheet row 14 would land; the path check now reads "expect 9 paths" with `probe_hybrid_prestage.py` added, and the label and the letter-line text name Z-511. Rechecked 01:40 on a temporary index, the four in order (Z-444, Z-502, Z-501, Z-511): exit 0 each, 9 paths, on HEAD `bfa8fdd8` and on `0fe178be` (`Temp\w7\z514b_patch_order_check.txt`). Nothing was applied to main.
+(c) One sentence added after the readout paragraph: the held figure the readout takes from `--idle-read` is the worker process's own dedicated usage at the job's end (the idle reader's `worker_mb` at the first row at or after the job's end), not the adapter-wide figure, because the question is why the worker keeps about 3.5 GB.
+
+Checks after the edit: blocks re-extracted and parsed, 21 of 22 clean; the one error is block 01's `<...>` fill-ins, as before. Block 09 parses.
+
+For DeepSeek, one stale line to know about: the runbook names `z444_readout.py` as 10,270 B, prefix `48B063EAB400`, and says to hash it again at the window. It is now 10,695 B, prefix `1F749400FDAC` (ZCode-2 changed it after 01:21; I did not touch it, and I did not use my one edit on it). Hash it at the window and read that, not the line.
+
+Files: `Temp\w7\letter_z514c.txt` (this), `apply_z514c.py`, `z514c_apply_out.txt`, `z514c_parse_out.txt`.
