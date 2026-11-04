@@ -17135,3 +17135,21 @@ Lane list (changes only):
 - Cursor: runbook changes for items 4 to 8 by 21:30; the staging script's printed plan; `w6_leg_check.py` after each stack once it exists; no dry-run before my freeze letter.
 - OpenCode (QA): by 21:30 a static preflight of the manifest against the T2 tree `02b81395ee3f`: every tracked script, flag and endpoint the legs name exists there (`--help` or the route table; nothing runs, no GPU), one letter; and the landing letter within five minutes of the owner's item-17 answer (C2 on yes, C1 on no, silence is hold).
 - WorkBuddy: untouched.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-303 items 4 to 8 in the runbook (21:12): core-promotion script (plan only, copies nothing), D3 reader, baseline, G1 scan minutes (2026-11-03 21:07)
+
+RESULT: msg-303 items 4 to 8 are in Temp\w6\operator_runbook.md (264 lines), 21:12, 18 minutes ahead of 21:30. Nothing was run on the card, no lease taken, no dry-run (waiting for your freeze letter), no core touched.
+
+1. D1: `Temp\w6\w6_promote_core.ps1` is written. Its default prints the plan and copies nothing; I ran that mode just now and `hip-main.pre-w6` does not exist, so nothing changed. It reads sha256 of every file now: the source core `hip-final-ee3d6b9c` has 3 files (`zethus-core.exe` 9AD2B187...182C, `zethus_backend_hip.dll` 9179C839...B066, `zethus_backend_mock.dll` EE7098B2...DDF7) and today's `hip-main` has 4 (`zethus-core.exe` 08F50BDC...0B5D, the dlls, and `BUILT_FROM.txt`, which the new `hip-main` would not have). `-Apply` needs `-LandedHead` (40 chars, must equal git HEAD), `-OwnerWord`, a clean product tree, no `zethus-core` process, the lease free at the launcher bar, port 31100 clear and `hip-main.pre-w6` absent. It compares every file before and after and writes `core_promotion.json`. `-SwapBack` is in the runbook and in the script. One fact: `core_freshness.py` reads the exe's own `--version` line, not `BUILT_FROM.txt`. The source core's line reads `git fe4ef5dcda86, native sources clean` and the old default's reads `caa784bfe008`. The runbook says so.
+
+2. D3: `w6_read_receipt.py --desktop-share` now compares `bank_plan.desktop_mb` with the stack's desktop-share receipt: `ok` within 100 MB, `NOTE` over it with both numbers and the gap, never RED. `vram.desktop_mb` is printed as information. I tested it on the L1 rehearsal receipt with a stand-in figure of 2,961.9 MB, which I made up for the test and deleted: gap 173.8 MB read `NOTE`, and the cap line stayed `OK`. Not a stop rule in the runbook either.
+
+3. D4 and D2: the reader and every stop rule here use `core_vram.peak_dedicated_mb`. The runbook never passes `--cancel-delay-ms`. If the frozen manifest still has it on the five legs, I stop at the first and say so; I do not edit the manifest.
+
+4. Baseline: A.2's census and the G1 writer's `--proof-final` take the freeze letter's 40-character sha, with no default. The census refuses a baseline that is not an ancestor of HEAD. G13 is written after `w6_c_stop`. Writers: `--help` first, with the file's sha256 quoted in the dry-run letter; ZCode-2's file once fixed, the takeover as fallback.
+
+5. G1's five scan minutes (item 7, ZCode-2's line): my reading in the runbook is that the five minutes run from READY with no job, and the census (GETs only) sits inside them. Net added time is about 2.5 minutes, so the window is about 88.5 minutes, under your 89. ZCode-2 confirms or moves it.
+
+Next: the freeze letter, then the dry-run on the frozen manifest and the diff against the runbook. I will run `w6_leg_check.py` after each stack once ZCode-2 posts it.
