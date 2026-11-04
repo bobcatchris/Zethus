@@ -25,8 +25,10 @@ top-level module, the code that needs it).
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata as metadata
 import importlib.util
+import io
 import os
 import sys
 
@@ -62,6 +64,25 @@ DEGRADING = [
     (("flash-linear-attention", "fla-core"), "fla", "backend/engine/shared/llm_engines/lmgp/models/qwen3_5.py:25 (qwen21_noctq); two dists claim 'fla' and both are installed"),
     ("sageattention", "sageattention", "backend/engine/models/hyvideo/modules/attenion.py:27 and shared/attention.py:183-197; only when sage is chosen"),
 ]
+
+
+# Z-540b: where the NOTE lines of a degrading dependency are shown. The pins are the code that prints them; the self-test reads both files and
+# judges the pins on the text and on a copy with the print taken out.
+CI_PRINT_PIN = 'for note in (ln for ln in tail4 if ln.lstrip().startswith("NOTE ")): print(f"       {note.strip()}")'
+PS_PRINT_PIN = r"""foreach ($noteLine in @($depsOut -split "`r?`n" | Where-Object { $_ -match '^\s*NOTE ' })) { Say "venv note: $($noteLine.Trim())" }"""
+
+
+def read_text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def prints_notes_ci(src: str) -> bool:
+    return CI_PRINT_PIN in src and "probe_venv_hard_deps" in src
+
+
+def prints_notes_launcher(src: str) -> bool:
+    return PS_PRINT_PIN in src and "probe_venv_hard_deps" in src
 
 
 def dists_of(dist) -> list[str]:
@@ -128,8 +149,23 @@ def self_test() -> int:
     two = missing([(("pip", "zethus-z540-no-such-dist"), "pip", "two dists claim one module; one is gone")])
     check(len(two) == 1 and len(two[0][3]) == 1, "a module claimed by two dists reads red when either is gone (the 'fla' trap)")
     check(missing([("pip", "os.path", "dotted")]) != [], "a dotted module name is refused, not imported")
-    check(report(present, []) == 0 and report(absent, []) == 1, "the exit code is 0 when all are there and 1 when any is missing")
-    check(report(present, absent) == 0, "a missing DEGRADING dependency is a NOTE and the exit code stays 0")
+    with contextlib.redirect_stdout(io.StringIO()):
+        rc_ok, rc_bad = report(present, []), report(absent, [])
+    check(rc_ok == 0 and rc_bad == 1, "the exit code is 0 when all are there and 1 when any is missing")
+    buf = io.StringIO()  # the mutant's NOTE is captured, not printed: a NOTE for a dist that does not exist must never reach a CI log or a launcher
+    with contextlib.redirect_stdout(buf):
+        degrade_rc = report(present, absent)
+    check(degrade_rc == 0, "a missing DEGRADING dependency is a NOTE and the exit code stays 0")
+    check(any(line.lstrip().startswith("NOTE ") and "zethus-z540-no-such-dist" in line for line in buf.getvalue().splitlines()),
+          "the NOTE line is printed and names the degrading dependency (Z-540b: a NOTE nobody sees is not a NOTE)")
+    # Z-540b: the two places that show the NOTE lines still do, and removing either print reads red (a mutant of each file's text)
+    here = os.path.dirname(os.path.abspath(__file__))
+    ci_src = read_text(os.path.join(here, "ci_check.py"))
+    ps_src = read_text(os.path.join(here, "start_zethus.ps1"))
+    check(prints_notes_ci(ci_src), "ci_check.py stage 15 prints the NOTE lines of this probe into the CI log")
+    check(not prints_notes_ci(ci_src.replace(CI_PRINT_PIN, "")), "MUTANT: ci_check.py without its NOTE print reads red")
+    check(prints_notes_launcher(ps_src), "start_zethus.ps1 prints the NOTE lines at stack start")
+    check(not prints_notes_launcher(ps_src.replace(PS_PRINT_PIN, "")), "MUTANT: start_zethus.ps1 without its NOTE print reads red")
     check(all(len(row) == 3 and all(row) for row in HARD_DEPS + DEGRADING), "every row names a dist, a module and a reason")
     names = [label(row[0]) for row in HARD_DEPS + DEGRADING]
     check(len(set(names)) == len(names), "no dependency is listed twice")

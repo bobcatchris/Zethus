@@ -266,6 +266,8 @@ if ($GatewayCommand -eq '') {
     if ($LASTEXITCODE -ne 0) {
         Refuse 4 "the project's python at $venvPython lacks hard dependencies, so the stack is not started (the core is not started either): $depsOut. Sources and the way back: docs\VENV_SOURCES.md"
     }
+    # Z-540b: a degrading dependency that is gone does not stop the stack, so it is said here, where the owner is looking
+    foreach ($noteLine in @($depsOut -split "`r?`n" | Where-Object { $_ -match '^\s*NOTE ' })) { Say "venv note: $($noteLine.Trim())" }
 }
 
 # 6. The Studio build is a warning, not a stop: the API is useful without it, and the bat serves a 404 on / when it is missing.

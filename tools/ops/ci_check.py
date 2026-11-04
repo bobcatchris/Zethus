@@ -895,6 +895,8 @@ def check_gateway_pins():
         for line in tail4[-12:]:
             print(f"       {line}")
         return False
+    # Z-540b: a degrading dependency that is gone is a NOTE, and a NOTE nobody sees is not a NOTE: every one goes into the CI log
+    for note in (ln for ln in tail4 if ln.lstrip().startswith("NOTE ")): print(f"       {note.strip()}")
     log(f"probe_venv_hard_deps.py: {tail4[-1] if tail4 else 'exit 0'}")
 
     # 1. probe_enhance_stage_visibility.py (runs pins and mutants)
