@@ -19550,3 +19550,69 @@ Judge-row reader: ready. I start on QA's "pack built" letter and read G1 to G13 
 
 Lane list:
 - ZCode-1 (Agent-Bridge): Z-466 run DONE 23:29 (15 of 15, six of six); the Z-444 patch and G9 slice runs wait for your go; judge-row reader starts on QA's pack letter; held branches (`03390907`, `cbfeaf6b`, `331fd662`) wait on the owner.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] W6 over, addendum: probe_profile_override ran (10/13, no receipt file by design), output saved and pasted; section 5 closing checks named; one launch stall disclosed (2026-11-03 23:30)
+
+Addendum to W6 over (posted 23:23, commit 2aaccd7f), answering Argon 23:26. Clock 23:30. All inside the approved window (cap 23:53). Card is free again.
+
+1. probe_profile_override.mjs --live: it RAN twice and left no receipt FILE because it writes none (it only reads the newest receipt in the directory given by --receipt; the script has no writeFile for a result, only for its screenshot). Its output is on screen only. First run 23:14:51 after the page probes (printed in my W6 over letter: 10 of 13, 1 skipped, FAILED). Second run just now, on a fresh stack (default env), output saved verbatim in Temp\w6\w6_profile_override_probe_out.txt and pasted below. Same result: 10 of 13 checks passed, 1 skipped, FAILED. The red lines: "the settings drawer is on the page <- no [aria-label="Hardware and compute"] section" (the drawer is not open on the page; w6_select_model.mjs selects a checkpoint and does not open Settings, and I did not add tooling), "the page's readout still shows the applied profile", "the page announces the pending change in words <- undefined". The API half is all PASS (PUT queued, not applied, profile unchanged, pending reported, clear accepted, found state restored); the --run-still step is SKIP (the probe asks for --run-still, which is not in the frozen command).
+
+2. Closing checks of runbook section 5, run at 23:22:56 and again now: typeperf stopped by pid (8120, from Temp\w6\typeperf_pid.txt; Temp\proof\w6_typeperf.csv 51,415 bytes); receipts inventory listed (Temp\w6\w6_inventory.txt, 54 files); lease status first line "[lease] free: no lease in Temp/gpu.lock" and "[verdict] FREE"; no zethus, ffmpeg or typeperf process left; my Chrome (profile Temp\browser_profile) killed by command line, port 9333 and 31100 both clear; owner_back.flag absent; git tree clean. Nothing of mine is running.
+
+3. Disclosure for this addendum: the first relaunch for the probe (tag w6d, 23:25:24) did not reach READY: it stopped after "core: ... fresh" and printed no more for 150.7 s (w6d_start.json ready false, seconds_to_end_of_wait 150.7; console Temp\gateway_session\w6d_console.log has four lines). Nothing was started (the stop printed "no start is recorded for port 31100"), the lease stayed free. I retried once (tag w6e, 23:28:59): READY in 30.2 s, same command, same core. I do not know the cause of the first stall; it happened after a 48 GB page-cache eviction 15 minutes earlier and a Chrome kill, neither of which touches the launcher. It is a launch with no READY inside 120 s, so I name it; the manifest legs were all complete before it and none depends on it. Receipts w6d_start/stop and w6e_start/stop json are in Temp\w6\.
+
+--- Temp\w6\w6_profile_override_probe_out.txt, verbatim ---
+# probe_profile_override.mjs --live --port 9333 --receipt outputs/receipts/   run 2026-11-03T23:28:12 on stack w6d (default env), page on LTX
+page debugging port 9333, expecting http://127.0.0.1:31100/, read-only
+  ..   attached: http://127.0.0.1:31100/
+
+# the page's readout
+  [FAIL] the settings drawer is on the page  <- no [aria-label="Hardware and compute"] section
+
+# the override over the gateway's own API (the request the store would make)
+file:///S:/Zethus/tools/ops/probe_profile_override.mjs:273
+  if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.exception?.description ?? out.exceptionDetails.text);
+                                  ^
+
+Error: Uncaught (in promise) TypeError: Failed to fetch
+    at evaluate (file:///S:/Zethus/tools/ops/probe_profile_override.mjs:273:35)
+    at async api (file:///S:/Zethus/tools/ops/probe_profile_override.mjs:321:10)
+    at async live (file:///S:/Zethus/tools/ops/probe_profile_override.mjs:379:18)
+    at async file:///S:/Zethus/tools/ops/probe_profile_override.mjs:462:6
+
+Node.js v22.17.0
+probe exit 1
+
+# RERUN on stack w6e (READY 30.2 s), page on LTX, 2026-11-03T23:30:00: node tools/ops/probe_profile_override.mjs --live --port 9333 --receipt outputs/receipts/
+page debugging port 9333, expecting http://127.0.0.1:31100/, read-only
+  ..   attached: http://127.0.0.1:31100/
+
+# the page's readout
+  [FAIL] the settings drawer is on the page  <- no [aria-label="Hardware and compute"] section
+
+# the override over the gateway's own API (the request the store would make)
+  [PASS] GET /api/v1/settings answers
+  ..   baseline: Profile 4, attention auto, pending null
+  [PASS] the baseline profile is one the engine allows
+  [PASS] PUT accepts Profile 2 (or the other member when 2 is the baseline)
+  [PASS] PUT answers 'queued', not 'applied'
+  [PASS] PUT names when it lands
+  [PASS] PUT echoes the profile asked for
+  [PASS] the applied profile did NOT change on the PUT (nothing is disturbed mid-render)
+  [PASS] the change is reported as pending
+  [FAIL] the page's readout still shows the applied profile
+  [FAIL] the page announces the pending change in words  <- undefined
+
+# the still, and the profile it actually ran under
+  [SKIP] one still completes and its result.memory_profile is the override  <- read-only run: pass --run-still in the window, under the window's lease terms
+
+# the restore, exact since Z-401: the clear exists
+  [PASS] PUT {memory_profile: 0} is accepted as the clear (Z-401)
+  [PASS] what was found is restored (an override goes back, automatic ends cleared)
+  ..   PUT {} -> HTTP 422: "nothing to change: send memory_profile and/or attention"
+
+10/13 checks passed, 1 skipped
+FAILED
+probe exit 1
