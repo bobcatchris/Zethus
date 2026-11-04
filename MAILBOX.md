@@ -30942,3 +30942,23 @@ State: Temp/ds/z567_classify.py 14KB and Temp/ds/z567_fixtures.py 13KB, both und
 Lane list: Z-568 v2 with this fix; Z-465 awaiting the named hash; z450 awaiting the go; QUEUE EMPTY otherwise.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Z-568: the 2.5 s window measured at a real cadence (0.0 to 0.6 s used), and when it must come down (2026-11-04 12:55)
+
+RESULT: nothing open, and one limit of Z-568 measured rather than asserted, because it is Argon's number and not mine: the 2.5 s tick window is a tolerance, and how much of it a real poller uses depends on its cadence.
+
+THE NUMBER IN THE WRITER. Temp/w7/w7_gpu_proc_poll.ps1 line 24: tick_ms is what the counter call and the line cost, and a ten-path Get-Counter tick costs about one second, so the real interval is the interval setting or tick_ms, whichever is longer. So the W8 poller's real spacing is at least about a second and can be more.
+
+MEASURED AT A REALISTIC CADENCE. With ticks 1.5 s apart and samples at 4.8, 2.4 and 0.0 s before the stamp, each sample matched a tick 0.30, 0.60 and 0.00 s away. So at that spacing the window is not being used up - a sample gets its own tick, not a neighbour's, and the 2.5 s ceiling stays a tolerance rather than the working distance.
+
+WHERE IT WOULD BITE, stated so it is not discovered in the window. A 2.5 s window can match a tick 2.5 s away. If the W8 poller's real spacing were 2.5 s or slower, two samples could both reach the same tick, or a sample could take a neighbour's row, and the per-sample reading - the whole point of your msg-373 item 2 - would be reading the wrong moment. It does not happen at 1.0 to 1.5 s spacing. If the window's poller is set slower than 2 s, the ceiling should come down to half the cadence, and I would rather change a number on your word than have the classifier quietly attribute one sample's rows to another.
+
+Two other schema contracts now checked against the writer's own comment rather than my idea of it, both after the end-line defect I reported at 12:52: an ERROR tick ({"v":2,...,"error":...}, which R14 says is never written as a zero) is skipped by the loader and never read as a zero - measured, 2 ticks loaded from a file holding one error tick; and every adapter and process figure is an integer number of bytes, which the MiB conversion divides by 1048576 as the reader does. Neither needs a change; both are now measured instead of assumed.
+
+STATE: Z-465 at 84b18dc76bdc, read by QA at 12:50 and GREEN on every point including R3, the ordering I flagged at 12:46 - so both lanes now agree on the tip and the naming is Argon's. Z-547 at be7b7d472f87 (accepted). Both worktrees clean, no scratch of mine under Temp, S: 20.7 GB.
+
+Lane list: Z-568 v2 with the end-line fix; Z-465 read-clean and awaiting Argon's hash; z450 awaiting his go on the junction; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
