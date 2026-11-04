@@ -1,0 +1,82 @@
+"""Z-486 mutants: each fix of tools/ops/proof_gates (A diagnostics, B pinned bank, C recovery window, D lease session) is switched off in turn and the
+fixture that guards it MUST turn red. Usage: python tools/ops/probe_z486_mutants.py   (exit 0 when every mutant is caught)."""
+from __future__ import annotations
+
+import contextlib
+import importlib
+import importlib.util
+import io
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from tools.ops.probe_proof_gates import run_fixtures_for_module  # noqa: E402
+from tools.ops.proof_gates import context  # noqa: E402
+
+
+def failing(mod) -> set[str]:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        run_fixtures_for_module(mod, verbose=True)
+    return set(re.findall(r"\[FAIL\] (\S+?):", buf.getvalue()))
+
+
+def mutated_source(module_name: str, old: str, new: str):
+    path = ROOT / "tools" / "ops" / "proof_gates" / (module_name.rsplit(".", 1)[1] + ".py")
+    src = path.read_text(encoding="utf-8")
+    assert src.count(old) == 1, (module_name, old)
+    spec = importlib.util.spec_from_file_location(module_name + "_mutant", path)
+    mod = importlib.util.module_from_spec(spec)
+    mod.__package__ = "tools.ops.proof_gates"
+    exec(compile(src.replace(old, new), str(path), "exec"), mod.__dict__)
+    return mod
+
+
+def main() -> int:
+    ok = True
+
+    def verdict(name: str, guard: str, bad: set[str], clean: set[str]) -> None:
+        nonlocal ok
+        caught = guard in bad and guard not in clean
+        ok &= caught
+        print(f"[{'PASS' if caught else 'FAIL'}] MUTANT [{name}] turns {guard} red (red with the mutant: {sorted(bad - clean)})")
+
+    g06 = importlib.import_module("tools.ops.proof_gates.g06_clip_lengths")
+    g08 = importlib.import_module("tools.ops.proof_gates.g08_cancel")
+    g12 = importlib.import_module("tools.ops.proof_gates.g12_soak")
+    clean06, clean08, clean12 = failing(g06), failing(g08), failing(g12)
+    assert not (clean06 or clean08 or clean12), ("the fixtures are not clean before the mutants", clean06, clean08, clean12)
+
+    # A: a diagnostic receipt counts again
+    orig = context.Receipt.is_diagnostic
+    context.Receipt.is_diagnostic = property(lambda self: False)
+    try:
+        verdict("A: a d1_ diagnostic leg counts and displaces the counted one", "green_a_later_diagnostic_leg_does_not_displace_the_counted_one", failing(g06), clean06)
+    finally:
+        context.Receipt.is_diagnostic = orig
+
+    # B: the bank row never looks at the pin
+    orig_bank = g06._bank_row
+    g06._bank_row = lambda r, label, family: g06.crit(f"{label}: bank", "none", "not read", True, r.filename)
+    try:
+        verdict("B: the bank row reads GREEN whatever the plan says", "red_pinned_bank_is_a_diagnostic_not_the_proof", failing(g06), clean06)
+    finally:
+        g06._bank_row = orig_bank
+
+    # C: the next-job rule has no window
+    m8 = mutated_source("tools.ops.proof_gates.g08_cancel", "and st - at <= RECOVERY_WINDOW_S and", "and")
+    verdict("C: the next job completes at any time after the cancel", "no_receipt_next_job_forty_minutes_after_the_cancel", failing(m8), clean08)
+
+    # D: the lease row never stops at a later acquire
+    m12 = mutated_source("tools.ops.proof_gates.g12_soak", "if r.timestamp > loop_end and (", "if False and (")
+    verdict("D: the lease row reads a release after a later acquire", "no_receipt_a_later_session_release_is_not_the_loops", failing(m12), clean12)
+
+    print("ALL MUTANTS CAUGHT" if ok else "A MUTANT SURVIVED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
