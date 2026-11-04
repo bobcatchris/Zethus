@@ -368,6 +368,9 @@ def install_pacing_stub():
     stub.dedicated_sampled = True
     stub.pinned_registered_mb = lambda: 0.0
     stub.pinned_allocator_mb = lambda: 0.0
+    stub.core_query_seq = 0             # the probe loop compares it before and after each query (Z-333's first-reading line)
+    stub.last_core_dedicated_mb = 0.0
+    stub.last_core_shared_mb = 0.0
     stub.reading = None                 # the cached core reading the monitor is handed
     stub.stamp_queries = []             # the `query` argument of every core_vram_stamp call
     stub.core_queries = 0               # calls of core_gpu_memory_mb (the probe thread's query)
@@ -529,8 +532,11 @@ def worker_ruler() -> dict:
         not violations_of(early) and early_states[:1] == ["awaiting"] and "over" in early_states)
 
     legacy = run_monitor("legacy", SPILL, SPILL_PID, ticks=86)
-    got["legacy route: the core is not on the hook (its counters are cached but not judged): no violation, no verdict field"] = (
-        not legacy["armed"] and not violations_of(legacy) and not any("core_guard" in e for e in vrams_of(legacy)))
+    # Z-333: a job with no guard says so on every tick (core_guard "unarmed"), and carries none of the verdict's figures
+    got["legacy route: the core is not on the hook (its counters are cached but not judged): no violation, every tick says unarmed and carries no verdict figure"] = (
+        not legacy["armed"] and not violations_of(legacy) and bool(vrams_of(legacy))
+        and all(e.get("core_guard") == "unarmed" and not any(k in e for k in ("core_judged_excess_mb", "core_over_readings", "core_reading_age_s"))
+                for e in vrams_of(legacy)))
     got["... and the stamp queries on the tick exactly as before"] = bool(legacy["stub"].stamp_queries) and all(legacy["stub"].stamp_queries)
 
     native = run_monitor("native", SPILL, SPILL_PID, ticks=86)
@@ -640,7 +646,7 @@ def layer_wiring() -> None:
     worker_src = read(BACKEND / "app" / "engine" / "worker.py")
     pacing_src = read(BACKEND / "app" / "engine" / "rocm_pacing.py")
     check("the guard still cancels on any worker spill above config.VRAM_SHARED_LIMIT_MB (the words probe_shared_accounting pins)",
-          "shared_mb > config.VRAM_SHARED_LIMIT_MB" in worker_src)
+          "max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker_src)
     check("the dedicated cap is judged on the device-wide figure (torch's mem_get_info is the card's, so the core's footprint is in it)",
           "torch.cuda.mem_get_info()" in worker_src and "effective_used > config.VRAM_DEDICATED_CAP_MB + 128" in worker_src)
 
