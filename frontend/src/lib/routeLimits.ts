@@ -206,13 +206,41 @@ export function routeFailsOnImages(
  * offers the slots and says so; the run sends the picture.
  */
 export function routeMovesImagesToWorker(
-  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame"> | null | undefined,
+  family?: string | null,
+  frame?: "start" | "end"
+): boolean {
+  if (!(routeRefusesImages(route, family) && route?.forced !== true)) return false;
+  // A core that holds the first frame itself takes a start picture on its own route: only a last frame moves the job.
+  // A caller that does not say which frame it asks about gets the answer for either of them, so "the job moves" stays true.
+  return frame === "start" ? route?.first_frame !== true : true;
+}
+
+/**
+ * True when this route's core holds the clip's first frame itself (`first_frame` on the route, the gateway's
+ * `routing.first_frame_stage`): a first frame is a job that stays on the core, with the picture turned into latents by
+ * the worker's video encoder first. It is a statement about the core route, so a forced native route (which skips the
+ * gateway's decision, and whose core is handed the job as it is) and a legacy route make none.
+ */
+export function routeHoldsFirstFrame(
+  route: Pick<ModelRoute, "mode" | "forced" | "first_frame"> | null | undefined,
   family?: string | null
 ): boolean {
-  return routeRefusesImages(route, family) && route?.forced !== true;
+  return route?.first_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
 }
 
 /** What the rack says under its slots when a frame moves the job to the worker. */
 export const IMAGES_TO_WORKER_NOTE =
   "A first or last frame sends this job to the Python worker: this checkpoint's native route takes none, so the job runs " +
   "there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says when only a last frame moves the job, because the core holds a first one. */
+export const LAST_FRAME_TO_WORKER_NOTE =
+  "A last frame sends this job to the Python worker: the C++ engine holds a first frame but takes no last one, so the job " +
+  "runs there, which is slower than a native clip and does not use the C++ engine.";
+
+/** What the rack says under a first frame the core holds. */
+export const FIRST_FRAME_ON_CORE_NOTE =
+  "The C++ engine holds this clip's first frame at your picture: the worker's video encoder turns it into latents once " +
+  "(a few seconds, kept for the same picture at the same size) and the clip is rendered on the core. A last frame would " +
+  "send the job to the Python worker.";

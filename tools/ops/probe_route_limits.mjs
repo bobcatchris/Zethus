@@ -57,6 +57,7 @@ const {
   routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, coreFixedSampling,
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
   imagesRefusal, H3_VALIDATOR_FAMILIES, routeFailsOnImages, routeMovesImagesToWorker, IMAGES_TO_WORKER_NOTE,
+  routeHoldsFirstFrame, LAST_FRAME_TO_WORKER_NOTE, FIRST_FRAME_ON_CORE_NOTE,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -223,7 +224,7 @@ check("only the staged (H3) kind skips them",
   /if name in \("image_start", "image_end"\) and staged_frames:\n\s+continue/.test(routing) &&
   /staged_frames = kind == "h3_staged"/.test(routing));
 check("a refused input answers 'the supervised Python worker runs it', with the reason",
-  /if inputs:\n\s+first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+refused = _refused_input\(entry, inputs, first_frame=first_frame\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
+  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:\n\s+refused = _refused_input\(entry, inputs, first_frame=first_frame\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
 const forcedAt = routing.indexOf('if forced == "native":');
 const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs, first_frame=first_frame)");
 check("a forced native route returns before that check, so the core gets the job as it is",
@@ -253,12 +254,58 @@ check("the two answers never both hold, and together they are the core's refusal
       return !(moves && fails) && (moves || fails) === routeRefusesImages(route, family);
     })));
 check("the rack's note says the job runs on the worker", IMAGES_TO_WORKER_NOTE.includes("Python worker") && IMAGES_TO_WORKER_NOTE.includes("slower"));
-check("the rack offers the slots on a route that moves the job, and shows the note only with a frame in a slot",
+check("the rack offers the slots on a route that moves the job, and shows the note only with a frame in a slot that moves it",
   /const imagesRefused = routeFailsOnImages\(route, family\);/.test(rack) && /const imagesToWorker = routeMovesImagesToWorker\(route, family\);/.test(rack) &&
-  /\{imagesToWorker && takesEnd && \(effectiveStart !== null \|\| endUrl !== null\) && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{IMAGES_TO_WORKER_NOTE\}/.test(rack));
-check("both pickers say in their tooltip that the job then runs on the worker",
-  (rack.match(/\+ workerTail/g) ?? []).length === 2 && /const workerTail = imagesToWorker \? " - the job then runs on the Python worker" : "";/.test(rack),
-  String((rack.match(/\+ workerTail/g) ?? []).length));
+  /const startToWorker = routeMovesImagesToWorker\(route, family, "start"\);/.test(rack) &&
+  /\{imagesToWorker && takesEnd && \(endUrl !== null \|\| \(effectiveStart !== null && startToWorker\)\) && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{firstFrameOnCore \? LAST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE\}/.test(rack));
+check("both pickers say in their tooltip what happens to the job: the end picker that it runs on the worker, the start picker that or that the core holds the frame",
+  (rack.match(/\+ startTail/g) ?? []).length === 1 && (rack.match(/\+ endTail/g) ?? []).length === 1 && !/\+ workerTail/.test(rack) &&
+  /const workerTail = " - the job then runs on the Python worker";/.test(rack) &&
+  /const startTail = startToWorker \? workerTail : firstFrameOnCore \? " - the C\+\+ engine holds the clip's first frame at it" : "";/.test(rack) &&
+  /const endTail = imagesToWorker \? workerTail : "";/.test(rack));
+
+// -----------------------------------------------------------------------------------------------------------
+// The core holds a first frame itself (capability ltx.first_frame, route.first_frame): a start picture no longer moves the job.
+// The flag is the gateway's (routing.first_frame_stage decides it and RouteDecision.as_dict publishes it, only when true);
+// the page reads it and says so, and a last frame (appended keyframe tokens, not built) still moves the job.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n# the core holds the first frame (route.first_frame)");
+const held = { mode: "hybrid", first_frame: true };
+check("a route that holds the first frame does not move the job for a start picture, and does for a last frame or for either",
+  routeMovesImagesToWorker(held, "ltx25_distilled", "start") === false && routeMovesImagesToWorker(held, "ltx25_distilled", "end") === true &&
+  routeMovesImagesToWorker(held, "ltx25_distilled") === true && routeMovesImagesToWorker(held, "ltx25_uncensored", "start") === false);
+check("a route without the flag moves the job for either frame, as it did",
+  [undefined, false].every((flag) => ["start", "end", undefined].every((frame) =>
+    routeMovesImagesToWorker({ mode: "hybrid", first_frame: flag }, "ltx25_distilled", frame) === true)));
+check("the flag changes nothing about which routes fail or are refused",
+  routeFailsOnImages(held, "ltx25_distilled") === false && routeRefusesImages(held, "ltx25_distilled") === true &&
+  routeFailsOnImages({ mode: "native", forced: true, first_frame: true }, "ltx25_distilled") === true);
+check("a forced native route and a legacy route hold nothing, whatever the flag says",
+  routeHoldsFirstFrame({ mode: "native", forced: true, first_frame: true }, "ltx25_distilled") === false &&
+  routeMovesImagesToWorker({ mode: "native", forced: true, first_frame: true }, "ltx25_distilled", "start") === false &&
+  [{ mode: "legacy", first_frame: true }, { mode: "legacy", forced: true, first_frame: true }, null, undefined].every((route) =>
+    routeHoldsFirstFrame(route, "ltx25_distilled") === false));
+check("only a route that refuses a frame at the core can hold one: the H3 route takes both and needs no flag",
+  routeHoldsFirstFrame(held, "ltx25_distilled") === true && routeHoldsFirstFrame(held, "ltx25_uncensored") === true &&
+  routeHoldsFirstFrame({ mode: "hybrid", first_frame: true }, "h3_fl2va") === false && routeHoldsFirstFrame({ mode: "hybrid" }, "ltx25_distilled") === false &&
+  routeHoldsFirstFrame({ mode: "hybrid", first_frame: false }, "ltx25_distilled") === false && routeHoldsFirstFrame(held) === true);
+check("the rack's notes: the core holds the first frame; a last frame sends the job to the worker",
+  FIRST_FRAME_ON_CORE_NOTE.includes("C++ engine") && FIRST_FRAME_ON_CORE_NOTE.includes("first frame") && FIRST_FRAME_ON_CORE_NOTE.includes("A last frame") &&
+  LAST_FRAME_TO_WORKER_NOTE.startsWith("A last frame sends this job to the Python worker") && LAST_FRAME_TO_WORKER_NOTE.includes("slower") &&
+  !IMAGES_TO_WORKER_NOTE.includes("holds a first frame"));
+check("the rack shows the first-frame note only for a start picture with no last frame, on a route that holds it",
+  /\{firstFrameOnCore && takesEnd && effectiveStart !== null && endUrl === null && \(\n\s+<p className="deck-note" role="note" data-rack-first-frame-core>\n\s+\{FIRST_FRAME_ON_CORE_NOTE\}/.test(rack) &&
+  /const firstFrameOnCore = routeHoldsFirstFrame\(route, family\);/.test(rack));
+check("the type declares the flag, and the gateway publishes it only when true",
+  /first_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))) &&
+  /if self\.first_frame:\n\s+out\["first_frame"\] = True/.test(routing) &&
+  /hybrid_components=components,\n\s+first_frame=first_frame\)/.test(routing));
+check("the flag is the stage's own decision, made once from the route entry and the core's advertisement",
+  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:/.test(routing) &&
+  /if not \(\(entry or \{\}\)\.get\("accepts"\) or \{\}\)\.get\("first_frame"\):/.test(routing));
+check("the shipped table lets exactly one entry hold a first frame: the NVIDIA cell's distilled route",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
+
 check("the deck sends the frame unless the route would fail on it",
   /const imagesRefused = routeFailsOnImages\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckForGuides) &&
   !/routeRefusesImages/.test(deckForGuides));

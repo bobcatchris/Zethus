@@ -342,7 +342,7 @@ return the tiled bytes, the loaders are bit-identical data movement, and the war
 
 | Model | A job with a first frame runs on | Measured here (2026-11-04, 08:13 to 08:36, Studio API on the current build, one picture, one seed) |
 |---|---|---|
-| `ltx-2.5-22b-distilled` | the Python worker: the core's two-stage validator takes no frame, and the gateway's route decision (Z-411) sends a job that carries one to the worker, with the reason | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
+| `ltx-2.5-22b-distilled` | the Python worker (by default): the gateway's route decision (Z-411) sends a job that carries a frame to the worker, with the reason; the core takes a first frame when its stage is judged or with `ZETHUS_FIRST_FRAME_CORE=1` (below) | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
 | `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames: 76.1 s, dedicated peak 9,664 MB, first frame 35.3 dB (79 s on 11/03) |
 | `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
 
@@ -361,8 +361,39 @@ mutants that break each pin. The page itself (the rack, the note, Animate) has b
 been driven in a browser by the lane.
 
 Without the page: `bin/i2v_now.py` (outside the repository, in the lane's scratch) sends the same request to a running Studio and prints the engine that ran it and how close the
-clip's first frame is to the picture. The C++ way to do this, first-frame conditioning for LTX in the core (the worker's encoder stages the picture's latent as it does for H3, the
-core conditions the first latent frame in both stages), is a plan item, not started.
+clip's first frame is to the picture. The C++ way to do this, first-frame conditioning for LTX in the core, is built and checked without the card (next section); the rows above are the
+worker's, which is still where a first frame runs until the core's stage has been judged on the card.
+
+#### The first frame on the core (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+
+What changed: the core's two-stage validator takes `image_start` when the job also carries `first_frame_latent` (the picture's staged latents, IPC 1.2's field, the one the H3 route already
+uses; no protocol change), for the LTX 2.5 families (`has_core_first_frame_stage`: distilled and uncensored). The pipeline then holds latent frame 0 of the clip at the picture in both stages:
+stage 1 at half the served size, and stage 2 at the full size after the spatial upsampler, each with a denoise mask of 0 on those tokens (strength 1.0 unless the job's partial
+`denoising_strength` asks for less: that number is the strength the picture is held at) and a timestep of 0 for them, so the sampler's per-step blend puts the picture back. The joint
+video-and-audio pass, which every LTX clip uses, had refused tokens that carry another timestep; it now takes a timestep per run of tokens in the video stream (core commits d2e23d40,
+c74b5172, a34d13bf; mock-plugin tests, the first on the card as well, and deliberately broken copies of the source: 6, then 19, all caught). The core advertises the capability `ltx.first_frame`; its qualification state is claimed through
+`native/qualification/stages/*.json` like the Gemma 4 text stage, and no claim file exists yet.
+
+The picture's latents come from the worker's own video VAE encoder, in a short child process that loads that encoder and nothing else (`encode_child.py`, kind `first_frame`; the same
+memory sampler and spill rule as the cold text encode, its failure sentences name the first-frame encode). The picture is prepared as the worker's LTX route prepares it (upright by its
+orientation tag, RGB, resized to the served size by `_image_tensor`, then the engine's lanczos loader at each stage's size) and encoded under the tiling the worker's call builds, so the
+latents are the ones the worker holds the picture at. Both stages' latents go in one staged file, `first_frame_latent.safetensors`, kept by the picture's digest, the served size and the
+encoder's file in the text cache's directory and budget (`ZETHUS_TEXT_CACHE=off` turns both off). A job that needs a text stage and a first-frame stage runs two children before the core
+takes the card; their memory verdicts are merged, so a spill in the first is still judged. The route table lets exactly one entry hold a first frame, this card's `ltx25_distilled`
+(`accepts.first_frame`); the AMD cell's entries are untouched, so its route and numerics do not change. The route decision takes the stage when the connected core advertises it at the
+manifest's minimum state or when the owner opts in with `ZETHUS_FIRST_FRAME_CORE=1` (`0` keeps first frames on the worker); the decision publishes `first_frame: true` and the page reads
+it. A last frame, a mask, a base image, guide frames, a cfg and LoRAs on that route still go to the worker, each named in the reason. The last frame is a separate piece of work (the
+engine appends keyframe tokens with positions of their own, which changes the length of the sequence in the core); until it lands, a job with a last picture runs on the worker as before.
+
+Checked without the card: `tools/ops/probe_first_frame.py` (160 checks: the route decision in every state, every refusal, the staged file bit for bit, the cache, the merged memory verdict,
+the child's recipe held to the engine's source line by line, the whole dispatch through a mock core; 64 deliberately broken copies of the source are caught) and
+`tools/ops/probe_first_frame_encode.py` (the child's own code with the real LTX 2.5 video encoder on the CPU: the staged latents equal the engine's own conditioning latents element for
+element at both stage sizes for a landscape, a portrait and a phone-rotated picture; a single frame takes the streamed encoder under the worker's tiling and equals the plain encode;
+not part of `ci_check.py` because it loads weights). That second probe found, before the first card run, that the child had called the memory manager's loader with a keyword it does
+not have (`postprocess`; the engine's own call is `postprocess_sd`). The existing upscaler loader (`_load_upscale_models`) has the same wrong keyword.
+
+Not checked, so not claimed: a clip on the card (how close its first frame is to the picture: the worker's is 38 to 40 dB; the time, expected near the text-to-video time plus a few
+seconds of encode; shared memory 0.0; the same clip twice; the text-to-video baseline unchanged), a judged session and a stage claim. Until then image to video is not qualified on this cell.
 
 #### Prompt+ on this cell (the rewrite of a short prompt, with a picture when one is attached)
 

@@ -30,10 +30,13 @@ import {
 } from "@/lib/conditioning";
 import { isH3Family } from "@/lib/clipLength";
 import {
+  FIRST_FRAME_ON_CORE_NOTE,
   GUIDES_REFUSAL,
   IMAGES_TO_WORKER_NOTE,
+  LAST_FRAME_TO_WORKER_NOTE,
   imagesRefusal,
   routeFailsOnImages,
+  routeHoldsFirstFrame,
   routeMovesImagesToWorker,
   routeRefusesGuides,
 } from "@/lib/routeLimits";
@@ -101,9 +104,16 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // decision, hands the core the job as it is and has it refused after the queue wait (Z-275): those slots stay off.
   const imagesRefused = routeFailsOnImages(route, family);
   const imagesToWorker = routeMovesImagesToWorker(route, family);
+  // A core that holds the first frame itself (the route's `first_frame`, set by the gateway) keeps a start picture on the
+  // core: the picture is turned into latents by the worker's video encoder and the clip is rendered by the C++ engine, so
+  // only a last frame moves the job to the worker. Everything else about the slots is as before.
+  const firstFrameOnCore = routeHoldsFirstFrame(route, family);
+  const startToWorker = routeMovesImagesToWorker(route, family, "start");
   const takesFrames = takesEnd && !imagesRefused;
   // what the pickers add to their tooltip when a frame moves the job off the core
-  const workerTail = imagesToWorker ? " - the job then runs on the Python worker" : "";
+  const workerTail = " - the job then runs on the Python worker";
+  const startTail = startToWorker ? workerTail : firstFrameOnCore ? " - the C++ engine holds the clip's first frame at it" : "";
+  const endTail = imagesToWorker ? workerTail : "";
   // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
   // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
   // (routeLimits.ts, ipc_engine.cpp:479/:538) - so a control clip there is a job that fails after the queue wait.
@@ -200,7 +210,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
                     ? "Drop a picture here to replace the first frame (image_start)"
                     : firstFrameUrl
                       ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
-                      : "Drop a picture here to set the clip's first frame (image_start)") + workerTail
+                      : "Drop a picture here to set the clip's first frame (image_start)") + startTail
                 : imagesRefused
                   ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
                   : h3
@@ -247,7 +257,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             disabled={!takesFrames}
             title={
               takesFrames
-                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)" + workerTail
+                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)" + endTail
                 : imagesRefused
                   ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
                   : h3
@@ -371,9 +381,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         </p>
       )}
 
-      {imagesToWorker && takesEnd && (effectiveStart !== null || endUrl !== null) && (
+      {imagesToWorker && takesEnd && (endUrl !== null || (effectiveStart !== null && startToWorker)) && (
         <p className="deck-note" role="note" data-rack-images-worker>
-          {IMAGES_TO_WORKER_NOTE}
+          {firstFrameOnCore ? LAST_FRAME_TO_WORKER_NOTE : IMAGES_TO_WORKER_NOTE}
+        </p>
+      )}
+
+      {firstFrameOnCore && takesEnd && effectiveStart !== null && endUrl === null && (
+        <p className="deck-note" role="note" data-rack-first-frame-core>
+          {FIRST_FRAME_ON_CORE_NOTE}
         </p>
       )}
 

@@ -158,6 +158,12 @@ export interface ModelRoute {
   qualification?: string;
   /** True when an environment override decided the route, not the manifest. */
   forced?: boolean;
+  /**
+   * True when the route's core holds the clip's first frame itself (the gateway's `routing.first_frame_stage`): the
+   * worker's video encoder turns the start picture into latents once and the C++ engine renders the clip, so a first
+   * frame does not move the job to the Python worker. Published only when true; a last frame still moves it.
+   */
+  first_frame?: boolean;
 }
 
 /**

@@ -214,6 +214,25 @@ def section_route() -> None:
     with _Env(None):
         check("a call with no inputs is granted whatever the stage says", decide(None, family_caps).mode == "hybrid")
 
+    # what the page is told: the route says it holds the first frame, only when it does (the catalogue's decision carries no inputs, so this is the family's answer)
+    with _Env(None):
+        taken, not_taken = decide(None, claimed), decide(None, family_caps)
+        check("a route that takes the stage publishes first_frame: true, in the decision and in its dict",
+              taken.first_frame is True and taken.as_dict().get("first_frame") is True and decide(picture, claimed).first_frame is True and decide({}, claimed).first_frame is True)
+        check("a route whose core does not advertise the stage, or advertises it below the claim, publishes nothing (the dict reads as it always did)",
+              not_taken.first_frame is False and "first_frame" not in not_taken.as_dict() and decide(None, carried).first_frame is False
+              and "first_frame" not in decide(None, carried).as_dict())
+        check("a first frame that goes to the worker does not publish it", decide(picture, family_caps).first_frame is False and "first_frame" not in decide(picture, family_caps).as_dict())
+    with _Env("1"):
+        check("the owner's opt-in publishes it once the core carries the stage, and not before", decide(None, carried).first_frame is True and decide(None, family_caps).first_frame is False)
+    with _Env("0"):
+        check("the owner's off word publishes nothing, even for a claimed stage", decide(None, claimed).first_frame is False and "first_frame" not in decide(None, claimed).as_dict())
+    with _Env(None):
+        amd = routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=AMD, core_capabilities=claimed)
+        check("the AMD cell's decision never carries it, whatever the core advertises", amd.first_frame is False and "first_frame" not in amd.as_dict())
+        legacy = routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=NVIDIA, core_capabilities=None)
+        check("a decision for a core that is not connected carries nothing", legacy.first_frame is False and "first_frame" not in legacy.as_dict())
+
 
 # ------------------------------------------------------------------------------------------------ C. who gets the stage
 def section_wanted() -> None:

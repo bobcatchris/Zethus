@@ -332,6 +332,9 @@ class RouteDecision:
     # the single source of truth for what stays on the Python worker, consumed by
     # the dispatch's pre-stage and post-stage hooks
     hybrid_components: tuple[str, ...] = ()
+    # the core holds this family's first frame itself on this route (first_frame_stage): a request's start picture does not move the job to the worker. The
+    # page reads it to say so; it is published only when true, so a route that does not take the stage reads exactly as it always did.
+    first_frame: bool = False
 
     def as_dict(self) -> dict:
         out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
@@ -349,6 +352,8 @@ class RouteDecision:
             out["manifest_sha256"] = self.manifest_sha256
         if self.hybrid_components:
             out["hybrid_components"] = list(self.hybrid_components)
+        if self.first_frame:
+            out["first_frame"] = True
         return out
 
 
@@ -634,8 +639,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
+    first_frame, first_frame_why = first_frame_stage(entry, core_capabilities, minimum)
     if inputs:
-        first_frame, first_frame_why = first_frame_stage(entry, core_capabilities, minimum)
         refused = _refused_input(entry, inputs, first_frame=first_frame)
         if refused is not None:
             name, carries, core_says = refused
@@ -703,7 +708,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         components = ()
     return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
-                         manifest_path=manifest_path, hybrid_components=components)
+                         manifest_path=manifest_path, hybrid_components=components,
+                         first_frame=first_frame)
 
 
 # The core may spell a family with the hyphen form until its canonical alias
