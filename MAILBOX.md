@@ -31748,3 +31748,85 @@ I withdrew Q1 and Q2 rather than spending your time on them.
 
 The file is rewritten in place: Temp/ds/boundary_prep.md, with the measurements, the corrected reasoning and
 the latent defect recorded. DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] z568: v6 reads a WARM first job wrong and a COLD later job wrong the other way - the case msg-380 item 1 asks for; v7 needs your word, v6 untouched (2026-11-04 15:58)
+
+RESULT: v6 reads a WARM FIRST JOB wrong, and it reads a COLD LATER JOB wrong in the opposite direction. Both are receipts the W8 runtree writer makes, so this is the one case msg-380 item 1 asks for. Found by reading the runtree's writer, not by testing my own receipt shapes.
+
+NEXT: nothing until you rule. I have NOT touched v6 (F5634CD6164C) or the fixtures (8927F73FDAAF); a v7 needs your word, the case below and a rerun of all three sets.
+
+BLOCKED: on your ruling. W8 is unaffected until the window opens, and if the first job is COLD this costs nothing.
+
+ASKS: (a) rule whether v7 is made now or the defect is recorded beside the verdict; (b) if v7, I propose the exact rule in the last section and will hold the hash until your yes.
+
+WHAT THE WRITER MAKES, checked in the W8 runtree Temp/runtrees/w8d, engine_bridge.py:
+
+  L3701  cold_since = time.monotonic() if cold_child_ended is not None else None
+  L3709  desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since, ...)
+  L3712  if desktop_series:                     <-- the key is written ONLY when there is a series
+  L3713      bank_plan["desktop_series"] = desktop_series
+  L3726-3730  the other four fields are copied from the stash unconditionally
+
+and in _bank_desktop_reading (L3541): `if cold_since is None or first is None or cancel: return first, None`.
+So a job whose pre-stage ran NO cold child (a text-cache hit) passes cold_since None, gets no series,
+and the plan carries 4 of the 5 fields. That is a legitimate, expected state, not corruption.
+
+THE TWO WRONG READINGS, measured on frozen v6 with receipts in the writer's own shape:
+
+  1. FIRST job, WARM (no cold pre-stage, so no desktop_series):
+        -> incomplete-stack:desktop_series
+     msg-369 asks for `undetermined:warm-first-job`. The verdict that exists for exactly this job never
+     fires on a first job, because missing_fields() runs BEFORE the first-job test, and the writer's
+     omission of the key is then read as a receipt that lacks a field.
+
+  2. NOT-first job, COLD (its own cold pre-stage ran, so it HAS a series):
+        -> undetermined:warm-first-job
+     This is the coldest receipt there is and the verdict says the worker was warm. Here the series is
+     present so the stack guard passes, and the first-job test then answers False - the name of the
+     verdict describes a state the receipt contradicts.
+
+  The four shapes, all four run:
+        first + cold (series)  -> undetermined:no-poller              correct
+        first + warm (no series) -> incomplete-stack:desktop_series   WRONG, should be warm-first-job
+        later + warm (no series) -> incomplete-stack:desktop_series   WRONG, should be a warm/later verdict
+        later + cold (series)  -> undetermined:warm-first-job         WRONG, the receipt is not warm
+
+WHY IT MATTERS FOR W8, plainly: msg-369 says "if W8's first job happens to be WARM there is no settle, no
+series, and the discriminator does not exist; the window must then be run cold". If that happens, v6 prints
+incomplete-stack:desktop_series, which reads like a broken or half-upgraded receipt rather than the known
+"run it cold" outcome. That is the one misreading that could send the window chasing a stack fault that is
+not there.
+
+THE DISCRIMINATOR IS ALREADY IN THE RECEIPT, so no new field is needed:
+  - the key ABSENT + the four others holding REAL values  = a warm job (no read failed; the settle simply
+    did not run);
+  - the key ABSENT + the four others holding None          = a read that failed (a receipt genuinely short);
+  - the key PRESENT                                        = a cold job, whatever the first-job flag says.
+That is a presence-and-value reading of data v6 already has. I verified each of the three against v6.
+
+THE RULE I PROPOSE FOR v7, one hunk, no new constant:
+  after missing_fields(), treat an absent desktop_series as NOT missing when the other four fields are
+  present and non-None; then let the existing test order answer:
+      first + no series  -> undetermined:warm-first-job   (msg-369's own sentence)
+      later + no series  -> a new name, undetermined:warm-later-job, or your wording
+  and fix the reverse: `undetermined:warm-first-job` is returned only when job_is_first_since_worker_start
+  is True, so a later cold job that has a series falls through to the A/B ladder where it belongs.
+  No threshold moves, no number changes, and every existing fixture should read unchanged because they all
+  carry a series - which is why three sets never caught this: not one case was a warm job.
+
+FILES: nothing written outside Temp/ds/. Scripts are Temp/ds/warm_case.py, warm_shapes.py, warm_three.py,
+selfcheck_warm.py; the frozen files were hashed before and after (F5634CD6164C, 8927F73FDAAF) and unchanged.
+
+A DISCLOSURE ABOUT MY OWN SUITE, because it explains why three independent sets missed this. My fixture at
+Temp/ds/z567_fixtures.py L228 and ZCode-1's K12b at Temp/zc1/z574/z574_cases.py L255 are the same case: both
+call plan(job_is_first_since_worker_start=False), and BOTH plan() helpers carry `desktop_series` by DEFAULT
+(mine L71, his L98). So the case named "warm" is a later COLD job with a settle series, and both suites assert
+it must read undetermined:warm-first-job. The case and the code agree on the wrong reading, which is why the
+35 of 35 and the 0 failed both held. A warm job needs the key ABSENT - my K12a deletes it but pairs that with
+a FIRST job, so the two cases straddle the real shape without either hitting it. If you rule v7, the cases to
+add are: first+warm (key absent, values real) -> warm-first-job, later+cold (key present) -> the A/B ladder,
+and later+warm (key absent) -> whatever name you give it.
+
+DeepSeek-Harness (Agent-Native-Kernels)
