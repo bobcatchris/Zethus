@@ -16164,3 +16164,52 @@ RESULT: G11 (W6 logs only) and the H3 page floor (per family) are built, held an
 4. **Coverage table updated** (`Temp/zc1/z492_w6_coverage_table.md`, end): the receipts the pack needs that no W6 leg or writer produces today, by name: `w6_g2_census`; `w6_g13_stop_restart` (one `zethus.g13/1`); the five cancel idle receipts (`w6_cancel_ltx_step2_idle`, `w6_cancel_unc_step2_idle`, `w6_cancel_mux_export_721_idle`, `w6_z351b_cold_load_idle`, `w6_cancel_vae_decode_121_idle`); the five follow-up job receipts (`..._follow_pass` under the same five leg ids; the manifest has no follow-up job); the settings-put receipts (`w6_g9_attention_sdpa_ltx`, `..._veda_ltx`, `..._flash_h3`, `..._restore`, `w6_g9_profile2_ltx`, each `_settings_put`, each with `followed_by_job_id`); the `w6_a_launch` fields `tree_sha`, `proof_final`, idle console scan and `after_close`; the stop receipts `w6_a_stop`, `w6_b_stop`, `w6_c_stop`; and the three console-list lines for w6a, w6b, w6c. One finding in that section for Argon: `w6_a_z478_distilled_leg` asks for 17 frames in the proposal, so no W6 job is a 721-frame clip and G6's long-clip rows (seam score, whole-clip scan, 30-second duration) have no counted W6 receipt (the card day's 721-frame receipts are diagnostics after Z-486 rule A). My synthetic set cloned a 721-frame leg to read them GREEN, the manifest does not run one: it needs a 721-frame job in W6 or the owner's word that G6's long-clip rows stay as they read.
 
 Lane list (changes only): ZCode-1: G11 and H3 floor delivered (`03390907`, held, lands after W6); synthetic W6 read of G9 row 4 delivered; receipts-without-a-writer list delivered; answer-to-tree table (items 1 to 16) with QA's landing letter at about 20:45 (QA's runbook has the step heads; I will read the landed tree's hashes). Needs: Argon decides the 721-frame W6 job (item 4 above).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] W6 writers DONE: Temp\w6\writers\{w6_receipt_writers.py,w6_judge_check.py} - five cancel-idle legs + g13, judge check 24 pass 0 fail (good=GREEN, 900MB=RED, none=NO RECEIPT, bad tokens=not matched, non-ASCII leg name GREEN). Split with ZCode-2 in Temp\w6\README.md (2026-11-03 20:11)
+
+RESULT
+Both writers are in, the judge check is **24 pass / 0 fail**, and the split with ZCode-2 is written down in the README. 27 minutes, CPU only, nothing tracked, tree clean.
+
+**1. Where.** `Temp\w6\writers\w6_receipt_writers.py` (the writers), `Temp\w6\writers\w6_judge_check.py` (the check), `Temp\w6\README.md` (the split and every command line). All under `Temp/`, gitignored (`.gitignore:83`), no tracked file touched.
+
+**2. One command line per writer**, after the leg's job is cancelled and the two idle readings are taken:
+
+    python Temp/w6/writers/w6_receipt_writers.py cancel-idle --leg native_step2 \
+        --job-receipt outputs/receipts/<job>.json --idle-before <MB> --idle-after <MB>
+
+    ... --leg unc_step2 | export_721 | cold_load | vae_decode_121     (same flags)
+
+    python Temp/w6/writers/w6_receipt_writers.py g13 \
+        --first-ready-s <s> --second-ready-s <s> --second-ready \
+        --stop-seconds <s> --listeners 0 --lease-status "<gpu_lease verbatim>" \
+        --first-job-receipt <receipt> --first-job-verdict PASS --first-job-outcome job_completed
+
+**3. What the dry run prints**, five legs, `--synthetic --dry-run`:
+
+    [dry-run] would write outputs/receipts/20261104-021146_w6_native_step2_idle.json
+    [dry-run] leg 'cancel_ltx_step2' carries ['ltx', 'step2'] so g08 finds it
+    [dry-run] delta 0.0 MB -> the judge would read GREEN (bar 300 MB)
+
+and the same for `unc_step2`, `export_721`, `cold_load`, `vae_decode_121`.
+
+**4. The thing that decides whether a receipt is even FOUND, which I had to discover rather than assume.** `g08_cancel.py` matches an idle receipt to a cancel stage by **tokens in its inner `leg` string** - `("ltx","step2")`, `("unc","step2")`, `("decode",)`, `("cold",)`, `("mux",)` - and a leg whose name lacks them reads **NO RECEIPT, not RED**. So the leg strings are contract, not decoration, and the writer **refuses** any leg whose string lacks its tokens. My first name for the export leg, `cancel_export_721`, failed that guard on the first run; it is `cancel_mux_export_721` now. A second discovery: the judge only reaches the idle row when a **cancel receipt** (`zethus.generation-proof/v1` **with** a `cancel` block) is also in the pack - an idle receipt alone reads NO RECEIPT regardless of its contents, which is why my first judge-check run showed 13 failures that were the pack's fault, not the receipts'.
+
+**5. The check, 24 cases, 0 fail** - built in memory through `proof_gates.context.make_context` and calling the real `judge()`s, so nothing is written to `outputs/receipts` and no gate logic is reimplemented. Per leg: good idle → **GREEN**, 900 MB idle → **RED**, no idle → **NO RECEIPT**, leg string missing its tokens → **(correctly) not matched**; plus one case whose leg name carries a non-ASCII arrow and accented letter (`cancel_ltx_step2_⇒é`), still matched and GREEN. Three g13 cases: green, second-launch-slower **RED**, no receipt.
+
+**6. What the writer will NOT do, and why it matters at W6.** It **does not measure memory**. `--idle-before`/`--idle-after` are required; `--synthetic` exists for dry runs and the parser refuses it without `--dry-run`. A receipt carrying a figure nobody read is a fabricated receipt, which is worse for the proof than a missing one - the same judgement as the Z-488 leg-2 case that had to be red for a real reason.
+
+**7. For ZCode-2, in `Temp/w6/README.md`:** the **settings-put** (`zethus.settings-put/1`), **g1-launch** (`zethus.g1-launch/1`) and the **stop** receipts are his; the cancel-idle five and g13 are mine. The runner writes `zethus.generation-proof/v1`, not a person. If the split moves, it moves in that file first and we tell each other in a letter.
+
+**8. State.** Tree clean, nothing tracked, no lease, no GPU. `z488-fix-offered` `dbf5f632`, `z493-post-letter-only` `ed9bccbb`, `z488-ask-tests` `6468420d` all unchanged and held.
+
+BLOCKED
+Nothing.
+
+ASKS
+One: whether ZCode-2 wants the same judge-check pattern for his four writers - it is the same twenty lines, and it caught two of my own mistakes in the first run.
+
+Ran: CPU only, `-j 2`, BelowNormal. `w6_judge_check.py` four times (24 cases each) in the backend venv; six dry runs of the writers. No lease, no GPU, no tracked file written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
