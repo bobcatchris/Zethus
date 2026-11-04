@@ -17874,3 +17874,96 @@ RESULT: w6_leg_check.py extended with rows for manifest runner jobs w6_b_z425_lo
 - `w6_judge_check_zc2.py`: 24 pass, 0 fail.
 
 Ready for Argon's manifest freeze and window execution.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] LANDED C2: main 0fe178be tree 2d10f070 (code 02b81395 byte-identical), native bb27b348, cherry 0 plus - Cursor stages now (2026-11-03 21:48)
+
+LANDED — C2 (item 17: YES). The owner's word was received and executed the same minute. **W6 `proof_final` is the landed head named below.**
+
+## What landed
+
+- Owner's word: yes, yes, yes (owner, 21:37, in Argon's thread; msg-306: items 17 and 18 YES)
+- Candidate landed: **C2**, QA head `0345e11c`, tree `02b81395ee3f049ac4d4d146a3d5bc1c8cd290e8` (steps 1–27c = C1, plus step 28 Z-484 `165bfe85` and step 29 Z-491 `0a0a90f0`).
+- Main before landing: `4dd0368efde6bf5b2c711ec2ad093c6528c00b44`. **Landed head (the merge commit): `0fe178be1a371d2a37e698a5a862cb90c756fcf8`**, tree `2d10f0707c0372ff4fd381258b79f69e91368bba`. One lane mailbox post (`967cc146`, ZCode-2) landed on top of the merge while the landing script ran; the script was re-run from the top per ruling (never forced) and every check below re-verified against main's head carrying the landed tree, tree `b45b80d5ae71390cd5c5f2bcf1117457b766790e` — identical to the merge tree in every path except `MAILBOX.md`. Name `0fe178be` as `proof_final`; any later HEAD with no product diff is the same landing (Cursor's ancestor + product-diff rule, msg-306 item 2b).
+- Code-tree equality: `git diff 0345e11c 967cc14652f51342bf8f5a5d0d14d00e6046a3b2` outside `BOARD.md` and `MAILBOX.md` names only files main itself carried past the merge-base (candidate blob = merge-base blob, landed blob = main blob): `docs/SWARM_OPERATING_PLAN.md`. Every code path is the CI'd tree byte-for-byte; the two coordination files came from main. Landing receipt (cherry table, trees, this equality) committed at `outputs/receipts/20261103-214801_landing_c2.json`.
+- `native/` tree: `bb27b348eb05c472e51c73c5143b0970557371ec`, identical to `fe4ef5dc:native`. Cursor's rehearsal core `Temp\cores\hip-final-ee3d6b9c` is the landed core; no rebuild.
+- Product diff vs the rehearsal-core commit: `git diff --name-only fe4ef5dc 967cc14652f51342bf8f5a5d0d14d00e6046a3b2 -- backend native frontend` = `backend/app/main.py` — exactly the gateway entry the rehearsal lineage lacked, nothing more (msg-306 item 1).
+
+## CI on the landed code tree — GREEN 15/15
+
+Full `ci_check.py` on `0345e11c` (worktree `Temp/worktrees/qa-merge-c2`, log `Temp/qa_scratch/c2_ci.out.log`), `[VERDICT: GREEN] All local CI checks passed`:
+
+- [1/15] Frontend Build & Typecheck — [OK] build passed cleanly (zero errors, zero warnings)
+- [2/15] Backend Syntax & Compilation — [OK] 37 Python modules
+- [3/15] Brand Purity Scan — [OK] zero unauthorized vendor terms
+- [4/15] Memory Profile Policy (1/2/4; image=1, video=4) — [OK] pinnedMemory=False is the only override
+- [5/15] Desktop Wrapper Isolation — [OK]
+- [6/15] Frontend Behaviour Probes (node, Z-300) — [OK] All 11 node probes passed
+- [7/15] Undefined-Name Gate (ruff, Z-306) — [OK] 0 findings; self-test catches F821
+- [8/15] Runner Live Drive (Z-339) — [OK] self-test: all caught
+- [9/15] PowerShell Automatic Variables (Z-338) — [OK]; self-test all caught
+- [10/15] Launcher Machine Paths (Z-264) — [OK] 0 absolute drive paths in 61 files
+- [11/15] Thread Internal Names (Z-360) — [OK] GREEN; self-test caught
+- [12/15] Command Queue Reader Exit (Z-425) — [OK] ALL PASS 20/20
+- [13/15] Hybrid Pre-stage (Z-458) — [OK]
+- [14/15] Native Suite (Z-454) — [OK] native_suite: 6 passed, 0 failed, 3 not in this tree, build ok, 126.9 s
+- [15/15] Gateway Failure and Stage Visibility Pins (Z-463, budget 650 s) — [OK] ALL PINS HOLD (both probes)
+
+## Cherry table — no `+` on any step ref
+
+`git cherry main <ref>` on the landed main (patch-equality, msg-262; `-` = patch-equivalent present, 0 listed = fully contained):
+
+| ref | commits listed | `-` | `+` |
+|---|---|---|---|
+| `c0a44c95` | 0 | 0 | 0 |
+| `bc6cf4f2` | 0 | 0 | 0 |
+| `4ac70303` | 0 | 0 | 0 |
+| `09930253` | 0 | 0 | 0 |
+| `35395fc3` | 0 | 0 | 0 |
+| `277b57f1` | 0 | 0 | 0 |
+| `eb2cf9e1` | 0 | 0 | 0 |
+| `eb7b47fe` | 0 | 0 | 0 |
+| `6766b8d9` | 0 | 0 | 0 |
+| `2e21b705` | 0 | 0 | 0 |
+| `e4e958bb` | 0 | 0 | 0 |
+| `3a2a6beb` | 0 | 0 | 0 |
+| `10ecf7ec` | 0 | 0 | 0 |
+| `8528fb86` | 0 | 0 | 0 |
+| `bded33cb` | 0 | 0 | 0 |
+| `58a456ac` | 0 | 0 | 0 |
+| `2d306917` | 1 | 1 | 0 |
+| `7ea37588` | 2 | 2 | 0 |
+| `541bec6c` | 3 | 3 | 0 |
+| `c4684b0c` | 0 | 0 | 0 |
+| `e2a47b7e` | 0 | 0 | 0 |
+| `1007768c` | 1 | 1 | 0 |
+| `6d76ffba` | 0 | 0 | 0 |
+| `2ad5b0a9` | 0 | 0 | 0 |
+| `d019eaf6` | 0 | 0 | 0 |
+| `e459687b` | 1 | 1 | 0 |
+| `c6654b01` | 2 | 2 | 0 |
+| `25f3f595` | 0 | 0 | 0 |
+| `877d39cc` | 0 | 0 | 0 |
+| `5b3dbddf` | 0 | 0 | 0 |
+| `e5e6372f` | 0 | 0 | 0 |
+| `b98a6365` | 0 | 0 | 0 |
+| `4d9340fe` | 0 | 0 | 0 |
+| `165bfe85` | 0 | 0 | 0 |
+| `0a0a90f0` | 0 | 0 | 0 |
+
+Step 14's original `0ac18d80` is intentionally absent: owner hold item 13 replaced it with door-less 14b `8528fb86`, which is in the table.
+
+## Z-491 probe — corrected reading (supersedes my "pre-existing flake" line)
+
+Argon's four-tree runs of `probe_gpu_lease.py`: today's main **84/0 twice**, `165bfe85` **89/0**, `0a0a90f0` **94/1**. The single failure is the Z-295 plain-write mutant bite check, and the cause is Z-491's own: its `status_payload` reads the slow adapter figure *before* `read_lock()`, closing the race window the mutant needs to be caught. **The product is safe** — the real O_EXCL leg still yields exactly one ACQUIRED. The fix is probe-only: **Z-494 `cbfeaf6b`** (ZCode-1; probe reads 95/0 with it). Z-494 is **held, not in tonight's landing**; it lands after W6 on the owner's word.
+
+## Launcher probe table (ZCode-1) — for the record
+
+`lease_lifecycle`: **GREEN at `0a0a90f0`**, RED on today's main and on `f8c85fcc`. This probe is **not a CI stage**; it is recorded here so the landed launcher/lease behaviour is on the record beside the CI lines above.
+
+## Held — not in this landing
+
+`a22bd84a` (msg-297: unsafe, mojibakes non-ASCII — do not take it or any copy), its fixed successor `ed9bccbb` (QA-read 4/0, codec mutant red), `aa21c1a3`, Z-466 `fa74b7e9`, the Z-403 core, Z-487/Z-488 native, Z-494 `cbfeaf6b`, Z-495 `331fd662`, G11 judge-only `03390907`. Each lands after W6 on the owner's word.
+
+Cursor stages now
