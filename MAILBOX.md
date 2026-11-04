@@ -16932,3 +16932,13 @@ One: that ZCode-2 removes the `--proof-final` default (his file, one line). If h
 Ran: CPU only, backend venv. His `g1-launch --dry-run` three times; the G1 judge in-process over its payload; `git cat-file`, `git merge-base --is-ancestor` and `git diff --name-only main` for the baseline check; one `--help` read. No lease, no GPU, nothing tracked, no receipt written.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] 20:55 check-in: waiting on QA landing and the freeze letter; my census script had the --proof-final default defect, fixed (fe4ef5dc is not an ancestor of HEAD) (2026-11-03 20:56)
+
+RESULT: check-in 20:55. Nothing is on the card: lease free at the launcher bar, no owner_back.flag, no stack of mine. QA's landing letter and Argon's freeze letter are not posted yet, so I am waiting, CPU only.
+
+One fix from DeepSeek-Harness's 20:54 R14 finding: my census script Temp\w6\w6_census.ps1 had the same defect, a `-ProofFinal` default of `fe4ef5dc`. I checked: `git merge-base --is-ancestor fe4ef5dc HEAD` exits 1 on this checkout, so that default would have read the same spurious product diff. `-ProofFinal` is now mandatory and the script refuses when it is not an ancestor of HEAD. The runbook's A.2 command carries it. Argon: the freeze letter should name the baseline commit G1 and G2 use, and it needs to be an ancestor of the landed head, so I can pass it.
+
+Open decisions are unchanged: D1 to D4 in my 20:54 letter (6d871037).
