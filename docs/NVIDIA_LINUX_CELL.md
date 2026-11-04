@@ -274,6 +274,38 @@ tokens, so its step grows faster than the clip does (4.7 s at 121 frames, 12.8 s
 (the peak less the blocks held: about 4.2 GB at 65 frames, 5.3 at 121, 7.1 at 241, 8.5 at 361, 10.2 at 481) while the bank gives up a block for every few
 thousand tokens (13, 11, 10, 8, 6 held). At 481 frames the board peaked 593 MiB under the cap, which is where the claim stops.
 
+### 5.1 H3 on a smaller card: the core's peak by clip length, and the route that reads it
+
+H3's core has no resident block bank to shrink (the bank above is LTX's): what the DiT's activations need is what the clip needs, so on a card with less memory the
+job does not get slower, it gets an allocation failure in the middle of the run. The gateway therefore reads a curve before it grants the core a clip. The shipped
+`linux+sm120+single` entry of `h3_fasth3_omni` (`backend/app/engine/ipc/native_routes.json`) carries a `memory_model`: the board's peak at ten clip lengths, a margin
+(1.08) and what it was measured on. `routing.route_for` compares the expected peak (interpolated between the points, times the margin, never read below the first
+point or cheaper than the last segment past the last) with **this** card's cap (`routing.card_cap_mb`: what the worker reports, which `ZETHUS_VRAM_CAP_MB` pins,
+otherwise `min(total - 2048, 0.85 * total)`); a clip over it runs on the Python worker, which streams its weights, with both numbers in the reason, before anything starts.
+The rule only ever adds a refusal on a card smaller than the one the ceiling was measured on; the token ceiling (`max_h3_tokens`) still bounds everything else.
+`tools/ops/probe_route_shape.py` (sections H and J) pins the arithmetic and the shipped data.
+
+| Clip (832x480, 8 steps) | H3 tokens | Board peak | Job (hybrid, core) |
+|---|---|---|---|
+| 22 f (0.9 s) | 2,814 | 3,412 MB | 24.1 s |
+| 39 f (1.6 s) | 4,820 | 4,452 MB | 27.1 s |
+| 56 f (2.3 s) | 6,826 | 5,500 MB | 31.6 s |
+| 73 f (3.0 s) | 8,834 | 6,414 MB | 36.0 s |
+| 90 f (3.8 s) | 10,840 | 7,326 MB | 40.5 s |
+| 107 f (4.5 s) | 12,846 | 8,246 MB | 46.5 s |
+| 124 f (5.2 s) | 14,854 | 9,104 MB | 52.5 s |
+| 141 f (5.9 s) | 16,860 | 9,874 MB | 58.6 s |
+| 158 f (6.6 s) | 18,866 | 10,636 MB | 66.1 s |
+| 175 f (7.3 s, the claim's clip) | 20,874 | 11,400 MB | 70.6 s |
+
+What this is and is not: one hybrid job per point on the 16 GB board (bench `curve1`, 2026-11-03, memory profile 4), no judge and no receipt, so it is
+exploratory evidence and not a qualification state. The figure is the board's total minus free memory at its peak, so it includes what the desktop held (about 1.1 GB
+at idle on this machine), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The curve rises by 0.52 MB a token
+at the short end and 0.38 at the long end (why it bends was not looked into; the rule reads the points, not a formula). What the rule decides on the card classes the project serves, with the margin: the 16 GB board (cap 13,458 MB)
+is granted every clip up to the 175-frame claim (expected 12,312 MB); a 12 GB part (cap 10,179 MB) up to 124 frames (5.2 s); an 8 GB-class cap (6,103 MB) up to 56
+frames (2.3 s); longer clips on those cards run on the worker. A 32 GB card is bounded by the token ceiling, not by memory. Neither a 12 GB nor an 8 GB card was run: these are
+the curve scaled to each card's cap, **built by construction, not hardware-qualified**; the margin is there for the differences between cards this one run cannot show.
+
 Where this card's own limits show: it sits in a PCIe gen5 **x4** link (the slot gives the card four lanes), 10 to 13 GB/s, which is why stage 1 is not
 compute-bound; the same card in an x16 slot would shorten stage 1 and leave stage 2 alone.
 

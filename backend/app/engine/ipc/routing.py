@@ -72,6 +72,60 @@ def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
 
 
 # ---------------------------------------------------------------------------
+# What the card can hold (every 5000-series part, owner msg-002)
+# ---------------------------------------------------------------------------
+# A token ceiling is the range one card's receipts qualify. The H3 core has no resident block bank to shrink on a smaller card: what its
+# activations need is what the clip needs, and a 12 or 8 GB part has a smaller cap than the 16 GB board the ceiling was measured on
+# (``config.vram_cap_for``: 2 GB left to the desktop, never above 85 % of what is installed). A clip inside the ceiling can therefore be
+# more than a smaller card holds, and the core would meet that as an out-of-memory error in the middle of the job. An entry that carries a
+# ``memory_model`` says what the core's own peak counters read at the token counts it was measured at, and ``route_for`` sends a clip whose
+# expected peak is over THIS card's cap to the Python worker (which streams its weights), with both numbers in the reason, before anything
+# runs. A call that names no shape, or hardware that names no cap, is granted as before.
+def card_cap_mb(hardware: dict | None) -> float | None:
+    """The card's dedicated-memory cap in MB as the worker reports it: ``vram_cap_mb`` (which ``ZETHUS_VRAM_CAP_MB`` pins), else the rule
+    applied to the installed memory (``total_vram_mb``). None when the hardware block names neither (no worker connected yet)."""
+    if not hardware:
+        return None
+
+    def number(key: str) -> float:
+        try:
+            return float(hardware.get(key) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    if number("vram_cap_mb") > 0.0:
+        return number("vram_cap_mb")
+    if number("total_vram_mb") > 0.0:
+        from ... import config
+        return float(config.vram_cap_for(number("total_vram_mb")))
+    return None
+
+
+def core_peak_mb(model: dict, tokens: int) -> float | None:
+    """What the core is expected to hold at ``tokens``, from an entry's ``memory_model``: ``core_peak_mb`` is a list of ``[tokens, MB]`` points
+    the core's own peak counters measured, read as a piecewise-linear curve that is flat below the first point and continues past the last
+    with the slope of the last segment (a clip over the measured range is never read as cheaper than the last measurement), times ``margin``
+    (default 1.0). None when the model is not a usable curve (a manifest typo reads as no rule, and ``probe_route_shape`` pins the shipped one)."""
+    try:
+        points = sorted((int(t), float(mb)) for t, mb in model["core_peak_mb"])
+        margin = float(model.get("margin", 1.0))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not points or margin <= 0.0:
+        return None
+    if tokens <= points[0][0]:
+        return points[0][1] * margin
+    for (t0, mb0), (t1, mb1) in zip(points, points[1:]):
+        if tokens <= t1 and t1 > t0:
+            return (mb0 + (mb1 - mb0) * (tokens - t0) / (t1 - t0)) * margin
+    if len(points) == 1:
+        return points[0][1] * margin
+    (t0, mb0), (t1, mb1) = points[-2], points[-1]
+    slope = (mb1 - mb0) / (t1 - t0) if t1 > t0 else 0.0
+    return (mb1 + max(slope, 0.0) * (tokens - t1)) * margin
+
+
+# ---------------------------------------------------------------------------
 # What a native route accepts (Z-411)
 # ---------------------------------------------------------------------------
 # The core refuses, AFTER routing, any request input its route does not define (native/core/src/ipc_engine.cpp,
@@ -464,6 +518,11 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     ``inputs`` is :func:`job_inputs` of the request when the caller has one (Z-411). An input the entry's
     ``accepts`` declaration does not take sends the job to the Python worker, with the reason naming the first
     input the core would refuse; a call that passes none is granted as before.
+
+    An entry may also carry a ``memory_model`` (see :func:`core_peak_mb`): with a shape and a ``hardware`` block that
+    names the card's cap (:func:`card_cap_mb`), a clip the core is expected to need more than that cap for runs on the
+    Python worker, with both numbers in the reason. It only ever adds a refusal on a card smaller than the one the
+    entry's ceiling was measured on.
     """
     manifest_path = manifest_target(manifest_path)
     manifest = load_manifest(manifest_path)
@@ -546,6 +605,22 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                            f"{h3_count:,} H3 video and audio tokens, over this route's ceiling of {int(h3_cap):,} "
                            f"({why}); the supervised Python worker runs it")
             return base
+    memory_model = entry.get("memory_model")
+    if memory_model and shape:
+        cap_mb = card_cap_mb(hardware)
+        measure = {"h3_tokens": h3_tokens, "stage2_tokens": stage2_tokens}.get(str(memory_model.get("tokens")))
+        if cap_mb is not None and measure is not None:
+            try:
+                count = measure(shape["width"], shape["height"], shape["frames"])
+            except (KeyError, TypeError, ValueError):
+                count = None
+            need = core_peak_mb(memory_model, count) if count is not None else None
+            if need is not None and need > cap_mb:
+                margin = float(memory_model.get("margin") or 1.0)
+                base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is {count:,} tokens, which the core "
+                               f"is expected to hold {need:,.0f} MB for (its measured peaks, {(margin - 1.0) * 100:.0f} % margin), over this "
+                               f"card's {cap_mb:,.0f} MB cap; the supervised Python worker, which streams its weights, runs it")
+                return base
     mode = str(entry.get("mode") or "native")
     if mode not in ("native", "hybrid"):
         base.reason = f"{family}: manifest names an unknown route mode {mode!r}"

@@ -238,5 +238,134 @@ else:
 shape = eb._job_shape({"resolution": "832x480", "frames": 174}, "h3_fasth3_omni")
 check(shape == {"width": 832, "height": 480, "frames": 175}, "G: an H3 job's frames snap onto the 5 + 17k ladder before the ceiling reads them", str(shape))
 
+# -- H: a card smaller than the one the ceiling was measured on --------------------------------------------
+# An entry's ``memory_model`` says what the core's own peak counters read at the token counts it was measured at; a clip whose expected peak is
+# over THIS card's cap runs on the worker with both numbers in the reason, and the board the ceiling was measured on is granted exactly as before.
+MODEL = {"tokens": "h3_tokens", "core_peak_mb": [[2814, 3100], [14854, 8870], [20874, 11278]], "margin": 1.05}
+CARD_16 = {**HW_NV, "total_vram_mb": 16303.0, "vram_cap_mb": 13458}          # the RTX 5070 Ti the receipts were made on
+CARD_12 = {**HW_NV, "total_vram_mb": 12227.0}                                 # a 12 GB part: the cap comes from the installed memory
+CARD_8 = {**HW_NV, "total_vram_mb": 8151.0, "vram_cap_mb": 6103}              # an 8 GB part (the figure the capacity sweeps pin)
+
+
+def memory_manifest(model: dict | None, cap: int | None = FROZEN_TOKENS) -> str:
+    entry = {"family": "h3_fasth3_omni", "capability_cell": NV_CELL, "mode": "hybrid", "hybrid_components": H3_SPLIT,
+             "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "reason": "probe entry"}
+    if cap is not None:
+        entry["max_h3_tokens"] = cap
+    if model is not None:
+        entry["memory_model"] = model
+    doc = {"version": 1, "minimum_qualification": "e2e_verified", "routes": [entry]}
+    fd, path = tempfile.mkstemp(suffix=".json", prefix="routes_h3_memory_", dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    return path
+
+
+def decide_on(path: str, hardware: dict | None, frames: int, width: int = 832, height: int = 480):
+    return routing.route_for("h3_fasth3_omni", "h3_fasth3_omni", hardware=hardware, core_capabilities=H3_CAPS, manifest_path=path,
+                             shape={"width": width, "height": height, "frames": frames})
+
+
+check(routing.card_cap_mb(CARD_16) == 13458 and routing.card_cap_mb(CARD_8) == 6103,
+      "H: the cap is the one the worker reports (ZETHUS_VRAM_CAP_MB pins it there)", f"{routing.card_cap_mb(CARD_16)}, {routing.card_cap_mb(CARD_8)}")
+check(routing.card_cap_mb(CARD_12) == 10179.0 and routing.card_cap_mb({"total_vram_mb": 32607}) == 27715.0,
+      "H: with no reported cap it is config.vram_cap_for(installed): 2 GB left to the desktop, never above 85 % (12,227 MB -> 10,179; 32,607 -> 27,715)",
+      f"{routing.card_cap_mb(CARD_12)}, {routing.card_cap_mb({'total_vram_mb': 32607})}")
+check(routing.card_cap_mb(None) is None and routing.card_cap_mb({"backend": "cuda"}) is None and routing.card_cap_mb({"vram_cap_mb": "x"}) is None,
+      "H: hardware that names no card memory has no cap (the memory rule then does not apply)")
+check(routing.core_peak_mb(MODEL, 1000) == 3100 * 1.05 and routing.core_peak_mb(MODEL, 2814) == 3100 * 1.05,
+      "H: the curve is flat below its first measured point", str(routing.core_peak_mb(MODEL, 1000)))
+mid = routing.core_peak_mb(MODEL, 8834)                                     # 64 frames, between the 22 and 124 frame measurements
+check(3100 * 1.05 < mid < 8870 * 1.05 and abs(mid - (3100 + (8870 - 3100) * (8834 - 2814) / (14854 - 2814)) * 1.05) < 1e-6,
+      "H: between two measurements it is the straight line through them", f"{mid:.0f}")
+check(routing.core_peak_mb(MODEL, 20874) == 11278 * 1.05, "H: at the last measurement it is that measurement (times the margin)")
+beyond = routing.core_peak_mb(MODEL, 28900)                                 # 243 frames
+check(beyond > 11278 * 1.05 and abs(beyond - (11278 + (11278 - 8870) / (20874 - 14854) * (28900 - 20874)) * 1.05) < 1e-6,
+      "H: past the last measurement it continues with the last segment's slope (never cheaper than measured)", f"{beyond:.0f}")
+check(routing.core_peak_mb({"core_peak_mb": "no"}, 100) is None and routing.core_peak_mb({"core_peak_mb": []}, 100) is None
+      and routing.core_peak_mb({"core_peak_mb": [[1, 2]], "margin": 0}, 100) is None,
+      "H: a model that is not a curve reads as no rule instead of raising")
+
+memory_paths: list[str] = []
+try:
+    with_model = memory_manifest(MODEL)
+    memory_paths.append(with_model)
+    on16 = decide_on(with_model, CARD_16, 175)
+    check(on16.mode == "hybrid", "H: the board the ceiling was measured on is granted the frozen clip, exactly as before", on16.reason[:90])
+    on8_short = decide_on(with_model, CARD_8, 22)
+    on8_long = decide_on(with_model, CARD_8, 124)
+    check(on8_short.mode == "hybrid", "H: an 8 GB-class cap is granted a clip whose expected peak fits (22 frames, 2,814 tokens)", on8_short.reason[:90])
+    check(on8_long.mode == "legacy", "H: the same cap sends 124 frames to the worker", on8_long.reason[:150])
+    check("832x480" in on8_long.reason and "124 frames" in on8_long.reason and "14,854 tokens" in on8_long.reason and "9,314 MB" in on8_long.reason
+          and "6,103 MB cap" in on8_long.reason and "Python worker" in on8_long.reason and "5 % margin" in on8_long.reason,
+          "H: the reason names the clip, its tokens, the expected peak, the card's cap and the margin", on8_long.reason)
+    on12 = (decide_on(with_model, CARD_12, 85), decide_on(with_model, CARD_12, 175))
+    check(on12[0].mode == "hybrid" and on12[1].mode == "legacy",
+          "H: a 12 GB part (cap 10,179 MB from its installed memory) runs 85 frames on the core and 175 on the worker",
+          f"{on12[0].mode}, {on12[1].mode}: {on12[1].reason[:100]}")
+    check(decide_on(with_model, HW_NV, 124).mode == "hybrid" and decide_on(with_model, {**HW_NV, "vram_cap_mb": 0}, 175).mode == "hybrid",
+          "H: hardware that names the card but no memory is granted as before (the worker has not reported its card yet)")
+    shapeless = routing.route_for("h3_fasth3_omni", "h3_fasth3_omni", hardware=CARD_8, core_capabilities=H3_CAPS, manifest_path=with_model)
+    check(shapeless.mode == "hybrid", "H: a call that passes no shape is granted (the memory rule reads a clip)", shapeless.reason[:90])
+    check(decide_on(with_model, CARD_8, 192).mode == "legacy" and "token ceiling" not in decide_on(with_model, CARD_8, 192).reason
+          and "over this route's ceiling" in decide_on(with_model, CARD_8, 192).reason,
+          "H: a clip over the token ceiling is still refused for the ceiling first, whatever the card")
+
+    plain = memory_manifest(None)
+    memory_paths.append(plain)
+    check(all(decide_on(plain, CARD_8, f).mode == "hybrid" for f in (22, 124, 175)),
+          "H: an entry with no memory_model behaves as before on every card (the AMD cell's entries carry none)")
+
+    # mutants: the checks above are the ones that would go red
+    loose = memory_manifest({**MODEL, "core_peak_mb": [[2814, 1000], [14854, 1000], [20874, 1000]]})
+    memory_paths.append(loose)
+    check(decide_on(loose, CARD_8, 124).mode == "hybrid", "H: a model that claims the core needs 1 GB keeps the 8 GB cap granted (so the 124-frame refusal above is the model's)")
+    tight = memory_manifest({**MODEL, "margin": 1.2})
+    memory_paths.append(tight)
+    check(decide_on(tight, CARD_16, 175).mode == "legacy",
+          "H: a margin that puts the frozen clip over even the 16 GB cap (11,278 x 1.2 = 13,534 against 13,458) refuses it")
+    typo = memory_manifest({**MODEL, "tokens": "stage3_tokens"})
+    memory_paths.append(typo)
+    check(decide_on(typo, CARD_8, 124).mode == "hybrid", "H: a token measure the router does not know reads as no rule (and the shipped model is pinned below)")
+finally:
+    for path in memory_paths:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+# -- J: the shipped linux+sm120+single entry's memory model --------------------------------------------------
+# The curve is what one run per point measured on the 16 GB board (bench curve1, 22 to 175 frames at 832x480): pinned here as data, so an edit that
+# breaks its shape, drops the ceiling from its range or lets it contradict the entry's own ceiling goes red, and the decisions it makes on the card
+# sizes the project serves are the ones the owner was told.
+model = (nv_entry or {}).get("memory_model") or {}
+points = model.get("core_peak_mb") or []
+check(bool(nv_entry) and model.get("tokens") == "h3_tokens" and len(points) >= 5 and float(model.get("margin") or 0) >= 1.0 and model.get("measured"),
+      "J: the shipped linux+sm120+single entry carries a memory model (h3_tokens, at least 5 measured points, a margin of 1 or more, and where it was measured)",
+      str(sorted(model)))
+check(all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(points, points[1:])),
+      "J: the measured points rise with the tokens (a clip is never read as cheaper than a shorter one)")
+check(bool(points) and points[-1][0] == (nv_entry or {}).get("max_h3_tokens") == FROZEN_TOKENS,
+      "J: the curve ends at the entry's ceiling (it covers the range the entry qualifies, and nothing past it is read from it)", str(points[-1:] if points else None))
+at_ceiling = routing.core_peak_mb(model, FROZEN_TOKENS) if model else None
+check(at_ceiling is not None and at_ceiling <= CARD_16["vram_cap_mb"],
+      "J: at the ceiling the model's peak (with its margin) fits the cap of the 16 GB board it was measured on, so the qualified clip is granted there",
+      f"{at_ceiling}")
+check("memory_model" not in (amd_entry or {}), "J: the AMD cell's entry carries no memory model (its behaviour is as before)")
+if NV_CELL == "linux+sm120+single":
+    shipped = str(routing.MANIFEST_PATH)
+    sixteen = decide_on(shipped, CARD_16, 175)
+    eight = (decide_on(shipped, CARD_8, 22), decide_on(shipped, CARD_8, 56), decide_on(shipped, CARD_8, 124))
+    twelve = (decide_on(shipped, CARD_12, 124), decide_on(shipped, CARD_12, 175))
+    check(sixteen.mode == "hybrid", "J: the shipped manifest grants the frozen 175-frame clip on the 16 GB board", sixteen.reason[:100])
+    check(twelve[0].mode == "hybrid" and twelve[1].mode == "legacy",
+          "J: a 12 GB part (cap 10,179 MB) runs 124 frames on the core and 175 on the worker", f"{twelve[0].mode}, {twelve[1].mode}")
+    check(eight[0].mode == "hybrid" and eight[1].mode == "hybrid" and eight[2].mode == "legacy",
+          "J: an 8 GB-class cap (6,103 MB) runs 22 and 56 frames on the core and sends 124 to the worker", ", ".join(d.mode for d in eight))
+    check("MB cap" in eight[2].reason and "Python worker" in eight[2].reason and "14,854 tokens" in eight[2].reason,
+          "J: the worker's reason names the clip's tokens, the expected peak and the cap", eight[2].reason[:200])
+else:
+    print(f"[SKIP] J: the shipped decisions need a Linux host (this one reads {NV_CELL})")
+
 print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}")
 sys.exit(1 if failures else 0)
