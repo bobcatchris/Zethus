@@ -34,6 +34,7 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_block.cpp
     src/ltx25_conditioning.cpp
     src/ltx25_text.cpp
+    src/ltx25_gemma.cpp
     src/ltx25_vae_kit.cpp
     src/ltx25_video_vae.cpp
     src/ltx25_audio_vae.cpp

@@ -631,11 +631,6 @@ ZT_TEST(ipc_messages, the_new_h3_fields_refuse_a_wrong_wire_type_instead_of_gues
 
 // ------------------------------------------------------------------------------------- protocol 1.3
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_3) {
-  ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 3u);
-}
-
 ZT_TEST(ipc_messages, the_adapter_descriptor_of_protocol_1_3_round_trips_with_every_field) {
   GenerateSpec spec;
   spec.model_id = "conformance";
@@ -736,6 +731,87 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
   wire::Writer path_not_text;
   path_not_text.put_string(3, std::string("\xC3\x28", 2));
   ZT_CHECK_ERR_MSG(decode_command(command_with(path_not_text).bytes()), Errc::Corrupt, "UTF-8");
+}
+
+// ------------------------------------------------------------------------------------- protocol 1.4
+
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_4) {
+  ZT_CHECK_EQ(kProtocolMajor, 1u);
+  ZT_CHECK_EQ(kProtocolMinor, 4u);
+}
+
+// 1.4: GenerateSpec.text_token_ids (tag 33, a PayloadRef carrying int32 little endian ids inline) in place of the staged text states; tag 32
+// stays unassigned.
+ZT_TEST(ipc_messages, the_prompt_token_ids_of_protocol_1_4_ride_tag_33_as_an_inline_payload) {
+  const std::vector<std::int32_t> ids = {2, 1000, 258884, 7};
+  Bytes packed(ids.size() * 4);
+  std::memcpy(packed.data(), ids.data(), packed.size());
+  GenerateSpec spec;
+  spec.model_id = "ltx25_distilled";
+  spec.steps = 8;
+  PayloadRef ref;
+  ref.inline_bytes = packed;
+  spec.text_token_ids = ref;
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE(got->text_token_ids.has_value());
+  ZT_REQUIRE(got->text_token_ids->inline_bytes.has_value());
+  ZT_CHECK(*got->text_token_ids->inline_bytes == packed);
+  ZT_CHECK(got->text_token_ids->path.empty() && !got->text_token_ids->region.has_value());
+  ZT_CHECK(!got->text_hidden_states.has_value());  // the staged states are another field entirely
+  ZT_CHECK_EQ(got->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // The field laid out the way the schema says, spelled byte by byte and not through the Writer under test: key (33 << 3 | 2) = 266 = 8a 02,
+  // then PayloadRef { inline_bytes (1): the 16 bytes }, 18 bytes in all.
+  const Bytes field = from_hex("8a0212" "0a10" + hex_encode(packed));
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), field.begin(), field.end()) != encoded.end());
+
+  // A spec that names none decodes with none, and writes nothing at tag 33.
+  GenerateSpec plain;
+  plain.model_id = "ltx25_distilled";
+  Command plain_command;
+  plain_command.body = plain;
+  const Bytes plain_bytes = encode_command(plain_command);
+  const Result<Command> plain_back = decode_command(plain_bytes);
+  ZT_REQUIRE_OK(plain_back);
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).text_token_ids.has_value());
+  const Bytes key = from_hex("8a02");
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), key.begin(), key.end()) == plain_bytes.end());
+}
+
+ZT_TEST(ipc_messages, the_prompt_token_ids_refuse_a_wrong_wire_type_and_a_file_path_survives_the_codec) {
+  const auto command_with = [](const wire::Writer& generate) {
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+  wire::Writer as_varint;
+  as_varint.put_uint(33, 5);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(as_varint).bytes()), Errc::Corrupt, "field 33");
+  wire::Writer as_string;
+  as_string.put_string(33, "ids");  // the right wire type, but the bytes are not a PayloadRef: cut short inside a field
+  ZT_CHECK_ERR(decode_command(command_with(as_string).bytes()), Errc::Corrupt);
+
+  // A path in place of the inline bytes is a payload the door refuses by name (ipc_engine_test); the codec carries it as it carries any other.
+  GenerateSpec spec;
+  PayloadRef ref;
+  ref.path = "ids.bin";
+  spec.text_token_ids = ref;
+  Command command;
+  command.body = spec;
+  const Result<Command> back = decode_command(encode_command(command));
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr && got->text_token_ids.has_value());
+  ZT_CHECK_EQ(got->text_token_ids->path, std::string("ids.bin"));
+  ZT_CHECK(!got->text_token_ids->inline_bytes.has_value());
 }
 
 ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {
@@ -1149,6 +1225,22 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_CHECK_EQ(adapter_spec->loras[1].name, std::string("plain.safetensors"));
   ZT_CHECK(adapter_spec->loras[1].strength == -0.25);
   ZT_CHECK(adapter_spec->loras[1].path.empty() && adapter_spec->loras[1].rank == 0u && adapter_spec->loras[1].alpha == 0.0);
+
+  // The 1.4 core text stage: the prompt's token ids travel inline as int32 little endian and nothing is staged.
+  const Result<Command> core_text = decode_command(golden(entries, "command_generate_core_text").payload);
+  ZT_REQUIRE_OK(core_text);
+  const auto* text_spec = std::get_if<GenerateSpec>(&core_text->body);
+  ZT_REQUIRE(text_spec != nullptr);
+  ZT_CHECK_EQ(text_spec->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(text_spec->steps, 8u);
+  ZT_REQUIRE(text_spec->text_token_ids.has_value());
+  ZT_CHECK(text_spec->text_token_ids->path.empty() && !text_spec->text_token_ids->region.has_value());
+  ZT_REQUIRE(text_spec->text_token_ids->inline_bytes.has_value());
+  const std::int32_t token_ids[4] = {2, 1000, 258884, 7};
+  Bytes expected_ids(sizeof(token_ids));
+  std::memcpy(expected_ids.data(), token_ids, sizeof(token_ids));
+  ZT_CHECK(*text_spec->text_token_ids->inline_bytes == expected_ids);
+  ZT_CHECK(!text_spec->text_hidden_states.has_value() && !text_spec->negative_text_hidden_states.has_value());
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -1240,6 +1332,23 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command adapters;
   adapters.body = adapter_spec;
   ZT_CHECK(encode_command(adapters) == golden(entries, "command_generate_adapters").payload);
+
+  // The 1.4 core text stage generate: the token ids inline, byte for byte the gateway's frame.
+  GenerateSpec text_spec;
+  text_spec.model_id = "ltx25_distilled";
+  text_spec.prompt = "a lighthouse in fog";
+  text_spec.steps = 8;
+  text_spec.width = 640;
+  text_spec.height = 384;
+  text_spec.seed = 1234;
+  const std::int32_t token_ids[4] = {2, 1000, 258884, 7};
+  PayloadRef ids;
+  ids.inline_bytes = Bytes(sizeof(token_ids));
+  std::memcpy(ids.inline_bytes->data(), token_ids, sizeof(token_ids));
+  text_spec.text_token_ids = ids;
+  Command core_text;
+  core_text.body = text_spec;
+  ZT_CHECK(encode_command(core_text) == golden(entries, "command_generate_core_text").payload);
 }
 
 // ============================================================================================ hostility

@@ -1,4 +1,4 @@
-// The messages of the gateway <-> core protocol, version 1.3: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.4: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
@@ -8,6 +8,8 @@
 // (fields 7 and 8).
 // 1.3 is minor-additive over 1.2 (Z-175): the adapter descriptor LoraSpec gained the resolved file, the rank and the alpha
 // (fields 3 to 5). GenerateSpec.loras stays field 24; a 1.2 peer skips the new inner fields, and a 1.2 frame decodes with them unset.
+// 1.4 is minor-additive over 1.3: GenerateSpec gained text_token_ids (field 33), the prompt's token ids for a core that runs the text
+// encoder itself (the capability text.gemma4); a 1.3 peer skips the field, and a 1.3 frame decodes with it unset.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -27,7 +29,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 3;
+inline constexpr std::uint32_t kProtocolMinor = 4;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -189,6 +191,9 @@ struct GenerateSpec {
   float attention_sparsity{0.0F};                  // 0 = the trained schedule; a fraction overrides its start (diagnostic)
   std::optional<PayloadRef> first_frame_latent;    // F32 {latent, cond_noise} [1, 24, 1, latent_h, latent_w]: image_start
   std::optional<PayloadRef> end_frame_latent;      // likewise: image_end
+  // 1.4: the core's own text stage. The gateway tokenises the prompt (backend/app/engine/gemma_tokens.py) and sends <bos> and the prompt's
+  // token ids, inline int32 little endian, 1 to 1024 of them; the core runs the text encoder on those rows and nothing is staged.
+  std::optional<PayloadRef> text_token_ids;
 };
 
 struct CancelCmd {

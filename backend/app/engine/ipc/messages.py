@@ -105,6 +105,8 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         29: ("attention_sparsity", "d"),
         30: ("first_frame_latent", "m:PayloadRef"),
         31: ("end_frame_latent", "m:PayloadRef"),
+        # v1.4: the core's own text stage: <bos> and the prompt's token ids as inline int32 little endian (inline_bytes)
+        33: ("text_token_ids", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),

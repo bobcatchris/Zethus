@@ -119,6 +119,16 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
                                     std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
                                     std::uint32_t padded_tokens = kTextFixedTokens);
 
+// The same canonical form, made from the hidden states the core's own text encoder (ltx25_gemma.hpp) produced instead of from a
+// staged file: `states` is [tokens, source_dim, layers] with the layer index fastest, as Ltx25Gemma::run returns it, and every one
+// of its rows is a real token (the encoder ran the prompt's rows only). The result is what read_staged_text makes of a file that
+// holds the same rows without a mask: padded at the front to the fixed length with zero rows, mask 0 there and 1 on the prompt's
+// rows. A state that is not finite is refused here as well (it names the count): an encoder that produced one is wrong, and one bad
+// value would reach every token through attention.
+Result<StagedText> staged_text_from_states(std::span<const float> states, std::uint32_t tokens, std::uint32_t source_dim = kTextSourceDim,
+                                           std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
+                                           std::uint32_t padded_tokens = kTextFixedTokens);
+
 // The token positions of one stage, as the engine's patchifiers form them (patch size 1):
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,
 // 2]. fps divides the video time axis; the audio timings are seconds.

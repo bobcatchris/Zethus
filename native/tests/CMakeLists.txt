@@ -1092,6 +1092,16 @@ zethus_add_test(ltx25_text_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The text encoder's Gemma 4 model (the language model that makes the 49 hidden states per token the head above projects) on the mock plugin, against
+# the tensors of the engine's own Gemma4UnifiedTextModel for a small model of the real one's shape (sliding and full layers, grouped-query attention,
+# the proportional partial RoPE, the layer scalar, int8 ConvRot layers): every stage in float32 and bfloat16, the window and the causal prefix, the
+# device and the host decode of the int8 layers, the configuration reader and every refusal (native/tools/gemma_text_golden.py;
+# native/tests/data/gemma4_tiny_*). No checkpoint, no GPU.
+zethus_add_test(ltx25_gemma_test
+    SOURCES models/ltx25_gemma_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # The video decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader, a small
 # decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (convolution with the frame axis
 # replicated, PixelNorm + SiLU, the residual block, both pixel shuffles, the unpatchify), a step on its own against the chain, reuse

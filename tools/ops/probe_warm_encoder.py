@@ -1,12 +1,12 @@
-"""The warm text encoder (CUDA, on by default on Linux): a cold text encode that keeps its encoder instead of spawning a child.
+"""The warm text encoder (CUDA, opt-in with ZETHUS_WARM_ENCODER=1): a cold text encode that keeps its encoder instead of spawning a child.
 
 The cold encode of a hybrid job runs in a child process because the HIP runtime keeps an encoder's committed segments
-until the process exits (Z-343). The CUDA runtime does not, so on a Linux CUDA worker (``ZETHUS_WARM_ENCODER=0`` refuses it,
-``=1`` asks for it on another host OS) the encoder stays in the worker between jobs and a new prompt costs its forward
-pass. What has to hold, and what this probe pins on the CPU with a stand-in for torch and for the encoder:
+until the process exits (Z-343). The CUDA runtime does not, so on a CUDA worker that was asked for it (``ZETHUS_WARM_ENCODER=1``;
+off on every host without it, the owner's call of msg-16) the encoder stays in the worker between jobs and a new prompt costs
+its forward pass. What has to hold, and what this probe pins on the CPU with a stand-in for torch and for the encoder:
 
-  * it is on by default on Linux and off by default elsewhere, ``ZETHUS_WARM_ENCODER=0`` turns it off, and it is never
-    taken on a HIP runtime or without a CUDA device;
+  * it is off unless ``ZETHUS_WARM_ENCODER`` says on, on every host OS, and it is never taken on a HIP runtime or without a
+    CUDA device;
   * the encoder is built once and reused for every later prompt (and its load share reads 0.0 after the first);
   * the card is handed back after every encode (the memory manager's ``unload_all``, the allocator's ``empty_cache``);
   * a changed memory profile builds it again, a second family replaces the first, a resident pipeline loading releases it;
@@ -107,22 +107,19 @@ def main() -> int:
     eb.FAMILY_SPECS.setdefault(family, {"kind": "video", "files": {"text_encoder": "x"}})
 
     try:
-        # A. on by default on Linux, off elsewhere unless asked, ZETHUS_WARM_ENCODER=0 refuses; never on HIP; never without a device
+        # A. opt-in on every host OS (msg-16): off unless the variable says on; never on HIP; never without a device
         saved_platform = sys.platform
         try:
-            sys.platform = "linux"
-            os.environ.pop("ZETHUS_WARM_ENCODER", None)
-            check("A1. the warm encoder is on by default on a Linux CUDA runtime", eb.warm_encoder_wanted() is True)
-            for off in ("0", "off", "false", "no", " OFF "):
-                os.environ["ZETHUS_WARM_ENCODER"] = off
-                check(f"A1b. ZETHUS_WARM_ENCODER={off!r} turns it off", eb.warm_encoder_wanted() is False)
-            os.environ["ZETHUS_WARM_ENCODER"] = "maybe"
-            check("A1c. a value that is neither on nor off is the default", eb.warm_encoder_wanted() is True)
-            sys.platform = "win32"
-            os.environ.pop("ZETHUS_WARM_ENCODER", None)
-            check("A1d. it is off by default on a host that is not Linux", eb.warm_encoder_wanted() is False)
-            os.environ["ZETHUS_WARM_ENCODER"] = "1"
-            check("A2. ZETHUS_WARM_ENCODER=1 asks for it on a CUDA runtime of another host OS", eb.warm_encoder_wanted() is True)
+            for host in ("linux", "win32"):
+                sys.platform = host
+                os.environ.pop("ZETHUS_WARM_ENCODER", None)
+                check(f"A1. the warm encoder is off by default on a CUDA runtime ({host})", eb.warm_encoder_wanted() is False)
+                for off in ("0", "off", "false", "no", " OFF ", "maybe", ""):
+                    os.environ["ZETHUS_WARM_ENCODER"] = off
+                    check(f"A1b. ZETHUS_WARM_ENCODER={off!r} is off ({host})", eb.warm_encoder_wanted() is False)
+                for on in ("1", "on", "true", "yes", " ON "):
+                    os.environ["ZETHUS_WARM_ENCODER"] = on
+                    check(f"A2. ZETHUS_WARM_ENCODER={on!r} asks for it on a CUDA runtime ({host})", eb.warm_encoder_wanted() is True)
         finally:
             sys.platform = saved_platform
         sys.platform = "linux"
@@ -263,6 +260,12 @@ def main() -> int:
         os.environ["ZETHUS_WARM_ENCODER"] = "0"
         off = eb._encode_text_hidden_states_worker(job, None)
         check("J2. with ZETHUS_WARM_ENCODER=0 the dispatch takes the child, as before", off is sentinel)
+        os.environ.pop("ZETHUS_WARM_ENCODER", None)
+        eb.release_warm_encoders()
+        builds_before = calls.builds
+        unset = eb._encode_text_hidden_states_worker(job, None)
+        check("J2b. with the variable unset (the default) the dispatch takes the child too and builds no encoder",
+              unset is sentinel and calls.builds == builds_before and eb.warm_encoder_state() == {})
         os.environ["ZETHUS_WARM_ENCODER"] = "1"
         eb._host_available_gib = lambda: 4.0
         eb.release_warm_encoders()

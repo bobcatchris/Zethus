@@ -127,6 +127,9 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   ZT_CHECK_EQ(std::string(*value("conformance_model_ids")), std::string("mock,conformance"));
   ZT_REQUIRE(value("model.ltx25_distilled").has_value());
   ZT_CHECK_EQ(std::string(*value("model.ltx25_distilled")), std::string("build_verified"));
+  // IPC 1.4: a core that carries an LTX family says it can encode the prompt itself, which is what lets a gateway send token ids to it.
+  ZT_REQUIRE(value("text.gemma4").has_value());
+  ZT_CHECK_EQ(std::string(*value("text.gemma4")), std::string("build_verified"));
   // The settled key only: the older spelling of the same family is accepted in a request, never advertised.
   ZT_CHECK(!value("model.ltx2_5_distilled").has_value());
   // Nothing is advertised above what was verified.
@@ -679,6 +682,77 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   refused(bad_format, "mp4 (h264) only");
 }
 
+// IPC 1.4: a job may send the prompt's token ids in place of the states the gateway's encoder staged; the core then runs the text encoder itself.
+// The door judges the ids as it judges the staged file: they must be there, inline, whole int32 values, at most one window of them, none negative,
+// and the only text the job names.
+ZT_TEST(ipc_engine, token_ids_in_place_of_staged_text_are_judged_at_the_door) {
+  // The rig's manifest has no text_encoder component; the same family's manifest with one is what a job with ids needs.
+  EngineConfig config = zt::rig::engine_config();
+  models::ManifestComponent encoder;
+  encoder.id = "text_encoder";
+  encoder.path = "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors";
+  encoder.rule = "test";
+  encoder.tensor_table_sha256 = std::string(64, 'e');
+  encoder.binding_table_sha256 = std::string(64, 'f');
+  config.manifests.front().components.push_back(encoder);
+  Fixture f(config);
+  int case_no = 0;
+  const auto ids_spec = [](const std::vector<std::int32_t>& ids) {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    PayloadRef ref;
+    ref.inline_bytes = std::vector<std::uint8_t>(ids.size() * 4);
+    if (!ids.empty()) std::memcpy(ref.inline_bytes->data(), ids.data(), ids.size() * 4);
+    spec.text_token_ids = ref;
+    return spec;
+  };
+  const auto refused = [&](GenerateSpec spec, const char* reason_part) {
+    const std::string id = "job-ids" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    if (!contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("expected a refusal containing \"") + reason_part + "\"; got \"" + rejected->reason + "\"");
+    }
+  };
+  refused(ids_spec({}), "a prompt has at least one");
+  refused(ids_spec(std::vector<std::int32_t>(1025, 7)), "window is 1024");
+  refused(ids_spec({2, -1}), "negative id (-1) at position 1");
+  GenerateSpec odd = ids_spec({2, 5});
+  odd.text_token_ids->inline_bytes->push_back(0);
+  refused(odd, "whole int32 ids");
+  GenerateSpec as_file = ids_spec({2, 5});
+  as_file.text_token_ids->inline_bytes.reset();
+  as_file.text_token_ids->path = "ids.bin";
+  refused(as_file, "carry its ids inline");
+  GenerateSpec both = ids_spec({2, 5});
+  both.text_hidden_states = PayloadRef{};
+  both.text_hidden_states->path = "nowhere/text.safetensors";
+  refused(both, "names its text once");
+  GenerateSpec bad_size = ids_spec({2, 5});
+  bad_size.width = 100;
+  refused(bad_size, "multiples of 64");  // the rest of the route's rules still apply
+
+  // A manifest that names no text encoder has nothing for the core to run: refused by name, whatever the ids are.
+  {
+    Fixture bare(zt::rig::engine_config());
+    const std::vector<std::string> bare_names = run_to_release(bare, "job-ids-bare", ids_spec({2, 5}));
+    ZT_CHECK_EQ(bare_names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> bare_rejected = bare.sink.find("job_rejected", "job-ids-bare");
+    ZT_REQUIRE(bare_rejected.has_value());
+    ZT_CHECK(contains(bare_rejected->reason, "names no text_encoder component"));
+  }
+
+  // Ids that fit are let in: the rig's manifest carries no family fields, so the run stops at the first thing it lacks, which is not the ids'.
+  const std::vector<std::string> names = run_to_release(f, "job-ids-ok", ids_spec({2, 1000, 258884}));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const json::Value failed = outcome_of(f.sink, "job_failed", "job-ids-ok");
+  ZT_CHECK(contains(zt::rig::string_at(failed, {"error"}), "declares no family fields"));
+  // A whole window of ids is the most there is and is let in too.
+  const std::vector<std::string> window = run_to_release(f, "job-ids-window", ids_spec(std::vector<std::int32_t>(1024, 7)));
+  ZT_CHECK_EQ(window, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+}
+
 ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise) {
   Fixture f(zt::rig::engine_config());
   int case_no = 0;
@@ -1227,6 +1301,8 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
           "image_end is conditioned through its staged latent");
   refused("negative conditioning", [](GenerateSpec& s) { s.negative_text_hidden_states = PayloadRef{std::nullopt, std::nullopt, "negative.safetensors"}; },
           "negative conditioning is not defined");
+  refused("token ids (the H3 text is the gateway's)", [](GenerateSpec& s) { s.text_token_ids = PayloadRef{std::vector<std::uint8_t>{2, 0, 0, 0}, std::nullopt, {}}; },
+          "text_token_ids is not defined by this route");
   refused("a mask", [](GenerateSpec& s) { s.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"}; }, "conditioning inputs");
   refused("a LoRA", [](GenerateSpec& s) { s.loras.push_back(LoraSpec{"style", 0.8}); }, "conditioning inputs");
   refused("no width", [](GenerateSpec& s) { s.width = 0; }, "width and height are required");

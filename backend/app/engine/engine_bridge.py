@@ -3038,14 +3038,15 @@ WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT = 16.0
 
 
 def warm_encoder_wanted() -> bool:
-    """On by default on a Linux CUDA worker; ``ZETHUS_WARM_ENCODER=0`` turns it off, ``=1`` asks for it on another host OS.
+    """Off unless asked for: ``ZETHUS_WARM_ENCODER=1`` (or on / true / yes) keeps the cold encode's encoder in the worker between jobs.
 
-    It is never taken on a HIP runtime or without a CUDA device, whatever the variable says."""
+    Opt-in on every host since the owner's call (msg-16): it holds the encoder's ~12 GiB of host RAM for up to 15 minutes and the worker's
+    CUDA context (332 MiB on the card) between jobs, which is a machine-wide cost to pay only on request. Anything else, including a value
+    that is neither on nor off, is off and the cold encode takes the child (Z-343). It is never taken on a HIP runtime or without a CUDA
+    device, whatever the variable says."""
     setting = os.environ.get("ZETHUS_WARM_ENCODER", "").strip().lower()
-    if setting in ("0", "off", "false", "no"):
+    if setting not in ("1", "on", "true", "yes"):
         return False
-    if setting not in ("1", "on", "true", "yes") and not sys.platform.startswith("linux"):
-        return False                                                # the default is Linux's; elsewhere it has to be asked for
     try:
         import torch                                                # noqa: PLC0415
     except ImportError:
@@ -3443,6 +3444,69 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     return result
 
 
+CORE_TEXT_CAPABILITY = "text.gemma4"        # IPC 1.4: the core advertises it when it can encode a prompt itself
+
+
+def core_text_requested() -> bool:
+    """``ZETHUS_GEMMA_CORE=1`` asks for the core's own Gemma 4 text encoder (opt-in until it is judged); anything else keeps the
+    worker's encoder and the staged states."""
+    return os.environ.get("ZETHUS_GEMMA_CORE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's text is encoded by the core (IPC 1.4) in place of the staged states of the worker's encoder: asked for
+    (``ZETHUS_GEMMA_CORE``), an LTX family whose route keeps nothing but the text encoder here, and a connected core that advertised
+    ``text.gemma4`` (a core that did not would refuse the ids by name, so none are sent to it)."""
+    if not core_text_requested() or not family.startswith("ltx25"):
+        return False
+    if tuple(hybrid_components or ()) != (HYBRID_TEXT_ENCODER,):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return bool(capabilities) and bool(capabilities.get(CORE_TEXT_CAPABILITY))
+
+
+def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dict:
+    """The pre-stage of a job whose text the core encodes itself (IPC 1.4): the prompt becomes its token ids (the engine's own
+    tokenizer through :mod:`app.engine.gemma_tokens`, no torch), the worker's warm text encoder and resident pipelines are released so
+    the card is the core's, and the ids ride the job to the core, which runs the Gemma 4 encoder, the text head and everything after it.
+    Nothing is staged, so there is no text cache either: the core's encode is a few seconds of streamed weights and no host copy. The
+    route keeps no component here (``hybrid_components`` is empty), so the receipt's ``component_routes`` are the core's own words.
+    ``flush`` and ``encoder_file`` are injectable so a probe runs it with no worker and no checkpoint."""
+    from . import gemma_tokens
+
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if job.get("benchmark") or job.get("strict_backend"):
+        raise HybridStagingRefused(
+            "a benchmark/strict run refuses the hybrid route: its text stage would run on a "
+            "different backend than the part being measured")
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    with clock.span("tokenize"):
+        if encoder_file is None:
+            named = ((FAMILY_SPECS.get(family) or {}).get("files") or {}).get("text_encoder")
+            if not named:
+                raise HybridStagingRefused(f"no text encoder is known for the model {job.get('model_id')!r}: the core's own text stage has nothing to tokenise for")
+            encoder_file = _ck(named)
+        ids = gemma_tokens.prompt_token_ids(encoder_file, job.get("prompt") or "")
+    with clock.span("flush"):
+        release_warm_encoders()                       # the core's encoder replaces the worker's: its host copy and card memory go back
+        facts = flush(note) if flush is not None else _flush_worker_vram(note, policy="full")
+    _hybrid_last_family["family"] = family
+    result = {"text_token_ids": ids, "hybrid_components": [], "flush": facts,
+              "staging": {"family": family, "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
+                          "encoder_checkpoint": Path(str(encoder_file)).name},
+              "prestage_breakdown": clock.breakdown()}
+    if note is not None:
+        phases = result["prestage_breakdown"]["phases_ms"]
+        note(f"core text: {len(ids)} tokens for the core's own encoder; prestage "
+             + ", ".join(f"{name} {value:g} ms" for name, value in phases.items()))
+    return result
+
+
 STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
 
 
@@ -3710,11 +3774,16 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # the flush policy is the Z-185 commit-1 rule: a same-family consecutive hybrid
         # job with host room and no post-stage pending demotes (host weights stay, the
         # next encode skips the reload); anything else releases
-        policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
-                                      _hybrid_last_family["family"], _free_host_ram_gb())
-        staged = hybrid_prestage(job, emit=emit,
-                                 hybrid_components=tuple(decision.hybrid_components) or None,
-                                 flush_policy=policy)
+        if core_text_wanted(family, tuple(decision.hybrid_components) or (), core_capabilities):
+            # IPC 1.4 (ZETHUS_GEMMA_CORE=1, a core that advertises text.gemma4): the prompt goes to the core as token ids and the
+            # core runs the Gemma 4 text encoder itself: no worker encoder, no staged states, nothing kept here
+            staged = core_text_prestage(job, emit=emit)
+        else:
+            policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
+                                          _hybrid_last_family["family"], _free_host_ram_gb())
+            staged = hybrid_prestage(job, emit=emit,
+                                     hybrid_components=tuple(decision.hybrid_components) or None,
+                                     flush_policy=policy)
         job = {**job, **staged}
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
@@ -3753,7 +3822,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 exc.keep_job_staging = True
                 raise
         routes = hybrid_component_routes(result, components, kept=post_stage_routes)
-        result = {**result, "execution_mode": "hybrid",
+        # a route that kept a component here is hybrid; the core's own text stage keeps none, and then every component ran in the core
+        result = {**result, "execution_mode": "hybrid" if components else "native",
                   "hybrid_components": components, "component_routes": routes,
                   "staging": staged.get("staging"),
                   "staging_flush": staged.get("flush"),

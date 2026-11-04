@@ -646,6 +646,56 @@ ZT_TEST(ltx25_pipeline, staged_text_is_padded_to_the_engines_fixed_length) {
   ZT_CHECK_ERR_MSG(read_staged_text(too_long, 8, 3, 4, 16), Errc::InvalidArgument, "truncates");
 }
 
+// The core's own text stage (ltx25_gemma.hpp) hands the encoder's states over without a file. What it gets is the canonical form a staged file of
+// the same rows has: padded at the front to the fixed length, mask 0 there and 1 on the prompt's rows, the same largest magnitude, and the same
+// refusals (too many rows, a state that is not finite) with the count of the bad ones named.
+ZT_TEST(ltx25_pipeline, text_states_from_the_core_stage_are_the_staged_files_canonical_form) {
+  Lcg rng(14);
+  std::vector<float> values = random_floats(rng, 5 * 8 * 3, 1.0);
+  values[7] = -42.5F;
+  const std::filesystem::path file = write_safetensors(
+      "pipeline_text_from_states.safetensors", {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}});
+
+  for (const std::uint32_t fixed : {0u, 10u, 16u}) {
+    Result<StagedText> staged = read_staged_text(file, 8, 3, 4, fixed);
+    ZT_REQUIRE_OK(staged);
+    Result<StagedText> made = staged_text_from_states(values, 5, 8, 3, 4, fixed);
+    ZT_REQUIRE_OK(made);
+    ZT_CHECK_EQ(made->tokens, staged->tokens);
+    ZT_CHECK_EQ(made->real_tokens, 5u);
+    ZT_CHECK(made->hidden == staged->hidden);
+    ZT_CHECK(made->mask == staged->mask);
+    ZT_CHECK_EQ(made->abs_max, 42.5F);
+  }
+  Result<StagedText> sixteen = staged_text_from_states(values, 5, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(sixteen);
+  ZT_CHECK_EQ(sixteen->tokens, 16u);
+  for (std::uint32_t t = 0; t < 16; ++t) ZT_CHECK_EQ(sixteen->mask[t], t >= 11 ? 1 : 0);
+  for (std::size_t i = 0; i < 11u * 8 * 3; ++i) ZT_CHECK_EQ(sixteen->hidden[i], 0.0F);
+  Result<StagedText> rounded = staged_text_from_states(values, 5, 8, 3, 4, 10);
+  ZT_REQUIRE_OK(rounded);
+  ZT_CHECK_EQ(rounded->tokens, 12u);
+  // The production defaults: the engine's fixed 1024 rows, the layer axis 49 wide, a multiple of the connector's 128.
+  Result<StagedText> production = staged_text_from_states(std::vector<float>(3u * kTextSourceDim * kTextLayers, 0.5F), 3);
+  ZT_REQUIRE_OK(production);
+  ZT_CHECK_EQ(production->tokens, kTextFixedTokens);
+  ZT_CHECK_EQ(production->real_tokens, 3u);
+  ZT_CHECK_EQ(production->mask[kTextFixedTokens - 4], 0);
+  ZT_CHECK_EQ(production->mask[kTextFixedTokens - 3], 1);
+  ZT_CHECK_EQ(production->hidden[static_cast<std::size_t>(kTextFixedTokens - 3) * kTextSourceDim * kTextLayers], 0.5F);
+
+  ZT_CHECK_ERR_MSG(staged_text_from_states(values, 0, 8, 3, 4, 16), Errc::InvalidArgument, "not a text to stage");
+  ZT_CHECK_ERR_MSG(staged_text_from_states(std::span<const float>(values).first(100), 5, 8, 3, 4, 16), Errc::InvalidArgument, "values, but");
+  ZT_CHECK_ERR_MSG(staged_text_from_states(std::vector<float>(17 * 8 * 3, 0.0F), 17, 8, 3, 4, 16), Errc::InvalidArgument, "truncates");
+  const float inf = std::numeric_limits<float>::infinity();
+  for (const float bad : {std::numeric_limits<float>::quiet_NaN(), inf, -inf}) {
+    std::vector<float> poisoned = values;
+    poisoned[60] = bad;
+    poisoned[61] = bad;
+    ZT_CHECK_ERR_MSG(staged_text_from_states(poisoned, 5, 8, 3, 4, 16), Errc::InvalidArgument, "2 value(s) that are not finite");
+  }
+}
+
 // -------------------------------------------------------------------------------------------- positions
 
 ZT_TEST(ltx25_pipeline, positions_follow_the_patchifier_formulas) {

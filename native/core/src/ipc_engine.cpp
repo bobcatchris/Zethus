@@ -5,7 +5,9 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <random>
 #include <span>
 #include <string_view>
@@ -13,6 +15,7 @@
 
 #include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/ipc/trace.hpp"
+#include "zethus/core/ltx25_gemma.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -104,6 +107,12 @@ bool is_h3_family(std::string_view family) { return models::canonical_family(fam
 bool has_native_pipeline(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
   return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family);
+}
+
+// The families whose text encoder (the manifest's text_encoder component, Gemma 4) the core runs itself when a job sends token ids (IPC 1.4).
+bool has_core_text_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
@@ -362,6 +371,7 @@ Capabilities JobEngine::capabilities() const {
   add("commands", "generate,cancel,settings,ping,shutdown");
   add("unsupported_commands", "upscale,enhance_prompt,benchmark");
   add("conformance_model_ids", "mock,conformance");
+  bool core_text_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
     // Only a family the core can run is a model it advertises: the gateway routes on this key. FastH3 Omni runs on its VSA attention and
@@ -369,6 +379,11 @@ Capabilities JobEngine::capabilities() const {
     if (!has_native_pipeline(family)) continue;
     if (is_fasth3_family(family) && !config_.h3_vsa_attention) continue;
     add("model." + family, qualification_for(family));
+    if (has_core_text_stage(family) && !core_text_advertised) {
+      // IPC 1.4: this core can encode the prompt itself from its token ids (ltx25_gemma.hpp). The gateway sends ids only to a core that says so.
+      add("text.gemma4", "build_verified");
+      core_text_advertised = true;
+    }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
     // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
     // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it). FastH3 Omni's
@@ -396,6 +411,22 @@ std::string JobEngine::resolve_family(std::string_view model_id) const {
 namespace {
 
 bool staged_by_path(const std::optional<PayloadRef>& ref) { return ref && !ref->path.empty(); }
+
+// The token ids of a job's text_token_ids (IPC 1.4): inline int32 little endian, 1 to the encoder's window of them, none negative. The first thing
+// wrong with the reference, or "".
+std::string check_text_token_ids(const PayloadRef& ref) {
+  if (!ref.inline_bytes || !ref.path.empty() || ref.region) return "text_token_ids must carry its ids inline (int32 little endian), not as a file or a shared window";
+  const std::size_t bytes = ref.inline_bytes->size();
+  if (bytes == 0 || bytes % 4 != 0) return strf("text_token_ids holds %zu bytes: whole int32 ids are four bytes each, and a prompt has at least one", bytes);
+  const std::size_t count = bytes / 4;
+  if (count > ltx25::kGemmaMaxTokens) return strf("text_token_ids holds %zu ids but the encoder's window is %u tokens", count, ltx25::kGemmaMaxTokens);
+  for (std::size_t i = 0; i < count; ++i) {
+    std::int32_t id = 0;
+    std::memcpy(&id, ref.inline_bytes->data() + 4 * i, 4);
+    if (id < 0) return strf("text_token_ids holds a negative id (%d) at position %zu", id, i);
+  }
+  return {};
+}
 
 // Text from a request as it may appear in a refusal: at most 64 bytes, cut at a character boundary (an event's JSON must stay valid UTF-8).
 std::string shown(std::string_view text) {
@@ -446,7 +477,13 @@ std::string check_family_adapters(const EngineConfig& config, const std::string&
 
 // The two-stage LTX route.
 std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& family, const models::Manifest* manifest) {
-  if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
+  if (spec.text_token_ids) {
+    // The text is the core's own (IPC 1.4): the prompt's ids, encoded here. It is one source or the other, never both.
+    if (!has_core_text_stage(family)) return "the family '" + family + "' has no text encoder in this core: text_token_ids is not defined for it";
+    if (spec.text_hidden_states) return "a job names its text once: text_token_ids (the core encodes it) and text_hidden_states (the gateway staged it) were both sent";
+    if (std::string problem = check_text_token_ids(*spec.text_token_ids); !problem.empty()) return problem;
+    if (manifest != nullptr && manifest->find("text_encoder") == nullptr) return "the manifest of family '" + family + "' names no text_encoder component to run";
+  } else if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
     return "a " + family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
   }
   if (spec.width == 0 || spec.height == 0 || spec.width % 64 != 0 || spec.height % 64 != 0) {
@@ -540,6 +577,9 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   }
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
+  }
+  if (spec.text_token_ids) {
+    return "text_token_ids is not defined by this route (the gateway encodes the text and stages it as text_hidden_states): this core runs no text encoder for the family";
   }
   if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
@@ -1067,6 +1107,62 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
 
 // ------------------------------------------------------------------------------------------------ family
 
+namespace {
+
+// What the core's own text stage did, for the receipt and the log.
+struct CoreTextFacts {
+  std::uint32_t tokens{0};          // the prompt's tokens that ran (the encoder runs the real rows only)
+  double seconds{0.0};              // wall time of the whole stage
+  double layer_load_seconds{0.0};   // of which: reading and uploading the layers' weights
+  double layer_run_seconds{0.0};    // of which: running the layers
+};
+
+struct CoreText {
+  ltx25::StagedText staged;
+  CoreTextFacts facts;
+};
+
+// The text the core makes itself (IPC 1.4): the Gemma 4 encoder of the family's text_encoder component over the prompt's token ids (already judged
+// by check_text_token_ids), on the job's context, in the engine's activation type (bfloat16). What it hands back is the staged form a gateway-staged
+// file would have been read into. The encoder's device memory (its resident layer sets and scratch) is given back before this returns, on every way
+// out, so the transformer that follows finds the card as it was; the checkpoint's mapping goes with the function's locals. `cancelled` is asked
+// between layers and ends the run with Errc::Cancelled.
+Result<CoreText> encode_core_text(host::Context& context, const std::filesystem::path& encoder_file, const PayloadRef& token_ids,
+                                  const std::function<bool()>& cancelled) {
+  const auto begun = Clock::now();
+  std::vector<std::int32_t> ids(token_ids.inline_bytes->size() / 4);
+  std::memcpy(ids.data(), token_ids.inline_bytes->data(), ids.size() * 4);
+
+  Result<SafetensorsFile> file = SafetensorsFile::open(encoder_file);
+  if (!file) return std::move(file).take_error();
+  Result<ltx25::GemmaDims> dims = ltx25::read_gemma_dims(*file);
+  if (!dims) return std::move(dims).take_error();
+  ltx25::CheckpointGemmaSource source(*file);
+  Result<ltx25::Ltx25Gemma> encoder = ltx25::Ltx25Gemma::create(context, *dims, DType::BF16, source);
+  if (!encoder) return std::move(encoder).take_error();
+
+  ltx25::GemmaInputs inputs;
+  inputs.ids = ids;
+  inputs.window = ltx25::kGemmaMaxTokens;
+  inputs.cancelled = cancelled;
+  Result<ltx25::GemmaResult> ran = encoder->run(inputs);
+  Status given_back = encoder->release();
+  if (!ran) return std::move(ran).take_error();
+  if (!given_back.ok()) return std::move(given_back).take_error();
+
+  Result<ltx25::StagedText> staged = ltx25::staged_text_from_states(ran->states, ran->tokens);
+  if (!staged) return std::move(staged).take_error();
+  CoreText out;
+  out.staged = std::move(staged).value();
+  out.facts.tokens = ran->tokens;
+  out.facts.seconds = seconds_of(Clock::now() - begun);
+  out.facts.layer_load_seconds = ran->layer_load_seconds;
+  out.facts.layer_run_seconds = ran->layer_run_seconds;
+  return out;
+}
+
+}  // namespace
+
 void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                            const std::function<void(const std::string&)>& fail,
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
@@ -1138,10 +1234,26 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return;
   }
 
-  Result<ltx25::StagedText> text = ltx25::read_staged_text(spec.text_hidden_states->path);
-  if (!text) {
-    fail("the staged text: " + text.error().message);
-    return;
+  // The job's text is one of two things (validate_two_stage_job: exactly one): the states the gateway's encoder staged, read now so that a file
+  // that is refused is refused before the device is touched, or the prompt's token ids (IPC 1.4), which the core encodes itself below, once the
+  // job's context and its progress and cancel hooks exist.
+  const bool core_text = spec.text_token_ids.has_value();
+  std::optional<ltx25::StagedText> text;
+  std::filesystem::path text_encoder_file;
+  if (core_text) {
+    const std::optional<std::filesystem::path> encoder = component_file("text_encoder");
+    if (!encoder) {
+      fail("the checkpoint of component 'text_encoder' was not found under '" + config_.checkpoint_root.string() + "'");
+      return;
+    }
+    text_encoder_file = *encoder;
+  } else {
+    Result<ltx25::StagedText> staged = ltx25::read_staged_text(spec.text_hidden_states->path);
+    if (!staged) {
+      fail("the staged text: " + staged.error().message);
+      return;
+    }
+    text = std::move(staged).value();
   }
 
   // The job's adapters, opened before the backend is touched: the files the gateway resolved, bound to the family's transformer, held (mapped)
@@ -1188,7 +1300,6 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.seed = seed;
   pjob.stage_1_sigmas = stage_1_sigmas;
   pjob.stage_2_sigmas = stage_2_sigmas;
-  pjob.text = &text.value();
   pjob.activation = DType::BF16;
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
@@ -1268,6 +1379,27 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return raised;
   };
 
+  // The core's own text stage (IPC 1.4): the Gemma 4 encoder over the prompt's ids, its device memory given back before the transformer is read. It
+  // reports itself as the phase "core_text", and a cancel raised while it runs stops it between layers.
+  CoreTextFacts core_text_facts;
+  if (core_text) {
+    callbacks.phase("core_text");
+    Result<CoreText> made = encode_core_text(*context, text_encoder_file, *spec.text_token_ids, callbacks.cancelled);
+    if (!made) {
+      if (made.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the text encoder (the core's own) failed: " + made.error().message);
+      return;
+    }
+    text = std::move(made->staged);
+    core_text_facts = made->facts;
+    note(strf("job %s core_text tokens=%u layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens, core_text_facts.layer_run_seconds,
+              core_text_facts.layer_load_seconds, core_text_facts.seconds));
+  }
+  pjob.text = &text.value();
+
   Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
   {
     // Before anything else is done with the outcome: run() has returned, so the transformer is already freed and the clock below is the exit's.
@@ -1345,6 +1477,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   const std::array<const char*, 8> routed{"transformer", "text_embedding_projection", "video_connector",
                                           "audio_connector", "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
   for (const char* id : routed) w.key(id).value("native");
+  if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
   w.end_object();
   w.key("timing").begin_object();
   w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
@@ -1395,6 +1528,16 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   w.end_object();
   w.key("staged_text").begin_object();
+  if (core_text) {
+    // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
+    w.key("source").value("core_gemma4");
+    w.key("encoder_tokens").value(core_text_facts.tokens);
+    w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
+    w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
+    w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
+  } else {
+    w.key("source").value("staged_file");
+  }
   w.key("hidden_states").begin_object();
   w.key("shape").begin_array().value(text->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
   w.key("staged_rows").value(text->real_tokens);
@@ -1413,7 +1556,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("inpaint_applied").value(false);
   write_loras_applied(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("notes").begin_array();
-  w.value("the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
+  w.value(core_text ? "the text encoder ran in the core from the prompt's token ids; every downstream component ran natively"
+                    : "the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
   w.value("noise is drawn from the core's own seeded generator; it does not reproduce the engine's device stream");
   if (adapters) {
     w.value(strf("%zu of %zu adapter%s applied as low-rank branches beside the transformer's layers (the checkpoint's weights are unchanged)",

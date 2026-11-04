@@ -19,6 +19,7 @@ Everything in this module is torch-free.
 from __future__ import annotations
 
 import queue as _queue
+import struct
 import threading
 import time
 
@@ -368,6 +369,10 @@ class ZethusCoreClient:
             spec["text_hidden_states"] = {"path": job["text_hidden_states_path"]}
         if job.get("negative_text_hidden_states_path"):
             spec["negative_text_hidden_states"] = {"path": job["negative_text_hidden_states_path"]}
+        if job.get("text_token_ids"):
+            # IPC 1.4: the prompt's token ids for a core that runs the text encoder itself, inline as int32 little endian
+            ids = [int(i) for i in job["text_token_ids"]]
+            spec["text_token_ids"] = {"inline_bytes": struct.pack(f"<{len(ids)}i", *ids)}
         if job.get("camera_motion"):
             spec["camera_motion"] = str(job["camera_motion"])
         if job.get("loras"):

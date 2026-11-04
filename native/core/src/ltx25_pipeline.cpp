@@ -420,6 +420,56 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
   return out;
 }
 
+Result<StagedText> staged_text_from_states(std::span<const float> states, std::uint32_t tokens, std::uint32_t source_dim,
+                                           std::uint32_t layers, std::uint32_t register_period, std::uint32_t padded_tokens) {
+  if (tokens == 0 || source_dim == 0 || layers == 0) {
+    return make_error(Errc::InvalidArgument, "the text states of " + std::to_string(tokens) + " tokens, " + std::to_string(source_dim) +
+                                                 " wide, " + std::to_string(layers) + " layers are not a text to stage");
+  }
+  const std::uint64_t expected = static_cast<std::uint64_t>(tokens) * source_dim * layers;
+  if (states.size() != expected) {
+    return make_error(Errc::InvalidArgument, "the text states hold " + std::to_string(states.size()) + " values, but " + std::to_string(tokens) +
+                                                 " tokens of " + std::to_string(source_dim) + " x " + std::to_string(layers) + " are " +
+                                                 std::to_string(expected));
+  }
+  // The padding rule is read_staged_text's: the fixed length (a multiple of the connector's register period) when the engine has one,
+  // else the next multiple of the period.
+  const std::uint32_t period = register_period == 0 ? 1 : register_period;
+  const std::uint32_t fixed = padded_tokens == 0 ? 0 : (padded_tokens + period - 1) / period * period;
+  if (fixed != 0 && tokens > fixed) {
+    return make_error(Errc::InvalidArgument, "the text states hold " + std::to_string(tokens) +
+                                                 " tokens but the engine's tokenizer truncates a prompt at " + std::to_string(fixed));
+  }
+  const std::uint32_t target = fixed != 0 ? fixed : (tokens + period - 1) / period * period;
+  const std::uint32_t pad = target - tokens;
+
+  StagedText out;
+  out.real_tokens = tokens;
+  out.tokens = target;
+  out.hidden.assign(static_cast<std::size_t>(target) * source_dim * layers, 0.0F);
+  out.mask.assign(target, 0);
+  std::fill(out.mask.begin() + pad, out.mask.end(), std::uint8_t{1});
+  // `a <= max` is false for NaN and for either infinity (the check read_staged_text makes of a file's values).
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  std::uint64_t non_finite = 0;
+  float abs_max = 0.0F;
+  for (const float v : states) {
+    const float a = std::fabs(v);
+    if (!(a <= kFloatMax)) {
+      ++non_finite;
+    } else if (a > abs_max) {
+      abs_max = a;
+    }
+  }
+  if (non_finite != 0) {
+    return make_error(Errc::InvalidArgument, "the text encoder produced " + std::to_string(non_finite) +
+                                                 " value(s) that are not finite (NaN or an infinity); the conditioning would be wrong");
+  }
+  std::copy(states.begin(), states.end(), out.hidden.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(pad) * source_dim * layers));
+  out.abs_max = abs_max;
+  return out;
+}
+
 // ------------------------------------------------------------------------------------ the size a job decodes
 
 VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {

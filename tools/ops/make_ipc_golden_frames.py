@@ -149,6 +149,13 @@ def main() -> int:
                                     "rank": 32, "alpha": 16.0},
                                    {"name": "plain.safetensors", "strength": -0.25}]},
         }, sequence=2, job_id="zethus_job_adapters_example"),
+        # --- v1.4: the core's own text stage: the prompt's token ids (<bos> = 2, then the prompt's) as inline
+        #     int32 little endian instead of staged hidden states ------------------------------------------
+        "command_generate_core_text": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "ltx25_distilled", "prompt": "a lighthouse in fog",
+                         "steps": 8, "width": 640, "height": 384, "seed": 1234,
+                         "text_token_ids": {"inline_bytes": struct.pack("<4i", 2, 1000, 258884, 7)}},
+        }, sequence=2, job_id="zethus_job_core_text_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,
