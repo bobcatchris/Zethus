@@ -170,6 +170,18 @@ inline constexpr std::string_view kFirstFrameStageName = "ltx.first_frame";
 // Whether the core holds the first frame of `family`'s clips at a staged picture (the LTX families' joint pass with tokens held at a clean latent).
 bool has_core_first_frame_stage(std::string_view family);
 
+// The name of the core's own conditioning on a last frame, as the capability it advertises and as the name a claim for it carries (a file of the claims
+// directory's `stages` directory). A job of a family that has it may carry `image_end` together with its staged latent (`end_frame_latent`,
+// ltx25::read_staged_picture): the core guides the clip's last frame with that picture (ltx25::PipelineJob::keyframes: one latent frame's tokens appended to
+// the video stream after the clip's own, in both stages, and cut away from each stage's result) instead of the route refusing the picture, and the job's
+// `denoising_strength` is the strength it is held at (1.0: held through the whole denoise), as for the first frame. It is a stage of its own, not a part of
+// kFirstFrameStageName, because it is another conditioning (a guide, not a replaced frame) with a judgement of its own: a gateway sends `image_end` only
+// to a core that advertised it, and by default only to one whose claim for it reaches the route's minimum.
+inline constexpr std::string_view kLastFrameStageName = "ltx.last_frame";
+
+// Whether the core guides the last frame of `family`'s clips with a staged picture (the same families as the first frame's).
+bool has_core_last_frame_stage(std::string_view family);
+
 class JobEngine {
  public:
   JobEngine(EngineConfig config, EventSink& sink);

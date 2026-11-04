@@ -238,6 +238,12 @@ bool has_core_first_frame_stage(std::string_view family) {
   return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
 }
 
+// The families whose last frame the core guides with a staged picture: the same, for the same reason (one more conditioning of the same joint pass).
+bool has_core_last_frame_stage(std::string_view family) {
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
+}
+
 // ------------------------------------------------------------------------------------------- helpers
 
 std::uint64_t unix_time_ns() {
@@ -379,6 +385,7 @@ Capabilities JobEngine::capabilities() const {
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;
   bool core_first_frame_advertised = false;
+  bool core_last_frame_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
     // Only a family the core can run is a model it advertises: the gateway routes on this key. FastH3 Omni runs on its VSA attention and
@@ -399,6 +406,12 @@ Capabilities JobEngine::capabilities() const {
       // kFirstFrameStageName ("ltx.first_frame", a file of the claims directory's `stages` directory) on this backend, else build_verified.
       add(std::string(kFirstFrameStageName), qualification_for(kFirstFrameStageName));
       core_first_frame_advertised = true;
+    }
+    if (has_core_last_frame_stage(family) && !core_last_frame_advertised) {
+      // This core guides a clip's last frame with a staged picture (ltx25::PipelineJob::keyframes), by the same rule: the gateway stages the latents and
+      // sends image_end only to a core that says so, at the state the claim named kLastFrameStageName ("ltx.last_frame") gives on this backend, else build_verified.
+      add(std::string(kLastFrameStageName), qualification_for(kLastFrameStageName));
+      core_last_frame_advertised = true;
     }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
     // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
@@ -533,17 +546,26 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   if (!spec.image_start && staged_by_path(spec.first_frame_latent)) {
     return "first_frame_latent is the staged latent of image_start, which this job does not carry";
   }
-  // This route generates from noise, or from noise around a first frame it holds. The gateway sends denoising_strength 1.0 on every job (a full
-  // denoise, its request default) and 0 means unset: both are that, and for a first frame that is the picture held through the whole denoise. A partial
-  // strength is the strength a first frame is held at (it follows the denoise part of the way); with no picture it would start from an input clip,
-  // which the route does not define.
-  if (!first_frame && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+  // The last frame, the same way: the picture's staged latents (the gateway's video encoder made them, with no resampling filter named for this picture), or
+  // the job says two things.
+  const bool last_frame = static_cast<bool>(spec.image_end) && has_core_last_frame_stage(family);
+  if (last_frame && !staged_by_path(spec.end_frame_latent)) {
+    return "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry";
+  }
+  if (!spec.image_end && staged_by_path(spec.end_frame_latent)) {
+    return "end_frame_latent is the staged latent of image_end, which this job does not carry";
+  }
+  // This route generates from noise, or from noise around a first frame it holds and/or a last frame it guides with. The gateway sends denoising_strength
+  // 1.0 on every job (a full denoise, its request default) and 0 means unset: both are that, and for a picture that is the picture held through the whole
+  // denoise. A partial strength is the strength the pictures are held at (the first frame follows the denoise part of the way; the last frame's mask is
+  // 1 - strength as well); with no picture it would start from an input clip, which the route does not define.
+  if (!first_frame && !last_frame && spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
     return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
   }
   // A family whose adapter naming is ported applies the adapters a job names (JobEngine::validate judges them against the family's
   // declaration and binds them to its transformer); every other family refuses them here, as it refuses the rest of what it does not define.
   const bool takes_adapters = models::adapter_naming_known(family);
-  if ((spec.image_start && !first_frame) || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
+  if ((spec.image_start && !first_frame) || (spec.image_end && !last_frame) || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
       (!spec.loras.empty() && !takes_adapters)) {
     return takes_adapters ? "conditioning inputs (images, guides, mask) are not defined by this route"
                           : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
@@ -1267,26 +1289,22 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     text = std::move(staged).value();
   }
 
-  // The first frame: the staged latents of the picture the clip is held at, read now like the staged text, so that a file that is refused is
-  // refused before the device is touched. The job's denoising_strength is the strength the picture is held at (the engine's input_video_strength):
-  // 1.0, or 0 for unset, holds it through the whole denoise.
-  std::optional<ltx25::StagedPicture> picture;
-  std::vector<ltx25::FrameCondition> conditions;
-  if (spec.image_start) {
+  // The pictures: the staged latents of the first frame the clip is held at and of the last frame it is guided by, read now like the staged text, so that a
+  // file that is refused is refused before the device is touched. The job's denoising_strength is the strength both are held at (the engine's
+  // input_video_strength, one for the first picture and the last): 1.0, or 0 for unset, holds them through the whole denoise.
+  ltx25::JobPictures pictures;
+  if (spec.image_start || spec.image_end) {
     const std::uint32_t clip_frames = spec.frames != 0 ? spec.frames : fields.frame_min;
-    const ltx25::VideoExtent grid = ltx25::job_latent_extent(spec.width, spec.height, clip_frames);
     const std::uint32_t channels = ltx25::PipelineDims{}.joint.video.in_channels;
-    Result<ltx25::StagedPicture> staged = ltx25::read_staged_picture(spec.first_frame_latent->path, channels, grid.height, grid.width);
-    if (!staged) {
-      fail("the staged first frame: " + staged.error().message);
+    Result<ltx25::JobPictures> read = ltx25::read_job_pictures(
+        spec.image_start ? std::optional<std::filesystem::path>(spec.first_frame_latent->path) : std::nullopt,
+        spec.image_end ? std::optional<std::filesystem::path>(spec.end_frame_latent->path) : std::nullopt, spec.width, spec.height, clip_frames, channels,
+        spec.denoising_strength);
+    if (!read) {
+      fail(read.error().message);
       return;
     }
-    picture = std::move(staged).value();
-    conditions.push_back(ltx25::first_frame_condition(*picture, spec.denoising_strength));
-    if (const Status fits = ltx25::check_frame_conditions(conditions, grid.frames, grid.height, grid.width, channels); !fits.ok()) {
-      fail("the staged first frame: " + fits.error().message);
-      return;
-    }
+    pictures = std::move(read).value();
   }
 
   // The job's adapters, opened before the backend is touched: the files the gateway resolved, bound to the family's transformer, held (mapped)
@@ -1339,7 +1357,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.ffmpeg = config_.ffmpeg;
   pjob.adapters = adapters.get();
   pjob.resident_budget_mb = applied.resident_budget_mb;
-  pjob.conditions = conditions;
+  pjob.conditions = pictures.conditions;
+  pjob.keyframes = pictures.keyframes;
   {
     std::error_code ec;
     std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
@@ -1489,13 +1508,22 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("workload").value(fields.scheduler);
   w.key("qualification").value(qualification_for(job->model.family));
   w.key("produced_media").value(true);
-  // What the clip was held at: the first latent frame is the picture's latent at the strength the job named, through both stages.
-  if (!conditions.empty()) {
+  // What the clip was held at: the first latent frame is the picture's latent at the strength the job named, through both stages; the last frame
+  // is guided by the picture's latent at the pixel frame it sits at, at the same strength.
+  if (!pictures.conditions.empty() || !pictures.keyframes.empty()) {
     w.key("conditioning").begin_object();
-    w.key("first_frame").begin_object();
-    w.key("held_at_latent_frame").value(conditions.front().latent_frame);
-    w.key("strength").raw(json_number(conditions.front().strength));
-    w.end_object();
+    if (!pictures.conditions.empty()) {
+      w.key("first_frame").begin_object();
+      w.key("held_at_latent_frame").value(pictures.conditions.front().latent_frame);
+      w.key("strength").raw(json_number(pictures.conditions.front().strength));
+      w.end_object();
+    }
+    if (!pictures.keyframes.empty()) {
+      w.key("last_frame").begin_object();
+      w.key("guided_at_pixel_frame").value(pictures.keyframes.front().pixel_frame);
+      w.key("strength").raw(json_number(pictures.keyframes.front().strength));
+      w.end_object();
+    }
     w.end_object();
   }
   w.key("output_file").value(done->output_file.string());

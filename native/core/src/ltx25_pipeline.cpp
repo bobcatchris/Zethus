@@ -701,6 +701,32 @@ FrameCondition first_frame_condition(const StagedPicture& picture, double denois
   return condition;
 }
 
+Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
+                                      std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength) {
+  JobPictures out;
+  if (!first_frame_latent && !end_frame_latent) return out;
+  const VideoExtent grid = job_latent_extent(width, height, frames);
+  if (first_frame_latent) {
+    Result<StagedPicture> staged = read_staged_picture(*first_frame_latent, channels, grid.height, grid.width);
+    if (!staged) return make_error(staged.error().code, "the staged first frame: " + staged.error().message);
+    out.first = std::move(staged).value();
+    out.conditions.push_back(first_frame_condition(*out.first, denoising_strength));
+    if (const Status fits = check_frame_conditions(out.conditions, grid.frames, grid.height, grid.width, channels); !fits.ok()) {
+      return make_error(fits.error().code, "the staged first frame: " + fits.error().message);
+    }
+  }
+  if (end_frame_latent) {
+    Result<StagedPicture> staged = read_staged_picture(*end_frame_latent, channels, grid.height, grid.width);
+    if (!staged) return make_error(staged.error().code, "the staged last frame: " + staged.error().message);
+    out.last = std::move(staged).value();
+    out.keyframes.push_back(last_frame_condition(*out.last, frames, denoising_strength));
+    if (const Status fits = check_keyframe_conditions(out.keyframes, frames, grid.height, grid.width, channels); !fits.ok()) {
+      return make_error(fits.error().code, "the staged last frame: " + fits.error().message);
+    }
+  }
+  return out;
+}
+
 // --------------------------------------------------------------------------------------- job evidence
 
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {

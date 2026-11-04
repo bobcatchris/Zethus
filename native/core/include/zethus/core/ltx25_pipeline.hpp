@@ -259,6 +259,26 @@ struct ConditionedVideo {
 ConditionedVideo condition_video(std::span<const FrameCondition> pictures, std::span<const KeyframeCondition> keyframes, bool second_stage,
                                  std::span<const float> base, std::uint32_t own_tokens, std::uint32_t frame_tokens, std::uint32_t channels);
 
+// The pictures a job carries, read from the staged files the gateway's video encoder wrote and made into the conditions the pipeline takes: the first frame's
+// (a FrameCondition, held at latent frame 0) and the last frame's (a KeyframeCondition, a guide at pixel frame frames - 1), each at the job's
+// denoising_strength (0 is "not set": 1), each judged against the job's grid before anything is made. The conditions' spans point into `first` and `last`,
+// so this is moved, never copied (a copy would leave the spans pointing into the original), and it must outlive the run.
+struct JobPictures {
+  JobPictures() = default;
+  JobPictures(JobPictures&&) noexcept = default;
+  JobPictures& operator=(JobPictures&&) noexcept = default;
+  JobPictures(const JobPictures&) = delete;
+  JobPictures& operator=(const JobPictures&) = delete;
+  std::optional<StagedPicture> first;
+  std::optional<StagedPicture> last;
+  std::vector<FrameCondition> conditions;
+  std::vector<KeyframeCondition> keyframes;
+};
+// `width` x `height` are the job's output pixels and `frames` its output frames (the grid is job_latent_extent of them); a picture's path is nullopt for a job
+// without it. What is wrong with a file or a picture comes back as "the staged first frame: ..." or "the staged last frame: ..." with the reason after it.
+Result<JobPictures> read_job_pictures(const std::optional<std::filesystem::path>& first_frame_latent, const std::optional<std::filesystem::path>& end_frame_latent,
+                                      std::uint32_t width, std::uint32_t height, std::uint32_t frames, std::uint32_t channels, double denoising_strength);
+
 // One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
 // the manifest; it is validated there). The sigma spans are the manifest's locked schedules.
 struct PipelineJob {

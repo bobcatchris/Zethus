@@ -1140,15 +1140,17 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       if (!staged) return fail(err, staged.error());
       bool carries_text_stage = false;
       bool carries_first_frame_stage = false;
+      bool carries_last_frame_stage = false;
       for (const std::string& family : families) {
         carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
         carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
+        carries_last_frame_stage = carries_last_frame_stage || ipc::has_core_last_frame_stage(family);
       }
       for (models::Qualification& q : staged.value()) {
-        if (q.family != ipc::kTextStageName && q.family != ipc::kFirstFrameStageName) {
+        if (q.family != ipc::kTextStageName && q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
-                                                                 "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "' and '" +
-                                                                 std::string(ipc::kFirstFrameStageName) + "')"));
+                                                                 "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
+                                                                 std::string(ipc::kFirstFrameStageName) + "' and '" + std::string(ipc::kLastFrameStageName) + "')"));
         }
         if (q.family == ipc::kTextStageName && !carries_text_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
@@ -1157,6 +1159,10 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         if (q.family == ipc::kFirstFrameStageName && !carries_first_frame_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a first-frame stage that no family carried here has"));
+        }
+        if (q.family == ipc::kLastFrameStageName && !carries_last_frame_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a last-frame stage that no family carried here has"));
         }
         qualifications.push_back(std::move(q));
       }
@@ -1400,15 +1406,19 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.key("qualifications").begin_object();
   bool carries_core_text = false;
   bool carries_core_first_frame = false;
+  bool carries_core_last_frame = false;
   for (const std::string& family : families) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
     carries_core_text = carries_core_text || ipc::has_core_text_stage(family);
     carries_core_first_frame = carries_core_first_frame || ipc::has_core_first_frame_stage(family);
+    carries_core_last_frame = carries_core_last_frame || ipc::has_core_last_frame_stage(family);
   }
   // IPC 1.4: the state of the core's own text stage (the capability text.gemma4), beside the families', when a carried family has one.
   if (carries_core_text) ready.key(std::string(ipc::kTextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kTextStageName, backend)));
   // And of its first-frame conditioning (ltx.first_frame).
   if (carries_core_first_frame) ready.key(std::string(ipc::kFirstFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kFirstFrameStageName, backend)));
+  // And of its last-frame conditioning (ltx.last_frame).
+  if (carries_core_last_frame) ready.key(std::string(ipc::kLastFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kLastFrameStageName, backend)));
   ready.end_object();
   // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
   ready.key("adapter_families").begin_array();

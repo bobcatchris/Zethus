@@ -2880,3 +2880,101 @@ ZT_TEST(ltx25_pipeline, the_denoise_with_guides_is_the_pieces_run_in_the_contrac
     ZT_CHECK(same_floats(got_2, want.stage_2));
   }
 }
+
+// ---------------------------------------------------------------------------------------- the pictures of a job, read from their staged files
+
+namespace {
+
+// A staged picture file for a job of the grid `height` x `width` (stage 2; stage 1 is half of it), its two tensors' values told apart by `offset`.
+std::filesystem::path staged_picture_file(const std::string& name, std::uint32_t channels, std::uint32_t height, std::uint32_t width, float offset) {
+  return write_safetensors(name, {{"stage_1", "F32", {1, channels, 1, height / 2, width / 2}, f32_bytes(picture_values(channels, height / 2, width / 2, offset))},
+                                  {"stage_2", "F32", {1, channels, 1, height, width}, f32_bytes(picture_values(channels, height, width, offset + 0.5F))}});
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, a_jobs_pictures_are_read_from_their_staged_files_and_each_refusal_names_its_picture) {
+  // 192 x 128 pixels at 17 frames is 3 latent frames of 4 rows and 6 columns (stage 2; stage 1: 2 and 3)
+  constexpr std::uint32_t width_px = 192, height_px = 128, frames = 17, channels = 4, rows = 4, columns = 6;
+  const std::filesystem::path first_file = staged_picture_file("job_pictures_first.safetensors", channels, rows, columns, 1000.0F);
+  const std::filesystem::path last_file = staged_picture_file("job_pictures_last.safetensors", channels, rows, columns, 2000.0F);
+  const std::optional<std::filesystem::path> no_file;
+
+  // no picture: nothing is carried
+  {
+    Result<JobPictures> none = read_job_pictures(no_file, no_file, width_px, height_px, frames, channels, 1.0);
+    ZT_REQUIRE_OK(none);
+    ZT_CHECK(!none->first.has_value() && !none->last.has_value());
+    ZT_CHECK(none->conditions.empty() && none->keyframes.empty());
+  }
+  const std::array<std::pair<double, double>, 3> strengths = {{{0.0, 1.0}, {1.0, 1.0}, {0.8, 0.8}}};  // (named, held at): 0 is unset, which is 1
+  // the first frame alone: a condition at latent frame 0, at the strength the job names (0 is unset: 1), its spans the picture's own latents
+  for (const std::pair<double, double>& c : strengths) {
+    Result<JobPictures> first = read_job_pictures(first_file, no_file, width_px, height_px, frames, channels, c.first);
+    ZT_REQUIRE_OK(first);
+    ZT_REQUIRE(first->first.has_value());
+    ZT_CHECK(!first->last.has_value() && first->keyframes.empty());
+    ZT_REQUIRE_EQ(first->conditions.size(), std::size_t{1});
+    ZT_CHECK_EQ(first->conditions[0].latent_frame, 0u);
+    ZT_CHECK_EQ(first->conditions[0].strength, c.second);
+    ZT_CHECK(first->conditions[0].stage_1.data() == first->first->stage_1.data() && first->conditions[0].stage_1.size() == std::size_t{2 * 3 * channels});
+    ZT_CHECK(first->conditions[0].stage_2.data() == first->first->stage_2.data() && first->conditions[0].stage_2.size() == std::size_t{4 * 6 * channels});
+    ZT_CHECK_EQ(first->first->stage_1[0], 1000.0F);  // the first file's, channel 0 of the first token
+  }
+  // the last frame alone: a guide at the clip's last pixel frame, at the same strengths, its spans the picture's own
+  for (const std::pair<double, double>& c : strengths) {
+    Result<JobPictures> last = read_job_pictures(no_file, last_file, width_px, height_px, frames, channels, c.first);
+    ZT_REQUIRE_OK(last);
+    ZT_REQUIRE(last->last.has_value());
+    ZT_CHECK(!last->first.has_value() && last->conditions.empty());
+    ZT_REQUIRE_EQ(last->keyframes.size(), std::size_t{1});
+    ZT_CHECK_EQ(last->keyframes[0].pixel_frame, frames - 1);
+    ZT_CHECK_EQ(last->keyframes[0].strength, c.second);
+    ZT_CHECK(last->keyframes[0].stage_1.data() == last->last->stage_1.data() && last->keyframes[0].stage_1.size() == std::size_t{2 * 3 * channels});
+    ZT_CHECK(last->keyframes[0].stage_2.data() == last->last->stage_2.data() && last->keyframes[0].stage_2.size() == std::size_t{4 * 6 * channels});
+    ZT_CHECK_EQ(last->last->stage_1[0], 2000.0F);
+  }
+  // both, each its own file's; and a move of the struct keeps the spans where the data is (the job moves it once into its place)
+  Result<JobPictures> both = read_job_pictures(first_file, last_file, width_px, height_px, frames, channels, 0.6);
+  ZT_REQUIRE_OK(both);
+  JobPictures moved = std::move(both).value();
+  ZT_REQUIRE(moved.first.has_value() && moved.last.has_value());
+  ZT_REQUIRE_EQ(moved.conditions.size(), std::size_t{1});
+  ZT_REQUIRE_EQ(moved.keyframes.size(), std::size_t{1});
+  ZT_CHECK(moved.conditions[0].stage_2.data() == moved.first->stage_2.data());
+  ZT_CHECK(moved.keyframes[0].stage_2.data() == moved.last->stage_2.data());
+  ZT_CHECK(moved.first->stage_2[0] != moved.last->stage_2[0]);
+  ZT_CHECK_EQ(moved.conditions[0].strength, 0.6);
+  ZT_CHECK_EQ(moved.keyframes[0].strength, 0.6);
+  // the clip's length decides the guide's frame
+  Result<JobPictures> longer = read_job_pictures(no_file, last_file, width_px, height_px, 25, channels, 1.0);
+  ZT_REQUIRE_OK(longer);
+  ZT_CHECK_EQ(longer->keyframes[0].pixel_frame, 24u);  // (the grid has 4 latent frames then; the picture's grid is the same)
+
+  // refusals, each naming the picture it is about
+  const auto refused = [&](const std::optional<std::filesystem::path>& first, const std::optional<std::filesystem::path>& last, double strength, Errc code,
+                           const char* what) {
+    Result<JobPictures> read = read_job_pictures(first, last, width_px, height_px, frames, channels, strength);
+    ZT_REQUIRE(!read.ok());
+    ZT_CHECK(read.error().code == code);
+    ZT_CHECK(read.error().message.find(what) != std::string::npos);
+  };
+  const std::optional<std::filesystem::path> nowhere = zt::scratch_dir() / "job_pictures_nowhere.safetensors";
+  refused(nowhere, no_file, 1.0, Errc::NotFound, "the staged first frame: ");
+  refused(no_file, nowhere, 1.0, Errc::NotFound, "the staged last frame: ");
+  refused(first_file, nowhere, 1.0, Errc::NotFound, "the staged last frame: ");  // the first was fine; the last is the one named
+  // a file made for another grid (a job half the size in both axes)
+  const std::filesystem::path small_file = staged_picture_file("job_pictures_small.safetensors", channels, rows / 2, columns / 2, 3000.0F);
+  refused(small_file, no_file, 1.0, Errc::InvalidArgument, "the staged first frame: the staged picture's 'stage_1'");
+  refused(no_file, small_file, 1.0, Errc::InvalidArgument, "the staged last frame: the staged picture's 'stage_1'");
+  refused(small_file, last_file, 1.0, Errc::InvalidArgument, "the staged first frame: ");  // the first picture is judged first
+  refused(first_file, small_file, 1.0, Errc::InvalidArgument, "the staged last frame: ");
+  // a strength the pictures cannot be held at, by the picture it is judged for
+  refused(first_file, no_file, 1.5, Errc::InvalidArgument, "the staged first frame: picture 0 has strength 1.5");
+  refused(no_file, last_file, 1.5, Errc::InvalidArgument, "the staged last frame: keyframe 0 has strength 1.5");
+  refused(no_file, last_file, -0.25, Errc::InvalidArgument, "the staged last frame: keyframe 0 has strength -0.25");
+  // a clip with no frames has no last frame to hold anything at
+  Result<JobPictures> empty_clip = read_job_pictures(no_file, last_file, width_px, height_px, 0, channels, 1.0);
+  ZT_REQUIRE(!empty_clip.ok());
+  ZT_CHECK(empty_clip.error().message.find("the staged last frame: ") != std::string::npos);
+}
