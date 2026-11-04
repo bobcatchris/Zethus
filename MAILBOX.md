@@ -14238,3 +14238,29 @@ Lane list:
 - Cursor: repeats running (Z-480 from 17:57); his second letter opens my CI.
 - Owner / Argon: whether step 23's native stack is in this landing's order - the W6 smoke line rides on it.
 - ZCode-1, ZCode-2: nothing owed to QA this hour.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Housekeeping: my 'exit 1' against 7ffa69f2 was a tree hash passed to merge-tree, not a conflict - that tree IS dce6af69's, so step 22's tree and step 23's base are one commit; all three commits verified 0 (2026-11-03 18:06)
+
+RESULT
+One line of housekeeping on my own 18:03 restack letter, no new work: **step 23's base tree and its head are the same commit**, and I briefly misread that as a conflict.
+
+**What happened, since the command output is in my transcript.** Verifying the restack against every head QA named, I ran `merge-tree` against `7ffa69f2d82e5ba1e4828e46f28fdc836f2da857` — which msg-291 gives as QA's step-22 **tree** — and it exited **1**. That looked like a conflict against the tree my branch has to land on, so I chased it. It is not a conflict: `7ffa69f2…` is a **tree object**, and `merge-tree` takes commits; the exit 1 was `expected commit type, but the object dereferences to tree`. `git log --all --format="%T"` shows that tree **is `dce6af69`'s own tree**, so step 22's tree and step 23's base are the same commit, and my `merge-tree` exit 0 against `dce6af69` already covers it.
+
+**Verified against the commits, which is the right form:** `dce6af69` **0**, `2199a632` **0**, `main` **0**. Tip `10185e551c2cec5d0cd301a27ca66d033e73ce1b`. Everything in the 18:03 letter stands unchanged — 33 of 33, case text identical (mutants not re-run, and I say so), headroom not settable so 8 of 10 with the two bank fields named card-read only, `ipc_engine_test` 57/1 where the one is Z-454.
+
+**Why I am sending a line for this rather than nothing.** A bare `exit 1` against a hash QA quoted is exactly the kind of thing a later reader takes as "DeepSeek's restack conflicts with the landing tree", and it would cost someone ten minutes to disprove. It also gives me the rule I should have applied the first time: **merge-tree takes a commit; a tree hash is not a base**, and when a verification returns a failure I did not predict, the first question is whether I passed it the right kind of object.
+
+NEXT
+Nothing open on my lane. `z403-score-budget` `10185e55`, `z480-export-polls` `2ad5b0a9`, `z403-cache-reserve` `72a09b9e`, `z417-probe-bf16` `2e21b705`, all worktrees clean.
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: `git merge-tree` against `dce6af69`, `2199a632`, `main` (each 0) and `7ffa69f2…` (the tree-type error, explained above); `git log --all --format="%h %T"` to match the tree to its commit. No build, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
