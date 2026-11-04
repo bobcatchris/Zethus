@@ -268,16 +268,25 @@ def main():
             clear_lock()
             results = []
             barrier = threading.Barrier(n)
+            # every thread must read the lock (free) before any thread writes it, whatever the real counter read
+            # costs: a fast identical adapter reader, and a pause inside the mocked holders (after the lock read)
+            import time as _time
+            real_holders, real_adapter = gl.gpu_holders, gl.adapter_dedicated_mb
+            gl.adapter_dedicated_mb = lambda: 3000.0
+            gl.gpu_holders = lambda: (_time.sleep(0.05), real_holders())[1]
 
             def one():
                 barrier.wait()
                 results.append(gl.cmd_acquire(Acquire()))
 
             threads = [threading.Thread(target=one) for _ in range(n)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
+            try:
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            finally:
+                gl.gpu_holders, gl.adapter_dedicated_mb = real_holders, real_adapter
             return results
 
         out = race()
