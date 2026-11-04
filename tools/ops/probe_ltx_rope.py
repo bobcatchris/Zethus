@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import struct
 import sys
 import types
@@ -35,7 +36,21 @@ import torch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ROPE_PATH = ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx_core" / "model" / "transformer" / "rope.py"
-CHECKPOINT = ROOT / "ckpts" / "ltx_video" / "ltx_2_5" / "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"
+CHECKPOINT_REL = Path("ltx_video") / "ltx_2_5" / "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"
+
+
+def store_dir() -> Path:
+    """Where the weights are on this machine: `ZETHUS_CKPTS_DIR` when it is set, else this tree's own `ckpts`.
+
+    The store-pin form the other probes carry (`probe_q6k_cache_placement.SEARCH_ROOTS`, `backend/app/config.py:49`): the
+    variable wins, then the tree's own store. `ZETHUS_CKPTS_DIR` is how a lane or land worktree is pointed at the shared
+    weights, because a worktree holds the code and not the store; without it the probe looks where it always looked.
+    """
+    return Path(os.environ.get("ZETHUS_CKPTS_DIR") or (ROOT / "ckpts"))
+
+
+CKPTS = store_dir()
+CHECKPOINT = CKPTS / CHECKPOINT_REL
 
 HEADS, HEAD_DIM = 32, 128
 INNER_DIM = HEADS * HEAD_DIM          # what transformer_args passes as dim
