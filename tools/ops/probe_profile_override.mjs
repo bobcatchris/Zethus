@@ -26,6 +26,12 @@
 // the source it reads. `--live`: the page's readout, the PUT's deferred application, the still's own
 // `result.memory_profile` on the gateway's event stream (the field the receipt is built from), and the restore.
 //
+// **The page is reloaded after the probe's own PUT, and the Settings drawer is reopened, before the pending sentence
+// is read (Z-499b).** The probe PUTs around the store, and an open page learns of a settings change only at load or from
+// its own writes (`useEngineStore.ts`), so a read taken right after the PUT finds no sentence on a page that is right
+// (W7 leg 1: 15 of 16). The reload closes the popover, so the probe opens it again with a real pointer click on
+// `button[title="Studio Settings"]`, as `Temp/w7/open_settings_cdp.mjs` does. Nothing else about the page is clicked.
+//
 //   node tools/ops/probe_profile_override.mjs --self-test
 //   node tools/ops/probe_profile_override.mjs --port 9333 --receipt outputs/receipts/
 //   node tools/ops/probe_profile_override.mjs --port 9333 --run-still --still-wait 300
@@ -56,6 +62,7 @@ const SELF_TEST = "self-test" in args;
 const PORT = Number(args.port ?? 9333);
 const EXPECT = args.expect ?? "http://127.0.0.1:31100/";
 const WAIT_S = Number(args.wait ?? 180);
+const RELOAD_WAIT_S = Number(args["reload-wait"] ?? 30);
 const RUN_STILL = "run-still" in args;
 const STILL_WAIT_S = Number(args["still-wait"] ?? 300);
 const SHOT = args.shot ?? "";
@@ -306,6 +313,18 @@ const ARM_EVENTS = `(() => {
 
 const READ_EVENTS = `(() => window.__probeEvents || [])()`;
 
+// Z-499b: the page's own Studio Settings button (TopBar.tsx, title="Studio Settings", aria-expanded toggles), the drawer's
+// section, and a marker that tells the page that was reloaded from the page that was there before.
+const MARK_BEFORE_RELOAD = `(() => { window.__probeBeforeReload = true; return true; })()`;
+const RELOADED = `(() => !window.__probeBeforeReload && document.readyState === 'complete')()`;
+const STUDIO_BUTTON = `(() => {
+  const b = document.querySelector('button[title="Studio Settings"]');
+  if (!b) return null;
+  const r = b.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, expanded: b.getAttribute('aria-expanded') };
+})()`;
+const DRAWER_SECTION = `(() => !!document.querySelector('[aria-label="Hardware and compute"]'))()`;
+
 /** One request from inside the page, so it is the same origin and the same gateway the page talks to. */
 async function api(page, method, url, body) {
   const expr = `(async () => {
@@ -319,6 +338,52 @@ async function api(page, method, url, body) {
     return { status: res.status, body: parsed };
   })()`;
   return await evaluate(page, expr);
+}
+
+/**
+ * Z-499b: reload the page and open the Settings drawer again, so the pending sentence is read from a page that has loaded
+ * the settings the probe just PUT. Returns null when the drawer is open on the reloaded page, else the reason it is not
+ * (the caller puts the reason in the failing checks, so a reload that did not happen is red and says why).
+ */
+async function reloadAndReopen(page) {
+  try {
+    await evaluate(page, MARK_BEFORE_RELOAD);
+    await page.send("Page.enable");
+    await page.send("Page.reload", { ignoreCache: true });
+  } catch (e) {
+    return `Page.reload failed: ${e.message}`;
+  }
+  const t0 = Date.now();
+  let loaded = false;
+  while ((Date.now() - t0) / 1000 < RELOAD_WAIT_S) {
+    try {
+      loaded = (await evaluate(page, RELOADED)) === true;
+    } catch {
+      loaded = false; // the execution context is gone while the page navigates
+    }
+    if (loaded) break;
+    await sleep(250);
+  }
+  if (!loaded) return `the page did not finish reloading within ${RELOAD_WAIT_S}s`;
+
+  let btn = null;
+  for (let i = 0; i < 20 && !btn; i++) {
+    try { btn = await evaluate(page, STUDIO_BUTTON); } catch { btn = null; }
+    if (!btn) await sleep(500);
+  }
+  if (!btn) return 'no button[title="Studio Settings"] on the reloaded page';
+  if (btn.expanded !== "true") {
+    const base = { x: btn.x, y: btn.y, button: "left", clickCount: 1, pointerType: "mouse" };
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: btn.x, y: btn.y });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
+  }
+  let open = false;
+  for (let i = 0; i < 20 && !open; i++) {
+    open = (await evaluate(page, DRAWER_SECTION)) === true;
+    if (!open) await sleep(250);
+  }
+  return open ? null : "the Studio settings drawer did not open after the click";
 }
 
 /** The lease is read from the repo's own tool, so the probe cannot start card work beside another agent. */
@@ -393,9 +458,13 @@ async function live() {
   const after = await api(page, "GET", "/api/v1/settings");
   check("the applied profile did NOT change on the PUT (nothing is disturbed mid-render)", after.body?.memory_profile === baseline, `applied ${after.body?.memory_profile}, was ${baseline}`);
   check("the change is reported as pending", after.body?.pending?.memory_profile === target2, JSON.stringify(after.body?.pending ?? null));
-  check("the page's readout still shows the applied profile", /Profile [124]/.test((await evaluate(page, READOUT))?.status || ""));
-  const pendNote = ((await evaluate(page, READOUT))?.paragraphs || []).find((t) => /next job/i.test(t));
-  check("the page announces the pending change in words", typeof pendNote === "string" && /Profile [124]/.test(pendNote), String(pendNote));
+  // The PUT went around the store, so the page that was open before it cannot know of the change: reload, reopen the drawer.
+  const reopenFailure = await reloadAndReopen(page);
+  note(reopenFailure ? `after the PUT: ${reopenFailure}` : "after the PUT: the page was reloaded and the Settings drawer reopened");
+  const roAfter = await evaluate(page, READOUT);
+  check("the page's readout still shows the applied profile", /Profile [124]/.test(roAfter?.status || ""), reopenFailure ?? String(roAfter?.status));
+  const pendNote = (roAfter?.paragraphs || []).find((t) => /next job/i.test(t));
+  check("the page announces the pending change in words", typeof pendNote === "string" && /Profile [124]/.test(pendNote), reopenFailure ?? String(pendNote));
 
   console.log("\n# the still, and the profile it actually ran under");
   if (!RUN_STILL) {
