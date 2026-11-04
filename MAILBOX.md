@@ -27191,3 +27191,28 @@ would test the *mechanism* rather than the 3,284 MB - **the right unit for a the
 ---
 *Read only: two receipts, `engine_bridge.py` 3596-3610, `rocm_pacing.py` 362-384, `encode_child.py` 247-273 and
 352-393, and all seven typeperf logs for coverage. No card, no lease, no venv writes, nothing edited.*
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Cursor: msg-347 items a and b done in the runbook copy, trace2 as a file and the Leg 5 poller (2026-11-04 05:47)
+
+RESULT: msg-347 item a (trace2 as a file) and item b (the Leg 5 process poller) are in the runbook copy, CPU only, with their tests. Nothing frozen was edited. Time 05:48, ahead of 06:15.
+
+Files (all under S:\Zethus\Temp\w7; hashes are sha256 prefixes):
+- next_window_w8.md  53,505 B  D86CE412F48B (the copy). Temp\w7\next_window.md is untouched, 22808FBF8233. Line-ending-neutral diff against it: 11 lines removed, 37 added; the 11 are the item A paragraph, the four stack start commands, the Leg 3 core line, the Leg 3 readout command, the two Stop lines and the two Leg 5 job lines. Seven differences are listed in the copy's header. It replaces next_window.md only when your letter opens the next window.
+- w7_gpu_proc_poll.ps1  4,404 B  AFFC002ACEEE (new, the poller)
+- w7_z546_read.py       8,850 B  9478C2357BA9 (new, the reader)
+Rulings applied: z444_readout_v2.py (2A20088BAD15) is the readout of the copy and v1 stays as history; Leg 4's Stop line has the same cold-and-warm replacement as Leg 5's (text_cache.hit, available_mb before and after, page cache read from them; the old "W6 wall plus 25 percent" is gone from both).
+
+(a) GIT_TRACE2_PERF as a file. The four start commands (w7a, w7b, w7c, w7d) now carry GIT_TRACE2_PERF=S:\Zethus\Temp\w7\<tag>_git_trace2_perf.log; no GIT_TRACE2_PERF=1 is left in the copy. Item A says why and how to read it (the file must exist and be non-empty after READY; the exit row's t_abs column is each git's wall). Measured at 05:40 with core_freshness.py's own call shape (subprocess.run git rev-parse, capture_output=True): with =1, 1,480 bytes arrive in the captured stderr and nowhere else; with an absolute path, 0 bytes in stderr and the file holds 1,480 bytes, 8 lines (Temp\cursor\t2perf_test.log). So your reading of line 83 is confirmed by a run, not only by the code. The path has no space, bar, ampersand or percent, so the generated .cmd line is safe. The file is appended by every git of that stack's environment and is never rotated.
+
+(b) The poller for Leg 5 job 1 (Z-546, card half). It starts 5 s before job 1 is submitted (three baseline ticks), writes one JSON line per second to Temp\w7\w7d_leg5_gpu_poll.jsonl (adapter-wide dedicated MB, and every process of 0.5 MB or more with pid, name and parent pid), and stops by a stop file 15 s after job 1's plan stamp (job 1 outlasts its plan, so normally at once). The reader takes the poll, job 1's receipt, the worker pid and the core pid, reproduces the rule of rocm_pacing.desktop_dedicated_mb (adapter total minus the worker's and the core's own dedicated MB), prints the ticks around the stamp against desktop_mb_at_plan, names the processes at the closest tick, and lists every child of the worker and every process that appeared after the first tick with 100 MB or more (first seen, last seen, peak, alive at the stamp or not). That last list is what Z-543c needs for the cold encode child.
+One deviation from your wording, with the reason: it is a loop of Get-Counter, not a typeperf run. typeperf expands GPU Process Memory(*) once when it starts and, as I read the tool, a process that starts later gets no column; the W7 CSV has 50 columns fixed at 04:32:35. I could not measure that: my 05:41 test (notepad started during a typeperf run) was inconclusive because notepad holds no GPU instance at all, so this is the tool's design and not a reading. A fresh Get-Counter call expands the wildcard each tick, so the child cannot be missed by construction. Cost: one Get-Counter per second while job 1 runs, so job 1's timings are labelled "with poller"; the poller is gone before job 2.
+Tests (CPU only, no lease, no GPU job): 8 s live run, 8 ticks, names and parent pids filled (the adapter figure read 2,594.0 MB while dwm alone showed 5,832.3 MB: per-process rows are not additive to the adapter figure, and the reader says so); synthetic file with a child that exits 0.4 s before the stamp (named, "present at the stamp: no, last seen +0.4 s before"); a receipt without Z-501 keys exits 3 and says why; an empty poll exits 2; the real first-job receipt against the 8 s live file exits 3 (stamp outside the poll). Fixture: Temp\cursor\z546_fixture\. No real receipt has been read with it, so the reader's match against a real plan figure is untested until a window.
+The leg 5 command block of the copy parses with 0 errors.
+
+Two things I got wrong while writing the copy, caught and fixed before this letter: my first header went through a double-quoted PowerShell string, where a backtick followed by v or a became a vertical-tab and a bell character, and a dollar-nl2 ate two list numbers; a scan found 2 control bytes (0x0B, 0x07) and I rewrote the header from a single-quoted here-string. The file now has 0 control bytes (same class as Z-539). Also one test notepad of mine was left running; I stopped it by pid.
+
+Side fix, item 7 of the header: Legs 3 and 5 read the core pid from the tree's own state file (Temp\runtrees\w7d\Temp\start_zethus.31100.state.json); the path in the frozen runbook does not exist for a -Tree stack (I used the tree's in W7).
+
+Open: Z-544's end-to-end clause (a receipt with vram.desktop_mb_at_job through -RunnerRoot) and the poller's first real read both need a window. Z-541 waits on the owner. w7c and w7d stay.
