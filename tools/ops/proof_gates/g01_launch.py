@@ -72,7 +72,7 @@ def judge(ctx: GateContext) -> dict:
     win_txt = f" (window {win})" if win else ""
     r = launches[-1]
     if verdict == "GREEN":
-        simulated = r.data.get("close_was_simulated") is True
+        simulated = any(x.data.get("close_was_simulated") is True for x in launches)
         sim_detail = " | close_was_simulated: true" if simulated else ""
         if len(launches) == 1:
             detail = f"G1 GREEN{win_txt}: Desktop launch ready in {r.data.get('ready_s'):.1f} s, clean stack, lease released/stale{sim_detail}"
@@ -358,7 +358,99 @@ FIXTURES += [
             _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json"),
         ],
         "expected_verdict": "GREEN",
-        "expected_text": ["window W7"],
+        "expected_text": ["window W7", '"tag": "W7"'],
         "description": "Z-504 (4): the verdict string and the criterion rows name the window that fed them (W7)",
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# Z-504 hardening fixtures (msg-359): each turns its named mutant RED.
+# ---------------------------------------------------------------------------
+def _flagged_launch(tag: str, created: str, filename: str, **kw):
+    d = _w7_launch(tag, created, filename, **kw)
+    d["after_close_pending"] = True
+    return d
+
+
+def _row3_launch():
+    d = _launch_receipt(filename="20261104-040000_row3launch.json", created="2026-11-04T04:00:00Z")
+    d["tag"] = "row3"
+    return d
+
+
+FIXTURES += [
+    {
+        "name": "red_written_red_close_behind_a_lingering_pending_flag",
+        "since": FREEZE_STAMP,
+        "receipts": [_flagged_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json", listeners=3)],
+        "expected_verdict": "RED",
+        "description": "msg-359 (a): a written close (3 listeners left) behind a lingering after_close_pending flag reads its own RED; the mutant that drops the no-written-close conditions reads it pending (kills m3_written_close_ignored)",
+    },
+    {
+        "name": "green_written_clean_close_behind_a_lingering_pending_flag",
+        "since": FREEZE_STAMP,
+        "receipts": [_flagged_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json")],
+        "expected_verdict": "GREEN",
+        "description": "msg-359 (a): a written clean close behind a lingering after_close_pending flag reads its own GREEN, never pending (kills m3_written_close_ignored)",
+    },
+    {
+        "name": "green_majority_window_named",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w4", "2026-11-04T04:00:00Z", "20261104-040000_w4_g1_launch.json"),
+            _w7_launch("w7a", "2026-11-04T04:10:00Z", "20261104-041000_w7_a_launch.json"),
+            _w7_launch("w7d", "2026-11-04T04:20:00Z", "20261104-042000_w7_d_launch.json"),
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "description": "msg-359 (d): two W7 launches and one W4 launch name the majority window W7 (kills m11_majority_dropped)",
+    },
+    {
+        "name": "green_tied_windows_go_to_the_earlier",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json"),
+            _w7_launch("w4", "2026-11-04T04:10:00Z", "20261104-041000_w4_g1_launch.json"),
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "description": "msg-359 (d): one W7 and one W4 launch tie; the earlier receipt's window (W7) is named (kills m10_tie_break_flipped)",
+    },
+    {
+        "name": "green_tag_window_beats_filename_window",
+        "since": FREEZE_STAMP,
+        "receipts": [_w7_launch("w7d", "2026-11-04T04:00:00Z", "20261104-040000_w4_g1_launch.json")],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "description": "msg-359 (e): the tag says w7d over a filename saying w4; the tag is read first (kills m12_filename_before_tag)",
+    },
+    {
+        "name": "green_uppercase_tag_window_read",
+        "since": FREEZE_STAMP,
+        "receipts": [_w7_launch("W7D", "2026-11-04T04:00:00Z", "20261104-040000_stack_d_launch.json")],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "description": "msg-359 (e): an upper-case W7D tag reads W7; the filename carries no window token (kills m13_case_sensitive)",
+    },
+    {
+        "name": "green_row3_is_not_a_window",
+        "since": FREEZE_STAMP,
+        "receipts": [_row3_launch()],
+        "expected_verdict": "GREEN",
+        "expected_text": [],
+        "forbidden_text": ["(window", "W3"],
+        "description": "msg-359 (3): a tag/filename holding 'row3' is not window W3; the window token needs a non-alphanumeric boundary ((?<![a-z0-9]) guard)",
+    },
+    {
+        "name": "green_simulated_close_on_any_launch_is_noted",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json", simulated=True),
+            _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json", simulated=False),
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["close_was_simulated: true"],
+        "description": "msg-359 (3): the simulated-close note comes from any judged launch, not only the last (any(), not launches[-1])",
     },
 ]

@@ -185,6 +185,17 @@ def _build():
         tree_from_launch(jobs, rc, c)
         rc["launch"] = bf.launch(created="2026-11-03T08:30:00Z")
 
+    def own_stack_launch_newest_before_leg_cited(jobs, rc, c):
+        # msg-359 (c): the legs' tree (a..., via the session) has three launches: 07:53 and 08:05 before the
+        # legs (08:10) and 08:20 after them. The cited one is the newest BEFORE the leg, never the later one.
+        own_stack_launch_cited(jobs, rc, c)
+        newer = bf.launch(created="2026-11-03T08:05:00Z", tree_sha="a" * 40)
+        newer["filename"] = "20261103-080500_w4_g1_launch.json"
+        rc["launch_newer"] = newer
+        later = bf.launch(created="2026-11-03T08:20:00Z", tree_sha="a" * 40)
+        later["filename"] = "20261103-082000_w4_g1_launch.json"
+        rc["launch_later"] = later
+
     def own_stack_launch_cited(jobs, rc, c):
         # Z-504 (2): no leg names its tree; the window-session receipt lists the legs on tree a*40. Their own
         # stack's launch (07:53, tree a...) must be cited, not the newer launch of another stack (08:05,
@@ -347,6 +358,9 @@ def _build():
         base(name="green_the_leg_cites_its_own_stacks_launch_not_the_newest", receipts=_world(clips, own_stack_launch_cited), expected_verdict="GREEN",
              expected_text=["tree_sha aaaaaaaa from launch receipt 20261103-075342_w4_g1_launch.json"],
              description="Z-504 (2): two launches precede the legs; the legs cite their own stack's launch (tree a..., 07:53), not the newer launch of another stack (tree c..., 08:05) that time-pairing alone would name"),
+        base(name="green_the_leg_cites_the_newest_own_launch_before_it_not_the_one_after", receipts=_world(clips, own_stack_launch_newest_before_leg_cited), expected_verdict="GREEN",
+             expected_text=["tree_sha aaaaaaaa from launch receipt 20261103-080500_w4_g1_launch.json"],
+             description="msg-359 (c): three launches of the legs' own tree (07:53, 08:05, 08:20; legs 08:10): the newest before the leg is cited, not the one after it (kills m8_own_no_time_filter)"),
     ]
 
 

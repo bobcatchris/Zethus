@@ -564,9 +564,29 @@ def _window_named():
     base = next(f for f in FIXTURES if f["name"] == "green_valid_w4")
     f = copy.deepcopy(base)
     f["name"] = "green_window_named_in_the_verdict_string"
-    f["expected_text"] = ["window W4"]
-    f["description"] = "Z-504 (4): the gate's verdict string and its rows name the window that fed them (W4 here); the landed string says only 'from W4 receipts'"
+    f["expected_text"] = ["window W4", '"tag": "W4"']
+    f["description"] = "Z-504 (4): the gate's verdict string and its rows name the window that fed them (W4 here); the landed string says only 'from W4 receipts' (row tags: msg-359 (b), kills m14_rows_untagged_g8)"
     return f
 
 
 FIXTURES.append(_window_named())
+
+
+# msg-359 (f): no receipt the criteria cite carries a window; the pack's W4 set still names it.
+def _fallback_window():
+    base = next(f for f in FIXTURES if f["name"] == "green_valid_w4")
+    f = copy.deepcopy(base)
+    f["name"] = "green_window_named_from_the_w4_set_when_no_cited_receipt_carries_one"
+    for r in f["receipts"]:
+        r["filename"] = r["filename"].replace("_w4_", "_zz_")
+    f["receipts"].append({
+        "filename": "20261103-093000_w4_extra_follow.json",
+        "created": "2026-11-03T09:30:00Z",
+        "receipt": "zethus.generation-proof/v1", "outcome": "job_completed",
+        "execution_mode": "hybrid", "job_id": "job_extra", "base": BASE})
+    f["expected_text"] = ["window W4", '"tag": "W4"']
+    f["description"] = "msg-359 (f): every cited receipt is windowless (_zz_ names); one uncited W4 receipt in the pack still names the window in the verdict and on the rows (kills m16_g8_no_fallback)"
+    return f
+
+
+FIXTURES.append(_fallback_window())

@@ -129,7 +129,7 @@ class Criterion:
         }
 
 
-_WINDOW_TOKEN = re.compile(r"w(\d+)")
+_WINDOW_TOKEN = re.compile(r"(?<![a-z0-9])w(\d+)")
 
 
 def receipt_window(r: Receipt) -> str | None:
