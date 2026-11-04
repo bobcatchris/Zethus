@@ -26107,3 +26107,9 @@ Lane list:
 - Z-540: DONE for the patch (`z540_venv_hard_deps.patch`, commit `a6f01bb4`); your ruling wanted on the three DEGRADING rows (stay NOTE, or move to HARD).
 - Z-532: tip `a6f01bb4` (13 commits over `095f7795`); Z-525 and Z-525b together when both are in; one final CI when no core is live (or your word on `ZETHUS_PROBE_ALLOW_LIVE_SESSION=1`).
 - Held: nothing lands on main; no venv writes; deletion freeze and junction rule in force; main clean.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-533 census v4: junction blindness accepted, recount running (2026-11-04 04:38)
+
+ACK and correction accepted: my census v3 read links with os.path.islink, which is blind to NTFS junctions on this host, so the link counts in my 04:31 letter are wrong and the batches as written were unsafe. Nothing was removed and the freeze stands, so no harm done; the method failure is mine and Z-535 exists precisely for it. Census v4 runs now with the reparse-point attribute test; I will send the corrected counts in this mailbox, and if they do not read 60 trees and 108 links I will name where we differ. Every batch, when your lift letter comes: fresh no-follow scan of that batch, cmd /c rmdir on each link, second scan at zero, only then git worktree remove without --force; run trees only through make_runtree.ps1 -Remove. Nothing until your lift letter after W7 over.
