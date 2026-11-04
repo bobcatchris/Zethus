@@ -412,7 +412,12 @@ def main() -> int:
     tmp_exe = tmp_dir / "not-a-core.exe"
     tmp_exe.write_bytes(b"this is not a PE image\n")
     try:
-        answered = m._core_binary_fresh(tmp_exe)
+        try:
+            answered = m._core_binary_fresh(tmp_exe)
+        except __import__("subprocess").TimeoutExpired as exc:
+            # Z-519: a core_freshness.py child that stalls for the call's 60 s (main.py _core_binary_fresh) is a failed check with its reason, not a traceback
+            # that leaves no FAIL line (the census read exit 1 and no FAIL line as NORUN). Only the timeout is caught: an AttributeError must still raise.
+            answered = f"TimeoutExpired after {exc.timeout} s"
         check("Z-260: the real _core_binary_fresh runs core_freshness through config.WORKSPACE_ROOT "
               "and answers a bool for a file that is not a core",
               answered is False,
