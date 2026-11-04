@@ -973,6 +973,20 @@ if(ZETHUS_ENABLE_CUDA)
       TIMEOUT 900)
   target_compile_definitions(cuda_ltx25_w8a8_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
 
+  # Tokens held at a clean latent (image conditioning) in the joint pass on the NVIDIA card: the "ltx25_held" cases of ltx25_joint_test on the CUDA plugin.
+  # The video stream's tokens in runs of their own timestep (the cross phase's scale, shift and gate formed and applied run by run, against a float64
+  # reference), the runs a stream's inputs may not have refused by name, and the model's main and cross conditioning at (share * sigma) for each run
+  # with the pass running. No checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so give it
+  # `--test cuda_ltx25_held_test --filter ltx25_held`.
+  zethus_add_test(cuda_ltx25_held_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS ltx25_held
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_held_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
   # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
   # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
   # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own

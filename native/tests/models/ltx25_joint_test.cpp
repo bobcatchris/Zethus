@@ -484,7 +484,8 @@ class Q6kBlock final : public BlockWeightSource {
 struct StreamData {
   std::uint32_t tokens{0}, context_tokens{0};
   std::vector<float> x, context, mod, prompt_mod, cos, sin;
-  BlockInputs view() const { return BlockInputs{tokens, context_tokens, x, context, mod, prompt_mod, cos, sin, {}}; }
+  std::vector<std::uint32_t> runs;  // BlockInputs::run_rows: empty is one run of all the tokens (then `mod` is one run's 9 * dim values)
+  BlockInputs view() const { return BlockInputs{tokens, context_tokens, x, context, mod, prompt_mod, cos, sin, runs}; }
 };
 
 // RoPE tables [heads, tokens, half] of random angles.
@@ -513,7 +514,7 @@ StreamData make_stream(const BlockDims& d, std::uint32_t tokens, std::uint32_t c
 
 struct JointData {
   StreamData video, audio;
-  // each stream's cross conditioning: the AdaLN outputs and the cross tables
+  // each stream's cross conditioning: the AdaLN outputs (the video stream's for each of its runs, see StreamData::runs) and the cross tables
   std::vector<float> v_scale_shift, v_gate, v_cos, v_sin, a_scale_shift, a_gate, a_cos, a_sin;
 
   JointBlockInputs view() const {
@@ -538,6 +539,31 @@ JointData make_joint(const JointShape& shape, std::uint32_t video_tokens, std::u
   d.a_gate = random_floats(rng, shape.audio.dim, 0.5);
   random_tables(rng, shape.cross.heads, video_tokens, shape.cross.head_dim / 2, d.v_cos, d.v_sin);
   random_tables(rng, shape.cross.heads, audio_tokens, shape.cross.head_dim / 2, d.a_cos, d.a_sin);
+  return d;
+}
+
+// The same data with the video stream's tokens cut into runs of equal timestep (the first `runs[0]` tokens, then the next `runs[1]`, and so on; they
+// add up to the video tokens): the main AdaLN output and the two cross AdaLN outputs are drawn again, one row of values for each run, so that no two
+// runs follow the same conditioning. A held first latent frame is the first run.
+JointData with_video_runs(const JointShape& shape, JointData d, const std::vector<std::uint32_t>& runs, std::uint64_t seed) {
+  Lcg rng(seed);
+  d.video.runs = runs;
+  d.video.mod = random_floats(rng, runs.size() * 9ULL * shape.video.dim, 0.4);
+  d.v_scale_shift = random_floats(rng, runs.size() * 4ULL * shape.video.dim, 0.5);
+  d.v_gate = random_floats(rng, runs.size() * static_cast<std::size_t>(shape.video.dim), 0.5);
+  return d;
+}
+
+// The same data with every run of the video stream given the conditioning of the first (the vectors of run 0 repeated): the pass the runs only
+// relabel, which must be the single-run pass bit for bit.
+JointData with_runs_repeating_the_first(const JointShape& shape, JointData d) {
+  const std::size_t runs = d.video.runs.size();
+  const std::size_t mod = 9ULL * shape.video.dim, scale_shift = 4ULL * shape.video.dim, gate = shape.video.dim;
+  for (std::size_t r = 1; r < runs; ++r) {
+    std::copy_n(d.video.mod.begin(), mod, d.video.mod.begin() + static_cast<std::ptrdiff_t>(r * mod));
+    std::copy_n(d.v_scale_shift.begin(), scale_shift, d.v_scale_shift.begin() + static_cast<std::ptrdiff_t>(r * scale_shift));
+    std::copy_n(d.v_gate.begin(), gate, d.v_gate.begin() + static_cast<std::ptrdiff_t>(r * gate));
+  }
   return d;
 }
 
@@ -688,50 +714,72 @@ CrossRef cross_phase_ref(const RandomCross& w, const JointShape& shape, const Jo
                          Order order = Order::BothReadBeforeEitherUpdate) {
   const std::size_t Tv = data.video.tokens, Ta = data.audio.tokens, Dv = shape.video.dim, Da = shape.audio.dim;
   const double eps = static_cast<double>(shape.cross.norm_eps);
-  // the stream's vectors: the table plus its cross AdaLN output (the four scale/shift rows, then the gate row)
-  const auto vectors = [&](Stream stream, const std::vector<float>& scale_shift, const std::vector<float>& gate, std::size_t width) {
+  // the stream's vectors for its run `run`: the table plus the run's cross AdaLN output (the four scale/shift rows, then the gate row)
+  const auto vectors = [&](Stream stream, const std::vector<float>& scale_shift, const std::vector<float>& gate, std::size_t width, std::size_t run) {
     const std::vector<float>& table = w.table_of(stream);
     Vec v(kCrossTableRows * width);
-    for (std::size_t i = 0; i < 4 * width; ++i) v[i] = static_cast<double>(table[i]) + static_cast<double>(scale_shift[i]);
-    for (std::size_t i = 0; i < width; ++i) v[4 * width + i] = static_cast<double>(table[4 * width + i]) + static_cast<double>(gate[i]);
+    for (std::size_t i = 0; i < 4 * width; ++i) v[i] = static_cast<double>(table[i]) + static_cast<double>(scale_shift[run * 4 * width + i]);
+    for (std::size_t i = 0; i < width; ++i) v[4 * width + i] = static_cast<double>(table[4 * width + i]) + static_cast<double>(gate[run * width + i]);
     return v;
   };
-  const Vec vv = vectors(Stream::Video, data.v_scale_shift, data.v_gate, Dv), av = vectors(Stream::Audio, data.a_scale_shift, data.a_gate, Da);
+  // the video stream's tokens fall into runs of equal timestep, each with its own vectors: one run of every token unless the data says otherwise
+  std::vector<std::uint32_t> run_rows = data.video.runs;
+  if (run_rows.empty()) run_rows.push_back(static_cast<std::uint32_t>(Tv));
+  std::vector<Vec> vv;  // the video stream's vectors of each run
+  for (std::size_t r = 0; r < run_rows.size(); ++r) vv.push_back(vectors(Stream::Video, data.v_scale_shift, data.v_gate, Dv, r));
+  const Vec av = vectors(Stream::Audio, data.a_scale_shift, data.a_gate, Da, 0);
   const auto row = [](const Vec& v, std::size_t index, std::size_t width) { return slice(v, index * width, width); };
+  // rms_norm(x) * (1 + scale) + shift over the video tokens, each run's rows with that run's scale and shift
+  const auto modulate_video = [&](const Vec& x, std::size_t scale_slot, std::size_t shift_slot) {
+    Vec y;
+    y.reserve(x.size());
+    std::size_t first = 0;
+    for (std::size_t r = 0; r < run_rows.size(); ++r) {
+      const Vec part = modulate_ref(slice(x, first * Dv, run_rows[r] * Dv), run_rows[r], Dv, eps, row(vv[r], scale_slot, Dv), row(vv[r], shift_slot, Dv));
+      y.insert(y.end(), part.begin(), part.end());
+      first += run_rows[r];
+    }
+    return y;
+  };
+  // x + update * gate over the video tokens, each run's rows with that run's gate
+  const auto add_gated_video = [&](Vec x, const Vec& update) {
+    std::size_t first = 0;
+    for (std::size_t r = 0; r < run_rows.size(); ++r) {
+      const Vec gate = row(vv[r], kCrossGate, Dv);
+      for (std::size_t t = first; t < first + run_rows[r]; ++t) {
+        for (std::size_t c = 0; c < Dv; ++c) x[t * Dv + c] += update[t * Dv + c] * gate[c];
+      }
+      first += run_rows[r];
+    }
+    return x;
+  };
 
   CrossRef out;
   // v2a: audio queries, video keys and values
   out.audio_in_v2a = modulate_ref(audio_x, Ta, Da, eps, row(av, kCrossScaleV2a, Da), row(av, kCrossShiftV2a, Da));
   Vec video_for_v2a = video_x;
-  out.video_in_v2a = modulate_ref(video_for_v2a, Tv, Dv, eps, row(vv, kCrossScaleV2a, Dv), row(vv, kCrossShiftV2a, Dv));
+  out.video_in_v2a = modulate_video(video_for_v2a, kCrossScaleV2a, kCrossShiftV2a);
   if (order == Order::VideoUpdatesFirst) {
     // the wrong order: a2v first (from the states as they stand), added to the video, and v2a reads the updated video
-    const Vec video_in = modulate_ref(video_x, Tv, Dv, eps, row(vv, kCrossScaleA2v, Dv), row(vv, kCrossShiftA2v, Dv));
+    const Vec video_in = modulate_video(video_x, kCrossScaleA2v, kCrossShiftA2v);
     const Vec audio_in = modulate_ref(audio_x, Ta, Da, eps, row(av, kCrossScaleA2v, Da), row(av, kCrossShiftA2v, Da));
     const Vec first = cross_attention_ref(w, CrossDirection::AudioToVideo, shape.cross, video_in, Tv, audio_in, Ta, data.v_cos, data.v_sin, data.a_cos, data.a_sin);
-    video_for_v2a = video_x;
-    const Vec gate = row(vv, kCrossGate, Dv);
-    for (std::size_t t = 0; t < Tv; ++t) {
-      for (std::size_t c = 0; c < Dv; ++c) video_for_v2a[t * Dv + c] += first[t * Dv + c] * gate[c];
-    }
-    out.video_in_v2a = modulate_ref(video_for_v2a, Tv, Dv, eps, row(vv, kCrossScaleV2a, Dv), row(vv, kCrossShiftV2a, Dv));
+    video_for_v2a = add_gated_video(video_x, first);
+    out.video_in_v2a = modulate_video(video_for_v2a, kCrossScaleV2a, kCrossShiftV2a);
   }
   out.v2a = cross_attention_ref(w, CrossDirection::VideoToAudio, shape.cross, out.audio_in_v2a, Ta, out.video_in_v2a, Tv, data.a_cos, data.a_sin, data.v_cos,
                                 data.v_sin);
 
   // a2v: video queries, audio keys and values
-  out.video_in_a2v = modulate_ref(video_x, Tv, Dv, eps, row(vv, kCrossScaleA2v, Dv), row(vv, kCrossShiftA2v, Dv));
+  out.video_in_a2v = modulate_video(video_x, kCrossScaleA2v, kCrossShiftA2v);
   out.audio_in_a2v = modulate_ref(audio_x, Ta, Da, eps, row(av, kCrossScaleA2v, Da), row(av, kCrossShiftA2v, Da));
   out.a2v = cross_attention_ref(w, CrossDirection::AudioToVideo, shape.cross, out.video_in_a2v, Tv, out.audio_in_a2v, Ta, data.v_cos, data.v_sin, data.a_cos,
                                 data.a_sin);
 
-  // the updates, each with its own stream's gate
-  out.video_x3 = video_x;
+  // the updates, each with its own stream's gate (the video's, run by run)
+  out.video_x3 = add_gated_video(video_x, out.a2v);
   out.audio_x3 = audio_x;
-  const Vec video_gate = row(vv, kCrossGate, Dv), audio_gate = row(av, kCrossGate, Da);
-  for (std::size_t t = 0; t < Tv; ++t) {
-    for (std::size_t c = 0; c < Dv; ++c) out.video_x3[t * Dv + c] += out.a2v[t * Dv + c] * video_gate[c];
-  }
+  const Vec audio_gate = row(av, kCrossGate, Da);
   for (std::size_t t = 0; t < Ta; ++t) {
     for (std::size_t c = 0; c < Da; ++c) out.audio_x3[t * Da + c] += out.v2a[t * Da + c] * audio_gate[c];
   }
@@ -880,6 +928,143 @@ ZT_TEST(ltx25_joint, the_streams_may_have_any_token_counts_including_one) {
       zt::record_failure(__FILE__, __LINE__, strf("%u video tokens, %u audio tokens: relative error video %.3g, audio %.3g", video_tokens, audio_tokens, video_error, audio_error));
     }
   }
+}
+
+namespace {
+
+// The cross phase's stages of one joint block run against the float64 reference: the worst relative L2 error over them, every stage over the bound a failure.
+double judge_cross_phase(const JointBlockResult& result, const CrossRef& ref, const std::string& label) {
+  struct Judged {
+    const char* what;
+    const std::vector<float>* got;
+    const Vec* want;
+  };
+  const Judged judged[] = {
+      {"video ca_in_v2a", &stage_of(result.video_stages, "ca_in_v2a"), &ref.video_in_v2a},
+      {"audio ca_in_v2a", &stage_of(result.audio_stages, "ca_in_v2a"), &ref.audio_in_v2a},
+      {"video ca_in_a2v", &stage_of(result.video_stages, "ca_in_a2v"), &ref.video_in_a2v},
+      {"audio ca_in_a2v", &stage_of(result.audio_stages, "ca_in_a2v"), &ref.audio_in_a2v},
+      {"a2v attention output", &stage_of(result.video_stages, "a_a2v"), &ref.a2v},
+      {"v2a attention output", &stage_of(result.audio_stages, "a_v2a"), &ref.v2a},
+      {"video after the cross phase", &stage_of(result.video_stages, "x3"), &ref.video_x3},
+      {"audio after the cross phase", &stage_of(result.audio_stages, "x3"), &ref.audio_x3},
+  };
+  double worst = 0.0;
+  for (const Judged& j : judged) {
+    const double error = rel_l2(*j.got, *j.want);
+    worst = std::max(worst, error);
+    if (!(error <= kF32Bound)) zt::record_failure(__FILE__, __LINE__, strf("%s, %s: relative error %.3g against the float64 cross phase", label.c_str(), j.what, error));
+  }
+  return worst;
+}
+
+// The data of a video stream cut into runs, as the one run of its first: the first run's main and cross vectors alone, no run_rows.
+JointData as_single_run_of_the_first(const JointShape& shape, JointData d) {
+  d.video.runs.clear();
+  d.video.mod.resize(9ULL * shape.video.dim);
+  d.v_scale_shift.resize(4ULL * shape.video.dim);
+  d.v_gate.resize(shape.video.dim);
+  return d;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_held, video_tokens_in_runs_of_their_own_timestep_are_modulated_and_gated_run_by_run) {
+  // The video stream's tokens may fall into runs that follow different timesteps (image conditioning: a held first latent frame is a run of its own, at
+  // timestep 0). The block takes the stream's main AdaLN and its two cross AdaLN outputs once for each run; every run's rows are modulated and gated by
+  // that run's own vectors, in both directions, and the audio stream (whose keys and values the video queries read, and whose queries read the video's
+  // modulated rows) sees the mixture. The result is the float64 cross phase with the vectors chosen row by row.
+  const JointShape shape = small_shape();
+  RandomBlock video_weights(shape.video, 37, false), audio_weights(shape.audio, 38, true);
+  RandomCross cross_weights(shape.video, shape.audio, shape.cross, 39);
+  host::Context ctx = plugin_context();
+  Result<Ltx25JointBlock> block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
+  ZT_REQUIRE_OK(block);
+
+  const JointData plain = make_joint(shape, 7, 5, 3, 4, 41);
+  Result<JointBlockResult> one_run = block.value().run(plain.view(), true);
+  ZT_REQUIRE_OK(one_run);
+  const std::vector<std::vector<std::uint32_t>> cuts = {{2, 5}, {1, 6}, {6, 1}, {3, 2, 2}, {1, 1, 1, 1, 3}, {7}};
+  for (const std::vector<std::uint32_t>& cut : cuts) {
+    const JointData data = with_video_runs(shape, plain, cut, 43 + cut.size());
+    Result<JointBlockResult> run = block.value().run(data.view(), true);
+    ZT_REQUIRE_OK(run);
+    const JointBlockResult& result = run.value();
+    ZT_CHECK(stage_names(result.video_stages) == expected_stages(CrossDirection::AudioToVideo));
+    ZT_CHECK(stage_names(result.audio_stages) == expected_stages(CrossDirection::VideoToAudio));
+    const Vec video_x2 = widen(stage_of(result.video_stages, "x2")), audio_x2 = widen(stage_of(result.audio_stages, "x2"));
+    const CrossRef ref = cross_phase_ref(cross_weights, shape, data, video_x2, audio_x2);
+    std::string label;
+    for (const std::uint32_t rows : cut) label += (label.empty() ? "" : "+") + std::to_string(rows);
+    label = "runs " + label;
+    const double worst = judge_cross_phase(result, ref, label);
+    std::printf("  %-18s the cross phase against the float64 reference, worst stage relative L2 error %.3e\n", label.c_str(), worst);
+
+    // the runs are not a relabelling: the pass with every run given the first run's vectors is a different pass (unless there is one run)
+    if (cut.size() > 1) {
+      Result<JointBlockResult> repeated = block.value().run(with_runs_repeating_the_first(shape, data).view(), true);
+      ZT_REQUIRE_OK(repeated);
+      ZT_CHECK(rel_l2(stage_of(result.video_stages, "x3"), widen(stage_of(repeated.value().video_stages, "x3"))) > 1e-3);
+      ZT_CHECK(rel_l2(stage_of(result.audio_stages, "x3"), widen(stage_of(repeated.value().audio_stages, "x3"))) > 1e-3);
+    }
+  }
+
+  // the runs only relabel when they all follow the same conditioning: that pass is the single-run pass bit for bit, however the tokens are cut
+  for (const std::vector<std::uint32_t>& cut : std::vector<std::vector<std::uint32_t>>{{3, 2, 2}, {1, 6}, {6, 1}, {2, 5}, {1, 1, 1, 1, 1, 1, 1}}) {
+    const JointData repeated = with_runs_repeating_the_first(shape, with_video_runs(shape, plain, cut, 47));
+    Result<JointBlockResult> cut_run = block.value().run(repeated.view(), false);
+    ZT_REQUIRE_OK(cut_run);
+    Result<JointBlockResult> alone = block.value().run(as_single_run_of_the_first(shape, repeated).view(), false);
+    ZT_REQUIRE_OK(alone);
+    ZT_CHECK(same_bits(cut_run.value().video, alone.value().video));
+    ZT_CHECK(same_bits(cut_run.value().audio, alone.value().audio));
+  }
+}
+
+ZT_TEST(ltx25_held, a_joint_block_says_why_when_the_runs_of_a_stream_do_not_fit_its_inputs) {
+  const JointShape shape = small_shape();
+  RandomBlock video_weights(shape.video, 51, false), audio_weights(shape.audio, 52, true);
+  RandomCross cross_weights(shape.video, shape.audio, shape.cross, 53);
+  host::Context ctx = plugin_context();
+  Result<Ltx25JointBlock> block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
+  ZT_REQUIRE_OK(block);
+  const JointData plain = make_joint(shape, 7, 5, 3, 4, 55);
+  const JointData runs = with_video_runs(shape, plain, {2, 5}, 57);
+  ZT_REQUIRE_OK(block.value().run(runs.view(), false));
+
+  // the cross vectors of one run for a stream cut into two: the sizes name the stream and the input
+  {
+    JointData bad = runs;
+    bad.v_scale_shift.resize(4ULL * shape.video.dim);
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::InvalidArgument, "'scale_shift'");
+    bad = runs;
+    bad.v_gate.pop_back();
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::InvalidArgument, "'gate'");
+    bad = runs;
+    bad.video.mod.resize(9ULL * shape.video.dim);
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::InvalidArgument, "video stream");
+  }
+  // runs that do not add up to the tokens, an empty run, and more runs than the block takes
+  {
+    JointData bad = runs;
+    bad.video.runs = {2, 4};
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::InvalidArgument, "add up");
+    bad.video.runs = {0, 2, 5};
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::InvalidArgument, "no tokens");
+    const std::vector<std::uint32_t> many(kMaxModulationRuns + 1, 1);
+    bad = with_video_runs(shape, make_joint(shape, kMaxModulationRuns + 1, 5, 3, 4, 59), many, 61);
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::Unsupported, "at most");
+  }
+  // the audio stream is one run: two are refused, naming the stream
+  {
+    JointData bad = plain;
+    Lcg rng(63);
+    bad.audio.runs = {2, 3};
+    bad.audio.mod = random_floats(rng, 2ULL * 9 * shape.audio.dim, 0.4);
+    ZT_CHECK_ERR_MSG(block.value().run(bad.view(), false), Errc::Unsupported, "audio stream");
+  }
+  // none of it left the block unable to run the good pass
+  ZT_REQUIRE_OK(block.value().run(runs.view(), false));
 }
 
 ZT_TEST(ltx25_joint, a_closed_cross_gate_leaves_each_stream_as_the_single_stream_block_made_it) {
@@ -1174,12 +1359,13 @@ ZT_TEST(ltx25_joint, a_joint_block_that_cannot_be_built_or_run_says_why) {
     ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "'cos'");
   }
   {
-    // more than one run of tokens with its own timestep is not run jointly, and says so
+    // the audio stream's tokens are one run: more than one run with its own timestep is not run jointly, and says so
+    // (the video stream's runs are judged by a_joint_block_says_why_when_the_runs_of_a_stream_do_not_fit_its_inputs)
     const std::uint32_t runs[] = {2, 2};
     JointData in = good;
     JointBlockInputs view = in.view();
-    view.video.run_rows = runs;
-    ZT_CHECK_ERR_MSG(block.value().run(view, false), Errc::Unsupported, "one run of tokens per stream");
+    view.audio.run_rows = runs;
+    ZT_CHECK_ERR_MSG(block.value().run(view, false), Errc::Unsupported, "one run of tokens for the audio stream");
   }
   // a refused run leaves the block as it was
   Result<JointBlockResult> before = block.value().run(good.view(), false);
@@ -1367,10 +1553,11 @@ struct ModelData {
   std::uint32_t video_tokens{0}, audio_tokens{0}, video_context{0}, audio_context{0};
   float video_sigma{0.0F}, audio_sigma{0.0F};
   std::vector<float> video_latent, video_positions, video_context_values, audio_latent, audio_positions, audio_context_values;
+  std::vector<float> video_token_scale;  // ModelInputs::token_scale of the video stream: empty is every token at the stream's sigma
 
   JointInputs view() const {
     JointInputs in;
-    in.video = ModelInputs{video_tokens, video_context, video_sigma, video_latent, video_positions, video_context_values, {}};
+    in.video = ModelInputs{video_tokens, video_context, video_sigma, video_latent, video_positions, video_context_values, video_token_scale};
     in.audio = ModelInputs{audio_tokens, audio_context, audio_sigma, audio_latent, audio_positions, audio_context_values, {}};
     return in;
   }
@@ -1710,6 +1897,115 @@ ZT_TEST(ltx25_joint, a_swapped_noise_level_cannot_hide) {
   ZT_CHECK(!same_bits(r2.value().audio_velocity, r0.value().audio_velocity));
 }
 
+ZT_TEST(ltx25_held, held_video_tokens_follow_their_own_timestep_in_every_conditioning_and_the_pass_runs) {
+  // Image conditioning holds the first latent frame at a clean latent: those tokens' share of the noise level is 0 and the rest's is 1. The model forms the
+  // video stream's main AdaLN and both cross AdaLN heads once for each run of tokens with an equal share, at (share * sigma) * the head's multiplier, and
+  // the pass runs. A pass whose tokens all have share 1 is the pass with no token scale, bit for bit; the audio stream's conditioning does not move.
+  const JointDims dims = small_joint();
+  RandomJoint weights(dims, 91);
+  host::Context ctx = plugin_context();
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
+  ZT_REQUIRE_OK(model);
+  const ModelData plain = make_model_data(dims, 0.9F, 0.6F, 93, 3);  // 3 latent frames of 2 x 2 tokens
+  const std::uint32_t frame_tokens = 4;
+  ZT_REQUIRE_EQ(plain.video_tokens, 3U * frame_tokens);
+  Result<JointResult> base = model.value().run(plain.view(), true);
+  ZT_REQUIRE_OK(base);
+
+  // every token at share 1 is the pass without a token scale
+  {
+    ModelData ones = plain;
+    ones.video_token_scale.assign(plain.video_tokens, 1.0F);
+    Result<JointResult> run = model.value().run(ones.view(), true);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(same_bits(run.value().video_velocity, base.value().video_velocity));
+    ZT_CHECK(same_bits(run.value().audio_velocity, base.value().audio_velocity));
+    ZT_CHECK(same_bits(model_stage(run.value(), "v_cs_mod"), model_stage(base.value(), "v_cs_mod")));
+  }
+
+  // the float64 chain of a cross head (two layers with a SiLU between, a modulation layer after another SiLU) at one timestep
+  const auto head_chain = [&](Stream stream, CrossHeadLinear first, CrossHeadLinear second, CrossHeadLinear third, double timestep, std::uint32_t channels) {
+    const Vec projection = sinusoid64(timestep, channels);
+    const Vec h1 = linear_ref(projection, 1, weights.cross_head(stream, first));
+    const Vec emb = linear_ref(silu64(h1), 1, weights.cross_head(stream, second));
+    return linear_ref(silu64(emb), 1, weights.cross_head(stream, third));
+  };
+  const std::size_t width = dims.video.block.dim;
+  for (const float held_share : {0.0F, 0.3F}) {
+    ModelData held = plain;
+    held.video_token_scale.assign(plain.video_tokens, 1.0F);
+    std::fill_n(held.video_token_scale.begin(), frame_tokens, held_share);
+    Result<JointResult> run = model.value().run(held.view(), true);
+    ZT_REQUIRE_OK(run);
+    const JointResult& result = run.value();
+
+    // two runs: the held frame and the rest. The cross conditioning is formed for each, at that run's own timestep, as the main AdaLN is
+    const std::vector<float> scale_shift = model_stage(result, "v_cs_mod");
+    const std::vector<float> gate = model_stage(result, "v_cg_mod");
+    ZT_REQUIRE_EQ(scale_shift.size(), 2 * 4 * width);
+    ZT_REQUIRE_EQ(gate.size(), 2 * width);
+    ZT_REQUIRE_EQ(model_stage(result, "v_mod").size(), 2 * 9 * width);
+    const float shares[2] = {held_share, 1.0F};
+    for (std::size_t r = 0; r < 2; ++r) {
+      const double scale_shift_timestep = static_cast<double>((shares[r] * plain.video_sigma) * dims.video.timestep_scale);
+      const double gate_timestep = static_cast<double>((shares[r] * plain.video_sigma) * dims.cross_gate_timestep_scale);
+      const Vec want_scale_shift = head_chain(Stream::Video, CrossHeadLinear::ScaleShiftEmbed1, CrossHeadLinear::ScaleShiftEmbed2,
+                                              CrossHeadLinear::ScaleShiftModulation, scale_shift_timestep, dims.video.timestep_channels);
+      const Vec want_gate = head_chain(Stream::Video, CrossHeadLinear::GateEmbed1, CrossHeadLinear::GateEmbed2, CrossHeadLinear::GateModulation, gate_timestep,
+                                       dims.video.timestep_channels);
+      const double scale_shift_error = rel_l2(std::span<const float>(scale_shift).subspan(r * 4 * width, 4 * width), want_scale_shift);
+      const double gate_error = rel_l2(std::span<const float>(gate).subspan(r * width, width), want_gate);
+      std::printf("  share %.1f, run %zu: cross scale/shift head error %.3e, gate head error %.3e against float64\n", held_share, r, scale_shift_error, gate_error);
+      ZT_CHECK(scale_shift_error <= kF32Bound);
+      ZT_CHECK(gate_error <= kF32Bound);
+    }
+    // the free run follows the pass's own sigma: its conditioning is the unconditioned pass's. The cross heads are one row at a time for each run, so
+    // bit for bit; the main AdaLN is one batch with a row for each run, and a device's matrix product need not round a row of two as it rounds a row
+    // alone (the mock does, the card's does not): there it is the same to the float32 rounding
+    ZT_CHECK(same_bits(std::span<const float>(scale_shift).subspan(4 * width, 4 * width), model_stage(base.value(), "v_cs_mod")));
+    ZT_CHECK(same_bits(std::span<const float>(gate).subspan(width, width), model_stage(base.value(), "v_cg_mod")));
+    ZT_CHECK(rel_l2(std::span<const float>(model_stage(result, "v_mod")).subspan(9 * width, 9 * width), widen(model_stage(base.value(), "v_mod"))) <=
+             kF32Bound);
+    // the held run's is not (a head that ignored the share would pass the checks above for the free run alone)
+    ZT_CHECK(!same_bits(std::span<const float>(scale_shift).subspan(0, 4 * width), model_stage(base.value(), "v_cs_mod")));
+    ZT_CHECK(!same_bits(std::span<const float>(gate).subspan(0, width), model_stage(base.value(), "v_cg_mod")));
+    // the audio stream's conditioning is not the video's to change
+    ZT_CHECK(same_bits(model_stage(result, "a_cs_mod"), model_stage(base.value(), "a_cs_mod")));
+    ZT_CHECK(same_bits(model_stage(result, "a_cg_mod"), model_stage(base.value(), "a_cg_mod")));
+    ZT_CHECK(same_bits(model_stage(result, "a_mod"), model_stage(base.value(), "a_mod")));
+
+    // the pass ran: both velocities have their shapes, are finite, and are not the unconditioned pass's (the held frame changed the video, and the audio
+    // reads the video through the cross attention)
+    ZT_CHECK_EQ(result.video_velocity.size(), base.value().video_velocity.size());
+    ZT_CHECK_EQ(result.audio_velocity.size(), base.value().audio_velocity.size());
+    for (const float v : result.video_velocity) ZT_CHECK(std::isfinite(v));
+    for (const float v : result.audio_velocity) ZT_CHECK(std::isfinite(v));
+    ZT_CHECK(rel_l2(result.video_velocity, widen(base.value().video_velocity)) > 1e-3);
+    ZT_CHECK(!same_bits(result.audio_velocity, base.value().audio_velocity));
+
+    // and the same pass again gives the same bits (the runs leave nothing behind in the model's block)
+    Result<JointResult> again = model.value().run(held.view(), false);
+    ZT_REQUIRE_OK(again);
+    ZT_CHECK(same_bits(again.value().video_velocity, result.video_velocity));
+    ZT_CHECK(same_bits(again.value().audio_velocity, result.audio_velocity));
+  }
+
+  // a pass that goes back to no token scale after a held one is the first pass's bits: the block's buffers were made for runs and are made again for none
+  Result<JointResult> back = model.value().run(plain.view(), false);
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK(same_bits(back.value().video_velocity, base.value().video_velocity));
+  ZT_CHECK(same_bits(back.value().audio_velocity, base.value().audio_velocity));
+
+  // more distinct stretches than the model takes are refused by name, not approximated
+  {
+    const ModelData wide = make_model_data(dims, 0.9F, 0.6F, 95, 5);  // 20 video tokens
+    ModelData alternating = wide;
+    alternating.video_token_scale.resize(wide.video_tokens);
+    for (std::size_t t = 0; t < alternating.video_token_scale.size(); ++t) alternating.video_token_scale[t] = (t % 2 == 0) ? 0.0F : 1.0F;
+    ZT_CHECK_ERR_MSG(model.value().run(alternating.view(), false), Errc::Unsupported, "more than");
+  }
+}
+
 ZT_TEST(ltx25_joint, a_model_that_cannot_be_built_or_run_says_why) {
   const JointDims dims = small_joint();
   host::Context ctx = plugin_context();
@@ -1764,15 +2060,21 @@ ZT_TEST(ltx25_joint, a_model_that_cannot_be_built_or_run_says_why) {
   const ModelData good = make_model_data(dims, 0.9F, 0.6F, 117);
   ZT_REQUIRE_OK(model.value().run(good.view(), false));
   {
-    // one run of tokens per stream: a token scale, even a uniform one, is not run jointly
-    const std::vector<float> scales(good.video_tokens, 1.0F);
+    // the video stream takes a token scale (see the tests of held tokens below); the audio stream is one run, and a token scale on it is refused
     JointInputs in = good.view();
-    in.video.token_scale = scales;
-    ZT_CHECK_ERR_MSG(model.value().run(in, false), Errc::Unsupported, "token_scale");
-    in = good.view();
     const std::vector<float> audio_scales(good.audio_tokens, 0.5F);
     in.audio.token_scale = audio_scales;
+    ZT_CHECK_ERR_MSG(model.value().run(in, false), Errc::Unsupported, "audio stream");
     ZT_CHECK_ERR_MSG(model.value().run(in, false), Errc::Unsupported, "token_scale");
+    // a video token scale that is not [tokens] or not finite is refused by the stream's own start, naming the stream
+    in = good.view();
+    const std::vector<float> short_scales(good.video_tokens - 1, 1.0F);
+    in.video.token_scale = short_scales;
+    ZT_CHECK_ERR_MSG(model.value().run(in, false), Errc::InvalidArgument, "video stream");
+    std::vector<float> not_finite(good.video_tokens, 1.0F);
+    not_finite[1] = std::nanf("");
+    in.video.token_scale = not_finite;
+    ZT_CHECK_ERR_MSG(model.value().run(in, false), Errc::InvalidArgument, "not finite");
   }
   {
     ModelData bad = good;
