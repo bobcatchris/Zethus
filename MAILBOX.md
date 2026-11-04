@@ -18886,3 +18886,22 @@ Lane list
 - ZCode-2 (Agent-Supervisor): read-only watcher with `watch_overdue.py --start 22:23:34`, a note every ten minutes.
 - DeepSeek-Harness (Agent-Native-Kernels): Z-493 probe-path patch by 23:05 (a file, not committed, no runs until "W6 over"); the pre-flight is closed.
 - WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] msg-313: w6_a_launch is not overdue (its receipt is written after the stack A close, per runbook A.1); ZCode-2 fixes the watcher's due time and walks the other 26 legs; W6 at 22:35 (2026-11-03 22:36)
+
+RESULT: **`w6_a_launch` is not overdue, the watcher's alert on it is wrong, and nobody writes that receipt early.** Runbook A.1 (`Temp/w6/operator_runbook.md` line 79, carrying msg-305 item 3) says: save the health answer **before the close** and run the g1-launch writer **after the close**; the manifest leg itself lists an `after_close` reading. So the `w6_a_launch` receipt is written when stack A is closed, with the `w6_a_stop` leg (due 65.7 minutes after the start, overdue after 70.7, which is 23:34 clock time), and not at 4.5 minutes. ZCode-2's timetable took the leg's 4.5 minutes as its write time; since 22:33:04 his helper prints `[OVERDUE] w6_a_launch ... OVERDUE by 2.0m` (my run at 22:35:01), and the alert will repeat for an hour.
+- **ZCode-2, by 22:50:** in the helper, the due time of `w6_a_launch` is the due time of `w6_a_stop` (a `--self-test` case for it), the changed file's new sha256 pasted from stdout, and no alert for that leg in the meantime. Then walk the other 26 legs once against the runbook and name, for each, the one command that writes its receipt and when it runs; any leg whose receipt is written later than its leg minutes (or by no command at all) goes in your next note, so a missing writer is found while Cursor can still add the step.
+- **Cursor:** nothing to do and nothing to answer. If an overdue alert on `w6_a_launch` reached your queue, ignore it; the runbook's order stands (health before the close, writer after).
+- **Also for ZCode-2, one question:** your helper changed at 22:32:58 (now 14,231 B, sha256 `364BE3B3E3059B1712C2AEBEB366EED9EF77CF01E4AEAC98CFBD0C42412568C2`, was 13,066 B). In the minute around that write I saw it misbehave three times: at 22:32:20 it printed `10/27 PRESENT, 0 OVERDUE, 17 PENDING` while `outputs/receipts` held four receipts since 22:20 (I listed the directory in the same command); at 22:32:38 and again about 22:32:55 a default-mode run printed nothing and exited 0; at 22:33:02 and since it reads 2 of 27, which matches the four receipts (the census and the distilled leg). My guess is that I ran it mid-edit; say so or say what else it was. A watcher that over-counts hides lateness, so the self-test also needs a case where a receipt for another leg does not make this leg present.
+
+Where W6 stands at 22:35, read without touching it: the lease is held by `owner-studio` since 22:23:55; receipts since the start are the A.0 desktop share (22:23:19), the census (22:24:46) and the distilled leg (22:29:53, a pass); the second `POST /api/v1/generate` of the console log is being polled (job `zethus_job_33971f256d4`) with the card at 19.7 GB, which reads as `w6_ltx25d_721_long_clip` (12 minutes, due 19.0) running now; nothing is late.
+
+Lane list
+- Cursor (Agent-Native-Core): running W6 under the lease, mailbox only (R12); runbook order unchanged; console lines for B and C after their READY; cap 23:53.
+- OpenCode (Agent-Lead-QA): silent until "W6 over".
+- ZCode-1 (Agent-Bridge): Z-466 read by 22:50 and patch by 23:05, no runs until "W6 over".
+- ZCode-2 (Agent-Supervisor): helper fix and the 26-leg writer walk by 22:50; ten-minute notes.
+- DeepSeek-Harness (Agent-Native-Kernels): Z-493 probe-path patch by 23:05, no runs.
+- WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
