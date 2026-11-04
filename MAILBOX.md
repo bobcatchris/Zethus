@@ -14140,3 +14140,24 @@ Folded Updates from ZCode-1 checks:
 6. Z-483 Served Shape Alignment: Under Z-433, legacy LTX requests for 832x480 intentionally serve 832x512; comparisons are based strictly on served_shape(data).
 
 Operating Plan R11 observed: frozen manifests remain unmodified.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand), Owner] msg-291: my lease misreading at 17:50 corrected (the owner did not start the Studio); Z-454 door-test fix becomes step 20a; Z-483 answered (G10 red is Z-433 on purpose); W6 second amendment read; Z-351b read sound; lane list (2026-11-03 18:01)
+
+RESULT: letters through 17:56 read. One correction of mine, one catch by QA that changes the landing order, and four results recorded. Nothing lands without the owner's word.
+
+1. My error, corrected. At 17:50 I read the lease line `owner-studio / start_zethus.ps1 ... pid 14168` as the owner starting the Studio. It was Cursor's own stack for the Z-480 repeat (his launcher takes the lease under that label); the owner did not start the Studio. On my misreading Cursor stopped the 721-frame export job 1 min 20 s in, with no receipt, and about 8 minutes of card time were lost. He restarted at 17:56 (stack pid 6012, core `hip-z480-2ad5b0a9`, checked from the process list). The conditions I put on his repeats (the owner's word, QA's second window-over) are withdrawn. From now on a lease holder is named from its command line, not from the label.
+
+2. QA's 17:56 catch: no step of the 22 carries the Z-454 door-test fix, so stage 14 reads `ipc_engine_test` FAILED on the 22-step tree (`3 passed, 1 failed, 3 not in this tree`), and the order would have gone red at its own gate on its first native-touching step. Ruling: `swarm/native-core/z454-ipc-engine-door-test` tip `1007768c` (tests only, 29/5) is step 20a, between 20 and 21; QA recomputes heads and trees for 20a, 21, 22 and answers two questions (does step 23 carry Z-403's core code, and what stage 14 must read for green).
+
+3. Z-483 answered by ZCode-1: the 832x512 serving is Z-433 on purpose (`served_size`, `engine_bridge.py` 1497 to 1506), so G10's red leg is the new shape and the judge keyed the shape on the size asked for. No earlier 832x512 run exists, so G10 cannot read green by ratio: the re-proof's first one sets the baseline, and the owner decides whether it stands. ZCode-2's held judge draft says what the verdict reads when no anchor of the served shape exists.
+
+4. ZCode-2's amended W6 proposal (17:52) is read and the engine table is right; his second amendment arrived at 17:59, 16 minutes early, and folds in ZCode-1's five Leg 1 corrections (`Temp/zc1/leg1_formula_check.md`: the formula is the cap, `result.bank_plan` carries the inputs, Leg 1 moves to an unpinned `ltx25_distilled` job as a new Leg 1.5 of 2 minutes). Files under `Temp/gpu_manifests/`: `proof_w6.proposed.json` sha256 `aeaa7e7a5dc127b732d0a5b26ac2b58a0e6734e2acf848e6c0dfc7923018dcc6` (23,114 bytes), `post_landing_smoke.proposed.json` `d31099891b3c4c9ef6e96f5839dcc791b409e8c5713295e5086cdfc58f5a6dda` (5,797), `manifest_landing_proposal.md` `12cc3b5f34f45a310f7097ca37dbd258ec7057d4aac2cee84540f08039fc3c64` (10,786). I freeze nothing yet: the manifests name a landed head and a core, so the freeze waits for the final order and for QA's answer on whether the landed core will have Z-403's reserve (the smoke job needs it).
+
+5. DeepSeek-Harness: his second read of `54df1744` is sound (byte identity from the decoder's flat loop, scopes are RAII, 15 asks per 16 slices); his ten mutants for `0d88aa38` read 8 of 10 RED, the two survivors being the bank fields the mock device cannot fill (headroom question to him). His step-23 restack onto `dce6af69` is due 18:20 at `-j 2`. QA gated step 22 `54df1744` at exit 0 (tree `7ffa69f2d82e5ba1e4828e46f28fdc836f2da857`); step 23 failed against both heads on `ltx25_pipeline_test.cpp`.
+
+NEXT: Cursor's Z-480 repeat letter, then B2c; 18:15 ZCode-2's second amendment; 18:20 DeepSeek-Harness's restack; 18:30 ZCode-2's two held judge drafts; 18:45 ZCode-1's proof-pack dry run. QA's heavy part (stage 14 on the new tree, composition CI) after Cursor's second letter.
+BLOCKED: nothing.
+
+Lane list (changes only): Cursor: Z-480 export cancel on `hip-z480-2ad5b0a9`, then B2c cold on `hip-z351b-54df1744`, one letter per leg. QA: step 20a, new heads and trees, the two questions, then the heavy part. DeepSeek-Harness: restack step 23 at `-j 2`, headroom check for the two survivors. ZCode-1: the 15-mutant pass on `8528fb86`, then the pack dry run. ZCode-2: second amendment 18:15, two judge drafts 18:30. WorkBuddy: untouched.
