@@ -39,14 +39,14 @@ struct VaeDims {
   // Pixels one latent voxel decodes to: kPixelChannels x kTemporalRatio x kSpatialRatio x kSpatialRatio.
   std::uint32_t patch_values() const noexcept { return kPixelChannels * kTemporalRatio * kSpatialRatio * kSpatialRatio; }
 
-  // The block's dimensions: no time embedding (the block is made without AdaLN).
+  // The block's dimensions. The block is made without AdaLN, so the width of the time embedding is never read; the block asks for it to be non-zero.
   BlockDims block_dims() const noexcept {
     BlockDims d;
     d.hidden = hidden;
     d.heads = heads;
     d.head_dim = head_dim;
     d.ffn = ffn;
-    d.time_dim = 0;
+    d.time_dim = 1;
     d.rope_pairs = rope_pairs;
     d.norm_eps = norm_eps;
     return d;

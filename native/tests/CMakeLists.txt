@@ -1171,6 +1171,14 @@ zethus_add_test(h3_video_vae_weights_test
     SOURCES models/h3_video_vae_weights_test.cpp
     LIBS zethus_h3_vae)
 
+# The video VAE's decode on the core, on the mock plugin with a synthetic checkpoint of the real one's layout, against a float64 definition of the
+# decoder written in the test: a window (float32 and bfloat16 activations, dense and fused attention), a window of several tiles stitched, a clip
+# cross-faded however its windows share a sweep, the 8-bit conversion's two roundings, every refusal and a cancel. No checkpoint.
+zethus_add_test(h3_video_vae_decoder_test
+    SOURCES models/h3_video_vae_decoder_test.cpp
+    LIBS zethus_h3_vae
+    DEPENDS zethus_backend_mock)
+
 # The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
 # tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
 # engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.

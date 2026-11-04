@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "h3_video_vae_synthetic.hpp"
 #include "zethus/core/h3_video_vae_weights.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 #include "zethus/formats/safetensors.hpp"
@@ -21,123 +22,7 @@ namespace {
 using namespace zethus;
 using namespace zethus::h3;
 using namespace zethus::h3::vae;
-
-struct TensorSpec {
-  std::string name;
-  std::string dtype;
-  std::vector<std::uint64_t> shape;
-  std::vector<std::uint8_t> bytes;
-};
-
-std::vector<std::uint8_t> f32_bytes(const std::vector<float>& v) {
-  std::vector<std::uint8_t> out(v.size() * 4);
-  std::memcpy(out.data(), v.data(), out.size());
-  return out;
-}
-std::vector<std::uint8_t> f16_bytes(const std::vector<float>& v) {
-  std::vector<std::uint8_t> out(v.size() * 2);
-  for (std::size_t i = 0; i < v.size(); ++i) {
-    const std::uint16_t h = f32_to_f16(v[i]);
-    std::memcpy(out.data() + 2 * i, &h, 2);
-  }
-  return out;
-}
-std::vector<std::uint8_t> i8_bytes(const std::vector<int>& v) {
-  std::vector<std::uint8_t> out(v.size());
-  for (std::size_t i = 0; i < v.size(); ++i) out[i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(v[i]));
-  return out;
-}
-std::vector<std::uint8_t> text_bytes(const std::string& s) { return std::vector<std::uint8_t>(s.begin(), s.end()); }
-
-std::filesystem::path write_safetensors(const std::string& file_name, const std::vector<TensorSpec>& tensors) {
-  std::string header = "{";
-  std::uint64_t offset = 0;
-  for (std::size_t i = 0; i < tensors.size(); ++i) {
-    const TensorSpec& t = tensors[i];
-    std::string shape;
-    for (std::size_t d = 0; d < t.shape.size(); ++d) shape += (d ? "," : "") + std::to_string(t.shape[d]);
-    header += strf("%s\"%s\":{\"dtype\":\"%s\",\"shape\":[%s],\"data_offsets\":[%llu,%llu]}", i ? "," : "", t.name.c_str(), t.dtype.c_str(), shape.c_str(),
-                   static_cast<unsigned long long>(offset), static_cast<unsigned long long>(offset + t.bytes.size()));
-    offset += t.bytes.size();
-  }
-  header += "}";
-  while (header.size() % 8 != 0) header += ' ';
-  std::vector<std::uint8_t> file(8);
-  const std::uint64_t length = header.size();
-  for (int i = 0; i < 8; ++i) file[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((length >> (8 * i)) & 0xFF);
-  file.insert(file.end(), header.begin(), header.end());
-  for (const TensorSpec& t : tensors) file.insert(file.end(), t.bytes.begin(), t.bytes.end());
-  const std::filesystem::path path = zt::scratch_dir() / file_name;
-  zt::write_file(path, file);
-  return path;
-}
-
-// A block the size of a test: 2 heads of 8, a hidden stream of 16 and a feed-forward of 32 (every layer's input a multiple of the ConvRot group of 16).
-VaeDims small_dims() {
-  VaeDims d;
-  d.hidden = 16;
-  d.heads = 2;
-  d.head_dim = 8;
-  d.ffn = 32;
-  d.layers = 2;
-  d.rope_pairs = 4;
-  return d;
-}
-
-constexpr const char* kRecord16 = R"({"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 16})";
-
-// The value of the synthetic layer `seed` at row r, column c, its scale and its bias: all different per row, so a permuted row cannot pass for another.
-int q_at(int seed, std::size_t r, std::size_t c) { return static_cast<int>((r * 5 + c * 3 + static_cast<std::size_t>(seed) * 7) % 23) - 11; }
-float scale_at(int seed, std::size_t r) { return 0.01F * static_cast<float>(r + 1) + 0.001F * static_cast<float>(seed); }
-float bias_at(int seed, std::size_t r) { return 0.5F * static_cast<float>(r) - static_cast<float>(seed); }
-
-void add_layer(std::vector<TensorSpec>& out, const std::string& stem, int seed, std::size_t rows, std::size_t cols) {
-  std::vector<int> q(rows * cols);
-  std::vector<float> scale(rows), bias(rows);
-  for (std::size_t r = 0; r < rows; ++r) {
-    for (std::size_t c = 0; c < cols; ++c) q[r * cols + c] = q_at(seed, r, c);
-    scale[r] = scale_at(seed, r);
-    bias[r] = bias_at(seed, r);
-  }
-  out.push_back({stem + ".weight", "I8", {rows, cols}, i8_bytes(q)});
-  out.push_back({stem + ".weight_scale", "F32", {rows, 1}, f32_bytes(scale)});
-  out.push_back({stem + ".comfy_quant", "U8", {std::string(kRecord16).size()}, text_bytes(kRecord16)});
-  out.push_back({stem + ".bias", "F32", {rows}, f32_bytes(bias)});
-}
-
-std::vector<float> ramp(std::size_t n, float first, float step) {
-  std::vector<float> v(n);
-  for (std::size_t i = 0; i < n; ++i) v[i] = first + step * static_cast<float>(i);
-  return v;
-}
-
-std::vector<TensorSpec> block_tensors(const VaeDims& d, std::uint32_t index, std::size_t qkv_rows) {
-  const std::string p = "decoder.transformer_blocks." + std::to_string(index) + ".";
-  std::vector<TensorSpec> t;
-  add_layer(t, p + "attn.to_qkv", 1, qkv_rows, d.hidden);
-  add_layer(t, p + "attn.to_out", 2, d.hidden, d.heads * d.head_dim);
-  add_layer(t, p + "ff.w1", 3, 2 * d.ffn, d.hidden);
-  add_layer(t, p + "ff.w2", 4, d.hidden, d.ffn);
-  t.push_back({p + "norm1.weight", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, 0.4F, 0.01F))});
-  t.push_back({p + "norm2.weight", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, 0.6F, -0.01F))});
-  t.push_back({p + "scale1", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, -0.02F, 0.003F))});
-  t.push_back({p + "scale2", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, 0.01F, -0.002F))});
-  return t;
-}
-
-SafetensorsFile open_file(const std::string& name, const std::vector<TensorSpec>& tensors) {
-  Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors(name, tensors));
-  if (!file) zt::fatal(__FILE__, __LINE__, "cannot open the synthetic checkpoint: " + zt::error_text(file));
-  return std::move(file).value();
-}
-
-// The row of the checkpoint (head-interleaved: head, q/k/v, channel) that row `r` of the regrouped layer (q/k/v, head, channel) must be.
-std::size_t original_row(const VaeDims& d, std::size_t r) {
-  const std::size_t part = r / (static_cast<std::size_t>(d.heads) * d.head_dim);
-  const std::size_t head = (r / d.head_dim) % d.heads;
-  const std::size_t channel = r % d.head_dim;
-  return (head * 3 + part) * d.head_dim + channel;
-}
+using namespace zethus::h3::vae::synth;
 
 ZT_TEST(h3_video_vae_weights, the_qkv_rows_are_regrouped_in_every_form_a_block_reads_them) {
   const VaeDims d = small_dims();
@@ -244,30 +129,6 @@ ZT_TEST(h3_video_vae_weights, a_block_that_is_not_the_size_the_dims_say_is_refus
 }
 
 // ------------------------------------------------------------------------------------------------------------------ the edges
-
-std::vector<TensorSpec> edge_tensors(const VaeDims& d) {
-  std::vector<float> embed_w(static_cast<std::size_t>(d.hidden) * 24), post_w(24 * 24);
-  for (std::size_t i = 0; i < embed_w.size(); ++i) embed_w[i] = 0.05F * static_cast<float>((i * 7) % 13) - 0.3F;
-  for (std::size_t i = 0; i < post_w.size(); ++i) post_w[i] = 0.25F * static_cast<float>((i * 5) % 9) - 1.0F;  // exact in float16
-  std::vector<float> mean(24), stdev(24);
-  for (std::size_t i = 0; i < 24; ++i) {
-    mean[i] = 0.1F * static_cast<float>(i) - 1.0F;
-    stdev[i] = 0.5F + 0.125F * static_cast<float>(i % 7);
-  }
-  return {
-      {"decoder.x_embedder.weight", "F32", {d.hidden, 24}, f32_bytes(embed_w)},
-      {"decoder.x_embedder.bias", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, 0.2F, 0.05F))},
-      {"post_quant_conv.weight", "F16", {24, 24, 1, 1, 1}, f16_bytes(post_w)},
-      {"post_quant_conv.bias", "F32", {24}, f32_bytes(ramp(24, -0.5F, 0.0625F))},
-      {"latents_mean", "F32", {24}, f32_bytes(mean)},
-      {"latents_std", "F32", {24}, f32_bytes(stdev)},
-      {"decoder.register_tokens", "F32", {1, 4, d.hidden}, f32_bytes(ramp(4U * d.hidden, -0.1F, 0.002F))},
-      {"decoder.norm_out.weight", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, 0.9F, 0.01F))},
-      {"decoder.norm_out.bias", "F32", {d.hidden}, f32_bytes(ramp(d.hidden, -0.05F, 0.004F))},
-      {"decoder.proj_out.weight", "F32", {d.patch_values(), d.hidden}, f32_bytes(ramp(static_cast<std::size_t>(d.patch_values()) * d.hidden, -1.0F, 0.0001F))},
-      {"decoder.proj_out.bias", "F32", {d.patch_values()}, f32_bytes(ramp(d.patch_values(), 0.0F, 0.001F))},
-  };
-}
 
 ZT_TEST(h3_video_vae_weights, the_embedder_folds_the_denormalization_and_the_post_quant_conv_exactly) {
   const VaeDims d = small_dims();

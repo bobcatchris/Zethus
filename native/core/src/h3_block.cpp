@@ -276,6 +276,9 @@ struct H3Block::Impl : StageOps {
   // Split-half RoPE of the first 2 * pairs channels of every head of `t` ([tokens, inner], in place), through `sw` as scratch.
   Status apply_rope(const host::Buffer& t, const RopeTables::Impl& rope, std::uint64_t tokens);
   // q, k, v = three row blocks of the qkv layer applied to the rotated `input`.
+  // One row block of a layer's weight against `input`, with the matching slice of the layer's bias when it has one: the products of the qkv layer
+  // (q, k, v) and of fc1 (gate, value) are separate GEMMs over the layer's row blocks, which `linear` cannot make for them.
+  Status part_product(const LinearDevice& layer, const GemmShape& g, const BufferRef& input, std::uint64_t first_row, const host::Buffer& out);
   Status project_qkv(const BufferRef& input, std::uint64_t tokens);
   // gate and value halves of fc1 applied to the rotated `input`.
   Status project_fc1(const BufferRef& input, std::uint64_t tokens);
@@ -399,6 +402,34 @@ Status H3Block::Impl::apply_rope(const host::Buffer& t, const RopeTables::Impl& 
   return accumulate(t, *scratch.sw, tokens, in);
 }
 
+// What `linear` does for a whole layer, for the row block that starts at `first_row` of one: a narrow product sums its bias slice in before its one
+// rounding (the bias lies in the activation type as well, and a column of ones times the slice fills the output the product then accumulates onto),
+// a float32 one adds the slice afterwards. A layer without a bias is the plain GEMM it always was. (The DiT's layers have no bias; the video VAE's all do.)
+Status H3Block::Impl::part_product(const LinearDevice& layer, const GemmShape& g, const BufferRef& input, std::uint64_t first_row, const host::Buffer& out) {
+  const BufferRef weight{&layer.weight, first_row * layer.in * act_bytes()};
+  if (!layer.bias) return gemm(g, input, weight, {&out, 0});
+  if (act != DType::F32) {
+    if (!layer.bias_act) return make_error(Errc::Internal, "H3 block: a biased layer of a narrow block was uploaded without its bias in the activation type");
+    if (Status s = ensure_ones(static_cast<std::uint64_t>(g.m)); !s.ok()) return s;
+    GemmShape fill;
+    fill.m = g.m;
+    fill.n = g.n;
+    fill.k = 1;
+    fill.a = fill.b = fill.c = g.c;
+    fill.lda = 1;
+    fill.ldb = g.n;
+    fill.ldc = g.ldc;
+    if (Status s = gemm(fill, {&*ones, 0}, {&*layer.bias_act, first_row * act_bytes()}, {&out, 0}); !s.ok()) return s;
+    GemmShape product = g;
+    product.beta = 1.0;
+    return gemm(product, input, weight, {&out, 0});
+  }
+  if (Status s = gemm(g, input, weight, {&out, 0}); !s.ok()) return s;
+  zethus_op_desc d = op_desc(ZETHUS_OP_BIAS_ADD, act, static_cast<std::uint64_t>(g.m), static_cast<std::uint64_t>(g.n));
+  d.aux_dtype = code(kAux);
+  return run_op(d, {{&out, 0}, {&out, 0}, {&*layer.bias, first_row * sizeof(float)}});
+}
+
 Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) {
   const std::uint64_t in = inner(), D = dims.hidden;
   const LinearDevice& qkv = layer(LinearSlot::Qkv);
@@ -419,7 +450,7 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
   g.lda = g.ldb = static_cast<std::int64_t>(D);
   g.ldc = static_cast<std::int64_t>(in);
   for (std::uint64_t part = 0; part < 3; ++part) {
-    if (Status s = gemm(g, input, {&qkv.weight, part * in * D * act_bytes()}, {outputs[part], 0}); !s.ok()) return s;
+    if (Status s = part_product(qkv, g, input, part * in, *outputs[part]); !s.ok()) return s;
   }
   return {};
 }
@@ -443,7 +474,7 @@ Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) 
   g.lda = g.ldb = static_cast<std::int64_t>(D);
   g.ldc = static_cast<std::int64_t>(F);
   for (std::uint64_t part = 0; part < 2; ++part) {
-    if (Status s = gemm(g, input, {&fc1.weight, part * F * D * act_bytes()}, {outputs[part], 0}); !s.ok()) return s;
+    if (Status s = part_product(fc1, g, input, part * F, *outputs[part]); !s.ok()) return s;
   }
   return {};
 }
