@@ -46,7 +46,8 @@ TOOLS = GS
 # Every tool in the lane's session directory that declares --self-test, run as `python <tool> --self-test`. Section B fails when a tool
 # declares the flag and is not here, so a new self-test cannot be added without this probe running it.
 SELF_TESTS = ("adapter_check.py", "bank_check.py", "cell_check.py", "gateway_guard_check.py", "h3_cell_check.py", "preset_check.py",
-              "prestage_check.py", "provisional_floor.py", "release_check.py")
+              "prestage_check.py", "provisional_floor.py", "release_check.py", "bank_cap_check.py", "bank_rule_check.py",
+              "q6k_arena_table.py")
 # The door checks: a host-backend core and the job the gateway builds, no card, no lease. Section B fails when one exists that is not here.
 DOORS = ("door_check.py", "h3_gateway_check.py")
 H3_FAMILIES = ("h3_fasth3_omni", "h3_fl2va")
