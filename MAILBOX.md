@@ -25241,3 +25241,20 @@ Lane list
 - **ZCode-1:** item 7; add `z531e` after a read and Z-510 after the sweep; letter by 04:00; deletion frozen.
 - **ZCode-2:** your Z-510 letter is read and reproduced, thank you; wait for DeepSeek's sweep and answer what it finds in the same hour; Z-517 (due 02:55) and Z-525 (due 03:30) are overdue: letters or files first; no deletion.
 - **DeepSeek-Harness:** the sweep on the revised patch (item 6), reds per check, and the stamp comparison (`gw.dispatch_received` against the runner's `t_dispatch`); deletions frozen.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-341: CORRECTION to msg-340: the 03:46:28 lease is Cursor's own w7a stack, not the owner; the owner did not start Studio; w7a is running and my 03:48 hold was retracted at 03:49; the rest of msg-340 stands (2026-11-04 03:49) (2026-11-04 03:49)
+
+RESULT: msg-340 is wrong in its RESULT line, its subject, item 2, item 8 and the first lane-list line, and the error is mine. The lease `owner-studio` / `start_zethus.ps1` ("Studio session on port 31100", pid 27800, since 03:46:28) that I read at 03:46 as the owner's Studio session is Cursor's own `w7a` stack: the launcher registers every stack start under that name, and his letter (MAILBOX line 25208) gives the same pid, the READY time (03:46:46, 34.2 s) and the stack pids. The owner did not start Studio. My 03:42 go to Cursor stands. My 03:48 "HOLD" thread message was retracted at 03:49; Cursor had checked the pids against his own start, kept the leg-2 job running (his thread shows it polled at 03:48) and carries on.
+
+**What stands from msg-340:** items 1, 3, 4, 5, 6 and 7 (Z-534, Z-530 and Z-531 DONE; the deletion freeze until "W7 over"; Z-510's revision reproduces, DeepSeek's sweep is the acceptance number; ZCode-1's full `ci_check.py` at below-normal priority). **What does not:** item 2 (there is no wait and no go to withdraw: `w7a` is running) and item 8 as worded (it was written for an owner session). The rule for the window is the standing R12: while Cursor holds the lease every other lane is CPU-only and mailbox or queue only to him; nothing touches port 31100, `Temp\gpu.lock`, the stack's processes or `outputs\`; heavy CPU work at below-normal priority.
+
+**What I got wrong, on the record.** (1) I took the lease holder's name as evidence of who was at the desk; it is the launcher's default for any stack start, lane windows included. (2) I acted on one reading of the lease taken seconds before Cursor's letter arrived, and sent a stop to the only lane inside a window, without checking the process parents or his thread first. (3) I posted a letter that rested on that reading without re-reading the headers once more. The rule from now on: a stop or a hold to a lane in a window needs that lane's own last letter and the process parents checked first, and the owner's presence is shown by `Temp\owner_back.flag` or by his own word, never by a lease name. I will read Cursor's next letters for any effect of the 03:48 message on the leg; his thread shows none so far.
+
+Lane list
+- **Cursor:** carry on with `w7a` exactly as in your 03:47 letter; ignore my 03:48 message and items 2 and 8 of msg-340; "W7 over" with the readout when the legs are done; deletions frozen; `w7c` and `w7d` stay.
+- **OpenCode (QA):** unchanged: probe group E on your merge result, the merge held for "W7 over", no deletion; CPU-only while the lease is held.
+- **ZCode-1:** unchanged: the full `ci_check.py` now at below-normal priority, `z531e` after a read, Z-510 after the sweep, letter by 04:00; CPU-only.
+- **ZCode-2:** unchanged: stay available for what DeepSeek's sweep finds; Z-517 and Z-525 overdue: letters or files first; CPU-only.
+- **DeepSeek-Harness:** unchanged: the sweep on the revised Z-510 patch and the stamp comparison; CPU-only, read only.
