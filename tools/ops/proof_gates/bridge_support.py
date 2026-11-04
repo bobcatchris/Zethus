@@ -91,7 +91,7 @@ def load_manifest(ctx: GateContext) -> dict | None:
     env = os.environ.get("ZETHUS_PROOF_MANIFEST")
     if env:
         cands.append(Path(env))
-    cands.append(Path(ctx.shared_root) / "Temp" / "gpu_manifests" / "proof_w4.json")
+    cands.append(Path(ctx.live_root) / "Temp" / "gpu_manifests" / "proof_w4.json")
     for p in cands:
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
@@ -455,7 +455,7 @@ def freeze_info(ctx: GateContext) -> dict:
         if r.filename == "freeze.json" and isinstance(r.data, dict):
             return r.data
     try:
-        return json.loads((Path(ctx.shared_root) / "Temp" / "proof" / "freeze.json").read_text(encoding="utf-8"))
+        return json.loads((Path(ctx.live_root) / "Temp" / "proof" / "freeze.json").read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -467,7 +467,7 @@ def console_text(ctx: GateContext) -> tuple[str | None, str]:
         return None, "freeze.json names no console_log (Cursor writes it at the first W4 leg)"
     p = Path(path)
     if not p.is_absolute():
-        p = Path(ctx.shared_root) / p
+        p = Path(ctx.live_root) / p
     try:
         return decode_log(p.read_bytes()), ""
     except OSError as exc:

@@ -105,7 +105,7 @@ def _events_job_starts(ctx: GateContext):
     (None, path) -- uninterpretable evidence, which the sequence row
     names rather than falling back silently.
     """
-    path = ctx.shared_root / "Temp" / "proof" / "w4_events.jsonl"
+    path = ctx.live_root / "Temp" / "proof" / "w4_events.jsonl"
     if not path.is_file():
         return None, None
     starts: dict[str, float] = {}
@@ -763,6 +763,14 @@ FIXTURES: list[dict[str, Any]] = [
                      _hand_prompt(), _seq_new(), _vram()],
         "expected_verdict": "GREEN",
         "description": "The 08:08-08:13 shape: hand Prompt+ receipts, then the firstlast hybrid job with exactly one recycle and no job between",
+    },
+    {
+        "name": "green_a_live_events_file_in_the_run_tree_is_not_read",
+        "since": FREEZE_STAMP,
+        "receipts": [_page(), _clip_page(), _clip_host(),
+                     _hand_prompt(), _seq_new(), _vram()],
+        "expected_verdict": "GREEN",
+        "description": "Z-563: the same world as green_hand_prompt_then_hybrid, pinned as the hermeticity case: on the landed runner a live Temp/proof/w4_events.jsonl in the run tree supplies real job starts and turns this NO RECEIPT (measured on the root tree, 2026-11-04); the fixture world owns its root, so no live file may enter it",
     },
     {
         "name": "no_receipt_job_started_between",

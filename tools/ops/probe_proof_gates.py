@@ -12,10 +12,14 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import atexit
 import importlib
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,6 +28,22 @@ if str(ROOT) not in sys.path:
 
 from tools.ops.proof_gates.context import GateContext, make_context
 from tools.ops.proof_gates import GATE_LOAD_ERRORS, discover_gate_judges
+from tools.ops.proof_gates import bridge_fixtures as _bf
+
+# Z-563: a fixture world owns its root. Fixtures are judged against this fresh
+# directory (live reads: Temp/proof/*, Temp/gpu_manifests/*, and the fixture
+# media under FIX_DIR), never against the tree the probe happens to run in -
+# on the owner's root tree those live files exist and turned one G7 fixture
+# NO RECEIPT (207/1 there, 208/0 on a pristine worktree). The directory is
+# removed when the probe exits. The real pack (proof_pack.py) passes no
+# fixture_root and keeps reading the live tree, as it must.
+(ROOT / "Temp").mkdir(parents=True, exist_ok=True)
+OWNED_ROOT = Path(tempfile.mkdtemp(prefix="proof_gate_world_", dir=str(ROOT / "Temp")))
+_bf.FIX_DIR = OWNED_ROOT / "proof_gate_fixtures"
+atexit.register(shutil.rmtree, OWNED_ROOT, ignore_errors=True)
+_SAVED_MANIFEST_ENV = os.environ.pop("ZETHUS_PROOF_MANIFEST", None)
+if _SAVED_MANIFEST_ENV is not None:
+    atexit.register(os.environ.__setitem__, "ZETHUS_PROOF_MANIFEST", _SAVED_MANIFEST_ENV)
 
 
 def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
@@ -67,6 +87,7 @@ def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
             shared_root=ROOT,
             console_log=c_log,
             console_path_lines=c_lines,
+            fixture_root=OWNED_ROOT,
         )
 
         try:

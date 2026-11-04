@@ -50,7 +50,7 @@ def _loop_jobs(ctx: GateContext, w4):
                      if isinstance(r.data.get("soak_idle_mb"), (int, float))),
                     None)
         return [r.data.get("job_id") for r in marked], marked, idle, "marker", None
-    log = ctx.shared_root / "Temp" / "proof" / "w4_loop.log"
+    log = ctx.live_root / "Temp" / "proof" / "w4_loop.log"
     paths: list[str] = []
     if log.is_file():
         try:
@@ -70,7 +70,7 @@ def _loop_jobs(ctx: GateContext, w4):
             paths = []
     idle = None
     start = None
-    ref = ctx.shared_root / "Temp" / "proof" / "w4_loop_idle_reference.txt"
+    ref = ctx.live_root / "Temp" / "proof" / "w4_loop_idle_reference.txt"
     if ref.is_file():
         try:
             first = ref.read_text(encoding="utf-8",
@@ -108,7 +108,7 @@ ADAPTER_LUID = "0x000180C5"
 
 def _stack_launches(ctx: GateContext) -> list[float]:
     """Epochs of stack launches, from the console index lines."""
-    path = ctx.shared_root / "Temp" / "proof" / "w4_console_path.txt"
+    path = ctx.live_root / "Temp" / "proof" / "w4_console_path.txt"
     if not path.is_file():
         return []
     out = []
@@ -130,7 +130,7 @@ def _driver_rows(ctx: GateContext, loop_start):
     A row's `restart` entry means the driver killed the stack before
     that row's job; the kill belongs to the previous job's return.
     """
-    log = ctx.shared_root / "Temp" / "proof" / "w4_loop.log"
+    log = ctx.live_root / "Temp" / "proof" / "w4_loop.log"
     if not log.is_file() or loop_start is None:
         return []
     day = datetime.fromtimestamp(loop_start).date()
@@ -169,7 +169,7 @@ def _driver_rows(ctx: GateContext, loop_start):
 
 def _typeperf_samples(ctx: GateContext):
     """(epoch, dedicated_mb) for the 7900 XTX adapter, from the PDH CSV."""
-    path = ctx.shared_root / "Temp" / "proof" / "w4_typeperf.csv"
+    path = ctx.live_root / "Temp" / "proof" / "w4_typeperf.csv"
     if not path.is_file():
         return None
     try:
@@ -198,7 +198,7 @@ def _typeperf_samples(ctx: GateContext):
 
 def _growth(ctx: GateContext, pool):
     """(pct_by_pid, source) from the private-bytes CSV."""
-    csv_path = ctx.shared_root / "Temp" / "proof" / "w4_loop_private_bytes.csv"
+    csv_path = ctx.live_root / "Temp" / "proof" / "w4_loop_private_bytes.csv"
     if csv_path.is_file():
         rows: list[tuple[float, str, float]] = []
         try:

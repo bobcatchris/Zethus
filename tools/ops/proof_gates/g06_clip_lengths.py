@@ -49,7 +49,7 @@ def _seam_plan(ctx) -> dict | None:
         if r.schema == SEAM_PLAN_SCHEMA:
             return r.data.get("legs") or {}
     try:
-        return json.loads((Path(ctx.shared_root) / "Temp" / "proof" / "w4_seam_plan.json").read_text(encoding="utf-8"))
+        return json.loads((Path(ctx.live_root) / "Temp" / "proof" / "w4_seam_plan.json").read_text(encoding="utf-8"))
     except Exception:
         return None
 

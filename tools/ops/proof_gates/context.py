@@ -211,6 +211,15 @@ class GateContext:
     console_log: Path | None = None
     console_logs: list[Path] = field(default_factory=list)
     console_log_entries: list[tuple[str, Path]] = field(default_factory=list)
+    # Z-563: fixture runs hand the world a root it owns. Every read of live window
+    # state (Temp/proof/*, Temp/gpu_manifests/*) goes through live_root; tracked
+    # source (tools/baselines, native_routes.json) keeps shared_root. The real
+    # pack passes no fixture_root, so live_root is shared_root there, unchanged.
+    fixture_root: Path | None = None
+
+    @property
+    def live_root(self) -> Path:
+        return self.fixture_root or self.shared_root
 
     def w4_receipts(self) -> list[Receipt]:
         """Returns only receipts written at or after since and not marked as rehearsal."""
@@ -326,6 +335,7 @@ def make_context(
     machine_facts: dict | None = None,
     console_log: Path | str | None = None,
     console_path_lines: list[str] | str | None = None,
+    fixture_root: Path | None = None,
 ) -> GateContext:
     """Build a GateContext from a list of receipt files or synthetic dicts."""
     # Normalize since to float timestamp and ISO string
@@ -408,6 +418,7 @@ def make_context(
     # Resolve console logs (Plan B19b / Argon 07:42, 07:50):
     # Temp/proof/w4_console_path.txt (append-only, one line per launch: time, path), in order.
     # freeze.json console_log is only the sweep stack's last log.
+    live_root = fixture_root or shared_root
     console_log_entries: list[tuple[str, Path]] = []
     raw_lines: list[str] = []
     if console_path_lines is not None:
@@ -416,7 +427,7 @@ def make_context(
         else:
             raw_lines = list(console_path_lines)
     else:
-        cpath_file = shared_root / "Temp" / "proof" / "w4_console_path.txt"
+        cpath_file = live_root / "Temp" / "proof" / "w4_console_path.txt"
         if cpath_file.is_file():
             try:
                 raw_lines = cpath_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -428,7 +439,7 @@ def make_context(
         if not p_str:
             continue
         cp = Path(p_str)
-        full_cp = cp if cp.is_absolute() else shared_root / cp
+        full_cp = cp if cp.is_absolute() else live_root / cp
         console_log_entries.append((t_str, full_cp))
 
     resolved_console_logs = [p for _, p in console_log_entries]
@@ -437,17 +448,17 @@ def make_context(
     resolved_console_log: Path | None = None
     if console_log is not None:
         c_p = Path(console_log)
-        resolved_console_log = c_p if c_p.is_absolute() else shared_root / c_p
+        resolved_console_log = c_p if c_p.is_absolute() else live_root / c_p
     elif resolved_console_logs:
         resolved_console_log = resolved_console_logs[-1]
     else:
-        freeze_p = shared_root / "Temp" / "proof" / "freeze.json"
+        freeze_p = live_root / "Temp" / "proof" / "freeze.json"
         if freeze_p.is_file():
             try:
                 fdata = json.loads(freeze_p.read_text(encoding="utf-8"))
                 if "console_log" in fdata and fdata["console_log"]:
                     c_p = Path(fdata["console_log"])
-                    resolved_console_log = c_p if c_p.is_absolute() else shared_root / c_p
+                    resolved_console_log = c_p if c_p.is_absolute() else live_root / c_p
             except Exception:
                 pass
 
@@ -456,6 +467,7 @@ def make_context(
         since=since_ts,
         since_iso=since_iso,
         shared_root=shared_root,
+        fixture_root=fixture_root,
         machine_facts=machine_facts or {},
         console_log=resolved_console_log,
         console_logs=resolved_console_logs,
