@@ -234,6 +234,13 @@ zethus_add_test(swiglu_acc_test
     SOURCES backends/swiglu_acc_test.cpp
     LIBS zethus_backend_kit)
 
+# FLASH_ATTN on the host (ABI 1.17: heads of 128 and of 64): the descriptor rules for both widths, the geometry they bind, the shared geometry check's
+# strictness (64 only where a runner asks for it), the value scratch, and the host reference held to an exact double-precision softmax over ragged
+# shapes, a wider row stride and a peaked softmax, with a mutation check on the scale. CPU only, no plugin, no lease.
+zethus_add_test(flash_attn_test
+    SOURCES backends/flash_attn_test.cpp
+    LIBS zethus_backend_kit)
+
 # VSA_SELECT (ABI 1.13), the tile selection of FastH3 Omni's VSA attention as one operation over the float32 tile scores: the descriptor rules, the
 # buffer list, and the host reference held to the definition of the header written again as a different algorithm (counting the tiles that beat each
 # one where the reference sorts), over scores with ties, NaNs, infinities and zeros of both signs and over tables of every shape the layouts and the

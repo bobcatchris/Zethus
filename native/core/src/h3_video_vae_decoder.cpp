@@ -5,12 +5,14 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <exception>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -366,8 +368,11 @@ struct VideoVaeDecoder::Impl {
       case DecoderOptions::AttentionMode::Flash: return Attention::Flash;
       case DecoderOptions::AttentionMode::Auto: break;
     }
-    return act == DType::BF16 && dims.head_dim == 128 ? Attention::Flash : Attention::Dense;
+    return flash_available ? Attention::Flash : Attention::Dense;
   }
+
+  // Whether the backend runs the fused attention on this decoder's heads and activation type (decided once, at create: Auto takes it when it can).
+  bool flash_available{false};
 
   std::uint64_t row_bytes() const noexcept { return static_cast<std::uint64_t>(dims.hidden) * dtype_size(act); }
 
@@ -572,7 +577,29 @@ Result<VideoVaeDecoder> VideoVaeDecoder::create(host::Context& context, const Va
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::InvalidArgument, "H3 video VAE: the activation type is float32 or bfloat16");
   }
+  // The block's linear: W8A16 unless asked (see DecoderOptions::Linear). The VAE's layers all have a bias, which a W8A8 layer carries only where the block is
+  // told so, and BlockOptions' own Auto would otherwise take W8A8 wherever the backend can.
+  {
+    DecoderOptions::Linear linear = options.linear;
+    if (const char* text = std::getenv("ZETHUS_VAE_LINEAR"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "w8a8") linear = DecoderOptions::Linear::W8A8;
+      if (named == "w8a16") linear = DecoderOptions::Linear::W8A16;
+    }
+    if (options.block.int8_linear == BlockOptions::Int8Linear::Auto) {
+      options.block.int8_linear = linear == DecoderOptions::Linear::W8A8 ? BlockOptions::Int8Linear::W8A8 : BlockOptions::Int8Linear::W8A16;
+    }
+    if (options.block.int8_linear == BlockOptions::Int8Linear::W8A8) options.block.int8_bias = true;
+  }
+  // The attention, unless a diagnostic run names one (ZETHUS_VAE_ATTENTION: dense, flash or auto): for timing the two next to each other on the card.
+  if (const char* text = std::getenv("ZETHUS_VAE_ATTENTION"); text != nullptr) {
+    const std::string_view named(text);
+    if (named == "dense") options.attention = DecoderOptions::AttentionMode::Dense;
+    if (named == "flash") options.attention = DecoderOptions::AttentionMode::Flash;
+    if (named == "auto") options.attention = DecoderOptions::AttentionMode::Auto;
+  }
   std::unique_ptr<Impl> impl = std::make_unique<Impl>(context, dims, activation, file, std::move(options));
+  impl->flash_available = activation == DType::BF16 && H3Block::flash_supported(context, dims.head_dim);
   Result<VaeEdgeWeights> edges = read_edge_weights(file, dims);
   if (!edges) return std::move(edges).take_error();
   impl->edges = std::move(edges).value();
@@ -602,6 +629,14 @@ Result<VideoVaeDecoder> VideoVaeDecoder::create(host::Context& context, const Va
 
 const DecodeTimings& VideoVaeDecoder::timings() const noexcept { return impl_->timings; }
 void VideoVaeDecoder::reset_timings() noexcept { impl_->timings = DecodeTimings{}; }
+
+VideoVaeDecoder::Effective VideoVaeDecoder::effective() const noexcept {
+  Effective e;
+  e.activation = impl_->act;
+  e.linear = impl_->options.block.int8_linear == BlockOptions::Int8Linear::W8A8 ? DecoderOptions::Linear::W8A8 : DecoderOptions::Linear::W8A16;
+  e.attention = impl_->attention() == Attention::Flash ? DecoderOptions::AttentionMode::Flash : DecoderOptions::AttentionMode::Dense;
+  return e;
+}
 
 Result<Pixels> VideoVaeDecoder::decode_window(std::span<const float> latents, std::uint32_t frames, std::uint32_t rows, std::uint32_t cols,
                                               const std::function<bool()>* cancel) {

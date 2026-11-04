@@ -41,7 +41,7 @@ struct LinearDevice {
   std::uint32_t in{0};
   std::uint32_t group{0};            // ConvRot group size; 0: the layer takes its input as it is
   // A W8A8 layer (ABI 1.9, StageOps::upload_int8_layer): `weight` then holds the int8 rows as the checkpoint stores them (already rotated by
-  // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has no bias and a group of 256, and is applied by
+  // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has a group of 256 and a bias only where int8_bias_allowed says so, and is applied by
   // int8_product instead of the GEMM of the activation type.
   std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
   bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
@@ -378,6 +378,9 @@ class StageOps {
   // scratch cannot be allocated.
   enum class Int8Support : std::uint8_t { Unknown, Yes, No };
   Int8Support int8_support{Int8Support::Unknown};
+  // Whether a W8A8 layer may carry a bias (BlockOptions::int8_bias): the bias is added to the dequantized rows after DEQUANT_ACC. Off, such a layer is refused
+  // as Unsupported and runs W8A16, which is what every block did before the video VAE's (all biased) layers.
+  bool int8_bias_allowed{false};
   std::string int8_gemm;  // the implementation the probe found for I8 x I8 -> I32 (empty: the backend's first that fits)
   Status probe_int8();
   // The rows a product is split into: the int32 sums of one chunk are what `acc` holds, so a chunk of few rows keeps them in the GPU's cache

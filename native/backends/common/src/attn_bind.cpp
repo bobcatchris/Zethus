@@ -16,6 +16,7 @@ AttnGeometry attn_geometry_of(const OpProblem& p) {
   g.index_query_stride = p.attention.index_query_stride;
   g.scale_log2e = p.scalar;
   g.head_group = p.attention.head_group > 0 ? static_cast<std::int32_t>(p.attention.head_group) : 1;
+  g.head_dim = p.head_dim;  // validated: 128, or 64 for the dense forward
   return g;
 }
 

@@ -1,5 +1,6 @@
 // The attention kernels of the CUDA plugin, on the matrix cores, bf16, heads of 128: FLASH_ATTN of ABI 1.4 (dense softmax attention; the first
-// kernel in this file) and VEDA_SPARSE_ATTN (block-sparse attention over a selection table; the second, at the end of the file, with its own comment).
+// kernel in this file) and VEDA_SPARSE_ATTN (block-sparse attention over a selection table; the last, at the end of the file, with its own comment).
+// Between them, FLASH_ATTN for heads of 64 (ABI 1.17): the first kernel's arithmetic over half the channels, as its own kernel with its own comment.
 //
 // PROVENANCE. The HIP plugin carries its own flash forward (flash_rdna3.hip, written for RDNA3's WMMA); this file is written from the
 // ABI's definition for NVIDIA's mma.sync, as separate code on purpose (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md: HIP and CUDA are two
@@ -327,6 +328,247 @@ extern "C" __global__ __launch_bounds__(kThreads, 1) void zethus_flash_fwd_bf16(
   const int row1 = row0 + 8;
 #pragma unroll
   for (int t = 0; t < 16; ++t) {
+    const int channel = t * 8 + 2 * quad;
+    if (row0 < query_rows) {
+      const uint32_t packed = round_bf16(__fdiv_rn(output[t][0], row_sum[0])) | (round_bf16(__fdiv_rn(output[t][1], row_sum[0])) << 16);
+      *reinterpret_cast<uint32_t*>(out_base + static_cast<int64_t>(row0) * row_stride + channel) = packed;
+    }
+    if (row1 < query_rows) {
+      const uint32_t packed = round_bf16(__fdiv_rn(output[t][2], row_sum[1])) | (round_bf16(__fdiv_rn(output[t][3], row_sum[1])) << 16);
+      *reinterpret_cast<uint32_t*>(out_base + static_cast<int64_t>(row1) * row_stride + channel) = packed;
+    }
+  }
+}
+
+// ===================================================================================================================== FLASH_ATTN, heads of 64
+//
+// The dense flash forward for heads of 64 channels (ABI 1.17: the video VAE's, 32 heads of 64): the kernel above with the channel count halved and
+// nothing else changed in its arithmetic. It is a separate body, not a template instantiated for both widths, so that the 128-wide kernel the product's
+// DiT runs stays exactly the code it was; the two share the PTX wrappers above and every rule of the comment at the top of the file, and differ in:
+//   * a row of Q, K or V is 128 bytes (8 pieces of 16), a K or V tile 8 KiB, the dynamic shared memory 32 KiB (below the 48 KiB a launch takes as it is);
+//   * Q is held as 4 A-fragment steps of 16 channels (not 8), S = Q K^T is a chain of 4 mma steps per 8-key tile (not 8), the output is 8 tiles of 8
+//     channels (not 16), and P V is 4 steps of 16 keys over 4 pairs of those tiles (not 8);
+//   * the shared tiles are swizzled with the same XOR (piece ^ (row & 7)) on pieces 0..7, which is conflict free for ldmatrix on rows of 128 bytes too
+//     (eight consecutive rows alias on the same 32 banks and the XOR puts their pieces on eight different 4-bank groups);
+//   * the scale the caller passes is LOG2E / sqrt(64), and the element (row r, head h, channel d) of q, k, v and out is at r * row_stride + h * 64 + d.
+namespace {
+
+constexpr int kRowBytes64 = 64 * 2;                           // 128: one key or query row of one head
+constexpr int kTileBytes64 = kKeyBlock * kRowBytes64;         // 8 KiB: a K or a V tile
+constexpr int kSharedBytes64 = 4 * kTileBytes64;              // K and V, double buffered: 32 KiB
+static_assert(kSharedBytes64 == 32768, "zethus_attn_cuda.cpp launches the 64-wide kernel with 32 KiB of dynamic shared memory");
+static_assert(kQueryTile * kRowBytes64 <= kSharedBytes64, "the query tile is staged in the K and V buffers");
+
+// The byte offset of 16-byte piece `piece` (0..7) of tile row `row`, swizzled.
+__device__ __forceinline__ uint32_t tile_offset_64(uint32_t row, uint32_t piece) { return row * kRowBytes64 + ((piece ^ (row & 7u)) << 4); }
+
+// Copies the 64 key rows starting at `first_key` of one head into a shared tile. A thread moves two 16-byte pieces; eight consecutive threads move one
+// row, so the global reads are whole 128-byte segments.
+__device__ __forceinline__ void load_key_tile_64(uint32_t tile, const uint16_t* base, int64_t stride, int first_key, int key_rows) {
+  const int thread = threadIdx.x;
+#pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    const int id = thread + i * kThreads;
+    const int row = id >> 3;
+    const int piece = id & 7;
+    const int key = first_key + row;
+    const bool valid = key < key_rows;
+    const uint16_t* source = base + (valid ? static_cast<int64_t>(key) * stride : 0) + piece * 8;
+    copy_piece_async(tile + tile_offset_64(row, piece), source, valid);
+  }
+}
+
+}  // namespace
+
+// Grid (ceil(query_rows / 128), heads, batch); 256 threads; kSharedBytes64 of dynamic shared memory. The arguments are zethus_flash_fwd_bf16's.
+//   scale    LOG2E / sqrt(64), float32
+extern "C" __global__ __launch_bounds__(kThreads, 1) void zethus_flash_fwd_d64_bf16(
+    const uint16_t* __restrict__ q, const uint16_t* __restrict__ k, const uint16_t* __restrict__ v, uint16_t* __restrict__ out, int query_rows,
+    int key_rows, int64_t row_stride, int64_t query_batch_stride, int64_t key_batch_stride, float scale) {
+  extern __shared__ __align__(128) unsigned char shared[];
+  const uint32_t shared_base = shared_address(shared);
+  const int warp = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int group = lane >> 2;  // the row this lane holds in an accumulator (and group + 8)
+  const int quad = lane & 3;    // which pair of columns
+  const int head = blockIdx.y;
+  const int sequence = blockIdx.z;
+  const int query_first = blockIdx.x * kQueryTile;
+
+  const int64_t head_offset = static_cast<int64_t>(head) * 64;
+  const uint16_t* q_base = q + sequence * query_batch_stride + head_offset;
+  const uint16_t* k_base = k + sequence * key_batch_stride + head_offset;
+  const uint16_t* v_base = v + sequence * key_batch_stride + head_offset;
+  uint16_t* out_base = out + sequence * query_batch_stride + head_offset;
+
+  // ---- Q: the block's 128 rows through shared memory into the A fragments of every warp (the K buffers are free until the first key block)
+  {
+    for (int i = 0; i < 4; ++i) {
+      const int id = threadIdx.x + i * kThreads;
+      const int row = id >> 3;
+      const int piece = id & 7;
+      const int query = query_first + row;
+      const bool valid = query < query_rows;
+      const uint16_t* source = q_base + (valid ? static_cast<int64_t>(query) * row_stride : 0) + piece * 8;
+      copy_piece_async(shared_base + tile_offset_64(row, piece), source, valid);
+    }
+    copy_commit();
+    copy_wait<0>();
+    __syncthreads();
+  }
+  uint32_t q_fragment[4][4];
+  {
+    // A fragment of 16 rows x 16 channels: matrices (rows 0-7, first 8 channels), (rows 8-15, first 8), (rows 0-7, last 8), (rows 8-15, last 8)
+    const int matrix = lane >> 3;
+    const uint32_t row = static_cast<uint32_t>(warp * 16 + (lane & 7) + 8 * (matrix & 1));
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+      const uint32_t piece = static_cast<uint32_t>(2 * step + (matrix >> 1));
+      load_matrices(q_fragment[step], shared_base + tile_offset_64(row, piece));
+    }
+  }
+  __syncthreads();  // every warp has its Q: the buffers are free for K and V
+
+  const int key_blocks = (key_rows + kKeyBlock - 1) / kKeyBlock;
+  // Buffer b: K at b * 2 tiles, V one tile after.
+  const auto k_tile = [&](int buffer) { return shared_base + static_cast<uint32_t>(buffer) * 2u * kTileBytes64; };
+  const auto v_tile = [&](int buffer) { return shared_base + static_cast<uint32_t>(buffer) * 2u * kTileBytes64 + kTileBytes64; };
+
+  load_key_tile_64(k_tile(0), k_base, row_stride, 0, key_rows);
+  load_key_tile_64(v_tile(0), v_base, row_stride, 0, key_rows);
+  copy_commit();
+
+  float output[8][4];
+#pragma unroll
+  for (int t = 0; t < 8; ++t) {
+    output[t][0] = output[t][1] = output[t][2] = output[t][3] = 0.0f;
+  }
+  float row_max[2] = {-INFINITY, -INFINITY};  // raw dot-product domain, rows `group` and `group + 8`
+  float row_sum[2] = {0.0f, 0.0f};            // this lane's share of the row's sum (the four lanes of a quad are added at the end)
+
+  // The lane's ldmatrix row addresses. K (not transposed): matrix m of an x4 is (keys +8 * (m >> 1), channel piece +(m & 1)). V (transposed):
+  // matrix m is (keys +8 * (m & 1), channel piece +(m >> 1)).
+  const int matrix = lane >> 3;
+  const uint32_t k_row = static_cast<uint32_t>((lane & 7) + 8 * (matrix >> 1));
+  const uint32_t k_piece = static_cast<uint32_t>(matrix & 1);
+  const uint32_t v_row = static_cast<uint32_t>((lane & 7) + 8 * (matrix & 1));
+  const uint32_t v_piece = static_cast<uint32_t>(matrix >> 1);
+
+  for (int block = 0; block < key_blocks; ++block) {
+    copy_wait<0>();    // this block's K and V have arrived (the only group in flight)
+    __syncthreads();   // visible to every warp; and every warp is done with the buffer the next block is about to overwrite
+    if (block + 1 < key_blocks) {
+      load_key_tile_64(k_tile((block + 1) & 1), k_base, row_stride, (block + 1) * kKeyBlock, key_rows);
+      load_key_tile_64(v_tile((block + 1) & 1), v_base, row_stride, (block + 1) * kKeyBlock, key_rows);
+    }
+    copy_commit();  // an empty group on the last block keeps copy_wait<0> uniform
+
+    const uint32_t k_smem = k_tile(block & 1);
+    const uint32_t v_smem = v_tile(block & 1);
+
+    // ---- S = Q K^T: 8 tiles of 8 keys, 64 channels in 4 steps of 16
+    float s[8][4];
+#pragma unroll
+    for (int t = 0; t < 8; ++t) s[t][0] = s[t][1] = s[t][2] = s[t][3] = 0.0f;
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+#pragma unroll
+      for (int pair = 0; pair < 4; ++pair) {
+        uint32_t b[4];
+        load_matrices(b, k_smem + tile_offset_64(static_cast<uint32_t>(pair * 16) + k_row, static_cast<uint32_t>(2 * step) + k_piece));
+        multiply_accumulate(s[2 * pair], q_fragment[step], b[0], b[1]);
+        multiply_accumulate(s[2 * pair + 1], q_fragment[step], b[2], b[3]);
+      }
+    }
+
+    // ---- the keys past the end of the sequence are -infinity (only the last block can have any)
+    const int key_first = block * kKeyBlock;
+    if (key_first + kKeyBlock > key_rows) {
+#pragma unroll
+      for (int t = 0; t < 8; ++t) {
+        const int key = key_first + t * 8 + 2 * quad;
+        if (key >= key_rows) {
+          s[t][0] = -INFINITY;
+          s[t][2] = -INFINITY;
+        }
+        if (key + 1 >= key_rows) {
+          s[t][1] = -INFINITY;
+          s[t][3] = -INFINITY;
+        }
+      }
+    }
+
+    // ---- online softmax. Rows: 0 is `group` (s[t][0], s[t][1]), 1 is `group + 8` (s[t][2], s[t][3]).
+    float block_max[2] = {s[0][0], s[0][2]};
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      block_max[0] = fmaxf(block_max[0], fmaxf(s[t][0], s[t][1]));
+      block_max[1] = fmaxf(block_max[1], fmaxf(s[t][2], s[t][3]));
+    }
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      block_max[r] = fmaxf(block_max[r], __shfl_xor_sync(kFullWarp, block_max[r], 1));
+      block_max[r] = fmaxf(block_max[r], __shfl_xor_sync(kFullWarp, block_max[r], 2));
+    }
+    float alpha[2];
+    float shift[2];  // scale * (the new maximum): subtracted from scale * s inside the fused multiply-add
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const float new_max = fmaxf(row_max[r], block_max[r]);
+      // A row whose keys so far are all masked has a maximum of -infinity; its factors are 1 and its probabilities 0, never NaN.
+      const bool finite = new_max != -INFINITY;
+      alpha[r] = finite ? exp2_approx(__fmul_rn(row_max[r] - new_max, scale)) : 1.0f;
+      shift[r] = finite ? __fmul_rn(new_max, scale) : 0.0f;
+      row_max[r] = new_max;
+    }
+
+    uint32_t p_fragment[4][4];  // the probabilities as the A fragments of the four 16-key steps of the second product
+    float block_sum[2] = {0.0f, 0.0f};
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      const float p0 = exp2_approx(__fmaf_rn(s[t][0], scale, -shift[0]));
+      const float p1 = exp2_approx(__fmaf_rn(s[t][1], scale, -shift[0]));
+      const float p2 = exp2_approx(__fmaf_rn(s[t][2], scale, -shift[1]));
+      const float p3 = exp2_approx(__fmaf_rn(s[t][3], scale, -shift[1]));
+      block_sum[0] += p0 + p1;
+      block_sum[1] += p2 + p3;
+      // Two adjacent 8-key tiles are the A fragment of one 16-key step: registers (row, first 8 keys), (row + 8, first 8), (row, last 8), (row + 8, last 8).
+      p_fragment[t >> 1][(t & 1) * 2 + 0] = pack_bf16(p0, p1);
+      p_fragment[t >> 1][(t & 1) * 2 + 1] = pack_bf16(p2, p3);
+    }
+    row_sum[0] = __fmaf_rn(row_sum[0], alpha[0], block_sum[0]);
+    row_sum[1] = __fmaf_rn(row_sum[1], alpha[1], block_sum[1]);
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      output[t][0] = __fmul_rn(output[t][0], alpha[0]);
+      output[t][1] = __fmul_rn(output[t][1], alpha[0]);
+      output[t][2] = __fmul_rn(output[t][2], alpha[1]);
+      output[t][3] = __fmul_rn(output[t][3], alpha[1]);
+    }
+
+    // ---- O += P V: four steps of 16 keys; 8 tiles of 8 channels, two at a time
+#pragma unroll
+    for (int step = 0; step < 4; ++step) {
+#pragma unroll
+      for (int pair = 0; pair < 4; ++pair) {
+        uint32_t b[4];
+        load_matrices_transposed(b, v_smem + tile_offset_64(static_cast<uint32_t>(step * 16) + v_row, static_cast<uint32_t>(2 * pair) + v_piece));
+        multiply_accumulate(output[2 * pair], p_fragment[step], b[0], b[1]);
+        multiply_accumulate(output[2 * pair + 1], p_fragment[step], b[2], b[3]);
+      }
+    }
+  }
+
+  // ---- epilogue: the row sums of the four lanes of a quad are one row's; out = O / l, rounded once
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    row_sum[r] += __shfl_xor_sync(kFullWarp, row_sum[r], 1);
+    row_sum[r] += __shfl_xor_sync(kFullWarp, row_sum[r], 2);
+  }
+  const int row0 = query_first + warp * 16 + group;
+  const int row1 = row0 + 8;
+#pragma unroll
+  for (int t = 0; t < 8; ++t) {
     const int channel = t * 8 + 2 * quad;
     if (row0 < query_rows) {
       const uint32_t packed = round_bf16(__fdiv_rn(output[t][0], row_sum[0])) | (round_bf16(__fdiv_rn(output[t][1], row_sum[0])) << 16);

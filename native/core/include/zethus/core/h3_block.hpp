@@ -209,7 +209,7 @@ class AttentionProvider {
 
 enum class Attention : std::uint8_t {
   Dense,     // scores, softmax and values as separate operations: any activation type, the float32 reference
-  Flash,     // the fused FLASH_ATTN operation: bfloat16 activations only
+  Flash,     // the fused FLASH_ATTN operation: bfloat16 activations only, heads of 128 channels (64 on a backend that has them: flash_supported)
   Provided,  // BlockInputs::provider decides (what it needs of the activation type is its own to check)
 };
 
@@ -260,6 +260,11 @@ class H3Block {
 
   const BlockDims& dims() const noexcept;
   DType activation() const noexcept;
+
+  // Whether the backend behind `context` runs the fused attention (Attention::Flash: FLASH_ATTN on bfloat16) for heads of `head_dim` channels: the
+  // DiT's are 128, the video VAE's 64 (ABI 1.17). Asked of the plugin by descriptor: no buffer, no device work. A block of another activation type
+  // never runs Flash whatever this says; the caller asks for the type it will use.
+  static bool flash_supported(const host::Context& context, std::uint32_t head_dim);
 
   // Replaces the weights of this block with another block's, in place: the device buffers are the ones create made, so a forward
   // streams its fifty blocks through one set of buffers and one set of scratch. Same checks as create (shapes, storage, whether a

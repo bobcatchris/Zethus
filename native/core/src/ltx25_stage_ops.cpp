@@ -1214,7 +1214,12 @@ Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear
                                                   static_cast<unsigned long long>(elements), w.out_features));
   }
   if (!w.bias.empty()) {
-    return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none", what.c_str()));
+    if (!int8_bias_allowed) {
+      return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none unless the block was made to add it (BlockOptions::int8_bias)", what.c_str()));
+    }
+    if (w.bias.size() != w.out_features) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(), static_cast<unsigned long long>(w.bias.size()), w.out_features));
+    }
   }
   if (w.rotation_group != 256) {
     return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
@@ -1242,6 +1247,7 @@ Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const 
   LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
   device.wscale.emplace(std::move(scales).value());
   device.int8 = true;
+  if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
   return device;
 }
 
@@ -1258,13 +1264,24 @@ Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what
     e.message = what + ": " + e.message;
     return e;
   };
+  if (w.bias.empty() == device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
   if (Status s = ctx->upload(device.weight, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
   if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
   return {};
 }
 
 Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, const std::string& what) {
   if (!like.int8 || !like.wscale) return make_error(Errc::Internal, what + ": allocate_int8_like was asked for the shape of a layer that is not a W8A8 layer");
+  if (like.bias) return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it has no standby set to stream ahead into");
   const auto fail = [&what](Error e) {
     e.message = what + ": " + e.message;
     return e;
@@ -1282,6 +1299,9 @@ Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, cons
 Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                          std::uint32_t want_in, std::uint64_t after_mark) {
   if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
   if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
                                                   w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
@@ -1328,6 +1348,14 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
                               {dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes}});
         !s.ok()) {
       return s;
+    }
+    if (layer.bias) {
+      // The layer's bias (the slice of this part's rows) joins the dequantized rows in place: a second rounding in a narrow type, where the
+      // fused dequantization has one. A layer without a bias skips this, and the DiT's layers have none.
+      const BufferRef rows_out{dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes};
+      zethus_op_desc add = op_desc(ZETHUS_OP_BIAS_ADD, dst_type, n, part_rows);
+      add.aux_dtype = code(kAux);
+      if (Status s = run_op(add, {rows_out, rows_out, {&*layer.bias, part_row0 * kAuxBytes}}); !s.ok()) return s;
     }
   }
   return {};
@@ -1419,6 +1447,7 @@ Status StageOps::probe_convert_rows() {
 
 Status StageOps::int8_swiglu(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t ffn, const BufferRef& dst) {
   if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_swiglu was asked of a layer that is not a W8A8 layer");
+  if (layer.bias) return make_error(Errc::Internal, "int8_swiglu was asked of a layer with a bias: SWIGLU_ACC has none to add before the activation");
   if (!acc || !acc2 || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the two int32 sums, the row scales) does not exist");
   if (layer.out != 2 * ffn) {
     return make_error(Errc::Internal, strf("int8_swiglu: a layer of %u rows is not a gate and a value half of %llu", layer.out,

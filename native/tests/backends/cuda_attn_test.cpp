@@ -1,5 +1,6 @@
-// FLASH_ATTN and VEDA_SPARSE_ATTN (ABI 1.4) of the CUDA plugin: zethus_flash_fwd_bf16 and zethus_veda_fwd_bf16 in zethus_attn_kernels.cu, launched by
-// zethus_attn_cuda.cpp, driven through the C ABI the way the core drives it (a descriptor, the buffers in the ABI's order, the output read back).
+// FLASH_ATTN and VEDA_SPARSE_ATTN (ABI 1.4) of the CUDA plugin: zethus_flash_fwd_bf16, zethus_flash_fwd_d64_bf16 (heads of 64, ABI 1.17) and
+// zethus_veda_fwd_bf16 in zethus_attn_kernels.cu, launched by zethus_attn_cuda.cpp, driven through the C ABI the way the core drives it (a descriptor,
+// the buffers in the ABI's order, the output read back).
 //
 // What is held, and how hard. The ABI leaves the order of accumulation, the rounding of the probabilities to bf16 before the second product and
 // exp2's last bit to the backend for FLASH_ATTN, so that kernel is NOT bit-identical to anything else; it is held to two independent yardsticks:
@@ -114,7 +115,7 @@ zethus_op_desc flash_desc(const backend::AttnGeometry& g) {
   d.dtype = ZETHUS_DTYPE_BF16;
   d.rows = g.query_rows;
   d.heads = g.heads;
-  d.head_dim = kHeadDim;
+  d.head_dim = g.head_dim;
   d.scalar = static_cast<double>(g.scale_log2e);  // the ABI's double holds a float32 exactly
   d.attn_batch = g.batch;
   d.attn_key_rows = g.key_rows;
@@ -123,15 +124,17 @@ zethus_op_desc flash_desc(const backend::AttnGeometry& g) {
   return d;
 }
 
-backend::AttnGeometry geometry_of(std::int64_t heads, std::int64_t query_rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_pad) {
+backend::AttnGeometry geometry_of(std::int64_t heads, std::int64_t query_rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_pad,
+                                  std::int64_t head_dim = kHeadDim) {
   backend::AttnGeometry g;
   g.heads = heads;
   g.query_rows = query_rows;
   g.query_tiles = (query_rows + backend::kAttnTile - 1) / backend::kAttnTile;
   g.key_rows = key_rows;
   g.batch = batch;
-  g.slot_stride = heads * kHeadDim + row_pad;
-  g.scale_log2e = backend::attn_default_scale_log2e();
+  g.head_dim = head_dim;
+  g.slot_stride = heads * head_dim + row_pad;
+  g.scale_log2e = backend::attn_scale_log2e(head_dim);
   g.head_group = 1;
   return g;
 }
@@ -146,33 +149,35 @@ struct FlashCase {
   float amplitude{1.0f};     // q, k and v are uniform in [-amplitude, amplitude]: 1 is a soft softmax, 4 a sharply peaked one
   std::uint32_t seed{1};
   std::uint64_t offset_bytes{0};  // where in its buffer each of q, k, v and out starts
+  std::int64_t head_dim{kHeadDim};  // 128, or 64 (ABI 1.17)
 };
 
 // Exact softmax attention in double precision for one (sequence, head, query row): the 128 channels of its output row, no bf16 probabilities, no blocking.
 void exact_row(const backend::AttnGeometry& g, const std::vector<std::uint16_t>& q, const std::vector<std::uint16_t>& k, const std::vector<std::uint16_t>& v,
                std::int64_t b, std::int64_t h, std::int64_t i, double* out) {
   const std::int64_t stride = g.slot_stride;
+  const std::int64_t hd = g.head_dim;
   const std::int64_t key_rows = backend::attn_key_rows(g);
   const double scale = static_cast<double>(g.scale_log2e);
-  const std::uint16_t* qrow = q.data() + (b * g.query_rows + i) * stride + h * kHeadDim;
+  const std::uint16_t* qrow = q.data() + (b * g.query_rows + i) * stride + h * hd;
   std::vector<double> score(static_cast<std::size_t>(key_rows));
   double maximum = -INFINITY;
   for (std::int64_t j = 0; j < key_rows; ++j) {
-    const std::uint16_t* krow = k.data() + (b * key_rows + j) * stride + h * kHeadDim;
+    const std::uint16_t* krow = k.data() + (b * key_rows + j) * stride + h * hd;
     double dot = 0.0;
-    for (std::int64_t d = 0; d < kHeadDim; ++d) dot += static_cast<double>(bf16_to_f32(qrow[d])) * static_cast<double>(bf16_to_f32(krow[d]));
+    for (std::int64_t d = 0; d < hd; ++d) dot += static_cast<double>(bf16_to_f32(qrow[d])) * static_cast<double>(bf16_to_f32(krow[d]));
     score[static_cast<std::size_t>(j)] = dot * scale;
     maximum = std::max(maximum, score[static_cast<std::size_t>(j)]);
   }
   double sum = 0.0;
-  std::fill(out, out + kHeadDim, 0.0);
+  std::fill(out, out + hd, 0.0);
   for (std::int64_t j = 0; j < key_rows; ++j) {
     const double p = std::exp2(score[static_cast<std::size_t>(j)] - maximum);
     sum += p;
-    const std::uint16_t* vrow = v.data() + (b * key_rows + j) * stride + h * kHeadDim;
-    for (std::int64_t d = 0; d < kHeadDim; ++d) out[d] += p * static_cast<double>(bf16_to_f32(vrow[d]));
+    const std::uint16_t* vrow = v.data() + (b * key_rows + j) * stride + h * hd;
+    for (std::int64_t d = 0; d < hd; ++d) out[d] += p * static_cast<double>(bf16_to_f32(vrow[d]));
   }
-  for (std::int64_t d = 0; d < kHeadDim; ++d) out[d] /= sum;
+  for (std::int64_t d = 0; d < hd; ++d) out[d] /= sum;
 }
 
 // The whole output, over the layout's own elements. Elements outside the covered channels of a row stay NaN.
@@ -180,13 +185,13 @@ std::vector<float> exact_flash(const backend::AttnGeometry& g, const std::vector
                                const std::vector<std::uint16_t>& v) {
   const backend::AttnExtents e = backend::attn_extents(g);
   std::vector<float> out(static_cast<std::size_t>(e.out), std::nanf(""));
-  std::vector<double> row(static_cast<std::size_t>(kHeadDim));
+  std::vector<double> row(static_cast<std::size_t>(g.head_dim));
   for (std::int64_t b = 0; b < g.batch; ++b) {
     for (std::int64_t h = 0; h < g.heads; ++h) {
       for (std::int64_t i = 0; i < g.query_rows; ++i) {
         exact_row(g, q, k, v, b, h, i, row.data());
-        float* orow = out.data() + (b * g.query_rows + i) * g.slot_stride + h * kHeadDim;
-        for (std::int64_t d = 0; d < kHeadDim; ++d) orow[d] = static_cast<float>(row[static_cast<std::size_t>(d)]);
+        float* orow = out.data() + (b * g.query_rows + i) * g.slot_stride + h * g.head_dim;
+        for (std::int64_t d = 0; d < g.head_dim; ++d) orow[d] = static_cast<float>(row[static_cast<std::size_t>(d)]);
       }
     }
   }
@@ -226,7 +231,7 @@ struct Outcome {
 
 // One call through the ABI, judged against both yardsticks.
 Outcome run_case(host::Context& ctx, const host::Plugin& plugin, const FlashCase& c) {
-  const backend::AttnGeometry g = geometry_of(c.heads, c.query_rows, c.key_rows, c.batch, c.row_pad);
+  const backend::AttnGeometry g = geometry_of(c.heads, c.query_rows, c.key_rows, c.batch, c.row_pad, c.head_dim);
   const backend::AttnExtents e = backend::attn_extents(g);
   Noise noise{c.seed * 2654435761u + 12345u};
   const auto fill = [&](std::uint64_t count) {
@@ -262,7 +267,7 @@ Outcome run_case(host::Context& ctx, const host::Plugin& plugin, const FlashCase
     for (std::int64_t col = 0; col < g.slot_stride; ++col) {
       const std::size_t at = static_cast<std::size_t>(r * g.slot_stride + col);
       if (at >= device.size()) break;
-      if (col >= g.heads * kHeadDim) {
+      if (col >= g.heads * g.head_dim) {
         if (device[at] != 0xA5A5u) ++o.disturbed_gap;
         continue;
       }
@@ -289,9 +294,9 @@ Outcome run_case(host::Context& ctx, const host::Plugin& plugin, const FlashCase
 }
 
 void report_and_check(const FlashCase& c, const Outcome& o) {
-  std::printf("    [flash %-34s] %lld head(s) x %lld q x %lld k x batch %lld, stride +%lld, amplitude %.1f: %zu outputs, vs host rel L2 %.2e (%zu bf16 differ), "
+  std::printf("    [flash d%-3lld %-34s] %lld head(s) x %lld q x %lld k x batch %lld, stride +%lld, amplitude %.1f: %zu outputs, vs host rel L2 %.2e (%zu bf16 differ), "
               "vs exact rel L2 %.2e, max |d| %.2e of peak %.2e, %zu gap elements disturbed, %zu non-finite\n",
-              c.name, static_cast<long long>(c.heads), static_cast<long long>(c.query_rows), static_cast<long long>(c.key_rows),
+              static_cast<long long>(c.head_dim), c.name, static_cast<long long>(c.heads), static_cast<long long>(c.query_rows), static_cast<long long>(c.key_rows),
               static_cast<long long>(c.batch), static_cast<long long>(c.row_pad), static_cast<double>(c.amplitude), o.covered, o.host_rel_l2,
               o.differing_from_host, o.exact_rel_l2, o.max_abs, o.peak, o.disturbed_gap, o.non_finite);
   ZT_CHECK(o.covered > 0);
@@ -341,23 +346,18 @@ ZT_TEST(cuda_attn_device, a_peaked_softmax_survives_the_running_maximum_growing_
   for (const FlashCase& c : cases) report_and_check(c, run_case(ctx, plugin, c));
 }
 
-ZT_TEST(cuda_attn_device, a_long_sequence_agrees_with_exact_softmax_on_rows_sampled_across_it) {
-  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
-  const host::Plugin plugin = cuda_plugin();
-  Result<host::Context> created = plugin.create_context(0);
-  ZT_REQUIRE_OK(created);
-  host::Context& ctx = created.value();
+namespace {
 
-  // The length of a 124-frame FL2VA step (14,884 rows: 233 key blocks, a ragged last tile and a ragged last block): the running sums reach the
-  // thousands in float32 and the maximum has 233 chances to move. The exact answer is too slow to compute for every row, so it is computed for the rows
-  // that matter: the first and last of a tile, the first and last of the sequence, and some in the middle.
-  constexpr std::int64_t kRows = 14884;
-  const backend::AttnGeometry g = geometry_of(2, kRows, kRows, 1, 0);
+// A long sequence against exact softmax on the rows that matter (the exact answer is too slow for every row): the first and last of a tile, the first and last of
+// the sequence, and some in the middle. `sampled` are row numbers below `rows`.
+void check_long_sequence(host::Context& ctx, const host::Plugin& plugin, std::int64_t head_dim, std::int64_t heads, std::int64_t rows, std::span<const std::int64_t> sampled,
+                         float amplitude, std::uint32_t seed, const char* label) {
+  const backend::AttnGeometry g = geometry_of(heads, rows, rows, 1, 0, head_dim);
   const backend::AttnExtents e = backend::attn_extents(g);
-  Noise noise{777001u};
+  Noise noise{seed};
   const auto fill = [&](std::uint64_t count) {
     std::vector<std::uint16_t> v(static_cast<std::size_t>(count));
-    for (std::uint16_t& x : v) x = f32_to_bf16(noise.value(1.5f));
+    for (std::uint16_t& x : v) x = f32_to_bf16(noise.value(amplitude));
     return v;
   };
   const std::vector<std::uint16_t> q = fill(e.q);
@@ -366,18 +366,17 @@ ZT_TEST(cuda_attn_device, a_long_sequence_agrees_with_exact_softmax_on_rows_samp
   const std::vector<std::uint16_t> sentinel(static_cast<std::size_t>(e.out), 0xA5A5u);
   const std::vector<std::uint16_t> device = device_forward(ctx, plugin, g, q, k, v, sentinel, 0);
 
-  const std::int64_t sampled[] = {0, 1, 63, 64, 127, 128, 129, 7000, 14755, 14756, 14883};
   double difference = 0.0;
   double magnitude = 0.0;
   double max_abs = 0.0;
   std::size_t non_finite = 0;
   std::size_t count = 0;
-  std::vector<double> row(static_cast<std::size_t>(kHeadDim));
+  std::vector<double> row(static_cast<std::size_t>(head_dim));
   for (const std::int64_t i : sampled) {
     for (std::int64_t h = 0; h < g.heads; ++h) {
       exact_row(g, q, k, v, 0, h, i, row.data());
-      for (std::int64_t d = 0; d < kHeadDim; ++d) {
-        const float got = bf16_to_f32(device[static_cast<std::size_t>(i * g.slot_stride + h * kHeadDim + d)]);
+      for (std::int64_t d = 0; d < head_dim; ++d) {
+        const float got = bf16_to_f32(device[static_cast<std::size_t>(i * g.slot_stride + h * head_dim + d)]);
         if (!std::isfinite(got)) {
           ++non_finite;
           continue;
@@ -391,11 +390,70 @@ ZT_TEST(cuda_attn_device, a_long_sequence_agrees_with_exact_softmax_on_rows_samp
     }
   }
   const double rel = magnitude > 0.0 ? std::sqrt(difference / magnitude) : 1.0;
-  std::printf("    [flash long] 2 heads x %lld rows, %zu sampled outputs: vs exact rel L2 %.2e, max |d| %.2e, %zu non-finite\n", static_cast<long long>(kRows), count,
-              rel, max_abs, non_finite);
+  std::printf("    [flash long d%lld] %s: %lld heads x %lld rows, %zu sampled outputs: vs exact rel L2 %.2e, max |d| %.2e, %zu non-finite\n", static_cast<long long>(head_dim), label,
+              static_cast<long long>(heads), static_cast<long long>(rows), count, rel, max_abs, non_finite);
   ZT_CHECK_EQ(non_finite, 0u);
   ZT_CHECK(count > 0);
   ZT_CHECK(rel <= kExactRelL2);
+}
+
+}  // namespace
+
+ZT_TEST(cuda_attn_device, a_long_sequence_agrees_with_exact_softmax_on_rows_sampled_across_it) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  // The length of a 124-frame FL2VA step (14,884 rows: 233 key blocks, a ragged last tile and a ragged last block): the running sums reach the
+  // thousands in float32 and the maximum has 233 chances to move.
+  const std::int64_t sampled[] = {0, 1, 63, 64, 127, 128, 129, 7000, 14755, 14756, 14883};
+  check_long_sequence(ctx, plugin, 128, 2, 14884, sampled, 1.5f, 777001u, "a 124-frame FL2VA step");
+}
+
+// ------------------------------------------------------------------------------------------------------------------- heads of 64 (ABI 1.17)
+
+// The video VAE's attention: 32 heads of 64 channels over the 1,797 tokens of one 256 x 256 pixel tile of a seven-latent window (1,792 cells and 5
+// register tokens): 15 query tiles, 29 key blocks, a ragged last tile and a ragged last block. The same two yardsticks as the 128-wide kernel, at the same bounds.
+ZT_TEST(cuda_attn_device, the_dense_forward_on_heads_of_64_agrees_with_the_host_reference_and_with_exact_softmax) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  const FlashCase cases[] = {
+      {"two heads, 256 x 256", 2, 256, 256, 1, 0, 1.0f, 51, 0, 64},
+      {"one head, 1 x 1 (the output is v)", 1, 1, 1, 1, 0, 1.0f, 52, 0, 64},
+      {"one query, 70 keys", 1, 1, 70, 1, 0, 1.0f, 53, 0, 64},
+      {"17 queries, 65 keys (both ragged)", 2, 17, 65, 1, 0, 1.0f, 54, 0, 64},
+      {"130 queries, 63 keys", 1, 130, 63, 1, 0, 1.0f, 55, 0, 64},
+      {"batch 2, 200 queries, 333 keys", 3, 200, 333, 2, 0, 1.0f, 56, 0, 64},
+      {"batch 3, 128 x 64 (no tail at all)", 2, 128, 64, 3, 0, 1.0f, 57, 0, 64},
+      {"the VAE's tile: 4 heads, 1797 x 1797", 4, 1797, 1797, 1, 0, 1.0f, 58, 0, 64},
+      {"amplitude 3, 192 x 512 (the maximum moves)", 2, 192, 512, 1, 0, 3.0f, 59, 0, 64},
+      {"amplitude 5, 130 x 777, batch 2", 2, 130, 777, 2, 0, 5.0f, 60, 0, 64},
+      {"stride + 8", 2, 150, 200, 1, 8, 1.0f, 61, 0, 64},
+      {"stride + 64 (a head's worth), batch 2", 2, 96, 130, 2, 64, 1.0f, 62, 0, 64},
+      {"stride + 2048", 1, 129, 65, 1, 2048, 1.0f, 63, 0, 64},
+      {"every buffer 16 bytes in", 2, 140, 190, 1, 8, 1.0f, 64, 16, 64},
+  };
+  for (const FlashCase& c : cases) report_and_check(c, run_case(ctx, plugin, c));
+}
+
+ZT_TEST(cuda_attn_device, a_long_sequence_on_heads_of_64_agrees_with_exact_softmax_on_rows_sampled_across_it) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const host::Plugin plugin = cuda_plugin();
+  Result<host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  host::Context& ctx = created.value();
+
+  // All 32 heads of the VAE over one tile's 1,797 tokens, and a sequence ten times longer: 233 key blocks to move the maximum over.
+  const std::int64_t tile[] = {0, 1, 63, 64, 127, 128, 129, 900, 1663, 1664, 1796};
+  check_long_sequence(ctx, plugin, 64, 32, 1797, tile, 1.5f, 777002u, "the VAE's tile, all 32 heads");
+  const std::int64_t far[] = {0, 1, 63, 64, 127, 128, 129, 7000, 14755, 14756, 14883};
+  check_long_sequence(ctx, plugin, 64, 2, 14884, far, 1.5f, 777003u, "a 124-frame step's length");
 }
 
 ZT_TEST(cuda_attn_device, a_row_wider_than_its_heads_is_read_and_written_only_where_the_heads_are) {
@@ -664,16 +722,26 @@ ZT_TEST(cuda_attn_bench, the_dense_forward_at_a_124_frame_step) {
   if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   if (std::getenv("ZETHUS_FLASH_BENCH") == nullptr) ZT_SKIP("ZETHUS_FLASH_BENCH is not set: this is a benchmark, not a test");
 
-  const std::int64_t heads = 56;
+  std::int64_t heads = 56;
   std::int64_t rows = 14884;
+  std::int64_t head_dim = kHeadDim;
   if (const char* env = std::getenv("ZETHUS_FLASH_BENCH_ROWS"); env != nullptr && *env != '\0') rows = std::atoll(env);
+  // ZETHUS_FLASH_BENCH_HEAD_DIM=64 times the 64-wide kernel at the VAE's shape (32 heads) unless the heads and rows are asked for as well
+  if (const char* env = std::getenv("ZETHUS_FLASH_BENCH_HEAD_DIM"); env != nullptr && *env != '\0') {
+    head_dim = std::atoll(env);
+    if (head_dim == 64) {
+      heads = 32;
+      if (std::getenv("ZETHUS_FLASH_BENCH_ROWS") == nullptr) rows = 1797;
+    }
+  }
+  if (const char* env = std::getenv("ZETHUS_FLASH_BENCH_HEADS"); env != nullptr && *env != '\0') heads = std::atoll(env);
   ZT_REQUIRE(rows >= 1);
   const host::Plugin plugin = cuda_plugin();
   Result<host::Context> created = plugin.create_context(0);
   ZT_REQUIRE_OK(created);
   host::Context& ctx = created.value();
 
-  const backend::AttnGeometry g = geometry_of(heads, rows, rows, 1, 0);
+  const backend::AttnGeometry g = geometry_of(heads, rows, rows, 1, 0, head_dim);
   const backend::AttnExtents e = backend::attn_extents(g);
   const zethus_op_desc desc = flash_desc(g);
   ZT_REQUIRE_OK(plugin.op_check(desc));
@@ -718,9 +786,9 @@ ZT_TEST(cuda_attn_bench, the_dense_forward_at_a_124_frame_step) {
   const double best = times.front();
   const double median = times[times.size() / 2];
   // Dense attention is two products of rows^2 * head_dim multiply-adds each (QK^T and P V): four operations per (head, query row, key row, channel).
-  const double flops = 4.0 * static_cast<double>(heads) * static_cast<double>(rows) * static_cast<double>(rows) * static_cast<double>(kHeadDim);
-  std::printf("    [flash bench] %lld heads x %lld rows (%.2f TFLOP of dense attention): best %.2f ms = %.1f TFLOP/s, median %.2f ms = %.1f TFLOP/s\n",
-              static_cast<long long>(heads), static_cast<long long>(rows), flops / 1e12, best, flops / (best * 1e-3) / 1e12, median,
+  const double flops = 4.0 * static_cast<double>(heads) * static_cast<double>(rows) * static_cast<double>(rows) * static_cast<double>(head_dim);
+  std::printf("    [flash bench d%lld] %lld heads x %lld rows (%.2f TFLOP of dense attention): best %.2f ms = %.1f TFLOP/s, median %.2f ms = %.1f TFLOP/s\n",
+              static_cast<long long>(head_dim), static_cast<long long>(heads), static_cast<long long>(rows), flops / 1e12, best, flops / (best * 1e-3) / 1e12, median,
               flops / (median * 1e-3) / 1e12);
   ZT_CHECK(best > 0.0);
 }

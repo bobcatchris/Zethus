@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.16.
+ * Zethus backend plugin ABI, version 1.17.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -124,6 +124,12 @@
  *        entry appended to the function table and one bit on describe's flags (ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS), so a host reads
  *        whether a backend counts without making a context. A backend that does not count answers ZETHUS_ERROR_UNSUPPORTED and
  *        writes nothing: a zero is never how it says so. The rules are in the block above the function table.
+ *   1.17 FLASH_ATTN takes heads of 64 channels as well as 128 (the video VAE's: 32 heads of 64): head_dim 64, with the scale
+ *        log2(e) / sqrt(64), and q, k, v and out as [rows, heads, 64] at the row stride. Nothing else about the operation changed (the
+ *        same bf16 products, float32 sums, exp2 and one rounding of the output), and VEDA_SPARSE_ATTN stays on heads of 128. It uses the
+ *        fields it always did, so the descriptor and the function table did not change. A backend that predates 1.17, or one whose
+ *        kernels are written for 128 only, answers UNSUPPORTED to head_dim 64 as it always has (the descriptor is well formed), which a
+ *        host reads as "run the unfused attention", never as a wrong result.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -136,7 +142,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 16u
+#define ZETHUS_ABI_VERSION_MINOR 17u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -494,14 +500,14 @@ typedef struct zethus_gemm_report {
  * attn_index_query_stride, attn_head_group); cols and eps are 0, and so is every 1.2 geometry field. A descriptor whose
  * struct_size ends before the 1.4 fields is rejected for them: a host that does not send the geometry cannot ask for
  * these operations. A backend that predates 1.4 answers Unsupported for both, which the caller reads as "this backend
- * cannot run that graph", never as a wrong result. They are bf16 operations on heads of 128: any other dtype or head_dim
- * is answered with Unsupported (well formed, but not what the kernels are written for), not as an invalid descriptor.
+ * cannot run that graph", never as a wrong result. They are bf16 operations on heads of 128 (FLASH_ATTN also on heads of 64 since 1.17): any
+ * other dtype or head_dim is answered with Unsupported (well formed, but not what the kernels are written for), not as an invalid descriptor.
  *
  * Two things differ from the operations above, and both are the point of them. First, rows of q, k, v and out are not
  * packed: attn_row_stride is the distance, in elements, between two consecutive rows of each of the four (0 means
  * heads * head_dim, which is the dense layout), and otherwise at least heads * head_dim, so a projection that leaves q,
  * k and v side by side in one wider row is read where it lies. A row holds the heads one after the other, 128 elements
- * each: element (row r, head h, channel d) of a tensor is at r * stride + h * 128 + d. Second, `scalar` is not the scale
+ * each (head_dim each, 128 or, for FLASH_ATTN since 1.17, 64): element (row r, head h, channel d) of a tensor is at r * stride + h * head_dim + d. Second, `scalar` is not the scale
  * of the scores but the factor a raw q.k product is multiplied by before the base-2 exponential, log2(e) / sqrt(head_dim)
  * for an ordinary softmax attention (0.12751743082459868 for head_dim 128, which is LOG2E / 128 ** 0.5 as the reference
  * computes it in double); it is finite and above 0, and it is rounded to float32 once. The caller computes it, so that
@@ -512,12 +518,13 @@ typedef struct zethus_gemm_report {
  * caller's to allocate so that the memory is accounted for where the weights and activations are).
  *
  * FLASH_ATTN     Dense attention over whole sequences. rows = Sq (the query rows of one sequence), attn_key_rows = Sk
- *                (its key and value rows), attn_batch = B (the sequences), heads = H, head_dim = 128; all >= 1.
+ *                (its key and value rows), attn_batch = B (the sequences), heads = H, head_dim = 128, or 64 (ABI 1.17; the
+ *                scale is then log2(e) / 8, and the rows of q, k, v and out are H heads of 64); all >= 1.
  *                attn_index_head_stride and attn_index_query_stride are 0 (it has no tables); attn_head_group is as below.
  *                aux_dtype is 0. Buffers: q, k, v, out, vt_scratch.
  *                  q, out       B sequences of Sq rows, sequence b starting at row b * Sq
  *                  k, v         B sequences of Sk rows, sequence b starting at row b * Sk
- *                  vt_scratch   [B, H, 128, Sk rounded up to a multiple of 64], bf16
+ *                  vt_scratch   [B, H, head_dim, Sk rounded up to a multiple of 64], bf16
  *                With s[i, j] = the sum over d of q[i, d] * k[j, d] (bf16 products, float32 sum), m[i] the maximum over j of
  *                scale * s[i, j], and p[i, j] = exp2(scale * s[i, j] - m[i]) / the sum over j of exp2(scale * s[i, j] - m[i]):
  *                  out[i, :] = the sum over j of p[i, j] * v[j, :]            (per sequence and head)

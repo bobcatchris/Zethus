@@ -554,7 +554,7 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     if (Status s = ensure_acc(chunk_rows * product_cols); !s.ok()) return s;
     // SWIGLU_ACC reads the sums of both halves of fc1 at once: the second half's go in a second scratch of the first's size
     const std::optional<LinearDevice>& fc1 = linears[index_of(LinearSlot::Fc1)];
-    if (fused_swiglu && fc1 && fc1->int8) {
+    if (fused_swiglu && fc1 && fc1->int8 && !fc1->bias) {
       if (Status s = ensure_acc2(chunk_rows * F); !s.ok()) return s;
     }
   }
@@ -605,7 +605,7 @@ Status H3Block::Impl::ensure_flash(std::uint32_t tokens) {
   }
   FlashScratch fresh;
   fresh.tokens = tokens;
-  // vt_scratch: [batch, heads, 128, keys rounded up to 64], bfloat16
+  // vt_scratch: [batch, heads, head_dim, keys rounded up to 64], bfloat16
   const std::uint64_t bytes = static_cast<std::uint64_t>(heads) * head_dim * round_up(tokens, 64) * sizeof(std::uint16_t);
   Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(bytes, 16));
   if (!buffer) return std::move(buffer).take_error();
@@ -798,8 +798,8 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
     return make_error(Errc::InvalidArgument, strf("H3 block: the RoPE tables are %s, the block's activations %s", dtype_name(in.rope->activation()),
                                                   dtype_name(act)));
   }
-  if (in.attention == Attention::Flash && (act != DType::BF16 || head_dim != 128)) {
-    return make_error(Errc::Unsupported, "H3 block: the fused attention is a bfloat16 operation on heads of 128 channels");
+  if (in.attention == Attention::Flash && (act != DType::BF16 || (head_dim != 128 && head_dim != 64))) {
+    return make_error(Errc::Unsupported, "H3 block: the fused attention is a bfloat16 operation on heads of 128 channels (or 64, where the backend has them)");
   }
   if (in.attention == Attention::Provided && in.provider == nullptr) {
     return make_error(Errc::InvalidArgument, "H3 block: Attention::Provided needs an attention provider");
@@ -1003,7 +1003,8 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Fc1), *s.n, T);
   if (!input) return stage_error("fc1 rotation", std::move(input).take_error());
-  if (fused_swiglu && !capture && layer(LinearSlot::Fc1).int8) {
+  if (fused_swiglu && !capture && layer(LinearSlot::Fc1).int8 && !layer(LinearSlot::Fc1).bias) {
+    // (A layer with a bias takes the four operations below: SWIGLU_ACC has no place to add it before the activation.)
     // ABI 1.12: the two products' int32 sums and the SwiGLU over them, silu(gate) * value with the gate being the first half of fc1's rows, in
     // one pass that rounds where the four operations below store their results (the capture needs the halves and the activation between them,
     // so a capturing run takes those)
@@ -1315,6 +1316,19 @@ bool H3Block::adaln_skipped() const noexcept { return impl_->adaln_skipped; }
 
 H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 
+bool H3Block::flash_supported(const host::Context& context, std::uint32_t head_dim) {
+  zethus_op_desc d = host::make_op_desc();
+  d.kind = ZETHUS_OP_FLASH_ATTN;
+  d.dtype = static_cast<zethus_dtype>(DType::BF16);
+  d.rows = 16;
+  d.heads = 2;
+  d.head_dim = head_dim;
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = 1;
+  d.attn_key_rows = 16;
+  return context.op_check(d).ok();
+}
+
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                 BlockOptions options, bool with_adaln, bool with_gate) {
   if (activation != DType::F32 && activation != DType::BF16) {
@@ -1333,6 +1347,7 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
   impl->adaln = with_adaln;
   impl->gated = with_gate;
+  impl->int8_bias_allowed = impl->options.int8_bias;
 
   // W8A8 or W8A16 for the int8 layers: the option, else the diagnostic environment variable, else W8A8 where the source and the backend allow
   // it (decided once, here, because the two keep different bytes on the device).

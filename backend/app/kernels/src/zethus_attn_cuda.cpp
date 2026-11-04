@@ -8,7 +8,8 @@
 // One launch, no host synchronisation: the work is enqueued on the context's stream, as every other runner in this plugin does, so a
 // failure of the work itself is reported by the next synchronize or download.
 //
-// WHAT THIS PLUGIN CARRIES. FLASH_ATTN (zethus_flash_fwd_bf16) and VEDA_SPARSE_ATTN (zethus_veda_fwd_bf16). The second is defined by the ABI
+// WHAT THIS PLUGIN CARRIES. FLASH_ATTN (zethus_flash_fwd_bf16 for heads of 128, zethus_flash_fwd_d64_bf16 for heads of 64) and VEDA_SPARSE_ATTN
+// (zethus_veda_fwd_bf16). The second is defined by the ABI
 // bit for bit (the committed Triton kernel's bf16 matrix-core products, one separately rounded float32 scale, exp2, the bf16 probability
 // matrix and the division): a device backend answers with that reference's own bits on the same matrix hardware, or answers Unsupported.
 // The kernel is written to the arithmetic Triton emits for sm_120 (the comment in zethus_attn_kernels.cu lists every rounding point), and
@@ -37,6 +38,9 @@ using backend::AttnTensors;
 constexpr std::uint32_t kFlashThreads = 256;
 constexpr std::int64_t kFlashQueryTile = 128;
 constexpr std::uint32_t kFlashSharedBytes = 65536;
+// The launch contract of zethus_flash_fwd_d64_bf16 (ABI 1.17, heads of 64): the same threads and tiles, rows of half the bytes, so the same two
+// double-buffered 64-key tiles of K and of V take 32 KiB, which is within the 48 KiB a launch takes as it is.
+constexpr std::uint32_t kFlashSharedBytes64 = 32768;
 // The launch contract of zethus_veda_fwd_bf16: the same 8 warps, one block per (query tile, head), two double-buffered 32-key blocks of K and of V
 // (32 KiB).
 constexpr std::uint32_t kVedaThreads = 256;
@@ -123,7 +127,7 @@ class CudaAttentionOpRunner final : public backend::OpRunner {
  private:
   static std::string describe(const backend::OpProblem& p) { return backend::describe_op(p); }
 
-  // The number of buffers the operation takes, and the rules the kernels add to the ABI's (bf16 tensors, int32 tables, heads of 128, a geometry the
+  // The number of buffers the operation takes, and the rules the kernels add to the ABI's (bf16 tensors, int32 tables, heads of 128 (64 for the dense forward), a geometry the
   // launch can address).
   static zethus::Result<std::size_t> plan(const backend::OpProblem& p) {
     if (!backend::op_is_attention(p.kind)) {
@@ -137,12 +141,14 @@ class CudaAttentionOpRunner final : public backend::OpRunner {
       return make_error(Errc::Unsupported, strf("VEDA_SPARSE_ATTN reads I32 selection tables; %s is not one of them (%s)", dtype_name(p.aux_dtype),
                                                 describe(p).c_str()));
     }
-    if (p.head_dim != backend::kAttnHeadDim) {
-      return make_error(Errc::Unsupported, strf("the CUDA attention kernels are written for heads of %lld; head_dim %lld is not (%s)",
-                                                static_cast<long long>(backend::kAttnHeadDim), static_cast<long long>(p.head_dim), describe(p).c_str()));
+    const bool narrow_flash = p.kind == backend::OpKind::FlashAttn && p.head_dim == backend::kAttnFlashNarrowHeadDim;
+    if (p.head_dim != backend::kAttnHeadDim && !narrow_flash) {
+      return make_error(Errc::Unsupported, strf("the CUDA attention kernels are written for heads of %lld%s; head_dim %lld is not (%s)",
+                                                static_cast<long long>(backend::kAttnHeadDim), p.kind == backend::OpKind::FlashAttn ? " or 64" : "",
+                                                static_cast<long long>(p.head_dim), describe(p).c_str()));
     }
     const AttnGeometry geometry = backend::attn_geometry_of(p);
-    if (Status checked = backend::attn_geometry_check(geometry); !checked.ok()) return std::move(checked).take_error();
+    if (Status checked = backend::attn_geometry_check(geometry, p.kind == backend::OpKind::FlashAttn); !checked.ok()) return std::move(checked).take_error();
     const bool veda = p.kind == backend::OpKind::VedaSparseAttn;
     if (Status ranges = veda ? veda_ranges(geometry) : flash_ranges(geometry); !ranges.ok()) return std::move(ranges).take_error();
     return veda ? std::size_t{8} : std::size_t{5};
@@ -175,7 +181,7 @@ class CudaOpRunnerWithAttention final : public backend::OpRunner {
 }  // namespace
 
 Status CudaAttnRunner::flash(CudaContext& ctx, const AttnGeometry& g, const AttnTensors& t, const void* vt_scratch) {
-  if (Status checked = backend::attn_geometry_check(g); !checked.ok()) return checked;
+  if (Status checked = backend::attn_geometry_check(g, /*narrow_heads_ok=*/true); !checked.ok()) return checked;
   if (Status ranges = flash_ranges(g); !ranges.ok()) return ranges;
   if (t.q == nullptr || t.k == nullptr || t.v == nullptr || t.out == nullptr) {
     return make_error(Errc::InvalidArgument, "attention: a tensor pointer is null");
@@ -184,7 +190,11 @@ Status CudaAttnRunner::flash(CudaContext& ctx, const AttnGeometry& g, const Attn
   if (!aligned16(t.q) || !aligned16(t.k) || !aligned16(t.v) || !aligned16(t.out)) {
     return make_error(Errc::Unsupported, "attention: the CUDA flash kernel moves 16-byte pieces, so q, k, v and out must be 16-byte aligned");
   }
-  auto kernel = ctx.kernel(attn_device_images(), "zethus_flash_fwd_bf16");
+  const bool narrow = g.head_dim == backend::kAttnFlashNarrowHeadDim;
+  if (!narrow && g.head_dim != backend::kAttnHeadDim) {
+    return make_error(Errc::Unsupported, strf("attention: the CUDA flash kernels are written for heads of 128 or 64; head_dim %lld is not", static_cast<long long>(g.head_dim)));
+  }
+  auto kernel = ctx.kernel(attn_device_images(), narrow ? "zethus_flash_fwd_d64_bf16" : "zethus_flash_fwd_bf16");
   if (!kernel) return std::move(kernel).take_error();
 
   const std::int64_t key_rows = backend::attn_key_rows(g);
@@ -195,7 +205,7 @@ Status CudaAttnRunner::flash(CudaContext& ctx, const AttnGeometry& g, const Attn
   const std::int64_t query_batch_stride = g.query_rows * row_stride;
   const std::int64_t key_batch_stride = key_rows * row_stride;
   return enqueue(ctx, kernel.value(), query_tiles, static_cast<std::uint32_t>(g.heads), static_cast<std::uint32_t>(g.batch), kFlashThreads,
-                 kFlashSharedBytes, static_cast<const std::uint16_t*>(t.q), static_cast<const std::uint16_t*>(t.k),
+                 narrow ? kFlashSharedBytes64 : kFlashSharedBytes, static_cast<const std::uint16_t*>(t.q), static_cast<const std::uint16_t*>(t.k),
                  static_cast<const std::uint16_t*>(t.v), static_cast<std::uint16_t*>(t.out), query_rows, key_rows_i, row_stride, query_batch_stride,
                  key_batch_stride, g.scale_log2e);
 }

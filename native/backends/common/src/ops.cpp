@@ -316,15 +316,18 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
 Status read_attention_geometry(const zethus_op_desc& d, OpProblem& p) {
   const char* kind_name = op_kind_name(p.kind);
   AttentionGeometry& a = p.attention;
-  if (p.head_dim != kAttnHeadDim) {
-    return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld; head_dim %lld is not something its kernels compute",
-                                              kind_name, static_cast<long long>(kAttnHeadDim), static_cast<long long>(p.head_dim)));
+  // Heads of 128, and for the dense forward heads of 64 too (ABI 1.17): another width is well formed but not what the kernels compute.
+  const bool narrow_flash = p.kind == OpKind::FlashAttn && p.head_dim == kAttnFlashNarrowHeadDim;
+  if (p.head_dim != kAttnHeadDim && !narrow_flash) {
+    return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld%s; head_dim %lld is not something its kernels compute", kind_name,
+                                              static_cast<long long>(kAttnHeadDim), p.kind == OpKind::FlashAttn ? " or 64" : "",
+                                              static_cast<long long>(p.head_dim)));
   }
   if (!(p.scalar > 0.0f)) {
     return invalid(strf("op: %s needs scalar (the factor a raw q.k product is multiplied by, log2(e) / sqrt(head_dim)) above 0 (got %g)",
                         kind_name, static_cast<double>(p.scalar)));
   }
-  const std::int64_t row_elements = p.heads * kAttnHeadDim;
+  const std::int64_t row_elements = p.heads * p.head_dim;
   a.row_stride = d.attn_row_stride == 0 ? row_elements : d.attn_row_stride;
   if (a.row_stride < row_elements) {
     return invalid(strf("op: %s needs attn_row_stride of at least heads * head_dim = %lld (got %lld)", kind_name,

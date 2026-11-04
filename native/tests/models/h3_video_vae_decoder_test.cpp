@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -373,21 +374,49 @@ ZT_TEST(h3_video_vae_decoder, a_window_is_the_float64_decode_with_bfloat16_activ
   Rig rig("vae_dec_b.safetensors", 2);
   const std::vector<float> cells = make_cells(2, 2, 3, 0.4);
   const Pixels want = definition_window(rig.dims, cells, 2, 2, 3);
-  // Auto is the dense attention on heads of 64 channels (the fused operation takes 128)
-  for (const DecoderOptions::AttentionMode mode : {DecoderOptions::AttentionMode::Dense, DecoderOptions::AttentionMode::Auto}) {
+  // Auto is the fused attention on heads of 64 channels where the backend has it (ABI 1.17: the mock does), the dense one elsewhere; both hold the bound
+  std::optional<Pixels> by_mode[3];
+  int at = 0;
+  for (const DecoderOptions::AttentionMode mode :
+       {DecoderOptions::AttentionMode::Dense, DecoderOptions::AttentionMode::Flash, DecoderOptions::AttentionMode::Auto}) {
     DecoderOptions options;
     options.attention = mode;
     VideoVaeDecoder decoder = make_decoder(rig, DType::BF16, options);
+    // what the decoder says it runs: Auto resolved to the fused attention (the mock has it), the others as asked, never Auto itself
+    ZT_CHECK(decoder.effective().attention == (mode == DecoderOptions::AttentionMode::Dense ? DecoderOptions::AttentionMode::Dense : DecoderOptions::AttentionMode::Flash));
+    ZT_CHECK(decoder.effective().activation == DType::BF16);
+    ZT_CHECK(decoder.effective().linear == DecoderOptions::Linear::W8A16);
     Result<Pixels> got = decoder.decode_window(cells, 2, 2, 3);
     ZT_REQUIRE_OK(got);
     const double err = rel_l2_of(got.value(), want);
-    std::printf("  bfloat16 window (%s) rel_l2 %.3e\n", mode == DecoderOptions::AttentionMode::Dense ? "dense" : "auto", err);
+    std::printf("  bfloat16 window (%s) rel_l2 %.3e\n",
+                mode == DecoderOptions::AttentionMode::Dense ? "dense" : (mode == DecoderOptions::AttentionMode::Flash ? "flash" : "auto"), err);
     ZT_CHECK(err < 1.5e-2);
+    by_mode[at++] = std::move(got).value();
+  }
+  // Auto took the fused operation (the same bytes as asking for it), which is not the dense chain's bytes: its probabilities are rounded where the chain's are
+  ZT_CHECK_EQ(rel_l2_of(*by_mode[2], *by_mode[1]), 0.0);
+  ZT_CHECK(rel_l2_of(*by_mode[0], *by_mode[1]) > 0.0);
+}
+
+// The fused operation is a bfloat16 one: a decoder of float32 activations takes the dense attention under Auto and refuses Flash by name.
+ZT_TEST(h3_video_vae_decoder, a_float32_decoder_runs_dense_attention_and_refuses_the_fused_one_by_name) {
+  Rig rig("vae_dec_f32_flash.safetensors", 2);
+  const std::vector<float> cells = make_cells(2, 2, 3, 0.4);
+  const Pixels want = definition_window(rig.dims, cells, 2, 2, 3);
+  {
+    DecoderOptions options;  // Auto
+    VideoVaeDecoder decoder = make_decoder(rig, DType::F32, options);
+    ZT_CHECK(decoder.effective().attention == DecoderOptions::AttentionMode::Dense);  // Auto, resolved: the fused operation is a bfloat16 one
+    ZT_CHECK(decoder.effective().activation == DType::F32);
+    Result<Pixels> got = decoder.decode_window(cells, 2, 2, 3);
+    ZT_REQUIRE_OK(got);
+    ZT_CHECK(rel_l2_of(got.value(), want) < 1e-4);
   }
   DecoderOptions fused;
   fused.attention = DecoderOptions::AttentionMode::Flash;
-  VideoVaeDecoder decoder = make_decoder(rig, DType::BF16, fused);
-  ZT_CHECK_ERR_MSG(decoder.decode_window(cells, 2, 2, 3), Errc::Unsupported, "128 channels");
+  VideoVaeDecoder decoder = make_decoder(rig, DType::F32, fused);
+  ZT_CHECK_ERR_MSG(decoder.decode_window(cells, 2, 2, 3), Errc::Unsupported, "bfloat16");
 }
 
 // With an epsilon far above the variances every norm sees, a norm that does not read it (or reads another) is far from the definition.

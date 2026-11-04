@@ -531,6 +531,19 @@ ZT_TEST(h3_block, refuses_malformed_inputs) {
   ZT_CHECK_OK(block.value().run(inputs(), false));  // still usable after every refusal
 }
 
+// Whether a backend runs the fused attention is asked of it by descriptor, per head width: the DiT's 128, the video VAE's 64 (ABI 1.17), nothing else. The mock
+// does the two (the shared validation), so this holds the question and the widths it names; a backend that answers Unsupported for 64 makes the VAE's Auto
+// attention the dense one (h3_video_vae_decoder_test).
+ZT_TEST(h3_block, the_fused_attention_is_asked_for_by_head_width) {
+  host::Context ctx = mock_context();
+  ZT_CHECK(H3Block::flash_supported(ctx, 128));
+  ZT_CHECK(H3Block::flash_supported(ctx, 64));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 96));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 32));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 256));
+  ZT_CHECK(!H3Block::flash_supported(ctx, 0));
+}
+
 ZT_TEST(h3_block, refuses_what_it_cannot_build) {
   const BlockDims d = small_dims();
   SyntheticWeights weights(d, 18);

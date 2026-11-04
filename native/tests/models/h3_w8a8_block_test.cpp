@@ -106,6 +106,7 @@ class W8A8Weights final : public BlockWeightSource {
     for (std::size_t r = 0; r < st.out; ++r) {
       for (std::size_t c = 0; c < st.in; ++c) w.weight[r * st.in + c] = static_cast<float>(st.q[r * st.in + c]) * st.scale[r];
     }
+    w.bias = biases[index_of(slot)];
     return w;
   }
   Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
@@ -118,6 +119,7 @@ class W8A8Weights final : public BlockWeightSource {
     w.rotation_group = groups[index_of(slot)];
     w.q = st.q;
     w.scale = st.scale;
+    w.bias = biases[index_of(slot)];
     if (edit != nullptr) {
       if (Status s = edit(slot, w); !s.ok()) return std::move(s).take_error();
     }
@@ -125,6 +127,15 @@ class W8A8Weights final : public BlockWeightSource {
   }
   Result<std::vector<float>> vector(VectorSlot slot) override { return base_.vector(slot); }
 
+  // Gives the int8 layers (not AdaLN's, which is SyntheticWeights' own) a bias each, in float32, of values that matter next to the layer's outputs.
+  void add_biases(std::uint64_t seed, double amplitude = 0.6) {
+    Lcg rng(seed * 29 + 3);
+    for (const LinearSlot slot : {LinearSlot::Qkv, LinearSlot::Out, LinearSlot::Fc1, LinearSlot::Fc2, LinearSlot::Gate}) {
+      biases[index_of(slot)] = random_floats(rng, stored_[index_of(slot)].out, amplitude);
+    }
+  }
+
+  std::array<std::vector<float>, kLinearSlotCount> biases{};  // empty: the layer has none (as the DiT's)
   std::array<bool, kLinearSlotCount> offered{{true, true, true, true, true, true}};  // false: Unsupported, a layer stored in a float type
   std::array<std::uint32_t, kLinearSlotCount> groups{{16, 256, 256, 256, 256, 256}};
   Status (*edit)(LinearSlot, ltx25::QuantizedLinear&){nullptr};  // changes what the rows say: damage, another shape, a bias
@@ -222,10 +233,11 @@ class Rig {
   }
 
   Result<H3Block> make(BlockWeightSource& from, Mode mode, bool with_gate = false,
-                       BlockOptions::SwigluAcc swiglu = BlockOptions::SwigluAcc::Auto) {
+                       BlockOptions::SwigluAcc swiglu = BlockOptions::SwigluAcc::Auto, bool int8_bias = false) {
     BlockOptions options;
     options.int8_linear = mode;
     options.swiglu_acc = swiglu;
+    options.int8_bias = int8_bias;
     return H3Block::create(ctx, dims, act, from, options, true, with_gate);
   }
 
@@ -297,6 +309,134 @@ ZT_TEST(h3_w8a8, the_w8a8_block_stays_near_the_float32_block_stage_by_stage_and_
   // and the rows before the first int8 layer are the same arithmetic: the normalised input does not know the mode
   ZT_CHECK(stage_of(got8.value(), "n1") == stage_of(got16.value(), "n1"));
   ZT_CHECK(stage_of(got8.value(), "adaln") == stage_of(got16.value(), "adaln"));
+}
+
+// The video VAE's layers all have a bias, which the DiT's do not. A W8A8 layer carries one only where the block is made to add it (after the
+// dequantization, in a second rounding); without that every biased layer runs W8A16 as it always did.
+ZT_TEST(h3_w8a8, a_w8a8_layer_with_a_bias_adds_it_after_the_dequantization_and_stays_near_the_float32_block) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights biased(d, 41), plain(d, 41);
+  biased.add_biases(5);
+  Rig reference_rig(DType::F32), rig(DType::BF16);
+  Result<H3Block> reference = reference_rig.make(biased, Mode::W8A16);
+  Result<H3Block> w8a16 = rig.make(biased, Mode::W8A16);
+  Result<H3Block> w8a8 = rig.make(biased, Mode::W8A8, false, BlockOptions::SwigluAcc::Auto, /*int8_bias=*/true);
+  Result<H3Block> unbiased = rig.make(plain, Mode::W8A8);
+  ZT_REQUIRE_OK(reference);
+  ZT_REQUIRE_OK(w8a16);
+  ZT_REQUIRE_OK(w8a8);
+  ZT_REQUIRE_OK(unbiased);
+  Result<BlockResult> want = reference_rig.run(reference.value(), reference_rig.seq, true);
+  Result<BlockResult> got16 = rig.run(w8a16.value(), rig.seq, true);
+  Result<BlockResult> got8 = rig.run(w8a8.value(), rig.seq, true);
+  Result<BlockResult> got_plain = rig.run(unbiased.value(), rig.seq, true);
+  ZT_REQUIRE_OK(want);
+  ZT_REQUIRE_OK(got16);
+  ZT_REQUIRE_OK(got8);
+  ZT_REQUIRE_OK(got_plain);
+
+  for (const char* name : {"qkv", "core", "attn_out", "x1", "fc1", "act", "mlp_out", "out"}) {
+    const double rel8 = rel_l2(stage_of(got8.value(), name), stage_of(want.value(), name));
+    const double rel16 = rel_l2(stage_of(got16.value(), name), stage_of(want.value(), name));
+    const double rel_plain = rel_l2(stage_of(got_plain.value(), name), stage_of(want.value(), name));
+    std::printf("  %-9s biased W8A8 rel_l2 %.3e   W8A16 %.3e   W8A8 with the biases dropped %.3e\n", name, rel8, rel16, rel_plain);
+    if (!(rel8 <= 5e-2)) zt::record_failure(__FILE__, __LINE__, strf("biased W8A8 stage %s: rel_l2 %.3e exceeds 5e-2", name, rel8));
+  }
+  // the biases are really added: a block that drops them is far from the float32 one at the first biased product, and this one is not
+  ZT_CHECK(rel_l2(stage_of(got_plain.value(), "qkv"), stage_of(want.value(), "qkv")) > 4.0 * rel_l2(stage_of(got8.value(), "qkv"), stage_of(want.value(), "qkv")));
+  ZT_CHECK(rel_l2(stage_of(got_plain.value(), "fc1"), stage_of(want.value(), "fc1")) > 4.0 * rel_l2(stage_of(got8.value(), "fc1"), stage_of(want.value(), "fc1")));
+  // and the quantization is real: the products are not the W8A16 ones
+  ZT_CHECK(stage_of(got8.value(), "qkv") != stage_of(got16.value(), "qkv"));
+  ZT_CHECK(got8.value().x != got16.value().x);
+
+  // not asked for, a biased layer is what it was: Auto runs it W8A16, bit for bit the W8A16 block's, and forcing W8A8 on it is refused by the bias
+  Result<H3Block> automatic = rig.make(biased, Mode::Auto);
+  ZT_REQUIRE_OK(automatic);
+  ZT_CHECK(rig.x(automatic.value()) == rig.x(w8a16.value()));
+  ZT_CHECK_ERR_MSG(rig.make(biased, Mode::W8A8), Errc::Unsupported, "bias");
+  // asked for with Auto, the layers are W8A8 (the block is the forced one, bit for bit)
+  Result<H3Block> automatic_bias = rig.make(biased, Mode::Auto, false, BlockOptions::SwigluAcc::Auto, true);
+  ZT_REQUIRE_OK(automatic_bias);
+  ZT_CHECK(rig.x(automatic_bias.value()) == rig.x(w8a8.value()));
+}
+
+ZT_TEST(h3_w8a8, a_biased_fc1_takes_the_unfused_swiglu_whatever_the_option_says) {
+  W8A8Weights biased(w8a8_dims(), 43);
+  biased.add_biases(6);
+  Rig rig(DType::BF16);
+  // SWIGLU_ACC has no place to add a bias before the activation: with or without it asked for, the block is the four operations
+  Result<H3Block> fused = rig.make(biased, Mode::W8A8, false, BlockOptions::SwigluAcc::On, true);
+  Result<H3Block> chain = rig.make(biased, Mode::W8A8, false, BlockOptions::SwigluAcc::Off, true);
+  ZT_REQUIRE_OK(fused);
+  ZT_REQUIRE_OK(chain);
+  ZT_CHECK(rig.x(fused.value()) == rig.x(chain.value()));
+  // and without biases the fused operation is still the chain's bits, as before
+  W8A8Weights plain(w8a8_dims(), 43);
+  Result<H3Block> plain_fused = rig.make(plain, Mode::W8A8, false, BlockOptions::SwigluAcc::On, true);
+  Result<H3Block> plain_chain = rig.make(plain, Mode::W8A8, false, BlockOptions::SwigluAcc::Off, true);
+  ZT_REQUIRE_OK(plain_fused);
+  ZT_REQUIRE_OK(plain_chain);
+  ZT_CHECK(rig.x(plain_fused.value()) == rig.x(plain_chain.value()));
+}
+
+ZT_TEST(h3_w8a8, a_reload_of_biased_int8_rows_replaces_them_and_their_biases_in_place_and_a_change_of_bias_is_refused) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights a(d, 45), b(d, 46), plain(d, 47);
+  a.add_biases(7);
+  b.add_biases(8);
+  Rig rig(DType::BF16);
+  const auto fresh = [&](W8A8Weights& from) {
+    Result<H3Block> block = rig.make(from, Mode::W8A8, false, BlockOptions::SwigluAcc::Auto, true);
+    ZT_REQUIRE_OK(block);
+    return rig.x(block.value());
+  };
+  const std::vector<float> out_a = fresh(a), out_b = fresh(b);
+  ZT_CHECK(out_a != out_b);
+
+  Result<H3Block> block = rig.make(a, Mode::W8A8, false, BlockOptions::SwigluAcc::Auto, true);
+  ZT_REQUIRE_OK(block);
+  ZT_CHECK(rig.x(block.value()) == out_a);
+  ZT_REQUIRE_OK(block.value().reload(b));
+  ZT_CHECK(rig.x(block.value()) == out_b);  // b's rows, scales AND biases, nothing of a
+  ZT_REQUIRE_OK(block.value().reload(a));
+  ZT_CHECK(rig.x(block.value()) == out_a);
+  const H3Block::WeightDecodeCounts counts = block.value().weight_decode_counts();
+  ZT_CHECK_EQ(counts.int8_layers, 8u);  // qkv, out, fc1 and fc2, loaded twice by the two reloads; biased layers are int8 layers
+
+  // a layer that lost its biases, or gained one the block's does not have, is refused by the layer's name, and the block goes on
+  {
+    const Status s = block.value().reload(plain);
+    ZT_CHECK(!s.ok());
+    ZT_CHECK(zt::error_text(s).find("has no bias") != std::string::npos);
+    ZT_CHECK(zt::error_text(s).find("attn.qkv_proj") != std::string::npos);
+    ZT_REQUIRE_OK(block.value().reload(b));
+    ZT_CHECK(rig.x(block.value()) == out_b);
+  }
+  {
+    Result<H3Block> unbiased_block = rig.make(plain, Mode::W8A8, false, BlockOptions::SwigluAcc::Auto, true);
+    ZT_REQUIRE_OK(unbiased_block);
+    const Status s = unbiased_block.value().reload(a);
+    ZT_CHECK(!s.ok());
+    ZT_CHECK(zt::error_text(s).find("has a bias") != std::string::npos);
+  }
+  // a bias of the wrong length
+  {
+    W8A8Weights bad(d, 48);
+    bad.add_biases(11);  // every layer has its bias: only fc2's is the wrong length
+    bad.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+      if (slot == LinearSlot::Fc2) {
+        w.bias.assign(w.out_features, 0.25F);
+        w.bias.pop_back();  // one value short
+      }
+      return {};
+    };
+    const Status s = block.value().reload(bad);
+    ZT_CHECK(!s.ok());
+    ZT_CHECK(zt::error_text(s).find("mlp.fc2") != std::string::npos);
+    ZT_CHECK(zt::error_text(s).find("bias values") != std::string::npos);
+    ZT_REQUIRE_OK(block.value().reload(a));
+    ZT_CHECK(rig.x(block.value()) == out_a);
+  }
 }
 
 ZT_TEST(h3_w8a8, the_gate_layer_is_a_w8a8_layer_too) {
@@ -647,10 +787,32 @@ std::vector<float> make_modulation(const BlockDims& d, std::size_t rows, std::ui
 }
 
 // A block as the FastH3 transformer streams it: no AdaLN layer (the modulation comes with each run), no gate.
-Result<H3Block> make_streaming_block(Rig& rig, BlockWeightSource& from, Mode mode) {
+Result<H3Block> make_streaming_block(Rig& rig, BlockWeightSource& from, Mode mode, bool int8_bias = false) {
   BlockOptions options;
   options.int8_linear = mode;
+  options.int8_bias = int8_bias;
   return H3Block::create(rig.ctx, rig.dims, rig.act, from, options, /*with_adaln=*/false, /*with_gate=*/false);
+}
+
+ZT_TEST(h3_w8a8, a_block_of_biased_int8_layers_is_reloaded_in_place_and_does_not_stream_ahead) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights weights(d, 90), next(d, 91);
+  weights.add_biases(9);
+  next.add_biases(10);
+  Rig rig(DType::BF16);
+  Result<H3Block> block = make_streaming_block(rig, weights, Mode::W8A8, /*int8_bias=*/true);
+  ZT_REQUIRE_OK(block);
+  ZT_CHECK_ERR_MSG(block.value().prefetch(next, 0), Errc::Unsupported, "bias");
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_CHECK_OK(block.value().reload(next));  // and the block goes on as it was
+
+  // a block of layers without biases that was made to accept them has standby buffers to stream into, and a biased block offered to it is still refused by
+  // the bias (the standby has nowhere to hold it): the staging is the layer's own check, not only the allocation's
+  W8A8Weights plain(d, 92);
+  Result<H3Block> unbiased = make_streaming_block(rig, plain, Mode::W8A8, /*int8_bias=*/true);
+  ZT_REQUIRE_OK(unbiased);
+  ZT_CHECK_ERR_MSG(unbiased.value().prefetch(next, 0), Errc::Unsupported, "bias");
+  ZT_CHECK(!unbiased.value().has_prefetched());
 }
 
 ZT_TEST(h3_w8a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {

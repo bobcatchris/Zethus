@@ -3,8 +3,9 @@
 // across ALL the passes of a window (layer-major: a window of 480 x 832 pixels is 12 tiles of 1,797 tokens; the 36 blocks are loaded 36 times and
 // run 12 times each, not loaded 432 times), then each pass's tokens go through the final LayerNorm and the head and are unpatchified on the host.
 //
-// This first version is for correctness: the embedder and the head are device GEMMs in the activation type, the final LayerNorm and the unpatchify
-// are host code, and the blocks reload (W8A16: the block's int8 layers carry a bias, which the W8A8 path does not take yet).
+// The embedder and the head are device GEMMs in the activation type, the final LayerNorm and the unpatchify are host code, and the blocks reload per sweep
+// (W8A16 by default, the engine's own linear; W8A8 with the bias added after the int8 product is opt-in: DecoderOptions::linear). The attention is the
+// fused operation on heads of 64 where the backend has it (ABI 1.17) and the dense chain elsewhere.
 #pragma once
 
 #include <cstdint>
@@ -21,9 +22,11 @@ namespace zethus::h3::vae {
 
 struct DecoderOptions {
   BlockOptions block;  // the block's own knobs (the GEMM implementation, the score budget)
-  // The attention of a block. The fused operation (ABI FLASH_ATTN) is a bfloat16 operation on heads of 128 channels, and this decoder's heads are 64 wide,
-  // so the decoder runs the dense attention (any activation type; the scores of a pass are cut into pieces by BlockOptions::score_budget_elements) until the
-  // operation takes 64. Auto is Flash where the block takes it and Dense where it does not; asking for Flash on 64-wide heads is refused by name.
+  // The attention of a block. The fused operation (ABI FLASH_ATTN) is a bfloat16 operation, on heads of 128 channels and, from ABI 1.17, on a backend that
+  // has them, heads of 64 (this decoder's). Dense is any activation type: scores, softmax and values as separate operations, the scores of a pass cut into
+  // pieces by BlockOptions::score_budget_elements. Auto is Flash for bfloat16 activations on a backend that takes the operation at this head width
+  // (H3Block::flash_supported, asked once at create) and Dense otherwise; asking for Flash where the backend does not have it is refused by that backend.
+  // ZETHUS_VAE_ATTENTION ("dense", "flash" or "auto") overrides the option: a diagnostic, to time the two on the card.
   enum class AttentionMode : std::uint8_t { Auto, Dense, Flash };
   AttentionMode attention{AttentionMode::Auto};
   // What the residual streams of the passes of one sweep may take on the device together. A clip's windows are decoded together while they fit (every
@@ -32,6 +35,13 @@ struct DecoderOptions {
   // The most passes (tiles of windows) one sweep holds. A shorter sweep costs one more reload of the 36 blocks (0.2 to 0.3 s), and it lets the helper thread's
   // post-processing of a sweep's windows run beside the card's blocks of the next one instead of after the last of them.
   std::uint32_t max_passes_per_sweep{36};
+  // How the blocks' int8 layers (all of the decoder's) are applied. W8A16, the default, is what the engine's own linear does: the weight is formed in the
+  // activation type and the product is that type's GEMM. W8A8 rotates each activation row and quantizes it to int8, runs an int8 GEMM with exact int32
+  // sums and scales the result back (the layer's bias is added after that, a second rounding): the GEMMs are about three times faster, and the pixels differ
+  // from the W8A16 decode by the activation quantization. It needs bfloat16 activations and a backend with the int8 operations, and stays off until that
+  // difference has been judged on real clips. ZETHUS_VAE_LINEAR ("w8a8" or "w8a16") decides when `block.int8_linear` is left at Auto: a diagnostic knob.
+  enum class Linear : std::uint8_t { W8A16, W8A8 };
+  Linear linear{Linear::W8A16};
 };
 
 struct DecodeTimings {
@@ -71,6 +81,15 @@ class VideoVaeDecoder {
 
   const DecodeTimings& timings() const noexcept;
   void reset_timings() noexcept;
+
+  // What the decoder runs with once the options and the diagnostics in the environment (ZETHUS_VAE_LINEAR, ZETHUS_VAE_ATTENTION) have been applied and
+  // the backend has been asked about the fused attention: never Auto. A tool that reports a decode reports this, not what it asked for.
+  struct Effective {
+    DType activation{DType::Invalid};
+    DecoderOptions::Linear linear{DecoderOptions::Linear::W8A16};
+    DecoderOptions::AttentionMode attention{DecoderOptions::AttentionMode::Dense};  // Dense or Flash
+  };
+  Effective effective() const noexcept;
 
  private:
   struct Impl;

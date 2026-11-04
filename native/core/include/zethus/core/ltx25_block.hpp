@@ -77,11 +77,16 @@ struct BlockOptions {
   // gfx1100 card: the weights stay int8 on the device (a quarter of the bytes of float32, half of bfloat16, so a streamed block moves half
   // the data), the activation is rotated and quantized to int8 by ROTATE_QUANT_INT8, the product is an int8 GEMM with exact int32 sums, and
   // DEQUANT_ACC scales it back to the activation type. Auto takes W8A8 for bfloat16 activations when the source can supply the quantized
-  // rows (BlockWeightSource::linear_quantized), the layer has no bias and a ConvRot group of 256, and the backend has both operations and an
+  // rows (BlockWeightSource::linear_quantized), the layer has no bias (or int8_bias is set) and a ConvRot group of 256, and the backend has both operations and an
   // I8 x I8 -> I32 GEMM (it asks with a probe at create); anything else runs W8A16. W8A8 insists on it (create fails when it cannot). When
   // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
   enum class Int8Linear : std::uint8_t { Auto, W8A16, W8A8 };
   Int8Linear int8_linear{Int8Linear::Auto};
+  // Whether a layer with a bias may run W8A8 (the H3 block's: the LTX block runs its layers as they are): the bias (float32, on the device) is added to the
+  // dequantized rows after DEQUANT_ACC, so the activation type is rounded twice where a W8A16 product rounds once, and fc1 takes the unfused SwiGLU
+  // (SWIGLU_ACC has no place for a bias). Off, a layer with a bias runs W8A16 whatever int8_linear says, as every block did before the video VAE's
+  // layers (all of which have one); the DiT's have none, so this changes nothing for them. A layer with a bias is reloaded in place, never streamed ahead.
+  bool int8_bias{false};
   // GEMM implementation of the int8 products by name; empty tries "hipblas_gemm_ex" and "rocblas_gemm_ex" (the two that run int8 into int32
   // on the card, 104 to 128 and 102 to 123 TOPS at FastH3's shapes) and then the backend's first that fits. When it is empty the
   // environment variable ZETHUS_H3_INT8_GEMM names one.

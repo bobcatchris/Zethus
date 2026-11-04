@@ -12,6 +12,7 @@
 // it checks that no CUDA runtime or cuBLAS module is mapped into the process.
 //
 // The device half of the conformance suite is cuda_gpu_test, which needs a real toolkit and the GPU lease.
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
@@ -164,20 +165,21 @@ ZT_TEST(cuda_ops, the_veda_operations_with_a_shared_descriptor_are_claimed) {
 }
 
 // The attention operations (ABI 1.4). FLASH_ATTN and VEDA_SPARSE_ATTN are the plugin's own kernels (zethus_attn_kernels.cu); a well formed bf16
-// descriptor with heads of 128 is answered OK, and what the kernels are not written for is refused by name and never converted: a row stride that
+// descriptor with heads of 128 (64 for FLASH_ATTN) is answered OK, and what the kernels are not written for is refused by name and never converted: a row stride that
 // is not a multiple of 8 elements (the kernels move 16-byte pieces), a dtype other than bf16, tables that are not int32. The full numerics are in
 // cuda_attn_test.cpp (against the host reference and an exact softmax) and cuda_veda_oracle_test.cpp (VEDA_SPARSE_ATTN against Triton's own cubin),
 // on the device.
 namespace {
 
-zethus_op_desc flash_descriptor(std::int64_t heads, std::int64_t rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_stride) {
+zethus_op_desc flash_descriptor(std::int64_t heads, std::int64_t rows, std::int64_t key_rows, std::int64_t batch, std::int64_t row_stride,
+                                std::int64_t head_dim = 128) {
   zethus_op_desc d = ::zethus::host::make_op_desc();
   d.kind = ZETHUS_OP_FLASH_ATTN;
   d.dtype = static_cast<zethus_dtype>(DType::BF16);
   d.rows = rows;
   d.heads = heads;
-  d.head_dim = 128;
-  d.scalar = 0.12751743082459868;  // LOG2E / sqrt(128)
+  d.head_dim = head_dim;
+  d.scalar = 1.4426950408889634 / std::sqrt(static_cast<double>(head_dim));  // LOG2E / sqrt(head_dim)
   d.attn_batch = batch;
   d.attn_key_rows = key_rows;
   d.attn_row_stride = row_stride;
@@ -218,6 +220,17 @@ ZT_TEST(cuda_ops, the_attention_operations_are_claimed_and_what_their_kernels_ar
   expect_check(f, f16, kUnsupportedStatus, "FLASH_ATTN on float16", "bf16");
   // A grid extent is at most 65535: one block row per head.
   expect_check(f, flash_descriptor(65536, 1, 1, 1, 0), kUnsupportedStatus, "FLASH_ATTN with 65536 heads", "65535");
+  // Heads of 64 (ABI 1.17, the video VAE's): the dense forward takes them on the same terms as heads of 128, and no other width.
+  expect_check(f, flash_descriptor(32, 1797, 1797, 1, 0, 64), kOk, "FLASH_ATTN, 32 heads of 64, the VAE's tile");
+  expect_check(f, flash_descriptor(3, 333, 77, 2, 3 * 64 + 8, 64), kOk, "FLASH_ATTN, heads of 64, a batch, ragged rows, a wider stride");
+  expect_check(f, flash_descriptor(2, 64, 64, 1, 2 * 64 + 4, 64), kUnsupportedStatus, "FLASH_ATTN, heads of 64, a stride of 4 elements past the heads",
+               "multiple of 8");
+  zethus_op_desc narrow_f32 = flash_descriptor(2, 64, 64, 1, 0, 64);
+  narrow_f32.dtype = static_cast<zethus_dtype>(DType::F32);
+  expect_check(f, narrow_f32, kUnsupportedStatus, "FLASH_ATTN, heads of 64, float32", "bf16");
+  for (const std::int64_t width : {std::int64_t{32}, std::int64_t{96}, std::int64_t{256}}) {
+    expect_check(f, flash_descriptor(2, 64, 64, 1, 0, width), kUnsupportedStatus, "FLASH_ATTN with another head width", "128");
+  }
   // The sparse one: claimed over whole tiles, whatever the table's strides and the row's width, and refused by name where the kernel is not written
   // for it.
   expect_check(f, veda_descriptor(2, 2, 0), kOk, "VEDA_SPARSE_ATTN, 2 heads, 2 tiles");
@@ -236,6 +249,11 @@ ZT_TEST(cuda_ops, the_attention_operations_are_claimed_and_what_their_kernels_ar
   veda_i64.aux_dtype = static_cast<zethus_dtype>(DType::I64);
   expect_check(f, veda_i64, kUnsupportedStatus, "VEDA_SPARSE_ATTN with int64 tables", "I32");
   expect_check(f, veda_descriptor(2, 513, 0), kUnsupportedStatus, "VEDA_SPARSE_ATTN over 513 tiles", "512");
+  // The sparse forward is written for heads of 128 and stays so: heads of 64 are the dense forward's alone.
+  zethus_op_desc veda_narrow = veda_descriptor(2, 2, 0);
+  veda_narrow.head_dim = 64;
+  veda_narrow.scalar = 1.4426950408889634 / 8.0;  // LOG2E / sqrt(64)
+  expect_check(f, veda_narrow, kUnsupportedStatus, "VEDA_SPARSE_ATTN with heads of 64", "128");
   expect_no_vendor_module();
 }
 

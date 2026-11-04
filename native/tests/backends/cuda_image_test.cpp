@@ -250,8 +250,9 @@ ZT_TEST(cuda_image_veda, the_image_defines_every_tile_order_kernel_the_runner_la
 
 // ---------------------------------------------------------------------------------------------------------------- the attention image
 // zethus_attn_kernels.cu: the kernels zethus_attn_cuda.cpp launches by name, written out here with no code shared with the runner. FLASH_ATTN's dense
-// forward and VEDA_SPARSE_ATTN's block-sparse forward (proven bit for bit against the cubin Triton emits for this hardware: cuda_veda_oracle_test).
-std::vector<std::string> expected_attn_kernels() { return {"zethus_flash_fwd_bf16", "zethus_veda_fwd_bf16"}; }
+// forward for heads of 128 and, since ABI 1.17, for heads of 64 (the H3 video VAE's), and VEDA_SPARSE_ATTN's block-sparse forward (proven bit for bit
+// against the cubin Triton emits for this hardware: cuda_veda_oracle_test).
+std::vector<std::string> expected_attn_kernels() { return {"zethus_flash_fwd_bf16", "zethus_flash_fwd_d64_bf16", "zethus_veda_fwd_bf16"}; }
 
 ZT_TEST(cuda_image_attn, the_build_produced_a_cubin_for_every_architecture_asked_for) {
   const std::vector<Image> built = attn_images();

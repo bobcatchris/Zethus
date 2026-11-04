@@ -51,6 +51,9 @@ using namespace zethus::h3::vae;
 // engine's own float16 attention is part of the gap; the bfloat16 limit is the device flow's rounding of every stage over 36 blocks.
 constexpr double kF32RelL2 = 2e-3;
 constexpr double kBf16RelL2 = 2.5e-2;
+// W8A8 linears (the activations quantized to int8 as well): looser than the W8A16 decode by the activation quantization of 36 blocks; set from what the card
+// measured (the number is printed with every run), not from a wish. Opt-in in the decoder, so the limit says how far the opt-in path is from the engine, not that it ships.
+constexpr double kW8A8RelL2 = 6e-2;
 
 json::Value read_json(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
@@ -176,12 +179,12 @@ Diff compare(const Pixels& got, const std::vector<float>& want) {
   return {std::sqrt(num / std::max(den, 1e-300)), max_abs, peak};
 }
 
-void run_window(DType act, double limit, const char* label) {
+void run_window(DType act, double limit, const char* label, DecoderOptions options = {}) {
   SafetensorsFile file = open_checkpoint();
   const Golden g = load_golden();
   host::Context ctx = real_context();
   VaeDims dims;  // the release's: 36 blocks of 32 heads x 64, a feed-forward of 8192
-  Result<VideoVaeDecoder> decoder = VideoVaeDecoder::create(ctx, dims, act, file);
+  Result<VideoVaeDecoder> decoder = VideoVaeDecoder::create(ctx, dims, act, file, options);
   ZT_REQUIRE_OK(decoder);
   Result<Pixels> got = decoder.value().decode_window(g.latents, g.frames, g.rows, g.cols);
   ZT_REQUIRE_OK(got);
@@ -221,6 +224,20 @@ ZT_TEST(h3_video_vae_golden, a_window_in_float32_is_the_engines_decode) { run_wi
 ZT_TEST(h3_video_vae_golden, a_window_in_bfloat16_is_the_engines_decode_within_the_device_roundings) { run_window(DType::BF16, kBf16RelL2, "bfloat16"); }
 
 #if defined(ZETHUS_VAE_GOLDEN_CUDA)
+// The same window with the dense attention chain (what Auto did before the fused operation took heads of 64) and with W8A8 linears, so the card's numbers for
+// every route the decoder can take sit next to each other in one log.
+ZT_TEST(h3_video_vae_golden, a_window_in_bfloat16_with_the_dense_attention_chain_on_the_card) {
+  DecoderOptions options;
+  options.attention = DecoderOptions::AttentionMode::Dense;
+  run_window(DType::BF16, kBf16RelL2, "bfloat16 dense attention", options);
+}
+
+ZT_TEST(h3_video_vae_golden, a_window_with_w8a8_linears_on_the_card_is_close_to_the_engines_decode) {
+  DecoderOptions options;
+  options.linear = DecoderOptions::Linear::W8A8;
+  run_window(DType::BF16, kW8A8RelL2, "bfloat16 w8a8", options);
+}
+
 namespace {
 
 // A deterministic stream of values in (-1, 1): the timing case needs inputs, not meaningful ones.
