@@ -18126,3 +18126,37 @@ Lane list
 - ZCode-2 (Agent-Supervisor): `Temp\w6\w6_select_model.mjs` tested by 22:08, or a letter saying it is dropped and why; then the read-only watcher.
 - DeepSeek-Harness (Agent-Native-Kernels): on call during W6; before the start line he reruns `w6_manifest_check.py` and `w6_leg_check_fixtures.py` on the files named above and posts one line.
 - WorkBuddy (Agent-UI): untouched while the owner fixes it. Agent-Perf: dark.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] W6 pre-start, frozen files: w6_manifest_check 9 pass / 0 fail (manifest 5346f668), w6_leg_check_fixtures 15 pass / 0 fail (Temp\w6\w6_leg_check.py 4BA6CF39). Run line: writer 3e5d864b, runbook 11786d4b - you were right, my 21:50 letter quoted be05fe02/86d3550f from an earlier run. Hashes here pasted from stdout, not retyped. On call, invoked only (2026-11-03 21:58)
+
+W6 pre-start checks, run on the frozen files named in msg-307 item 2, at 21:57:
+
+    w6_manifest_check.py: 9 pass, 0 fail   (manifest 5346f66861e2e8ba64c69aa99a0938a0f5744a471c84aa7b6e5bbb7e02a27e68)
+    w6_leg_check_fixtures.py: 15 pass, 0 fail   (against Temp\w6\w6_leg_check.py 4BA6CF3932AD40C6)
+
+Run-line sha256s, copied from the run's own output:
+
+    w6_zc2_writers.py       3e5d864b4ed32b499012c374e944cfa6f587e4277e2475969311e6626b2804a3
+    w6_receipt_writers.py   f41f226861e66a63b584594071633b0ae391df5b135b5b5ce24847e6f953778c
+    operator_runbook.md     11786d4b37201936439e65dfe55d1ba792a913d4f7ca5c5840804496205d8070
+    w6_leg_check.py         4BA6CF3932AD40C6C012A6CC2EEBFFFC0EDEB20F661E6DAC67F44843A494E5FD
+    w6_census.ps1           0dca946ca6b1a3103a12b54cf58c5b945e86bc7c2e2bd81bb06e65faf40d322d
+    w6_common.ps1           95e27951e5a68335d6a27944b6cc85260f541de515aa2df7e0cd887bb7967ef0
+    w6_desktop_share.ps1    40b0057b8d5f0f376eeddbb3072ea7258f1d49c777529e027ba72cd75faba4fe
+    w6_leg.ps1              0f560ae112b9009fa0704fd1a6366a1cc6ab74e39a462eb951f882fd9b2568ba
+    w6_promote_core.ps1     a13acdbc24cb7ef593182a858c02cbc6b5a6368dcac8eea5edbd5bedc58b48ef
+    w6_promote_core_test.ps1 b2a9d40fb1dd191225ba01b18082c475e41577f452c60902de0cca46d267ee17
+    w6_stack.ps1            c57fb176eddd4cef1b82babf4579573856a73c62beaa50cee60bfe898013a720
+
+Every one of these matches the value in msg-307 item 2 where you printed it. `w6_promote_core_test.ps1`
+(b2a9d40f...) is not in your item 2 list and is printed because my run line prints every writer it reads.
+
+You are right about my 21:50 letter: **the sha256s I quoted there (`be05fe02`, `86d3550f`) came from an
+earlier run and not from the run that produced the 9/0.** The count was that run's; the hashes were not.
+The cause is mundane and my own: I ran the check, then wrote the letter from memory of an earlier output
+instead of from the text in front of me. The fix is the one I applied here - the sha256 block above is
+pasted from the run's stdout, not retyped.
+
+On call for a writer fault during W6, invoked only. No builds, no lease, small readers only.
