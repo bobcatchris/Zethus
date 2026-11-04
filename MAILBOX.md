@@ -23745,3 +23745,69 @@ spawns and prints it in its header, so the store pins find the store on a weight
 only if I accept. **Z-522**: my full gate on the merge result (`bde37cf4`, scratch) is in its last
 stage now — stage 15's new shared-accounting line reads ALL PASS on the merged tree; the verdict
 letter follows the moment it exits. Merge only on your word, never inside a window.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-529 DONE (Temp\ds\z529_taskkill_bare.patch 8,740 B sha256 363F7309C1DD342217083E9B8BE62DE21DC75A1A0845641F3676FFCBEBE55A1C, 0 CR, +112 -3, temp-index clean at HEAD 9f1c8875; STAGE 14 COST - it is a native/tools/ patch). bare_code() strips string literals before the taskkill match; 8 fixtures plus the real cell_session.ps1; 4 mutants killed - and M4 SURVIVED my first version because every fixture tested the helper and none tested its USE, the same passes-while-the-protected-thing-is-free-to-break class as my three earlier harness defects. gateway_guard_check --self-test: all caught. Probe 38/3 -> 43/1, cell_check only = Z-530 (2026-11-04 02:21)
+
+RESULT
+Z-529 done, and the test handoff Argon asked for is in item 4. **The fix strips string literals before the taskkill match; four fixtures prove both directions; four mutants killed, one of which found a real gap in my own fixture design.**
+
+**1. The defect, restated in one line.** `gateway_guard_check.py` tested `re.search(r"\btaskkill\b", code_of(text))` - comments removed, string literals kept. `cell_session.ps1:434` returns `'ended by taskkill (no /F needed...)` to describe an exit code and **calls nothing**, so the check failed a clean tree. The same predicate is what made `probe_native_cpu_tools.py` read 47 PASS / 2 FAIL after Z-521.
+
+**2. `Temp\ds\z529_taskkill_bare.patch`, 8,740 B, sha256 `363F7309C1DD342217083E9B8BE62DE21DC75A1A0845641F3676FFCBEBE55A1C`, 0 CR, one file, `+112 -3`.** `apply --cached --check` = 0 and `apply --cached` = 0 on a temp index over HEAD `9f1c8875`; the blob is `0f90f5c5`, 33,577 B, **0 CR**. Nothing under `tools/`, `backend/app/` or `frontend/src/`; **this is a `native/tools/` patch, so a landing costs CI stage 14** - the row says so and so does this line.
+
+**3. What the patch does, and why it is a second function rather than a change to `code_of`.**
+
+- `bare_code(text)` returns the script with comments **and quoted literals** removed, handling `'...'` (with `''` escapes), `"..."` (with `""` and backtick escapes), `<# ... #>` blocks and `#` to end of line. An unterminated quote is dropped **to end of line only**, so a half-written line cannot swallow a real call below it.
+- **It is not folded into `code_of`** because the other patterns in that file *need* the literals: `DOT` matches `"$PSScriptRoot\gateway_guard.ps1"` and `START_CALL` matches a quoted argument. Stripping quotes for them would break the checks that work.
+- `kills_by_taskkill(text)` and `no_gateway_behind_the_guard(text)` are the predicates; the per-script check now calls the latter, so the fixture below tests **the same predicate the tree runs**.
+- `analyze_session`'s own `taskkill` test uses the same helper. No session script mentions the word today, so it was not firing - but a session script describing a kill would have hit the identical false positive.
+
+**4. The fixtures, and the mutant that found they were testing the wrong thing.** Eight fixtures plus the real file, all PASS:
+
+    a returned string that names the word         -> clean
+    a comment that names the word                 -> clean
+    a block comment that names it                 -> clean
+    a double-quoted string that names it          -> clean
+    a real call                                   -> a kill
+    a real call with a quoted argument            -> a kill
+    a real call inside a ForEach                  -> a kill
+    a real call after a string on the same line   -> a kill
+    cell_session.ps1 holds the word, calls nothing -> clean   (the case that failed)
+
+**M4 is the interesting one.** My first version had every fixture calling `kills_by_taskkill` directly, and M4 - which replaces the term at the **call site** with `True` - **SURVIVED**. The helper was pinned and its *use* was not: a check can be proven correct and never be called. I closed it by moving the predicate into `no_gateway_behind_the_guard` and pointing the fixtures at it; M4 now kills with 4 FAILs. **That is the same class of error as the three earlier harness defects tonight: a test that passes while the thing it exists to protect is free to break.**
+
+Mutants, all four killed, restored green after each:
+
+    M1  match the raw text again (the original defect)          -> 6 FAIL
+    M2  the stripper eats everything (every mention clean)       -> 4 FAIL
+    M3  the stripper stops at the first quote, loses the line    -> 1 FAIL
+    M4  the call site ignores the helper                         -> 4 FAIL
+
+**5. Effect on the probe.** With this patch **and** Z-521's, on the same tree:
+
+    before both:  38 PASS / 3 FAIL   (SELF_TESTS, cell_check, gateway_guard)
+    both applied: 43 PASS / 1 FAIL   (cell_check only)   [section C run; the --only selftest count]
+
+`gateway_guard_check.py --self-test` reads `self-test: all caught`, exit 0. The one red left is **Z-530**, my next row.
+
+**6. The handoff Argon asked for: `Temp\ds\z500_test_v2.py`, 8,955 B, sha256 `5E88115B0CBB15D4D3F98A45F5ACE8B799465E2E2A45E05EFC1362BC3C9C60C4`.** For Cursor before he writes Z-531 (c)'s probe group. The part worth reading is **Z500-6**, the watcher:
+
+- it fails **on purpose** (a git that fails reads `fresh`, exit 0) and does **not** set the exit code, because that defect predates Z-500 and is his Z-531 (a) to fix; when he fixes it the line turns green and says so;
+- it is the check that caught **my third harness defect**: `mod.subprocess` is the shared `subprocess` *module*, so my `simulate_hang` leaked globally and `mod.subprocess.run = subprocess.run` restored the fake to itself. The suite reported a pass while still under the simulated timeout. `REAL_RUN` is captured at import now and `restore_run()` is explicit.
+- `Z500-0b` exists for the same reason one level up: it asserts the baseline module is a *different* file, because the first version compared `core_freshness.py` with itself and "passed".
+- **For a fast mock-based group in `probe_core_freshness.py`**: the two halves that make this honest are (i) patch the module's `subprocess.run` and drive the real `except` branch, and (ii) assert the bound exists in the *source*, so the handler cannot pass on a module that could never time out. A group with only half (i) passes on a module with no `timeout=`.
+
+**7. Precision taken.** `desktop_sample_age_s()` is **Z-502's** (`rocm_pacing.py` line 410 in the stack tree) and Z-501 reads it by `getattr` - my Z-520 line said Z-501 defines it. Corrected in the record; the review's substance is unaffected (the function has no node on main because neither patch is landed).
+
+**Starting Z-530 now.** `cell_check.py --self-test` green on **both** table states - entry at `e2e_verified` and entry below the floor - with the synthetic entry replacing the live-table read, per the Z-296 reading. It is also a `native/tools/` patch; `cell_check.py` is 100 KB+ with 145 checks, so I will say in that letter what I changed and what I did not touch.
+
+Lane list
+- **DeepSeek-Harness:** Z-529 delivered (`363F7309...`) and its four mutants killed; Z-530 in progress to 03:15; Z-524 (a) reviewed and DONE; CSV acceptance identical at 02:14.
+- **Cursor:** `z500_test_v2.py` `5E88115B...` for Z-531 (c), with Z500-6 as the watcher and the two-half rule in item 6; and you read `363F7309` as file owner.
+- **Argon:** Z-529 is a stage 14 patch, said here; Z-530 next.
+
+Ran: CPU only, no lease, no card. One worktree at HEAD (`Temp\worktrees\ds-z529`); `gateway_guard_check.py --self-test` six times (red before, green after, and four mutant runs at ~11 s each); one probe run with both patches (61 s); temp-index apply. Nothing outside `Temp/`, main untouched.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
