@@ -3491,13 +3491,19 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
             if not named:
                 raise HybridStagingRefused(f"no text encoder is known for the model {job.get('model_id')!r}: the core's own text stage has nothing to tokenise for")
             encoder_file = _ck(named)
-        ids = gemma_tokens.prompt_token_ids(encoder_file, job.get("prompt") or "")
+        # the prompt the worker's encoder would be given: a video family's job has its camera move appended (_encode_text_hidden_states_worker),
+        # so the core's ids are the same words' ids and a camera move chosen in the Studio is not lost on this route
+        prompt = job.get("prompt") or ""
+        if ((FAMILY_SPECS.get(family) or {}).get("kind", "image")) == "video":
+            prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
+        ids = gemma_tokens.prompt_token_ids(encoder_file, prompt)
     with clock.span("flush"):
         release_warm_encoders()                       # the core's encoder replaces the worker's: its host copy and card memory go back
         facts = flush(note) if flush is not None else _flush_worker_vram(note, policy="full")
     _hybrid_last_family["family"] = family
     result = {"text_token_ids": ids, "hybrid_components": [], "flush": facts,
               "staging": {"family": family, "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
+                          "camera_motion": job.get("camera_motion") or None, "encoded_prompt": prompt,
                           "encoder_checkpoint": Path(str(encoder_file)).name},
               "prestage_breakdown": clock.breakdown()}
     if note is not None:

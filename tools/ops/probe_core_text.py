@@ -201,6 +201,24 @@ def section_prestage() -> None:
               and out["staging"]["family"] == "ltx25_distilled", str(out["staging"]))
         check("it announces itself through the job's model_load events", any(e.get("event") == "model_load" and "core text" in str(e.get("phase")) for e in events), str(events)[:200])
 
+        # a camera move chosen in the Studio is conditioning that the worker's encoder reads out of the prompt: the ids are made from the same words
+        encoder_path = "S:/ckpts/encoders/gemma4/enc.safetensors"
+        calls.clear()
+        moving = bridge.core_text_prestage({**job, "camera_motion": "roll_cw"}, emit=None, flush=flush, encoder_file=encoder_path)
+        check("a camera move is appended to the prompt the ids are made from, as the worker's encoder appends it",
+              calls[0] == ("tokenize", encoder_path, "a lighthouse in fog, camera rolls clockwise"), str(calls))
+        check("...and the receipt's staging block names the move and the words that were encoded",
+              moving["staging"]["camera_motion"] == "roll_cw" and moving["staging"]["encoded_prompt"] == "a lighthouse in fog, camera rolls clockwise"
+              and moving["staging"]["prompt"] == "a lighthouse in fog", str(moving["staging"]))
+        for motion in ("static", "", None, "no_such_move"):
+            calls.clear()
+            bridge.core_text_prestage({**job, "camera_motion": motion}, emit=None, flush=flush, encoder_file=encoder_path)
+            check(f"camera_motion {motion!r} leaves the prompt as the user wrote it (no move to make)", calls[0][2] == "a lighthouse in fog", str(calls))
+        calls.clear()
+        again = bridge.core_text_prestage({**job, "prompt": "a lighthouse in fog, camera rolls clockwise", "camera_motion": "roll_cw"}, emit=None, flush=flush, encoder_file=encoder_path)
+        check("a prompt that already ends with the move's words is not given it twice (a Regenerate)",
+              calls[0][2] == "a lighthouse in fog, camera rolls clockwise" and again["staging"]["encoded_prompt"] == "a lighthouse in fog, camera rolls clockwise", str(calls))
+
         refused = False
         try:
             bridge.core_text_prestage({**job, "benchmark": True}, emit=None, flush=flush, encoder_file="x")
