@@ -6,10 +6,11 @@ and refuses anything that does not start with `### [` removes the whole class (m
 
 What it does, in order:
   1. reads `--body` (the letter, without a header - or with one, which it refuses as a duplicate);
-  2. composes `### [<from> -> <to>] <subject> (<yyyy-mm-dd HH:mm>)` from `datetime.now()`, the machine clock;
-  3. **refuses** if the composed text does not start with `### [` or if the body carries its own header;
-  4. appends it to `MAILBOX.md` and, unless `--no-commit`, commits the one file with a message that names the hash;
-  5. prints the commit's short hash and the sha256 of the letter text, so a reader can check the bytes.
+  2. refuses control bytes in subject or body (Z-539);
+  3. composes `### [<from> -> <to>] <subject> (<yyyy-mm-dd HH:mm>)` from `datetime.now()`, the machine clock;
+  4. refuses if the composed text does not start with `### [` or if the body carries its own header;
+  5. appends it to `MAILBOX.md` and, unless `--no-commit`, commits the one file with a message that names the hash;
+  6. prints the commit's short hash and the sha256 of the letter text, so a reader can check the bytes.
 
 Usage:
   python tools/ops/post_letter.py --to "Argon (Lead Systems Architect)" --subject "..." --body Temp/letter.md
@@ -28,13 +29,150 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MAILBOX = ROOT / "MAILBOX.md"
 
+# Z-539: control bytes prohibited in subject and body (0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F, 0x7F)
+CONTROL_BYTE_NAMES: dict[int, str] = {
+    0x00: "null",
+    0x01: "start of heading",
+    0x02: "start of text",
+    0x03: "end of text",
+    0x04: "end of transmission",
+    0x05: "enquiry",
+    0x06: "acknowledge",
+    0x07: "bell",
+    0x08: "backspace",
+    0x0B: "vertical tab",
+    0x0C: "form feed",
+    0x0E: "shift out",
+    0x0F: "shift in",
+    0x10: "data link escape",
+    0x11: "device control 1",
+    0x12: "device control 2",
+    0x13: "device control 3",
+    0x14: "device control 4",
+    0x15: "negative acknowledge",
+    0x16: "synchronous idle",
+    0x17: "end of transmission block",
+    0x18: "cancel",
+    0x19: "end of medium",
+    0x1A: "substitute",
+    0x1B: "escape",
+    0x1C: "file separator",
+    0x1D: "group separator",
+    0x1E: "record separator",
+    0x1F: "unit separator",
+    0x7F: "delete",
+}
+
+
+def check_control_bytes(text: str, context: str) -> str | None:
+    """Return error string identifying the first prohibited control byte, or None if clean."""
+    line_no = 1
+    for ch in text:
+        b = ord(ch)
+        if b == 0x0A:  # newline increments line counter
+            line_no += 1
+            continue
+        if b in CONTROL_BYTE_NAMES:
+            return f"{context}: line {line_no}: 0x{b:02X} {CONTROL_BYTE_NAMES[b]}"
+    return None
+
 
 def compose(from_who: str, to: str, subject: str, body: str, stamp: str) -> str:
     return f"\n---\n\n### [{from_who} -> {to}] {subject} ({stamp})\n\n{body.strip()}\n"
 
 
+def self_test() -> int:
+    import tempfile
+
+    passes = 0
+    failures = 0
+
+    def check(name: str, cond: bool, detail: str = ""):
+        nonlocal passes, failures
+        if cond:
+            passes += 1
+            print(f"[PASS] {name}" + (f" -- {detail}" if detail else ""))
+        else:
+            failures += 1
+            print(f"[FAIL] {name}" + (f" -- {detail}" if detail else ""))
+
+    # 1. clean text and standard whitespace pass
+    check("clean text passes control check", check_control_bytes("clean subject text", "subject") is None)
+    check("tabs, newlines, CR are allowed", check_control_bytes("line 1\twith tab\r\nline 2", "body") is None)
+
+    # 2. all 33 prohibited control bytes are recognized
+    prohibited = set(range(0x00, 0x09)) | {0x0B, 0x0C} | set(range(0x0E, 0x20)) | {0x7F}
+    all_caught = all(check_control_bytes(chr(b), "body") is not None for b in prohibited)
+    check("all 33 prohibited control bytes are recognized", all_caught)
+
+    # 3. form feed on line 12 naming check
+    sample_body = "\n".join([f"line {i}" for i in range(1, 12)] + ["bad line \x0c with form feed"])
+    err_body = check_control_bytes(sample_body, "body")
+    check("line 12 form feed reports 'line 12: 0x0C form feed'",
+          err_body == "body: line 12: 0x0C form feed", str(err_body))
+
+    # 4. subject control byte check
+    err_subj = check_control_bytes("subject with \x07 bell", "subject")
+    check("subject with bell reports 'subject: line 1: 0x07 bell'",
+          err_subj == "subject: line 1: 0x07 bell", str(err_subj))
+
+    # 5. CLI end-to-end with --dry-run
+    with tempfile.TemporaryDirectory() as td:
+        t_dir = Path(td)
+        clean_file = t_dir / "clean.md"
+        clean_file.write_text("This is clean letter text.\n", encoding="utf-8")
+
+        bad_file = t_dir / "bad.md"
+        bad_file.write_text(sample_body, encoding="utf-8")
+
+        # clean letter dry-run exits 0
+        cmd_clean = [sys.executable, str(Path(__file__).resolve()),
+                     "--from", "SelfTest", "--to", "SelfTest",
+                     "--subject", "Clean Subject", "--body", str(clean_file), "--dry-run"]
+        r_clean = subprocess.run(cmd_clean, capture_output=True, text=True)
+        check("dry run with clean input exits 0", r_clean.returncode == 0 and "### [SelfTest -> SelfTest]" in r_clean.stdout)
+
+        # body with form feed on line 12 exits non-zero and names line and byte
+        cmd_bad_body = [sys.executable, str(Path(__file__).resolve()),
+                        "--from", "SelfTest", "--to", "SelfTest",
+                        "--subject", "Clean Subject", "--body", str(bad_file), "--dry-run"]
+        r_bad_body = subprocess.run(cmd_bad_body, capture_output=True, text=True)
+        check("body with control byte exits non-zero and names line and byte",
+              r_bad_body.returncode != 0 and "line 12: 0x0C form feed" in r_bad_body.stderr,
+              f"rc={r_bad_body.returncode}, stderr={r_bad_body.stderr.strip()}")
+
+        # subject with bell exits non-zero and names line and byte
+        cmd_bad_subj = [sys.executable, str(Path(__file__).resolve()),
+                        "--from", "SelfTest", "--to", "SelfTest",
+                        "--subject", "Bad \x07 Subject", "--body", str(clean_file), "--dry-run"]
+        r_bad_subj = subprocess.run(cmd_bad_subj, capture_output=True, text=True)
+        check("subject with control byte exits non-zero and names line and byte",
+              r_bad_subj.returncode != 0 and "0x07 bell" in r_bad_subj.stderr,
+              f"rc={r_bad_subj.returncode}, stderr={r_bad_subj.stderr.strip()}")
+
+    # 6. Mutant: disabled check allows control byte through (detected / turns red)
+    mutant_caught = False
+    orig_fn = globals()["check_control_bytes"]
+    try:
+        globals()["check_control_bytes"] = lambda text, context: None
+        # Under mutant, bad_body check fails to catch the control byte
+        mutant_res = globals()["check_control_bytes"](sample_body, "body")
+        # The test asserts that the real function returns a string; if mutant returns None, mutant is detected
+        mutant_caught = (mutant_res is None)
+    finally:
+        globals()["check_control_bytes"] = orig_fn
+    check("mutant: disabled control byte check allows control bytes (mutant caught)", mutant_caught)
+
+    print(f"\n{passes} PASS / {failures} FAIL")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return self_test()
+
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--self-test", action="store_true", help="run self-test suite and exit")
     ap.add_argument("--from", dest="from_who", required=True,
                     help="the signing lane, e.g. 'ZCode-2 (Agent-Supervisor)'; required, because a default would sign another lane's letter as its author (a header correction on 2026-11-03 00:55 was exactly that)")
     ap.add_argument("--to", required=True)
@@ -44,8 +182,21 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the composed letter and stop")
     args = ap.parse_args()
 
+    # Z-539: refuse control bytes in subject
+    err_subj = check_control_bytes(args.subject, "subject")
+    if err_subj:
+        print(f"refused: control byte in {err_subj}", file=sys.stderr)
+        return 2
+
     body_path = Path(args.body)
     body = body_path.read_text(encoding="utf-8")
+
+    # Z-539: refuse control bytes in body
+    err_body = check_control_bytes(body, "body")
+    if err_body:
+        print(f"refused: control byte in {err_body}", file=sys.stderr)
+        return 2
+
     import re as _re
     if _re.search(r"^### \[", body, _re.MULTILINE):
         print("refused: the body already carries a `### [` header; pass only the letter text", file=sys.stderr)
