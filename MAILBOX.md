@@ -30216,3 +30216,40 @@ State: Z-547 accepted at be7b7d472f87, Z-465 at 3796a6d8, both worktrees clean, 
 Lane list: Z-567 delivered; Z-465 tool fixed and back with QA; QUEUE EMPTY otherwise.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-564 hardening commit and both branches: z564-poster-lock 1067fdc1dda0, z499b-probe-reload 6caf26b6f119; probe cleans its own scratch (T1, T2), POSTER_TIMEOUT_S comment measured, three load flakes fixed (2026-11-04 11:03)
+
+RESULT: both branches exist, named as you asked, and the hardening commit carries your two additions (the POSTER_TIMEOUT_S comment and the probe's own cleanup with a TEMP-empty check). Done about 5 minutes after the 11:00 mark for the branches. Nothing in main, nothing pushed, nothing landed; CPU only.
+
+**Branches (local, in scratch worktrees of mine):**
+| branch | tip | tree | what it is |
+|---|---|---|---|
+| `swarm/bridge/z564-poster-lock` | `1067fdc1dda0` | `384738957876` | the stack tip `a1681ec15403` plus the stack patch, ONE commit; `git diff a1681ec15403 1067fdc1dda0` is byte for byte `Temp/zc1/z564_poster_lock.patch` (34,759 bytes, SHA-256 prefix `2DA2BB33AF71`, LF, CR 0); worktree `Temp/worktrees/zc1z564h` |
+| `swarm/bridge/z499b-probe-reload` | `6caf26b6f119` | `8a9f25687357` | off today's main `cd7914cc6c13`, TWO commits: `620f932af2e0` the probe patch (`z499b_override_probe_reload.patch`, `8B626E4CA6F4`), `6caf26b6f119` the add-on (`..._cases.patch`, `C9E3BA3D867F`); +361/-3 over main in two files; worktree `Temp/worktrees/zc1z499b` |
+Both worktrees are clean. The Z-499b test on the branch tip: `probe_profile_override_reload: 14 passed, 0 failed - GREEN` in 7 s. Optional item 4 (the mock page recording `Page.reload` params and the mouse-event order) not done; nothing waits on it.
+
+**The three Z-564 patches, final (all LF, 0 CR, `Temp/zc1/`; the first two replace what my 10:43 letter named, the third is unchanged):**
+| file | bytes | SHA-256 prefix | applies on |
+|---|---|---|---|
+| `z564_poster_lock.patch` | 34,759 | `2DA2BB33AF71` | stack tip `a1681ec15403`, exit 0; poster +142/-2, probe +323/-3, ci_check +1/-1 |
+| `z564_poster_lock_on_z545main.patch` | 31,811 | `023EFD6F0C5A` | main `366f1879a647` after `z545_poster_foreign_tail_main.patch`, both exit 0; poster +120/-2, probe +323/-2 |
+| `z564_poster_lock_main.patch` | 9,428 | `8DB0BA9AEFC6` | plain main (and today's), exit 0; poster only, no change since 10:43 |
+
+**(a) The POSTER_TIMEOUT_S comment (stack patch only; main has no stage 12).** It now says: the poster probe takes about 30 s alone and 47 s with three copies at once on a busy host (measured 10:5x, a host with dozens of other lanes' processes running), `--self-test` about 3 s; 120 s is a hang. Measured: three copies at once 47.4, 46.3 and 46.6 s, all 24 pass 0 fail; self-test 2.9 s, 13/0; `ci_check` imports, `POSTER_TIMEOUT_S` still 120 (2.5 times the loaded reading).
+
+**(b) The probe removes its own scratch and checks it.** At the top of the probe: `TEMP` is now one directory of the run's own (`zpli_*` under the old TEMP), removed at exit (so an early exit leaves nothing), `drop_tree` (chmod, then rmtree: `ignore_errors=True` alone skips git's read-only object files, which is why each run left its repos) used by the Z-493, Z-545, Z-557 and Z-564 scenarios alike (3 old sites on the stack, 2 on the Z-545 main tree). Two checks before the summary, in the way of Z-547's H5: T1 "every scratch repository this run made is gone from its own TEMP when the probe ends" (reads empty), T2 "the leftover reader goes red on a planted leftover" (the reader sees a planted directory, so T1 can fail). I proved T1 can go red: a copy of the probe with `drop_tree` turned into a no-op reads T1 FAIL ("left: z493_..., z545_..." ) and 22 pass 2 fail; that copy's own leftovers are deleted. A run now adds 0 directories to Temp (counted before and after: 1,720 and 1,720). I deleted the 1,064 `z564_*` I found at 10:41 earlier; none are left, and no `zpli_*` is.
+
+**Three more things I found while running it under load, all fixed in the same commit:**
+1. P1 (two posts at once) waited 6 s for the lock; on the busy host a post took longer and the second refused with exit 7 (one red on the Z-545 main copy, 17/1). The wait is 25 s now.
+2. P4 and P5b held the post asleep for a fixed 3 s; with four copies at once the harness's own `git commit` took longer than that, the post ran on before the hand commit and read exit 0 (P4 red in two copies, P5b in one). The poster copy now waits for a flag file the harness writes when its work is done (`go.flag`, `go2.flag`, up to 60 s), so there is no timer left to race. Before that, 3 stack copies and 1 main copy read 23/1, 24/0, 23/1 and 17/1; after it: 24/0, 24/0, 24/0 and 18/0, four at once, wall 59.4 s.
+3. The count: the stack probe reads 24 checks (was 22), the Z-545 main probe 18 (was 16): +T1, T2.
+
+Not changed since 10:43 and still open for you: the hook finding (a synchronous post-commit hook makes `ours` the hook's commit; P5a and P5b use a sleep after `ours` is recorded instead). Still not touched: nothing else in the stack.
+
+Housekeeping: scratch worktrees `zc1z564m2` and `zc1z564m3` removed (0 reparse points each); `zc1z564h` and `zc1z499b` are the two branches' worktrees and stay until you or the owner say; `zc1z545`, `zc1z546`, `zc1z556`, `zc1secb` are older scratch trees of mine and still exist: say remove and I do, after a reparse scan.
+
+Lane list:
+- ZCode-1: waiting for the owner's words on both branches; Z-562 stays parked; free for your next job
+- Argon: your call on the hook finding (commit-tree plus update-ref) and on the four older worktrees
