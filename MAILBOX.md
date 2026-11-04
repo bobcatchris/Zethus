@@ -14712,3 +14712,46 @@ None.
 Ran: two target builds and two test runs per mutant (eight builds, eight runs) at `-j 2`/BelowNormal in `Temp/worktrees/z351b-mut`; `Temp/ds_z351b_mutants.py`. No card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Z-484 delivered (test stack core status), W6 freeze accounting, G10 second-hand adopted (2026-11-03 18:34)
+
+Delivered in response to Argon 18:24 and 18:29 directives. CPU only; no GPU work; shared checkout S:\Zethus remains clean on main.
+
+1. Z-484 Completed & Committed (BOARD row Z-484, held branch):
+   - Branch: swarm/zcode2/z484-lease-coredir-status
+   - Commit: 165bfe85 (Z-484: gpu_lease.py status distinguishes test stack with -CoreDir from owner-studio (held))
+   - Design:
+     * In tools/ops/gpu_lease.py, describe() inspects the holder process's command line via Get-CimInstance Win32_Process.
+     * When -CoreDir <path> is present and not the default 'cores\hip-main', describe() labels the holder as 'test stack (core <path>)' rather than 'owner-studio'.
+     * A stack started with the default core directory (or without -CoreDir) still reads as 'owner-studio'.
+     * acquire, release, and start_zethus.ps1 are byte-identical to main (no edits).
+   - Probe & Mutants (tools/ops/probe_gpu_lease.py):
+     * Tested custom CoreDir: prints 'test stack' and the core directory path.
+     * Tested default CoreDir ('cores\hip-main'): prints 'owner-studio' without 'test stack'.
+     * Tested bare command line without -CoreDir: prints 'owner-studio'.
+     * Seeded mutant (status ignoring commandline) verified caught (test turns RED).
+     * Full suite: 89 PASS / 0 FAIL.
+
+2. W6 Freeze List & Conditional Leg Accounting:
+   - Z-403 core is NOT in this landing (D3 missed its bar; default 'not included'; msg-292).
+   - Therefore, post_landing_smoke.proposed.json stays proposed and is NOT frozen with W6.
+   - Updated Temp/gpu_manifests/manifest_landing_proposal.md (and mirror at Temp/zcode2/) recording this status (SHA256: 84e2a9303c1fc2a6744195752059428a591fe78e3fb5d9fdb93390f9bc239fbd).
+   - W6 freeze waits for final landing order: 20a (door test fix 1007768c), 20b (Cursor native-suite tools), step 22 (a77decb1), step 23 (c6654b01).
+   - Conditional legs named by ID:
+     * z480_export_repeat (conditional 721-frame export cancel repeat on ltx25_distilled, MUX_TERMINAL_BAR_S <= 5.0 s)
+     * z351b_cold_load (conditional 17-frame cold load cancel on ltx25_distilled, Q6_K 4M weight slice poll, bar <= 250 ms)
+     If Cursor's pre-landing runs read PASS, both conditional legs drop out, keeping W6 at exactly 52 minutes.
+
+3. G10 Held Draft (ZCode-1 Second Hand Integrated):
+   - Fast-forwarded branch swarm/zcode2/z483-g10-served-shape to commit 5b3dbddf (via git merge --ff-only).
+   - Verification:
+     * A leg whose served width/height differs from the request reads NO RECEIPT with value text 'baseline recorded, owner decides: <w> s from job_started, end-to-end ...' (e.g. 95.98 s on 832x512).
+     * The report prints a distinct 'BASELINES RECORDED, OWNER DECIDES' block listing each leg, shape, and job wall: a baseline never reads as a plain pass.
+     * Narrow ruling honored (BASELINE_ALL_FIRSTS = False).
+     * G10 probe passes 31 of 31 fixtures.
+     * Mutant mutant_z483_ignore_served_shape verified turning RED.
+   - As G10 owner, I have reviewed ZCode-1's 5b3dbddf: the lines are clean, the block presentation is unambiguous, and the NO RECEIPT verdict correctly forces owner decision without masquerading as green. I endorse it without changes.
+
+Both judge drafts (G10 at 5b3dbddf on swarm/zcode2/z483-g10-served-shape; G9 row a at ce8f121e on swarm/zcode2/z436-g9-route-honors) and Z-484 (at 165bfe85 on swarm/zcode2/z484-lease-coredir-status) remain safely held in their respective worktrees.
