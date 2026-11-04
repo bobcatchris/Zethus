@@ -7,11 +7,11 @@ inference a reader has to draw from what happens to be on disk.
 
 A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the cell, the family
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
-edit. The probe refuses an added claim whose qualification file names no receipt. The one added
-claim so far is `ltx25_distilled` on `linux+sm120+single` (the NVIDIA TP1 lane, RTX 5070 Ti, CUDA);
-it is e2e_verified and nothing more, and the release owner ratifies the row (the wording of the
-matrix is his; the entry is this file's). To withdraw it: delete the entry here and the route
-entry and claim file it names, or set the claim file's state to build_verified.
+edit. The probe refuses an added claim whose qualification file names no receipt. The added
+claims so far are `ltx25_distilled` and `h3_fasth3_omni` on `linux+sm120+single` (the NVIDIA TP1 lane,
+RTX 5070 Ti, CUDA); each is e2e_verified and nothing more, and the release owner ratifies the rows (the
+wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
+the route entry and claim file it names, or set the claim file's state to build_verified.
 
 Two jobs, in this order:
 
@@ -80,6 +80,10 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
         "ltx25_distilled": "int8_convrot transformer, dense attention, hybrid (text encoder in the worker), e2e_verified only: "
                            "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), no adapters, no memory_verified (Linux "
                            "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261103-180427_nvtp1_linux_cell_check_pass.json",
+        "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
+                          "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
+                          "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "
+                          "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261103-193535_nvtp1_linux_h3_check_pass.json",
     },
 }
 

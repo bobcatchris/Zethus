@@ -79,6 +79,21 @@
       "accepts": {"kind": "h3_staged"},
       "qualification": "e2e_verified",
       "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). Promotion by msg-119 on the owner's order; production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
+    },
+    {
+      "family": "h3_fasth3_omni",
+      "capability_cell": "linux+sm120+single",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {"kind": "h3_staged"},
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 20874,
+      "ceiling_reason": "the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_sm120.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,278 MB core peak under the 13,458 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure (the core's peak grows with the token count: 22 frames, 2,814 tokens, peaked at 3.1 GB, and a smaller card has a smaller cap)",
+      "reason": "FastH3 Omni 8-step on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, linux_h3_check 96 checks and 0 failed on the frozen 175 frame workload at 832x480; c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job on this card (video cosine 0.7695, audio cosine 0.9950, std deviation 0.65%), cancel at denoise step 3 in 45.8 ms against the 250 ms bound, core peak 11,278 MB under the 13,458 MB cap (receipt 20261103-193535_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified"
     }
   ],
   "diagnostic_routes": [

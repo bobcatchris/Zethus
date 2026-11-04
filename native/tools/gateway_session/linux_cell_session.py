@@ -290,8 +290,13 @@ def session_route(family: str, cell: str, baseline: dict, minimum: str) -> dict:
     """The entry a session grants itself for a family the committed table does not carry on this cell."""
     reason = "SESSION-LOCAL grant for one linux_cell_session.py run; the committed table does not carry this entry"
     if family in H3_FAMILIES:   # the shape of the committed windows+gfx1100 entries of the same families
-        return {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
-                "accepts": {"kind": "h3_staged"}, "qualification": minimum, "reason": reason}
+        entry = {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                 "accepts": {"kind": "h3_staged"}, "qualification": minimum, "reason": reason}
+        ceiling = baseline.get("bounds", {}).get("h3_tokens_ceiling")
+        if ceiling is not None and family == baseline["family"]:   # the baseline's own family runs under its ceiling, as the committed entry will
+            entry["max_h3_tokens"] = int(ceiling)
+            entry["ceiling_reason"] = "SESSION-LOCAL: the baseline's frozen workload is the one clip it qualifies (bounds.h3_tokens_ceiling)"
+        return entry
     return {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder"],
             "accepts": {"kind": "two_stage", "adapters": False}, "qualification": minimum,
             "max_stage2_tokens": int(baseline["bounds"]["stage2_tokens_ceiling"]), "reason": reason}

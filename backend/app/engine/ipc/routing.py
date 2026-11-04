@@ -58,6 +58,19 @@ def stage2_tokens(width: int, height: int, frames: int) -> int:
     return ((int(frames) - 1) // 8 + 1) * cells(width) * cells(height)
 
 
+def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
+    """The H3 core's token count for a clip, the part of it that grows with the clip: the video latent grid packed in 2x2 patches plus the audio
+    latents the transformer carries twice. The prompt's own tokens (30 for the frozen workload, up to a few hundred for a long one) are not known
+    until the text pre-stage has run and are not in it. 832x480 at 175 frames is 52 x 15 x 26 + 2 x 297 = 20,874 (the core's staged ``packed_tokens``
+    for that job is 20,904, the 30 being the prompt). The geometry is the staged tape's own (``h3_hybrid.latent_geometry``), so this count and the
+    tape the gateway stages cannot differ. A route entry that names ``max_h3_tokens`` sends a bigger clip to the Python worker, with the number in
+    the reason."""
+    from ..h3_hybrid import latent_geometry
+    geometry = latent_geometry(int(frames), int(height), int(width), fps)
+    return (geometry["latent_t"] * -(-geometry["latent_h"] // 2) * -(-geometry["latent_w"] // 2)
+            + 2 * geometry["audio_t"])
+
+
 # ---------------------------------------------------------------------------
 # What a native route accepts (Z-411)
 # ---------------------------------------------------------------------------
@@ -520,6 +533,18 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                            f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
                            f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
                            "the supervised Python worker runs it")
+            return base
+    h3_cap = entry.get("max_h3_tokens")
+    if h3_cap is not None and shape:
+        try:
+            h3_count = h3_tokens(shape["width"], shape["height"], shape["frames"])
+        except (KeyError, TypeError, ValueError):
+            h3_count = None
+        if h3_count is not None and h3_count > int(h3_cap):
+            why = entry.get("ceiling_reason") or "the receipts of this cell stop there"
+            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
+                           f"{h3_count:,} H3 video and audio tokens, over this route's ceiling of {int(h3_cap):,} "
+                           f"({why}); the supervised Python worker runs it")
             return base
     mode = str(entry.get("mode") or "native")
     if mode not in ("native", "hybrid"):

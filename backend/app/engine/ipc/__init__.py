@@ -22,12 +22,12 @@ from .native_client import (JobCancelled, JobFailed, JobRejected, RegionOutOfRan
                             ZethusCoreClient, read_shared_region)
 from .protocol import NativeCoreUnavailable, ProtocolError
 from .routing import (RouteDecision, capability_cell, connected_core_capabilities,
-                     force_route, job_inputs, production_route_for, route_for, stage2_tokens)
+                     force_route, h3_tokens, job_inputs, production_route_for, route_for, stage2_tokens)
 
 __all__ = [
     "framing", "messages", "mock_core", "native_client", "protocol", "routing", "transport", "wire",
     "JobCancelled", "JobFailed", "JobRejected", "RegionOutOfRange", "ZethusCoreClient",
     "read_shared_region", "NativeCoreUnavailable", "ProtocolError",
     "RouteDecision", "capability_cell", "route_for",
-    "force_route", "production_route_for", "connected_core_capabilities", "stage2_tokens", "job_inputs",
+    "force_route", "production_route_for", "connected_core_capabilities", "stage2_tokens", "h3_tokens", "job_inputs",
 ]

@@ -25,6 +25,7 @@
         "video_latent_shape": [1, 24, 52, 30, 52],
         "audio_latent_shape": [1, 32, 2, 297],
         "text_hidden_size": 5120,
+        "text_tokens": 30,
         "packed_tokens": 20904
       }
     }
@@ -49,6 +50,8 @@
   },
   "bounds": {
     "cancel_ms": 250,
+    "h3_tokens_ceiling": 20874,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 175): 52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's staged packed_tokens, 20,904, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
     "duration_tolerance_s": 0.05,
     "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
     "shared_gpu_memory": "not measured: this platform has no counter for it; a pass here is not memory_verified",

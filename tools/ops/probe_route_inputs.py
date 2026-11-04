@@ -179,6 +179,8 @@ def manifest_with(routes: list[dict], name: str) -> str:
 
 ENTRIES = []
 for entry in shipped["routes"]:
+    if entry.get("capability_cell") != "windows+gfx1100":   # this probe's hardware is the AMD cell; another cell's entries (the NVIDIA TP1 lane's) have their own declarations
+        continue
     copy = dict(entry)
     copy["qualification"] = "e2e_verified"                 # the uncensored entry waits on its promotion; the gate is judged on all four
     ENTRIES.append(copy)

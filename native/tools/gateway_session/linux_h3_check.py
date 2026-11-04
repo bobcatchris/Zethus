@@ -202,11 +202,15 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     components = route.get("hybrid_components")
     v.add(2, "the repository's route table did not change while the session ran",
           tables.get("repo_routes_sha256") == code.get("routes_sha256_after") and bool(tables.get("repo_routes_sha256")), "")
+    ceiling = bounds.get("h3_tokens_ceiling")
     if tables.get("source") == "repo":
         entry = next((r for r in repo_table.get("routes", []) if r.get("family") == family and r.get("capability_cell") == cell), None)
         v.add(2, "the repository's own table carries this family's entry for this cell at the minimum or above, hybrid with the baseline's split",
               bool(entry) and rank(entry.get("qualification")) >= rank(repo_table.get("minimum_qualification")) and entry.get("mode") == "hybrid"
               and entry.get("hybrid_components") == components and dig(entry, "accepts.kind") == "h3_staged", json.dumps(entry)[:240])
+        v.add(2, "the repository's entry carries the baseline's token ceiling (the frozen workload's own count) and says why it stops there",
+              isinstance(ceiling, int) and bool(entry) and entry.get("max_h3_tokens") == ceiling and bool(str(entry.get("ceiling_reason") or "").strip()),
+              f"{(entry or {}).get('max_h3_tokens')} against the baseline's {ceiling}")
         v.add(2, "the repository's route table is still the file the session ran under",
               bool(tables.get("repo_routes_sha256")) and sha256_file(repo_table_path) == tables.get("repo_routes_sha256"), "")
         claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
@@ -225,6 +229,8 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         v.add(2, "the added entry is this family on this cell, hybrid with the baseline's split, accepting the staged H3 job, at the minimum",
               added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid" and added.get("hybrid_components") == components
               and dig(added, "accepts.kind") == "h3_staged" and rank(added.get("qualification")) >= rank(MINIMUM), json.dumps(added)[:240])
+        v.add(2, "the added entry carries the baseline's token ceiling (the frozen workload's own count)",
+              isinstance(ceiling, int) and added.get("max_h3_tokens") == ceiling, f"{added.get('max_h3_tokens')} against the baseline's {ceiling}")
         added_claim = tables.get("added_claim") or {}
         v.add(2, "the claim added for the core is this family's for the CUDA backend and cell, at the minimum",
               added_claim.get("family") == family and added_claim.get("backend") == backend and added_claim.get("cell") == cell
@@ -277,6 +283,9 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
               (staged.get("latent_frames"), staged.get("latent_height"), staged.get("latent_width")) == tuple(shapes["video"][2:5]) and staged.get("audio_latents") == shapes["audio"][3]
               and staged.get("packed_tokens") == served.get("packed_tokens") and int(staged.get("text_tokens") or 0) > 0
               and dig(res, "geometry.served") == work.get("resolution") and dig(res, "geometry.snapped") is False, json.dumps(staged))
+        v.add(4, f"{jid}: the job's video and audio tokens (the core's packed tokens less the prompt's) are the ceiling the baseline names",
+              isinstance(ceiling, int) and int(staged.get("packed_tokens") or 0) - int(staged.get("text_tokens") or 0) == ceiling,
+              f"{staged.get('packed_tokens')} - {staged.get('text_tokens')} against {ceiling}")
         post = res.get("poststage") or {}
         v.add(4, f"{jid}: the core produced no media and the worker's post-stage did: every frame decoded, audio at the baseline's rate",
               res.get("produced_media") is False and post.get("frames_decoded") == served.get("frames_out") and post.get("audio_sample_rate") == served.get("audio_sample_rate")
@@ -604,6 +613,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     dv, da = hc.sha256_of(anchor_v), hc.sha256_of(anchor_a)
     served = base["workloads"]["frozen"]["served"]
     served.update({"video_latent_shape": vshape, "audio_latent_shape": ashape, "packed_tokens": 4 * 8 * 8 + 7})   # the synthetic job's staged grid reports the same number
+    base["bounds"]["h3_tokens_ceiling"] = served["packed_tokens"] - 30                                              # its video and audio tokens: 30 are the prompt's
     base["anchor"]["files"] = [{"id": "a1", "path": "Temp/golden/anchor.safetensors", "video_sha256": dv, "audio_sha256": da}]
     base_path = repo / "tools" / "baselines" / "h3_fasth3_omni_sm120.json"
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
@@ -613,7 +623,8 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     table_path = repo / ROUTES_REL
     table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
     added = {"family": family, "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
-             "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "reason": "SESSION-LOCAL"}
+             "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "max_h3_tokens": base["bounds"]["h3_tokens_ceiling"],
+             "ceiling_reason": "the frozen workload", "reason": "SESSION-LOCAL"}
     prov = copy.deepcopy(table)
     prov["routes"].append(added)
     prov_path = session / "native_routes.provisional.json"
@@ -944,6 +955,14 @@ def self_test() -> int:
     @mutant("a card that gave it back only after the next job began to denoise", "given the cancelled job's memory back")
     def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 11034], [1.0, 10388], [2.5, 862]]
 
+    @mutant("an added entry with no token ceiling", "token ceiling")
+    def _(l, s, r):
+        l["tables"]["added_route"].pop("max_h3_tokens")
+        p = Path(l["tables"]["routes_path"]); d = json.loads(p.read_text()); d["routes"][-1].pop("max_h3_tokens"); p.write_text(json.dumps(d, indent=2) + "\n")
+
+    @mutant("a job that is not the clip the ceiling was set from", "video and audio tokens")
+    def _(l, s, r): res(l, "c3")["staged"]["packed_tokens"] += 17
+
     @mutant("a card that kept 1.2 GiB of the cancelled job (a leak) while the next job began", "given the cancelled job's memory back")
     def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 2100], [0.9, 2100], [1.5, 2200], [2.5, 2200]]
 
@@ -1015,6 +1034,15 @@ def self_test() -> int:
 
     @repo_mutant("a repository entry that does not accept the staged job", "carries this family's entry")
     def _(l, s, r): edit_table(l, s, lambda e, d: e.__setitem__("accepts", {"kind": "two_stage"}))
+
+    @repo_mutant("a repository entry with another ceiling than the baseline's", "token ceiling")
+    def _(l, s, r): edit_table(l, s, lambda e, d: e.__setitem__("max_h3_tokens", 30000))
+
+    @repo_mutant("a repository entry with no ceiling", "token ceiling")
+    def _(l, s, r): edit_table(l, s, lambda e, d: e.pop("max_h3_tokens"))
+
+    @repo_mutant("a repository entry with a ceiling and no reason for it", "token ceiling")
+    def _(l, s, r): edit_table(l, s, lambda e, d: e.pop("ceiling_reason"))
 
     @repo_mutant("a repository table with no entry for the cell", "carries this family's entry")
     def _(l, s, r): edit_table(l, s, lambda e, d: d["routes"].remove(e))
