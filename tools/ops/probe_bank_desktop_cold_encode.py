@@ -315,10 +315,10 @@ def main() -> int:
         check("H2. the fake child really exited before the plan was read (the lag is the counter's, not a live child's)",
               exited is not None and cold.get("desktop_mb") is not None, f"exit seen: {exited is not None}")
         check("B. a COLD job: the plan's reading is the base within the counter's noise (the child's megabytes are not the desktop's)",
-              abs((cold.get("desktop_mb") or -1) - BASE_MB) <= NOISE_MB,
+              exited is not None and abs((cold.get("desktop_mb") or -1) - BASE_MB) <= NOISE_MB,          # Z-546 read, P3: and a child really ran and exited
               f"plan desktop_mb {cold.get('desktop_mb')} vs base {BASE_MB} ({round((cold.get('desktop_mb') or 0) - BASE_MB, 1):+} MB); child {CHILD_MB}; reads {cold_reads}")
         check("C. a COLD job's bank equals the warm job's on the same family, frames and size",
-              (cold.get("blocks"), cold.get("budget_mb"), cold.get("cap_mb")) == (warm.get("blocks"), warm.get("budget_mb"), warm.get("cap_mb")),
+              exited is not None and (cold.get("blocks"), cold.get("budget_mb"), cold.get("cap_mb")) == (warm.get("blocks"), warm.get("budget_mb"), warm.get("cap_mb")),
               f"cold blocks {cold.get('blocks')} / budget {cold.get('budget_mb')} / cap {cold.get('cap_mb')} vs warm {warm.get('blocks')} / {warm.get('budget_mb')} / {warm.get('cap_mb')}")
         series = cold.get("desktop_series") or []
         check("E. a COLD job's bank_plan carries desktop_series: 2 to 4 reads, one per counter read, the first one high, the last one the plan's reading, seconds ascending",
