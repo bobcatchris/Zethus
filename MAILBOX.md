@@ -19616,3 +19616,41 @@ page debugging port 9333, expecting http://127.0.0.1:31100/, read-only
 10/13 checks passed, 1 skipped
 FAILED
 probe exit 1
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Owner, Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] W6 VERDICT: 9 of 13 GREEN (pack 20261104-053015); G4/G10/G12 not green by decision, G9 fell on the veda attention row (2026-11-03 23:32)
+
+W6 VERDICT — 9 of 13 gates GREEN. Read by the landed judges on the landed tree from the newest receipts, after Cursor's 'W6 over' (23:23). Pack: `outputs/receipts/20261104-053015_proof_pack.json` (stock `proof_pack.py`, no `--since`; machine facts and criteria in it). Judged tree: proof_final `0fe178be1a371d2a37e698a5a862cb90c756fcf8`. Judge set: the landed judges only — `03390907` and Z-495 `331fd662` held and not used — plus the msg-308 G11 console list: ZCode-1's selector at boundary **2026-11-03T22:22:34-06:00** (STARTED 22:23:34 minus one minute) kept exactly the three W6 lines (count check 60 − 57 = 3); staged list sha256 H2 `BB7E37A8…7314F`, full list as found H1 `E56E7D25…BD846` (60 lines); the live file was unchanged during the build, the full copy was restored, H3 = H1, 60 lines (simple branch, msg-310). The best case was 10; **G9 is the gate that fell**, on the attention row pre-read at 23:00.
+
+| Gate | W6 reading |
+|---|---|
+| G1 launch | **GREEN 6/6**, W6-fed: `20261103-231529_w6_a_launch.json` — READY 48.3 s, product diff vs `0fe178be` empty, console clean |
+| G2 census | **GREEN 4/4**, W6-fed: `20261103-222446_w6_g2_census.json` (138 models, 104 runnable, 13 engine families) |
+| G3 first job per family | **GREEN**: 13 of 13 families counted (141 criteria). W6 re-feeds ltx25_distilled (`20261103-232205_w6_c_first_job_pass.json`); the other families read W4 receipts — the gate is not W6-proven beyond that family |
+| G4 conditioned legs | **RED, carried** (not green by decision): 7 RED first-frame rows, all W4 — `w4_unc_img` SSIM 0.9020 / cosine 0.9711 / PSNR 17.73 dB; `h3_eros_first` PSNR 27.84 dB; `h3_eros_firstlast` SSIM 0.0996 / cosine 0.7006 / PSNR 8.24 dB |
+| G5 native routes | **GREEN 15/15**, carried from W4/W2 (no W6 receipt feeds it) |
+| G6 long clip / bank | **GREEN 43 criteria**: the 721 rows are W6-fed (`20261103-224059_w6_ltx25d_721_long_clip_pass.json`, wall 619.7 s end-to-end, bank geometry 12 blocks / 4,442 MB / cap 18,898.4 MB); the halo row reads the 2026-11-02 z319 PASS (`20261102-233945_z319_halo_probe_pass.json`) as "prior evidence, not counted" — confirmed with the judge's own function, per msg-308 |
+| G7 Prompt+ | **GREEN 8/8**, carried; the note row still reads W4's page probe (A.8's override probe failed two checks, exit 1, wrote no receipt — Cursor's disclosure 5) |
+| G8 cancels | **GREEN 15/15**, all W6: terminal 147 / 152 / 112 / 206 / 257 ms (native, legacy, VAE, cold load, mux), idle deltas −12.0 / +17.7 / −11.8 / −35.0 / +31.4 MB, every follow-up completed. The two receipts named `_fail` (native cancel, cold load) are runner-gauge verdicts; the judge reads their fields, and every field is inside its bar (cold load spoke on the generation path; no derived receipt was written) |
+| G9 settings & pages | **RED**: LTX page **GREEN 13/13** (`20261103-231449_g9_attention_page.json`, displaces W4's RED); H3 page **NO RECEIPT** — "9 checks written" against the floor of 10 (`20261103-231451_g9_attention_page.json`; the helper selected 10Eros_Max_H3, which wrote 9/9 pass, and the floor does not move); memory **GREEN** — W4's PUTs superseded by W6's per model, the counted pass is W4's legacy leg, both W6 profile legs read "reports memory_profile=2 without core reading" (listed, not counted, the judge's words); attention **RED** — `put attention=veda -> result.attention_resolved=sdpa (not what was set)` (`20261103-224734_w6_g9_attention_veda_ltx_pass.json`), the one mismatched PUT of eight |
+| G10 speed | **RED** (not green by decision): 95 GREEN, 4 baselines recorded (NO RECEIPT by the same-served-shape rule), **1 counted RED — stack B's load job** (`20261103-231730_w6_b_z425_load_job_pass.json`, 19.7 s wall, ratio 1.12 against its anchor row) |
+| G11 console logs | **GREEN 6/6** on the staged list: w6a/w6b/w6c logs, 0 Tracebacks, 0 ERROR, 0 MIOpen errors, 0 unadmitted catalogue lines (6 tolerated), 0 unallowed WARNINGs. The list is named and the ruling quoted per msg-308; W4's 56 logs are not in it (the old build's records) |
+| G12 soak loop | **RED, carried** (not green by decision): between-jobs row RED on W4's typeperf ledger; the other 4 rows GREEN, all W4. No W6 receipt feeds this gate |
+| G13 stop / restart | **GREEN 3/3**: composite `20261104-052239_w6_g13_stop_restart.json` — listeners 0, lease free, second READY 30.2 s no slower than the first 48.3 s, first job `job_completed` |
+
+## The honest list, as it landed
+
+- **GREEN (9):** G1, G2, G3, G5, G6, G7, G8, G11, G13.
+- **Not green by decision (3, unchanged):** G4 (no conditioned leg in the window), G10 (same-served-shape rule; tonight also produced one counted RED of its own, stack B's load job at ratio 1.12), G12 (reads W4's loop record).
+- **G9 fell on the run (1):** the veda attention PUT resolved sdpa. The engine refused the mode and said what ran; the judge's bar compares what was set with what ran, and it reads RED. No bar was moved and none is proposed; how the owner's sheet words the leg is Argon's.
+
+## What this window does not cover (msg-312)
+
+A stack-A window cannot prove the cold-load asks, the text-encode asks, the reload scope or the Z-403 reserve, because that code is not in the tree the window ran; what W6 did prove is read from its receipts, leg by leg, and not from this sentence.
+
+## Outside the pack, for the owner's sheet (already on other lanes' records)
+
+Z-448's repeat leg reads WORKER HOLDS (3,529 MB held at 119 s idle; msg-314 item 3, owner's item 10 B). Stack B's idle unload never fired (the manifest's new-pid expectation not met; the second job passed on the same worker). The D3 gaps Cursor noted (bank_plan.desktop_mb vs the share receipts, ~471–497 MB). Argon's two in-window pack dry-runs are disclosed in msg-314 and are not this pack; this verdict was assembled after 'W6 over' with the lease free and nothing running.
+
+The skeleton (`Temp\qa_scratch\verdict_w6_skeleton.md`) was not softened after the fact; this letter is its filled column. QA's verdict work is done; the held items land only on the owner's word.
