@@ -306,6 +306,14 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         claim = json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
         v.add(2, "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
               claim.get("backend") == backend and claim.get("cell") == cell and rank(claim.get("state")) >= rank(minimum), json.dumps(claim)[:160])
+        if core_text:
+            # the core's own stage is claimed by a file of the claims directory's stages directory (a core built before the stages never reads it)
+            stage_path = repo / REPO_STAGE_CLAIM_REL
+            stage = json.loads(stage_path.read_text(encoding="utf-8")) if stage_path.is_file() else {}
+            v.add(2, "the repository carries the core's text stage claim (text.gemma4, native/qualification/stages) for the CUDA backend and cell at the minimum or above, "
+                     "which the committed claim must say for the stage to be the default",
+                  stage.get("family") == "text.gemma4" and stage.get("backend") == backend and stage.get("cell") == cell and rank(stage.get("state")) >= rank(minimum)
+                  and bool(stage.get("receipts")), json.dumps(stage)[:160])
     else:
         prov_path = Path(str(tables.get("routes_path") or ""))
         prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.is_file() else {}
@@ -856,6 +864,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
 
 REPO_ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
 REPO_CLAIM_REL = Path("native") / "qualification" / "ltx25_distilled_cuda.json"
+REPO_STAGE_CLAIM_REL = Path("native") / "qualification" / "stages" / "text_gemma4_cuda.json"
 
 
 def repo_mode(legs: dict, session: Path) -> None:
@@ -871,6 +880,11 @@ def repo_mode(legs: dict, session: Path) -> None:
     claim = copy.deepcopy(legs["tables"]["added_claim"])
     claim["note"] = "COMMITTED"
     claim_path.write_text(json.dumps(claim, indent=2), encoding="utf-8")
+    if (legs.get("text_route") or {}).get("declared") == "core":
+        stage_path = repo / REPO_STAGE_CLAIM_REL
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        stage_path.write_text(json.dumps({"schema": "zethus.qualification/1", "family": "text.gemma4", "state": "e2e_verified", "backend": claim["backend"],
+                                          "cell": claim["cell"], "receipts": ["outputs/receipts/example.json"], "note": "COMMITTED"}, indent=2), encoding="utf-8")
     digest = sha256_file(table_path)
     legs["tables"] = {"source": "repo", "repo_routes_sha256": digest}
     legs["code"]["routes_sha256_after"] = digest
@@ -937,6 +951,17 @@ def self_test() -> int:
                     print(f"  [{c['group']}] {c['name']}: {c['detail']}")
                 return 1
             print(f"clean session on the core's own text stage (the product's default, the stage claimed): PASS ({len(verdict_k.checks)} checks)")
+
+        with tempfile.TemporaryDirectory(prefix="linux_cell_corerepo_", dir=scratch) as corerepo_tmp:
+            legs_q, refs_q, clips_q, session_q, repo_q = synthetic(Path(corerepo_tmp), "core")
+            repo_mode(legs_q, session_q)
+            verdict_q, _ = judge(legs_q, session_q, refs_q, clips_q, repo_q)
+            if verdict_q.failed:
+                print("SELF-TEST FAIL: the clean synthetic core-text session on the repository's own tables (the stage's committed claim) does not pass:")
+                for c in verdict_q.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session on the core's own text stage on the repository's own tables: PASS ({len(verdict_q.checks)} checks)")
 
         with tempfile.TemporaryDirectory(prefix="linux_cell_corefix_", dir=scratch) as forced_tmp:
             legs_f, refs_f, clips_f, session_f, repo_f = synthetic(Path(forced_tmp), "core", text_env="1", text_state="build_verified")
@@ -1331,6 +1356,47 @@ def self_test() -> int:
                 else:
                     print(f"  caught: {name}")
 
+        def edit_stage_claim(s, edit):
+            path = s.parent / "repo" / REPO_STAGE_CLAIM_REL
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            edit(doc)
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+        def mut_stage_claim_low(l, r, s):
+            edit_stage_claim(s, lambda d: d.__setitem__("state", "build_verified"))
+
+        def mut_stage_claim_other_cell(l, r, s):
+            edit_stage_claim(s, lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+        def mut_stage_claim_other_backend(l, r, s):
+            edit_stage_claim(s, lambda d: d.__setitem__("backend", "hip"))
+
+        def mut_stage_claim_no_receipt(l, r, s):
+            edit_stage_claim(s, lambda d: d.__setitem__("receipts", []))
+
+        def mut_stage_claim_gone(l, r, s):
+            (s.parent / "repo" / REPO_STAGE_CLAIM_REL).unlink()
+
+        stage_mutants = [
+            ("a repository stage claim below the minimum", mut_stage_claim_low, "text stage claim"),
+            ("a repository stage claim for another cell", mut_stage_claim_other_cell, "text stage claim"),
+            ("a repository stage claim for another backend", mut_stage_claim_other_backend, "text stage claim"),
+            ("a repository stage claim that cites no receipt", mut_stage_claim_no_receipt, "text stage claim"),
+            ("no repository stage claim file", mut_stage_claim_gone, "text stage claim"),
+        ]
+        for name, mutate, needle in stage_mutants:
+            with tempfile.TemporaryDirectory(prefix="linux_cell_stagemut_", dir=scratch) as mut_tmp:
+                legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), "core")
+                repo_mode(legs2, session2)
+                mutate(legs2, refs2, session2)
+                verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                if not verdict2.failed or not hit:
+                    failures += 1
+                    print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                else:
+                    print(f"  caught: {name}")
+
         for name, mutate, needle, on_repo_tables in [(*m, False) for m in mutants] + [(*m, True) for m in repo_mutants]:
             with tempfile.TemporaryDirectory(prefix="linux_cell_mut_", dir=scratch) as mut_tmp:
                 legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp))
@@ -1344,7 +1410,7 @@ def self_test() -> int:
                     print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                 else:
                     print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants)} faults, {failures} not caught")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants) + len(stage_mutants)} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 
 

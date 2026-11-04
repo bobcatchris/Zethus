@@ -995,7 +995,7 @@ struct ServeDirs {
   std::filesystem::path qualifications;
 };
 
-// A manifests directory holding the test family, and a directory of claims holding `claims` (file name, text).
+// A manifests directory holding the test family, and a directory of claims holding `claims` (file name, text; a name may carry a directory).
 ServeDirs serve_dirs(const std::string& tag, const std::vector<std::pair<std::string, std::string>>& claims) {
   const std::filesystem::path root = zt::scratch_dir() / ("claims_" + tag);
   std::error_code ec;
@@ -1003,7 +1003,11 @@ ServeDirs serve_dirs(const std::string& tag, const std::vector<std::pair<std::st
   std::filesystem::create_directories(root / "manifests", ec);
   std::filesystem::create_directories(root / "claims", ec);
   write_text_file(root / "manifests" / "ltx2_5_distilled.json", models::manifest_to_json(zt::rig::test_manifest()));
-  for (const auto& [name, text] : claims) write_text_file(root / "claims" / name, text);
+  for (const auto& [name, text] : claims) {
+    const std::filesystem::path file = root / "claims" / name;  // a name may carry a directory: "stages/t.json"
+    std::filesystem::create_directories(file.parent_path(), ec);
+    write_text_file(file, text);
+  }
   return {root / "manifests", root / "claims"};
 }
 
@@ -1093,16 +1097,16 @@ ZT_TEST(ipc_pipe, serve_says_in_its_ready_line_what_it_claims_and_claims_only_on
 }
 
 ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_text_stage_and_says_its_state_beside_the_families) {
-  // IPC 1.4: the core's own Gemma 4 stage is claimed under its capability's name, "text.gemma4", though it is not a family: a core that carries a
-  // family with the stage takes the claim and says its state in the ready line (beside the families', which a claim for the stage does not lift); a claim
-  // earned on another backend does not hold; with no claim it says build_verified.
+  // IPC 1.4: the core's own Gemma 4 stage is claimed under its capability's name, "text.gemma4", by a file of the claims directory's `stages` directory. A core
+  // that carries a family with the stage takes the claim and says its state in the ready line (beside the families', which a claim for the stage does not
+  // lift); a claim earned on another backend does not hold; with no claim it says build_verified.
   struct Case {
     const char* tag;
     const char* claim_backend;
     const char* advertised;
   };
   for (const Case c : {Case{"stagehere", "mock", "e2e_verified"}, Case{"stageelsewhere", "hip", "build_verified"}}) {
-    const ServeDirs dirs = serve_dirs(c.tag, {{"t.json", claim_text("text.gemma4", "e2e_verified", c.claim_backend)}});
+    const ServeDirs dirs = serve_dirs(c.tag, {{"stages/t.json", claim_text("text.gemma4", "e2e_verified", c.claim_backend)}});
     const std::string base = unique_base(c.tag);
     const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
                                              "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
@@ -1113,6 +1117,19 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_text_stage_and_says_its_state_besi
     ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "text.gemma4"}), std::string(c.advertised));
     ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
   }
+  // A family's claim beside the stage's: each is read from its own directory, and neither lifts the other.
+  const ServeDirs both = serve_dirs("stageboth", {{"a.json", claim_text("ltx25_distilled", "e2e_verified", "mock")},
+                                                  {"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")}});
+  const std::string base_both = unique_base("stageboth");
+  const std::string line_both = serve_and_stop({"serve", "--pipe-base", base_both, "--manifests", path_to_utf8(both.manifests),
+                                                "--qualifications", path_to_utf8(both.qualifications), "--step-delay-ms", "1"},
+                                               base_both);
+  ZT_REQUIRE(!line_both.empty());
+  Result<json::Value> ready_both = json::parse(line_both);
+  ZT_REQUIRE_OK(ready_both);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_both, {"qualifications", "text.gemma4"}), std::string("e2e_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_both, {"qualifications", "ltx25_distilled"}), std::string("e2e_verified"));
+
   const ServeDirs none = serve_dirs("stagenone", {});
   const std::string base_none = unique_base("stagenone");
   const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests),
@@ -1122,6 +1139,53 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_text_stage_and_says_its_state_besi
   Result<json::Value> ready_none = json::parse(line_none);
   ZT_REQUIRE_OK(ready_none);
   ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "text.gemma4"}), std::string("build_verified"));
+}
+
+ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_that_sits_among_the_families) {
+  // The stage's claim sitting among the families' is a claim for a family no manifest carries: that is the loader's old word, which is why a core built
+  // before the stages (which reads that directory and no other) is never given a stage's claim there.
+  const ServeDirs among = serve_dirs("stageamong", {{"t.json", claim_text("text.gemma4", "e2e_verified", "mock")}});
+  std::string among_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stageamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+                       path_to_utf8(among.qualifications)},
+                      nullptr, &among_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(among_err, "text.gemma4"));
+  ZT_CHECK(contains(among_err, "no manifest here carries"));
+
+  // A stage this core does not have, in the stages directory: refused by name.
+  const ServeDirs other = serve_dirs("stageother", {{"stages/x.json", claim_text("text.no_such_stage", "build_verified", "mock")}});
+  std::string other_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stageother"), "--manifests", path_to_utf8(other.manifests), "--qualifications",
+                       path_to_utf8(other.qualifications)},
+                      nullptr, &other_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(other_err, "text.no_such_stage"));
+  ZT_CHECK(contains(other_err, "stage this core does not have"));
+
+  // A stage claim that does not load stops the core, and the file is named, as a family's does.
+  const ServeDirs broken = serve_dirs("stagebroken", {{"stages/t.json", claim_text("text.gemma4", "e2e_verifed", "mock")}});
+  std::string broken_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stagebroken"), "--manifests", path_to_utf8(broken.manifests), "--qualifications",
+                       path_to_utf8(broken.qualifications)},
+                      nullptr, &broken_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(broken_err, "t.json"));
+  ZT_CHECK(contains(broken_err, "is not one of"));
+
+  // The text stage's claim where no family carried has the stage: a manifests directory that holds only a family without it.
+  const ServeDirs nostage = serve_dirs("stagenone2", {{"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")}});
+  models::Manifest other_family = zt::rig::test_manifest();
+  other_family.family = "h3_fl2va";
+  std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
+  write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string nostage_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("stagenone2"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+                       path_to_utf8(nostage.qualifications)},
+                      nullptr, &nostage_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(nostage_err, "text.gemma4"));
+  ZT_CHECK(contains(nostage_err, "no family carried here has"));
 }
 
 ZT_TEST(ipc_pipe, serve_finds_the_claims_beside_the_manifests_and_says_build_verified_without_any) {

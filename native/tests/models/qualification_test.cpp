@@ -181,6 +181,30 @@ ZT_TEST(qualification, a_directory_of_claims_loads_in_name_order) {
   ZT_CHECK_EQ(std::string(claimed_state(*two_backends, "ltx25_distilled", "cuda")), std::string("e2e_verified"));
 }
 
+ZT_TEST(qualification, a_stages_directory_inside_the_claims_directory_is_not_read_with_the_families) {
+  // The claims of the core's own stages (IPC 1.4: native/qualification/stages/text_gemma4_cuda.json) are read from that directory by the cores that know it. The
+  // loader of the claims directory lists its regular files only, so a core built before the stages exist never sees the directory, and is not refused by a
+  // claim for a name that is not a family: a stage's claim can be committed beside a family's without stopping a core that does not know it.
+  const std::filesystem::path dir = zt::scratch_dir() / "qualification_stages";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "stages");
+  write_text(dir / "a.json", kGood);
+  write_text(dir / "stages" / "t.json", with("\"ltx25_distilled\"", "\"text.gemma4\""));
+
+  const Result<std::vector<Qualification>> families = load_qualifications(dir);
+  ZT_REQUIRE_OK(families);
+  ZT_REQUIRE_EQ(families->size(), 1u);
+  ZT_CHECK_EQ(families->front().family, std::string("ltx25_distilled"));
+
+  const Result<std::vector<Qualification>> stages = load_qualifications(dir / "stages");
+  ZT_REQUIRE_OK(stages);
+  ZT_REQUIRE_EQ(stages->size(), 1u);
+  ZT_CHECK_EQ(stages->front().family, std::string("text.gemma4"));
+  // A claim names the backend it was earned on, for a stage as for a family.
+  ZT_CHECK_EQ(std::string(claimed_state(*stages, "text.gemma4", "hip")), std::string("e2e_verified"));
+  ZT_CHECK_EQ(std::string(claimed_state(*stages, "text.gemma4", "cuda")), std::string("build_verified"));
+}
+
 ZT_TEST(qualification, two_claims_for_one_family_on_one_backend_are_refused) {
   const std::filesystem::path dir = zt::scratch_dir() / "qualification_collide";
   std::filesystem::remove_all(dir);
@@ -224,6 +248,33 @@ ZT_TEST(qualification, the_repositorys_claims_name_carried_families_and_cite_rec
     ZT_CHECK(found);  // a claim for a family no manifest carries can only be a misspelling
     for (const std::string& receipt : q.receipts) {
       std::error_code ec;
+      ZT_CHECK(std::filesystem::is_regular_file(root / receipt, ec));  // a claim cites evidence a reader can open
+    }
+  }
+}
+
+ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_family_has_and_cite_receipts_that_exist) {
+  // native/qualification/stages holds the claims of the core's own stages (IPC 1.4). The one stage there is is the Gemma 4 text encoder of the LTX families
+  // ("text.gemma4"): a claim for any other name is a misspelling, and the stage means nothing on a tree that carries no LTX family.
+  const std::filesystem::path root = ZETHUS_REPO_ROOT_DIR;
+  const std::filesystem::path dir = root / "native" / "qualification" / "stages";
+  std::error_code ec;
+  if (!std::filesystem::is_directory(dir, ec)) return;  // a tree with no stage claim has nothing to hold here
+  const Result<std::vector<Qualification>> claims = load_qualifications(dir);
+  ZT_REQUIRE_OK(claims);
+
+  bool carries_ltx = false;
+  for (const auto& entry : std::filesystem::directory_iterator(root / "native" / "manifests")) {
+    if (entry.path().extension() != ".json") continue;
+    const Result<Manifest> manifest = load_manifest(entry.path());
+    ZT_REQUIRE_OK(manifest);
+    const std::string_view family = canonical_family(manifest->family);
+    carries_ltx = carries_ltx || family == "ltx25_distilled" || family == "ltx25_uncensored";
+  }
+  for (const Qualification& q : *claims) {
+    ZT_CHECK_EQ(q.family, std::string("text.gemma4"));
+    ZT_CHECK(carries_ltx);
+    for (const std::string& receipt : q.receipts) {
       ZT_CHECK(std::filesystem::is_regular_file(root / receipt, ec));  // a claim cites evidence a reader can open
     }
   }

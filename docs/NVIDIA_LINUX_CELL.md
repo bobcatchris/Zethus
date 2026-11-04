@@ -9,7 +9,7 @@ cited ones are committed with `git add -f`). Nothing here is a claim the receipt
 
 | | |
 |---|---|
-| Route | `ltx25_distilled`, **hybrid**: the worker's Gemma encodes the prompt (`transformers==4.56.2`), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mux |
+| Route | `ltx25_distilled`, **hybrid**: the worker's Gemma encodes the prompt (`transformers==4.56.2`; by default the core's own Gemma 4 does since §1.2, and the job then has no worker component), the CUDA core does the DiT, the upscaler, both VAEs, the vocoder and the mux |
 | Cell | `linux+sm120+single`: Linux, NVIDIA compute capability 12.0, one card, no tensor parallel |
 | State | `e2e_verified` (plan §2.3). Nothing above it |
 | Ceiling | 19,136 stage-2 tokens = 361 frames (15 s) at 832x512, proved by the session of §2. A bigger clip runs on the Python worker (`max_stage2_tokens` in the route entry) |
@@ -36,6 +36,20 @@ Not claimed, and why:
 | Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`), and 99 again at `639d4e86` and at `c03008dc` with the build of §2.5 (`20261104-043128`, `20261104-044646`; their first jobs took 91 s against 74 to 76 s, after an LTX session, which is what a cold page cache looks like; the claim's note has the phases); every completion of every session left one mp4 digest |
 | Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
 | Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (measured, and not claimable under the AMD cell's bounds: §2.3), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
+
+### 1.2 The third claim: the core's own text stage (`text.gemma4`)
+
+| | |
+|---|---|
+| What | the Gemma 4 text encoder of the LTX 2.5 families runs inside `zethus-core` from the prompt's token ids (IPC 1.4: the gateway tokenizes the prompt and sends the ids, the core advertises the capability `text.gemma4`). A job on it carries no worker component: `hybrid_components` empty, `execution_mode` native, no text cache. The core streams the encoder's layers through the card (1.26 GB while it runs), forms the canonical staged text (1,024 rows of 3,840 values, 49 states) and frees the encoder before the transformer loads, so the job's peak is the same |
+| State | `e2e_verified`. The claim is a file of `native/qualification/stages/` (`text_gemma4_cuda.json`), beside the families' claims and not among them: the claim loader lists a directory's regular files only, so a core built before the stages existed never reads that directory and committing the file cannot stop one (a stage's claim among the families' is refused by name, and `serve` refuses a stage claim it cannot place) |
+| Default | the core advertises `text.gemma4` at the state of that claim and the gateway uses the stage when it reaches the route table's minimum (`e2e_verified`). A core that carries the stage and has no such claim (the AMD cell's) advertises `build_verified` and keeps the worker's encoder. `ZETHUS_GEMMA_CORE=0` keeps the worker's encoder on any core, `ZETHUS_GEMMA_CORE=1` forces the stage at any state; `ZETHUS_WARM_ENCODER=1` (§2.5) is the worker route's opt-in and is not needed on this one |
+| Agreement | not the worker's bytes, by design, and measured: against the worker's own states on three real prompts the core's are 0.50 to 0.79% apart in relative L2 over all values (final state 0.3 to 0.4%, worst single state 3.0 to 6.2%, in the states whose values are small; the test's bound is 10% for the whole array and for each state): `20261104-070121`, `-070129`, `-070135` (`cuda_ltx25_gemma_real_test`, clean tree at `2921e915`, 4 to 6 s each). A clip made on this route is the same prompt's clip with a composition of its own, not the worker route's clip |
+| Proof | `linux_cell_session.py --baseline tools/baselines/ltx25_distilled_sm120_v3_coretext.json --use-repo-tables` (the plan of §2 with the text route declared `core`: the stack starts without `ZETHUS_GEMMA_CORE`, so what is judged is the default), judged by `linux_cell_check.py`: 172 checks on a session that forced the stage (`20261104-064946`, at `1f6932f0`, clean tree), whose six jobs left the same latents and mp4 as the direct-drive references conditioned on the core's encode of the same ids (`20261104-063212`, `-063352`, `-063504`), and a cancel that returned in 43.4 ms on the core |
+| Cost | 1.2 to 1.4 s a job with the encoder's files in the page cache, 2.1 to 2.7 s the first job of a session, 4.4 s the first time the file is read from the disk. The core keeps no text between jobs, so a repeated prompt is encoded again where the worker answers a repeat from its text cache (§2.5 has the walls) |
+| Lives in | `native/qualification/stages/text_gemma4_cuda.json`, the pin `ADDED_STAGE_CLAIMS` in `tools/ops/probe_release_cells.py`, the capability and the ready line in `native/core/src/ipc_engine.cpp` and `cli.cpp`, the default in `backend/app/engine/engine_bridge.py` (`core_text_wanted`) |
+| Not claimed | `memory_verified` (same reason as above), `performance_qualified`, another family's text encoder (H3's Qwen3-VL stays in the worker), the worker route's own claim (it keeps its plan, v2), and any card but this one: a claim holds by backend, so a core on another 5000-series card would advertise this state, and the note says it was earned on this one |
+| Withdraw | set the claim's `state` to `build_verified` (the gateway then keeps the worker's encoder unless `ZETHUS_GEMMA_CORE=1`) or delete the file |
 
 ## 2. Reproduce the proof
 
@@ -68,7 +82,7 @@ The plan is `tools/baselines/ltx25_distilled_sm120_v2.json`: c1 the short clip c
 long clip (121 frames, the studio's default length), c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel, c6 the xl clip (361
 frames, 15 s, the longest the route claims). The first version of the plan, `ltx25_distilled_sm120.json`, stops at c5 and is the one the two earlier
 receipts name. The judge
-(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 55 faults and runs a clean session beside a desktop app's compute context and one with long-lived CUDA contexts on the card between its jobs) holds the record to ten groups of checks: provenance (clean tree,
+(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 87 faults and runs clean sessions (the worker's route and the core's text stage, the second also on the repository's own tables) beside a desktop app's compute context and one with long-lived CUDA contexts on the card between its jobs) holds the record to ten groups of checks: provenance (clean tree,
 the core built from HEAD), the route and the claim, the plan, the hybrid route on the CUDA core, the text pre-stage, byte identity (between jobs, before
 and after the cancel, and to the references), the memory bar (peaks under the cap, no managed or mapped host memory in the plugin sources, the card
 back to its starting level with no compute context on it that was not there at the start: this card is the desktop's, an editor's own context (obsidian holds
@@ -76,6 +90,14 @@ one of a few tens of MiB) may be there before and after, the session is then sta
 core's own log, and the record's health. A record can be judged again without the card: `python native/tools/gateway_session/linux_cell_check.py
 --legs Temp/linux_cell/<stamp>/legs.json`. A receipt written from `e6d6dd10` on names the judge's own digest and commit, so a record judged again by a
 judge that has changed since says so.
+
+The core's own text stage (§1.2) has its own plan, `tools/baselines/ltx25_distilled_sm120_v3_coretext.json`: the six jobs of v2 with `"text_route": "core"`, so that the session
+starts the stack without `ZETHUS_GEMMA_CORE` (a baseline that says `worker`, or says nothing, starts it with `ZETHUS_GEMMA_CORE=0`: a plan session never inherits an opt-in). Both of its first two jobs encode
+(the core keeps no text), the job carries no worker component, and the judge holds the record to the same ten groups plus the stage's: the prompt's ids are one digest in the gateway's log, the core's log, the
+core's receipt and the references; every job's `core_text` line is in the core's log; the receipt's phases hold the stage (`phase_ms.core_text`, which `timing.prestage_ms` includes); the text cache stays
+empty; the claim the core advertises for `text.gemma4` is at or above the minimum, and on the repository's own tables the committed stage claim says so. The references are the same direct drive
+with `ZETHUS_TEST_LTX_GEMMA_IDS=<the ids>` in place of `ZETHUS_TEST_LTX_TEXT=<states>` (the ids as the gateway makes them: `backend/app/engine/gemma_tokens.py`, `prompt_token_ids(<the Gemma checkpoint>, <the prompt>)`),
+conditioned on the core's encode of them.
 
 What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 
@@ -257,6 +279,12 @@ stack's first job took 46.5 s (it loads the 12 GiB Gemma encoder: 12.5 s), its s
 into), and the third and fourth 30.0 and 29.9 s. The child process the warm encoder replaces took 8.6 to 10.3 s a prompt: at the build with both kernels and without the loaders a
 new-prompt job was 40.5 s against 33.1 s with the warm encoder. H3's route is unchanged by all of this: the fused attention, the loaders and the warm encoder are LTX's.
 
+With the core's own text stage (§1.2) a new prompt adds the stage's 1.2 to 1.4 s and nothing else: no warm encoder is built, and none of its 12 GiB of host memory or 332 MiB of the card is held. The judged session of that route (`20261104-064946`, at `1f6932f0`; its plan is v3 of §2) took 24.1 s for its first 65-frame job (a new prompt, the stack's first job), 23.6 s for the same job again (the core encodes again:
+it keeps no text), 31.1 s for 121 frames, 23.7 s for the 65-frame job after the cancel and 72.5 s for 361 frames, with the stage at 1.4, 1.2, 1.2, 1.3 and 1.2 s inside those walls. The worker route's session of the build before the stage
+(`20261104-042733`) took 26.3 s for its first 65-frame job (it builds the warm encoder and encodes), 21.7 s with the prompt's text cached, 28.7 s and 68.5 s: a repeated prompt costs the core's route about 2 s more than a worker
+cache hit, and a new one costs it about 2 s less than the worker's first. The denoise loop of the core-text session ran 2 to 5% slower on every job than in the worker-route sessions: the
+state of the machine on the day, not shown to be the page cache. Read it as one session each, not a benchmark.
+
 Where the 28 s goes (the outer rows are this build's stamps, the stage rows are the pipeline trace of the same code, 28.5 s; the trace is a scratch patch, not in the tree):
 
 | Phase | s | |
@@ -273,7 +301,7 @@ Where the 28 s goes (the outer rows are this build's stamps, the stage rows are 
 
 The core is now 0.6 s (2%) behind the worker on this clip (stamped 28.0 against 27.4), and the whole of it is stage 2: the worker's step is 2.43 s (int8 activations and
 weights, W8A8, through its int8 kernels) against the core's 3.35 s (int8 weights against bf16 activations, W8A16). A W8A8 path for the core's LTX linears would close it
-and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); it is the owner's decision and has not been taken. Before its first step the core is
+and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is not built yet. Before its first step the core is
 ahead of the worker (3.1 s from job start against 4.7 s on a cache hit).
 
 What each change is, and what it costs somewhere else:
@@ -322,6 +350,10 @@ The hybrid split is the entry's `hybrid_components`: the text encoder stays in t
 `Temp/ipc_text_cache/<family>/`, so a second job with the same prompt does not encode); the core does everything after it. Session-local overrides, for
 trying a change without editing the tree, are the gateway's `ZETHUS_NATIVE_ROUTES` and the core's `serve --qualifications DIR`; the session tool uses both
 unless `--use-repo-tables` is given.
+
+The text route is chosen per job, by the gateway, for an LTX family whose entry keeps nothing but the text encoder in the worker: when the connected core advertises `text.gemma4` at the route table's minimum
+or above (and `ZETHUS_GEMMA_CORE` does not say `0`), or at any state when `ZETHUS_GEMMA_CORE=1`, the gateway tokenizes the prompt, sends the ids in the job (`GenerateSpec.text_token_ids`) and the core
+encodes them; otherwise the worker stages the states as before. A core that did not advertise the capability is never sent ids (it would refuse them by name).
 
 On Linux the gateway talks to the core over unix sockets. A connection that is closed from another thread needs `shutdown(SHUT_RDWR)` first or the blocked
 `recv` never ends, and the core refuses control connections beyond eight: both are fixed (`_uds_closer` in `backend/app/engine/ipc/transport.py`,

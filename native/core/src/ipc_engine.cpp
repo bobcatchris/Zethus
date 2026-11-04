@@ -381,8 +381,9 @@ Capabilities JobEngine::capabilities() const {
     add("model." + family, qualification_for(family));
     if (has_core_text_stage(family) && !core_text_advertised) {
       // IPC 1.4: this core can encode the prompt itself from its token ids (ltx25_gemma.hpp). The gateway sends ids only to a core that says so, and by
-      // default only to one whose claim for it reaches the route's minimum: the state is the claim named "text.gemma4" on this backend, else build_verified.
-      add("text.gemma4", qualification_for("text.gemma4"));
+      // default only to one whose claim for it reaches the route's minimum: the state is the claim named kTextStageName ("text.gemma4", a file of the claims
+      // directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kTextStageName), qualification_for(kTextStageName));
       core_text_advertised = true;
     }
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is

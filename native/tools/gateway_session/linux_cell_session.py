@@ -19,9 +19,10 @@ names the judge that reads its record ("judge": linux_cell_check.py when it says
 gateway to keep each job's staging directory (ZETHUS_KEEP_H3_STAGING, recorded as keep_staging) because the output latents the judge measures sit in it.
 
 A baseline also declares the LTX text route ("text_route"): version 3 (tools/baselines/ltx25_distilled_sm120_v3_coretext.json) is "core", the Gemma 4 text encoder
-inside zethus-core (IPC 1.4, capability text.gemma4): the stack starts with ZETHUS_GEMMA_CORE=1, c1 and c2 both encode (the core keeps no text between jobs), the
-job carries no Python component, and the judge expects execution_mode native. A "core" baseline starts the stack WITHOUT ZETHUS_GEMMA_CORE, so that the product's own
-default decides (the core's stage once its claim for text.gemma4 reaches the route's minimum: the committed claim native/qualification/text_gemma4_cuda.json); every other
+inside zethus-core (IPC 1.4, capability text.gemma4): c1 and c2 both encode (the core keeps no text between jobs), the job carries no worker component, and the
+judge expects execution_mode native. A "core" baseline starts the stack WITHOUT ZETHUS_GEMMA_CORE, so that the product's own default decides (the core's stage once
+its claim for text.gemma4 reaches the route's minimum: the committed claim native/qualification/stages/text_gemma4_cuda.json, which the session's claims directory
+carries beside the families' claims); every other
 plan baseline is the worker's route and its stack starts with ZETHUS_GEMMA_CORE=0, whatever the environment the session was started in. The record names the route
 it ran (legs.text_route).
 
@@ -331,6 +332,11 @@ def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> d
     quals.mkdir(parents=True)
     for claim in sorted(CLAIMS_DIR.glob("*.json")):
         shutil.copy2(claim, quals / claim.name)
+    stages_src = CLAIMS_DIR / "stages"
+    if stages_src.is_dir():   # IPC 1.4: the claims of the core's own stages (the text stage) ride along: the core of this session reads what the repository claims for them
+        (quals / "stages").mkdir()
+        for claim in sorted(stages_src.glob("*.json")):
+            shutil.copy2(claim, quals / "stages" / claim.name)
     committed = [json.loads(p.read_text(encoding="utf-8")) for p in CLAIMS_DIR.glob("*.json")]
     added_claims = []
     for fam in families:

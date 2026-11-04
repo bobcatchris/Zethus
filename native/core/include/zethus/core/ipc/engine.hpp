@@ -150,8 +150,13 @@ struct SettingsRequest {
   std::uint32_t resident_budget_mb{0};  // the resident block bank's budget for the next job (SettingsCmd::resident_budget_mb); 0 = no bank
 };
 
+// IPC 1.4: the name of the core's own text stage, as the capability it advertises and as the name a claim for it carries. That claim is a file of the claims
+// directory's `stages` directory (native/qualification/stages/), not of the claims directory itself: the claim loader lists the regular files of a directory
+// only, so a core built before the stage existed never sees it and never refuses it, and a family-claim file is never a stage's.
+inline constexpr std::string_view kTextStageName = "text.gemma4";
+
 // IPC 1.4: whether the core runs the text encoder of `family` itself, from the prompt's token ids (the LTX families' Gemma 4, ltx25_gemma.hpp). A core that
-// carries such a family advertises the capability "text.gemma4", at the state its claim for that name on its backend gives (qualification_for), and says
+// carries such a family advertises the capability kTextStageName, at the state its claim for that name on its backend gives (qualification_for), and says
 // the same state in its ready line.
 bool has_core_text_stage(std::string_view family);
 

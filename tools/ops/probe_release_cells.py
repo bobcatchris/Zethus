@@ -13,6 +13,12 @@ RTX 5070 Ti, CUDA); each is e2e_verified and nothing more, and the release owner
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
 
+A stage of the core (IPC 1.4: the Gemma 4 text encoder the core runs for the LTX families, capability `text.gemma4`) is claimed by a file of
+`native/qualification/stages/`, not among the families' claims, and is a row of `ADDED_STAGE_CLAIMS`: the cell it was earned on, what the claim is and is not.
+A core built before the stages exist never reads that directory (the claim loader lists the regular files of a directory only), so committing a stage's claim
+stops no core. The probe holds the stage's claim to the same rules as a family's: a claimed cell, a row, a receipt, and a cell that claims a family which runs
+the stage. To withdraw one: delete its row here and its file, or set the file's state to build_verified.
+
 Two jobs, in this order:
 
 1. **Pin the claim.** No production route entry and no qualification file may name a cell
@@ -42,6 +48,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ROUTES = ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
 QUALIFICATION = ROOT / "native" / "qualification"
+STAGES = QUALIFICATION / "stages"     # the claims of the core's own stages (IPC 1.4), beside the families' and never among them
 
 # The ladder itself is the router's, imported rather than copied: a state this probe orders
 # differently from the router would let a route out-claim its file and still read green.
@@ -77,7 +84,7 @@ CLAIMED_ROUTES = {
 # to one another.
 ADDED_CLAIMS: dict[str, dict[str, str]] = {
     "linux+sm120+single": {
-        "ltx25_distilled": "int8_convrot transformer, fused attention (the default on sm_* parts; ZETHUS_LTX_ATTENTION=dense selects the dense one), hybrid (text encoder in the worker, kept warm), e2e_verified only: "
+        "ltx25_distilled": "int8_convrot transformer, fused attention (the default on sm_* parts; ZETHUS_LTX_ATTENTION=dense selects the dense one), hybrid (text encoder in the worker, kept warm; the core's own Gemma 4 stage replaces it by default under the stage claim below), e2e_verified only: "
                            "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), no adapters, no memory_verified (Linux "
                            "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-042733_nvtp1_linux_cell_check_pass.json",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
@@ -89,6 +96,20 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
 
 # Every cell the tree claims and the families claimed on each.
 CLAIMS: dict[str, dict[str, str]] = {CLAIMED_CELL: CLAIMED_ROUTES, **ADDED_CLAIMS}
+
+# The stages the core runs itself, and the families whose routes use each (a stage's claim means something only on a cell that claims one of them).
+STAGE_FAMILIES: dict[str, tuple[str, ...]] = {"text.gemma4": ("ltx25_distilled", "ltx25_uncensored")}
+
+# Stage claims, by cell: a row is the decision, the file of native/qualification/stages/ is the evidence it names.
+ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
+    "linux+sm120+single": {
+        "text.gemma4": "the LTX 2.5 families' Gemma 4 text encoder run by the core from the prompt's token ids (IPC 1.4) - the product's default text route on this cell "
+                       "(ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: its hidden states differ from the worker's "
+                       "by 0.5 to 0.8 percent in relative L2 over all values (a clip made on it is the same prompt's clip and not the worker route's clip), the core keeps "
+                       "no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; NVIDIA TP1 lane, RTX 5070 Ti, receipt "
+                       "20261104-064946_nvtp1_linux_cell_check_pass.json",
+    },
+}
 
 # The one diagnostic route, exempt by id. Never consulted for production (Z-072).
 DIAGNOSTIC_ROUTE_IDS = {"mock-differential-v1"}
@@ -145,9 +166,15 @@ def load_qualifications(directory: Path = QUALIFICATION) -> list[tuple[str, dict
     return out
 
 
-def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]:
-    """Every problem with the claim, as sentences. Pure: the self-test feeds it mutated inputs."""
+def load_stage_qualifications(directory: Path = STAGES) -> list[tuple[str, dict]]:
+    """The stage claims: the files of native/qualification/stages/ (none is not an error: a tree may claim no stage)."""
+    return load_qualifications(directory) if directory.is_dir() else []
+
+
+def check(routes_doc: dict, qualifications: list[tuple[str, dict]], stages: list[tuple[str, dict]] | None = None) -> list[str]:
+    """Every problem with the claim, as sentences. Pure: the self-test feeds it mutated inputs. `stages` are the stage claims (None: those on disk)."""
     problems: list[str] = []
+    stage_docs = load_stage_qualifications() if stages is None else stages
 
     production = routes_doc.get("routes") or []
     diagnostics = routes_doc.get("diagnostic_routes") or []
@@ -212,6 +239,28 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
             elif not any(doc.get("receipts") for doc in docs):
                 problems.append(f"{family} is claimed on {cell} and its qualification file cites no receipt")
 
+    # 4b. A stage claim (a file of native/qualification/stages/) is held to the rules of a family's: a claimed cell, a row, a receipt, and a cell that claims a
+    #     family which runs the stage. A stage nobody runs is a misspelling.
+    for name, doc in stage_docs:
+        cell, stage = doc.get("cell"), doc.get("family")
+        if cell is None:
+            problems.append(f"stage claim {name} names no cell")
+        elif cell not in CLAIMS:
+            problems.append(f"stage claim {name} qualifies {cell!r}, outside the claimed cells {sorted(CLAIMS)}")
+        elif stage not in ADDED_STAGE_CLAIMS.get(cell, {}):
+            problems.append(f"stage claim {name} qualifies the stage {stage!r} on {cell!r}, which does not claim that stage (write the row, then the claim)")
+        if stage not in STAGE_FAMILIES:
+            problems.append(f"stage claim {name} names the stage {stage!r}, which no route of the core runs ({sorted(STAGE_FAMILIES)})")
+        elif cell in CLAIMS and not any(family in CLAIMS[cell] for family in STAGE_FAMILIES[stage]):
+            problems.append(f"stage claim {name} qualifies {stage!r} on {cell!r}, which claims none of the families that run it {list(STAGE_FAMILIES[stage])}")
+    for cell, claimed in ADDED_STAGE_CLAIMS.items():
+        for stage in claimed:
+            docs = [doc for _, doc in stage_docs if doc.get("family") == stage and doc.get("cell") == cell]
+            if not docs:
+                problems.append(f"the stage {stage} is claimed on {cell} with no qualification file in native/qualification/stages naming that cell")
+            elif not any(doc.get("receipts") for doc in docs):
+                problems.append(f"the stage {stage} is claimed on {cell} and its qualification file cites no receipt")
+
     # 5. The unclaimed lists say something: a status and a reason of real length, and no overlap with the claim.
     for cell, status, reason in UNCLAIMED_CELLS:
         if cell in CLAIMS:
@@ -270,7 +319,12 @@ def report(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> None:
         print(f"cell: {cell} (hybrid routes, added claim)")
         for family, what in claimed.items():
             print(f"  {family:22s} {what}")
+    for cell, claimed in ADDED_STAGE_CLAIMS.items():
+        print(f"cell: {cell} (stages of the core, added claim)")
+        for stage, what in claimed.items():
+            print(f"  {stage:22s} {what}")
     print(f"qualification files: {', '.join(name for name, _ in qualifications) or '(none)'}")
+    print(f"stage qualification files: {', '.join(name for name, _ in load_stage_qualifications()) or '(none)'}")
 
     print("\n== not claimed: capability cells ==")
     for cell, status, reason in UNCLAIMED_CELLS:
@@ -346,6 +400,18 @@ def self_test() -> int:
         if route.get("family") == "ltx25_uncensored":
             route["qualification"] = "production_enabled"
     expect("a route claiming above its evidence file goes red", check(over, quals), "above its own evidence")
+
+    # The stage claims: the file of the stage on its cell, and each way it could stop being the evidence of its row.
+    stages = load_stage_qualifications()
+    expect("a stage claim with no qualification file goes red", check(base, quals, []), "the stage text.gemma4 is claimed")
+    expect("a stage claim whose file cites no receipt goes red", check(base, quals, [(n, {**d, "receipts": []}) for n, d in stages]), "cites no receipt")
+    expect("a stage claim for another cell goes red", check(base, quals, [(n, {**d, "cell": "windows+gfx1201"}) for n, d in stages]), "outside the claimed cells")
+    expect("a stage claim naming no cell goes red", check(base, quals, [(n, {k: v for k, v in d.items() if k != "cell"}) for n, d in stages]), "names no cell")
+    expect("a claim for a stage no route runs goes red", check(base, quals, list(stages) + [("x.json", {"family": "text.other", "cell": added_cell, "receipts": ["r"]})]),
+           "no route of the core runs")
+    expect("a stage the cell has no row for goes red", check(base, quals, [(n, {**d, "cell": CLAIMED_CELL}) for n, d in stages]), "does not claim that stage")
+    # A stage's claim among the families' is a family claim for a name no family has: the family rule refuses it (and the core's loader, by its old word).
+    expect("a stage claim among the families' claims goes red", check(base, list(quals) + list(stages), stages), "which does not claim that family")
 
     return failures
 
