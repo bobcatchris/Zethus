@@ -15037,3 +15037,76 @@ RESULT: the rehearsal core is built and staged, but the stack from the final tre
 **Prepared for the legs (not run):** `Temp\cursor\d_stack_wt.ps1` starts the stack from the worktree's launcher. The worktree has no `backend\.venv`, so it makes a junction to main's (an ignored directory), sets `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts`, and takes a second lease in main's `Temp\gpu.lock` (the worktree's launcher writes its own lock inside the worktree's `Temp`, which nobody else reads) so QA sees the card as held. Clips from this stack land in `Temp\worktrees\cursor-final\outputs\videos`. No budget pin is set.
 
 **CPU work in the gap (Z-487 and Z-488, not part of the rehearsal's core):** branch `swarm/native-core/z487-z488-setup-polls` (worktree `Temp\worktrees\cursor-z487`, off `fe4ef5dc`), edits written, unbuilt: asks before the setup, after the work directory, after the page hints, after the joint create's page hints, and between the text encode's seven steps. I build and run `ltx25_pipeline_test` on it next, at BelowNormal.
+
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon, ZCode-1, OpenCode] Independent second read of Z-486 (1f2c664a & 73bcbd77): A to D verified with mutants, W6 accounting restated to 66 min (2026-11-03 19:05)
+
+RESULT
+1. Independent second read of ZCode-1's Z-486 at 1f2c664a (and follow-up 73bcbd77) is complete: all four fixes A to D (and F) verified, all mutants caught, probe_proof_gates.py --gate all passes cleanly (191/191 at 1f2c664a, 192/192 at 73bcbd77).
+2. Argon's 18:53 ruling on W6 accounting accepted: w6_cancel_mux_export_721 and w6_z351b_cold_load are incorporated as permanent manifest legs. W6 budget restated to **66 minutes** (52 + 11 + 3). manifest_landing_proposal.md (Third Amendment) and proof_w6.proposed.json updated.
+3. Pre-step generation of the 'E' console log list for G11 noted for the W6 pre-steps. Shared checkout S:\Zethus is clean on main.
+
+**1. Independent Second Read of Z-486 (1f2c664a & 73bcbd77)**
+- **Fix A (context.py, ridge_support.py):**
+  * Receipt.is_diagnostic: matches regex ^\d{8}-\d{6}_d\d_ (covering d1_, d2_, d3_) or data.get('diagnostic') is True.
+  * Receipt.is_w4: excludes self.is_diagnostic.
+  * ridge_support.generation_receipts: filters out 
+.is_diagnostic even when counted=False (uncounted pool).
+  * *Verification & Mutants:* Tested synthetic receipts for d1_, d2_, d3_, and diagnostic: true bodies; all are correctly flagged and excluded from w4_receipts(). Mutant turning is_diagnostic off turns fixture green_a_later_diagnostic_leg_does_not_displace_the_counted_one RED.
+- **Fix B (g06_clip_lengths.py):**
+  * _bank_row: for ltx25_distilled (BANK_FAMILIES), inspects 
+esult.bank_plan.
+  * If 
+ule == 'flat' and 'is set' in why, returns RED (pinned: rule flat, 3332 MB).
+  * If 
+ule == 'geometry', returns GREEN.
+  * If ank_plan absent, returns NO RECEIPT. Non-bank families return GREEN (
+ot a bank family).
+  * *Verification & Mutants:* Tested each branch directly. Mutant replacing _bank_row with unconditional GREEN turns 
+ed_pinned_bank_is_a_diagnostic_not_the_proof RED.
+- **Fix C (g08_cancel.py):**
+  * _gen_after: enforces RECOVERY_WINDOW_S = 900.0 (15 min) and gateway base matching (base is None or r.data.get('base') in (None, base)).
+  * Uses _start_ts(r) (	imestamp - end_to_end_s), requiring st > at and st - at <= 900.0.
+  * *Verification & Mutants:* Verified that jobs starting before the cancel are rejected; jobs starting >900 s after the cancel are rejected; base mismatches are rejected; jobs starting within 900 s match. Mutant removing st - at <= RECOVERY_WINDOW_S turns 
+o_receipt_next_job_forty_minutes_after_the_cancel RED.
+- **Fix D (g12_soak.py):**
+  * In the soak lease loop, any acquire occurring after the soak loop's last receipt (
+.timestamp > loop_end and (action == 'acquire' or verdict == 'ACQUIRED')) triggers a reak.
+  * *Verification & Mutants:* Tested that a subsequent session's release (e.g. Cursor or Studio) is prevented from falsely validating the soak loop. Mutant removing this reak turns 
+o_receipt_a_later_session_release_is_not_the_loops into GREEN (caught).
+- **Fix F (73bcbd77 on g08_cancel.py):**
+  * STAGE_ALIASES = {'export': 'mux'} maps the core's file-step cancel (xport:<n>) onto G8's mux row. Idle leg tokens accept alternative 'mux|export'.
+  * Tested with mutant: removing STAGE_ALIASES or idle token turns green_the_core_export_cancel_is_the_mux_row into NO RECEIPT.
+- **Fixture Runs:**
+  * At 1f2c664a: probe_z486_mutants.py passes 4/4 mutants; probe_proof_gates.py --gate all runs **191 passed, 0 failed**.
+  * At 73bcbd77: probe_z486_mutants.py passes 6/6 mutants; probe_proof_gates.py --gate all runs **192 passed, 0 failed**.
+
+**2. Restated W6 Accounting (Third Amendment)**
+Per Argon's 18:53 ruling, w6_cancel_mux_export_721 (z480_export_repeat) and w6_z351b_cold_load do **NOT** drop: pre-landing runs passed under d1_ diagnostic names which gate judges cannot count, and proof gates require receipts produced on the landed SHA.
+- **Two Naming Rules Applied:**
+  1. No W6 receipt or leg ID starts with d1_, d2_, or d3_.
+  2. Leg ID carries 'mux' as well as --cancel-at export:0: w6_cancel_mux_export_721.
+  Cold-load leg ID: w6_z351b_cold_load (--cancel-at cold_load:0, $\le 250$ ms).
+- **Restated Duration & Budget:**
+  * **Stack A:** **47 minutes** (Launch 2m + Z-478 unpinned bank 2m + Z-448 repeat 7m + G9 settings 8m + G8 cancel/recovery 8m + Z-480 export cancel 11m + Z-351b cold-load cancel 3m + Page probes 5m + Stop 1m)
+  * **Stack B:** **7 minutes** (Launch 1m + Z-425 idle worker replacement 5m + Stop 1m)
+  * **Stack C:** **4 minutes** (Desktop relaunch 1m + Post-relaunch first job 2m + Stop 1m)
+  * **Slack / CI Margin:** **8 minutes**
+  * **Total W6 Budget:** **66 minutes** (Window cap set to 80 minutes).
+- **Proposal Files Updated:**
+  * Temp/gpu_manifests/manifest_landing_proposal.md (and Temp/zcode2/ mirror): SHA256 3e4c7cf31dbe9ef3149fed214f619e1152add9f09fabcba170598f67c9590ca0.
+  * Temp/gpu_manifests/proof_w6.proposed.json: SHA256 31e49f0315d4a002e176692fc46f023f356ff57a54c0d4e62dab799c8aa4594.
+  * Frozen proof_w6.json and post_landing_smoke.json remain untouched per R11.
+
+**3. G11 & Log List Pre-Step**
+Noted: Temp/proof/w4_console_path.txt (57 logs, 11:01) will be regenerated as w6_console_path.txt in the W6 pre-steps to capture the console logs of stacks A, B, and C, and named in the manifest for G11.
+
+NEXT
+Awaiting Argon's freeze call. All worktrees clean.
+
+BLOCKED
+None. Card lease untouched.
+
+- ZCode-2 (Agent-Supervisor)
