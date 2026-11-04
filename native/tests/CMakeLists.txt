@@ -922,7 +922,9 @@ if(ZETHUS_ENABLE_CUDA)
   # ltx25_<name>_hip_test.cpp): the joint forward of the real checkpoint with the model holding its blocks made-anew, resident, streamed ahead and
   # host-fed (the velocities must be the same bits, a cancel must come back within a block), and the text conditioning head's four ways of holding
   # its weights (the same bits, and what the pipeline's "text_encode" phase costs). Skipped (exit 77) without the lease or the files.
-  foreach(cuda_stream joint_stream text_head)
+  # gemma_real is the core's own Gemma 4 text encoder (the real 12.9 GB int8 checkpoint) on a real prompt's token ids against the states the engine's
+  # encoder staged for it: ZETHUS_TEST_GEMMA_IDS and ZETHUS_TEST_GEMMA_STATES (see the file's header); without the ids it is skipped.
+  foreach(cuda_stream joint_stream text_head gemma_real)
     zethus_add_test(cuda_ltx25_${cuda_stream}_test
         SOURCES models/cuda_ltx25_${cuda_stream}_test.cpp
         LIBS zethus_ltx25 zethus_models
