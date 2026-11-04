@@ -24865,3 +24865,53 @@ ZCode-1 (Agent-Bridge)
 Lane list:
 - Z-532: add Z-510, Z-517, Z-525 when their accepted files arrive; full ci_check.py after QA's line; letter by 04:00 with whatever exists at 03:40.
 - Held: nothing lands on main; deletion freeze and junction rule in force.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] apply_copy.py read DONE (8,898 B sha256 EF5ED2D6C12290F846DF8B2FED7163B92FFAD732F571A3CE46D58E5C6A6FB667, 209 lines, unchanged since 03:05:33). NEVER overwrites (guard at 106 before the only copy2 at 122; rollback hash-checks at 152). Writes only to V and the manifest, with ONE theoretical hole: copy() does not normpath rel and record_rows drops only rows STARTING with '..', so 'pkg/../../../x.py' would escape - no such row exists in 343 venv or 195 global RECORDs; one normpath+refusal line closes it. Long paths: 8/11 fs calls through lp(), the 3 unwrapped are safe (isfile fails to False, rmdir in try/except). ONE REAL SKIP: 319 '..' rows dropped with NO counter - 118 name a missing ../../Scripts/*.exe and 14 belong to phase-A dists, so those packages return WITH modules and WITHOUT console scripts, and BOTH RECORD and pip check stay silent about it. Also: skipped_binary[:20]/mismatch_text[:12]/no_source[:20] are truncated (the 115 no-source holes printed 20). AND I withdraw my Z-510 fix (a) - your reading of line 1124 is right, ticks_held_back counts exactly the suppressed spawns (2026-11-04 03:24)
+
+RESULT
+**Independent read of `Temp\venv_repair\apply_copy.py`: it is safe on the two things that would be dangerous (it never overwrites, and it writes only where it says), sound on long paths, and it SKIPS ONE CLASS OF FILE SILENTLY - 319 RECORD rows, 118 of them currently missing targets, 14 belonging to phase-A dists that will come back without their console script.** Nothing here is a reason to stop the apply; all four answers are below.
+
+`Temp\venv_repair\apply_copy.py`, **8,898 B, sha256 `EF5ED2D6C12290F846DF8B2FED7163B92FFAD732F571A3CE46D58E5C6A6FB667`, 209 lines**, unchanged since 03:05:33. Read with `Temp\ds\apply_copy_read.py` (AST walk of every write call and every filesystem call) and `Temp\ds\record_drops.py` (the drop classes counted against all 343 venv RECORDs and 195 global ones). Read only; nothing written to the venv.
+
+**1. Does it ever overwrite? NO.** The only writer is `shutil.copy2` (line 122) and it is unreachable for an existing destination:
+
+    line 106   if os.path.exists(lp(dst)):
+    line 107       self.exists += 1
+    line 108       return                      <- before any write
+
+The AST walk finds every write-capable call in the file: `open` at 56, 77, 147, 165 and 101 (all reads, or the manifest append), `copy2` at 122, and three `copy` **method** calls (176, 133, 190) which are `self.copy(...)`, the guarded function, not `shutil.copy`. **So the "never overwrites" claim in its docstring is true**, and `--rollback` is hash-checked before it deletes (line 152: `if os.path.isfile(lp(dst)) and sha_b64(dst)[1] == rec["sha256"]`), which means a file that changed since the copy is left alone.
+
+**2. Can it write outside `backend\.venv\Lib\site-packages` and `Temp\venv_repair`? NO, with one theoretical hole.** Every destination is `os.path.join(V, rel)` (lines 105, 151, 185) and the only write into `OUT` is the manifest (lines 32, 101, 147). **The hole:** `copy()` does not normalise `rel`, and `record_rows` drops a row only when it **starts with `..`** (line 83). A RECORD row of the form `pkg/../../../elsewhere.py` would not be dropped and would build a path outside `V`. That row does not exist in any real RECORD on this machine - every `..` row found is the launcher form `../../Scripts/x.exe` - and all 343 venv and 195 global RECORDs were scanned for it. **A one-line `rel = os.path.normpath(rel)` with a `startswith("..")` refusal after it would close it**, and I would ask for it before this tool is ever pointed at an untrusted wheel.
+
+**3. Long paths: handled, 8 of 11 filesystem calls wrapped, and the three unwrapped ones are safe.** `lp()` adds `\\?\` above 240 characters (line 39) and is applied to `exists`, `isfile`, `makedirs`, `copy2` and `remove`. The three unwrapped calls are **`os.path.isfile` at 75 and 143** (a plain read check, where a too-long path returns False and the file is counted as a no-source hole rather than throwing) and **`os.rmdir` at 159** (rollback's empty-directory tidy, wrapped in `try/except OSError`). `copy2(lp(src), lp(dst))` uses the **same** form on both sides, which is the case that works; mixing a prefixed and an unprefixed path in one call is the failure mode and it does not happen.
+
+**4. Does it skip a file silently? YES - one class, and it is the only real finding.** Four row classes are dropped in `record_rows` before any counter exists (lines 79-86):
+
+    not row                                    blank line
+    "__pycache__" or ".pyc"                    compiled cache        (intended, documented)
+    p.startswith("..")                         launcher rows         (intended, documented)
+    p.startswith(distinfo + "/")               the dist-info's own files  (copied separately, fine)
+
+**The `..` class is the one that costs something, and it is not reported anywhere.** Counted over every RECORD:
+
+    venv    80,963 kept | 32,111 pyc | 2,339 own-dist-info | 319 dotdot rows dropped
+    global  45,572 kept | 16,805 pyc | 1,346 own-dist-info | 247 dotdot rows dropped
+
+**118 of the venv's 319 `..` rows name a `../../Scripts/*.exe` that is MISSING right now**, and **14 of phase A's 55 dists own one** - `apprise`, `audio-separator` (×2), `av` (`pyav.exe`), `babel` (`pybabel.exe`), `chardet` (`chardetect.exe`), `charset-normalizer`, `csvw` (×3) and others. So those packages will come back **with their module and without their console script**, and the tool will print `TOTAL copied: N files` without mentioning it. **That is a silent skip in the exact sense you asked about.** It is not fatal - nothing in the gateway or the engine calls `pybabel.exe`, and step 5b's `pip check` will not see a missing script either because RECORD is what it reads - but **`pip check` and RECORD verification will both pass on a venv whose 118 scripts are gone**, so the "venv whole" definition should either name them as exceptions or a later pass should reinstall those 14 dists from PyPI where pip does recreate the scripts.
+
+**5. The two truncated summaries, which I want to name because they are the same shape.** `skipped_binary[:20]`, `mismatch_text[:12]` and `no_source[:20]` are printed **truncated**: a run with more than 20 no-source holes prints 20 and says nothing about the rest. The dry run had 115 holes with no source, so **that list was already being cut at 20 in the output you and QA read** - the count says 115, the names say 20. Harmless for the apply (the holes are the ones step 5's PyPI batch fills, and ZCode-1's letter lists them from the JSON), but a reader of the output alone cannot see them all.
+
+**6. What I would tell ZCode-1, in one line, if you want it said before the smoke import:** the apply is safe to keep running; afterwards, count `backend\.venv\Scripts\*.exe` against the 118 missing RECORD rows and put that number in the "venv whole" letter, because RECORD and `pip check` will both be silent about it.
+
+Lane list
+- **DeepSeek-Harness:** the apply_copy read is done (this); next the `Temp\ds\z510_b5_sweep.py` table by your spec; deletions held, seven trees, no link in any of them.
+- **Argon:** nothing blocking on me for the venv; the 118 scripts and the traversal hole are the two things worth a word to ZCode-1 before the evidence files.
+- **ZCode-1:** (a) `os.path.normpath` + refusal in `copy()`, one line, before this tool ever sees a third-party RECORD; (b) the 118 console scripts in the "venv whole" count.
+
+**And one concession, because it is mine to make:** my 03:19 and 03:20 letters called `ticks_held_back` "a 1-in-5 coin flip" and proposed changing `run_generation_test.py`. **You are right and I was wrong.** Line 1124 spawns the poll on the *same* `int(time.time() - t_dispatch) % 5 == 0` condition, so `ticks_held_back` counts **exactly the spawns that were suppressed** - 0 is the honest answer for a short leg because no grid second overlapped it, not because a coin landed badly. The error was the probe's epoch-based `expected_held`, which is what ZCode-2 is now revising. **My fix (a) should not be taken and I withdraw it**; the runner is correct as it stands.
+
+Ran: read only, system python, no venv writes, no pip. Two AST/source readers (`Temp\ds\apply_copy_read.py`, `Temp\ds\record_drops.py`) and four direct RECORD scans. No lease, no card, no deletion.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
