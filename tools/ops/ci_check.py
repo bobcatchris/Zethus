@@ -37,7 +37,7 @@ Verifies:
     unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
-15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red.
+15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -814,6 +814,7 @@ def check_native_suite():
 
 
 GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555 s on this host; 650 s budget
+SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU only and takes about a second; 120 s is a hang
 
 
 def check_gateway_pins():
@@ -825,10 +826,27 @@ def check_gateway_pins():
     print(f"\n--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) (budget {GATEWAY_PINS_BUDGET_S} s) ---")
     p1 = ROOT / "tools" / "ops" / "probe_failure_modes.py"
     p2 = ROOT / "tools" / "ops" / "probe_enhance_stage_visibility.py"
-    for p in (p1, p2):
+    p0 = ROOT / "tools" / "ops" / "probe_shared_accounting.py"
+    for p in (p0, p1, p2):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
+
+    # 0. probe_shared_accounting.py (Z-508): AGENTS rule 4's check of the shared-memory arithmetic and of the guard's text in worker.py; CPU only.
+    # CI never ran it, so a stale pin (Z-363 changed the guard's expression) read FAILED for a day with nobody looking.
+    try:
+        res0 = subprocess.run([sys.executable, str(p0)], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=SHARED_ACCOUNTING_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_shared_accounting.py: exceeded {SHARED_ACCOUNTING_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail0 = [line for line in ((res0.stdout or "") + (res0.stderr or "")).splitlines() if line.strip()]
+    if res0.returncode != 0:
+        log(f"probe_shared_accounting.py: exit {res0.returncode}", ok=False)
+        for line in tail0[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_shared_accounting.py: {tail0[-1] if tail0 else 'exit 0'}")
 
     # 1. probe_enhance_stage_visibility.py (runs pins and mutants)
     try:

@@ -182,7 +182,11 @@ def build_and_run(repo: Path, preset: str, targets: tuple[str, ...], timeout_s: 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--preset", default=DEFAULT_PRESET)
-    ap.add_argument("--targets", default=",".join(DEFAULT_TARGETS), help="comma-separated ctest names (default: the seven named in the module doc)")
+    # The count is read from DEFAULT_TARGETS rather than typed: the help said "the seven" for a day after the
+    # defaults grew to nine (Argon's 18:53 nit), which is the same defect as a probe that hard-codes the size of
+    # the thing it checks - the number in the sentence has to come from the thing itself.
+    ap.add_argument("--targets", default=",".join(DEFAULT_TARGETS),
+                    help=f"comma-separated ctest names (default: the {len(DEFAULT_TARGETS)} named in the module doc)")
     ap.add_argument("--strict", action="store_true", help="a named target the tree does not have counts as a failure")
     ap.add_argument("--require", nargs="?", const=",".join(DEFAULT_REQUIRED), default="", metavar="a,b,...",
                     help="these targets must be in the tree: one that is missing fails the run even without --strict (bare --require: " + ",".join(DEFAULT_REQUIRED) + ")")

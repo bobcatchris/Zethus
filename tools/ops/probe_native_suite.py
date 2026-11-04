@@ -107,10 +107,19 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
                 rc == 0 and f"4 passed, 0 failed, {with_absent} not in this tree, build ok" in text
                 and text.count("NOT IN THIS TREE") == with_absent, f"exit {rc}, absent {with_absent}"))
 
+    # The z403 log carries SEVEN of the nine defaults green; the two Z-351b tests exist in the tree but are not
+    # in this log, so they must be listed absent and not counted. The old form said "the six the log carries" and
+    # asserted no absent lines, which was only true when the defaults were exactly those seven - with nine it
+    # reduced to `rc == 0` and checked nothing (Cursor's note 1). The absent targets are computed as "the
+    # defaults this log does not carry" and then required BY NAME, so a missing line is visible either way, and
+    # the case refuses to degenerate: if the log ever carries every default it says so rather than pass quietly.
+    absent_here = [t for t in defaults_list(script) if t not in PASS and t not in Z403_PASS]
     rc, text = run(script, log(z403=True))
-    out.append((f"the six the log carries green: exit 0, {total - len(PASS) - len(Z403_PASS)} still absent",
-                rc == 0 and "NOT IN THIS TREE" not in text.replace("not run", "")
-                if total == len(PASS) + len(Z403_PASS) else rc == 0, f"exit {rc}"))
+    out.append((f"the seven the log carries green, the {len(absent_here)} it lacks listed by name: exit 0",
+                rc == 0 and bool(absent_here) and text.count("NOT IN THIS TREE") == len(absent_here)
+                and all(f"NOT IN THIS TREE {t}" in text for t in absent_here),
+                f"exit {rc}, absent lines {text.count('NOT IN THIS TREE')}, expected {len(absent_here)}"
+                f" {absent_here}"))
 
     # Z-351b: the two targets must be in the DEFAULTS, so a log that omits them is a run that does
     # not run them - and a deleted ask would then pass the gate. The assertion NAMES them, because a
@@ -193,6 +202,19 @@ def cases(script: Path) -> list[tuple[str, bool, str]]:
     out.append((f"a build killed at its limit fails every named target as a timed-out build: exit {total}",
                 rc == total and "the build timed out and was killed" in text, f"exit {rc}, targets {total}"))
 
+    # The help text's count must equal the number of defaults. It said "the seven" for a day after the defaults
+    # grew to nine (Argon's nit, 18:53), and no case read it: the sentence is a claim about DEFAULT_TARGETS and
+    # has to be checked against DEFAULT_TARGETS, not retyped in the probe either. argparse wraps the sentence
+    # across lines at the terminal width, so the text is whitespace-normalised before the phrase is looked for -
+    # matching the raw output would fail on a line break and pass on nothing.
+    rc, text = run(script, log(), "--help")
+    named = len(defaults_list(script))
+    flat = " ".join(text.split())
+    out.append((f"--help names the {named} defaults it actually has, not a stale count",
+                rc == 0 and f"the {named} named in the module doc" in flat,
+                f"exit {rc}; 'the {named} named in the module doc' "
+                f"{'in' if f'the {named} named in the module doc' in flat else 'NOT in'} --help"))
+
     out.append(kill_case(script))
     return out
 
@@ -248,9 +270,19 @@ MUTANTS = (
     ("--require is ignored", 'if self.build_ok and not self.strict and not self.timed_out:\n            # --require', 'if False:\n            # --require'),
     ("a bare --require names nothing", 'const=",".join(DEFAULT_REQUIRED)', 'const=""'),
     ("a required test the --targets did not name is not read", 'targets += tuple(t for t in required if t not in targets)', 'pass'),    ("a clean run of nothing is accepted", "elif self.build_ok and not self.timed_out and not self.results:", "elif False:"),
-    ("Z-351b's blockquant target is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "gguf_weights_test",\n)'),
+    # One mutant per target, because the name case asserts BOTH names: a mutant that dropped the pair could be
+    # caught by the blockquant half alone and would leave "gguf_weights_test is missing" unexercised (Cursor's
+    # note 2 - the old single mutant was labelled "blockquant" but dropped `ltx25_block_test`, so the int8 half
+    # was never dropped alone). Two mutants, each named for the target it removes.
+    ("Z-351b's int8 target ltx25_block_test is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "gguf_weights_test",\n)'),
+    ("Z-351b's Q6_K target gguf_weights_test is dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', '    "ltx25_block_test",\n)'),
     ("both Z-351b targets are dropped from the defaults", '    "gguf_weights_test",\n    "ltx25_block_test",\n)', ')'),
     ("the limit kills the driver and leaves its children", '["taskkill", "/F", "/T", "/PID", str(proc.pid)]', '["taskkill", "/F", "/PID", str(proc.pid)]'),
+    # The help sentence is what drifted for a day; a mutant puts the stale literal back so the new case is
+    # load-bearing rather than decoration.
+    ("the --targets help types a count instead of reading the defaults",
+     'help=f"comma-separated ctest names (default: the {len(DEFAULT_TARGETS)} named in the module doc)"',
+     'help="comma-separated ctest names (default: the seven named in the module doc)"'),
     ("a killed run is not flagged as timed out", 'return (text or "") + "\\n[native_suite] timed out\\n", True', 'return (text or "") + "\\n[native_suite] timed out\\n", False'),
     ("targets with no result after a kill count as missing", 'if self.timed_out:\n                    out.append((t, "timed out: no result', 'if False:\n                    out.append((t, "timed out: no result'),
 )

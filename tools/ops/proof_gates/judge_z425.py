@@ -69,20 +69,38 @@ MANDATORY_KEYS = (
 )
 
 
-def _find_receipt(receipts: list[Any]) -> Any | None:
+def _find_receipt(receipts: list[Any], *, first_by_name: bool = False) -> Any | None:
+    if first_by_name:
+        # Mutant arm (Z-512): the pre-fix rule - the first receipt that matches by name wins,
+        # even when a later one carries the mandatory keys.
+        for r in receipts:
+            d = getattr(r, "data", r) if not isinstance(r, dict) else r
+            fn = getattr(r, "filename", "") if not isinstance(r, dict) else r.get("filename", "")
+            if "w6_b_z425_idle_worker" in fn or "z425_idle_worker" in fn:
+                return r
+            if "idle_job_id" in d or "load_job_id" in d:
+                return r
+            job_id = d.get("job_id") or d.get("id") or d.get("ticket") or ""
+            if "w6_b_z425_idle_worker" in str(job_id):
+                return r
+        return None
+    # Z-512: a receipt carrying the mandatory keys is the composite, wherever it sorts;
+    # a receipt that only matches by name (a job's own runner receipt can carry the same
+    # tag) is judged only when no keyed receipt exists.
+    keyed = None
+    named = None
     for r in receipts:
         d = getattr(r, "data", r) if not isinstance(r, dict) else r
         fn = getattr(r, "filename", "") if not isinstance(r, dict) else r.get("filename", "")
-        if "w6_b_z425_idle_worker" in fn or "z425_idle_worker" in fn:
+        if all(k in d for k in MANDATORY_KEYS):
             return r
-        # Or if it carries the mandatory by-hand keys
-        if "idle_job_id" in d or "load_job_id" in d:
-            return r
-        # Legacy fallback if ticket/job_id matches
+        if keyed is None and ("idle_job_id" in d or "load_job_id" in d):
+            keyed = r
         job_id = d.get("job_id") or d.get("id") or d.get("ticket") or ""
-        if "w6_b_z425_idle_worker" in str(job_id):
-            return r
-    return None
+        if named is None and ("w6_b_z425_idle_worker" in fn or "z425_idle_worker" in fn
+                              or "w6_b_z425_idle_worker" in str(job_id)):
+            named = r
+    return keyed if keyed is not None else named
 
 
 def judge_z425_idle_row(
@@ -90,6 +108,7 @@ def judge_z425_idle_row(
     *,
     override_bar_s: float | None = None,
     invert_pid_check: bool = False,
+    first_by_name: bool = False,
 ) -> Criterion:
     """Judge the Z-425 idle-worker leg from candidate receipts against msg-265 contract.
 
@@ -97,7 +116,7 @@ def judge_z425_idle_row(
     """
     bar_s = override_bar_s if override_bar_s is not None else START_WAIT_BAR_S
 
-    r = _find_receipt(receipts)
+    r = _find_receipt(receipts, first_by_name=first_by_name)
     if r is None:
         return Criterion(
             name=ROW_NAME,
@@ -640,6 +659,34 @@ FIXTURES: list[dict[str, Any]] = [
         ],
         "expected_verdict": "GREEN",
     },
+    # 18. GREEN fixture (Z-512): a name-only receipt sharing the tag sorts before the composite
+    {
+        "name": "green_name_collision_keyed_wins",
+        "description": "Z-512: the second job's runner receipt is named *_z425_idle_worker_pass and sorts before the composite (which alone carries the mandatory keys); the finder must judge the composite",
+        "receipts": [
+            {
+                "filename": "20261104-010500_w7_z425_idle_worker_pass.json",
+                "receipt": "zethus.generation-test/1",
+                "job_id": "job_second",
+                "outcome": "job_completed",
+                "error": None,
+            },
+            {
+                "filename": "20261104-010600_w7_z425_idle_worker.json",
+                "load_job_id": "job_load",
+                "idle_job_id": "job_second",
+                "load_worker_pid": 100,
+                "worker_pid_before": 100,
+                "worker_pid_after": 200,
+                "woke_by": "PUT /api/v1/settings",
+                "put_s": 0.4,
+                "start_wait_s": 3.6,
+                "outcome": "job_completed",
+                "error": None,
+            },
+        ],
+        "expected_verdict": "GREEN",
+    },
 ]
 
 
@@ -685,6 +732,15 @@ def test_mutants() -> int:
         failures += 1
     else:
         print(f"  [PASS] Mutant 2 (pid != to ==) KILLED: replacement worker read {m2_res.verdict!r}")
+
+    # Mutant 3 (Z-512): first-by-name finder - the collision fixture must lose its keyed receipt
+    collision_fix = next(f for f in FIXTURES if f["name"] == "green_name_collision_keyed_wins")
+    m3_res = judge_z425_idle_row(collision_fix["receipts"], first_by_name=True)
+    if m3_res.verdict == "GREEN":
+        print("  [FAIL] Mutant 3 (first-by-name finder) SURVIVED: name-only receipt still read GREEN")
+        failures += 1
+    else:
+        print(f"  [PASS] Mutant 3 (first-by-name finder) KILLED: collision fixture read {m3_res.verdict!r} under the old rule")
 
     return failures
 
