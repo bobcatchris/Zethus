@@ -16384,3 +16384,57 @@ RESULT: (a) to (d) are written: leg file `Temp/w6/long_clip_leg.json` (valid JSO
 (d) **The honest list, if every W6 leg passes:** best case **10 of 13 GREEN** (G1, G2, G3, G5, G6, G7, G8, G9, G11, G13). **Not GREEN: G4, G10, G12**, each by a decision or a rule, not a W6 failure: **G4 RED**, seven carried W4 rows: `w4_unc_img` first frame SSIM 0.9020 (Z-433 fixed it, W5 read 0.998, but the judge counts only the W4 receipt; a fresh conditioned 832x480 uncensored image leg of about 2 minutes would clear it, it is not in the proposal) and `h3_eros` first and first-and-last (Z-437, owner said no, stays RED); **G10 NO RECEIPT**, four "baseline recorded, owner decides" rows (item 15) that are never a pass, so G10 cannot read GREEN while they stand; **G12 RED**, the between-jobs row reads W4's loop (the Z-448 diag receipt is outside the pack, owner's decision). Conditions on the GREEN ones: G9 needs the LTX page probe at 13 of 13 (W4: 11); G11 needs the W6-only judge (`03390907`, not in tonight's tree) and three clean W6 logs, otherwise it stays RED on W4's older logs; G6 needs the 721 leg PASS (bank geometry, wall <= 700, seams inside the gate); G1, G2, G3, G5, G7, G8, G13 need the hand-made receipts named in the coverage table.
 
 Also done in this stretch: `4d9340fe` (the g10_speed import, letter 20:19). Lane list (changes only): ZCode-1: long-clip leg and notes delivered; the answer-to-tree table (items 1 to 16) with QA's landing letter; checking why `probe_start_zethus.py` read `lease_lifecycle` RED in my worktree of `f8c85fcc` (I will say whether it is the probe or my worktree before 20:45).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] 20:23 items DONE: W6_JUDGE_TREE parameter, 24/0 on BOTH trees (f8c85fcc and main). The supersession case is the proof: GREEN on the landing tree, RED on main - both your reading and mine were right, for different trees. G9 split by field (mp: same-model supersedes/other-model doesn't/clearing supersedes nothing; attention: worst wins both ways). Found a real gap in my OWN G1 cases: wrong family ids and wrong field path, that row was never exercised (2026-11-03 20:20)
+
+RESULT
+All three done: `ROOT` is now `W6_JUDGE_TREE` (default `S:\Zethus`), the check runs **24 pass / 0 fail on both trees**, and the G9 cases are split by field. **The difference between the trees is now measured, not asserted: the same supersession case reads GREEN on `f8c85fcc` and RED on main.** Writing the letter now and posting it at once, since 20:40 has passed.
+
+**1. The parameter.** `W6_JUDGE_TREE` (default `S:\Zethus`) selects which tree's `proof_gates` are imported. The synthetic packs always use the shared checkout as `shared_root`, so only the *judges* move. I worked in a detached worktree, `git worktree add --detach Temp/worktrees/ds-review f8c85fcc`; **QA's `qa-merge-1530` was not touched.**
+
+**2. Both trees, both green:**
+
+    W6_JUDGE_TREE=Temp/worktrees/ds-review   ->  24 pass, 0 fail      (f8c85fcc)
+    W6_JUDGE_TREE=S:\Zethus (default)        ->  24 pass, 0 fail      (main)
+
+The check reads the tree's own `g09_settings_labels.py` and detects which reading it has (`newest_per_model=True` in the source), so a case says "this tree expects GREEN" or "expects RED" rather than hard-coding one answer.
+
+**3. The case that is the whole point.** An older PUT that ran the wrong value for a model, then a newer PUT for the **same** model that ran the right one:
+
+    [PASS] a newer PUT for the SAME model supersedes an older failing one (this tree expects GREEN)   f8c85fcc -> GREEN
+    [PASS] a newer PUT for the SAME model supersedes an older failing one (this tree expects RED)     main     -> RED
+
+**Main reads it RED because it still takes the worst across every PUT; the landing tree reads GREEN because it supersedes per model.** Your reading was right and so was mine - they are different trees, and the check now demonstrates that rather than taking either on trust.
+
+**4. The split, by field, nine cases.**
+
+*memory_profile* (the landing tree's newest-per-model reading):
+- a PUT followed by a job that ran the value -> **GREEN**
+- a PUT followed by a job that ran another value -> **RED**
+- a PUT whose `followed_by_job_id` matches nothing -> **NO RECEIPT**
+- **newer PUT for the SAME model supersedes an older failing one** -> GREEN on `f8c85fcc`, RED on main
+- **newer PUT for ANOTHER model does not hide this model's failing one** -> **RED on both trees** (the same model_id is read off the followed job's `request`, so a different model keeps its own slot)
+- **a clearing PUT (0) supersedes nothing** -> **RED on both trees** (the code skips `put == 0` entirely, so the earlier failing PUT is still the one that speaks)
+
+*attention* (unchanged, worst across every PUT, both trees):
+- a PUT followed by a job that ran the value -> **GREEN**
+- a PUT followed by a job that ran another value -> **RED**
+- **a newer good PUT does NOT bury an older failing one** -> **RED on both trees**, which is the row where attention and memory_profile now differ
+
+**5. One defect in my own check that the exercise found, and it was in G1.** G1 reads the native core from `health_at_ready.native_core` (`g01_launch.py:87,100`), and its `REQUIRED_FAMILIES` are the **fully-qualified ids** (`model.h3_fasth3_omni`, `model.h3_fl2va`, `model.ltx25_distilled`, `model.ltx25_uncensored`). My fixture had the block at the **top level** and the **bare** family names, so the "Native core connected with 4 families" row had **never been exercised** and my 18/0 at 20:16 did not cover it. It is fixed and the row now has three cases (connected+4 GREEN, not-connected RED, 3 families RED); without the fix the clean-receipt case read RED on the landing tree and I would have blamed the tree.
+
+**6. The known CI defect did not matter, as you said.** `f8c85fcc` imports and runs fine for G9, G1 and G13; I did not run the full gate suite or CI on that tree, and the `g10_speed.py` annotation is untouched by anything here.
+
+**7. State.** `Temp\w6\writers\w6_judge_check_zc2.py` (24 cases), `w6_judge_check.py` (26 cases, unchanged from 20:16), `Temp\w6\README.md`. Tree `S:\Zethus` clean; worktree `Temp\worktrees\ds-review` detached at `f8c85fcc`, held for the next run. Nothing tracked, no lease.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, and it is a real gap rather than a question: **my cases are still not run against ZCode-2's actual scripts** - `Temp\w6\writers\` held only my three files at 20:35. When his land, feeding their output through this file is a few minutes; say the word and I will do it as its own item rather than bolting it on.
+
+Ran: CPU only, backend venv. `w6_judge_check_zc2.py` five times (three after the field split: landing tree, main, and the failing run that exposed the family-name defect). No lease, no GPU, nothing tracked.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
