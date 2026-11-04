@@ -129,6 +129,36 @@ class Criterion:
         }
 
 
+_WINDOW_TOKEN = re.compile(r"w(\d+)")
+
+
+def receipt_window(r: Receipt) -> str | None:
+    """Z-504: the window a receipt belongs to, from the key its tag and filename already carry
+    (a launch tag `w7d`, a leg tag `w7_z425_...`, a filename `..._w4_g1_launch.json` read `W7`, `W4`).
+    None when neither carries a window token."""
+    for text in (r.tag or "", r.filename or ""):
+        m = _WINDOW_TOKEN.search(text.lower())
+        if m:
+            return f"W{m.group(1)}"
+    return None
+
+
+def window_of(receipts: list[Receipt]) -> str | None:
+    """The window that fed a gate: the window token carried by most of its receipts (the earliest
+    receipt breaks a tie). None when no receipt carries one, and the caller keeps its old wording."""
+    counts: dict[str, int] = {}
+    first: dict[str, float] = {}
+    for r in receipts:
+        w = receipt_window(r)
+        if w is None:
+            continue
+        counts[w] = counts.get(w, 0) + 1
+        first[w] = min(first.get(w, r.timestamp), r.timestamp)
+    if not counts:
+        return None
+    return max(counts, key=lambda w: (counts[w], -first[w]))
+
+
 def compute_gate_verdict(criteria: list[Criterion | dict]) -> str:
     """Computes the overall gate verdict from its individual criteria.
 

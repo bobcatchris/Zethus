@@ -25,9 +25,10 @@ code did not read from a receipt.
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
-from .context import Criterion, GateContext, GateResult, compute_gate_verdict
+from .context import Criterion, GateContext, GateResult, compute_gate_verdict, window_of
 
 GATE = "G8"
 NAME = "Cancel and recovery"
@@ -288,10 +289,17 @@ def judge(ctx: GateContext) -> dict:
             "a W4 mux cancel receipt", None, "NO RECEIPT", None,
             "NOT RUN: the 721-frame mux cancel stays unrun this window (Z-350)"))
 
+    # Z-504 (4): the rows and the verdict string name the window that fed them, read off the receipts
+    # the criteria actually cite (all W4 receipts of the pack as the fallback).
+    fed = {c.receipt for c in criteria if c.receipt}
+    win = window_of([r for r in ctx.receipts if r.filename in fed]) or window_of(ctx.w4_receipts())
+    for c in criteria:
+        c.tag = win
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
     missing = [c.name for c in criteria if c.verdict == "NO RECEIPT"]
-    detail = f"G8 {verdict}: " + (
+    win_txt = f" (window {win})" if win else ""
+    detail = f"G8 {verdict}{win_txt}: " + (
         "every cancel read inside its bound from W4 receipts"
         if verdict == "GREEN"
         else f"outside bound: {reds}" if reds else f"missing: {missing}")
@@ -549,3 +557,16 @@ FIXTURES.append({
     "expected_text": ["delta_mb=450.0"],
     "description": "Z-486 audit: the W6 native cancel's own idle receipt (450 MB over) is read, not W4's older 08:46 idle receipt for the same leg shape",
 })
+
+
+# Z-504 (4): the verdict string and the criterion rows name the window that fed them.
+def _window_named():
+    base = next(f for f in FIXTURES if f["name"] == "green_valid_w4")
+    f = copy.deepcopy(base)
+    f["name"] = "green_window_named_in_the_verdict_string"
+    f["expected_text"] = ["window W4"]
+    f["description"] = "Z-504 (4): the gate's verdict string and its rows name the window that fed them (W4 here); the landed string says only 'from W4 receipts'"
+    return f
+
+
+FIXTURES.append(_window_named())

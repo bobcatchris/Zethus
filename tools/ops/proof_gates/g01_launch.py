@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .context import Criterion, GateContext, GateResult, Receipt, compute_gate_verdict
+from .context import Criterion, GateContext, GateResult, Receipt, compute_gate_verdict, window_of
 
 GATE = "G1"
 NAME = "Launch from the owner's desktop path"
@@ -59,7 +59,39 @@ def judge(ctx: GateContext) -> dict:
                           [c.to_dict() for c in criteria],
                           "G1 NO RECEIPT: No W4 g1-launch receipt at or after freeze", None).to_dict()
 
+    win = window_of(launches)
+    criteria: list[Criterion] = []
+    for r in launches:
+        criteria.extend(_criteria_for_launch(r))
+    for c in criteria:
+        c.tag = win
+
+    verdict = compute_gate_verdict(criteria)
+    reds = [c.name for c in criteria if c.verdict == "RED"]
+    nrs = [c.name for c in criteria if c.verdict == "NO RECEIPT"]
+    win_txt = f" (window {win})" if win else ""
     r = launches[-1]
+    if verdict == "GREEN":
+        simulated = r.data.get("close_was_simulated") is True
+        sim_detail = " | close_was_simulated: true" if simulated else ""
+        if len(launches) == 1:
+            detail = f"G1 GREEN{win_txt}: Desktop launch ready in {r.data.get('ready_s'):.1f} s, clean stack, lease released/stale{sim_detail}"
+        else:
+            stacks = ", ".join(str(x.data.get("tag") or x.filename) for x in launches)
+            detail = f"G1 GREEN{win_txt}: {len(launches)} launches judged ({stacks}), every one clean{sim_detail}"
+    elif reds:
+        detail = f"G1 RED{win_txt}: failing criteria: {reds}"
+    else:
+        detail = f"G1 NO RECEIPT{win_txt}: missing criteria: {nrs}"
+
+    return GateResult(GATE, NAME, PRIORITY, verdict, [c.to_dict() for c in criteria], detail, r.filename).to_dict()
+
+
+def _criteria_for_launch(r: Receipt) -> list[Criterion]:
+    """Z-504: the six G1 criteria of ONE launch receipt. judge() runs this for every counted launch of the
+    pack and the gate is GREEN only if every launch is clean (the landed judge read only the last one).
+    A launch in the two-step writer's pending shape (after_close_pending, no after_close written yet)
+    reads its close as NO RECEIPT - pending, in the pack's existing wording, never RED."""
     d = r.data
     criteria: list[Criterion] = []
 
@@ -149,6 +181,18 @@ def judge(ctx: GateContext) -> dict:
     ))
 
     # 6. Window close clean & lease released/stale (B19e(22) / B19f(25))
+    # Z-504: the two-step writer's pending shape (after_close_pending, no close written yet) is a close
+    # that has not happened yet: NO RECEIPT with the word pending, never a failed (RED) close.
+    if d.get("after_close_pending") is True and not d.get("after_close_final") and not d.get("after_close"):
+        criteria.append(Criterion(
+            "Window close cleans stack and releases lease",
+            "listeners 0, core 0, worker 0, lease released/stale",
+            "close pending",
+            "NO RECEIPT",
+            r.filename,
+            "Launch receipt is in the two-step writer's pending shape (after_close_pending, no after_close yet): the close reads as pending, not as a failed close"
+        ))
+        return criteria
     after_close = d.get("after_close_final") or d.get("after_close") or {}
     p_listeners = after_close.get("port_31100_listeners", -1)
     z_cores = after_close.get("zethus_core_processes", -1)
@@ -173,19 +217,7 @@ def judge(ctx: GateContext) -> dict:
         f"Lease: {l_status[:80]}... | Note: {sim_note[:80]}..."
     ))
 
-    verdict = compute_gate_verdict(criteria)
-    reds = [c.name for c in criteria if c.verdict == "RED"]
-    nrs = [c.name for c in criteria if c.verdict == "NO RECEIPT"]
-
-    if verdict == "GREEN":
-        sim_detail = " | close_was_simulated: true" if simulated else ""
-        detail = f"G1 GREEN: Desktop launch ready in {ready_s:.1f} s, clean stack, lease released/stale{sim_detail}"
-    elif reds:
-        detail = f"G1 RED: failing criteria: {reds}"
-    else:
-        detail = f"G1 NO RECEIPT: missing criteria: {nrs}"
-
-    return GateResult(GATE, NAME, PRIORITY, verdict, [c.to_dict() for c in criteria], detail, r.filename).to_dict()
+    return criteria
 
 
 # ---------------------------------------------------------------------------
@@ -277,5 +309,56 @@ FIXTURES: list[dict[str, Any]] = [
         "receipts": [_launch_receipt(created="2026-11-03T07:10:00Z")],
         "expected_verdict": "NO RECEIPT",
         "description": "Receipt older than freeze timestamp",
+    },
+]
+
+
+# ---------------------------------------------------------------------------
+# Z-504 fixtures: each fails on the landed judge (only the last launch read, a pending
+# close read as a failed close, no window named) and passes on this slice.
+# ---------------------------------------------------------------------------
+def _w7_launch(tag: str, created: str, filename: str, **kw):
+    d = _launch_receipt(filename=filename, created=created, **kw)
+    d["tag"] = tag
+    return d
+
+
+def _pending_launch():
+    d = _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json")
+    d.pop("after_close_final")
+    d.pop("lease_status_after_close_verbatim")
+    d["after_close_pending"] = True
+    return d
+
+
+FIXTURES += [
+    {
+        "name": "red_first_launch_dirty_second_clean_every_launch_judged",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json", ready_s=145.2),
+            _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json"),
+        ],
+        "expected_verdict": "RED",
+        "description": "Z-504 (1): two launches, the first over the READY bar and the second clean; the landed judge reads only the last one and says GREEN",
+    },
+    {
+        "name": "no_receipt_pending_launch_close_is_pending_never_red",
+        "since": FREEZE_STAMP,
+        "receipts": [_pending_launch()],
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["pending"],
+        "description": "Z-504 (3): a launch in the two-step writer's pending shape reads as pending (NO RECEIPT), never RED; the landed judge reads its unwritten close as a failed close",
+    },
+    {
+        "name": "green_two_launches_window_named",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json"),
+            _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json"),
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "description": "Z-504 (4): the verdict string and the criterion rows name the window that fed them (W7)",
     },
 ]

@@ -185,6 +185,20 @@ def _build():
         tree_from_launch(jobs, rc, c)
         rc["launch"] = bf.launch(created="2026-11-03T08:30:00Z")
 
+    def own_stack_launch_cited(jobs, rc, c):
+        # Z-504 (2): no leg names its tree; the window-session receipt lists the legs on tree a*40. Their own
+        # stack's launch (07:53, tree a...) must be cited, not the newer launch of another stack (08:05,
+        # tree c...) that pure time-pairing picks.
+        for v in rc.values():
+            v["data"].pop("tree_sha", None)
+        rc["session"] = {"filename": "20261103-081500_w4_session.json", "schema": "zethus.window-session/1",
+                         "created": "2026-11-03T08:15:00Z", "tree_sha": "a" * 40,
+                         "legs": [{"receipt": f"outputs/receipts/{v['filename']}"} for v in rc.values()]}
+        rc["launch"] = bf.launch(tree_sha="a" * 40)
+        other = bf.launch(created="2026-11-03T08:05:00Z", tree_sha="c" * 40)
+        other["filename"] = "20261103-080500_w4_g1_launch.json"
+        rc["launch_other"] = other
+
     def h3_legacy(where="before", note="h3_fl2va: transformer (attention veda)"):
         def m(jobs, rc, c, con):
             rc["h3"] = bf.gen(jobs[1], c, mode="legacy", attention=None)
@@ -330,6 +344,9 @@ def _build():
              description="the only launch receipt is newer than the legs"),
         base(name="no_receipt_tree_sha_not_carried", receipts=_world(clips, no_tree), expected_verdict="NO RECEIPT",
              description="a receipt with no tree sha and no session receipt naming it"),
+        base(name="green_the_leg_cites_its_own_stacks_launch_not_the_newest", receipts=_world(clips, own_stack_launch_cited), expected_verdict="GREEN",
+             expected_text=["tree_sha aaaaaaaa from launch receipt 20261103-075342_w4_g1_launch.json"],
+             description="Z-504 (2): two launches precede the legs; the legs cite their own stack's launch (tree a..., 07:53), not the newer launch of another stack (tree c..., 08:05) that time-pairing alone would name"),
     ]
 
 

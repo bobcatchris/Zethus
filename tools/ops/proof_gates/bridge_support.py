@@ -345,8 +345,19 @@ def launch_tree(ctx: GateContext, r: Receipt) -> tuple[str, str] | None:
     """Plan B19g(28): the W4 driver writes no window-session receipt, so the tree a W4 leg ran on is the HEAD at the launch: the newest
     counted ``zethus.g1-launch/1`` receipt at or before the leg. Returns (tree_sha, the sentence naming it): 'tree_sha 135a665b from
     launch receipt FILE; product diff against proof-final: none'. The sha is only NAMED, never compared with the freeze (the proof_final
-    sha and an empty product diff carry the identity)."""
-    cands = [x for x in ctx.w4_receipts() if x.schema == LAUNCH_SCHEMA and x.timestamp <= r.timestamp and x.data.get("tree_sha")]
+    sha and an empty product diff carry the identity).
+
+    Z-504: the launch is the leg's OWN stack's launch first, by the key the receipts already carry - the ``tree_sha`` on the leg
+    itself, or on the window-session receipt that lists the leg (``session_tree_sha``) - and only the newest launch of that tree at
+    or before the leg. Time (the newest launch at or before the leg, whatever its tree) is the fallback for a leg whose tree no
+    receipt names, because with several stacks in one pack the newest launch can be another stack's."""
+    launches = [x for x in ctx.w4_receipts() if x.schema == LAUNCH_SCHEMA and x.data.get("tree_sha")]
+    own_sha = r.data.get("tree_sha") or session_tree_sha(ctx, r)
+    cands = []
+    if own_sha:
+        cands = [x for x in launches if str(x.data["tree_sha"]) == str(own_sha) and x.timestamp <= r.timestamp]
+    if not cands:
+        cands = [x for x in launches if x.timestamp <= r.timestamp]
     if not cands:
         return None
     ln = max(cands, key=lambda x: x.timestamp)
