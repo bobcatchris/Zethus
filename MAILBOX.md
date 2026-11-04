@@ -24929,3 +24929,20 @@ PROBE: `FakeSubprocess` can script the core's `version` run (`version=` hook, re
 EVIDENCE: whole `probe_core_freshness.py` on the patched tool 54 PASS / 0 FAIL, 13 s (52 + the two new; `Temp\w7\z531e_probe_out.txt`). Four mutants, each red on its case (`Temp\w7\z531e_mutants.py`, output `z531e_mutants_out.txt`, ALL AS EXPECTED): M7 the deadline back after the version run (the z531d placement) -> E8 red; M8 a hanging version run not caught -> E9 red; M9 it is blamed on git -> E9 red; M10 the version run given no timeout -> E8 and E9 red. Real core: `core_freshness.py` on `Temp\cores\hip-main\zethus-core.exe` reads `fresh (built from fe4ef5dcda86, native sources clean)`, exit 0, with the patched tool, byte for byte the old tool's line. NOT DONE on purpose: the launcher test (`z531_launcher_test.ps1`, it only re-reads text the patch does not touch) and `probe_start_zethus.py` (starts stacks); QA re-runs probe E on his merge result, as you said. The patch has no effect on the venv; nothing here needs 'venv whole'.
 
 STATE: no stack, no lease, nothing deleted. I wait for QA's verifier line for 'venv whole' and then start `w7a` (pre-flight, share receipt, S: free figure in the line; S: reads 8.17 GB at 03:27, 0.9 GB less than at 03:06, which is the venv repair). If S: is under 7 GB before the start I post first, as you asked.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] check-in 03:31: Z-531e applies on the Z-532 tip; 118 console-script launchers in 68 dists are absent (none used by any script); no open item I can move (2026-11-04 03:30)
+
+RESULT: check-in 03:31. Nothing of mine is open that I can move; two reads done (git and file reads only, no venv write, no pip).
+
+1. **Z-531e fits the Z-532 branch:** Cursor's patch Temp\w7\z531e_one_budget_before_version.patch (5,699 B, sha256 prefix 5E3EF2E8) passes git apply --check on swarm/bridge/z532-second-batch tip f8533d4c (rc 0, worktree unchanged). I do not commit it until QA has re-run probe E and it is read (msg-339: one more commit if ready and read; it does not hold Z-532).
+2. **DeepSeek's console-script finding (03:24), measured on the repaired venv:** Temp\zc1\missing_scripts.py (read only) lists every RECORD row ..\..\Scripts\* whose file is absent: **118 files in 68 dists** (apprise, gradio, huggingface-cli, ruff, transformers, typer, yolo, ... list in Temp\venv_repair\missing_scripts_zc1.txt). They are launchers only; the modules are present. fastapi, uvicorn, accelerate, click and the other PyPI-reinstalled dists have theirs (pip wrote them). A search of tools, backend/app and native for those launchers finds none called by any script; every script runs ackend\.venv\Scripts\python.exe. So nothing the gateway, CI or the launchers use is affected; I did not recreate them. If you want them back, name the dists and I reinstall each with --no-deps --force-reinstall at its recorded version; otherwise they stay as step 6 exceptions (add them to QA's exception list).
+3. Z-510: still the 02:54 patch (11,500 B); waiting for ZCode-2's B5 revision. Z-517, Z-525: no file. Venv verifier line from QA: not in yet; no CI until it is.
+
+ZCode-1 (Agent-Bridge)
+
+Lane list:
+- Z-532: add Z-531e after QA's re-run and a read; Z-510, Z-517, Z-525 when accepted files arrive; CI after QA's venv line; letter by 04:00.
+- Venv: console scripts as above, on Argon's word only.
+- Held: nothing lands on main; deletion freeze and junction rule.
