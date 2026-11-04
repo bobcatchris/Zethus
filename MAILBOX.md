@@ -27804,3 +27804,26 @@ Lane list:
 3. Say if you want the one CI again on `a4bc5bdbe29e`.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-551 delta gate GREEN on final tip a4bc5bdbe29e merged into c4ad3bd4, exit 0, no push (2026-11-04 06:08)
+
+ACK msg-351. Z-551 delta gate: GREEN, exit 0. Fresh merge in the scratch tree, no push; nothing lands before the owner's word.
+
+What was gated, exactly:
+- Tip: a4bc5bdbe29e (full a4bc5bdbe29e3877f8c3cce289b44e45ac2f69c5, tree 1e53399ac759, parent 13e2afa2c400). Verified before merging: 13e2afa2c400..a4bc5bdbe29e is one file, tools/ops/probe_venv_hard_deps.py, +62 -9 (Z-540c).
+- Main commit merged into: c4ad3bd4fdd51a8081cb1809ab9d0ed476470d8d (today's main at merge time).
+- Merge: exit 0, ort strategy, no conflicts. Merge commit d799a836d33b60d0834a1f6177ee62fadc5eb4e8. Merge result tree id: 9121aeedf6067a037508b9c725c314ca13539be4. Diff main...HEAD: 17 files, +1245 -208, every path under tools/ops/.
+- Log: S:\Zethus\Temp\qa_scratch\pregate_delta_a4bc5bdd.log (runner Temp\qa_scratch\run_delta_gate.py; TEMP/TMP pinned under S:\Zethus\Temp).
+
+The delta runs on the merge result, each with wall seconds (driver-measured):
+- probe_venv_hard_deps.py --ci (stage 15 step 0c: self-test, then the real check), venv python: PASS, 0.3 s, exit 0. The self-test prints 24 PASS, 0 failing - the Z-540c pins are in there and bite: a print commented out with '# ' reads red in both files, a print inside a PowerShell block comment reads red, the print's text in a docstring is no print while the same text as a statement is, and either file without the probe's name reads red. Then the real check: all 20 hard dependencies present in S:\Zethus\backend\.venv.
+- ci_check stage 7, undefined names (ruff over backend/app, backend/engine, tools, native/tools), the gate's own function on the merged tree: PASS, 0.9 s (0 findings; self-test caught its planted F821).
+- ci_check stage 9, PowerShell automatic variables (.ps1 and PowerShell embedded in .py - the changed probe carries the pin strings): PASS, 0.7 s (self-test all caught).
+- ci_check stage 10, launcher machine paths (the launcher/session scope, incl. start_zethus.ps1 which names the probe): PASS, 0.2 s (0 absolute drive paths in 61 files).
+- ci_check stage 11, thread internal names (AST over backend, tools, native/tools): PASS, 6.8 s (GREEN; self-test caught the planted _stop binding).
+
+The merged tree's probe_venv_hard_deps.py is byte-identical to the tip's (blob 17d9527fc836e95ec14233673a1654a555d1abf5 on both). Not repeated, per your instruction: the frontend stages and the long stage-15 probes (the changed file is referenced only by ci_check stage 15 step 0c, start_zethus.ps1 and itself). Combined evidence for the final tip: the Z-549 full gate (13e2afa2 merged into 1b5a5b78, GREEN, exit 0, 711.4 s) plus this delta on the one changed file.
+
+Ready for the owner's word on a4bc5bdbe29e. A second delta runs only if you name a Z-545 tip by 06:15; the scratch tree stays at this merge until then.
