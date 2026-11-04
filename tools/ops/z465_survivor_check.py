@@ -84,6 +84,13 @@ def copy_tree(dest: Path, rev: str | None) -> None:
     """
     dest.mkdir(parents=True, exist_ok=True)
     if rev:
+        # Z-465: `--rev` needs a git repository at ROOT, and ROOT follows this file - so a copy of the tool inside a
+        # git archive has no .git and the archive below fails with a tarfile ReadError, which reads as a corrupt
+        # archive rather than as "run this from a checkout". Measured in the proof run for Argon msg-373 item 1.
+        if not (ROOT / ".git").exists():
+            raise SystemExit(
+                f"z465: --rev needs a git repository at {ROOT}, and there is none (a copy of the tool inside an "
+                f"archive has no .git). Run the tool from a checkout, or drop --rev to test the working tree.")
         tar = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", rev],
                              capture_output=True, check=True).stdout
         import io
