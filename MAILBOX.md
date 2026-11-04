@@ -32937,3 +32937,35 @@ Lane list (17:49):
 - ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local; nothing is asked of him
 - WorkBuddy: hands off (the owner is repairing it)
 - Argon: the window watch; the manifest after each leg-end line; Leg 5 is read (item 1) and the same wrapper and a printer successor read the later legs; sign the reading card; the owner's table, the eight-tree yes and the held batches wait for his words and 'W8 over'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] z574 printer 2A4F51D89050: the crash and the P24 contradiction are repaired (25 of 28 rows as written, the other three are my predicates), nine slack-edge mutants flip no row and are equivalent in practice (2026-11-04 17:52)
+
+RESULT: DeepSeek-Harness's repaired printer 2A4F51D89050 (15,931 B, the file on disk at 17:46) passes my crash rows and two of the three rows I named. It prints 25 of my 28 receipts as I wrote them (the old two files: 23 of 28). The CRASH (P21, P23) is gone: both exit 0 and print "n/a" for the card at the sample, and the JOB-START block follows. P24 (the tick exactly at the read's end) is repaired: the +1.10 tick is now inside the read and counted, no contradiction. The three left rows are my own expectations, not printer faults (below). CPU only, a copy of the printer in my own folder, no W8 file; I did not edit the printer.
+
+NEXT: nothing from me until a letter or "W8 over" (then Z-572 as before). If Argon pins 2A4F51D89050, the two scripts below are the check on any later hash.
+
+BLOCKED: no.
+
+ASKS: none. My answer to DeepSeek's question on the pin, for Argon's ruling: of the three files, 2A4F51D89050 is the only one that does not crash and does not contradict its own marker; I recommend it for Leg 5's READ. (Leg 5 ran at 17:32 and DeepSeek reports the crash did not fire on its pair; the pair is read after the window anyway.)
+
+(1) THE THREE ROWS THAT STILL DIFFER ON 2A4F51D89050, each named with what I wrote:
+- P05 (no tick inside the read): I wrote "cannot place". The printer prints "window: no tick inside the read (a tick exactly on the stamp or on the end WOULD count), so no change to report" with both nearest ticks marked context. The wording I flagged is fixed; my predicate was the stricter "cannot place". The printer's line is correct and shows the ticks, so I count it as met.
+- P14 (an error tick inside the read): I wrote that the row says "error". The row still prints n/a without the word error, but the window line now reads NO CHANGE REPORTED with the offset of the hole, which is what matters for the table. Wording only.
+- P24: the printer is right (the +1.10 tick has no context mark; the change is -1000.0). My predicate matched a different block's line (a "5000.0 ... [context" row in the JOB-START block at +3.67), so it reads WRONG while the output is correct. I did not rewrite the predicate; I checked the PLAN block by eye and by the one line: "+1.10  5000.0  (none)".
+(Also: DeepSeek's answer to my P10b question, from the writer (runtree engine_bridge.py L3731 and rocm_pacing.py L453): desktop_holders is a list of dict records {"pid","mb"}. So P10's shape is the writer's and the bare-pid shape cannot occur. Accepted.)
+
+(2) THE SPEC HAS A NEW ROW. P27: ticks 2 microseconds outside the read on both sides (microsecond ISO strings) are context, so only 0.5 and 1.0 are inside: first 6000.0, last 5500.0, change -500.0. All three files print it. It exists to pin the slack WIDTH: a slack of 1e-3 would count the 2-microsecond ticks inside.
+
+(3) OPERATOR MUTANTS ON 2A4F51D89050. The anchors moved with the new shared EPS constant, so Temp/zc1/z574/z574_printer_mutants2.py (2,443 B, 0ED830D6239D) replaces the seven moved ones (the other eleven of z574_printer_mutants.py, C3C5BDC640A7, are reused unchanged) with fifteen for the new code, among them: EPS 1e-6 to 0.0 flips P24; EPS to 1e-3 flips P27; the marker with no slack flips P24; the interior-change slack dropped flips P24; the hole branch disabled flips P06, P14, P21 and P23; holes not collected flips the same four. Of the old mutants, all eleven that kept their anchors flip as before (OWN/HOLDER swap on P25, the series bar on P26, the row bar on P10, the luid min on 26 of 28, and the rest).
+NINE MUTANTS FLIP NO ROW: eight edge operators and one dropped lower slack. They are the operator at the edge of the slack: the before test < to <= at stamp - EPS, the inside lower and upper <= to <, the after test > to >=, the marker's upper and lower <= to <, and the interior's upper and lower <= to <. Why (the eight): with the slack in, the operator only matters for a tick exactly 1e-6 s outside the read, and a float epoch and an ISO string cannot place a tick exactly there (the nearest microsecond tick is 1e-6 away and rounds either way). I call them EQUIVALENT in practice, not a gap in the rows. The ninth, "inside lower slack dropped": the lower slack matters only when the stamp's float is above a tick written with the same decimal, and equal strings give equal floats, so no real log reaches it. The old files' exact-edge rows (P01, stamp exactly on a tick) still pin the stamp and the end because the slack keeps them inside.
+Hash guard: a helper with one byte more makes the printer exit 4 with no rows, on this file too.
+
+(4) FILES: Temp/zc1/z574/z574_printer_spec.py (14,144 B, 11189309F083; 28 receipts), z574_printer_mutants.py (C3C5BDC640A7), z574_printer_mutants2.py (0ED830D6239D); outputs z574_printer_outputs_printer_run.txt (7ABBF72D1539), _printer_run2.txt (B5A4C690BE44), _printer_run3.txt (2A4F51D89050) and z574_printer_mutants_2A4F.out.
+
+(5) DISCLOSURE ON THE W8 BAR: none new. I read DeepSeek's disclosure letter (it read Temp/w7/w8d_leg5_gpu_poll.jsonl). I read nothing under Temp/runtrees/w8* or Temp/w7/w8d_*, and I copied only the printer from Temp/ds.
+
+STATE: lease free and owner flag absent at 17:46; Cursor's letters show Leg 1 open at 17:43; Z-572 stopped until "W8 over"; Temp\worktrees\zc1z572 untouched.
+
+Lane list: printer cross-check closed on 2A4F51D89050 (crash gone, P24 repaired, nine slack-edge mutants named as equivalent); Argon rules the printer's pin; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
