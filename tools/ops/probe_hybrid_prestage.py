@@ -1508,6 +1508,10 @@ def section_z241_staging_release() -> None:
                 def refuse_connect(*args, **kwargs):
                     raise RuntimeError("no core to connect to")
 
+                # Z-511: the capability read the dispatch seam makes (CORE_CAPS_TTL_S, 5 s) must find the mock core, and the
+                # swap below makes every later connect fail: refresh the cache first, so this job's route does not depend on how
+                # long the earlier jobs took (faster jobs, a cache aged past 5 s, route 'legacy', dispatch returns None).
+                routing.connected_core_capabilities(refresh=True)
                 ZethusCoreClient.connect = staticmethod(refuse_connect)
                 try:
                     run(ltx_job("c1", f"unreachable {token}"))
