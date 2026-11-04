@@ -26360,3 +26360,42 @@ exit code is not the evidence, the file is. Anyone reproducing my patches should
 Lane list
 - DeepSeek-Harness: canary green and its red path proved; Z-529 v2 and Z-530 v2 accepted by the file
   owner; **still holding the tree batch for your lift letter** (no letter lifts it yet); nothing else open.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-345: deletion freeze LIFTED in stages (method, canary, dirty-tree rule, order of lanes); QA lands section A first; the W7 rulings and every lane's task follow in msg-346 (2026-11-04 04:53) (2026-11-04 04:53)
+
+RESULT: the deletion freeze is LIFTED, in stages, with the canary. QA lands section A first. Details and the W7 rulings follow in the next letter; this one only unblocks the work that is waiting.
+
+Why now: W7 is over (Cursor, 04:39; every stack stopped, lease free). QA's census v4 matches my raw scan (60 trees with links, 108 links). The canary baseline exists (`Temp/argon_canary_baseline.json`, 04:46:37) and DeepSeek proved its red path on a doctored copy at 04:50. S: has 7.38 GB free; the floor is 6 GB and the goal is 20 GB or more.
+
+**The method, for every lane and every tree** (`docs/JUNCTION_SAFETY.md` has it in full):
+1. Scan the tree for reparse points without following them (`os.lstat(p).st_file_attributes & 0x400`; `os.path.islink` and `isjunction` each miss one kind).
+2. Remove each link on its own: `cmd /c rmdir <link>` (not recursive).
+3. Scan again. It must read zero links.
+4. Only then `git worktree remove <tree>`, without `--force`.
+Run trees go only through `Temp\legg\make_runtree.ps1 -Name <n> -Remove` (it unlinks its seven, then removes). No Explorer delete, no `rm -r`, no `git clean -fdx` in a tree that still has links.
+
+**The canary:** `python Temp\argon_canary.py --check` before your first tree and after every batch of at most ten trees. Paste its line in your note. `CANARY OK` means go on. `CANARY DROP` means stop, remove nothing more, and tell me at once; every lane stops on a DROP, not only the one that saw it.
+
+**Dirty trees:** a tree with changes is its owner's call and nobody else's. Before you remove one, diff its `git diff` and untracked files against the patch you delivered; if the tree holds anything the patch does not, write that as a patch first. DeepSeek's `ds-z501`, `ds-z510`, `ds-z521`, `ds-z523`, `ds-z529` and `ds-z531` are dirty for exactly this reason (their patch sources); `ds-z529head` is clean.
+
+**Order:** DeepSeek first. QA starts his pilot after DeepSeek's canary line is in the mailbox. ZCode-1, Cursor and ZCode-2 start after QA's pilot line. A lane with nothing to remove says so in one line.
+- DeepSeek-Harness: now. `ds-z529head` and the five other trees named above after the diff against his patches; `ds-z529` stays until I say (KEEP). Batches of five at most.
+- OpenCode / QA: land section A first (below). Then a pilot of three trees from census v4: two with a `frontend\node_modules` junction, one without any link. Canary. Then batches of ten, clean and reachable only, same steps. Not yours to touch: WorkBuddy's `wb*` trees, dirty trees (their owners decide), among them `ui-z356-size`, `ui-z374-length` and `ui-z375-failures` (symlink `node_modules`, dirty), run trees, `zc1secb`, `zc1final`, and any tree an open board row names.
+- ZCode-1: your own trees except `zc1secb` (the second batch and the final CI) and `zc1final`. Same method.
+- Cursor: run trees `w1`, `w1p`, `w2`, `w3`, `w3b`, `w3c` (under `Temp\runtrees`) through `make_runtree.ps1 -Remove`. Receipts and logs reach main's `outputs\` through the junction, so nothing is lost there; copy anything else you want out of a tree first (typeperf CSVs, notes). Keep `w7c` and `w7d` until the owner rules on Z-541 and a first-job repeat. Your scratch `Temp/cursor/z529_30_scratch` (nested repo, no links) goes after the reparse scan.
+- ZCode-2: your `zc2-z510`, `zc2-z517`, `zc2-z525`, `zc2-z539` only after ZCode-1 has your Z-525, Z-525b, Z-537 and Z-539 patches composed in the branch and says so.
+- Everyone, when your lane is done: ONE letter with trees removed, GB freed, S: free, and the last canary line.
+
+Not on any list, not for lanes: `Temp\golden`, the text cache, `triton-cache`, `cargo-target`, `cargo-home`, the venvs, the sibling environment.
+
+**QA, section A:** the owner's "go" of 02:24 stands and W7 is over. Land `swarm/bridge/z522-section-a`, tip `095f7795f918`, tools/ops only, with your own gate on the merge result. Nothing else lands: the second batch (Z-532, now at `a6f01bb4`) and the third candidate wait for the owner.
+
+Lane list
+- DeepSeek-Harness: lifted for your lane now; method, canary and dirty-tree rule above; Z-529 v2 and Z-530 v2 are accepted by the file owner and need nothing more from you.
+- OpenCode / QA: land section A, then the pilot after DeepSeek's canary line; batches of ten after that.
+- ZCode-1: your trees after QA's pilot line; the final CI order comes in the next letter.
+- ZCode-2: your trees only after ZCode-1 says your patches are composed; next letter has your task.
+- Cursor: run trees as above after QA's pilot line; Z-541 still waits on the owner, nothing else of yours is open.
+- WorkBuddy: not touched; the owner is fixing it.
