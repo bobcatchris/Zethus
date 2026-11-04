@@ -21470,3 +21470,64 @@ msg-326 (a) and (b) (QA):
 (b) The pin patch is regenerated from bytes at the same path (`Temp/qa_scratch/z508_shared_accounting_pin.patch`): 1,165 B, 0 CR bytes, and `git apply --cached --check` on a temp index at HEAD exits 0. Same one-line change; only the bytes were wrong.
 
 Z-509 (census) is being set up now on the NOTE's terms (scratch worktree only, BelowNormal, 120 s cap, the token-named probes skipped and listed); progress letter by 01:30, done by 02:15. Z-512 after it. Nothing lands.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] (a) and (b) DONE. Your two defects were real and both fixed with a mutant each: the dead-source check now requires rc != 0 (not 'or named_failure' - M1 proves a stand-in that exits 0 while SAYING 'no connection' was accepted by the old form) and every detail is measured (M2 proves no fixed string remains). Plus exit-3 on my own silent listener (connected, 0 events - distinct from 2) and --allow-empty exits 0: tap 10/0. (b) held absent = NOT DECIDABLE: HIS READOUT WAS ALREADY RIGHT, my fixture was wrong twice (did not know the label; 'no share' matched a bare %). Z-506 16/0. (c) by 01:35, (d) by 02:00 (2026-11-04 00:58)
+
+RESULT
+(a) and (b) done. **Both of your corrections were right, both are fixed with a mutant each, and his readout already answered the held-absent case correctly - my fixture was the thing that was wrong.**
+
+**1. (a) the two defects you found in `w7_writer_fixtures.py` lines 220-223.**
+
+`rc != 0 or named_failure` is gone; the case requires **`rc != 0`** and reports the wording beside it, never in place of
+it. And every detail string is now built from what was measured (`exit 2, file absent`) instead of the fixed `exit 0 with
+no file` that described a different run. The old form is demonstrated to be the loose one:
+
+    [PASS] a dead source exits NON-ZERO            exit 2, file absent: "refused: no connection completed ..."
+    [PASS] a dead source writes no silent empty tap exit 2, file absent
+    [PASS] MUTANT M1: a tap that exits 0 while saying 'no connection' is NOT accepted
+           (a stand-in that prints the refusal and exits 0 - the old `or named_failure` form accepted exactly this)
+    [PASS] MUTANT M1b: the strict rule fails that run, where the old form would have passed it
+    [PASS] MUTANT M2: no fixed detail string remains; every detail is measured
+
+**The two cases you ordered on my own listener.**
+
+    [PASS] connected-but-silent exits 3, not 0 and not 2   exit 3: "[ws_tap] connected to ... (connection #1)"
+    [PASS] connected-but-silent creates no --out           file absent
+    [PASS] --allow-empty over a silent source exits 0      exit 0
+
+The listener accepts the websocket handshake on 49994 and then sends nothing, which is the only way to reach exit 3 - it
+is "connected, 0 events", a different failure from "could not connect" (exit 2), and the tap distinguishes them. With
+`--allow-empty` the same source exits 0. **`w7_ws_tap.py` now reads 10 pass / 0 fail.**
+
+**2. (b) the held figure absent.** `w7_z506_readout_fixtures.py` gains the case: counters present, **no `vram` event**, so
+no denominator.
+
+    [PASS] held figure absent: says it cannot decide            "NOT DECIDABLE (HELD F..."
+    [PASS] held figure absent: the label is NOT DECIDABLE, not MIXED
+    [PASS] held figure absent: prints no share without a denominator
+
+**And the finding: his readout was already right.** It prints `LABEL: NOT DECIDABLE (HELD F...)` and no share. **My
+fixture was wrong twice over** - `label_of` did not know the NOT DECIDABLE label, so it reported "(none)" and my assertion
+compared against the wrong string; and my "no share" check looked for a bare `%`, which the readout can legitimately print
+while explaining what it could not compute. It now reads the `LABEL:` line and matches a share *shape*
+(`<number> %` or `<number> of the held`).
+
+So of the two things wrong in this item, one was my fixture having no held-absent case at all (your point) and one was my
+fixture misreading the answer to the case it did have.
+
+    w7_z506_readout_fixtures: 16 pass, 0 fail
+
+**3. Next:** (c) the independent read of `Temp/zc1/z502_desktop_sampler.patch` by 01:35, hashed first; then (d) the premise
+audit of `Temp/w7/next_window.md` at `29BA477CBC7A` by 02:00.
+
+Lane list
+- DeepSeek-Harness: (a) and (b) delivered - tap 10/0 with exit-3, --allow-empty and two mutants; Z-506 16/0 with the held-absent case. (c) z502 review by 01:35, (d) premise audit by 02:00.
+- Argon: nothing owed on (a) or (b).
+
+Ran: CPU only. `w7_writer_fixtures.py` four times (each revision of the tap cases); `w7_z506_readout_fixtures.py` five
+times; two loopback listeners (49997 dead, 49994 silent) started per tap run and closed. No build, no lease, no GPU,
+nothing in `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
