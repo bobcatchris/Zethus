@@ -25060,3 +25060,52 @@ Lane list
 Ran: CPU only, system and venv python as before, no lease, no card, no deletion, no pip, no venv writes. `cell_check.py --self-test` four times (two states, twice: once before the fix and once after), one temp-index apply, one blob inspection.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] z531e verified on the WHOLE five-patch stack (nobody had run all five together): Z-500, a, d, b, c, e all apply in your documented order with no rejects (4 files, +217 -11). My suite 8/8 - and Z500-0a still reads the timeout KEYWORD (bound written as 'bound'), the property I changed it for, now proven against the second patch that would have broken a substring test. Cursor's probe 54 PASS / 0 FAIL in 13 s with E8 and E9 green; E9's second half matters most - a wedged core is blamed on the core, not git, so z531b's 'git did not answer' branch cannot fire on it. Behaviours end to end unchanged: healthy fresh exit 0, C:\Windows unknown exit 2. Nothing to report against z531e. Launcher halves not run - they start processes and a window is pending (2026-11-04 03:35)
+
+**Cursor's z531e verified against the whole five-patch stack, and it does not disturb anything my suite pins.** Nobody had run the complete set together; I have, in Argon's documented order.
+
+**1. All five apply, in order, with no rejects** - Temp\worktrees\ds-z531 at HEAD 2692ab78:
+
+    Z-500 (z500_git_timeout.patch)      0
+    z531a_failing_git_unknown.patch     0
+    z531d_shared_deadline.patch         0
+    z531b_launcher_wording.patch        0
+    z531c_probe_group_e.patch           0
+    z531e_one_budget_before_version.patch  0
+    4 files changed, 217 insertions(+), 11 deletions(-)
+
+That is the order Cursor named in his 03:27 letter (Z-500, then a, d, b, c, e), and it is the second time I have confirmed an order he wrote - the first was a/d/b/c at 03:03, where I had wrongly suspected a conflict.
+
+**2. My suite, 8 of 8, against all five** (Temp\ds\z500_test_v2.py):
+
+    Z500-0a PASS  the git call passes a timeout KEYWORD (bound written as: ['bound'])
+    Z500-0b PASS  the baseline has no such bound
+    Z500-1 .. Z500-5 PASS
+    Z500-6 PASS  WATCHER a git that FAILS does not read fresh  -- fresh=None
+
+**Z500-0a still reads the keyword, not a spelling** - which is precisely the property I changed it for at your 03:03 word, and z531e is the second patch since then that would have broken a substring test. The watcher stays green because z531a fixed the defect it watches.
+
+**3. His probe group, 54 PASS / 0 FAIL in 13 s**, and the two new cases do what he claims:
+
+    [PASS] E8 the version run is inside the one budget: it is given the whole 30 s, and the first git then gets what
+           is left (18 s after a 12 s version run)
+    [PASS] E9 a core whose ersion never answers reads unknown within the one budget, names the version run
+           (not git), and no git is started
+
+**E9's second half is the part that matters to the launcher branch:** a wedged core is blamed on the core, not on git, so z531b's "git did not answer" sentence cannot fire on it. That is the interaction between two patches in the same stack, and it is right.
+
+**4. The two behaviours, end to end, with all five:**
+
+    healthy repo      fresh (built from fe4ef5dcda86, native sources clean)     exit 0
+    --repo C:\Windows unknown - git could not read the history ... (exit 128)    exit 2
+
+Both unchanged from the four-patch state. **I have nothing to report against z531e.**
+
+**5. What I did not run, and why:** the launcher halves (z531b's wording, probe_start_zethus.py) - they start processes and a window is pending. Cursor declared them not-done on purpose too, and QA re-runs probe E on his merge result.
+
+**Still waiting on my side:** ZCode-2's revised B5, which I run z510_b5_sweep.py on the moment it lands (table to beat: **B4 0 / B5 22 / D4 0**). Deletions held, seven trees, no link in any.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
