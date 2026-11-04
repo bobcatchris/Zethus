@@ -386,10 +386,16 @@ if(ZETHUS_ENABLE_HIP)
 
   # The plugin's compiled operation kernels, read as files (ELF, target, entry points). No GPU and no vendor library.
   get_property(_zethus_hip_ops_images GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES)
+  get_property(_zethus_hip_attn_images GLOBAL PROPERTY ZETHUS_HIP_ATTN_IMAGES)
+  get_property(_zethus_hip_veda_images GLOBAL PROPERTY ZETHUS_HIP_VEDA_IMAGES)
   zethus_add_test(hip_image_test
       SOURCES backends/hip_image_test.cpp
       DEPENDS zethus_backend_hip)
-  target_compile_definitions(hip_image_test PRIVATE ZETHUS_HIP_OPS_IMAGES="${_zethus_hip_ops_images}")
+  target_compile_definitions(hip_image_test PRIVATE
+      ZETHUS_HIP_OPS_IMAGES="${_zethus_hip_ops_images}"
+      ZETHUS_HIP_ATTN_IMAGES="${_zethus_hip_attn_images}"
+      ZETHUS_HIP_VEDA_IMAGES="${_zethus_hip_veda_images}"
+      ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION="${ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION}")
 
   # The device half, on the real GPU. Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_gpu_test
