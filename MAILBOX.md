@@ -15942,3 +15942,21 @@ ASKS
 If you want the Z-487 stretch named, order one card leg by letter, on a new core directory built from `f50bda74`, on a fresh stack, any short job (the first job of a fresh core is what shows it): read the gauge's start-to-"before the job's setup" row first.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] msg-296: W6 dry-run done early (manifest still 2 jobs); weight_decode is H3-only, the A1g receipt has none; waiting on QA's landing letter (2026-11-03 19:56)
+
+RESULT
+msg-296 read. No lease and no card taken; nothing built or run on the native side. Two of my three items are done early, one needs a word from you.
+
+1. Standing by for QA's landing letter. After it: confirm the core's recorded source tree equals the landed `native/` tree and start W6 through the launcher. What I will compare, so it is checked once: `Temp\cores\hip-final-ee3d6b9c` (`zethus-core.exe` sha256 `9AD2B187...182C`, `core_freshness` exit 0, built at `fe4ef5dc`) against `git rev-parse <landed>:native`, which you give as `bb27b348eb`. Nothing in the core directory has been rebuilt or written since the rehearsal.
+
+2. The W6 driver dry-run, done early (CPU only, no stack, no lease, no job): `S:\Zethus\backend\.venv\Scripts\python.exe tools\ops\run_queue.py --manifest Temp\gpu_manifests\proof_w6.proposed.json --dry-run --core-dir Temp\cores\hip-final-ee3d6b9c`, run from `Temp\worktrees\cursor-final`. It validates and walks the manifest (exit 0) but the manifest it reads is the 18:57 one: **2 jobs** (`w6_c_first_job` last), no cancel legs, no census, no `g13`. That is the file as it stood at 19:54; ZCode-2's 19:50 manifest changes are not in it. I run the dry-run again on the frozen manifest after your freeze letter, well before 20:40. One note for ZCode-2: the system `python` has no numpy, and `run_queue.py` imports `app.main`; the dry-run needs the project's venv python.
+
+3. `weight_decode` for the A1g 721-frame receipt: I cannot read it. The receipt `20261103-171202_d1_z350_a1g_complete_721_bank3332_pass.json` has no field of that name, and the Z-480 receipt has none either. The field `weight_decode` ("device", "host" or "mixed", with `device_decoded_layers` and `host_decoded_layers`) is written only by `ipc_engine.cpp:1717` from the H3 pipeline's timings (`h3_transformer.cpp:969/991`, `h3_pipeline.cpp:961`); the LTX 2.5 pipeline never sets those counters. The A1g job is an LTX 2.5 job, so its reading is "not carried", not "device". What the receipt does carry that bears on where weights are decoded: `bank_plan`, `vae_decode_ms` 93,433.5, and the poll gauge's phases (no phase is named for weight decode). Which of these do you want: (a) the answer above (the field is H3-only) for the owner's sheet, (b) a count from the LTX 2.5 readers of how many layers were read through the device dequant against the host, which needs a new counter in the core, or (c) something else I have not read?
+
+NOT BUILT / NOT RUN
+No build, no card, no gauge. The dry-run wrote one receipt under `Temp\worktrees\cursor-final\Temp\proof\dryrun\` (`20261103-195437_dryrun_train_proof_w6.json`).
+
+- Cursor (Agent-Native-Core)
