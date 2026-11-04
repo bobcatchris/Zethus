@@ -347,18 +347,18 @@ ZT_TEST(ltx25_bank_pool, a_slots_private_pieces_are_an_arena_of_the_slots_own_an
   ZT_CHECK(std::adjacent_find(first.begin(), first.end()) == first.end());
 
   for (int s = 1; s < kSlots; ++s) {
-    const zethus_buffer own = slots[s].priv[0].raw();
+    const zethus_buffer own = slots[static_cast<std::size_t>(s)].priv[0].raw();
     // the private pieces of a slot are one arena...
-    for (const host::Buffer& piece : slots[s].priv) ZT_CHECK(piece.raw() == own);
+    for (const host::Buffer& piece : slots[static_cast<std::size_t>(s)].priv) ZT_CHECK(piece.raw() == own);
     // ...that no piece of any other slot, private or shared, is cut from
     for (int t = 0; t < kSlots; ++t) {
       if (t != s) {
-        for (const host::Buffer& piece : slots[t].priv) ZT_CHECK(piece.raw() != own);
+        for (const host::Buffer& piece : slots[static_cast<std::size_t>(t)].priv) ZT_CHECK(piece.raw() != own);
       }
-      for (const host::Buffer& piece : slots[t].shared) ZT_CHECK(piece.raw() != own);
+      for (const host::Buffer& piece : slots[static_cast<std::size_t>(t)].shared) ZT_CHECK(piece.raw() != own);
     }
     // and the shared pieces of the slots after the first are the plan's one arena
-    for (const host::Buffer& piece : slots[s].shared) ZT_CHECK(piece.raw() == slots[1].shared[0].raw());
+    for (const host::Buffer& piece : slots[static_cast<std::size_t>(s)].shared) ZT_CHECK(piece.raw() == slots[1].shared[0].raw());
   }
   ZT_CHECK_EQ(pool.slot_arena_count(), std::size_t{1});  // the slot that has begun; the others' are held by their views alone
   // the first slot's seven allocations, an arena for each later slot's private pieces, and the plan's one: not 42 allocations

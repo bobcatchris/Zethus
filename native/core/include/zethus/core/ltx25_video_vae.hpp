@@ -213,7 +213,7 @@ struct VideoTiling {
   // The halo each tile is fed (Z-319). Unset, which is what every caller in the product leaves it and what plan_tiled_decode returns: the plan's own
   // (VideoDecoderPlan::halo). A probe sets another to measure what a missing halo costs (the wide fixture's control arm) or what a smaller one buys; the
   // gateway never does, and a tiling that sets less than the plan's halo decodes tile regions that differ from the whole decode's at their edges.
-  std::optional<VideoHalo> halo;
+  std::optional<VideoHalo> halo{};
 };
 
 // ---------------------------------------------------------------------------------------------------------------- the tiling choice (Z-319)

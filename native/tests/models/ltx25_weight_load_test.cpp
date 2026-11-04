@@ -313,7 +313,9 @@ ZT_TEST(ltx25_weight_load, a_convolution_read_in_blocks_is_the_convolution_read_
   int n = 0;
   for (const std::string dtype : {"F32", "BF16", "F16"}) {
     for (const std::uint32_t axes : {2U, 3U}) {
-      const OneConv c = make_conv("weight_load_conv_" + std::to_string(n++) + ".safetensors", dtype, axes, 7, 5, {3, 2, 2}, 53 + n);
+      const int index = n++;
+      const OneConv c = make_conv("weight_load_conv_" + std::to_string(index) + ".safetensors", dtype, axes, 7, 5, {3, 2, 2},
+                                  static_cast<std::uint64_t>(53 + n));
       Result<SafetensorsFile> file = SafetensorsFile::open(c.file);
       ZT_REQUIRE_OK(file);
       const std::uint64_t taps = axes == 2 ? 6 : 12;

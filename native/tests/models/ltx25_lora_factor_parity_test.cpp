@@ -35,7 +35,7 @@ std::vector<float> values(std::size_t rows, std::size_t cols, int seed) {
   return out;
 }
 
-std::vector<std::byte> as_f32(const std::vector<float>& input) {
+[[maybe_unused]] std::vector<std::byte> as_f32(const std::vector<float>& input) {
   std::vector<std::byte> bytes(input.size() * sizeof(float));
   std::memcpy(bytes.data(), input.data(), bytes.size());
   return bytes;

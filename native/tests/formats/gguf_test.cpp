@@ -115,7 +115,7 @@ std::array<std::uint8_t, 210> make_block(std::uint16_t d_bits, const std::array<
   std::array<std::uint8_t, 210> block{};
   fixtures::XorShift rng{seed};
   for (int i = 0; i < 192; ++i) block[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(rng.next());
-  for (int i = 0; i < 16; ++i) block[192 + i] = static_cast<std::uint8_t>(scales[static_cast<std::size_t>(i)]);
+  for (int i = 0; i < 16; ++i) block[static_cast<std::size_t>(192 + i)] = static_cast<std::uint8_t>(scales[static_cast<std::size_t>(i)]);
   block[208] = static_cast<std::uint8_t>(d_bits & 0xff);
   block[209] = static_cast<std::uint8_t>(d_bits >> 8);
   return block;
@@ -320,7 +320,7 @@ ZT_TEST(q6_k, hand_computed_values) {
   scales.fill(1);
   auto block = make_block(f32_to_f16(2.0f), scales, 3);
   block.fill(0);  // every q is 0, every scale is reset below
-  for (int i = 0; i < 16; ++i) block[192 + i] = 1;
+  for (int i = 0; i < 16; ++i) block[static_cast<std::size_t>(192 + i)] = 1;
   block[208] = 0x00;
   block[209] = 0x40;  // d = 2.0 in fp16
   std::vector<float> out(256);
@@ -414,7 +414,7 @@ ZT_TEST(gguf_real, uncensored_checkpoint_parses_and_decodes) {
   auto bytes = opened.value().tensor_bytes(*w);
   ZT_REQUIRE_OK(bytes);
   const std::uint8_t* raw = reinterpret_cast<const std::uint8_t*>(bytes.value().data());
-  for (const std::uint64_t block_index : {0ull, w->nbytes / kQ6KBlockBytes - 1}) {
+  for (const std::uint64_t block_index : {std::uint64_t{0}, std::uint64_t{w->nbytes / kQ6KBlockBytes - 1}}) {
     const std::uint8_t* block = raw + block_index * kQ6KBlockBytes;
     std::vector<float> out(256);
     const auto span = std::span<const std::byte>(reinterpret_cast<const std::byte*>(block), kQ6KBlockBytes);
