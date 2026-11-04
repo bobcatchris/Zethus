@@ -18,12 +18,15 @@ Groups
      branch is stale; a modified build, a missing binary and an unreadable version line keep their verdicts; the command line's exit codes
   D  the rule against the real tree: every tracked file under native/ that is not obviously not compiled is matched by COMPILED_INPUTS
      (a new compiled file type must be added to the rule, not discovered by a stale core)
+  E  a git that cannot answer (Z-500, Z-531): a hang reads stale and names itself, every git call is bounded and the four share one budget,
+     a git that fails or cannot be run reads unknown, a modified build stays stale; a fake git inside the tool's own namespace, no sleep
 
     python tools/ops/probe_core_freshness.py [--keep] [--tool PATH] [--no-receipt] [--only ABCD]
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -328,6 +331,129 @@ def group_d(mod) -> None:
           lambda: set(kernel_src) <= matched and bool(kernel_src))
 
 
+# ------------------------------------------------------------------------------------------------- E: a git that cannot answer (Z-500, Z-531)
+class FakeSubprocess:
+    """What the tool sees as `subprocess` while a case runs: scripted for `git`, the real module for everything else (the fake core's `version`).
+    The probe replaces the TOOL's own `subprocess` name, never the shared module, so nothing leaks into the probe or into the next case."""
+
+    TimeoutExpired = subprocess.TimeoutExpired
+
+    def __init__(self, git):
+        self.git = git                      # fn(argv, kw) -> CompletedProcess, or raises
+        self.calls: list[tuple[list, object]] = []      # (the git arguments after -C <repo>, the timeout it was given)
+
+    def run(self, argv, *a, **kw):
+        if isinstance(argv, (list, tuple)) and argv and argv[0] == "git":
+            self.calls.append((list(argv[3:6]), kw.get("timeout")))
+            return self.git(argv, kw)
+        return subprocess.run(argv, *a, **kw)
+
+
+class FakeClock:
+    def __init__(self, now: float = 1000.0):
+        self.now = now
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@contextlib.contextmanager
+def scripted_git(mod, git, clock=None):
+    saved = (mod.subprocess, getattr(mod, "time", None))
+    fake = FakeSubprocess(git)
+    mod.subprocess = fake
+    if clock is not None:
+        mod.time = clock
+    try:
+        yield fake
+    finally:
+        mod.subprocess = saved[0]
+        if saved[1] is not None:
+            mod.time = saved[1]
+
+
+def _real_git(argv, kw):
+    return subprocess.run(argv, **kw)
+
+
+def _check(mod, core, repo):
+    try:
+        return mod.check(core, repo)
+    except Exception as exc:                                        # noqa: BLE001 - a case that raises is a FAIL of that case, not the end of the group
+        return exc
+
+
+def group_e(lab: Lab, mod) -> None:
+    repo, base = lab.repo()
+    core = lab.core("core_E", base)
+    with scripted_git(mod, _real_git):
+        v = _check(mod, core, repo)
+    holds("E0", "the fixture itself: a core built from the base commit reads fresh through the scripted-git wrapper that delegates to the real git",
+          lambda: v.fresh is True)
+    lab.commit(repo, "native/core/src/a.cpp", "int e1;\n", "a compiled change after the build")        # now the core is stale: all four git calls run
+
+    def hang(argv, kw):
+        raise subprocess.TimeoutExpired(cmd=argv, timeout=kw.get("timeout"))
+
+    with scripted_git(mod, hang) as fake:
+        v = _check(mod, core, repo)
+    holds("E1", "a git that does not answer reads NOT fresh (stale, exit 1), names the timeout, says nothing about lineage, and stops after one call",
+          lambda: v.fresh is False and "git did not answer" in v.reason and not v.last_native_change and not v.changed_since_build
+          and len(fake.calls) == 1)
+
+    with scripted_git(mod, _real_git) as fake:
+        v = _check(mod, core, repo)
+    holds("E2", "every git call of a check carries a timeout: all four, each above 0 and at most GIT_TIMEOUT_S",
+          lambda: v.fresh is False and len(fake.calls) == 4
+          and all(isinstance(t, (int, float)) and 0 < t <= mod.GIT_TIMEOUT_S for _, t in fake.calls))
+
+    def fails(argv, kw):
+        return subprocess.CompletedProcess(argv, 128, stdout="", stderr="fatal: not a git repository")
+
+    with scripted_git(mod, fails):
+        v = _check(mod, core, repo)
+    holds("E3", "a git that FAILS (exit 128) reads unknown, not fresh and not 'no native history', and the reason names the exit",
+          lambda: v.fresh is None and v.verdict == "unknown" and "exit 128" in v.reason and not v.last_native_change)
+
+    def absent(argv, kw):
+        raise FileNotFoundError(2, "git is not installed")
+
+    ok = False
+    with scripted_git(mod, absent):
+        try:
+            v = _check(mod, core, repo)
+            ok = v.fresh is None and "could not be run" in v.reason
+        except Exception:                                           # noqa: BLE001 - the point is that nothing escapes check()
+            ok = False
+    holds("E4", "a git that cannot be run at all reads unknown with a reason, and no exception leaves check()", lambda: ok)
+
+    clock = FakeClock()
+    seen: list = []
+
+    def slow(argv, kw):
+        seen.append(kw.get("timeout"))
+        clock.now += 20.0                   # every git call 'takes' 20 s of the budget
+        return subprocess.run(argv, **kw)
+
+    with scripted_git(mod, slow, clock) as fake:
+        v = _check(mod, core, repo)
+    holds("E5", "the four git calls share one budget: 30 s, then 10 s left for the second, and no third git is started once it is spent",
+          lambda: seen == [30.0, 10.0] and len(fake.calls) == 2 and v.fresh is False and "git did not answer" in v.reason)
+
+    modified = lab.core("core_E_modified", base, sources="modified")
+    with scripted_git(mod, fails):
+        v = _check(mod, modified, repo)
+    holds("E6", "a build from modified sources stays stale when git also fails (that verdict needs no git)",
+          lambda: v.fresh is False and "modified" in v.reason)
+
+    plain = lab.base / "not_a_repository"
+    plain.mkdir()
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(lab.base))     # git may not look above the lab, so this really is 'not a repository'
+    cli = subprocess.run([sys.executable, str(TOOL), str(core), "--repo", str(plain), "--json"], capture_output=True, text=True, env=env)
+    holds("E7", "the command line on a directory that is not a repository (real git, exit 128): exit 2, verdict unknown",
+          lambda: cli.returncode == 2 and json.loads(cli.stdout)["verdict"] == "unknown")
+
+
 def main() -> int:
     global TOOL
     ap = argparse.ArgumentParser()
@@ -345,7 +471,7 @@ def main() -> int:
     mod = load_tool(TOOL)
     only = set(args.only.upper())
     steps = (("A", lambda: group_ab(lab, mod, "A")), ("B", lambda: (group_ab(lab, mod, "B"), group_b_extra(lab, mod))),
-             ("C", lambda: group_c(lab, mod)), ("D", lambda: group_d(mod)))
+             ("C", lambda: group_c(lab, mod)), ("D", lambda: group_d(mod)), ("E", lambda: group_e(lab, mod)))
     for tag, fn in steps:
         if only and tag not in only:
             continue

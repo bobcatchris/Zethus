@@ -52,6 +52,11 @@ if ($PluginDir -eq "") { $PluginDir = $binDir }
 if (-not $AllowStaleCore) {
     $freshOut = & python (Join-Path $PSScriptRoot "core_freshness.py") $exe 2>&1
     $freshCode = $LASTEXITCODE
+    if ($freshCode -eq 1 -and "$freshOut" -match 'git did not answer') {
+        # Z-531: exit 1 here is a git that did not answer (another git holds a lock), not a core that is old: no rebuild is called for
+        throw ("the lineage of the core at $exe could not be read (core_freshness.py: $freshOut).`n  Nothing says the core is old: wait for the other git " +
+               "(a landing, a CI run, another window's git) to finish and start again, or start it anyway with -AllowStaleCore.")
+    }
     if ($freshCode -eq 1) {
         throw ("the core at $exe is STALE - it was built before the last native/ change, so it refuses " +
                "jobs the sources say it takes (Z-218; core_freshness.py: $freshOut).`n  Rebuild first " +
@@ -60,7 +65,7 @@ if (-not $AllowStaleCore) {
                "$repo\native\tools\build.ps1 -Preset windows-msvc-release' -Priority BelowNormal`"`n  " +
                "or start it anyway with -AllowStaleCore.")
     } elseif ($freshCode -eq 2) {
-        Write-Host "[fresh] core lineage UNKNOWN (core_freshness.py could not read the version line); continuing - the core's own door verdicts still apply"
+        Write-Host "[fresh] core lineage UNKNOWN ($freshOut); continuing - the core's own door verdicts still apply"
     } else {
         Write-Host "[fresh] core lineage OK: $freshOut"
     }

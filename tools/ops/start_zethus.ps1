@@ -215,6 +215,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $CoreDir ("zethus_backend_{0}.dll" -
 }
 $freshOut = (& python (Join-Path $PSScriptRoot 'core_freshness.py') $coreExe 2>&1 | Out-String).Trim()
 $freshCode = $LASTEXITCODE
+if ($freshCode -eq 1 -and $freshOut -match 'git did not answer' -and -not $AllowStaleCore) {
+    # Z-531: exit 1 here is a git that did not answer (another git holds a lock), not a core that is old: do not send the owner to a rebuild
+    Refuse 3 "the lineage of the core at $coreExe could not be read: $freshOut. Nothing says the core is old. Wait for the other git (a landing, a CI run, another window's git) to finish and start again; or pass -AllowStaleCore to start on an unread lineage, knowingly"
+}
 if ($freshCode -eq 1 -and -not $AllowStaleCore) {
     Refuse 3 "the core at $coreExe is stale: $freshOut. It was built before the last change to what a core is built from, so it answers with an old door. Build the core at this tree's head and copy it to $CoreDir"
 }

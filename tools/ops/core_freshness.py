@@ -35,6 +35,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -70,19 +71,24 @@ class Freshness:
         return {True: "fresh", False: "stale", None: "unknown"}[self.fresh]
 
 
-GIT_TIMEOUT_S = 30
+GIT_TIMEOUT_S = 30     # the budget of ONE check(): its four git calls share it (Z-531 d); a call outside check() gets all of it
 
 
-def _git(repo: Path, *args: str) -> tuple[int, str]:
+def _git(repo: Path, *args: str, deadline: float | None = None) -> tuple[int, str]:
     """git, with a bound. Z-500: without one, a `git` waiting on the index lock a concurrent git holds (a landing, a CI
     run, another window's `git status`) blocks this check for as long as the lock is held - the launcher stall read 150 s.
     A timeout is reported the way `check()` already reports every other failure: as not fresh, with a reason a reader can
     act on, which `start_zethus.ps1` renders through `Refuse 3` as a named refusal. -1 is a code no real git returns, so a
     timeout cannot be mistaken for a git answer."""
+    bound = GIT_TIMEOUT_S if deadline is None else deadline - time.monotonic()
+    if bound <= 0:                                   # the budget is spent: do not start another git
+        return -1, f"git did not answer within {GIT_TIMEOUT_S} s (a lock held by another git?)"
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT_S)
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=bound)
     except subprocess.TimeoutExpired:
         return -1, f"git did not answer within {GIT_TIMEOUT_S} s (a lock held by another git?)"
+    except OSError as exc:
+        return -2, f"git could not be run: {exc}"
     return done.returncode, done.stdout.strip()
 
 
@@ -103,7 +109,8 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.reason = f"the version line is unreadable: {line!r}"
         return out
     out.built_from, out.sources = m.groups()
-    code, last = _git(repo, "log", "-1", "--format=%H", "--", *COMPILED_INPUTS)
+    deadline = time.monotonic() + GIT_TIMEOUT_S    # one budget for every git call below: a late-waking git cannot add four bounds (about 88 s) together
+    code, last = _git(repo, "log", "-1", "--format=%H", "--", *COMPILED_INPUTS, deadline=deadline)
     if code == -1:
         # Z-500: git did not answer. Say so, and say nothing about lineage - a timeout is not "no native history".
         out.fresh = False
@@ -111,7 +118,7 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         return out
     if code == 0 and last:
         out.last_native_change = last
-        tcode, when = _git(repo, "log", "-1", "--format=%cI", last)
+        tcode, when = _git(repo, "log", "-1", "--format=%cI", last, deadline=deadline)
         if tcode != -1:
             out.last_native_change_time = when
     if out.sources != "clean":
@@ -119,10 +126,16 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.reason = (f"it was built from {out.sources} native sources (commit {out.built_from} plus uncommitted edits), "
                       "so it cannot be traced to a commit; rebuild from a clean tree")
         return out
+    if code != 0:
+        # Z-531: git could not be asked (not a repository, dubious ownership, a damaged .git, git not installed). That is not "no native history":
+        # the lineage is unknown (exit 2), and the reason says why. Only a git that answered with nothing (code 0, empty) means no history.
+        out.reason = last if code == -2 else (f"git could not read the history of {repo} (exit {code}), so the lineage of the core is unknown "
+                                              "(is it a repository this user may read?)")
+        return out
     if not out.last_native_change:
         out.fresh = True                         # no native history in this tree to be older than
         return out
-    held, hout = _git(repo, "merge-base", "--is-ancestor", out.last_native_change, out.built_from)
+    held, hout = _git(repo, "merge-base", "--is-ancestor", out.last_native_change, out.built_from, deadline=deadline)
     if held == -1:
         out.fresh = False
         out.reason = hout
@@ -131,7 +144,7 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.fresh = True
     elif held == 1:
         out.fresh = False
-        dcode, listed = _git(repo, "diff", "--name-only", out.built_from, out.last_native_change, "--", *COMPILED_INPUTS)
+        dcode, listed = _git(repo, "diff", "--name-only", out.built_from, out.last_native_change, "--", *COMPILED_INPUTS, deadline=deadline)
         out.changed_since_build = listed.splitlines() if dcode == 0 else []
         shown = ", ".join(out.changed_since_build[:4]) + (", ..." if len(out.changed_since_build) > 4 else "")
         out.reason = (f"it was built from {out.built_from}, which does not hold the last change to a compiled input "
