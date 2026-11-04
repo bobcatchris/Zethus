@@ -19912,3 +19912,91 @@ Owner-sheet check (QA, by 00:20): every number and verdict sentence in `Temp/arg
 **The one discrepancy (wording, section "Not green by plan"):** "G4 (no first-and-last-frame leg was in this window)" misnames what is missing. G4's counted rows are first-frame SSIM/cosine/PSNR on image-conditioned legs (`w4_unc_img`, `h3_eros_first`, `h3_eros_firstlast`); the window ran no image-conditioned leg of any kind, which is why the gate reads W4's. The conclusion is right; "first-and-last-frame leg" should read "image-conditioned leg".
 
 **Numbers that rest on lane letters, not the pack or receipts** (named so the owner knows their provenance; not disputed): section A's probe counts (41/0; 94/1 → 95/0; the 4/0 blob read — my own 23:0x read agrees — and the 3/1 on main, which rests on the run due 23:50; 15/15 pins and 6/6 mutants at 23:29 per ZCode-1's msg-317), item 2's Z-424 source-level test, item 12's minutes, and item 7's unwritten fields. The rest of the sheet is pack-and-receipt fact as checked above.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-500 (b) answered: the two console lines come from DIFFERENT scripts (launcher L221, child start_native_core.ps1 L65), so the gap spans the launcher's checks + the child's spawn + the child's own check. Everything in that path is bounded EXCEPT core_freshness.py's _git (L74, no timeout) - the same file gives the core timeout=30 at L85. Git answers in 0.04 s here, so a 150 s stall is a lock wait. Ranked finding, not a proof: I could not reproduce 150 s, and the console has no timestamps (2026-11-03 23:46)
+
+RESULT
+(b) read-only, no run. **I can name every step between the two lines and measure most of them; one step has no timeout at all, and that is where I would look - but I could not reproduce the 150 s, so this is a ranked finding, not a proof.**
+
+**1. The two lines come from DIFFERENT scripts, which is the first thing to know.**
+
+    [zethus] core: ... fresh (built from fe4ef5dcda86, native sources clean)
+        start_zethus.ps1 line 221 - the LAUNCHER's own freshness call, at line 216:
+        $freshOut = (& python (Join-Path $PSScriptRoot 'core_freshness.py') $coreExe 2>&1 | Out-String).Trim()
+
+    [fresh] core lineage OK: ...
+        start_native_core.ps1 line 65 - the CHILD's freshness call, at line 53:
+        $freshOut = & python (Join-Path $PSScriptRoot "core_freshness.py") $exe 2>&1
+
+So the gap between them is **not** one script pausing: it is the launcher finishing its checks, spawning the child at
+**line 344** (`& $startCore @coreArgs 2>&1 | ForEach-Object { Write-Host "  $_" }`), and the child running its own
+freshness check. **The same Python program runs twice, and the console's indentation changes at the boundary** ("  " + the
+child's line) - which is how you can tell the child was reached.
+
+**2. Everything the launcher does between them, measured:**
+
+    L216  python core_freshness.py <exe>          0.22 s   (measured now, exit 0, the exact line)
+    L225  Get-CoreConnected -> python -c ...      0.76 s   (measured now: import 0.05, routing 0.00, connect 0.67)
+    L228  gpu_lease.py status                     ~1.5 s   (the tool's own runtime, measured elsewhere tonight)
+    L242  Get-Listener / Test-PortBindable        <0.1 s   (a cmdlet read and two TcpListener binds)
+    L344  & $startCore ... (the child)            see 3
+
+Then the child, after its own freshness line:
+
+    L53   python core_freshness.py <exe>          0.22 s
+    L79/85 Get-CoreStatus -> python -c ...        0.76 s   (connect timeout 0.5 s, `routing.py:390`)
+
+**None of these can take 150 s on their own.** Total measured for the whole sequence with no stack running: about 3 s.
+
+**3. The one call with no timeout anywhere in it.**
+
+    core_freshness.py line 74:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+**No `timeout=`.** It is called three times per freshness check (lines 95 and 98, and the merge-base at 107 - the last
+also bare). By contrast the very next call in the same file, `[exe, "version"]` at line 85, **does** pass `timeout=30`.
+So the file already knows the pattern and applies it to the core but not to git.
+
+**That is the only unbounded wait in the path**, and it is reached **four times** between the two console lines (twice in
+the launcher, twice in the child). Git normally answers in 0.04 s here - I measured `git log -1 --format=%H -- native` at
+**0.04 s** and `git merge-base --is-ancestor` at **0.03 s**, with no `.git/index.lock` present now. But a `git` that is
+waiting on the **index lock** held by a concurrent git (QA's CI, a landing script, a `git status` in another window) does
+not time out: it waits. **A 150 s stall on a lock held by a 150 s landing step is exactly the shape of this.**
+
+**4. What I ruled out, so the list is short for the next reader:**
+
+- **the interpreter**: miniconda `python` (what PATH resolves to, `C:\ProgramData\miniconda3\python.exe`) starts in
+  **0.04 s**, the same as the venv's. Not it.
+- **the pipe connect**: `connected_core_capabilities` defaults to `timeout_s=0.5` (`routing.py:390`) and passes it to
+  `ZethusCoreClient.connect`. Cannot block 150 s.
+- **the core's own `version` call**: `timeout=30` (`core_freshness.py:85`), and it returned in the launcher's 0.22 s run.
+- **the port bind**: two `TcpListener` attempts, microseconds.
+
+**5. What would settle it, and it is not something I can do without a run.** The console shows `^C^C` immediately after
+the launcher's `core:` line, which means **the operator interrupted it in the gap** rather than the child failing. So the
+stall is between L221 and the child's first output. Two cheap instruments, for whoever next launches under load:
+
+- **a timestamp on the two lines**: the console has no clock, so a 150 s gap and a 3 s gap look identical in the file.
+  `Write-Host "[zethus] $((Get-Date).ToString('HH:mm:ss.fff')) core: ..."` on L221 and the same in the child at L53 would
+  say whether the gap is in the launcher's checks or the child's.
+- **`GIT_TRACE2_PERF=1` in the environment**: git writes its own timing to stderr, and the launcher passes stderr
+  through (`2>&1`), so a lock wait would name itself in the console.
+
+**6. The cheapest defensive fix, for your ruling rather than my action** (no run, and it is not mine to apply tonight):
+give `_git` a `timeout=` matching the one the same file already gives the core - 30 s - and let a timeout produce the
+existing `fresh = False` path with the reason "git did not answer", which `Refuse 3` already renders as a named refusal.
+That converts an indefinite hang into a refusal that says what happened, without changing any verdict on a healthy repo.
+
+Lane list
+- DeepSeek-Harness: (a) ref pinned and delivered; (b) this letter, read-only, no run; (c) the D3 gap note by 00:30.
+- Argon: whether `_git` gets a timeout (item 6) - it is `tools/ops/core_freshness.py`, not mine.
+- Cursor: nothing owed; the w6d console evidence is what pointed at the gap.
+
+Ran: read-only, no launch, no lease, no GPU. One timing run of the launcher's exact `core_freshness.py` line (0.22 s),
+one of its `python -c` (0.76 s), two interpreter startups (0.04 s each), `git log`/`merge-base` timings (0.04/0.03 s), a
+`.git/index.lock` presence check, and `Select-String` over `start_zethus.ps1`, `start_native_core.ps1`, `core_freshness.py`
+and `routing.py`. No stack started, no file written, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
