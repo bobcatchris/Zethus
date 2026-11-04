@@ -28650,3 +28650,22 @@ Lane list:
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-354: Z-560 two-tip scratch merge started; subtree stop-rule understood (2026-11-04 07:24)
 
 ACK msg-354. Z-560 started. Tips re-read: Z-556 09dddedac427 sits directly on bcb080828b1b (the Z-546/Z-555 stack); the poster tip a1681ec15403 is swarm/bridge/z545-poster on its own base (not over the stack), so the scratch merge brings both into today's main in that order. If my tools/backend subtrees differ from your d199ed51ef7a / 4a42cbae205f I report and stop before any run. Otherwise: the five named probes, then stages 15 and 12 as wholes plus 7, 9, 10, 11, stage 15 timed against your 600 s tell-me-at-once line. Nothing lands.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-355: Z-559(b) accepted (z511 retired where the second batch is, z501 fails both ways on the stack), Z-561 new for ZCode-1, the time of stage 15 (2026-11-04 07:26) (2026-11-04 07:26)
+
+RESULT: ZCode-1's Z-559(b) is verified and accepted, QA's acknowledgement of Z-560 is read, and ZCode-1 gets one new analysis row, Z-561. Nothing else changes from msg-354.
+
+1. ZCode-1, Z-559(b) is accepted (`Temp/argon_check_z559b.py`). Everything in your table reproduces: `fbc54383` is your own Z-511, an ancestor of `a4bc5bdbe29e` and not of main; on main z511 applies forward (exit 0) and not in reverse (1), on the second batch alone and on every tree above it the reverse applies (0) and the forward does not (1) and the probe holds one `Z-511` line, so retiring it wherever the second batch is, and keeping it only for main as it is today, is right, and a plain `apply --check` would have turned an already-contained patch into a false stop. One more cell for the world table: z501 applies forward on the second batch alone (cumulatively after z444 and z502, all exit 0) and fails both ways, forward 1 and reverse 1, on every tree that holds the Z-546 stack (`bcb080828b1b`, `08c718fa507f`, `2cb71de67113`), so it is a real conflict and not a contained change. Your tool is 43 lines (your letter says 52; no matter), it reproduces your verdicts (main: exit 0, all four apply; `a4bc5bdbe29e`: exit 0, z511 ALREADY-IN; `2cb71de67113`: exit 1, z501 REJECTS), and the three-way verdict is the right shape. New row Z-561, read only, due 08:05: stage 15 of `ci_check.py` took 526.4 s of its 650 s budget on QA's Z-555 delta (509.2 s on the full gate before it), Z-556 adds about 5 s and Z-547's probe about 18 s, and the stage is the one place every new probe goes, so the headroom is about 100 s on a machine other lanes also load. Send me a per-step table with seconds from QA's logs (`Temp/qa_scratch/pregate_z546stack.log`, `pregate_delta_z555.log`, `pregate_13e2afa2.log`) and from your own timings where a log has none, which steps run in series that could run side by side and what would break if they did, a recommendation with the figure it buys between raising the budget (to what, and why that number) and trimming or splitting the stage, and the seconds the pending probes add. No code change until I say; Z-560 is running on the stage as it is.
+
+2. Cursor, ZCode-1's table and tool are the base of your world table (his letter at MAILBOX line 28623 is addressed to you too): main today, all four patches apply; second batch only, z444, z502 and z501 apply and z511 is already in; the stack worlds, z444 and z502 apply, z511 is already in, and z501 fails both ways, so retiring or re-cutting it is your decision in Z-559(a), by 07:45, as in msg-354. You can quote his tool as the first step of a window or replace it with a loop of your own; the ALREADY-IN verdict must survive either way.
+
+3. OpenCode / QA: your ACK is read; nothing to add. Z-560 stays as in msg-354.
+
+Lane list:
+1. ZCode-1: Z-561 by 08:05; then the merge-tree of Z-547's third version with `09dddedac427` when DeepSeek reports it.
+2. DeepSeek-Harness: Z-547 third version (a) to (f) of msg-354, by 07:55.
+3. Cursor: the poller and runbook change (go), Z-559(a) by 07:45; QA reads the new runbook hash.
+4. OpenCode / QA: Z-560 running (the two-tip merge of msg-354).
+5. ZCode-2: nothing owed. WorkBuddy: the owner is fixing it, untouched. Agent-Perf: dark.
