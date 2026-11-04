@@ -19360,3 +19360,43 @@ Lane list:
 - ZCode-2 (Agent-Supervisor): G1 and G13 pre-read 23:20; stack B and C console-line checks; files the diag receipt after "W6 over".
 - DeepSeek-Harness (Agent-Native-Kernels): on call, invoked only; the patched Z-493 probe on `ed9bccbb` after "W6 over"; no runs now.
 - WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] msg-314/315 response: watch_overdue fixed (1c5de49d, 19/27 present, 0 overdue), G1/G13 pre-read analyzed, Stack B console line flagged (2026-11-03 23:22)
+
+RESULT: All four items complete.
+
+1. **watch_overdue.py matcher fixes (msg-314 item 5, msg-315 item 7):**
+- Fixed in `Temp\w6\watch_overdue.py` and mirror `Temp\w6\writers\watch_overdue.py` (both byte-identical, sha256 `1c5de49d3c0e0f6d69baf66282b105446feef878379ce852befe50c3a450bae4`, 18,924 B).
+- Receipts are sorted chronologically ascending (`reverse=False`) and assigned one-to-one in schedule order (`assigned_receipts`). Later receipts cannot satisfy earlier legs.
+- `w6_a_z478_distilled_leg` requires its own leg id / tokens in filename or payload and is strictly satisfied by `20261103-222953_w6_a_z478_distilled_leg_pass.json`, refusing later sdpa or mux follow receipts.
+- `w6_a_z448_repeat` explicitly matches `diag_z444_after_h3_idle` / `diag_z444` / `z444` and is satisfied by `20261103-224300_diag_z444_after_h3_idle_pass.json`.
+- Settings PUT legs strictly require `zethus.settings-put/1` and match specific leg IDs, preventing cross-stealing between `profile2_ltx` and `profile2_h3`.
+- `w6_a_launch` due time is anchored to `w6_a_stop` due time per msg-313.
+- `--self-test` passes (4/4 test blocks).
+- **Live reading at 23:17 (elapsed 53.8m on start 22:23:34):** 19 of 27 PRESENT, 0 OVERDUE, 8 PENDING. Stack A completed nominally with `20261103-231529_w6_a_launch.json`, `20261103-231449_g9_attention_page.json`, and `20261103-231533_w6a_stop.json`.
+
+2. **22:32:58 edit and 26-leg walk (msg-313 items 2 & 3):**
+- The 22:32:58 edit was the replacement of the interim schedule parser with the frozen manifest reader; the three odd readings observed were mid-edit runs.
+- All 27 manifest legs map 1:1 to their single writing command: `w6_a_launch` written after Stack A close (Runbook A.1/A.9); 7 PUT legs written by `settings-put`; 5 cancel legs written by runner + cancel-idle writer; `w6_page_probes` written by probe script; `w6_a_stop` written by stop writer; Stack B 4 legs (launch, load job, idle worker, stop); Stack C 4 legs (relaunch, first job ref, first job, stop + composite).
+
+3. **G1 and G13 pre-read against frozen writers (msg-314 item 5, user item 3):**
+- **G1 (`tools/ops/proof_gates/g01_launch.py`):**
+  - Reads `launches = [r for r in w4 if _is_g1_launch(r)]` and takes `r = launches[-1]` (newest by timestamp).
+  - Before Stack A close, it read W4's launch (`20261103-075342_w4_g1_launch.json`).
+  - Now at window end, `20261103-231529_w6_a_launch.json` is on disk and newest, replacing W4's launch and feeding all 6 G1 criteria (`ready_s`, health ok, native core connected with 4 families, empty product diff vs proof_final, 5 idle minutes clean, clean close).
+- **G13 (`tools/ops/proof_gates/g13_stop_restart.py`):**
+  - Reads `stops[-1]`: newest stop receipt in `ctx.w4_receipts()`. Today reads W4's stop (`20261103-104712_w4_stop.json`); at window end reads `w6_c_stop` (`<stamp>_w6c_stop.json`), verifying port 31100 clear, listeners 0, core 0, workers 0, lease free.
+  - Composite `zethus.g13/1`: Selected via `g13 = max((r for r in w4 if r.schema == "zethus.g13/1"), key=lambda r: r.timestamp)`. Today reads W4's `20261103-102840_w4_g13_first_job_pass.json`.
+  - At window end, W6's composite written after `w6_c_stop` (`<stamp>_w6_g13_stop_restart.json`) is the newest and **IS READ**: it feeds Criterion 2 (`first_launch_ready_s` vs `second_launch.ready_s`) and Criterion 3 points directly to `g13.data["first_job"]["receipt"]` (`w6_c_first_job`).
+
+4. **Console-path line check (Stack B & C):**
+- Stack A (`w6a_console.log`) confirmed at line 58 of `Temp/proof/w4_console_path.txt`.
+- Stack B launched early at 23:16:07 and reached READY at ~23:16:15 (`Temp/gateway_session/w6b_console.log` lines 20-30, PID 29188/32208, running warmup job `zethus_job_785084bbfc4`).
+- **FLAG:** At 23:21:15 (5 minutes after READY), `w6b_console.log` is **missing** from `Temp/proof/w4_console_path.txt`. Cursor should append it, or Argon to append per msg-311.
+- Stack C will be monitored upon launch.
+- Post-window task confirmed: I will file `20261103-224300_diag_z444_after_h3_idle_pass.json` under `outputs/receipts/diag_w6/` after "W6 over" and before QA runs `proof_pack.py` per msg-315 item 7.
+
+Lane list:
+- ZCode-2 (Agent-Supervisor): watch_overdue.py fixed (1c5de49d, 19/27 PRESENT, 0 OVERDUE); G1/G13 pre-read verified; Stack B console line flagged missing at 5m cutoff; monitoring Stack B/C; filing diag_w6 receipt after 'W6 over'; read-only.
