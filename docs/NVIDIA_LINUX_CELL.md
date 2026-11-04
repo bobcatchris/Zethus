@@ -33,7 +33,7 @@ Not claimed, and why:
 | State | `e2e_verified`. Nothing above it |
 | Ceiling | the one clip the session proved: 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (`max_h3_tokens` in the route entry, counted by `routing.h3_tokens` from the staged tape's own geometry). A longer or larger clip runs on the Python worker with the numbers in the reason; the core's peak grows with the token count (2,814 tokens: 3.1 GB, 20,874: 11.1 GB against the 13,458 MB cap) |
 | Agreement | against the legacy worker's own run of the same job on this card (two runs, bit-identical) the core's latents measure video cosine 0.7695, audio cosine 0.9950, video standard deviation 0.65% off: inside the AMD cell's ratified VSA envelope (0.7, 0.99, 1%), whose bounds were copied unchanged. Agreement inside a noise band, not bit equality |
-| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`); every completion of every session left one mp4 digest |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`), and 99 again at `639d4e86` with the build of §2.5 (`20261104-043128`, whose first job took 91 s against 74 to 76 s, after an LTX session, which is what a cold page cache looks like; the claim's note has the phases); every completion of every session left one mp4 digest |
 | Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
 | Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (measured, and not claimable under the AMD cell's bounds: §2.3), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
 
@@ -81,12 +81,12 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 
 | | |
 |---|---|
-| The proof | the six-job plan on the committed tables, at `15bf9d8c`: `20261103-180427_nvtp1_linux_cell_check_pass.json` (155 checks, 0 failed). Earlier, the five-job plan: provisional tables at `101f0b32`, `20261103-164938_nvtp1_linux_cell_check_pass.json` (132/0); committed tables at `bae9cef2`, judged at `e6d6dd10`, `20261103-171014_nvtp1_linux_cell_check_pass.json` (132/0) |
-| References | one per workload, two runs inside each: `20261103-163652_…` (65 frames), `20261103-163747_…` (121 frames), `20261103-175446_…` (361 frames; 265 s for its two runs) |
-| Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4), equal to the direct-drive references, and equal across sessions and builds; so are the 121-frame clip and the 361-frame clip (5,519,652 bytes, sha256 `369464366053fd42…`) |
-| Cancel | at denoise step 3: the core unwound in 41.7 ms (gateway's own figure 42.5 ms, bound 250 ms) and freed 7.3 GB; the job after it produced the first job's exact bytes |
-| Memory | core-counted peak 8,962 MB (65 frames), 9,388 MB (121 frames) and 11,484 MB (361 frames), board peak 8,962, 9,440 and 11,634 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring |
-| Speed | the judged session's build (dense attention): 65 frames: 30 s wall with a warm text cache (40 s the first time, which includes loading and running Gemma); 121 frames: 42 s; 361 frames: 136 s. The build of §2.5 (fused attention, depthwise kernels, threaded loaders, a warm encoder) makes the 121-frame clip in 28 s with the text cached and 30 s for a new prompt, exploratory: its references and session are judged again at the commit that merges it |
+| The proof | the six-job plan on the committed tables, at `639d4e86`, with the build of §2.5: `20261104-042733_nvtp1_linux_cell_check_pass.json` (155 checks, 0 failed). The same plan at `15bf9d8c`, with the dense attention the build had then: `20261103-180427_nvtp1_linux_cell_check_pass.json` (155/0). Earlier, the five-job plan: provisional tables at `101f0b32`, `20261103-164938_nvtp1_linux_cell_check_pass.json` (132/0); committed tables at `bae9cef2`, judged at `e6d6dd10`, `20261103-171014_nvtp1_linux_cell_check_pass.json` (132/0) |
+| References | one per workload, two runs inside each, made on this card at `452c2793` (the core code of `639d4e86`: the commits between them changed the judge and this page only): `20261104-040310_…` (65 frames, 48 s for its two runs), `20261104-040450_…` (121 frames, 62 s), `20261104-040633_…` (361 frames, 145 s). The dense build's three (`20261103-163652_…`, `20261103-163747_…`, `20261103-175446_…`) hold other bytes and are history |
+| Identity | the three 65-frame jobs of a session are byte-identical (latents and mp4; 824,930 bytes, sha256 `8fbf944b10467b86…`), equal to the direct-drive references, and equal across the two sessions of this build and to a clip made with `linux_generate.py`; so are the 121-frame clip (1,897,208 bytes, `e27a157d5bf2e363…`) and the 361-frame clip (5,500,605 bytes, `a8e8b488ea5b5285…`). The dense build's clips (the 361-frame one was `369464366053fd42…`) are other bytes: the fused attention changes them (§2.5) |
+| Cancel | at denoise step 3: the core unwound in 39.9 ms (gateway's own figure 42.8 ms, bound 250 ms) and freed 6.7 GB; the card was back at its between-jobs level (1,050 MiB) before the job after it began to load, and that job produced the first job's exact bytes |
+| Memory | dedicated peak (the guard's figure) 8,835 MB for the session's first 65-frame job (8,535 MB for the later ones), 9,215 MB (121 frames) and 11,504 MB (361 frames), core-counted peak 8,535, 9,215 and 11,348 MB, board peak 8,566, 9,216 and 11,505 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring. Between jobs the card holds the desktop (about 0.5 GB), the core's CUDA context (226 MiB) and the worker's (332 MiB, from its first warm encode) |
+| Speed | the judged session's build (§2.5: fused attention, depthwise kernels, threaded loaders, a warm encoder): 65 frames 21.7 s wall with a warm text cache (26.3 s the first time, which includes building the warm encoder and its first encode); 121 frames 28.7 s; 361 frames 68.5 s. The session of `15bf9d8c` on the dense build took 30 s, 42 s and 136 s. A new 121-frame prompt takes about 30 s on the warm encoder (§2.5) |
 
 ### 2.1 Make a clip of your own
 
@@ -102,9 +102,9 @@ python native/tools/gateway_session/linux_generate.py --prompt "A paper boat dri
 
 Text to video only. Frames are 8k + 1, up to the route entry's ceiling of 19,136 stage-2 tokens (361 frames, 15 s, at 832x512); a request outside that is refused with
 the arithmetic instead of being sent to the Python worker, which this cell has not qualified. Measured on the 5070 Ti with nothing else on the card, at the judged session's
-build (§2.5 has the faster one): 38.6 s wall for
-65 frames of a prompt never seen before (the first job also loads and runs Gemma), core-counted peak 8,960 MB, as in the session's jobs; the same prompt and seed
-again 30.5 s with a text-cache hit, byte-identical. `--ceiling-tokens N` raises the ceiling for that one session (a session-local copy of the route table, nothing in
+build (§2.5): 27.1 s wall for
+65 frames of a prompt never seen before (the stack's first job also builds the warm text encoder), core-counted peak 8,535 MB, as in the session's jobs; the same prompt and seed
+again 21.7 s with a text-cache hit, byte-identical. `--ceiling-tokens N` raises the ceiling for that one session (a session-local copy of the route table, nothing in
 the repository changes) to try a longer clip on the CUDA core: an experiment beyond the proof, held only by the card's cap and the lease. §5 has what it showed
 on this card up to 20 s (481 frames, 212 s, a 12,441 MB core peak and a 12,865 MiB board peak: it fit, 593 MiB under the cap, which is why the claim stops at 15 s).
 
@@ -250,6 +250,8 @@ wall clock as a client that polls sees it (about 1.5 s of slack). Each row is th
 | + the threaded loaders (`ce4bf0b2`), the build the next table is read from | 28.56 s (CV 0.5%) | 28.0 to 28.1 s |
 | the legacy Python worker, same card and cap | 28.5 s | 27.4 s |
 
+The judged session of §1 (`639d4e86`, the same build; the 121-frame job is its third) ran it in 28.67 s polled with the text cached.
+
 A prompt the core has never seen adds the text encode. With the warm encoder (`a9998c27`, below) a new-prompt job takes 30.0 s stamped (31.5 s polled) in steady state: the
 stack's first job took 46.5 s (it loads the 12 GiB Gemma encoder: 12.5 s), its second 35.0 s (the extra 5 s is spread over the pre-stage and the stages and was not looked
 into), and the third and fourth 30.0 and 29.9 s. The child process the warm encoder replaces took 8.6 to 10.3 s a prompt: at the build with both kernels and without the loaders a
@@ -284,8 +286,8 @@ What each change is, and what it costs somewhere else:
   against 6.8e-3, 9.8e-3, 9.1e-3; bound 3.1 to 3.4e-2). The same prompt and seed gives two different clips of the same quality: on two 121-frame clips the fused one is 20.2 and 23.2 dB
   (PSNR) from the dense one, and side by side their frames are equally sharp, with a different street and a different pose (a few-step distilled model turns a rounding-sized
   difference into a different sample). It also lowers the working set: the 121-frame core peak is 9,123 MB against 9,387 MB, and a stage-2 step at 121 frames is 3.35 s
-  against 4.7 s (§5's table is the dense form's). **The references and the judged sessions on file (§2) describe the dense numerics**, so they are regenerated and a session is
-  judged at the commit that merges this before the claim is restated; until then those receipts say what the dense build did and nothing about this one.
+  against 4.7 s (§5's table is the dense form's). **The receipts of 20261103 describe the dense numerics** (other bytes). The references and the six-job session of §1 were made again on this build
+  (`20261104-040310`, `-040450`, `-040633` and `-042733`), and the claim and the route entry cite those; the older ones are history.
 - **Depthwise convolution kernels** (`12382b9e`). A vocoder's anti-aliased activations send about 200 `CONV` / `CONV_TRANSPOSE` requests a clip with one channel to a group, which the
   implicit GEMMs ran at a hundredth of the card's rate (2.6 s of a 5 s clip). They have their own kernels now, a thread to an output element, and return the tiled kernels' bytes
   exactly (`cuda_conv_depthwise_test` holds every geometry the ABI allows to the tiled bytes and to a double-precision oracle, and states the speed: about 75 times the tiled rate).
