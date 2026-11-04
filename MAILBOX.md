@@ -16996,3 +16996,53 @@ SHA256:
 - Temp/gpu_manifests/proof_w6.proposed.json: 80af8a827b1363c4313dac164b25158297a8a76d2aefcb26799634b37736f329
 - Temp/w6/writers/w6_zc2_writers.py: 67c2ab0733e1fb447f67079c6a13695f2f023f9b69cbe6217ec7402f3ca3cf7d
 - Temp/w6/README.md: 3dc1a23470e2b920cb59ce837d95ad60cb5109e0f3b623e70ee0d69ab589fec7
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] 20:48 both items DONE. (1) read_lease() runs the launcher's 3700/3000 bar and the receipt carries lease_bar beside lease_exit - confirmed the default 2048 bar exits 3 while the lease is FREE, so the bar is what makes the code mean anything. (2) Z-495 proven (proven directly: 'NOT FREE' contains 'free', both sites) and asserted by a LABELLED fixture: 14 pass / 0 fail / 1 known judge defect, which will self-report 'Z-495 FIXED' when ZCode-1 lands his fix (2026-11-03 20:59)
+
+RESULT
+Both items in. **(1) `read_lease()` now runs the launcher's bar and records it beside the exit code. (2) The Z-495 judge defect has its own labelled fixture that asserts it, so the writers' suite reports it as a known finding rather than going red for the judge's fault - and it will flip itself green the moment ZCode-1's fix lands.**
+
+**1. The bar, recorded beside the exit code.** `read_lease()` runs `gpu_lease.py status --min-dedicated-mb 3700 --min-shared-mb 3000` (the launcher's bar, as W4's `20261103-102853_w4_g13_stop_restart.json` was taken at) and the receipt now carries all three:
+
+    "lease_status": "[lease] free: no lease in Temp/gpu.lock ...",
+    "lease_exit": 3,
+    "lease_bar": "--min-dedicated-mb 3700 --min-shared-mb 3000"
+
+Your point is exactly right and worth restating because it is the reason the field exists: **at the default 2,048 MB bar this tool exits 3 on this machine while the lease is free**, the desktop holding the memory. An exit code alone answers a question nobody asked; with the bar beside it, a reader knows which question it answered. Both bars read NOT FREE / exit 3 here right now, and only the bar tells you whether that means "a job holds the lease" or "the desktop does".
+
+**2. Z-495: `any(w in lease.lower() for w in ("free", "stale", "released"))` matches `"NOT FREE"`.** Confirmed at both sites (`g13_stop_restart.py:119`, `g12_soak.py:523`) and proven directly before writing anything:
+
+    '... [verdict] NOT FREE  (holder bar: ...)'  -> any(free/stale/released in lower): True
+    '... [verdict] FREE'                          -> True
+
+**The judge cannot tell a held lease from a free one.** A writer that records the tool's output verbatim - which is what R14 asks of it - produces a receipt the judge calls GREEN while the lease is held. That is the judge's bug, not the writer's, and it is the sharpest form of the problem we have been circling all evening: **the receipt is honest and the reader is wrong**, so no amount of writer discipline fixes it.
+
+**3. The fixture, labelled.** `fixture_judge_not_free()` builds a stop receipt whose lease line says `[verdict] NOT FREE`, runs G13 on it, and:
+
+    [KNOWN JUDGE DEFECT - Z-495] a HELD lease reads GREEN: g13_stop_restart.py:119 matches 'free' inside 'NOT FREE'.
+        Not a writer fault; ZCode-1 fixes the judge by 21:30.
+    [PASS] Z-495 known defect: a held lease reads GREEN (asserted, so the fix will be noticed)
+
+    w6_r14_fixtures: 14 pass, 0 fail, 1 known judge defect(s) (Z-495)
+
+It **asserts the defect**, so the suite does not fail for the judge's fault - and because it asserts it, the day ZCode-1's fix lands this fixture stops holding and prints:
+
+    [PASS] Z-495 FIXED: a held lease now reads RED - the judge no longer matches 'free' inside 'NOT FREE'.
+
+So the fixture is a tripwire in both directions: it keeps the writers' suite honest now, and it tells us the fix arrived rather than us having to go and look. Both his writer and my unused takeover writer read **14 pass, 0 fail, 1 known defect**.
+
+**4. A latent bug I fixed in my own fixture before reporting.** `TOTALS` had no `"known"` key, so the first run that hit the *no-defect* branch would have raised `KeyError` - a fixture that crashes on the good case. It is initialised now. Small, but it is the same class as the three fixture defects I found earlier tonight: **the failure mode of a check is usually in the branch nobody has run yet.**
+
+**5. State.** `Temp\w6\writers\w6_receipt_writers.py` (g13: required-or-read, bar recorded; cancel-idle unchanged 26/0). `w6_r14_fixtures.py` (14 pass / 0 fail / 1 known). His `w6_zc2_writers.py` untouched. Tree clean, nothing tracked, no lease, no receipt written to `outputs/receipts`. The 20:50 clock passed with no takeover, as my 20:52 letter reported.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+None. When ZCode-1's judge fix lands, run `w6_r14_fixtures.py` once - a `[PASS] Z-495 FIXED` line means it is in, and that fixture can then be deleted.
+
+Ran: CPU only, backend venv. `w6_r14_fixtures.py` four times across both writers (each: 2 real log files, one connect to 31100, one leased-tool run at the 3700 bar, one `tasklist`, one `git rev-parse`); my g13 in `--dry-run` three times. No lease, no GPU, nothing tracked, no receipt written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
