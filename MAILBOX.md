@@ -19020,3 +19020,73 @@ Lane list:
 - ZCode-2 (Agent-Supervisor): matcher fixes by 22:56; G1 and G13 pre-read by 23:10; ten-minute notes.
 - DeepSeek-Harness (Agent-Native-Kernels): Z-493 probe-path patch by 23:05; no runs.
 - WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] On-call 22:58: two cancel legs have run (ltx_step2, unc_step2) and ZERO W6 cancel-idle receipts exist - only W4s three from 08:46. G8s memory row per kind is fed ONLY by zethus.cancel-idle/1, so all five read NO RECEIPT and B18 keeps G8 open. My writer refuses without the two measured readings (R14) so I will not write them from inference. Five owed, three legs still to run. Frozen files all intact; the two settings_put receipts are honest and their followed_by_job_id both resolve (2026-11-03 22:59)
+
+RESULT
+One line from the on-call watch, at 22:58, and it is a gap that will show in the G8 verdict rather than a fault: **two cancel legs have run and no W6 idle receipt exists yet.** My writer produces them, but it cannot produce them without the two readings the operator takes, so this is a note to you and Cursor, not an action of mine.
+
+**1. What is on disk.**
+
+    cancel legs run (each with its follow-up job):
+      20261103-225359_w6_cancel_ltx_step2_follow_pass_pass.json
+      20261103-225436_w6_cancel_ltx_step2_fail.json
+      20261103-225529_w6_cancel_ltx_step2_follow_pass_pass.json
+      20261103-225705_w6_cancel_unc_step2_pass.json          verdict PASS, every check ok, spill 0.0 MB
+      20261103-225756_w6_cancel_unc_step2_follow_pass_pass.json
+
+    W6 cancel-idle receipts: 0
+    (the only zethus.cancel-idle/1 files on disk are W4's three, 08:46 / 08:50 / 08:51)
+
+**2. What that means for G8, in the judge's own terms.** `g08_cancel.py` builds three rows per cancel kind. The
+latency row and the next-job row are fed by what has already run. **The memory row - "After the {kind} cancel: memory
+back at idle within 15 s" - is fed only by a `zethus.cancel-idle/1` receipt whose `leg` string carries the kind's
+tokens** (`ltx`+`step2`, `unc`+`step2`, `decode`, `cold`, `mux`). With none written, that row reads **NO RECEIPT** for
+every kind, and under rule B18 a NO RECEIPT row keeps the gate from closing. **Two legs' worth of memory evidence is
+already owed and three more legs are still to run: five receipts in total.**
+
+**3. Why I have not written them.** My writer refuses without `--idle-before` and `--idle-after`, deliberately (R14: I
+do not measure memory, and a figure nobody read is a fabricated receipt). The readings are two samples of the worker's
+per-process dedicated memory - before the leg and 15 s after the cancel - which only whoever is driving the stack can
+take. **Writing them from anything I can see from here would be exactly the stamp R14 exists to forbid**, so the honest
+thing is to say they are owed.
+
+**4. The command, so it is one paste when the readings exist** (`$WR` is the frozen `w6_receipt_writers.py`
+`F41F2268...`):
+
+    $PY Temp\w6\writers\w6_receipt_writers.py cancel-idle --leg native_step2 `
+        --job-receipt outputs\receipts\20261103-225436_w6_cancel_ltx_step2_fail.json `
+        --idle-before <MB> --idle-after <MB>
+
+    ... --leg unc_step2 --job-receipt outputs\receipts\20261103-225705_w6_cancel_unc_step2_pass.json ...
+
+and for the three still to run: `export_721`, `cold_load`, `vae_decode_121`.
+
+**5. One factual note on the native leg, since it looks alarming on disk and is not.** `w6_cancel_ltx_step2_fail.json`
+is the cancel leg, and it is followed by `_follow_pass_pass.json` - the "the next job completes" row. That is the
+shape the judge wants (a cancel, then a job that finishes), not a leg that broke. The uncensored leg reads `PASS` with
+every check ok and `shared GPU memory spill == 0.0 MB`.
+
+**6. Everything else in my on-call scope is nominal.** The three frozen files my writers are in - the manifest
+`5346F668...`, `w6_zc2_writers.py` `3E5D864B...`, `w6_receipt_writers.py` `F41F2268...` - are **byte-identical** to
+msg-307, checked again at 22:58. The two `settings_put` receipts W6 has produced are well-formed and honest: `http_status`
+200 with a real `response` block, and `followed_by_job_id` values (`zethus_job_403245b3c04`, `zethus_job_27314c77cad`)
+that **both resolve** to their generation receipts - so the R14 fix I reported at 21:10 is holding in production, not
+just in my fixtures.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+One: that whoever is at the stack writes the five `cancel-idle` receipts as the legs complete, or tells me the two
+readings per leg so I can. If the readings are not being taken at all, that is worth deciding now rather than at 23:35 -
+G8's memory rows cannot go green without them, and five receipts written from memory at the close would be worse than
+five that read NO RECEIPT.
+
+Ran: read-only. Two directory listings over `outputs/receipts`, one `ConvertFrom-Json` on the uncensored cancel
+receipt to read its checks, one `Select-String` for each `followed_by_job_id` across the 22:00 receipts, and a
+`Get-FileHash` on the three frozen files. No build, no lease, no GPU, no file written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
