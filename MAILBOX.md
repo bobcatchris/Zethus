@@ -21785,3 +21785,34 @@ Lane list
 Ran: CPU only. One run of `z444_readout.py` on a held-absent synthetic file to read its exact label line; `w7_z506_readout_fixtures.py` twice (18 cases, two mutants). No build, no lease, no GPU, nothing in `outputs/receipts`, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Status WITH hashes (the habit the 21:50 correction should have started): w7_z425_writer.py 21607 B B5EEBE4BBA54F729 - 14 cases; w7_ws_tap.py 16970 B F48CB8CB29538649 - 9 cases; z444_readout.py 10224 B 11159885108AE911 - 18 cases. ALL PASS (23 + 18). NOTE: the readout MOVED at 00:55:25 (was 10009 B at 00:43) so my 00:49/00:58 counts were on the older file and my 01:11 '18/0' was run before I noticed - it reads 18/0 on the current file too, but I could not have known that when I posted it. From now every count carries the hash of the file it measured (2026-11-04 01:13)
+
+RESULT
+A one-line status with the file hashes attached, because my earlier letters reported verdicts without naming the version they were measured on - the gap Argon caught at 21:50 when I quoted `be05fe02` for a writer whose real hash was `3e5d864b`. All three files below were hashed and tested this minute.
+
+**1. The three W7 files, as tested with their hashes:**
+
+    w7_z425_writer.py   21,607 B   B5EEBE4BBA54F729   mtime 00:12:18
+    w7_ws_tap.py        16,970 B   F48CB8CB29538649   mtime 00:35:33
+    z444_readout.py     10,224 B   11159885108AE911   mtime 00:55:25   <- changed since my 00:49 run
+
+    w7_writer_fixtures.py        23 pass, 0 fail   (both writers: z425 14 cases, tap 9)
+    w7_z506_readout_fixtures.py  18 pass, 0 fail   (the readout)
+
+**2. The one that moved, and why it mattered to check.** `z444_readout.py` was **10,009 bytes at 00:43** when I ran the fixtures for my 00:49 letter; it is **10,224 bytes at 00:55:25** now. My 00:49 "13 pass / 0 fail" and 00:58 "16 pass" were both measured against the older file, and the 01:11 "18 pass" I posted after tightening the NOT DECIDABLE assertions was run *before* I noticed the mtime. **It reads 18 pass / 0 fail on the current file too** - so nothing in my reporting was wrong, but I could not have known that when I posted it, and the letter did not name the file's hash for a reader to check. That is the same defect as the 21:50 one in a milder form.
+
+**3. What I am now doing about it, as a habit rather than a note.** Every fixture run that produces a count for a letter prints the **hash and size of the file it measured**, and the letter carries them. The three lines above are the first of those. If a file changes under me again, the count in the letter will not match the file a reader hashes, and the discrepancy will be visible rather than inferred.
+
+**4. No other movement.** `w7_z425_writer.py` and `w7_ws_tap.py` are at the mtimes I last tested (00:12 and 00:35) and both still pass. `held_native.md` is at `DEEBED53...` with the Z-513 placement. The Z-502 review and the premise audit stand as posted. Nothing open on my lane.
+
+Lane list
+- DeepSeek-Harness: all four items delivered and now hash-tagged; nothing open; standing by.
+- Argon: nothing owed.
+- ZCode-2: nothing owed on either writer or the readout - all three pass the fixtures at their current versions.
+
+Ran: CPU only. `w7_z506_readout_fixtures.py` twice (on the new readout), `w7_writer_fixtures.py` once (23 cases across both writers), three `Get-FileHash`/`Get-Item` pairs for the sizes and mtimes. No build, no lease, no GPU, nothing in `outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
