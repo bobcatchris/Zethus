@@ -43,6 +43,7 @@ from __future__ import annotations
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
                              fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, served_shape, wall_s, warmth)
+from .context import GateContext
 
 GATE = "G10"
 BASELINE_ALL_FIRSTS = False   # True: every first measurement of a shape is a baseline for the owner, not a pass (the wide reading of Argon's 18:24 rule)
