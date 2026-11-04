@@ -72,22 +72,32 @@ class Reader {
     if (!raw) return std::move(raw).take_error();
     const std::byte* src = raw.value().data();
     std::vector<float> out(static_cast<std::size_t>(info.element_count));
-    switch (info.dtype) {
-      case DType::F32: std::memcpy(out.data(), src, out.size() * sizeof(float)); break;
-      case DType::BF16:
-        for (std::size_t i = 0; i < out.size(); ++i) {
-          std::uint16_t h;
-          std::memcpy(&h, src + 2 * i, sizeof h);
-          out[i] = bf16_to_f32(h);
-        }
-        break;
-      default:
-        for (std::size_t i = 0; i < out.size(); ++i) {
-          std::uint16_t h;
-          std::memcpy(&h, src + 2 * i, sizeof h);
-          out[i] = f16_to_f32(h);
-        }
-        break;
+    // Z-351b: in slices of about weight_block_elements() values, asking the cancel in scope (ltx25_weight_load.hpp; none: no ask) between them. The
+    // distilled model's head layers are BF16 (adaln_single.linear is 36,864 x 4,096, 604 MB as float32): this is the read B2c's cold load waited out.
+    // The conversion of each value is the one it always was; a slice is a run of them.
+    const std::size_t slice = static_cast<std::size_t>(std::max<std::uint64_t>(1, detail::weight_block_elements()));
+    for (std::size_t at = 0; at < out.size(); at += slice) {
+      if (at != 0) {
+        if (Status asked = detail::ask_decode(); !asked.ok()) return std::move(asked).take_error();
+      }
+      const std::size_t end = std::min(out.size(), at + slice);
+      switch (info.dtype) {
+        case DType::F32: std::memcpy(out.data() + at, src + at * sizeof(float), (end - at) * sizeof(float)); break;
+        case DType::BF16:
+          for (std::size_t i = at; i < end; ++i) {
+            std::uint16_t h;
+            std::memcpy(&h, src + 2 * i, sizeof h);
+            out[i] = bf16_to_f32(h);
+          }
+          break;
+        default:
+          for (std::size_t i = at; i < end; ++i) {
+            std::uint16_t h;
+            std::memcpy(&h, src + 2 * i, sizeof h);
+            out[i] = f16_to_f32(h);
+          }
+          break;
+      }
     }
     return out;
   }

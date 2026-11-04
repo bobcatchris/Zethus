@@ -1373,3 +1373,60 @@ ZT_TEST(ltx25_weights, an_int8_layers_decode_asks_the_cancel_between_row_slices_
   ZT_CHECK(again.value().weight == whole_plain.value().weight);
   ZT_CHECK_EQ(asks, 0);
 }
+
+// Z-351b: the BF16 (and F16, F32) layer, which is what the distilled model's head layers are, is read to float32 in slices that ask the cancel in scope, the values the
+// ones of the one call. [64, 16] at a slice of 64 values is 16 slices, 15 asks.
+ZT_TEST(ltx25_weights, a_bf16_layers_read_asks_the_cancel_between_slices_and_gives_the_values_of_the_one_call) {
+  struct EnvPin {
+    EnvPin() {
+#ifdef _WIN32
+      _putenv_s("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "64");
+#else
+      setenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "64", 1);
+#endif
+    }
+    ~EnvPin() {
+#ifdef _WIN32
+      _putenv_s("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS", "");
+#else
+      unsetenv("ZETHUS_LTX_WEIGHT_BLOCK_ELEMENTS");
+#endif
+    }
+  };
+  std::vector<float> values(64 * 16);
+  for (std::size_t i = 0; i < values.size(); ++i) values[i] = 0.015625F * static_cast<float>(static_cast<int>((i * 5) % 37) - 18);
+  const std::filesystem::path path =
+      write_safetensors("z351b_bf16_layer.safetensors", {{std::string(kPrefix) + "attn1.to_q.weight", "BF16", {64, 16}, bf16_bytes(values)}});
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointBlockSource source(file.value(), 3);
+  const EnvPin pin;
+  Result<LinearWeights> whole = source.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(whole);
+  ZT_REQUIRE_EQ(whole.value().weight.size(), values.size());
+
+  int asks = 0;
+  int yes_at = 0;
+  const std::function<bool()> cancel = [&] {
+    ++asks;
+    return yes_at > 0 && asks >= yes_at;
+  };
+  {
+    const detail::ScopedDecodeCancel scope(&cancel, "while the test's bf16 layer reads");
+    Result<LinearWeights> sliced = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE_OK(sliced);
+    ZT_CHECK(sliced.value().weight == whole.value().weight);
+    ZT_CHECK_EQ(asks, 15);
+    asks = 0;
+    yes_at = 6;
+    Result<LinearWeights> stopped = source.linear(LinearSlot::Attn1Q);
+    ZT_REQUIRE(!stopped.ok());
+    ZT_CHECK(stopped.error().code == Errc::Cancelled);
+    ZT_CHECK_EQ(asks, 6);
+  }
+  asks = 0;
+  Result<LinearWeights> again = source.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again.value().weight == whole.value().weight);
+  ZT_CHECK_EQ(asks, 0);
+}
