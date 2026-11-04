@@ -108,6 +108,14 @@ def main() -> int:
                          'return (r.data.get("selected") or {}).get("family_kind")')
     verdict("K: the page rows read selected.family_kind only", "green_the_real_probe_shape_family_kind_at_the_top", failing(m_k), clean09)
 
+    # L, M, N (Z-436 row (a), newest PUT per model): the row pools the worst of old and new / the newest PUT hides every other model / a clearing PUT displaces an override
+    m_l = mutated_source("tools.ops.proof_gates.g09_settings_labels", "    if newest_per_model:\n", "    if False:\n")
+    verdict("L: the memory-profile row pools every PUT, the older tree's RED wins", "green_newest_memory_profile_put_supersedes_an_older_red", failing(m_l), clean09)
+    m_m = mutated_source("tools.ops.proof_gates.g09_settings_labels", 'or ("unmatched", r.filename)', 'or ("unmatched", r.filename)\n            model = "all"')
+    verdict("M: the newest PUT of the field hides every other model's PUT", "red_a_newer_put_for_another_model_does_not_hide_this_models_red", failing(m_m), clean09)
+    m_n = mutated_source("tools.ops.proof_gates.g09_settings_labels", '            if r.data["put"][put_key] == 0:\n                continue\n', "")
+    verdict("N: a clearing PUT (0) supersedes the override's reading", "green_a_clearing_put_supersedes_nothing", failing(m_n), clean09)
+
     # G (audit): the idle rows must find the leg ids the W6 manifest names
     wid = "green_the_w6_leg_ids_find_their_idle_rows"
     m_leg = mutated_source("tools.ops.proof_gates.g08_cancel", '"native denoise": ("ltx", "step2")', '"native denoise": ("ltx", "step_2")')
