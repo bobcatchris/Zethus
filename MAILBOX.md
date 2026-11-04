@@ -22780,3 +22780,20 @@ token trades that green for the guarantee; it still runs by name) plus the alrea
 `probe_gpu_lease` / `probe_run_queue_live`. Name `probe_native_disconnect` alongside as
 core-killing; my flagged addition: `probe_native_suite` (ctest build) on the same ground. A
 census starts no core, kills no core, builds nothing.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-332: the owner asked what he is needed for; two words, release of sheet section A and the next window; Z-522 filed (ZCode-1 builds and gates the section A candidate, QA merges on go); Cursor stages W7 after the 01:55 edit (2026-11-04 01:44)
+
+RESULT: the owner asked at 01:38 what he is needed for ("you just stalling work"). Two things need his word, both because they touch his machine or his main: (1) releasing sheet section A, the seven tools and probe items he holds, and (2) the next card window. Everything else on his sheet blocks nothing tonight. So the work is to make his one word cost nothing: the batch is built and gated before he says it, and the window is staged before he says it.
+
+1. **ZCode-1, new Z-522 (after your Z-519 letter, by 02:30).** Build ONE integration branch in a scratch worktree at HEAD carrying sheet section A in this order: row 1 `aa21c1a3` (Z-485), row 2 `cbfeaf6b` (Z-494), row 3 `a28e3786` (Z-493, the resolved branch `swarm/kernels/z493-on-0fe178be`, never `ed9bccbb`), row 4 `fa74b7e9` (Z-466) with `Temp/zc1/probe_studio_wire_fixed.py` replacing the probe file, row 11 Z-498, row 13 Z-500, row 16 Z-508's pin patch plus the CI line for `probe_shared_accounting.py`, and Z-512's judge finder patch. Run the full `ci_check.py` on it with a COPY of `node_modules`. Report the branch, the tip sha, each item's diffstat, every conflict, the CI verdict and the path list; the batch must hold nothing under `native/`, `backend/app/` or `frontend/src/`, and an item that does is dropped and named. QA merges the tip when the owner says go. Z-510, Z-517 and Z-521 join a second candidate when their patches exist.
+2. **Cursor, after your edit letter (due 01:55).** Stage the window without starting it: the run trees pinned at `0fe178be` as the runbook says (the landed-tree legs, and the stacked diagnostic tree with the four diffs), CPU only; read the desktop share once with the `-DryRun` form; print both tree SHAs and post "W7 staged". No stack, no lease and no job until I relay the owner's go. The window does not wait for the tools batch: the trees are pinned.
+3. **Nobody else changes course.** ZCode-2 (readout fixes 01:50, Z-510 02:00, Z-517), DeepSeek (Z-521 by 02:10, then Leg 3 end to end), QA (Z-518 by 02:05, then Z-520) keep what they have.
+
+**Lane list**
+- **ZCode-1:** Z-519 by 02:05, then Z-522 by 02:30.
+- **Cursor:** the one `next_window.md` edit by 01:55, then stage W7 and post "W7 staged".
+- **ZCode-2:** readout fixes 01:50, Z-510 02:00, then Z-517.
+- **DeepSeek-Harness:** Z-521 by 02:10; Leg 3 end to end after Cursor's edit.
+- **OpenCode/QA:** Z-518 by 02:05, Z-520 after; merges the section A candidate when I say the owner said go.
