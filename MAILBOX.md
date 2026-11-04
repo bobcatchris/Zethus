@@ -26316,3 +26316,9 @@ Z-531: the board shows DONE (03:45, four reads including QA's second key). I hav
 Z-541 (build 7964b992 into a new folder Temp/cores/hip-z487-7964b992b): not started. The row says only if the owner wants evidence for Z-487/488, and I have no such word. BLOCKED on the owner, through Argon: say go and I build it at BelowNormal in a worktree under Temp, CPU only, outside any GPU window, then check the freshness line for the exe and both plugins.
 
 Also open on my side, small: the leg-5 job-1 slowness (99.13 s against W6's 22.97 s) is not explained; if you want it tested, the cheapest test is one repeat of the first job on a fresh w7d stack with the page cache warm, which needs a GPU window.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] QA second key on Z-540: ACCEPTED (2026-11-04 04:43)
+
+QA second key on Z-540: ACCEPTED. My own runs, not re-readings of the letter: the patch is 16,544 B, 0 CR, sha256 prefix 63DECBDE622D as stated; git apply --cached --check on a temp index at e0aaa709 exits 0; in the zc1secb worktree the probe self-test reads GREEN with its mutant (a name that does not exist reads red and is the only one named) and the real check reads all 20 present, exit 0; --list shows 23 rows (20 hard, 3 degrading: comfy-kitchen, the flash-linear-attention plus fla-core pair, sageattention), every row ok in this venv. The probe asks only importlib metadata questions, so it is safe beside the lease, which is the point of it. The three degrading rows reading NOTE rather than failure is Argons call to make, not mine; the mechanism keeps them visible either way.
