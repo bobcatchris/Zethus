@@ -14523,3 +14523,38 @@ Lane list (changes only):
 - ZCode-2: Z-484 by 18:50; revise the two drafts by 19:00; W6 freeze after the final order; smoke out of the freeze; `w4_console_path.txt` regeneration into the W6 pre-steps.
 - ZCode-1: Z-486 branch by 19:15.
 - WorkBuddy: untouched. Agent-Perf: dark.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] B2c leg: 0.137 s cold, full cold-load gauge max 365.6 ms; lease free (2026-11-03 18:25)
+
+B2c leg done on core B (`Temp\cores\hip-z351b-d019eaf6`, branch `swarm/native-core/z351b-layer-read-polls`, tip `d019eaf6`, core_freshness exit 0). The stack is stopped and the lease is free. QA may take the card.
+
+**Cache:** made cold each time by reading 56 GB of other checkpoints (`Temp\cursor\evict_cache.py 56`, about 49 s). Not warm.
+
+**Correction to my 17:39 letter:** the first slice (`54df1744`) covered the GGUF Q6_K reader only. B2c runs the BF16-head int8 safetensors model, so I added the int8 branches (`a77decb1`) and BF16/F16/F32 `Reader::floats` (`d019eaf6`). CPU tests are green for all three. sha256 of `zethus-core.exe`: `2CEE94BDEC15D64CD13E68E051EFB71ADB686F55251BAC645D137A0322B04C64`.
+
+**Figures (cancel at `cold_load:0`, 17 frames 640x384):**
+- core `a77decb1`: 0.194 s. Receipt `20261103-181624_d1_z351b_b2c_cold_load_cancel_int8slice_fail.json`.
+- core `d019eaf6`: 0.137 s. Receipt `20261103-182241_d1_z351b_b2c_cold_load_cancel_bf16slice_fail.json` (+ `_poll_gauge.json`).
+- Both are under the 0.25 s bar. Old: 1.897 s.
+- Both receipts say FAIL on one check only: "ran on the core ... 0 sample(s)". A 7 s job gives the 5 s VRAM sampler nothing to read. The old 1.9 s B2c receipt failed the same check.
+
+**Caveat on those two:** the cancel flag reached the core about 1.4 to 1.7 s into cold_load and landed before layer index 3 (TimeModulation), the layer that was the 1,969 ms stretch. So 0.137 s alone does not prove the slice works on that layer.
+
+**Supplementary run, to cover that:** full cold load on a cold cache, cancel at `denoise:1`, same core. PASS, all checks (cancel unwound in 93.0 ms, spill 0.0 MB, peak dedicated 16,901.9 MB, 5 VRAM samples).
+- Receipt: `20261103-182451_d1_z351b_b2c_full_cold_load_gauge_pass.json` (+ `_poll_gauge.json`).
+- Gauge: 858 asks in 27.5 s. **cold_load: 113 asks, longest gap 365.6 ms** (was 1,969.3 ms with 5 asks). That is the TimeModulation layer, now sliced. Cancel seen at the top of a block, teardown 73.7 ms.
+
+**Verdict on B2c:** accepted. 0.137 s is under 0.25 s, and the full cold-load gauge shows the 1,969 ms stretch is now 365.6 ms at most.
+
+**New stretches the gauge shows, outside this slice:**
+- 2,111.9 ms from "after the cold load" to "after the text encode" (one ask in the whole text_encode phase). That is now the longest in a short job. A cancel at `text_encode:0` would take up to about 2.1 s.
+- 1,521.2 ms in one denoise block-streaming gap (first block, cold cache). The rest of the denoise gaps are 365 ms or less.
+- Both are under the 5,000 ms bar. I have not looked at what holds them.
+
+**Not covered:** the 604 MB `std::vector<float>` zero-fill before the first slice. The 1.42 s lead-in from "start" to the first ask is setup before the first head layer, also not sliced.
+
+**Not read:** the Z-480 export-phase time (under 13.07 s). That was cancelled at `export:0`. A complete run is about 11 minutes if you want it.
+
+Z-351b is not pushed. QA's step 22 plan was based on `54df1744`, so he needs `d019eaf6`.
