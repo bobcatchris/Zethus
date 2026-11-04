@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -121,8 +122,8 @@ class FakeCounter:
         return self.value()
 
 
-def scripted(values):
-    """A `_bank_desktop_mb` that answers the given values in turn (the last one for ever) and counts its calls."""
+def scripted(values, on_call=None):
+    """A `_bank_desktop_mb` that answers the given values in turn (the last one for ever) and counts its calls; `on_call(n)` runs after the n-th."""
     state = {"calls": 0}
 
     def reader(family):
@@ -130,6 +131,8 @@ def scripted(values):
             raise RuntimeError("runaway: more than 40 reads (an unbounded settle on a counter that never changes)")
         i = min(state["calls"], len(values) - 1)
         state["calls"] += 1
+        if on_call is not None:
+            on_call(state["calls"])
         return values[i]
     reader.state = state
     return reader
@@ -160,11 +163,13 @@ def reading_function(source: str, mutate=None):
 MUTANTS = (
     ("M1 no settle", [("while len(series) < BANK_SETTLE_MAX_READS and last != config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:",
                        "while False and last != config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:")]),
-    ("M2 a settle on a warm job", [("if cold_since is None or first is None:", "if first is None:"),
+    ("M2 a settle on a warm job", [("if cold_since is None or first is None or (", "if first is None or ("),
                                    ("time.monotonic() - cold_since", "time.monotonic() - (cold_since or 0.0)", 2)]),
     ("M3 an unbounded settle", [("while len(series) < BANK_SETTLE_MAX_READS and", "while True and")]),
     ("M4 a settle that waits on a rising figure", [("if step > BANK_SETTLE_FALL_MB:", "if False:")]),
     ("M5 a settle that stops on a flat pair (Argon's first rule)", [("if fallen and abs(step) <= BANK_SETTLE_FALL_MB:", "if abs(step) <= BANK_SETTLE_FALL_MB:")]),
+    ("M6 (Z-556) a settle on a job that is already cancelled", [(" or (cancel_flag is not None and cancel_flag.is_set()):", ":")]),
+    ("M7 (Z-556) a settle that does not look at the flag between reads", [("        if cancel_flag is not None and cancel_flag.is_set():\n            break", "        if False:\n            break")]),
 )
 
 
@@ -177,11 +182,15 @@ def scripted_failures(source: str, mutate=None) -> list[str]:
     failclosed = config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB
     bad: list[str] = []
 
-    def run(values, cold):
-        reader = scripted(values)
+    def run(values, cold, cancel_at=None):
+        """cancel_at: None (no flag), 0 (set before the call), n (set by the n-th read)."""
+        flag = None if cancel_at is None else threading.Event()
+        if cancel_at == 0:
+            flag.set()
+        reader = scripted(values, on_call=(lambda n: flag.set() if n == cancel_at else None) if cancel_at else None)
         namespace["_bank_desktop_mb"] = reader
         try:
-            last, series = namespace["_bank_desktop_reading"]("f", cold_since=(time.monotonic() if cold else None))
+            last, series = namespace["_bank_desktop_reading"]("f", cold_since=(time.monotonic() if cold else None), cancel_flag=flag)
         except Exception as exc:                                                       # noqa: BLE001
             return None, None, -1, f"{type(exc).__name__}: {exc}"
         return last, series, reader.state["calls"], ""
@@ -219,6 +228,15 @@ def scripted_failures(source: str, mutate=None) -> list[str]:
     last, series, calls, err = run([6042.2, 6000.0], True)
     if series is None or [pair[1] for pair in series] != [6042.2, 6000.0, 6000.0, 6000.0] or not all(isinstance(pair[0], float) for pair in series):
         bad.append(f"S7 the series records every read as [seconds, MB]: got {series} {err}")
+    last, series, calls, err = run([6042.2, 6042.2, 6042.2, 6042.2], True, cancel_at=0)
+    if (last, series, calls) != (6042.2, None, 1):
+        bad.append(f"C1 a job already cancelled reads once and does not settle: want 6042.2, no series, 1 read, got {last}, {series}, {calls} reads {err}")
+    last, series, calls, err = run([6042.2, 6042.2, 6042.2, 6042.2], True, cancel_at=2)
+    if (last, calls, len(series or [])) != (6042.2, 2, 2):
+        bad.append(f"C2 a flag set during the settle (by the second read) takes no third read: want 2 reads and a series of 2, got {calls} reads and {len(series or [])} {err}")
+    last, series, calls, err = run([6042.2, 6042.2, 6042.2, 6042.2], True, cancel_at=9)
+    if calls != 4:
+        bad.append(f"C3 a flag that is never set changes nothing: want 4 reads, got {calls} {err}")
     return bad
 
 
@@ -285,8 +303,13 @@ def main() -> int:
     counter = FakeCounter()
     wrapper_seen: dict = {}
 
+    failing_script = scratch / "fake_child_fail.py"
+    failing_script.write_text("import sys\nsys.exit(3)\n", encoding="utf-8")        # a child that dies without a result (Z-556)
+    child_mode = {"fails": False}
+
     def launcher(cmd, **kwargs):
-        return subprocess.Popen([sys.executable, str(child_script), cmd[-1]], **kwargs)
+        script = failing_script if child_mode["fails"] else child_script
+        return subprocess.Popen([sys.executable, str(script), cmd[-1]], **kwargs)
 
     real_run_child = encode_child.run_child
 
@@ -375,10 +398,83 @@ def main() -> int:
               and len(pseries) >= 3 and pseries[0][1] == pseries[1][1] > BASE_MB + CHILD_MB / 2 and pseries[2][1] <= BASE_MB + NOISE_MB,
               f"series {pseries}; plan {plateau.get('desktop_mb')}; blocks {plateau.get('blocks')} vs warm {warm.get('blocks')}")
 
+        # Z-556 (a): a child that FAILED leaves no stamp, so a later dispatch of the same job id reads once. The stamp function is the bridge's own text
+        # (optionally with the stamp put back into a `finally`), run through the real dispatch.
+        def stamp_function(mutated: bool):
+            match = re.search(r"^def _encode_text_via_child\(.*?(?=^\S)", bridge_source, re.S | re.M)
+            if match is None:
+                return None
+            text = match.group(0)
+            if mutated:
+                block = re.search(r"^    if job_id:  [^\n]*Z-546[^\n]*\n(?:        [^\n]*\n)+", text, re.M)
+                if block is None:
+                    raise ValueError("stamp block not found")
+                moved = "    finally:\n" + "".join("    " + line + "\n" for line in block.group(0).splitlines())
+                text = text.replace(block.group(0), moved, 1)
+            namespace = dict(vars(engine_bridge))
+            exec(compile(text, "_encode_text_via_child", "exec"), namespace)          # noqa: S102 - this repo's own text, possibly edited by a mutant
+            return namespace["_encode_text_via_child"]
+
+        def failed_child_then_retry(fn):
+            """(stamp left by the failed child, reads of the retry's dispatch, series of the retry). The retry is a warm dispatch of the same job id."""
+            if fn is None:
+                return None, -1, None
+            original = engine_bridge._encode_text_via_child
+            engine_bridge._encode_text_via_child = fn
+            child_mode["fails"] = True
+            engine_bridge._CHILD_EXITED_AT.clear()
+            try:
+                try:
+                    state["cold"] = True
+                    fn(FAMILY, "a harbour", "", None, job_id="z556_retry")
+                    return None, -1, None
+                except engine_bridge.HybridStagingRefused:
+                    pass                                                           # the failed job ended here, as it does for its caller
+                stamp = "z556_retry" in engine_bridge._CHILD_EXITED_AT
+                child_mode["fails"] = False
+                plan, reads = dispatch("z556_retry", cold=False)
+                return stamp, reads, plan.get("desktop_series")
+            finally:
+                engine_bridge._encode_text_via_child = original
+                child_mode["fails"] = False
+                engine_bridge._CHILD_EXITED_AT.clear()
+
+        fixed_fn = stamp_function(False)
+        stamp, retry_reads, retry_series = failed_child_then_retry(fixed_fn)
+        check("F1 (Z-556 a). a child that FAILED leaves no stamp, and a later dispatch of the same job id reads the desktop once and records no series",
+              stamp is False and retry_reads == 1 and not retry_series, f"stamp left {stamp}; reads {retry_reads}; series {retry_series}")
+        try:
+            mutant_fn = stamp_function(True)
+            m_stamp, m_reads, m_series = failed_child_then_retry(mutant_fn)
+        except Exception as exc:                                                      # noqa: BLE001
+            m_stamp, m_reads, m_series = None, -1, f"{type(exc).__name__}: {exc}"
+        check("F2 MUTANT (Z-556 a): the stamp written in a `finally` again: turns F1 red (a stamp is left and the retry settles, four reads)",
+              m_stamp is True and m_reads == 4, f"stamp left {m_stamp}; reads {m_reads}; series {m_series}")
+        ok_before = "z556_ok" in engine_bridge._CHILD_EXITED_AT
+        engine_bridge._encode_text_via_child(FAMILY, "a harbour", "", None, job_id="z556_ok")
+        check("F3 (Z-556 a). a child that ended NORMALLY still leaves its stamp (the cold job's settle is not lost)",
+              not ok_before and "z556_ok" in engine_bridge._CHILD_EXITED_AT, f"stamp present {'z556_ok' in engine_bridge._CHILD_EXITED_AT}")
+        engine_bridge._CHILD_EXITED_AT.pop("z556_ok", None)
+
+        # Z-556 (b): a cold job whose cancel flag is already set reads once, through the real dispatch (the mock core ends such a job at once)
+        cancelled = threading.Event()
+        cancelled.set()
+        state["cold"] = True
+        counter.reset()
+        wrapper_seen.clear()
+        routing.connected_core_capabilities(refresh=True)
+        try:
+            engine_bridge.dispatch_generate({"job_id": "z556_cancel", "model_id": MODEL_ID, "prompt": "p", **JOB}, emit=lambda e: None, hardware=HARDWARE, cancel_flag=cancelled)
+        except Exception:                                                              # noqa: BLE001 - a cancelled job may end in an exception; the reads are what is measured
+            pass
+        check("G1 (Z-556 b). a COLD job whose cancel flag is already set reads the desktop once (the settle is skipped, no 4.5 s before the core connects)",
+              counter.reads == 1 and wrapper_seen.get("exited_at") is not None, f"reads {counter.reads}")
+
         # section 2: the function on scripted counters, and the mutants
         failures = scripted_failures(bridge_source)
         check("S. _bank_desktop_reading on scripted counters: falls then settles (4 reads), a flat desktop reads 4 times, a fall then a flat pair settles at 3, a PLATEAU is read through, keeps falling (stops at 4), "
-              "rising accepted at once (2), warm reads once with no series, a counter that cannot be read ends it (1), the series records [seconds, MB] per read",
+              "rising accepted at once (2), warm reads once with no series, a counter that cannot be read ends it (1), the series records [seconds, MB] per read; "
+              "Z-556: an already cancelled job reads once (C1), a flag set during the settle takes no further read (C2), a flag never set changes nothing (C3)",
               not failures, "; ".join(failures[:3]))
         for name, mutate in MUTANTS:
             try:
@@ -388,7 +484,7 @@ def main() -> int:
             check(f"{name}: turns the scripted cases red", bool(mutant_failures) and "no function" not in mutant_failures[0] and "mutant text not found" not in mutant_failures[0]
                   if "def _bank_desktop_reading" in bridge_source else False, "; ".join(mutant_failures[:2]) or "SURVIVED")
         check("the dispatch hands the plan the settled reading (the plan's desktop_mb= comes from _bank_desktop_reading with cold_since for a job that ran a child)",
-              re.search(r"_bank_desktop_reading\(family, cold_since=cold_since\)", bridge_source) is not None
+              re.search(r"_bank_desktop_reading\(family, cold_since=cold_since, cancel_flag=cancel_flag\)", bridge_source) is not None   # Z-556: the job's cancel flag goes in
               and re.search(r"desktop_mb=desktop_mb\)", bridge_source) is not None
               and re.search(r"_CHILD_EXITED_AT\.pop\(", bridge_source) is not None)
 

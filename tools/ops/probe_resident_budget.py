@@ -503,7 +503,7 @@ def desktop_rows_failures(config_module) -> list[str]:
 
 def bridge_passes_desktop(source: str) -> bool:
     # Z-546: the reading comes from _bank_desktop_reading (one read for a warm job, settled for a cold one) and the plan is handed what it answered
-    return (re.search(r"desktop_mb, desktop_series = _bank_desktop_reading\(family, cold_since=cold_since\)", source) is not None
+    return (re.search(r"desktop_mb, desktop_series = _bank_desktop_reading\(family, cold_since=cold_since(?:, cancel_flag=cancel_flag)?\)", source) is not None
             and re.search(r"native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*resolution=job\.get\(\"resolution\"\)\s*,\s*"
                           r"adapters=bool\(job\.get\(\"loras\"\)\)\s*,\s*desktop_mb=desktop_mb\s*\)", source) is not None)
 

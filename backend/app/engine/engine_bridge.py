@@ -3063,11 +3063,10 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
         if job_id and getattr(exc, "spill", None):
             _child.record_child_spill(job_id, exc.spill)     # Z-409: a breach receipt shows the figures its error names
         raise HybridStagingRefused(str(exc)) from exc
-    finally:
-        if job_id:                                            # Z-546: this job ran a cold child, and it ended now; the bank plan's desktop reading settles after it
-            _CHILD_EXITED_AT[job_id] = time.monotonic()
-            while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:
-                _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
+    if job_id:                                                # Z-546: this job ran a cold child, and it ended NORMALLY now; the bank plan's desktop reading settles after it
+        _CHILD_EXITED_AT[job_id] = time.monotonic()           # Z-556: not in a `finally`: a child that failed raises above and its job never reaches a plan, so a stamp would only
+        while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:     # wait for a later dispatch of the same job id, which would settle (four reads, about 4.5 s) for a child that ran no more
+            _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
 
     spill = result.get("spill") or {}
     if job_id:
@@ -3497,7 +3496,7 @@ BANK_SETTLE_MAX_READS = 4          # Z-546: a cold job's desktop is read at most
 BANK_SETTLE_FALL_MB = 150.0        # ...and a step of more than this is a fall (or a rise); within it, the figure is flat
 
 
-def _bank_desktop_reading(family: str, *, cold_since: float | None = None):
+def _bank_desktop_reading(family: str, *, cold_since: float | None = None, cancel_flag=None):
     """(the desktop's MiB for the bank plan, the series it was read in or None) for a job of `family` (Z-546).
 
     A job whose pre-stage ran a cold text-encode child passes `cold_since`, the `time.monotonic()` at the end of the pre-stage: the child's
@@ -3510,13 +3509,17 @@ def _bank_desktop_reading(family: str, *, cold_since: float | None = None):
         so two equal readings prove nothing; a settled desktop costs the full count, about 4.5 s, on a cold job only).
     The last reading is the plan's; the series, `[seconds since `cold_since`, MiB]` for every read, rides on the plan (`bank_plan.desktop_series`) so
     the receipt shows what settled. A warm job (no `cold_since`) reads once, exactly as before, and has no series. A counter that cannot be read
-    answers the fail-closed figure of `_bank_desktop_mb`, which ends the settle at once: that is no reading to wait on."""
+    answers the fail-closed figure of `_bank_desktop_mb`, which ends the settle at once: that is no reading to wait on.
+    A job whose `cancel_flag` (Z-556) is already set reads once and does not settle (no series); one cancelled during the settle takes no further read, so
+    the 4.5 s the settle can take is never an uninterruptible wait before the core connects (the single read the settle replaces took 1.5 s)."""
     first = _bank_desktop_mb(family)
-    if cold_since is None or first is None:
+    if cold_since is None or first is None or (cancel_flag is not None and cancel_flag.is_set()):
         return first, None
     series = [[round(time.monotonic() - cold_since, 1), first]]
     last = first
     while len(series) < BANK_SETTLE_MAX_READS and last != config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:
+        if cancel_flag is not None and cancel_flag.is_set():
+            break                                       # cancelled between reads: no further round trip
         reading = _bank_desktop_mb(family)
         if reading is None:
             break
@@ -3657,7 +3660,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     cold_since = time.monotonic() if cold_child_ended is not None else None
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
-    desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since)
+    desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since, cancel_flag=cancel_flag)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")), desktop_mb=desktop_mb)
     if desktop_series:
