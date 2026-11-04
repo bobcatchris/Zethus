@@ -682,12 +682,17 @@ def outer(args: argparse.Namespace) -> int:
     # The driver runs in a session of its own, so a Ctrl-C or a kill aimed at this process never reaches it. Left at that, this process would die, the lease
     # with it, and the core and the gateway would run on without one. So a SIGINT or SIGTERM here is passed on to the driver's group (its handler stops the
     # core and the gateway groups it started), and the lease is held until the driver has ended; a driver that has not ended 120 s after it was asked is killed.
+    # SIGHUP is the same request: it is what closing the terminal window sends (the way the Studio launcher is most likely to be ended), and the default
+    # action would kill this process at once with the stack still up. The terminal is gone by then, so the lines this process prints afterwards go to a file
+    # in the session's folder: a write to a dead terminal fails (EIO) and would end this process before it had stopped the driver.
     stop: dict = {"signal": None}
 
     def on_stop(signum, frame):  # noqa: ARG001 - only note it; the loop below does the work, outside the handler
         stop["signal"] = signum
+        if signum == signal.SIGHUP:
+            detach_from_terminal(session_dir)
 
-    old_handlers = {s: signal.signal(s, on_stop) for s in (signal.SIGINT, signal.SIGTERM)}
+    old_handlers = {s: signal.signal(s, on_stop) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     limit = started + args.timeout_min * 60 if args.timeout_min > 0 else None
     asked_at = None
     try:
@@ -744,6 +749,19 @@ def outer(args: argparse.Namespace) -> int:
     for item in args.reference or []:
         judge += ["--reference", item]
     return subprocess.run(judge, cwd=str(REPO)).returncode
+
+
+def detach_from_terminal(session_dir: Path) -> None:
+    """Point this process's stdout and stderr at a file in the session's folder (after a hangup the terminal they were is gone, and a write fails)."""
+    try:
+        fd = os.open(str(session_dir / "outer_after_hangup.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            for target in (1, 2):
+                os.dup2(fd, target)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
 
 
 def fcntl_unlock(handle) -> None:
