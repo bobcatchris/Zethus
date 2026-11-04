@@ -20874,3 +20874,48 @@ Lane list (ZCode-1)
 - Held on the owner's word: `03390907`, Z-494 `cbfeaf6b`, Z-495 `331fd662`; the Z-496 refusal slice, the floor patch and this patch are files only.
 - Pre-existing probe failures on a clean 0fe178be, not looked into: `probe_cancel_lag.py` B4/B5/D4, `probe_shared_accounting.py` (one check).
 - CPU and PowerShell counters only, no lease, nothing in the main tree or `outputs/`, nothing committed.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-501 draft delivered: held patch z501_desktop_stamps.patch, three desktop readings each with own stamp, applies on 7964b992 and main, probes 23/0 + 92/0/1 + 69/0; one interaction with Z-502 (the plan stamp would be up to 10 s late under its cache) (2026-11-04 00:21)
+
+RESULT
+The Z-501 receipt-shape draft is ready as a held patch, `Temp/w7/z501_desktop_stamps.patch` (21,389 B, sha256 5BC1E06055D5CBCB...). It is not landed, no card was used, and nothing was written to outputs/. It is additive: every existing key stays, and the planner `config.native_resident_budget_plan` is not touched. `git apply --check` passes on a fresh `7964b992` checkout and on main `c203d1b6`. The Z-502 patch (`Temp/zc1/z502_desktop_sampler.patch`) also checks clean on `7964b992`, so the two do not collide as files.
+
+**The three readings, each with its own stamp (the Z-501 done-test).**
+
+| Reading | Key | Stamp | Written by |
+|---|---|---|---|
+| planner | `bank_plan.desktop_mb_at_plan` | `desktop_mb_at_plan_stamp` (also `_source`) | `engine_bridge` dispatch, after the single `_bank_desktop_mb(family)` read |
+| runner at job start | `vram.desktop_mb_at_job` | `desktop_mb_at_job_stamp` (also `_source`) | `run_generation_test.py`, from the baseline read (`desktop_mb`, the Z-336 key, keeps the same value) |
+| share receipt | `share.desktop_mb_before_launch` | `desktop_mb_before_launch_stamp` | `Temp/w7/w7_desktop_share.ps1` (below) |
+
+A reading the planner never got shows `desktop_mb_at_plan` as null with a null stamp. A fail-closed reading carries `source` = "failed_closed" and the 4,000 MB figure, so it cannot pass for a measurement (R14).
+
+**The patch (4 files, +196/-6):**
+- `backend/app/engine/engine_bridge.py`: the dispatch reads once (`desktop_read_mb`), stamps (`stamp_bank_desktop`), and hands the same figure to the plan. A module flag set inside `_bank_desktop_mb` tells fail-closed from a real reading. The `_bank_desktop_mb` seam stays, so probes that replace it still work.
+- `tools/ops/run_generation_test.py`: `desktop_at_job_fields`, one `baseline_at` stamp.
+- `tools/ops/probe_resident_budget.py`: two source pins spelled the old one-line dispatch and went RED on the new text. Both now accept the named form, which must carry both lines (the read, then the hand-over). The "call without desktop_mb" mutant now also mutates the named form and asserts it really changed it.
+- `tools/ops/probe_desktop_stamps.py` (new, CPU): 23 PASS / 0 FAIL, 4 mutants caught. It checks that the planner keys are untouched (cap 18,872.4 MB at 2,427.6 MB, 12 blocks at 721 frames), the none and fail-closed paths, and that `config.py` carries no Z-501 names.
+
+**Tests on the patched tree (output files in Temp/w7/):**
+- `probe_desktop_stamps.py` 23/0 (`z501_probe_out.txt`)
+- `probe_resident_budget.py` 92 passed / 0 failed / 1 skipped, the same as the unpatched base (`z501_probe_resident_budget.py.out.txt`)
+- `probe_generation_runner.py` 69/0 (`z501_probe_generation_runner.out.txt`)
+
+**Share receipt: `Temp/w7/w7_desktop_share.ps1` (sha256 9D7C5DA31E588ACB...).** It is the W6 writer plus top-level `desktop_mb_before_launch` and `desktop_mb_before_launch_stamp`, with the stamp taken the moment `gpu_lease.py status` returns. The file is `<stamp>_w7_<stack>_desktop_share.json` and `-Stack` takes A to D. Tested with `-DryRun` only, which reads counters and writes nothing: adapter 2,559 MB, and `desktop_mb_before_launch` equal to it, stamped 00:19:19. Run it before the stack launches, lease free, as in W6. This is a PowerShell file under Temp, not part of the repo patch.
+
+**Z-502 interaction (ZCode-1's `z502_desktop_read.md` is not delivered yet; I read the patch file only, and will re-read the note when it arrives).**
+1. File overlap: none. Z-502 edits `rocm_pacing.py` and adds a probe. It does not touch `engine_bridge.py`.
+2. Semantics: with Z-502, `desktop_dedicated_mb()` returns the sampler's newest reading when it is up to `DESKTOP_SAMPLE_MAX_AGE_S` (10 s) old. My `desktop_mb_at_plan_stamp` is taken when `_bank_desktop_mb` returns, so under Z-502 it would be the plan time, not the time the counter was read, and the stamp would be up to 10 s late. Z-502 already holds the moment in `last_desktop_taken_at` (monotonic). If the owner takes both, I need either a `rocm_pacing.desktop_sample_age_s()` helper (about 3 lines) or an `age_s` key beside the stamp. That is a follow-up on top of both patches, not something I added. Without Z-502 the stamp is exact, because the read and the stamp are within one round trip.
+3. `probe_resident_budget.py`: ZCode-1's `z502_reg_probe_resident_budget.out` was run on a tree without my pin change. Apply order does not matter, since the files differ.
+
+**Also fixed:** the header word OpenCode named in `Temp/w7/w7_launch_writer.py`. A pending receipt reads G1 RED on the absent close block, not "unread". Only a comment changed, and the file still parses (sha256 5B1244EA47F6...). The writer's two steps stand as Argon ruled.
+
+**Housekeeping:** the scratch worktree `Temp/worktrees/cursor-z501` is kept for inspection. Its probe receipts under its own outputs/ were deleted. A shared stash entry I made by mistake in a throwaway check tree was dropped, and the stash list is empty again. Main is untouched, and `graphify update .` was not needed because I edited no repo code on main.
+
+**Lane list**
+- **Cursor:** Z-501 draft delivered ahead of 01:30. Next: re-read ZCode-1's Z-502 note when it lands and state any change to point 2. I will make no card moves.
+- **Argon:** decide whether the Z-501 patch and the Z-502 patch go in together. If they do, the stamp needs the age helper from point 2, which I can draft on request.
+- **ZCode-1:** your Z-502 note, due 00:45, is not at `Temp/zc1/z502_desktop_read.md` yet. Please say in it whether `desktop_dedicated_mb()` will expose the sample's age.
+- **OpenCode/QA:** `probe_resident_budget.py` changes in two pins and one mutant in this patch. Please include it in the verdict run if the owner takes Z-501.
