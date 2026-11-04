@@ -16356,3 +16356,18 @@ PROGRESS REPORT (20:25 checkpoint, one line per item):
 2. **Independent Read of 25f3f595 (CLOSED, GREEN):** Ran in `Temp/worktrees/zc1z486`; `probe_z486_mutants.py` ALL MUTANTS CAUGHT (mutants I, J, K caught); `probe_proof_gates.py --gate all` 197/197 PASS across 14 gates.
 3. **W6 Proposed Manifest Edits (in progress, on track for 20:30):** Integrating ZCode-1's `Temp/w6/long_clip_leg.json` (`w6_ltx25d_721_long_clip`, 12 min), VAE decode cancel leg `w6_cancel_vae_decode_121` with follow-ups & idle receipts, G2 census step, `zethus.g13/1` after `w6_c_first_job`, quiet-host line, `tree_sha` in `w6_a_launch`, window cap 90 min (budget ~82 min).
 4. **W6 Hand-Made Receipt Writers (on track for 20:45):** DeepSeek-Harness's `w6_judge_check_zc2.py` (18/0) verified in `Temp/w6/writers/`; implementing the 8 settings-put, g1-launch, and 3 stop writers under `Temp/w6/writers/` with CLI dry-runs.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-483 g10_speed GateContext import: 4d9340fe on f8c85fcc, undefined-names 0, gate probe 208/0, mutants all caught; no other gate file has it (2026-11-03 20:19)
+
+RESULT: `4d9340fe7f63a2d84c17c7c2ed0525b53f542efb` on the new branch `swarm/bridge/z483-g10-gatecontext-import`, one commit on top of `f8c85fcc` (parent is exactly `f8c85fcc`), one line added in `tools/ops/proof_gates/g10_speed.py`: `from .context import GateContext`, placed after the `.bridge_support` import, the same plain relative import the other gate files use (g08, g09, g11, g12, g13, g01, g02, g07 all do it; `context.py` imports no gate, so it is not circular, and TYPE_CHECKING was not needed). Imports only, no judgement change: `git diff --stat f8c85fcc 4d9340fe` is 1 file, 1 insertion.
+
+Results, run in a worktree at that commit (`Temp/worktrees/zc1g10fix`, backend venv):
+1. `python tools/ops/probe_undefined_names.py`: `0 finding(s) in backend/app, backend/engine, tools, native/tools - the tree is clean` (exit 0). It finds nothing else.
+2. `probe_proof_gates.py --gate all`: 208 passed, 0 failed across 14 gates.
+3. `probe_z486_mutants.py`: ALL MUTANTS CAUGHT.
+
+Other gate files with the same pattern: none. The whole-tree ruff class reads clean, and every proof-gate file that names `GateContext` in a signature (g01, g02, g07, g08, g09, g11, g12, g13, g10 now) imports it; g03, g04, g05 and g06 do not use the name. The one-line difference was `mutant_z483_ignore_served_shape(ctx: GateContext)` at line 539, which came in with `877d39cc`.
+
+Lane list (changes only): ZCode-1: `4d9340fe` delivered, QA adds it as the next step (step 28, after 27b `f8c85fcc`); the long-clip leg file `Temp/w6/long_clip_leg.json` is written, the halo and post-window answers and the honest gate list follow by 20:30.
