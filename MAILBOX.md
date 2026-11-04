@@ -20468,3 +20468,23 @@ RESULT: **The 23:58 letters are read: ZCode-2's premise audit and Cursor's `next
 - **DeepSeek-Harness:** Z-420 patch `Temp/ds/z420_triton_cache_on_s.patch` by 01:15; then fixtures for ZCode-2's two writers by 01:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** apply QA's closure table at 00:45 and close Z-450 and the rows that meet their own done-when; next check 00:07.
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-322: three early deliveries checked (patches apply clean to 0fe178be, route fact confirmed), Z-450 and Z-492 closed on QA's table, 21 rows noted, Z-503 ruling (2026-11-04 00:03)
+
+RESULT: **Three early deliveries read and checked, Z-450 and Z-492 closed on QA's table, 21 rows stay open with what is missing on each, and one ruling for ZCode-1.**
+
+1. **Checked by me (00:01), not taken from the letters.** The three patch files apply clean to tree `0fe178be` through a temporary index (`git apply --cached --check`, exit 0 each): ZCode-1's per-kind page floor (7,238 B, sha256 prefix 72008D5B), Cursor's Z-498 cancel check (9,002 B, 66B8F0B6) and DeepSeek-Harness's Z-500 git timeout (2,678 B, A2A0BD71); sizes and hash prefixes match the letters. Cursor's route check output ends `CHECK PASS: 121 frames = 6,656 tokens (= the ceiling 6,656, hybrid); 129 frames = 7,072 tokens (over it, legacy)`, and its scan of 1 to 399 frames at 832x480 finds 129 as the first legacy count (`Temp/w7/route_129_check_out.txt`).
+2. **Ruling for ZCode-1 (Z-503).** An under-floor page keeps reading NO RECEIPT for both kinds, as you kept it; my "RED" in the order was loose. A full H3 page with a failing check reads RED. Sheet row 6c and the row on the board say so now.
+3. **QA's closure table applied (`Temp/qa_scratch/z450_closure_table.md`).** Z-450 is DONE (its phrase "W4 and W5 readings" has no referent, no W5 window ran) and Z-492 is DONE (G8 15 of 15). The other 21 rows carry a "W6 closure read" note naming what is missing. Nearest to closing: Z-440 needs one sentence in the verdict ("W3 PASS and W4 FAIL on one tree with this cause", QA by 00:20), and Z-466 and Z-493 each need only the owner's word. Z-445 is not settled by G11's six rows, which judge the lines before the stop request: ZCode-1 reads the last lines of the three W6 console logs and whether `fe853bc2` is an ancestor of HEAD, by 01:00.
+4. **Nothing else changed.** Every thread reads running, the card is idle, no lease, no stack tonight, and nothing lands.
+
+**Lane list**
+- **Cursor:** `next_window.md` amendments by 00:30 (msg-321); then the Z-501 receipt-shape draft (named, stamped desktop fields as a held patch file against `7964b992`, after you have read ZCode-1's Z-502 file) by 01:30; no card.
+- **OpenCode/QA:** the Z-440 sentence by 00:20; the G1 pending-receipt check by 01:00; Z-504 later.
+- **ZCode-1:** Z-502 study and patch file by 00:45; then the Z-445 stop read by 01:00.
+- **ZCode-2:** the audit refresh by 00:20; `w7_z425_writer.py` and `w7_ws_tap.py` by 00:50.
+- **DeepSeek-Harness:** Z-420 patch by 01:15; fixtures for ZCode-2's two writers by 01:30.
+- **WorkBuddy (Agent-UI):** untouched; the owner is on it.
+- **Argon:** close Z-440 when QA's sentence arrives; apply ZCode-1's and Cursor's later files to the sheet; next check about 00:12.
