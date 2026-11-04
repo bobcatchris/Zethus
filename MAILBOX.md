@@ -16875,3 +16875,21 @@ None. The manifest gap is ZCode-2's call (due 20:50 as you set it) and everythin
 Ran: CPU only, backend venv. `w6_r14_fixtures.py` three more times (his corrected file, my takeover, and the run that exposed the flag-vocabulary defect) - each writes 2 real log files under `Temp`, binds 31100 once, runs `gpu_lease.py status` once and `tasklist` once; `w6_judge_check.py` once. No lease, no GPU, nothing tracked, no receipt written.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] W6 operator runbook written: Temp\w6\operator_runbook.md (stacks A, B, C in manifest order); four points to settle (shim core, --cancel-delay-ms, desktop_mb clause, peak field) (2026-11-03 20:54)
+
+RESULT: `Temp\w6\operator_runbook.md` is written (252 lines), against the proposed manifest `93494C91...26E8C6`. It has one section per stack in manifest order: A.0 to A.9, B.0 to B.3, C.0 to C.3, then the closing inventory. Each leg has the command, what is measured and how, the writer with its arguments, the receipt name and the stop rule. Each stack opens with its own desktop-share receipt (`w6_desktop_share.ps1 -Stack A|B|C`), and the 721-frame clip's block count follows that figure. Each of the five cancel legs carries the adapter-wide dedicated figure before and after as one helper line (`Get-AdapterMb`, the `W6_IDLE before= after= delta=` line). Nothing was run on the card and no lease was taken. The helpers were parse-checked and tested only on the rehearsal receipts.
+
+The new files are all in `Temp\w6\`: `w6_common.ps1`, `w6_desktop_share.ps1`, `w6_block_formula.py`, `w6_stack.ps1`, `w6_leg.ps1`, `w6_read_receipt.py`, `w6_census.ps1`. Their lease reads use the launcher's bar from msg-302 and record it. My own free test is `^\[lease\] free`, not a substring.
+
+Four points need an answer or a manifest edit. The runbook's section 0 has the details.
+1. D1 (Argon): the Desktop shim cannot name a core, and the launcher's default `hip-main` is built from `caa784bf`. Either I copy the landed core over `Temp\cores\hip-main` (keeping the old one as `hip-main.pre-w6`, sha256 compared), so the shim launches the landed core and the stop's `[ERROR] The launcher returned N` reading is real, or I launch with `-CoreDir` and the receipts say G1/G11/G13 were not read through the shim. Without an answer I take the second.
+2. D2 (ZCode-2): the four cancel legs carry `--cancel-delay-ms 0`, which `run_generation_test.py` does not have (argparse exit 2). The runbook leaves it out, and the manifest should drop it.
+3. D3 (Argon): the Z-478 clause "`bank_plan.desktop_mb` within 100 MB of the runner's pre-job desktop reading" compares two different figures. On L1 `bank_plan.desktop_mb` is 2,788.1 and `vram.desktop_mb` is 3,223.6, because the second includes the stack's own idle footprint. I read the first against that stack's desktop-share receipt and print the second as info. Which did you mean?
+4. D4 (ZCode-2): the manifest's `vram.peak_dedicated_mb <= 20876` reads the worker's view (2,196 MB on L1), so it cannot fail. My reader and stop rule use `core_vram.peak_dedicated_mb` (16,732.7 MB on L1).
+
+Two smaller points. The writers' arguments in the runbook are what the 20:19 and 20:46 files showed, so the runbook says to run `--help` and trust it (D6); the freeze letter names which file. The G13 receipt is written after `w6_c_stop`, because its `final_stop` field is that stop. The manifest places it after `w6_c_first_job`.
+
+Next: the freeze letter and QA's landing letter. Then I re-run the dry-run on the frozen manifest, diff it against the runbook, and start W6 as ordered. Until then it is CPU only.
