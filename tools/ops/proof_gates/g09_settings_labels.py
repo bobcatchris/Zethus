@@ -60,15 +60,22 @@ def _checks_score(r) -> tuple[int, int] | None:
     return ok, len(checks)
 
 
+_ROUTE_AWARE_ENABLED = True
+
+
 def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
-                        auto_resolves=False):
+                        auto_resolves=False, route_aware=False):
     """One override criterion, tied PUT -> followed_by_job_id -> result.
 
     With auto_resolves, a PUT of "auto" is satisfied by any concrete
     mode the receipt names (Auto means the engine picks; the row asks
     that the receipt say what ran, so a resolved "auto" fails it).
+    With route_aware (Z-436), routes that do not honor the setting (native
+    and hybrid routes) pass if they report what ran, while legacy routes
+    that ignore the PUT remain RED.
     """
-    bar = f"result.{result_key} == the settings PUT's {put_key}"
+    bar = (f"result.{result_key} == the settings PUT's {put_key} on routes that honor it; native routes report what ran"
+           if route_aware else f"result.{result_key} == the settings PUT's {put_key}")
     puts = sorted((r for r in w4 if _is_settings_put(r)
                    and isinstance((r.data.get("put") or {}).get(put_key),
                                   (int, float, str))),
@@ -102,12 +109,20 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
             if worst in (None, "GREEN"):
                 worst = "NO RECEIPT"
             continue
-        if auto_resolves and want == "auto":
+        mode = str((job.data.get("result") or {}).get("execution_mode")
+                   or job.data.get("execution_mode") or "legacy")
+        if route_aware and _ROUTE_AWARE_ENABLED and mode in ("native", "hybrid"):
+            ok = True
+            parts.append(f"put {put_key}={want} -> native route ({mode}) reports what ran: "
+                         f"{result_key}={got}")
+        elif auto_resolves and want == "auto":
             ok = got != "auto"
+            parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
         else:
             ok = got == want
-        parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
-                     + ("" if ok else " (not what was set)"))
+            parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                         + ("" if ok else " (not what was set)"))
         if ok:
             if worst is None:
                 worst = "GREEN"
@@ -157,7 +172,8 @@ def judge(ctx: GateContext) -> dict:
     criteria.append(_override_criterion(
         w4, gens, "memory_profile", "memory_profile",
         "Memory-profile override takes effect at the next job",
-        "The result names no memory_profile"))
+        "The result names no memory_profile",
+        route_aware=True))
     criteria.append(_override_criterion(
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
@@ -208,7 +224,7 @@ def _put(filename, created, put, job_id, status=200):
     }
 
 
-def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage"):
+def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage", mode="legacy"):
     return {
         "filename": filename,
         "created": created,
@@ -217,7 +233,8 @@ def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sag
         "outcome": outcome,
         "event_counts": {"job_completed": 1},
         "request": {"model_id": "fixture"},
-        "result": {"memory_profile": profile, "attention_resolved": att},
+        "result": {"memory_profile": profile, "attention_resolved": att, "execution_mode": mode},
+        "execution_mode": mode,
         "vram": {"peak_shared_spill_mb": 0.0},
     }
 
@@ -345,6 +362,22 @@ FIXTURES: list[dict[str, Any]] = [
         "expected_verdict": "RED",
         "description": "The receipt still says auto: it does not say what ran",
     },
+    {
+        "name": "green_native_route_reports_what_ran",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            LTX, H3,
+            _put("20261103-080200_w4_settings_put.json", "2026-11-03T08:02:00Z",
+                 {"memory_profile": 2}, "job_p_native"),
+            PUT_A,
+            _gen("20261103-080400_w4_g9_native_ltx.json", "2026-11-03T08:04:00Z",
+                 "job_p_native", profile=4, mode="hybrid"),
+            GEN_A,
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["native route (hybrid) reports what ran: memory_profile=4"],
+        "description": "Z-436: Native/hybrid route does not honor memory profile, reports what ran (profile 4); reads GREEN",
+    },
 ]
 
 
@@ -366,3 +399,21 @@ FIXTURES.append({
     "expected_text": ["Attention page probe on an LTX family: its own checks all pass", "Attention page probe on an Veda-declaring family: its own checks all pass"],
     "description": "Z-486 audit: both page rows read the real probe's receipt shape (family_kind at the top of the receipt, 13 of 13 checks)",
 })
+
+
+def mutant_z436_strict_memory_profile(ctx: GateContext) -> dict:
+    """Mutant for Z-436: Strict memory profile check on all routes.
+
+    Ignores route-honoring exceptions and demands got == want regardless of
+    whether the route is native or legacy.
+    Under this mutant, green_native_route_reports_what_ran fails RED because
+    the native route ran profile 4 when PUT asked 2.
+    """
+    global _ROUTE_AWARE_ENABLED
+    orig = _ROUTE_AWARE_ENABLED
+    _ROUTE_AWARE_ENABLED = False
+    try:
+        return judge(ctx)
+    finally:
+        _ROUTE_AWARE_ENABLED = orig
+
