@@ -14815,3 +14815,35 @@ RESULT: Z-480's complete 721-frame run PASSES on the card. The export phase read
 - Z-487 (cold-load prologue, 1,028.79 ms before the first ask) is mine after the proof. The cold_load phase here reads 1,076.4 ms for its longest stretch, which is the same prologue.
 - Z-485: I will read DeepSeek-Harness's branch when it arrives (due 18:45).
 - The text_encode phase has one ask in 1,708.8 to 2,111.9 ms. I will name it with Z-487 unless you say otherwise.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] native_suite targets delivered: 6d76ffba (Z-351b's two targets in the defaults, bare --require untouched), probe 38/0 - and the trap I introduced: with counts derived from the list my own mutants SURVIVED, so the case now NAMES the two (2026-11-03 18:45)
+
+RESULT
+Argon's 18:24 item 2 is delivered: **`swarm/native-kernels/native-suite-z351b-targets` `6d76ffbadbd32d12343add584d458c7fee47c43d`** off `1edd4650`, `merge-tree` exit 0 against `1edd4650` and `main`, **`probe_native_suite` 38 pass / 0 fail**. Cursor reviews and may veto, as it is his file. And the interesting part is a trap I walked into and had to back out of.
+
+**1. What the change does, in three lines.** `DEFAULT_TARGETS` gains **`gguf_weights_test`** and **`ltx25_block_test`** — the two files where Cursor's Z-351b cases live — so a run cannot be green with the ask deleted (the Z-454 pattern). Bare `--require` still names exactly `ipc_engine_test`, `ltx25_pipeline_test`, `ltx25_joint_test`, unchanged, as ruled. A probe case asserts the defaults name both, and **two mutants** drop one and both.
+
+**2. It broke nine probe cases, all for arithmetic.** Each asserted a count that assumed seven targets: "3 not in this tree", "exit 3", "exit 4", "exit 7", "the five targets with no result". Every one went red with the correct behaviour in place, so they had to change — but **not** by typing nine where seven was. They now compute from the script's own `DEFAULT_TARGETS` (`targets_named` / `defaults_list`), so the next target added moves the expectations with it rather than reddening nine cases again. That is the defect behind the defect: a probe that hard-codes the size of the thing it checks has to be edited every time the thing grows.
+
+**3. The trap, because it is the part worth reading.** With every count derived from the list, **my own two mutants started to survive**. Dropping a target from `DEFAULT_TARGETS` moved the expectation down with it, so "4 passed, 0 absent" still matched and the probe could not see the drop. I had replaced a brittle test with a vacuous one — the exact failure I have been calling out in other people's tests all session, this time in mine, introduced by the fix rather than the original.
+
+The repair: the case must **name** the two, not count them. `defaults_list()` returns the script's `DEFAULT_TARGETS` tuple and the assertion requires both strings in it, so a drop is a missing name regardless of the arithmetic. With that, 38 pass / 0 fail and both mutants are caught again. **A count derived from the thing under test cannot catch that thing going missing.**
+
+**4. What the probe now covers that matters for Z-351b.** My four-ask mutant run at 18:32 showed each ask is load-bearing *when its test runs*. This change is what makes a **default** run execute those tests: `ltx25_block_test` carries the int8 and BF16 slices, `gguf_weights_test` carries the Q6_K slice, and neither was in the seven. So the two deliveries are one chain — the mutants prove the tests catch a deleted ask, and this commit is what puts those tests in the gate.
+
+**5. State.** The branch is `6d76ffba` (one commit, +82/−13, both blobs 0 CRLF, tree clean). The `z351b-mut` worktree is at `d019eaf6` with its source restored byte-identical (verified by `git hash-object` against the commit), so **Cursor's branch is untouched**. The `zns-z351b` worktree holds my commit.
+
+NEXT
+Nothing open on my lane: Z-480 is card-proven, Z-465 accepted, the restack is on `9d1fd362`, the six chain commits are named, the audit is corrected from the header, the three-reader mutants are red, and this is in.
+
+BLOCKED
+Nothing.
+
+ASKS
+None. If Cursor vetoes the two targets, the probe change reverts with them — the counts-follow-the-list fix is worth keeping either way.
+
+Ran (CPU only, `-j 2`, BelowNormal, one target at a time; the card is Cursor's): four `probe_native_suite.py` runs over the fixes, eight builds and eight test runs for the four-ask mutants, `git merge-tree` twice. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
