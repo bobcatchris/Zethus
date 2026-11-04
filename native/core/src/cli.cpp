@@ -1139,15 +1139,24 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
       Result<std::vector<models::Qualification>> staged = models::load_qualifications(stages_dir);
       if (!staged) return fail(err, staged.error());
       bool carries_text_stage = false;
-      for (const std::string& family : families) carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
+      bool carries_first_frame_stage = false;
+      for (const std::string& family : families) {
+        carries_text_stage = carries_text_stage || ipc::has_core_text_stage(family);
+        carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
+      }
       for (models::Qualification& q : staged.value()) {
-        if (q.family != ipc::kTextStageName) {
+        if (q.family != ipc::kTextStageName && q.family != ipc::kFirstFrameStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
-                                                                 "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "')"));
+                                                                 "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "' and '" +
+                                                                 std::string(ipc::kFirstFrameStageName) + "')"));
         }
-        if (!carries_text_stage) {
+        if (q.family == ipc::kTextStageName && !carries_text_stage) {
           return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a text stage that no family carried here has"));
+        }
+        if (q.family == ipc::kFirstFrameStageName && !carries_first_frame_stage) {
+          return fail(err, make_error(Errc::InvalidArgument, "the claim for the stage '" + q.family + "' in '" + path_to_utf8(stages_dir) +
+                                                                 "' names a first-frame stage that no family carried here has"));
         }
         qualifications.push_back(std::move(q));
       }
@@ -1390,12 +1399,16 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   // The state each carried family is advertised at on this backend, so a log shows what the core claims.
   ready.key("qualifications").begin_object();
   bool carries_core_text = false;
+  bool carries_core_first_frame = false;
   for (const std::string& family : families) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
     carries_core_text = carries_core_text || ipc::has_core_text_stage(family);
+    carries_core_first_frame = carries_core_first_frame || ipc::has_core_first_frame_stage(family);
   }
   // IPC 1.4: the state of the core's own text stage (the capability text.gemma4), beside the families', when a carried family has one.
   if (carries_core_text) ready.key(std::string(ipc::kTextStageName)).value(std::string(models::claimed_state(qualifications, ipc::kTextStageName, backend)));
+  // And of its first-frame conditioning (ltx.first_frame).
+  if (carries_core_first_frame) ready.key(std::string(ipc::kFirstFrameStageName)).value(std::string(models::claimed_state(qualifications, ipc::kFirstFrameStageName, backend)));
   ready.end_object();
   // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
   ready.key("adapter_families").begin_array();

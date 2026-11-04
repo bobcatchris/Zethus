@@ -601,6 +601,64 @@ Status check_frame_conditions(std::span<const FrameCondition> conditions, std::u
   return {};
 }
 
+Result<StagedPicture> read_staged_picture(const std::filesystem::path& path, std::uint32_t channels, std::uint32_t height, std::uint32_t width) {
+  Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+  if (!opened) return std::move(opened).take_error();
+  const SafetensorsFile& file = *opened;
+  const auto read_stage = [&](const char* name, std::uint32_t h, std::uint32_t w) -> Result<std::vector<float>> {
+    const TensorInfo* tensor = file.index().find(name);
+    if (tensor == nullptr) return make_error(Errc::NotFound, strf("the staged picture '%s' holds no '%s' tensor", path.string().c_str(), name));
+    if (tensor->dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("the staged picture's '%s' must be float32, not %s", name, std::string(dtype_name(tensor->dtype)).c_str()));
+    }
+    // [1, channels, 1, h, w], or the same without the batch axis
+    const bool batched = tensor->rank == 5 && tensor->dims[0] == 1;
+    if (tensor->rank != 4 && !batched) {
+      return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' must be [1, %u, 1, %u, %u] (the batch axis may be left out), not a tensor of %u axes",
+                                                    name, channels, h, w, static_cast<unsigned>(tensor->rank)));
+    }
+    const std::size_t first = batched ? 1 : 0;
+    if (tensor->dims[first] != channels || tensor->dims[first + 1] != 1 || tensor->dims[first + 2] != h || tensor->dims[first + 3] != w) {
+      return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' is [%llu, %llu, %llu, %llu] (channels, frames, height, width) and this job's grid is [%u, 1, %u, %u]",
+                                                    name, static_cast<unsigned long long>(tensor->dims[first]), static_cast<unsigned long long>(tensor->dims[first + 1]),
+                                                    static_cast<unsigned long long>(tensor->dims[first + 2]), static_cast<unsigned long long>(tensor->dims[first + 3]),
+                                                    channels, h, w));
+    }
+    Result<std::span<const std::byte>> raw = file.tensor_bytes(*tensor);
+    if (!raw) return std::move(raw).take_error();
+    const std::size_t grid = static_cast<std::size_t>(h) * w;
+    if (raw->size() != grid * channels * sizeof(float)) return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' is not the size its shape says", name));
+    std::vector<float> tokens(grid * channels);
+    std::vector<float> channel_first(grid * channels);
+    std::memcpy(channel_first.data(), raw->data(), raw->size());
+    for (std::size_t c = 0; c < channels; ++c) {
+      for (std::size_t p = 0; p < grid; ++p) {
+        const float v = channel_first[c * grid + p];
+        if (!std::isfinite(v)) return make_error(Errc::InvalidArgument, strf("the staged picture's '%s' holds a value that is not finite", name));
+        tokens[p * channels + c] = v;
+      }
+    }
+    return tokens;
+  };
+  StagedPicture out;
+  Result<std::vector<float>> first = read_stage("stage_1", height / 2, width / 2);
+  if (!first) return std::move(first).take_error();
+  out.stage_1 = std::move(first).value();
+  Result<std::vector<float>> second = read_stage("stage_2", height, width);
+  if (!second) return std::move(second).take_error();
+  out.stage_2 = std::move(second).value();
+  return out;
+}
+
+FrameCondition first_frame_condition(const StagedPicture& picture, double denoising_strength) {
+  FrameCondition condition;
+  condition.latent_frame = 0;
+  condition.strength = denoising_strength == 0.0 ? 1.0 : denoising_strength;
+  condition.stage_1 = picture.stage_1;
+  condition.stage_2 = picture.stage_2;
+  return condition;
+}
+
 // --------------------------------------------------------------------------------------- job evidence
 
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {

@@ -187,6 +187,23 @@ struct FrameCondition {
   std::span<const float> stage_2;  // the picture at the stage-2 grid (the job's latent grid, job_latent_extent)
 };
 
+// The latents of a picture as the gateway stages them for a job (GenerateSpec::first_frame_latent): a safetensors file of two float32 tensors, the video
+// encoder's latent of the picture as the engine's load_image_conditioning leaves it (the picture resized and centre-cropped to the stage's pixel size,
+// scaled to [-1, 1], encoded and normalised by the encoder's statistics), one for each stage's grid:
+//   "stage_1"  [1, channels, 1, height / 2, width / 2]
+//   "stage_2"  [1, channels, 1, height, width]
+// where height x width is the job's latent grid (job_latent_extent) and the leading axis of 1 may be left out. They are read into the token-major
+// [grid height * grid width, channels] a FrameCondition takes. Whatever does not fit is refused by name.
+struct StagedPicture {
+  std::vector<float> stage_1;
+  std::vector<float> stage_2;
+};
+Result<StagedPicture> read_staged_picture(const std::filesystem::path& path, std::uint32_t channels, std::uint32_t height, std::uint32_t width);
+
+// The condition that holds the first frame of the clip at a staged picture, at the strength the job names: a denoising_strength of 0 is the generate spec's
+// "not set", which is the engine's default of 1 (held through the whole denoise). The spans point into `picture`, which must outlive the run.
+FrameCondition first_frame_condition(const StagedPicture& picture, double denoising_strength);
+
 // Whether the pictures fit a job: the frames named exist and each is named once, the strengths are in [0, 1], and each picture's latent has the
 // values of its stage's grid (`height` x `width` is the stage-2 grid, the job's latent grid; the stage-1 grid is half of it), all finite. The pipeline
 // asks it before anything is made; the IPC layer asks it at the door. An empty list is a job with no picture.

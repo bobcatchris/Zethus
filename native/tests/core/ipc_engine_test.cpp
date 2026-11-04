@@ -130,6 +130,9 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   // IPC 1.4: a core that carries an LTX family says it can encode the prompt itself, which is what lets a gateway send token ids to it.
   ZT_REQUIRE(value("text.gemma4").has_value());
   ZT_CHECK_EQ(std::string(*value("text.gemma4")), std::string("build_verified"));
+  // And that it holds the first frame of a clip at a staged picture, which is what lets a gateway send image_start to it.
+  ZT_REQUIRE(value("ltx.first_frame").has_value());
+  ZT_CHECK_EQ(std::string(*value("ltx.first_frame")), std::string("build_verified"));
   // The settled key only: the older spelling of the same family is accepted in a request, never advertised.
   ZT_CHECK(!value("model.ltx2_5_distilled").has_value());
   // Nothing is advertised above what was verified.
@@ -647,9 +650,9 @@ ZT_TEST(ipc_engine, a_family_jobs_adapters_are_judged_and_bound_to_the_transform
   ZT_CHECK(contains(beyond, "adapter 1 (block_48.safetensors)") && contains(beyond, "transformer_blocks.48.attn1.to_q") &&
            contains(beyond, "does not apply adapters to"));
 
-  // the conditioning the route still does not define is refused by its own words, which no longer name LoRAs
+  // the conditioning the route still does not define (a last frame) is refused by its own words, which no longer name LoRAs
   GenerateSpec conditioned = family_job_with({adapter_of("one.safetensors", 1.0, one)});
-  conditioned.image_start = PayloadRef{};
+  conditioned.image_end = PayloadRef{};
   const std::vector<std::string> names = run_to_release(f, "job-fa-cond", std::move(conditioned));
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
   const std::optional<Event> refused = f.sink.find("job_rejected", "job-fa-cond");
@@ -715,11 +718,119 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   bad_strength.denoising_strength = 0.5;
   refused(bad_strength, "denoising_strength");
   GenerateSpec conditioned = family_spec();
-  conditioned.image_start = PayloadRef{};
+  conditioned.image_end = PayloadRef{};
   refused(conditioned, "not defined by this route");
   GenerateSpec bad_format = family_spec();
   bad_format.format = "webm";
   refused(bad_format, "mp4 (h264) only");
+}
+
+// The first frame of a clip is held at a picture the gateway's video encoder staged. The picture alone (the core encodes no pictures) is refused by name,
+// so is a staged latent of no picture, the last frame is still not defined, and a first frame passes the door at any strength from 0 to 1 (the strength it is
+// held at; 0 is unset, which holds it through the whole denoise), where a job with no picture takes 1 or 0 only.
+ZT_TEST(ipc_engine, a_first_frame_is_conditioned_through_its_staged_latent_and_judged_at_the_door) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  const auto with_picture = [&] {
+    GenerateSpec spec = family_spec();
+    spec.image_start = PayloadRef{};
+    spec.first_frame_latent = PayloadRef{};
+    spec.first_frame_latent->path = "nowhere/first_frame.safetensors";
+    return spec;
+  };
+  const auto refusal = [&](GenerateSpec spec) {
+    const std::string id = "job-ff" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    return rejected->reason;
+  };
+  // passes the door: the job starts, and stops at the first thing this rig's manifest lacks (its family fields), which is not the picture's
+  const auto passes = [&](GenerateSpec spec) {
+    const std::string id = "job-ff" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+    ZT_CHECK(contains(zt::rig::string_at(outcome_of(f.sink, "job_failed", id), {"error"}), "declares no family fields"));
+  };
+
+  // the picture alone, and a latent of no picture
+  GenerateSpec alone = family_spec();
+  alone.image_start = PayloadRef{};
+  ZT_CHECK(contains(refusal(alone), "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry"));
+  GenerateSpec inline_only = family_spec();
+  inline_only.image_start = PayloadRef{};
+  inline_only.first_frame_latent = PayloadRef{};  // neither a path nor bytes the core could read as a file
+  ZT_CHECK(contains(refusal(inline_only), "image_start is conditioned through its staged latent"));
+  GenerateSpec latent_only = family_spec();
+  latent_only.first_frame_latent = PayloadRef{};
+  latent_only.first_frame_latent->path = "nowhere/first_frame.safetensors";
+  ZT_CHECK(contains(refusal(latent_only), "first_frame_latent is the staged latent of image_start, which this job does not carry"));
+
+  // a first frame passes the door, at the strengths it may be held at
+  passes(with_picture());
+  for (const double strength : {0.0, 1.0, 0.8, 0.25, 1e-3}) {
+    GenerateSpec spec = with_picture();
+    spec.denoising_strength = strength;
+    passes(spec);
+  }
+  // and not outside 0 to 1, or with the last frame, a mask, a guide or a base image (still not defined), or with no picture at a partial strength
+  GenerateSpec loud = with_picture();
+  loud.denoising_strength = 1.5;
+  ZT_CHECK(contains(refusal(loud), "denoising_strength must be a number from 0 to 1"));
+  GenerateSpec last = with_picture();
+  last.image_end = PayloadRef{};
+  ZT_CHECK(contains(refusal(last), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec masked = with_picture();
+  masked.mask = PayloadRef{};
+  ZT_CHECK(contains(refusal(masked), "conditioning inputs (images, guides, mask) are not defined by this route"));
+  GenerateSpec plain_partial = family_spec();
+  plain_partial.denoising_strength = 0.5;
+  ZT_CHECK(contains(refusal(plain_partial), "denoising_strength is not defined by the text-to-video route"));
+}
+
+ZT_TEST(ipc_engine, the_first_frame_stage_is_advertised_at_the_state_its_own_claim_names_on_the_backend_the_claim_names) {
+  // The capability ltx.first_frame is claimed under that name the way the text stage is: build_verified without a claim (a gateway uses the stage only
+  // when asked to), the claim's state with one for this backend, and a claim earned on another backend does not hold here. The text stage's claim and the family's
+  // are not it.
+  EngineConfig config = zt::rig::engine_config();
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx.first_frame"), std::string("build_verified"));
+  }
+  models::Qualification claim;
+  claim.family = "ltx.first_frame";
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "ltx.first_frame").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "ltx.first_frame")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "text.gemma4")), std::string("build_verified"));
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+  }
+  config.qualifications[0].backend = "hip";
+  {
+    Fixture f(config);
+    ZT_CHECK_EQ(std::string(*find_capability(f.engine.capabilities(), "ltx.first_frame")), std::string("build_verified"));
+  }
+  // the families that have it: the LTX ones under either spelling, not the H3 families (their keyframes are the staged latents of their own route)
+  ZT_CHECK(has_core_first_frame_stage("ltx25_distilled"));
+  ZT_CHECK(has_core_first_frame_stage("ltx2_5_distilled"));
+  ZT_CHECK(has_core_first_frame_stage("ltx25_uncensored"));
+  ZT_CHECK(!has_core_first_frame_stage("h3_fasth3_omni"));
+  ZT_CHECK(!has_core_first_frame_stage("h3_fl2va"));
+  ZT_CHECK(!has_core_first_frame_stage("conformance"));
 }
 
 // IPC 1.4: a job may send the prompt's token ids in place of the states the gateway's encoder staged; the core then runs the text encoder itself.

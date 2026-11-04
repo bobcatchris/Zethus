@@ -1141,6 +1141,87 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_text_stage_and_says_its_state_besi
   ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "text.gemma4"}), std::string("build_verified"));
 }
 
+ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_first_frame_stage_and_says_its_state_beside_the_text_stage_and_the_families) {
+  // The core's first-frame conditioning is claimed under its capability's name, "ltx.first_frame", by a file of the same `stages` directory, the way the
+  // text stage is. The two stages are claimed apart: neither lifts the other, nor the families'. A claim earned on another backend does not hold, and with
+  // none the stage says build_verified.
+  struct Case {
+    const char* tag;
+    const char* claim_backend;
+    const char* advertised;
+  };
+  for (const Case c : {Case{"ffhere", "mock", "e2e_verified"}, Case{"ffelsewhere", "hip", "build_verified"}}) {
+    const ServeDirs dirs = serve_dirs(c.tag, {{"stages/f.json", claim_text("ltx.first_frame", "e2e_verified", c.claim_backend)}});
+    const std::string base = unique_base(c.tag);
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
+                                             "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
+                                            base);
+    ZT_REQUIRE(!line.empty());
+    Result<json::Value> ready = json::parse(line);
+    ZT_REQUIRE_OK(ready);
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.first_frame"}), std::string(c.advertised));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "text.gemma4"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+  }
+  // Both stages' claims and the family's, each from its own file: each says its own state.
+  const ServeDirs all = serve_dirs("ffall", {{"a.json", claim_text("ltx25_distilled", "build_verified", "mock")},
+                                             {"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")},
+                                             {"stages/f.json", claim_text("ltx.first_frame", "operator_verified", "mock")}});
+  const std::string base_all = unique_base("ffall");
+  const std::string line_all = serve_and_stop({"serve", "--pipe-base", base_all, "--manifests", path_to_utf8(all.manifests),
+                                               "--qualifications", path_to_utf8(all.qualifications), "--step-delay-ms", "1"},
+                                              base_all);
+  ZT_REQUIRE(!line_all.empty());
+  Result<json::Value> ready_all = json::parse(line_all);
+  ZT_REQUIRE_OK(ready_all);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "text.gemma4"}), std::string("e2e_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.first_frame"}), std::string("operator_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+
+  const ServeDirs none = serve_dirs("ffnone", {});
+  const std::string base_none = unique_base("ffnone");
+  const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests),
+                                                "--qualifications", path_to_utf8(none.qualifications), "--step-delay-ms", "1"},
+                                               base_none);
+  ZT_REQUIRE(!line_none.empty());
+  Result<json::Value> ready_none = json::parse(line_none);
+  ZT_REQUIRE_OK(ready_none);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "ltx.first_frame"}), std::string("build_verified"));
+
+  // Among the families' claims it is a claim for a family no manifest carries; and where no family carried has the stage, it is refused by name.
+  const ServeDirs among = serve_dirs("ffamong", {{"f.json", claim_text("ltx.first_frame", "e2e_verified", "mock")}});
+  std::string among_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("ffamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+                       path_to_utf8(among.qualifications)},
+                      nullptr, &among_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(among_err, "ltx.first_frame"));
+  ZT_CHECK(contains(among_err, "no manifest here carries"));
+  const ServeDirs nostage = serve_dirs("ffnostage", {{"stages/f.json", claim_text("ltx.first_frame", "e2e_verified", "mock")}});
+  models::Manifest other_family = zt::rig::test_manifest();
+  other_family.family = "h3_fl2va";
+  std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
+  write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string nostage_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("ffnostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+                       path_to_utf8(nostage.qualifications)},
+                      nullptr, &nostage_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(nostage_err, "ltx.first_frame"));
+  ZT_CHECK(contains(nostage_err, "names a first-frame stage that no family carried here has"));
+  // and a text stage's claim in the same place is still the text stage's own refusal, not this one's
+  const ServeDirs text_only = serve_dirs("fftextonly", {{"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")}});
+  std::filesystem::remove(text_only.manifests / "ltx2_5_distilled.json");
+  write_text_file(text_only.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string text_only_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("fftextonly"), "--manifests", path_to_utf8(text_only.manifests), "--qualifications",
+                       path_to_utf8(text_only.qualifications)},
+                      nullptr, &text_only_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(text_only_err, "names a text stage that no family carried here has"));
+  ZT_CHECK(!contains(text_only_err, "first-frame stage"));
+}
+
 ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_that_sits_among_the_families) {
   // The stage's claim sitting among the families' is a claim for a family no manifest carries: that is the loader's old word, which is why a core built
   // before the stages (which reads that directory and no other) is never given a stage's claim there.

@@ -2273,3 +2273,130 @@ ZT_TEST(ltx25_pipeline, the_denoise_with_pictures_is_the_pieces_run_in_the_contr
     ZT_CHECK(same_floats(got_2, want.stage_2));
   }
 }
+
+// ---------------------------------------------------------------------------------------- the staged picture (the first-frame stage)
+
+namespace {
+
+// a [channels, h, w] picture whose values say where they are: value(c, y, x) = c * 100 + y * 10 + x, plus an offset that tells the stages apart
+std::vector<float> picture_values(std::uint32_t channels, std::uint32_t h, std::uint32_t w, float offset) {
+  std::vector<float> values;
+  for (std::uint32_t c = 0; c < channels; ++c) {
+    for (std::uint32_t y = 0; y < h; ++y) {
+      for (std::uint32_t x = 0; x < w; ++x) values.push_back(offset + static_cast<float>(c * 100 + y * 10 + x));
+    }
+  }
+  return values;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, a_staged_picture_is_read_channel_first_into_the_token_order_of_each_stage) {
+  // The file the gateway's encoder writes is what the video encoder makes: [1, channels, 1, h, w], channel first. The core holds tokens, which are the grid's
+  // positions row-major with the channels last, so a value is read from (c, y, x) into token y * w + x, channel c, in both stages.
+  constexpr std::uint32_t channels = 4, height = 4, width = 6;
+  const std::vector<float> first = picture_values(channels, height / 2, width / 2, 0.5F);
+  const std::vector<float> second = picture_values(channels, height, width, -0.25F);
+  const std::filesystem::path batched = write_safetensors(
+      "staged_picture_batched.safetensors",
+      {{"stage_1", "F32", {1, channels, 1, height / 2, width / 2}, f32_bytes(first)}, {"stage_2", "F32", {1, channels, 1, height, width}, f32_bytes(second)}});
+  Result<StagedPicture> read = read_staged_picture(batched, channels, height, width);
+  ZT_REQUIRE_OK(read);
+  ZT_REQUIRE_EQ(read->stage_1.size(), static_cast<std::size_t>(height / 2 * (width / 2) * channels));
+  ZT_REQUIRE_EQ(read->stage_2.size(), static_cast<std::size_t>(height * width * channels));
+  std::size_t wrong = 0;
+  for (std::uint32_t c = 0; c < channels; ++c) {
+    for (std::uint32_t y = 0; y < height / 2; ++y) {
+      for (std::uint32_t x = 0; x < width / 2; ++x) {
+        if (read->stage_1[(static_cast<std::size_t>(y) * (width / 2) + x) * channels + c] != 0.5F + static_cast<float>(c * 100 + y * 10 + x)) ++wrong;
+      }
+    }
+    for (std::uint32_t y = 0; y < height; ++y) {
+      for (std::uint32_t x = 0; x < width; ++x) {
+        if (read->stage_2[(static_cast<std::size_t>(y) * width + x) * channels + c] != -0.25F + static_cast<float>(c * 100 + y * 10 + x)) ++wrong;
+      }
+    }
+  }
+  ZT_CHECK_EQ(wrong, 0u);
+  // the batch axis is optional: the same values without it read the same
+  const std::filesystem::path bare = write_safetensors(
+      "staged_picture_bare.safetensors",
+      {{"stage_1", "F32", {channels, 1, height / 2, width / 2}, f32_bytes(first)}, {"stage_2", "F32", {channels, 1, height, width}, f32_bytes(second)}});
+  Result<StagedPicture> read_bare = read_staged_picture(bare, channels, height, width);
+  ZT_REQUIRE_OK(read_bare);
+  ZT_CHECK(same_floats(read_bare->stage_1, read->stage_1));
+  ZT_CHECK(same_floats(read_bare->stage_2, read->stage_2));
+  // and what the file holds beyond the two pictures is not the core's business
+  const std::filesystem::path extra = write_safetensors(
+      "staged_picture_extra.safetensors", {{"stage_1", "F32", {1, channels, 1, height / 2, width / 2}, f32_bytes(first)},
+                                           {"note", "F32", {1}, f32_bytes({1.0F})},
+                                           {"stage_2", "F32", {1, channels, 1, height, width}, f32_bytes(second)}});
+  Result<StagedPicture> read_extra = read_staged_picture(extra, channels, height, width);
+  ZT_REQUIRE_OK(read_extra);
+  ZT_CHECK(same_floats(read_extra->stage_2, read->stage_2));
+}
+
+ZT_TEST(ltx25_pipeline, a_staged_picture_that_is_not_the_jobs_to_hold_is_refused_by_what_is_wrong_with_it) {
+  constexpr std::uint32_t channels = 4, height = 4, width = 6;
+  const std::vector<float> first = picture_values(channels, height / 2, width / 2, 0.5F);
+  const std::vector<float> second = picture_values(channels, height, width, -0.25F);
+  const auto stage_1 = [&](std::vector<std::uint64_t> shape, std::vector<float> values = {}, const char* dtype = "F32") {
+    return TensorSpec{"stage_1", dtype, std::move(shape), f32_bytes(values.empty() ? first : values)};
+  };
+  const auto stage_2 = [&](std::vector<std::uint64_t> shape, std::vector<float> values = {}, const char* dtype = "F32") {
+    return TensorSpec{"stage_2", dtype, std::move(shape), f32_bytes(values.empty() ? second : values)};
+  };
+  const std::vector<std::uint64_t> good_1 = {1, channels, 1, height / 2, width / 2};
+  const std::vector<std::uint64_t> good_2 = {1, channels, 1, height, width};
+  int case_no = 0;
+  const auto read = [&](std::vector<TensorSpec> tensors) {
+    return read_staged_picture(write_safetensors("staged_picture_refused_" + std::to_string(++case_no) + ".safetensors", tensors), channels, height, width);
+  };
+  ZT_REQUIRE_OK(read({stage_1(good_1), stage_2(good_2)}));
+
+  // a file that is not a file, and one that holds no such pictures
+  ZT_CHECK_ERR_MSG(read_staged_picture(zt::scratch_dir() / "staged_picture_nowhere.safetensors", channels, height, width), Errc::NotFound, "");
+  ZT_CHECK_ERR_MSG(read({stage_2(good_2)}), Errc::NotFound, "holds no 'stage_1' tensor");
+  ZT_CHECK_ERR_MSG(read({stage_1(good_1)}), Errc::NotFound, "holds no 'stage_2' tensor");
+  // not float32 (a picture's latent is the encoder's, in the precision the stages hold)
+  ZT_CHECK_ERR_MSG(read({TensorSpec{"stage_1", "BF16", good_1, bf16_bytes(first)}, stage_2(good_2)}), Errc::Unsupported, "'stage_1' must be float32, not");
+  ZT_CHECK_ERR_MSG(read({stage_1(good_1), TensorSpec{"stage_2", "F16", good_2, f16_bytes(second)}}), Errc::Unsupported, "'stage_2' must be float32, not");
+  // not the grid of this job: the other way round, the stages swapped, a clip of frames, another number of channels, the wrong rank
+  ZT_CHECK_ERR_MSG(read({stage_1({1, channels, 1, width / 2, height / 2}), stage_2(good_2)}), Errc::InvalidArgument, "this job's grid is [4, 1, 2, 3]");
+  ZT_CHECK_ERR_MSG(read({stage_1(good_2, second), stage_2(good_1, first)}), Errc::InvalidArgument, "this job's grid is [4, 1, 2, 3]");
+  ZT_CHECK_ERR_MSG(read({stage_1({1, channels, 2, height / 2, width / 2}, picture_values(channels, 2 * (height / 2), width / 2, 0.0F)), stage_2(good_2)}),
+                   Errc::InvalidArgument, "(channels, frames, height, width)");
+  ZT_CHECK_ERR_MSG(read({stage_1({1, channels + 1, 1, height / 2, width / 2}, picture_values(channels + 1, height / 2, width / 2, 0.0F)), stage_2(good_2)}),
+                   Errc::InvalidArgument, "(channels, frames, height, width)");
+  ZT_CHECK_ERR_MSG(read({stage_1(good_1), stage_2({channels, height, width})}), Errc::InvalidArgument, "not a tensor of 3 axes");
+  ZT_CHECK_ERR_MSG(read({stage_1(good_1), stage_2({2, channels, 1, height, width}, picture_values(2 * channels, height, width, 0.0F))}), Errc::InvalidArgument,
+                   "(the batch axis may be left out)");
+  // values the latent cannot hold
+  for (const float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+    std::vector<float> poisoned = second;
+    poisoned[poisoned.size() / 2] = bad;
+    ZT_CHECK_ERR_MSG(read({stage_1(good_1), stage_2(good_2, poisoned)}), Errc::InvalidArgument, "'stage_2' holds a value that is not finite");
+    std::vector<float> poisoned_first = first;
+    poisoned_first.back() = bad;
+    ZT_CHECK_ERR_MSG(read({stage_1(good_1, poisoned_first), stage_2(good_2)}), Errc::InvalidArgument, "'stage_1' holds a value that is not finite");
+  }
+  // and the pictures are judged against the job's grid, not their own: a job at the other size refuses a file that is fine for this one
+  ZT_CHECK_ERR_MSG(read_staged_picture(write_safetensors("staged_picture_other_job.safetensors", {stage_1(good_1), stage_2(good_2)}), channels, height * 2, width * 2),
+                   Errc::InvalidArgument, "this job's grid is [4, 1, 4, 6]");
+}
+
+ZT_TEST(ltx25_pipeline, the_first_frame_is_held_at_the_latent_frame_0_at_the_strength_the_job_names_and_unset_is_whole) {
+  StagedPicture picture;
+  picture.stage_1 = {1.0F, 2.0F, 3.0F, 4.0F};
+  picture.stage_2 = {5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F, 11.0F, 12.0F};
+  // a strength of 0 is the generate spec's "not set": the engine's default of 1, held through the whole denoise; every other strength is its own
+  const std::array<std::pair<double, double>, 5> cases = {{{0.0, 1.0}, {1.0, 1.0}, {0.8, 0.8}, {0.25, 0.25}, {1e-3, 1e-3}}};
+  for (const std::pair<double, double>& c : cases) {
+    const FrameCondition first = first_frame_condition(picture, c.first);
+    ZT_CHECK_EQ(first.latent_frame, 0u);
+    ZT_CHECK_EQ(first.strength, c.second);
+    // the latents are the picture's own (not copies that could be outlived), stage 1 and stage 2 each where it belongs
+    ZT_CHECK(first.stage_1.data() == picture.stage_1.data() && first.stage_1.size() == picture.stage_1.size());
+    ZT_CHECK(first.stage_2.data() == picture.stage_2.data() && first.stage_2.size() == picture.stage_2.size());
+  }
+}

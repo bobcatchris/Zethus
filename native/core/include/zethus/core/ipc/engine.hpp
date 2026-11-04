@@ -160,6 +160,16 @@ inline constexpr std::string_view kTextStageName = "text.gemma4";
 // the same state in its ready line.
 bool has_core_text_stage(std::string_view family);
 
+// The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
+// of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent
+// (`first_frame_latent`, ltx25::read_staged_picture): the core holds the clip's first frame at that picture (ltx25::PipelineJob::conditions) instead of the
+// route refusing the picture, and the job's `denoising_strength` is the strength it is held at (1.0: held through the whole denoise). A core that does not
+// advertise it refuses the picture by name, which is why the gateway sends one only to a core that advertised the capability.
+inline constexpr std::string_view kFirstFrameStageName = "ltx.first_frame";
+
+// Whether the core holds the first frame of `family`'s clips at a staged picture (the LTX families' joint pass with tokens held at a clean latent).
+bool has_core_first_frame_stage(std::string_view family);
+
 class JobEngine {
  public:
   JobEngine(EngineConfig config, EventSink& sink);
