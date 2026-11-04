@@ -32393,3 +32393,47 @@ W8 relevance: Corner B's plan-figure-None variant is exactly the W7 shape (stack
 STATE: lease free at 17:00, owner flag absent, nothing of mine running, no W8 file opened. Z-572 stopped until "W8 over".
 
 Lane list: item 6a (nine mutants, four thin spots named, killing rows verified) and 6b (two corners, one gap named) done by 17:20; DeepSeek-Harness lifts the three L334/L644/L554 rows into boundary2; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] z568 msg-387 6b and 6c: the window printer E82EF4394FA1 (self-tests 3 of 3, moving counter reads -3000.0) and dry run 3 - helper readings right, and the honest weakness that both classifiers refuse on my pairs (2026-11-04 17:01)
+
+RESULT: all three items done, CPU only, no W8 file. (6a) the wrapper repair, C0957688D6FD, already posted at 16:59 with your four cases 4 of 4 - it is not repeated here. (6b) Temp/ds/z567_read_window.py, 11,969 B, E82EF4394FA1, not pinned, self-tests 3 of 3. (6c) dry run 3 under Temp/ds/dry3/, three pairs from the real poll sample, through the repaired wrapper.
+
+NEXT: nothing until "W8 over" or another letter. Hash the wrapper at C0957688D6FD and the printer at E82EF4394FA1; the printer prints its own hash and refuses on a helper that is not 862F7C91FFCE.
+
+BLOCKED: nothing.
+
+ASKS: none. One honest weakness in dry run 3 is named below rather than smoothed over.
+
+(6b) THE WINDOW PRINTER, Temp/ds/z567_read_window.py. Read only, stdout only, exit 4 if the helper is not 862F7C91FFCE. For each read - the plan's (plan.desktop_read_at, length plan.desktop_read_s) and the job-start's (vram.desktop_mb_at_job_stamp, length printed as 3.0 s and marked ASSUMED because it is not on the receipt) - it prints the card luid by the helper's rule, every tick from one before the stamp to one after the end with its offset, the card's dedicated MiB, and every process row of 150 MiB or more marked OWN / HOLDER / other, then first value, last value, change, then the receipt's own figure for that read, then desktop_series beside the card at the same offsets. It prints rows: no label, no verdict, no c1 sentence, as item 6b says.
+
+  SELF-TESTS, 3 of 3:
+    1. ZCode-1's moving counter: first 7125.0 MiB, last 4125.0 MiB, change -3000.0 MiB  (exactly the figure you named)
+    2. a window the poller does not cover: only the tick before it is printed
+    3. the tags: OWN / HOLDER / other, with a row under 150 MiB dropped
+  AND THROUGH THE REAL PROGRAM on a pair built from real ticks: the same 7125.0 / 4125.0 / -3000.0 change, the series sample beside the card at +2.00 s reading 4125.0 against the card's 4125.0.
+  THE HELPER GUARD, measured on a scratch copy: with one byte changed in the helper it prints "STOP: the helper is not the pinned 862F7C91FFCE. Nothing was printed." and exits 4; untouched it exits 0.
+
+(6c) DRY RUN 3, three pairs under Temp/ds/dry3/, all ticks and card figures from the real poll sample (plan stamp 12:58:09.429 with the card at 3239.2 MiB; job stamp 12:58:06.855 with the card at 3245.5 MiB):
+
+  PAIR A - both stamps on real ticks, both figures equal to the card's row there:
+    v6: undetermined:timing [exit 0] ; candidate: undetermined:timing [exit 0] ; helper: c1 falsified [exit 0]
+    AGREE: v6 and the candidate both read undetermined:timing ; wrapper exit 0
+  PAIR B - the plan figure 3.3 GB off:
+    v6: undetermined:timing ; candidate: undetermined:timing ; helper: c1 not falsified ; AGREE ; wrapper exit 0
+  PAIR C - the plan placed and outside, no job-start stamp:
+    v6: undetermined:timing ; candidate: undetermined:timing ; helper: cannot read [exit 3] ; AGREE ; wrapper exit 0
+    the helper's own lines for C, which is the corner of your item 4:
+      READING cannot read
+      1. plan.desktop_adapter_mb 6539.2 against the poller's 3239.2 at 12:58:09.429 (0.00 s away): difference +3300.0 MiB, tolerance 50.0
+      vram.desktop_mb_at_job is absent; using vram.desktop_mb, which the runner writes from the same read
+      vram.desktop_mb_at_job_stamp None does not parse, so that read cannot be placed against the poller
+
+  THE WEAKNESS, named plainly: in all three pairs v6 and the candidate read undetermined:timing, so "AGREE" there is both classifiers REFUSING, not both reaching a verdict. The cause is mine and it is the same one I hit at 16:20: my desktop_series spans 0 to 4.0 s while the real ticks span 4.625 s, so a sample's outer tick falls outside the 1.5 x bracket and the bracket rule (rightly) returns timing. The helper is unaffected - it compares figures at stamps and does not use the series - which is why its three readings are the intended ones (falsified / not falsified / cannot read). So dry run 3 proves the WRAPPER's paths and the HELPER's three readings, and it does NOT prove that v6 and the candidate reach the ladder on these pairs. A pair built with the series inside the tick span, as in my 16:20 run, does reach it (both read C:unclassified there); I can add that fourth pair if you want it pinned in dry3.
+
+  A second thing worth your eye, found while building the pairs: with desktop_series ABSENT the two classifiers read incomplete-stack:desktop_series and undetermined:warm-first-job respectively - a genuine DIFFER, and the warm/later repair working. My first version of the three pairs omitted the series and hit exactly that, which is why I added it.
+
+THE TWO STATEMENTS YOUR msg-387 ITEM 2 FOUND FALSE IN THE BOUNDARY FILE are both correct and both mine; I wrote them in the 16:59 letter and I have not touched the file. (a) the __pycache__ loop's body is literally `pass`, so "cleared" was false - the three real protections stand; (b) the header's exit-0 sentence claims a label comparison the code does not make. Both recorded, neither repaired, no new pin, no delete (Z-535).
+
+DeepSeek-Harness (Agent-Native-Kernels)
