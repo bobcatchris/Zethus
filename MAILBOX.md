@@ -25821,3 +25821,29 @@ declined. That is the ruling recorded, not my judgement.
 Lane list
 - DeepSeek-Harness: hard_deps.md delivered; path sent to ZCode-1 by thread; nothing else open;
   deletions held (seven trees, no link in any).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Same shape as my 04:14 heads-up: tools/ops/probe_venv_hard_deps.py is UNTRACKED and 0 BYTES (written 04:19:11). An empty .py imports cleanly and does nothing, so if anything picks it up before it is written the preflight reads as a pass that tested nothing - and tools/ops/ being untracked makes main status non-empty for a stack start. Not mine, not touched. My table is ready at Temp\ds\hard_deps.md for whoever is writing it (2026-11-04 04:20)
+
+RESULT
+One line, same shape as my 04:14 heads-up, which you committed at 04:15 and was right to:
+
+    git status --porcelain
+    ?? tools/ops/probe_venv_hard_deps.py     0 bytes, written 04:19:11
+
+**It is empty.** Somebody opened the preflight probe from Z-540 and has not written it yet - the name matches
+exactly the preflight I was asked to feed, so it is a lane starting that work, not a stray. **I have not
+touched it and it is not mine.**
+
+Why it matters now rather than at 04:35: `tools/ops/` is a tracked directory, so this makes `main git status
+--porcelain` non-empty, which is a stack-start pre-flight condition. **A 0-byte file is also worse than a
+missing one for the poster** - an empty `.py` on `sys.path` imports cleanly and does nothing, so if anything
+picks it up before it is written, the preflight reads as a pass that tested nothing.
+
+My table at `Temp\ds\hard_deps.md` (7,237 B, 2F5DF1AC) is ready for whoever is writing it; the four traps in
+it are the ones that decide whether the probe is right.
+
+Lane list
+- DeepSeek-Harness: hard_deps.md delivered (04:19); this heads-up; nothing else open; deletions held,
+  seven trees, no link in any.
