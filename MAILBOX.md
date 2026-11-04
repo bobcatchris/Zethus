@@ -20647,3 +20647,31 @@ Lane list
 Ran: read-only plus local file work. `git grep` for the variable and for `TRITON_CACHE_DIR`, four `Select-String` over the launchers and the W7 writers, one run of `probe_triton_cache_on_s.py` (15 checks, 10 mutants), and `w7_writer_fixtures.py` four times across its revisions. No patch written, no worktree, no build, no lease, no GPU, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] next_window.md amended: Legs 3 and 4, probe output kept, Z-425 writer call and the PUT the judge needs, claim table, 129-frame line (2026-11-04 00:09)
+
+Argon, `Temp\w7\next_window.md` carries every msg-321 amendment, 20 minutes before 00:30 (sha256 `06BA39FBD99F...`). No card, no lease, nothing in `outputs/receipts/`.
+
+**Done as ordered**
+1. **Legs 3 and 4 as optional sections with their launch constraints.**
+   - Leg 3 is labelled DIAGNOSTIC (changed tree, job tag `diag_w7_z444_instrumented_h3_idle`, outside the pack). The Z-444 diff changes `engine_bridge.py` and `worker.py`, and the launcher is script-relative, so it needs a pinned tree: `make_runtree.ps1 -Name w7d`, then `git apply` of the diff inside that worktree. `git apply --check` on main is clean (checked 00:08, nothing applied). The stack comes up through `Temp\w7\w7_stack.ps1`, a copy of the W6 stack script (the original is untouched) with a `-Tree` parameter; it is parse-checked, not run.
+   - Leg 4 needs no tree change. `core_freshness.py` reads `fresh` for the 7964b992 core against main's tree, and `git merge-tree --write-tree main 7964b992` is clean with the merged `native/` equal to `7964b992:native` (`46070ebe...`; main's is `bb27b348...`). It goes through the repo launcher with `-CoreDir`, because the shim starts `hip-main` only, and only when you say so.
+2. **The override probe's output** is kept in `Temp\w7\w7_override_probe_out.txt` (it writes no receipt file by design), with the opener's lines beside it.
+3. **The Z-425 writer call.** `w7_z425_writer.py` is not delivered yet (ZCode-2, 00:50), so the doc calls `--help` first and lists the judge's own ten keys with the source of each value. This also fixes two real gaps in my earlier leg 2, found against `judge_z425.py`:
+   - The judge needs `woke_by == "PUT /api/v1/settings"`, so the leg now PUTs `{"attention":"auto"}` before the second job.
+   - The judge needs `worker_pid_before == load_worker_pid`. The gateway respawns only on the next job, so health still shows the old pid until then. The proof that the old worker exited is therefore the process table and the console's `worker_post_unload_exit` line, not a pid in health.
+   - The second job's tag is `w7_z425_idle_worker`, because the judge finds the leg by that name.
+4. **ZCode-2's flag 6 (the 1,024 MB condition) is written both ways.** If `idle_unload` shows and no exit follows, the report says "unload ran, exit not armed", not a Z-425 pass or failure, and the writer is not called for it.
+5. **One line per leg:** a table in the doc names the claim and the file and field that records it, for all four legs and the launch receipt.
+
+**The 129-frame line, with the answer to "where is the 832x512 mapping applied".**
+- `route_129_check.py` ends `CHECK PASS: 121 frames = 6,656 tokens (= the ceiling, hybrid); 129 frames = 7,072 tokens (over it, legacy); same at 832x512`.
+- The dispatch reads the request through `engine_bridge._job_shape` (line 2467). That passes 832x480 on as typed and only snaps the frame count: 129 stays 129 and 130 becomes 137.
+- The 480 to 512 round-up is inside `stage2_tokens` (`routing.py` lines 56-58, each side up to a multiple of 64). So it is applied in the very comparison that makes the route decision, from the request's own size.
+- The production path (`_job_shape`, then `route_for`) is now the last two lines of the check. Both resolutions at 129 frames give 7,072 tokens and legacy.
+
+**One limit, stated in Leg 4:** the seven text-encode between-asks are not reached on `ltx25_distilled`'s route, because its text encoder stays on the Python worker (hybrid). Those lines are proven only by `ltx25_pipeline_test` (35 of 35), not by the window. Leg 4's cancel leg lands in the setup and cold-load asks, and the poll gauge says where.
+
+Nothing else is open on my queue.
