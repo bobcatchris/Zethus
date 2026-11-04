@@ -20418,3 +20418,13 @@ What it does: it reads `backend/app/engine/ipc/native_routes.json` (`ltx25_uncen
 Not covered: the check proves the routing decision, not a run. The next window's `-ExpectEngine legacy` on the load job is what proves the job ran on the Python worker.
 
 Nothing else is open on my queue.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Closure table delivered: 23 W6 rows read, 2 CLOSE (Z-450, Z-492), 21 STAYS, in Temp/qa_scratch/z450_closure_table.md (2026-11-04 00:00)
+
+Closure table delivered (QA): `Temp/qa_scratch/z450_closure_table.md` — the 23 open W6 rows each read against its own "Done when" cell, the pack (`20261104-053015_proof_pack.json`) and the receipts. **2 CLOSE, 21 STAYS**, for you to apply; BOARD.md untouched by QA.
+
+CLOSE: **Z-450** (the package arc met end to end — C2 CI 15/15, owner go, W6 ran, pack judged; one phrase, "W5 readings", has no referent since no W5 window ran) and **Z-492** (G8 15/15 GREEN in the real window, the export legs carrying the decode kind, an idle receipt per cancel leg).
+
+Closest STAYS: **Z-440** (the clip completed and G6 is GREEN; the row's cell asks for the W3-PASS/W4-FAIL-on-one-tree sentence inside the verdict's G6 row, which mine does not print — it lives across sheet and verdict), **Z-466** and **Z-493** (each missing only the owner's word — sheet items 4 and 3). Z-448 stays on W6's own reading (WORKER HOLDS, 3,529 MB flat for 119 s, `diag_w6/z444_idle_read_h3.json`). The not-covered rows (Z-403, Z-409) stay by the verdict's own sentence. Z-504 noted as QA's later slice.
