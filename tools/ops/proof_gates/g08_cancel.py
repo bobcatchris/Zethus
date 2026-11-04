@@ -501,3 +501,36 @@ FIXTURES.append({
     "expected_text": ["Cancel during mux: terminal event latency", "After the mux cancel: memory back at idle within 15 s"],
     "description": "Z-486 F: cancel.requested 'export:0' at 721 frames, 0.212 s to the terminal event, an idle receipt named z480_export_cancel_721: the mux rows read it (NO RECEIPT before the map)",
 })
+
+
+# Z-486 audit: the four W6 cancel legs under the leg ids Temp/gpu_manifests/proof_w6.proposed.json names (judge_rows, G8), each with the runner's own
+# `--cancel-at` string (denoise:2, denoise:2, export:0, cold_load:0). The idle receipts are written by hand under those ids, so the idle tokens
+# (`ltx`+`step2`, `unc`+`step2`, `mux|export`, `cold`) must find them; one idle row each, and the follow-up job inside the window.
+def _w6_world():
+    def at(h, m, sec=0):
+        return f"2026-11-03T{h:02d}:{m:02d}:{sec:02d}Z"
+    rs = []
+    rs += _cancel("20261103-200000_w4_w6_cancel_ltx_step2_pass.json", at(20, 0), LTX, "denoise:2", 0.067, "w6_cancel_ltx_step2",
+                  follow_created=at(20, 1))
+    rs += _cancel("20261103-200300_w4_w6_cancel_unc_step2_pass.json", at(20, 3), UNC, "denoise:2", 0.089, "w6_cancel_unc_step2",
+                  follow_created=at(20, 4))
+    rs += _cancel("20261103-200600_w4_w6_cancel_decode_121_pass.json", at(20, 6), LTX, "vae_decode:0", 0.042, "cancel_decode_121",
+                  frames=121, follow_created=at(20, 7))
+    rs += _cancel("20261103-200900_w4_w6_cancel_mux_export_721_pass.json", at(20, 9), LTX, "export:0", 0.212, "w6_cancel_mux_export_721",
+                  frames=721, follow_created=at(20, 11))
+    rs += _cancel("20261103-201300_w4_w6_z351b_cold_load_pass.json", at(20, 13), LTX, "cold_load:0", 0.137, "w6_z351b_cold_load",
+                  follow_created=at(20, 14))
+    return rs
+
+
+FIXTURES.append({
+    "name": "green_the_w6_leg_ids_find_their_idle_rows",
+    "since": FREEZE_STAMP,
+    "receipts": _w6_world(),
+    "expected_verdict": "GREEN",
+    "expected_text": ["After the native denoise cancel: memory back at idle within 15 s",
+                      "After the legacy denoise cancel: memory back at idle within 15 s",
+                      "After the mux cancel: memory back at idle within 15 s",
+                      "After the cold load cancel: memory back at idle within 15 s"],
+    "description": "Z-486 audit: idle receipts under the W6 manifest's leg ids (w6_cancel_ltx_step2, w6_cancel_unc_step2, w6_cancel_mux_export_721, w6_z351b_cold_load) are found by their rows",
+})

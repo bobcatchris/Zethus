@@ -91,6 +91,11 @@ def main() -> int:
     verdict("F2: the idle row looks for the leg token `mux` only", guard, failing(m_tok), clean08)
     print(f"      with the idle token `mux` only the judge reads it as {fixture_verdict(m_tok, guard)!r}")
 
+    # G (audit): the idle rows must find the leg ids the W6 manifest names
+    wid = "green_the_w6_leg_ids_find_their_idle_rows"
+    m_leg = mutated_source("tools.ops.proof_gates.g08_cancel", '"native denoise": ("ltx", "step2")', '"native denoise": ("ltx", "step_2")')
+    verdict("G1: the native idle row looks for `step_2`, not the W6 leg id `w6_cancel_ltx_step2`", wid, failing(m_leg), clean08)
+
     print("ALL MUTANTS CAUGHT" if ok else "A MUTANT SURVIVED")
     return 0 if ok else 1
 
