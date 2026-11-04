@@ -29,7 +29,14 @@ import {
   type GuideMode,
 } from "@/lib/conditioning";
 import { isH3Family } from "@/lib/clipLength";
-import { GUIDES_REFUSAL, imagesRefusal, routeRefusesGuides, routeRefusesImages } from "@/lib/routeLimits";
+import {
+  GUIDES_REFUSAL,
+  IMAGES_TO_WORKER_NOTE,
+  imagesRefusal,
+  routeFailsOnImages,
+  routeMovesImagesToWorker,
+  routeRefusesGuides,
+} from "@/lib/routeLimits";
 import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
@@ -51,7 +58,8 @@ export interface ConditioningRackProps {
   /** The composer's own first frame (the conditioning still), when the stage has one. */
   firstFrameUrl?: string | null;
   /** The checkpoint's route: the core refuses a control clip on every native or hybrid route (Z-273), and a
-   *  first or last frame on the two-stage one (Z-275). */
+   *  first or last frame on the two-stage one; the gateway moves a job with a frame to the Python worker (Z-411),
+   *  so the frame slots stay on unless the route is forced native (Z-275). */
   route?: ModelRoute | null;
 }
 
@@ -87,10 +95,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // The family list says which pipelines condition on a first or last frame; the route says whether the job can
   // carry one at all. The core dispatches on the family (`ipc_engine.cpp:637-640`): the two-stage validator
   // refuses `image_start`/`image_end` outright (`:476`), the H3 validator takes both through their staged latents
-  // (`:528`/`:531`). So `ltx25_distilled` on the core is the case this gate exists for - a frame there is a job
-  // that dies after the queue wait (Z-275).
-  const imagesRefused = routeRefusesImages(route, family);
+  // (`:528`/`:531`). The job does not die there any more: the gateway's route decision reads what the request
+  // carries and sends a job with a frame to the Python worker (Z-411), so `ltx25_distilled` on the core takes a
+  // frame and runs on the worker, and the rack says so. Only a route forced native (`route.forced`) skips that
+  // decision, hands the core the job as it is and has it refused after the queue wait (Z-275): those slots stay off.
+  const imagesRefused = routeFailsOnImages(route, family);
+  const imagesToWorker = routeMovesImagesToWorker(route, family);
   const takesFrames = takesEnd && !imagesRefused;
+  // what the pickers add to their tooltip when a frame moves the job off the core
+  const workerTail = imagesToWorker ? " - the job then runs on the Python worker" : "";
   // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
   // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
   // (routeLimits.ts, ipc_engine.cpp:479/:538) - so a control clip there is a job that fails after the queue wait.
@@ -183,13 +196,13 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             disabled={!takesFrames}
             title={
               takesFrames
-                ? startOverridden
-                  ? "Drop a picture here to replace the first frame (image_start)"
-                  : firstFrameUrl
-                    ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
-                    : "Drop a picture here to set the clip's first frame (image_start)"
+                ? (startOverridden
+                    ? "Drop a picture here to replace the first frame (image_start)"
+                    : firstFrameUrl
+                      ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
+                      : "Drop a picture here to set the clip's first frame (image_start)") + workerTail
                 : imagesRefused
-                  ? "This checkpoint runs on the native core's two-stage route, which takes no first or last frame: the job would be refused"
+                  ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
                   : h3
                     ? "This H3 model is reference-to-video: the gateway refuses a first frame, so none is offered"
                     : "This checkpoint cannot take a first frame"
@@ -234,9 +247,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             disabled={!takesFrames}
             title={
               takesFrames
-                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
+                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)" + workerTail
                 : imagesRefused
-                  ? "This checkpoint runs on the native core's two-stage route, which takes no first or last frame: the job would be refused"
+                  ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
                   : h3
                     ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
                     : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
@@ -353,8 +366,14 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
 
       {imagesRefused && takesEnd && (
         <p className="deck-note" role="note" data-rack-images-refused>
-          This checkpoint runs on the native core's two-stage route, which takes no first or last frame: a frame
-          here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
+          This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame:
+          a frame here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
+        </p>
+      )}
+
+      {imagesToWorker && takesEnd && (effectiveStart !== null || endUrl !== null) && (
+        <p className="deck-note" role="note" data-rack-images-worker>
+          {IMAGES_TO_WORKER_NOTE}
         </p>
       )}
 

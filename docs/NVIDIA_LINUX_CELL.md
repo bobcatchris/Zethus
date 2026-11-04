@@ -141,7 +141,7 @@ python native/tools/gateway_session/linux_cell_session.py --serve --studio  # th
 meanwhile), the gateway and the core run in the memory-capped scope, the committed route table and claim are the ones read, the text cache is kept, and a stop
 (Ctrl-C, or SIGTERM to the process that holds the lease) is passed to the driver, which stops exactly the two process groups it started and writes
 `Temp/linux_cell/<stamp>/legs.json`. Checked on the 5070 Ti: the studio lists the `ltx-2.5-22b-distilled` checkpoint as `HYBRID`, shows the native route's limits
-(no negative prompt, cfg 1.0, no first or last frame, no guide) as notes in the inspector, and a 121-frame prompt rendered from the Generate button in 38.1 s at that
+(no negative prompt, cfg 1.0, no first or last frame, no guide; the frame rule changed later, §2.6) as notes in the inspector, and a 121-frame prompt rendered from the Generate button in 38.1 s at that
 build (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB; §2.5 for the current one). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
@@ -337,6 +337,34 @@ What each change is, and what it costs somewhere else:
 
 All of it keeps the AMD lane's qualified numerics as they are by default: the fused attention is `Auto` only on `sm_*` devices, the depthwise kernels exist only in the CUDA plugin and
 return the tiled bytes, the loaders are bit-identical data movement, and the warm encoder never runs on a HIP runtime. The HIP plugin is not rebuilt for any of it (ABI 1.17 as before).
+
+### 2.6 Image to video on this cell: who runs it, what was measured, and the page's first-frame rule
+
+| Model | A job with a first frame runs on | Measured here (2026-11-03, 21:33 to 21:37, Studio API, one picture, one seed) |
+|---|---|---|
+| `ltx-2.5-22b-distilled` | the Python worker: the core's two-stage validator takes no frame, and the gateway's route decision (Z-411) sends a job that carries one to the worker, with the reason | 832x512, 65 frames, 55 s; first frame 38.1 dB PSNR against the picture scaled to the clip, a text-to-video control 9.9 dB; the clip moves on from the picture |
+| `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames, 79 s; first frame 35.3 dB |
+| `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | not run with a picture; the 22-frame text-only run took 143 s |
+
+The same measure on the AMD lane's receipt for LTX distilled on the worker (G4): SSIM 0.997, PSNR 32.5 dB. Not measured on this card: LTX at 512x832 and 121 frames with a
+picture (the owner's usual clip), a last frame, FL2VA with a picture. These are single clips, not a quality judgement, and the worker route is the supervised compatibility
+route, not the C++ engine: image to video is not qualified on this cell.
+
+The page used to hide this. Z-275 switched the First frame and Last frame slots off for every family on a native or hybrid route whose core validator refuses a frame, and the run
+then left the still out of the request, so an Animate on LTX was a text-to-video job (the first Studio session on this cell, 2026-11-04 07:46: two native text-to-video clips, no
+picture in either job). Z-275 was right until Z-411 made the gateway move such a job to the worker; the page was not updated afterwards. `routeLimits.ts` now has two answers where it had
+one: `routeMovesImagesToWorker` (the core refuses the frame and the route is not forced: the rack offers the slots, sends the picture and says the job then runs on the Python
+worker) and `routeFailsOnImages` (the same refusal on a route forced native with `ZETHUS_FORCE_ROUTE`, where nothing moves the job: the slots stay off, as before).
+`tools/ops/probe_route_limits.mjs` pins the claim to the gateway's own source (`ipc/routing.py`, `native_routes.json`) the way its other claims are pinned to the core's, with the
+mutants that break each pin.
+
+Without the page: `bin/i2v_now.py` (outside the repository, in the lane's scratch) sends the same request to a running Studio and prints the engine that ran it and how close the
+clip's first frame is to the picture. The C++ way to do this, first-frame conditioning for LTX in the core (the worker's encoder stages the picture's latent as it does for H3, the
+core conditions the first latent frame in both stages), is a plan item, not started.
+
+Prompt+ (the rewrite of a short prompt, with a picture when one is attached) needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.9 GB) and the tokenizer
+files, in a folder named `Qwen3_5_9B_Abliterated` under the checkpoint store (`encoders/` here), from the repo `DeepBeepMeep/Wan2.1`. Without them the worker answers
+`PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause.
 
 ## 3. How a job reaches the core on this cell
 

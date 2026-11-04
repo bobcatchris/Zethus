@@ -137,7 +137,9 @@ export const GUIDES_REFUSAL =
 export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "h3_fasth3_omni"]);
 
 /**
- * True when a first or last frame (`image_start` / `image_end`) would fail the job.
+ * True when the core's validator refuses a first or last frame (`image_start` / `image_end`) on this route. What
+ * then happens to the job is `routeFailsOnImages` (a forced native route: it fails) and `routeMovesImagesToWorker`
+ * (every other route: the gateway sends it to the Python worker, Z-411).
  *
  * This is the one refusal that depends on *which* core validator runs, not on the route alone. The two-stage
  * validator refuses both frames with the guides: `spec.image_start || spec.image_end || spec.mask ||
@@ -148,7 +150,7 @@ export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set(["h3_fl2va", "
  *
  * The rack's `END_FAMILIES` is about which pipeline reads a frame, which is a different question from which
  * route carries one: `ltx25_distilled` is on both lists and runs on the core, so a first or last frame there
- * was a job that died at the core after the queue wait (Z-275).
+ * was a job that died at the core after the queue wait (Z-275) until the gateway learned to move it (Z-411).
  *
  * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family
  * cannot know which validator the core will pick.
@@ -177,3 +179,40 @@ export function imagesRefusal(family?: string | null): string {
 
 /** The core's sentence for a refused frame, in the spelling every family but `ltx25_distilled` gets. */
 export const IMAGES_REFUSAL = imagesRefusal(null);
+
+/**
+ * True when a first or last frame ENDS the job: the core refuses it on this route and nothing moves the job off the core.
+ *
+ * `routeRefusesImages` is what the core's validator does with a frame. It is the whole answer only when nothing sits
+ * between the request and the core. Since Z-411 something does: the gateway's route decision reads what the request
+ * carries (`backend/app/engine/ipc/routing.py`, `job_inputs` and `_refused_input`) and answers "the Python worker runs
+ * it" for a job whose first or last frame the native route does not define, so a frame is a job that runs on the worker,
+ * not a job that dies at the core after the queue wait. The one route that skips that decision is a forced one
+ * (`ZETHUS_FORCE_ROUTE=native`, `route.forced`): there the core gets the job as it is and refuses it, so the rack keeps
+ * the slots off (Z-275's reason, which now holds for that route alone). Before this predicate the rack switched the
+ * slots off on every core route and the run left the picture out, so an image-to-video request on LTX ran as
+ * text-to-video without a word (the NVIDIA cell's first Studio session, 2026-11-04 07:46).
+ */
+export function routeFailsOnImages(
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
+  family?: string | null
+): boolean {
+  return routeRefusesImages(route, family) && route?.forced === true;
+}
+
+/**
+ * True when a first or last frame moves the job from the native core to the Python worker (Z-411): the core would
+ * refuse it on this route and the gateway, not being forced, sends the job to the worker with the reason. The rack
+ * offers the slots and says so; the run sends the picture.
+ */
+export function routeMovesImagesToWorker(
+  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
+  family?: string | null
+): boolean {
+  return routeRefusesImages(route, family) && route?.forced !== true;
+}
+
+/** What the rack says under its slots when a frame moves the job to the worker. */
+export const IMAGES_TO_WORKER_NOTE =
+  "A first or last frame sends this job to the Python worker: this checkpoint's native route takes none, so the job runs " +
+  "there, which is slower than a native clip and does not use the C++ engine.";

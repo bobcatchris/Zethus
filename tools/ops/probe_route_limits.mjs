@@ -56,7 +56,7 @@ const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
   routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, coreFixedSampling,
   cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
-  imagesRefusal, H3_VALIDATOR_FAMILIES,
+  imagesRefusal, H3_VALIDATOR_FAMILIES, routeFailsOnImages, routeMovesImagesToWorker, IMAGES_TO_WORKER_NOTE,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -201,9 +201,66 @@ check("the animate dispatch sends none either",
 check("no dispatch sends imageStartUrl unguarded",
   !/^\s+imageStartUrl: rackStart \?\? conditioning\.url,$/m.test(deckForGuides));
 check("the animate run follows the checkpoint it lands on, not the selected one",
-  /const runImagesRefused = routeRefusesImages\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
+  /const runImagesRefused = routeFailsOnImages\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
   /guideFrames: runGuidesRefused \? null : rack\.guideFrames/.test(deckForGuides) &&
   /guideFrames: runRack\.guideFrames/.test(deckForGuides));
+
+// -----------------------------------------------------------------------------------------------------------
+// Z-411 meets Z-275: a frame on a two-stage route is not a job that dies, it is a job the gateway sends to the worker.
+// The rack's claim ("the job then runs on the Python worker") is pinned to the gateway's own source, the way every other
+// claim here is pinned to the core's, so the day the gateway stops moving it the rack's slots have to go off again.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n# a frame moves the job to the worker (Z-411), unless the route is forced native");
+const routing = readSrc(path.join("backend", "app", "engine", "ipc", "routing.py"));
+const shipped = JSON.parse(readSrc(path.join("backend", "app", "engine", "ipc", "native_routes.json")));
+check("the gateway reads a first and last frame off the request",
+  /"image_start": bool\(job\.get\("image_b64"\) or job\.get\("image_path"\)\)/.test(routing) &&
+  /"image_end": bool\(job\.get\("image_end_b64"\) or job\.get\("image_end_path"\)\)/.test(routing));
+check("the two-stage kind checks both frames",
+  /"two_stage": \("cfg", "denoising_strength", "image_start", "image_end",/.test(routing));
+check("only the staged (H3) kind skips them",
+  /if name in \("image_start", "image_end"\) and staged_frames:\n\s+continue/.test(routing) &&
+  /staged_frames = kind == "h3_staged"/.test(routing));
+check("a refused input answers 'the supervised Python worker runs it', with the reason",
+  /if inputs:\n\s+refused = _refused_input\(entry, inputs\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
+const forcedAt = routing.indexOf('if forced == "native":');
+const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs)");
+check("a forced native route returns before that check, so the core gets the job as it is",
+  forcedAt > 0 && refusedAt > forcedAt && /forced=True/.test(routing.slice(forcedAt, refusedAt)));
+const ltxRoutes = shipped.routes.filter((r) => /^ltx/.test(r.family));
+check("every shipped LTX route declares the two-stage kind",
+  ltxRoutes.length > 0 && ltxRoutes.every((r) => r.accepts && r.accepts.kind === "two_stage"), show(ltxRoutes.map((r) => [r.family, r.accepts])));
+check("every shipped H3 route declares the staged kind (it takes the frames through their latents)",
+  shipped.routes.filter((r) => /^h3/.test(r.family)).every((r) => r.accepts && r.accepts.kind === "h3_staged"));
+
+check("a frame on the LTX core route moves the job to the worker",
+  routeMovesImagesToWorker({ mode: "hybrid" }, "ltx25_distilled") === true && routeMovesImagesToWorker({ mode: "native" }, "ltx25_uncensored") === true &&
+  routeFailsOnImages({ mode: "hybrid" }, "ltx25_distilled") === false && routeFailsOnImages({ mode: "native" }, "ltx25_uncensored") === false);
+check("a route forced native fails on it instead",
+  routeFailsOnImages({ mode: "native", forced: true }, "ltx25_distilled") === true && routeMovesImagesToWorker({ mode: "native", forced: true }, "ltx25_distilled") === false);
+check("the H3 core route takes it: nothing moves, nothing fails",
+  routeMovesImagesToWorker({ mode: "hybrid" }, "h3_fl2va") === false && routeFailsOnImages({ mode: "hybrid" }, "h3_fl2va") === false &&
+  routeMovesImagesToWorker({ mode: "hybrid" }, "h3_fasth3_omni") === false && routeFailsOnImages({ mode: "native", forced: true }, "h3_fasth3_omni") === false);
+check("a legacy route and an unpublished route are neither",
+  [{ mode: "legacy" }, { mode: "legacy", forced: true }, null, undefined].every((route) =>
+    routeMovesImagesToWorker(route, "ltx25_distilled") === false && routeFailsOnImages(route, "ltx25_distilled") === false));
+check("the two answers never both hold, and together they are the core's refusal",
+  [{ mode: "native" }, { mode: "hybrid" }, { mode: "native", forced: true }, { mode: "hybrid", forced: true }, { mode: "legacy" }, null].every((route) =>
+    ["ltx25_distilled", "ltx25_uncensored", "h3_fl2va", "h3_fasth3_omni", "wan22", ""].every((family) => {
+      const moves = routeMovesImagesToWorker(route, family);
+      const fails = routeFailsOnImages(route, family);
+      return !(moves && fails) && (moves || fails) === routeRefusesImages(route, family);
+    })));
+check("the rack's note says the job runs on the worker", IMAGES_TO_WORKER_NOTE.includes("Python worker") && IMAGES_TO_WORKER_NOTE.includes("slower"));
+check("the rack offers the slots on a route that moves the job, and shows the note only with a frame in a slot",
+  /const imagesRefused = routeFailsOnImages\(route, family\);/.test(rack) && /const imagesToWorker = routeMovesImagesToWorker\(route, family\);/.test(rack) &&
+  /\{imagesToWorker && takesEnd && \(effectiveStart !== null \|\| endUrl !== null\) && \(\n\s+<p className="deck-note" role="note" data-rack-images-worker>\n\s+\{IMAGES_TO_WORKER_NOTE\}/.test(rack));
+check("both pickers say in their tooltip that the job then runs on the worker",
+  (rack.match(/\+ workerTail/g) ?? []).length === 2 && /const workerTail = imagesToWorker \? " - the job then runs on the Python worker" : "";/.test(rack),
+  String((rack.match(/\+ workerTail/g) ?? []).length));
+check("the deck sends the frame unless the route would fail on it",
+  /const imagesRefused = routeFailsOnImages\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckForGuides) &&
+  !/routeRefusesImages/.test(deckForGuides));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

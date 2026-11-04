@@ -81,7 +81,7 @@ import {
   coreFixedSampling,
   routeRefusesCameraMove,
   routeRefusesGuides,
-  routeRefusesImages,
+  routeFailsOnImages,
 } from "@/lib/routeLimits";
 import {
   canEnhance,
@@ -322,9 +322,11 @@ export function InspectorDeck({
   // A control clip is refused by the core on every native or hybrid route (routeLimits.ts, ipc_engine.cpp:479/:538),
   // so the run drops the guide fields there - the same rule Z-177/178/180 applied to LoRAs, the camera move and the
   // sampling. A first or last frame is refused by the two-stage validator only (:476): the H3 validator conditions
-  // from both through their staged latents (:528/:531), so the end frame still travels on an H3 route (Z-275).
+  // from both through their staged latents (:528/:531). The frame is dropped only where the job would FAIL on it, a
+  // route forced native (Z-275); on any other route the gateway moves a job with a frame to the Python worker
+  // (Z-411) and the frame travels, so an image-to-video request is never quietly run as text-to-video.
   const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null);
-  const imagesRefused = routeRefusesImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
+  const imagesRefused = routeFailsOnImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const rackForRun = rack
     ? {
         ...rack,
@@ -718,8 +720,9 @@ export function InspectorDeck({
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
-    // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
-    // validator refuses images there is no first frame to send either, so the run is text-to-video (Z-275).
+    // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). Only on a route that
+    // would fail on the picture (forced native, Z-275) is there no first frame to send; everywhere else it goes,
+    // and the gateway runs the job where the route takes it (Z-411).
     const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
@@ -777,7 +780,7 @@ export function InspectorDeck({
     // the rack's refusals follow the checkpoint this run lands on too (Z-275): the deck's own `rackForRun` is
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
     const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null);
-    const runImagesRefused = routeRefusesImages(runModel?.route ?? null, runModel?.engine_family ?? null);
+    const runImagesRefused = routeFailsOnImages(runModel?.route ?? null, runModel?.engine_family ?? null);
     const runRack = rack
       ? {
           ...rack,
@@ -831,7 +834,7 @@ export function InspectorDeck({
       denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
-      // neither travels to a route whose validator refuses images (Z-275)
+      // neither travels to a route that would fail on it (forced native, Z-275); the gateway moves the rest (Z-411)
       ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
