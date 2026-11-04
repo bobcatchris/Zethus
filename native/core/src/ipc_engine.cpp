@@ -1465,7 +1465,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
   w.end_object();
   w.key("timing").begin_object();
-  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
+  // IPC 1.4: the core's own text stage is prestage (everything before the first denoise step) though the pipeline's clock, total_ms below, does not hold it.
+  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms() + (core_text ? core_text_facts.seconds * 1000.0 : 0.0), 1000.0)));
   w.key("denoise_ms").raw(json_number(rounded(t.denoise_ms, 1000.0)));
   w.key("vae_decode_ms").raw(json_number(rounded(t.vae_decode_ms, 1000.0)));
   w.key("audio_vae_ms").raw(json_number(rounded(t.audio_vocoder_ms, 1000.0)));
@@ -1478,6 +1479,9 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   w.end_array();
   w.key("phase_ms").begin_object();
+  // IPC 1.4: the core's own Gemma 4 stage ran before the pipeline, so end_to_end (the pipeline's clock) does not hold it; "text_encode" below is the pipeline's
+  // own conditioning stage (the staged states through the projection and the connector), which both routes run. Its seconds, so the phases add up for a reader.
+  if (core_text) w.key("core_text").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
   w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
   w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
   w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));

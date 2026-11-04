@@ -431,11 +431,18 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                   and ref.get("ids_count") == st.get("encoder_tokens"),
                   f"gateway {str(stg.get('token_ids_sha256'))[:12]}, core {str(st.get('token_ids_sha256'))[:12]}, log {str(logged.get('ids_sha256'))[:12]}, "
                   f"reference {str(ref.get('ids_sha256'))[:12]} ({ref.get('ids_count')} ids)")
-            v.add(5, f"{job['id']}: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's whole time inside the job's pre-stage and the phase",
+            v.add(5, f"{job['id']}: the core's stopwatch saw an encode: weights read and uploaded, layers run, the stage's total holding both",
                   float(st.get("encoder_ms") or 0) > 300.0 and float(st.get("encoder_load_ms") or 0) > 100.0 and float(st.get("encoder_run_ms") or 0) > 0.0
-                  and float(st.get("encoder_ms") or 0) >= float(st.get("encoder_load_ms") or 0) + float(st.get("encoder_run_ms") or 0)
-                  and float(dig(res, "phase_ms.text_encode") or 0) >= float(st.get("encoder_ms") or 0),
-                  json.dumps({k: st.get(k) for k in ("encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms")}) + f", phase text_encode {dig(res, 'phase_ms.text_encode')}")
+                  and float(st.get("encoder_ms") or 0) >= float(st.get("encoder_load_ms") or 0) + float(st.get("encoder_run_ms") or 0),
+                  json.dumps({k: st.get(k) for k in ("encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms")}))
+            # The pipeline's own clock (phase_ms.end_to_end) starts after the core's text stage, and phase_ms.text_encode is the pipeline's conditioning stage (the staged states
+            # through the projection and the connector), which a staged job runs too: the stage has its own entry, and the reported prestage holds it.
+            core_ms, stage_ms = float(dig(res, "phase_ms.core_text") or -1.0), float(st.get("encoder_ms") or 0.0)
+            prestage_parts = core_ms + float(dig(res, "phase_ms.cold_load") or 0.0) + float(dig(res, "phase_ms.text_encode") or 0.0)
+            v.add(5, f"{job['id']}: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+                  abs(core_ms - stage_ms) <= 0.5 and abs(float(dig(res, "timing.prestage_ms") or 0.0) - prestage_parts) <= 1.0
+                  and float(job.get("wall_s") or 0.0) * 1000.0 >= float(dig(res, "phase_ms.end_to_end") or 0.0) + core_ms,
+                  f"core_text {core_ms}, encoder_ms {stage_ms}, prestage {dig(res, 'timing.prestage_ms')} vs {prestage_parts:.1f}, wall {job.get('wall_s')} s vs end_to_end {dig(res, 'phase_ms.end_to_end')} + stage")
             v.add(5, f"{job['id']}: the gateway tokenised the prompt itself (no worker encode ran)",
                   "tokenize_ms" in (dig(res, "prestage_breakdown.phases_ms") or {}) and "encode_ms" not in (dig(res, "prestage_breakdown.phases_ms") or {}),
                   json.dumps(dig(res, "prestage_breakdown.phases_ms"))[:160])
@@ -765,7 +772,7 @@ def synthetic(tmp: Path, text_route: str = "worker") -> tuple[dict, dict, dict, 
                                     "encoder_load_ms": 930.0, "encoder_run_ms": 250.0, "hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
                    "staging": {"family": "ltx25_distilled", "text_stage": "core_gemma4", "prompt": "p", "tokens": 30, "token_ids_sha256": ids_sha},
                    "prestage_breakdown": {"phases_ms": {"tokenize_ms": 650.0, "flush_ms": 95.0}, "subshares_ms": {}},
-                   "timing": {"prestage_ms": 2700.0, "denoise_ms": 24000.0}, "phase_ms": {"cold_load": 1200.0, "text_encode": 1570.0}}
+                   "timing": {"prestage_ms": 4220.0, "denoise_ms": 24000.0}, "phase_ms": {"core_text": 1450.0, "cold_load": 1200.0, "text_encode": 1570.0, "end_to_end": 36000.0}}
                    if core_text else
                    {"staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 30, "all_finite": True}},
                     "staging": {"text_hidden_states": {"sha256": text_sha[wl]}, "text_cache": {"hit": hit, "key": "k1"}},
@@ -1230,8 +1237,14 @@ def self_test() -> int:
         def mut_core_stub_encode(l, r, s):
             res_of(l, "c1")["staged_text"].update({"encoder_ms": 12.0, "encoder_load_ms": 1.0, "encoder_run_ms": 1.0})
 
-        def mut_core_phase_shorter_than_stage(l, r, s):
-            res_of(l, "c1")["phase_ms"]["text_encode"] = 900.0
+        def mut_core_phase_is_not_the_stage(l, r, s):
+            res_of(l, "c1")["phase_ms"]["core_text"] = 300.0
+
+        def mut_core_prestage_without_the_stage(l, r, s):
+            res_of(l, "c1")["timing"]["prestage_ms"] = 2770.0
+
+        def mut_core_wall_too_short(l, r, s):
+            job(l, "c1")["wall_s"] = 30.0          # the pipeline's own clock says 36 s, and the stage came before it
 
         def mut_core_worker_encoded(l, r, s):
             res_of(l, "c1")["prestage_breakdown"]["phases_ms"]["encode_ms"] = 9000.0
@@ -1268,7 +1281,9 @@ def self_test() -> int:
             ("a job with no core_text line in the core's log", mut_core_no_text_line, "states are finite, and the rows"),
             ("a token count the gateway and the core disagree on", mut_core_token_count, "states are finite, and the rows"),
             ("a text stage the stopwatch did not see (12 ms)", mut_core_stub_encode, "stopwatch saw an encode"),
-            ("a text_encode phase shorter than the stage inside it", mut_core_phase_shorter_than_stage, "stopwatch saw an encode"),
+            ("a core_text phase that is not the stage's own time", mut_core_phase_is_not_the_stage, "receipt's phases hold the stage"),
+            ("a prestage that leaves the stage out", mut_core_prestage_without_the_stage, "receipt's phases hold the stage"),
+            ("a job whose wall is shorter than its pipeline and the stage before it", mut_core_wall_too_short, "receipt's phases hold the stage"),
             ("an encode the worker's pre-stage made", mut_core_worker_encoded, "tokenised the prompt itself"),
             ("an entry the route left in the text cache", mut_core_cache_entry_made, "left it empty"),
             ("a session that did not empty the text cache first", mut_core_cache_not_emptied, "left it empty"),
