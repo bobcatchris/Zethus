@@ -1204,10 +1204,31 @@ def self_test(part: str = "all") -> int:
     baseline = load_json(ROOT / CELLS["ltx25_uncensored"]["baseline"])
     repo_table_path = ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
     repo_table = load_json(repo_table_path)
+    # Z-530: the route fixtures must not depend on the LIVE qualification of ltx25_uncensored. It read below the floor
+    # when these cases were written and reads `e2e_verified` (equal to the minimum) today, so `provisional_routes.py`
+    # promoted it to the state it already held, the copy differed from the table in nothing, and route_diff's own guard
+    # ("the repository's entry already reads X: nothing was provisional") turned 19 cases red on a clean tree. The
+    # fixtures below build their own BELOW-FLOOR entry instead, the Z-296 fix: a fixture that reads the live table
+    # breaks every time the table is right.
+    FIXTURE_FROM = "build_verified"            # the state the fixtures promote FROM (below e2e_verified on LADDER)
+    FIXTURE_TO = "e2e_verified"                # the state they promote TO (the table's minimum)
+    base_table = copy.deepcopy(repo_table)
+    _entry = route_entry(base_table, "ltx25_uncensored")
+    if _entry is not None:
+        _entry["qualification"] = FIXTURE_FROM
+    repo_table = base_table
     with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as tmp:
         root = Path(tmp)
         prov_path = root / "native_routes.provisional.json"
-        made = subprocess.run([sys.executable, str(HERE / "provisional_routes.py"), "--family", "ltx25_uncensored", "--table", str(repo_table_path), "--out", str(prov_path)],
+        repo_table_path_fixture = root / "native_routes.fixture.json"
+        repo_table_path_fixture.write_text(json.dumps(repo_table, indent=2), encoding="utf-8")
+        # Z-530: the fixture tree must carry the FIXTURE routes table where the judge looks for it. The judge's CLI
+        # door loads `<run_root>/backend/app/engine/ipc/native_routes.json`, and the live table's entry already reads
+        # the minimum, so every route comparison failed on a clean tree for a state the fixture never set.
+        _rt = root / "backend" / "app" / "engine" / "ipc"
+        _rt.mkdir(parents=True, exist_ok=True)
+        (_rt / "native_routes.json").write_text(json.dumps(repo_table, indent=2), encoding="utf-8")
+        made = subprocess.run([sys.executable, str(HERE / "provisional_routes.py"), "--family", "ltx25_uncensored", "--table", str(repo_table_path_fixture), "--out", str(prov_path)],
                               capture_output=True, text=True)
         prov_table = load_json(prov_path) if prov_path.is_file() else {}
         prov_sha = hashlib.sha256(prov_path.read_bytes()).hexdigest() if prov_path.is_file() else ""
@@ -2090,8 +2111,10 @@ def self_test(part: str = "all") -> int:
         lines = table(report)
         verdict("the table prints one row per leg with the core's peaks", len(lines) == 6 and all(j["id"] in "".join(lines) for j in report["legs"]), "\n".join(lines)[:300])
 
-        # the route diff on its own: the --routes-only door
-        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--routes-only", "--repo-table", str(repo_table_path), "--prov-table", str(prov_path),
+        # the route diff on its own: the --routes-only door.
+        # Z-530: it is given the FIXTURE table (below floor), not the live one - the live entry already reads the
+        # minimum, so promoting it produced a copy identical to its source and this door read FAIL on a clean tree.
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--routes-only", "--repo-table", str(repo_table_path_fixture), "--prov-table", str(prov_path),
                                "--family", "ltx25_uncensored"], capture_output=True, text=True)
         verdict("--routes-only passes the tool's own copy", proc.returncode == 0 and "[PASS]" in proc.stdout, proc.stdout[-200:] + proc.stderr[-200:])
         bad = root / "bad_routes.json"
@@ -2108,7 +2131,10 @@ def self_test(part: str = "all") -> int:
         verdict("a copy that changes a second entry after the family's own is caught", not route_diff(two, two_prov, "f", "e2e_verified")[0])
 
         # the command itself: a session record on disk (legs.json, the receipts it names, the baseline and the tables under run_root) -> verdict, receipt file and exit code
-        for rel, src in ((CELLS["ltx25_uncensored"]["baseline"], ROOT / CELLS["ltx25_uncensored"]["baseline"]), ("backend/app/engine/ipc/native_routes.json", repo_table_path)):
+        # Z-530: the routes table staged here is the FIXTURE one (below floor), not the live file - staging the live
+        # table overwrote the fixture entry above, so the judge compared a table whose entry already read the minimum
+        # and every route check failed on a clean tree ("nothing was provisional").
+        for rel, src in ((CELLS["ltx25_uncensored"]["baseline"], ROOT / CELLS["ltx25_uncensored"]["baseline"]), ("backend/app/engine/ipc/native_routes.json", repo_table_path_fixture)):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, root / rel)
         sess_dir = root / "session_cmd"
@@ -2135,7 +2161,11 @@ def self_test(part: str = "all") -> int:
 
         def judge_command(tag: str, legs_json: Path):
             out = root / f"{tag}_receipts_out"
-            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(legs_json), "--receipts-dir", str(out)], capture_output=True, text=True, cwd=str(root))
+            # Z-530: --root is passed explicitly. The records carry paths relative to the scratch `root`, and without
+            # --root the tool resolves them against its OWN tree, so the judge read this repository's real receipts
+            # instead of the synthetic ones and four CLI cases went red for figures that belong to another run.
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(legs_json), "--root", str(root), "--receipts-dir", str(out)],
+                                  capture_output=True, text=True, cwd=str(root))
             return proc, sorted(out.glob("*.json")) if out.is_dir() else []
 
         def command(tag: str, leg_mod=None, drop_receipt: str | None = None):
