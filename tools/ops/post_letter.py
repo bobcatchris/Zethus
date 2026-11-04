@@ -77,6 +77,22 @@ def check_control_bytes(text: str, context: str) -> str | None:
     return None
 
 
+def foreign_tail_of(original_bytes: bytes, head_bytes: bytes) -> bytes:
+    """Z-545: what another lane left in the working file beyond HEAD, and nothing of HEAD's own. The first version took
+    `original_bytes[len(head_bytes.rstrip(b"\n")):]`, which starts with HEAD's own final newline, so the file written back
+    (`mine_bytes + tail`) gained one blank line per post and `git status` never read clean again (3 stray lines at 05:02,
+    13 trailing newlines against HEAD's one at 05:22). Whitespace alone is not another lane's letter: it is dropped, so a
+    file already padded by that defect is healed by the next post instead of carried forward."""
+    stripped = head_bytes.rstrip(b"\n")
+    if original_bytes.startswith(head_bytes):
+        tail = original_bytes[len(head_bytes):]
+    elif original_bytes.startswith(stripped):
+        tail = original_bytes[len(stripped):].removeprefix(b"\n")
+    else:
+        tail = b""
+    return tail if tail.strip() else b""
+
+
 def compose(from_who: str, to: str, subject: str, body: str, stamp: str) -> str:
     return f"\n---\n\n### [{from_who} -> {to}] {subject} ({stamp})\n\n{body.strip()}\n"
 
@@ -248,7 +264,7 @@ def main() -> int:
     # appended and not committed. My first version wrote HEAD + letter alone, which silently deleted another lane's
     # uncommitted letter - the exact harm this change exists to prevent, and the probe caught it (foreign_still_in_tree
     # False) before it could run against the real mailbox.
-    foreign_tail = original_bytes[len(head_bytes.rstrip(b"\n")):] if original_bytes.startswith(head_bytes.rstrip(b"\n")) else b""
+    foreign_tail = foreign_tail_of(original_bytes, head_bytes)
     MAILBOX.write_bytes(mine_bytes + foreign_tail)
     digest = hashlib.sha256(letter.encode("utf-8")).hexdigest()
 

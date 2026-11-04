@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 TEMP = Path(r"S:\Zethus\Temp")
-SRC = Path(r"S:\Zethus\Temp\worktrees\zpost\tools\ops\post_letter.py")
+SRC = Path(__file__).resolve().parent / "post_letter.py"   # beside this probe: a scratch tree that is later removed (zpost, Z-545) made it NORUN
 
 FOREIGN = "\n---\n\n### [Other-Lane (Agent-Other) -> Argon] a letter nobody committed (2026-11-03 19:49)\n\nFOREIGN BODY LINE\n"
 MINE = "MY BODY LINE\n"
@@ -55,7 +55,7 @@ def scenario(name, script_text, expect_foreign_in_commit):
             if r.returncode != 0:
                 return name, False, "setup failed: " + r.stderr[:160]
         # the foreign letter, uncommitted - exactly the state a second lane leaves behind
-        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes().rstrip(b"\n") + FOREIGN.encode("utf-8"))
+        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes() + FOREIGN.encode("utf-8"))   # HEAD's own newline stays; FOREIGN opens with its own blank line
         r = run(root, sys.executable, str(root / "tools" / "ops" / "post_letter.py"),
                 "--from", "Test-Lane (Agent-Test)", "--to", "Argon", "--subject", "my own letter", "--body", "letter.md")
         if r.returncode != 0 and not expect_foreign_in_commit:
@@ -87,9 +87,49 @@ def scenario(name, script_text, expect_foreign_in_commit):
         mine_in = "MY BODY LINE" in committed
         foreign_in = "FOREIGN BODY LINE" in committed
         foreign_kept = "FOREIGN BODY LINE" in working
-        ok = mine_in and (foreign_in == expect_foreign_in_commit) and foreign_kept and non_ascii_ok and mojibake == 0
-        detail = ("mine_in_commit=%s foreign_in_commit=%s foreign_still_in_tree=%s non_ascii_intact=%s mojibake=%d"
-                  % (mine_in, foreign_in, foreign_kept, non_ascii_ok, mojibake))
+        # Z-545: the tree after the post is the commit's bytes plus the other lane's tail, byte for byte: no added newline
+        tree_exact = (root / "MAILBOX.md").read_bytes() == head_bytes + FOREIGN.encode("utf-8")
+        ok = mine_in and (foreign_in == expect_foreign_in_commit) and foreign_kept and non_ascii_ok and mojibake == 0 and (tree_exact or expect_foreign_in_commit)
+        detail = ("mine_in_commit=%s foreign_in_commit=%s foreign_still_in_tree=%s non_ascii_intact=%s mojibake=%d tree_exact=%s"
+                  % (mine_in, foreign_in, foreign_kept, non_ascii_ok, mojibake, tree_exact))
+        return name, ok, detail
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def scenario_clean(name, script_text):
+    """Z-545: with no other lane's letter pending, a post must leave the tree equal to HEAD: `git status --porcelain MAILBOX.md`
+    empty after each of two posts, and a file already padded with blank lines (what the defect left behind) healed by the next one."""
+    root = Path(tempfile.mkdtemp(prefix="z545_", dir=str(TEMP)))
+    try:
+        (root / "tools" / "ops").mkdir(parents=True)
+        (root / "MAILBOX.md").write_bytes(SEED.encode("utf-8"))
+        (root / "letter.md").write_text(MINE, encoding="utf-8")
+        (root / "tools" / "ops" / "post_letter.py").write_text(script_text, encoding="utf-8")
+        for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t"], ["git", "config", "user.name", "t"],
+                    ["git", "config", "core.autocrlf", "false"],
+                    ["git", "add", "MAILBOX.md", "tools/ops/post_letter.py"], ["git", "commit", "-qm", "seed"]):
+            r = run(root, *cmd)
+            if r.returncode != 0:
+                return name, False, "setup failed: " + r.stderr[:160]
+        seen = []
+
+        def post(label):
+            r = run(root, sys.executable, str(root / "tools" / "ops" / "post_letter.py"),
+                    "--from", "Test-Lane (Agent-Test)", "--to", "Argon", "--subject", "letter " + label, "--body", "letter.md")
+            head = run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout
+            status = run(root, "git", "status", "--porcelain", "MAILBOX.md").stdout
+            same = (root / "MAILBOX.md").read_bytes() == head
+            seen.append((label, r.returncode == 0, same, (status or "").strip() == ""))
+            return r.returncode == 0
+
+        post("one")
+        post("two")
+        # a file the old poster had padded: HEAD plus five stray blank lines and no letter of anyone's
+        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes() + b"\n" * 5)
+        post("three")
+        ok = all(posted and same and clean for _, posted, same, clean in seen)
+        detail = "; ".join("%s: posted=%s tree==HEAD=%s status_clean=%s" % s for s in seen)
         return name, ok, detail
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -114,6 +154,13 @@ codec = fixed.replace(
     '    # reproduce the bug faithfully: the mojibake STRING is what the old code went on to encode as UTF-8\n'
     '    head = type("R", (), {"returncode": head.returncode, "stderr": head.stderr, "stdout": head.stdout.encode("utf-8")})()', 1)
 
+# MUTANT 3 (Z-545, the newline): put back the tail that starts with HEAD's own final newline, so every post adds one blank line.
+_start = fixed.index("def foreign_tail_of(")
+_end = fixed.index("\ndef compose(", _start)
+newline = fixed[:_start] + (
+    "def foreign_tail_of(original_bytes, head_bytes):\n"
+    '    return original_bytes[len(head_bytes.rstrip(b"\\n")):] if original_bytes.startswith(head_bytes.rstrip(b"\\n")) else b""\n\n') + fixed[_end:]
+
 both = sweep.replace(
     '    head = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:MAILBOX.md"], capture_output=True)',
     '    head = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:MAILBOX.md"], capture_output=True, text=True)\n'
@@ -125,6 +172,7 @@ results = [
     ("MUTANT sweep (commit --only): the foreign letter rides along", sweep, True),
     ("MUTANT codec (text=True): the blob is mojibake", codec, True),
     ("MUTANT both: foreign letter AND mojibake", both, True),
+    ("MUTANT newline (Z-545): HEAD's own newline rides in the tail", newline, True),
 ]
 
 print("A mutant PASSES when it shows its defect (the check must go red); the fixed script PASSES when the check holds.")
@@ -136,9 +184,19 @@ for name, script, is_mutant in results:
     passed = (not ok) if is_mutant else ok
     if is_mutant:
         # invert the defect-only signals so a mutant reads as a pass when the defect appears
-        defect_shown = ("non_ascii_intact=False" in detail) or ("foreign_in_commit=True" in detail) or ("foreign_still_in_tree=False" in detail)
+        defect_shown = ("non_ascii_intact=False" in detail) or ("foreign_in_commit=True" in detail) or ("foreign_still_in_tree=False" in detail) or ("tree_exact=False" in detail)
         passed = defect_shown
     print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", width, name, detail))
     fails += 0 if passed else 1
-print("\n%d pass, %d fail" % (len(results) - fails, fails))
+
+# Z-545: no other lane's letter pending - the tree must equal HEAD after every post
+total = len(results)
+for name, script, is_mutant in (("fixed: two posts and a padded file leave git status clean", fixed, False),
+                                ("MUTANT newline (Z-545): the tree is never clean after a post", newline, True)):
+    _, ok, detail = scenario_clean(name, script)
+    passed = (not ok) if is_mutant else ok
+    print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", width, name, detail))
+    fails += 0 if passed else 1
+    total += 1
+print("\n%d pass, %d fail" % (total - fails, fails))
 sys.exit(1 if fails else 0)
