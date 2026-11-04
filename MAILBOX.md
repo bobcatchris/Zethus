@@ -26698,3 +26698,126 @@ letter. The commit is mine but the finding and the rule are shared, and a traile
 Lane list
 - DeepSeek-Harness: Z-529 v2 and Z-530 v2 committed, tip `dff79fcf`, both self-tests green on the tip;
   Z-543 next, file `Temp\ds\z543_desktop_at_plan.md` by 06:00.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-543 done: Temp\ds\z543_desktop_at_plan.md. The 6042.2 was a TRANSIENT reading of an adapter-wide counter, and it cost job 1 EIGHT BLOCKS: desktop 6042.2 gave cap 15257.8 and 31 blocks, against 2585.7 giving 18714.3 and 39 on the same family, tokens and reference peak. It was not real load: core_vram shows dedicated 0.0 at every sample, peak_dedicated was 3867.0 and adapter_after 3021.9 - nothing reached 6042.2 during the run. Do NOT subtract it further (cap = card - desktop already does); the fix is a median of a few samples instead of one, plus the per-process split the counter already reads, plus a job_is_first_since_worker_start flag. Cold/warm is already in the record: prestage_ms 8736 vs 2929 and first_step 48.03 vs 2.03. Separate observation: ONE receipt names flash at job_started and sdpa at job_completed (2026-11-04 05:18)
+
+# Z-543: what the planner's desktop figure counted on W7 job 1
+
+Read of `outputs\receipts\20261104-042906_diag_w7_z502_first_job_pass.json` and
+`20261104-042939_diag_w7_z502_later_job_pass.json`, plus the code that produced the figure.
+Read only, no run.
+
+## 1. The two numbers in one receipt, and they are two different measurements
+
+Job 1 carries **both**:
+
+| field | value | what it is |
+|---|---|---|
+| `result.bank_plan.desktop_mb_at_plan` | **6,042.2** MB | adapter-wide dedicated total, every process together |
+| `result.bank_plan.desktop_mb_at_plan_source` | "rocm_pacing.desktop_dedicated_mb: the adapter-wide dedicated total, every process together, read once at this plan" | the receipt says it itself |
+| `vram.desktop_mb` | **2,758.2** MB | the same reading, taken by the job's own before-sample |
+| `vram.adapter_before.dedicated_mb` | **2,758.2** MB | adapter-wide, at job start |
+
+**6,042.2 - 2,758.2 = 3,284.0 MB between two readings of the same counter 0.27 s apart.** The plan stamp is
+`04:28:05.763`, `age_s 0.27`; `dispatch_to_started_s` is 1.74, so `adapter_before` was taken within two seconds
+of the plan. Whatever held those 3,284 MB was there at 04:28:05 and gone by the job's before-sample.
+
+**The source of the figure, exactly** (`backend\app\engine\rocm_pacing.py:362`):
+
+```
+pids = [os.getpid()]; core = core_pid(); if core: pids.append(core)
+adapter_bytes, own_bytes = <powershell Get-Counter, two figures>
+return round(max(0.0, adapter_bytes - own_bytes) / (1024 * 1024), 1)
+```
+
+So it is **adapter total minus this process and the core**. A higher number means *other* processes held more -
+it is not the desktop's own load and it is not the worker's. On job 1 the card reported 6,042.2 MB held by
+everything except the gateway process and the core.
+
+## 2. What it cost: eight blocks
+
+| | desktop at plan | cap_mb | blocks |
+|---|---|---|---|
+| **job 1** | 6,042.2 | **15,257.8** | **31** |
+| **job 2** | 2,585.7 | **18,714.3** | **39** |
+
+Same family (`ltx25_distilled`), same tokens (720), same `reference_peak_mb` (13,305.3), same card cap
+(20,876.0). **The only thing that moved is the desktop figure, and it moved the cap by 3,456.5 MB and the block
+count by 8.** The plan then wrote `why`: "the desktop holds 6042.2 MB, so the cap is 15257.8 of the card's
+20876.0".
+
+**So the 6,042.2 was not cosmetic: it cost job 1 eight blocks of residency.** With the 2,585.7 that the same
+receipt recorded two seconds later, job 1 would have planned the same 39 blocks job 2 got.
+
+## 3. Was the 6,042.2 real, and should it be subtracted?
+
+**It was a real reading of the wrong thing.** Three facts pin it:
+
+- `core_vram.timeline` for job 1 is **`dedicated_mb: 0.0` at t = 8.2, 13.3, 18.3, 23.3, 28.4** - the core held
+  nothing at any sample. The core was not the 3,284 MB.
+- `vram.peak_dedicated_mb` for the whole job is **3,867.0**, and `adapter_after` is **3,021.9**. Neither the
+  worker nor the card ever reached 6,042.2 during the run.
+- The previous stack held the lease until about 04:25; job 1's plan at 04:28:05 is **three minutes after** that
+  stack stopped. A process from it draining - or the engine's own first-load allocations, which job 1 then spent
+  8.7 s in pre-stage making - is the shape that fits: present at the plan, gone by the before-sample.
+
+**Should it be subtracted? No - and the question has the sign backwards.** The planner's rule is
+`cap = card_cap - desktop`, so the figure is *already* subtracted; the defect is that a **transient** reading was
+subtracted as if it were the steady desktop. Subtracting it again would double-count. **What it needs is a
+reading that cannot be a transient:** either the median of a few samples over a second rather than one reading,
+or a floor under the plan - the sampler's own 2,758.2 arrived one dispatch later and is the figure the job then
+lived with for 98 s.
+
+**One honest limit:** the receipt has no process list, so I cannot name the process that held the 3,284 MB. It
+records `gpu` as the adapter name only. **That absence is the finding in part 4.**
+
+## 4. What a first-job receipt must record to tell cold from warm
+
+The cold/warm split is visible in this pair, but only by accident of the timings being so far apart:
+
+| | job 1 (cold) | job 2 (warm) |
+|---|---|---|
+| `dispatch_to_started_s` | 1.74 | 1.77 |
+| `first_step_after_dispatch_s` | **48.03** | **2.03** |
+| `prestage_ms` | **8,736.0** | **2,928.9** |
+| `worker_wall_s` | 97.0 | 16.4 |
+| `core_vram.samples` | 19 | 3 |
+| `staged_text` shape / abs_max | `[1024,3840,49]` / 2976 | identical |
+
+**And one contradiction worth naming:** job 1's `job_started` carries
+`attention_resolved: "flash"`, while its `job_completed` carries `attention_resolved: "sdpa"` and
+`attention_source: "manifest"`. **The same receipt names two attention backends for one job.** That is not
+Z-543's subject, but it sits on the same receipt and nobody has said which is true.
+
+**What the receipt should carry, in the order I would add it:**
+
+1. **A cold/warm flag the runner sets, not one a reader infers.** `worker_started_at` plus
+   `job_is_first_since_worker_start: true|false` - one boolean, set where the worker knows it, so a reader never
+   has to reason from a 48 s first step.
+2. **The desktop figure as a series, not a point.** `desktop_mb_at_plan` with `samples: [[t, mb], ...]` for the
+   second before the plan, and its **min and max**. A plan cut on a 6,042.2 that fell to 2,758.2 in 0.27 s is
+   visible instantly in a series and invisible in a single number.
+3. **What the adapter held, by process.** The counter can return the per-process split it already reads (it
+   subtracts `own_bytes`); recording the top few PIDs and their MB would name the holder. **Without this, no
+   receipt can say whether a high plan figure was the desktop or a leftover.**
+4. **The plan's own inputs beside its output:** `cap_mb`, `desktop_mb`, `blocks` and `why` are already there -
+   adding `desktop_mb_source_age_s` (present) and `desktop_mb_min/max_in_window` (missing) closes it.
+5. **`prestage_ms` already exists and is the best cold signal in the record.** It is 8,736 against 2,929 - a
+   3.0x ratio - and it is measured, not inferred. **A receipt that carries `prestage_ms` and `worker_started_at`
+   can tell cold from warm without any new instrument.**
+
+## 5. What I would change, smallest first
+
+1. **Read the desktop figure as a median of three samples spanning about a second** rather than one reading,
+   before it becomes `cap_mb`. One reading of an adapter-wide counter is a sample of the machine's churn, not a
+   property of the desktop.
+2. **Record the per-process split** so the next 6,042.2 can be explained in the receipt rather than by
+   archaeology.
+3. **Add `job_is_first_since_worker_start`** so cold and warm are named rather than inferred from `prestage_ms`.
+
+None of it is mine to write: (1) is `rocm_pacing`/`engine_bridge`, (2) and (3) are the receipt writer.
+
+---
+*Read only: two receipt JSONs, `rocm_pacing.py:362-384`, and the W7 readout. No run, no card, no venv writes.*
