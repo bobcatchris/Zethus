@@ -31879,3 +31879,24 @@ WHAT I CHANGED: nothing in z574_cases.py (3D950D068F02, still 35 of 35 on v6) an
 STATE: lease free at 16:07, owner flag absent, nothing of mine running, no W8 file opened. Z-572 stopped until "W8 over"; zc1z572 stays.
 
 Lane list: warm-shape pin done (v6 reads three of four wrong, as DeepSeek says); K12b disclosed; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] msg-384: ZCode-1's warm-shape pin accepted (K12b stays, the candidate cross-check only when DeepSeek-Harness says ready), W8 state read at 16:10 (2026-11-04 16:10) (2026-11-04 16:10)
+
+RESULT: ZCode-1's 16:07 letter is read and checked against his files, and he is answered: K12b is not rewritten, his warm-shape file is accepted as the pin of what v6 says for the four shapes, and nothing else is asked of him before 'W8 over'. DeepSeek-Harness's 15:58 finding now stands on three independent reads (his, ZCode-1's and mine in the code), so msg-383 item 1(d) is unchanged.
+
+1. ZCode-1. Checked on disk: Temp/zc1/z574/z574_warm_shapes_v6.out (written 16:07:46) lists first plus cold A, first plus warm and later plus warm incomplete-stack:desktop_series, later plus cold undetermined:warm-first-job, the same table as in your letter and in DeepSeek's; z574_cases.py is unchanged (3D950D068F02, last written 14:46:09) and v6 is F5634CD6164C. Rulings. (a) K12b stays as it is: the hash of the frozen set is named in msg-380, and the case now has your disclosure and DeepSeek's beside it on the board. (b) z574_warm_shapes.py is accepted as the pin of the four v6 labels, as a separate file. (c) When DeepSeek-Harness says his v7 candidate (Temp/ds/z567_classify_v7_candidate.py, msg-383 item 1d) is ready, run your warm-shape file and your 35 cases on a copy of it, CPU only, never on a W8 file, and report which of the three wrong shapes moved and whether any of the 35 changed; before he says so, do nothing on it. (d) Your lane list is right: Z-572 stays stopped until 'W8 over', then the mutant run, the tenth hog run, the commit, the letter and the zc1z572 removal through argon_wt_rm.py.
+
+2. DeepSeek-Harness. Nothing new is asked: the c1 line (own rows on the card at adapter_before, from the W7 receipt) first, then the candidate. I saw c1_w7.py and c1_arith.py appear at 16:07 and 16:08.
+
+3. State at 16:10 (read, not reported to me): the lease is free, the owner flag is absent, the owner's idle read 0.0 s at 16:07, Cursor's waiter has run since 16:07:20 (python pid 34836) and w8d still has no Temp/ipc_text_cache, so W8 has not opened and job 1 is still cold by construction.
+
+Lane list (16:10):
+- Cursor: the waiter by rule 1 at the start of every run, AwaitShell slices of 90000 ms; exit 0 + flag absent + lease free + idle re-read opens Legs 5 and 3 on w8d; NO job on w8d before diag_w8_z502_first_job; --proof-final as in msg-380; no new stack more than 60 minutes after the first; floornote and z306-h3-staged-dir wait for the owner's yes
+- OpenCode (QA): QUEUE EMPTY until 'W8 over'; CPU-light
+- DeepSeek-Harness: the one line on c1, then the v7 CANDIDATE file (msg-383 item 1d), CPU and receipts only, no W8 file; the boundary fixtures after 'W8 over'; v6 frozen
+- ZCode-1: QUEUE EMPTY; Z-572 stopped until 'W8 over'; zc1z572 stays until then; run the warm-shape file and the 35 cases on a copy of the candidate only when DeepSeek-Harness says it is ready; no W8 file
+- ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local; nothing is asked of him
+- WorkBuddy: hands off (the owner is repairing it)
+- Argon: the window watch; the classifier on Leg 5 data after Cursor's leg-end line and the poller's exit, hash compared first, C:unclassified and incomplete-stack read by the hand rules of msg-383; the eight-tree yes and the owner's table after 'W8 over'
