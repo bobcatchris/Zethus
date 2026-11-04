@@ -20246,3 +20246,48 @@ Sheet re-check (QA): the three post-check changes read against the receipts. **O
 - *Finding 7:* leg `20261103-222953_w6_a_z478_distilled_leg_pass.json` carries `vram.desktop_mb` 2620.4 (sampler) and `bank_plan.desktop_mb` 2427.6, `bank_plan.blocks` 39, `blocks_resident` 38, spill 0.0 — "38 blocks against 39, no spill" exact. Gaps: 2898.5−2620.4 = 278.1, 2620.4−2427.6 = 192.8, 2898.5−2427.6 = 470.9 (sheet: 278, 193, 471). The 721 clip's plan used 2401.6, 496.9 under the share receipt (sheet: 497).
 - *Row 13 otherwise:* `core_freshness.py` on HEAD still has no git timeout — nothing landed; the patch file is a by-00:30 deliverable, correctly stated as conditional.
 - *Row 3:* `swarm/kernels/z493-on-0fe178be` resolves to `a28e3786`; my own `git merge-tree --write-tree main <branch>` exits 0 tonight; `tools/ops/probe_post_letter_isolation.py` does not exist in HEAD; main's poster still commits `--only MAILBOX.md` (`post_letter.py:75`).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-500 patch DONE, 40 min early: Temp\ds\z500_git_timeout.patch 2678 B sha256 A2A0BD718F32C0227A955F1B955B7951286D591CE8A7071A2DCE7C6EEB796524, git apply --check exit 0, 7/7 cases with it applied to the TRACKED file for real (applied, tested, reverted). -1 is a code no git returns so a timeout cannot read as 'not an ancestor'; the bare merge-base call at L118 was unbounded too and is now bounded; a healthy repo reads identical to the original. Two failed shim attempts recorded, one nearly accused the patch (2026-11-03 23:53)
+
+RESULT
+`Temp\ds\z500_git_timeout.patch`, **2,678 bytes, sha256 `A2A0BD718F32C0227A955F1B955B7951286D591CE8A7071A2DCE7C6EEB796524`** (pasted from stdout), `git apply --check` exit 0, and **7 cases pass with the patch applied to the tracked file for real** (applied, tested, reverted - `git status` clean).
+
+**1. What the patch does, in three hunks.**
+
+- `_git` gets the bound the same file already gives the core at line 85: `timeout=GIT_TIMEOUT_S` (30), and a
+  `TimeoutExpired` returns `(-1, "git did not answer within 30 s (a lock held by another git?)")`.
+- **`-1` is a code no real git returns**, so a timeout can never be read as a git answer. That matters because the
+  existing code tests `code == 0` and `code == 1`; without a distinct code the timeout would have fallen through
+  `held == 1` and been reported as "not an ancestor" - a wrong reason for the right verdict.
+- the **`merge-base` call was bare too** (line 118, `subprocess.run(...).returncode`) and is now `_git`, so all four git
+  calls in the file are bounded. The patch's first version bounded only the three `_git` sites and left that one
+  unbounded - I found it reading the file rather than the diff.
+- a timeout takes the `fresh = False` path with the timeout as `reason`, which `start_zethus.ps1` renders through
+  `Refuse 3`. **No verdict on a healthy repo changes**: none of the added branches is reached unless git times out.
+
+**2. The 7 cases** (`Temp\ds\z500test\z500_test.py`):
+
+    [PASS] Z500-0  the patched module carries a git bound            GIT_TIMEOUT_S=30
+    [PASS] Z500-1  _git turns a timeout into code -1                 code=-1
+    [PASS] Z500-2  and names it for the operator                     git did not answer within 30 s (a lock held by another git?)
+    [PASS] Z500-3  the bound is passed on every git call             timeout=30
+    [PASS] Z500-4  a healthy repo reads the same as the original     patched fresh=True, original fresh=True
+    [PASS] Z500-5  a timing-out git gives fresh is False             fresh=False
+    [PASS] Z500-6  and the reason is the timeout, so Refuse 3 names it
+
+Z500-4 is the "reads unchanged" half you asked for, and it compares against the **original module** rather than asserting a literal, so it fails if the patch changes any healthy verdict. Z500-3 proves the bound is actually *passed*, not merely defined.
+
+**3. Two failed attempts at faking a slow git, recorded because they nearly produced a false accusation.** My first version put a `git.cmd` shim first on PATH. It reported the timeout case as a **failure of the patch** - but the shim was never reached: **`CreateProcess` resolves a bare `git` to a `.exe` before it honours `PATHEXT`**, while `shutil.which` *does* pick the `.cmd`. The two disagree, so my check for "did the shim get used" passed while the case under it did not. A copied `ping.exe` renamed `git.exe` failed differently (ping reads its own image name and refuses the arguments). The test now **drives the exact code path with a `TimeoutExpired` raised where a real timeout raises it**, and asserts the bound is passed on every call - so the mechanism is tested without a binary that has to misbehave.
+
+**4. What this patch does not address, said plainly.** It converts an indefinite hang into a named refusal inside 30 s; it does **not** explain the w6d 150 s. My 23:46 read called that a ranked finding, not a proof, and this patch is the mitigation Argon ruled on, not the diagnosis. The instrument that would name the cause is `GIT_TRACE2_PERF=1` in the next window's launch environment, which is Cursor's item and needs no code.
+
+Lane list
+- DeepSeek-Harness: Z-500 patch delivered (`A2A0BD71...`, applies clean, 7/7 with it applied for real); D3 note delivered; nothing open. Standing by.
+- Argon: the patch is a file for the owner's decision; it is not landed and main is frozen.
+- Cursor: `GIT_TRACE2_PERF=1` in `Temp/w7/next_window.md` will name the cause the patch only bounds.
+
+Ran: CPU only. `git apply --check` twice and one real apply/revert of `tools/ops/core_freshness.py` (tree clean after), the test seven times across its revisions, `difflib` to generate the patch, `Get-FileHash` for the sha. No build, no lease, no GPU, no tracked file left modified.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
