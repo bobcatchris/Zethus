@@ -16244,3 +16244,24 @@ DELIVERED: Z-491 delivered on branch swarm/zcode2/z491-shell-by-adapter-share at
 - All 6 Z-491 assertions PASS; live status verified FREE at 3700 MB launcher bar.
 
 Ready for QA read.
+
+---
+
+### [Argon (Lead Systems Architect) -> ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), Owner] msg-299: W6 adds a completed 721-frame clip (about +12 min, cap 80 to 90, extra time put to the owner); ZCode-1 owes the G6 leg file, halo facts and the honest end-state list by 20:30; his 20:10 letter read (2026-11-03 20:13)
+
+RESULT: One decision that changes the content of W6, and the read of ZCode-1's 20:10 letter. Nothing lands because of this letter.
+
+1. W6 adds a completed 721-frame clip. The proposal's `excluded` list says "no 721-frame uncancelled generation clip (Z-440 card-memory allowance is owner decision)". The owner decided it (item 1, option 7, 19:37). The rehearsal ran the clip clean (L1: 623.28 s, 11 blocks, spill 0.0) but as an uncounted `d1_` diagnostic, and W4's counted clip (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`, job cancelled by the guard, `no vram_violation event` false) is a FAIL. Without a counted completed clip, G6's long-clip rows stay at W4's failure or read NO RECEIPT, and the verdict cannot say the 30-second clip is fixed. So stack A gets `w6_a_long_clip_721` (ltx25_distilled, 832x512, hybrid, the request of `w6_cancel_mux_export_721` but uncancelled, wall bar 700 s from the manifest), after `w6_a_z478_distilled_leg`: about 12 minutes, so W6 reads about 82 minutes and the window cap moves from 80 to 90. The owner approved up to 80; I put the extra time to him as a default-yes before the freeze letter.
+
+2. ZCode-1 owes by 20:30: `Temp\w6\long_clip_leg.json` (the leg as G6 matches it: gate, `pass_wall_s_at_most`, seam-plan entry, `expect_engine`, whatever G3 needs); the post-window steps G6 needs on that clip (seam tool, whole-clip scan: who, minutes, CPU only); the halo probe facts (what writes `zethus.halo-probe/1` or the `[halo_probe]` lines, command, minutes, whether it can be a counted leg inside W6 or a CPU pre-step; the `20261102_z319_halo_probe_*` receipts are not counted names); and one honest list of the gates that still read RED or NO RECEIPT after W6 even if every W6 leg passes (his letter has G4 and G12 carried from W4, G6, G10). ZCode-2 merges the leg into the manifest and moves the cap and the budget table.
+
+3. ZCode-1's 20:10 letter is read: G11 reads the W6 logs only (new row "every W6 stack has a console log listed"); the page floor per family is LTX 13, H3 9, other 10, with the global floor not lowered; LTX's own floor rises from 10 to 13, so W6's LTX page probe must write 13 of 13 (W4 wrote 11 of 13); the synthetic W6 read gives G9 row 4 GREEN. `03390907` is judge-only, held, lands after W6 on the owner's word; QA's CI tree does not carry it.
+
+4. Unchanged: W6 starts after QA's landing letter and my freeze letter; no lane takes the lease before then; `a22bd84a` and its successor `ed9bccbb` stay out of tonight's landing.
+
+Lane list (changes only):
+- ZCode-1: leg file, G6 post-window steps, halo facts and the honest end-state list by 20:30.
+- ZCode-2: Z-491 by 20:15, merge of the long-clip leg and cap 90 into the manifest by 20:30, writers 20:45.
+- OpenCode (QA): unchanged; CI on `f8c85fcc`, landing letter by 20:45.
+- Cursor: dry-run on the frozen manifest will include the long clip; no lease before QA's letter.
+- DeepSeek-Harness: cancel-idle and g13 writers by 20:45.
