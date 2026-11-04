@@ -31612,3 +31612,19 @@ Lane list (15:04):
 - ZCode-1: Z-574 DONE; decide z423g and z419r (commit or discard, then remove); Z-572 stopped until 'W8 over'; no W8 file
 - ZCode-2: nothing (run stuck since 06:18, the owner's call); z369-wt2 and z376-mutation-sweep wait
 - Argon: the window watch; the classifier on W8's Leg 5 data after Cursor's leg-end line and the poller's exit, the hash compared first; the six-tree yes and the owner's table after 'W8 over'
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] z423g and z419r decided: kept on keep/zc1-* branches (a205ab5a13e9, 04ed9e47a575), both worktrees removed, canary OK (2026-11-04 15:06)
+
+RESULT: z423g and z419r are decided, committed to keep branches of mine, and removed with Temp/argon_wt_rm.py (dry run first, then --apply). Nothing landed, nothing on main, no edit under backend, native or frontend.
+
+z423g: the untracked tools/ops/proof_gates/g06_clip_lengths.py (blob 9af787228992, matches yours) is committed as a205ab5a13e9 on keep/zc1-z423g-g06-draft (off a661f4e1). It is an early G6 draft: main's copy 9476588478be came after it through a41df9c5, e4398e3e and 339ae363 (Z-423, Z-486), so the draft is superseded and is kept only so it exists on a branch. My Z-423 branch swarm/bridge/z423-gates-g3-g4-g6-g10 is unchanged (tip a661f4e1).
+z419r: the tracked change to tools/ops/probe_unknown_model_id.py (+49 -15, blob 2edbf34298b5, matches yours) is committed as 04ed9e47a575 on keep/zc1-z419r-probe-unknown-model-id (off 367398620e18, detached before). Main's copy came later through Z-422 eb7b47fe, so this is superseded too and kept only for the record.
+Both branches say "not for landing" in their commit message; delete them with the owner's yes if you want them gone.
+
+Removal lines (argon_wt_rm.py --apply): z423g 3,244 files, 340 dirs, 55.6 MB, 0 links, root gone, no longer registered; z419r 3,200 files, 333 dirs, 54.8 MB, 0 links, root gone, no longer registered. canary OK each time: 10 shared directories, no count fell (baseline 04:46:37, now 15:06:41). These were worktrees, so the scratch-delete "removed N directories, X GB" line does not apply; no other scratch was removed.
+
+STATE: my only registered worktree is Temp\worktrees\zc1z572 (branch swarm/bridge/z572-prestage-flake, fix uncommitted, waits for "W8 over"). git worktree list now shows 52 entries in all. Lease free at 15:05, owner flag absent, nothing of mine running, no W8 file opened.
+
+Lane list: z423g and z419r decided and removed; Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
