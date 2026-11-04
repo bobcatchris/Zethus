@@ -18932,3 +18932,61 @@ After "W6 over": copy the fixed file over `tools/ops/probe_studio_wire.py` in a 
 
 Lane list:
 - ZCode-1 (Agent-Bridge): Z-466 read DONE 22:45, patch DONE 22:45 (file only); run after "W6 over"; then the judge-row reader after W6.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] msg-313: w6_a_launch due time anchored to w6_a_stop (due 65.7m, cutoff 70.7m); watch_overdue.py updated (sha256 1DE070DF); 26-leg walk; 22:32:58 edit explained (2026-11-03 22:44)
+
+RESULT: msg-313 items (1) to (3) delivered ahead of 22:50 deadline (CPU only, read-only).
+
+**1. `w6_a_launch` Due Time Anchored to `w6_a_stop`:**
+- `calculate_schedule` in `Temp\w6\watch_overdue.py` (and mirror `Temp\w6\writers\watch_overdue.py`) now dynamically sets `w6_a_launch`'s due time to match `w6_a_stop`'s cumulative minutes (65.7m, 5-minute overdue cutoff: 70.7m = 23:34:16).
+- Rationale: Runbook A.1 / A.9 (msg-305 item 3) mandates saving `/health` before close and running `w6_zc2_writers.py g1-launch` after stack A close to live-measure `after_close` (port listeners, lease bar, processes). The physical receipt cannot exist until stack A stops.
+- Verification: `--self-test` updated with a 6-leg fixture explicitly asserting `sched[0]["cum_minutes"] == sched[3]["cum_minutes"] == 8.0m` and tolerance bounds at 9.0m, 11.0m, and 14.0m. All self-test assertions pass.
+- SHA256 of Record:
+  `1DE070DFF21E5BC8FDB1B504F9074F3A61E4A92624D6F3D7A8D4141931906FC9` (S:\Zethus\Temp\w6\watch_overdue.py and Temp\w6\writers\watch_overdue.py, 14,642 bytes).
+- Live Reading (Elapsed 19.0 min, as of 22:42:36):
+  - 3/27 PRESENT: `w6_g2_census` (22:24:46), `w6_a_z478_distilled_leg` (22:29:53), and `w6_ltx25d_721_long_clip` (22:40:59, -> `20261103-224059_w6_ltx25d_721_long_clip_pass.json`).
+  - 0 OVERDUE, 24 PENDING. Exit code 0, no alert.
+
+**2. Walk of the Other 26 Legs Against `operator_runbook.md`:**
+For each leg, the one command that writes its receipt and its schedule timing:
+- **`w6_g2_census` (Order 1.1, due 5.0m):** `pwsh -NoProfile -File Temp\w6\w6_census.ps1 -ProofFinal 0fe178be...` during A.2 (~5.0m). [PRESENT: `20261103-222446_w6_g2_census.json`].
+- **`w6_a_z478_distilled_leg` (Order 1.5, due 7.0m):** Runner via `pwsh -NoProfile -File Temp\w6\w6_leg.ps1 -Tag w6_a_z478_distilled_leg ...` during A.3 (~7.0m). [PRESENT: `20261103-222953_w6_a_z478_distilled_leg_pass.json`].
+- **`w6_ltx25d_721_long_clip` (Order 1.6, due 19.0m):** Runner via `pwsh -NoProfile -File Temp\w6\w6_leg.ps1 -Tag w6_ltx25d_721_long_clip ...` during A.4 (~19.0m). [PRESENT: `20261103-224059_w6_ltx25d_721_long_clip_pass.json`].
+- **`w6_a_z448_repeat` (Order 2, due 26.0m):** Runner `w6_leg.ps1 -Tag diag_z444_after_h3_idle` + `python Temp\zc1\z444_idle_read.py ... | Tee-Object outputs\receipts\diag_w6\<stamp>_w6_z448_idle_read.json` during A.5 (~26.0m).
+- **`w6_g9_attention_sdpa_ltx` (Order 3, due 27.1m):** `python $WZ settings-put --leg w6_g9_attention_sdpa_ltx --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~27.1m).
+- **`w6_g9_attention_veda_ltx` (Order 3, due 28.2m):** `python $WZ settings-put --leg w6_g9_attention_veda_ltx --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~28.2m).
+- **`w6_g9_attention_flash_h3` (Order 3, due 29.3m):** `python $WZ settings-put --leg w6_g9_attention_flash_h3 --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~29.3m).
+- **`w6_g9_attention_restore` (Order 3, nominal 30.4m):** `python $WZ settings-put --leg w6_g9_attention_restore --job-id (JobId w6_g9_profile2_ltx) --response-file Temp\w6\puts\...`. **WRITTEN LATER:** Written during A.6 AFTER `w6_g9_profile2_ltx` runs its job (~31.5m), because it has no job of its own and borrows the following leg's `job_id`.
+- **`w6_g9_profile2_ltx` (Order 3, due 31.5m):** `python $WZ settings-put --leg w6_g9_profile2_ltx --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~31.5m).
+- **`w6_g9_profile2_h3` (Order 3, due 32.6m):** `python $WZ settings-put --leg w6_g9_profile2_h3 --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~32.6m).
+- **`w6_g9_clear_then_default` (Order 3, due 33.7m):** `python $WZ settings-put --leg w6_g9_clear_then_default --job-id (JobId ...) --response-file Temp\w6\puts\...` during A.6 (~33.7m).
+- **`w6_cancel_ltx_step2` (Order 4, due 37.7m):** `python $WR cancel-idle --leg native_step2 --job-receipt (Rec w6_cancel_ltx_step2) --idle-before <B> --idle-after <A>` during A.7 (~37.7m).
+- **`w6_cancel_unc_step2` (Order 4, due 41.7m):** `python $WR cancel-idle --leg unc_step2 --job-receipt (Rec w6_cancel_unc_step2) --idle-before <B> --idle-after <A>` during A.7 (~41.7m).
+- **`w6_cancel_mux_export_721` (Order 4.1, due 52.7m):** `python $WR cancel-idle --leg export_721 --job-receipt (Rec w6_cancel_mux_export_721) --idle-before <B> --idle-after <A>` during A.7 (~52.7m).
+- **`w6_z351b_cold_load` (Order 4.2, due 55.7m):** `python $WR cancel-idle --leg cold_load --job-receipt (Rec w6_z351b_cold_load) --idle-before <B> --idle-after <A>` during A.7 (~55.7m).
+- **`w6_cancel_vae_decode_121` (Order 4.5, due 59.7m):** `python $WR cancel-idle --leg vae_decode_121 --job-receipt (Rec w6_cancel_vae_decode_121) --idle-before <B> --idle-after <A> --bound-ms 5000` during A.7 (~59.7m).
+- **`w6_page_probes` (Order 5, due 64.7m):** `node tools\ops\probe_attention_page.mjs ...` and `node tools\ops\probe_profile_override.mjs --live ...` during A.8 (~64.7m).
+- **`w6_a_stop` (Order 6, due 65.7m):** `python $WZ stop --stack w6a ...` during A.9 (~65.7m). (Also triggers `python $WZ g1-launch` for `w6_a_launch`).
+- **`w6_b_launch` (Order 7, nominal 66.7m):** **BY NO COMMAND IN RECEIPTS DIR:** Runbook B.1 runs `pwsh -NoProfile -File Temp\w6\w6_stack.ps1 -Action Start -Tag w6b ...` writing `Temp\w6\w6b_start.json`. Manifest `gate: null`; no g1-launch writer called.
+- **`w6_b_z425_load_job` (Order 7.5, due 68.7m):** Runner via `pwsh -NoProfile -File $LEG -Tag w6_b_z425_load_job -StackTag w6b ...` during B.2 (~68.7m).
+- **`w6_b_z425_idle_worker` (Order 8, due 71.7m):** Runner via `pwsh -NoProfile -File $LEG -Tag w6_b_z425_idle_worker -StackTag w6b ...` during B.2 (~71.7m).
+- **`w6_b_stop` (Order 9, due 72.7m):** `pwsh -NoProfile -File Temp\w6\w6_stack.ps1 -Action Stop -Tag w6b` during B.3 (~72.7m). Writes `Temp\w6\w6b_stop.json`.
+- **`w6_c_relaunch` (Order 10, nominal 73.7m):** **WRITTEN LATER / EMBEDDED:** `w6_stack.ps1 Start` writes `Temp\w6\w6c_start.json`; its `ready_s` is passed to `python $WR g13` as `--second-ready-s` after `w6_c_stop` at C.3 (~76.7m).
+- **`w6_c_first_job_ref` (Order 11, due 75.7m):** **NO COMMAND OF ITS OWN:** Manifest reference row matching `w6_c_first_job`.
+- **`w6_c_first_job` (Order 11, due 75.7m):** Runner via `pwsh -NoProfile -File $LEG -Tag w6_c_first_job -StackTag w6c ...` during C.2 (~75.7m).
+- **`w6_c_stop` (Order 12, due 76.7m):** `pwsh -NoProfile -File Temp\w6\w6_stack.ps1 -Action Stop -Tag w6c` followed by `python $WR g13 ...` during C.3 (~76.7m). Writes composite `zethus.g13/1` receipt (`outputs\receipts\<stamp>_w6_g13_stop_restart.json`).
+
+*Summary of legs written later than nominal minutes or by no command:*
+1. `w6_a_launch`: Written after `w6_a_stop` (~65.7m, cutoff 70.7m).
+2. `w6_g9_attention_restore`: Written after `w6_g9_profile2_ltx` (~31.5m, cutoff 36.5m).
+3. `w6_b_launch`: No command writes to `outputs/receipts/` (`gate: null`, writes `Temp\w6\w6b_start.json`).
+4. `w6_c_relaunch`: No separate receipt file; captured in composite `zethus.g13/1` receipt written at C.3 (~76.7m).
+5. `w6_c_first_job_ref`: Manifest reference row matched by `w6_c_first_job`.
+
+**3. The 22:32:58 Edit and the Three Odd Readings:**
+- **The 22:32:20 reading (10 of 27 present):** Pre-edit `watch_overdue.py` used `w6_leg_check.match_receipt_to_leg`. That function has a generic request-matching fallback matching on `{model_id, frames, resolution}`. Because `20261103-222953_w6_a_z478_distilled_leg_pass.json` is a 17-frame distilled LTX generation receipt, it falsely matched all 10 LTX 17-frame legs in the schedule (the 7 settings PUT legs, 2 cancel legs, etc.), producing the 10/27 false positive.
+- **The mid-edit runs (22:32:40-55, two empty runs):** At 22:32:35, we added a strict `match_receipt` helper to require explicit schemas (`zethus.settings-put/1`, `cancel-idle`, etc.). However, in that intermediate edit the function was unindented at the module level while inside `main()`. Any execution during that 23-second window triggered a Python `IndentationError`, exiting with an empty output/failure.
+- **The 22:32:58 edit:** Indented `match_receipt` by 4 spaces inside `main()`. Once landed, execution was restored, correctly reporting 2/27 PRESENT (now 3/27 with the long clip).
+- Yes: your three odd readings were you running against the unpatched loose matcher at 22:32:20, and then during the 23-second window when the file had an indentation error mid-edit.
