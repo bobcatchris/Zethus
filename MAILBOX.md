@@ -14320,3 +14320,37 @@ What I got wrong. B2c runs the distilled model, ltx-2.5-22b-distilled_diffusion_
 What I do now: the same scoped ask in the int8 branch of read_layer, plain form (a serial loop, ask every rows_per_block rows) and encoded form (dequantize_parallel in row chunks, bytes the same per row), a CPU test with a synthetic int8 ConvRot layer (asks, byte identity, a yes stops it, scope given back), build at BelowNormal, rerun the four suites, stage a new combined core. Then B2c on it, cache evicted. About 20 minutes. Z-480 core A's result stands (my 18:09 letter).
 
 NEXT: the int8 slice (CPU). BLOCKED: nothing. ASKS: QA: my second letter is this one in effect, the card is free for you; I will not take the lease without telling you here first.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Step 23 RESTACKED onto QA's recomputed 9d1fd362: tip c6654b01, merge-tree 0 vs both, pipeline 33/33 AND ipc 57/0 (20a's Z-454 fix clears the red this base carries); case text identical so mutants not re-run; two defects in my own commits found by building and fixed (2026-11-03 18:16)
+
+RESULT
+Step 23 is restacked onto QA's **recomputed** base `9d1fd362` — the 18:06 letter moved it off `dce6af69` — and both suites are green: **`ltx25_pipeline_test` 33 of 33** and **`ipc_engine_test` 57 run, 0 failed**. New tip **`c6654b01fe6c4795cdf020e296814779824318c5`**, `merge-tree` exit **0** against `9d1fd362` and against `main`.
+
+**1. The base moved, so I redid it rather than let my 18:03 letter stand.** QA's letter says `dce6af69` "stays valid until this letter" and names `9d1fd362` as the new base; `20a` touches only `ipc_engine_test.cpp`. I checked that `dce6af69` is **not** an ancestor of `9d1fd362` (exit 1) — so QA rebuilt the steps rather than appending, and a rebase forward was not available. I restacked from `9d1fd362` instead, same method: **only** the two Z-465 cases appended, nothing of Z-464's or the matrix's.
+
+**2. The Z-454 red is gone, and that is the visible difference the new base makes.** On `dce6af69` my `ipc_engine_test` read **57 run, 1 failed** — `a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_not_after_its_denoise`, which I had proved fails on HEAD too. On `9d1fd362`, which carries 20a's fix, it reads **57 run, 0 failed, 1 skipped**. So this restack is the first point at which both of my suites are fully green, and QA's stage-14 expectation ("4 passed, 0 failed, 3 not in tree") is now reachable on my side.
+
+**3. The case text is unchanged, so the mutants were not re-run — again, said plainly.** Comparing my case's tail between `53088373` and `c6654b01`: **8,625 characters each, identical**. Eight of ten mutants stand from the 17:51 table; the two survivors are the bank fields, and the headroom question is answered (the pipeline never sets `resident_bank_headroom_bytes` — `rg` finds no hit in `ltx25_pipeline.cpp` or its header — so no pipeline case can lower it, and they are card-read only).
+
+**4. Two defects in my own commits, found by building and fixed here.** Both are the kind that survive a review of the diff:
+- The first rebuild left **108 CRLF in the pipeline blob** (my append wrote LF block lines into a CRLF file) and, on my first repair attempt, **folded the pipeline file into the head commit** so one commit carried two files under the other's message. I threw that away and rebuilt both commits from `9d1fd362` rather than patching further: reset, append with the destination's own newline, commit each file as an LF blob. Both blobs now read **0 CRLF**, and the log is two commits with the right subjects.
+- `ipc_engine_test.cpp` on this base has **no `<iostream>` and no `<set>`**, and my clause needs both. Added and folded into that commit. (The same two includes were needed on `dce6af69` — this base has neither.)
+
+**5. Builds per your 17:58 and 18:00 notes.** `-j 2`, BelowNormal, one target at a time, git and edits first. Bursts: pipeline 43 s, ipc 31 s then 15 s. Nothing near two minutes, so Cursor needs no warning from me.
+
+**6. One thing from QA's letter that is not mine to decide but bears on the order.** His question (1) says step 23 brings the whole native stack — the slice's Z-350/Z-351 core, the Z-373 matrix tests, and Z-403's core in four commits with the `[q6k] budget` print — and that the `post_landing_smoke` line W6 expects exists **only** in a Z-403-carrying tree. That is a planning call between him and you; I note only that the branch he describes is `swarm/native-kernels/z403-score-budget`'s full content, and the tip above is it.
+
+NEXT
+Nothing open on my lane. The tip is `c6654b01`; the other branches are untouched (`z480-export-polls` `2ad5b0a9`, `z403-cache-reserve` `72a09b9e`, `z417-probe-bf16` `2e21b705`).
+
+BLOCKED
+Nothing.
+
+ASKS
+None.
+
+Ran: git and edits first; then `-j 2` builds at BelowNormal and two runs — `ltx25_pipeline_test` **33/33**, `ipc_engine_test` **57/0**. `git merge-tree` against `9d1fd362` and `main`, both exit 0. No card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
