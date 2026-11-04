@@ -27,7 +27,7 @@ import time
 import torch
 
 from .. import config
-from . import shared_accounting
+from . import amd_fdinfo, shared_accounting
 
 # Launch pacing: GPU milliseconds a launch of each kind should not exceed.
 # fc1's 20 ms is the measured optimum at the 15,055-row H3 shape: 53.1 TFLOP per block split into
@@ -269,6 +269,18 @@ dedicated_sampled = False      # True once a counter query has succeeded: 0.0 be
 last_shared_allowance_mb = 0.0      # what the guard let the process hold at the last probe (pinned memory + floor, or the fixed figure)
 _shared_probe_failures = 0
 
+# A Linux host with an AMD card (docs/AMD_LINUX_CELL.md): the OS counter is the amdgpu driver's per-process statistics in procfs
+# (engine/amd_fdinfo.py), and `last_process_dedicated_mb` above is the process's resident VRAM from it. The same pass reads two raw figures that
+# judge nothing yet: `last_process_gtt_mb` (system memory the GPU maps: pinned host buffers, queue rings, anything evicted from VRAM; the closest
+# counterpart of WDDM's shared usage) and `last_process_evicted_vram_mb` (buffers that ask for VRAM and sit elsewhere, None when the kernel does
+# not print it). Nothing has run on the card, so what a healthy run reads is not known, and a spill guard calibrated on a guess would cancel jobs
+# that are fine or pass jobs that are not. Until the card has said, the shared figures above stay 0.0 (the spill the guard judges is 0.0 by
+# construction, as on a Linux NVIDIA host) and every event says so (`vram_spill_judged` False).
+AMD_PROC_ROOT = amd_fdinfo.PROC_ROOT            # a probe points it at a fake /proc tree
+last_process_gtt_mb = 0.0
+last_process_evicted_vram_mb = None
+amd_sampled = False            # True once the amdgpu counter was read in this process
+
 # '\GPU Process Memory(*)\...' lists every process's instances; the pid filter runs on the instance name
 # (`pid_<pid>_<label>`), which is how the lease audit reads the same counters. A process with no GPU
 # instances matches nothing, so the sums coerce null to 0 and the output is always three numbers.
@@ -308,14 +320,61 @@ def own_dedicated_mb(smi_text: str, pid: int) -> float:
     return total
 
 
+def _amd_linux() -> bool:
+    """A Linux host whose torch runs on an AMD card (the ROCm build): the host the amdgpu procfs counters are read on."""
+    return sys.platform.startswith("linux") and bool(getattr(torch.version, "hip", None))
+
+
+def _amd_linux_gpu_memory_counters():
+    """Linux with an AMD card: this process's dedicated GPU memory as the amdgpu driver books it (resident VRAM of the process's DRM files, read from
+    procfs in about a millisecond: engine/amd_fdinfo.py), so the pre-job gate and the vram events have a reading to judge. The same pass keeps the raw
+    GTT and evicted-VRAM figures (`last_process_gtt_mb`, `last_process_evicted_vram_mb`); they judge nothing yet (see the comment at AMD_PROC_ROOT),
+    so the shared figures returned stay 0.0. A process with no amdgpu DRM file open reads 0.0 dedicated, which is an answer (it holds nothing); a
+    kernel that prints no memory lines is a failed query, so a 0.0 never stands in for a reading that was not made. The monitor asks several times a
+    second, so a reading younger than a second is reused."""
+    global last_process_dedicated_mb, dedicated_sampled, last_process_gtt_mb, last_process_evicted_vram_mb, amd_sampled
+    global _shared_probe_failures, _linux_probe_at
+    with _linux_probe_lock:
+        now = time.monotonic()
+        if now - _linux_probe_at < 1.0:
+            return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
+        _linux_probe_at = now
+    try:
+        reading = amd_fdinfo.process_memory(os.getpid(), AMD_PROC_ROOT)
+        if not reading.memory_reported:
+            raise ValueError("the amdgpu fdinfo of this process carries no memory lines")
+        last_process_dedicated_mb = reading.vram_mb
+        last_process_gtt_mb = reading.gtt_mb
+        last_process_evicted_vram_mb = reading.evicted_vram_mb
+        dedicated_sampled = amd_sampled = True
+    except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job
+        _shared_probe_failures += 1
+        _note("shared_probe", f"GPU memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last readings "
+                              f"(dedicated {last_process_dedicated_mb:.1f} MB)")
+    return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
+
+
+def amd_vram_stamp():
+    """The event fields only a Linux AMD host has, `{}` anywhere else (every other host's events keep their shape): the raw GTT and evicted-VRAM
+    readings, where they came from, and that the spill judged beside them (`vram_shared_mb`) is 0.0 by construction and not a measurement."""
+    if not amd_sampled:
+        return {}
+    return {"vram_gtt_process_mb": round(last_process_gtt_mb, 1),
+            "vram_evicted_process_mb": None if last_process_evicted_vram_mb is None else round(last_process_evicted_vram_mb, 1),
+            "vram_counter_source": "amdgpu_fdinfo",
+            "vram_spill_judged": False}
+
+
 def _linux_gpu_memory_counters():
     """Linux with an NVIDIA card: this process's dedicated GPU memory as the driver books it (nvidia-smi's per-process figure, about 35 ms), so the
     pre-job gate and the vram events have a reading to judge. There is no WDDM to page into, so the shared figures stay 0.0 and the spill the guard
-    judges is 0.0 by construction. The monitor asks several times a second, so a reading younger than a second is reused. A Linux ROCm card keeps
-    its old behaviour (no counter, three zeros)."""
+    judges is 0.0 by construction. The monitor asks several times a second, so a reading younger than a second is reused. A Linux ROCm card reads
+    amdgpu's procfs statistics instead (`_amd_linux_gpu_memory_counters`)."""
     global last_process_dedicated_mb, dedicated_sampled, _shared_probe_failures, _linux_probe_at
-    if not sys.platform.startswith("linux") or getattr(torch.version, "hip", None):
+    if not sys.platform.startswith("linux"):
         return 0.0, 0.0, 0.0
+    if getattr(torch.version, "hip", None):
+        return _amd_linux_gpu_memory_counters()
     with _linux_probe_lock:
         now = time.monotonic()
         if now - _linux_probe_at < 1.0:
@@ -338,7 +397,7 @@ def _gpu_memory_counters():
     """Dedicated and shared GPU memory of THIS process (plus the adapter-wide shared figure), MiB, from the
     Windows performance counters. A probe that cannot be read is reported once and the last values are kept
     (never silently 0.0); non-Windows hosts have no WDDM paging, so the shared figures read 0.0 there (a Linux NVIDIA host still
-    reads its dedicated figure, from nvidia-smi: ``_linux_gpu_memory_counters``).
+    reads its dedicated figure, from nvidia-smi, and a Linux AMD host from amdgpu's procfs statistics: ``_linux_gpu_memory_counters``).
 
     The two views this feeds disagree by design (docs/VRAM_WDDM_NOTES.md): after a model cycle plus the
     Z-034 idle unload, the runtime's mem_get_info view returns to the context baseline (~409 MB) while the
@@ -390,14 +449,62 @@ _core_lock = threading.Lock()
 core_query_seq = 0
 last_core_taken_at = 0.0
 last_core_query_pid = None
+# A Linux AMD host reads the core the way it reads this process (see AMD_PROC_ROOT): the raw GTT and evicted-VRAM figures ride on the event, and the
+# guard's stamps above (`core_query_seq`, `last_core_taken_at`, `last_core_query_pid`) stay as they are, so `core_reading()` is None and the core
+# guard says `unmeasured`: neither clean nor spilling. A reading that judges nothing must not read as the guard having looked and found nothing.
+last_core_gtt_mb = 0.0
+last_core_evicted_vram_mb = None
+CORE_RESCAN_INTERVAL_S = 2.0      # while no core is known, the process table is searched at most this often
+_core_search_at = -CORE_RESCAN_INTERVAL_S
+
+
+def _amd_linux_core_pid():
+    """The pid of this host's native core on a Linux AMD host: the one ``zethus-core`` with an amdgpu DRM file open (amd_fdinfo.find_core; the
+    NVIDIA lane's core is also a zethus-core, and the card tells them apart). Cached and re-checked by name on every call (pid reuse happens on
+    Linux too), searched again at most every CORE_RESCAN_INTERVAL_S while there is none. Two candidates are not guessed between: None, said once."""
+    global _core_pid, _core_search_at
+    if _core_pid is not None and amd_fdinfo.process_name(_core_pid, AMD_PROC_ROOT) == "zethus-core":
+        return _core_pid
+    _core_pid = None
+    now = time.monotonic()
+    if now - _core_search_at < CORE_RESCAN_INTERVAL_S:
+        return None
+    _core_search_at = now
+    try:
+        found = amd_fdinfo.find_core("zethus-core", AMD_PROC_ROOT, uid=os.getuid())
+    except OSError:
+        return None
+    if found.pid is None and found.candidates:
+        _note("core_ambiguous", f"{found.reason}: not guessing which is this engine's core, so its GPU figures are left out of the events")
+    _core_pid = found.pid
+    return _core_pid
+
+
+def _amd_linux_core_memory(pid):
+    """(dedicated_mb, shared_mb) of the core on a Linux AMD host: its resident VRAM, and 0.0 for shared (the judged figure; see AMD_PROC_ROOT). The raw
+    GTT and evicted-VRAM readings are kept beside it. Nothing here stamps the guard's reading."""
+    global last_core_dedicated_mb, last_core_shared_mb, last_core_gtt_mb, last_core_evicted_vram_mb, core_sampled
+    try:
+        reading = amd_fdinfo.process_memory(pid, AMD_PROC_ROOT)
+        if not reading.memory_reported:
+            raise ValueError("the amdgpu fdinfo of this process carries no memory lines")
+        with _core_lock:
+            last_core_dedicated_mb = reading.vram_mb
+            last_core_gtt_mb = reading.gtt_mb
+            last_core_evicted_vram_mb = reading.evicted_vram_mb
+            core_sampled = True
+    except Exception as exc:                                    # noqa: BLE001 - telemetry must never kill a job
+        _note("core_probe", f"core {pid} GPU counters unreadable ({type(exc).__name__}: {exc}); keeping the last readings")
+    return last_core_dedicated_mb, last_core_shared_mb
 
 
 def core_pid():
     """The live ``zethus-core.exe`` pid, cached and re-verified by name (pid reuse is real on Windows);
-    None while no core is running. psutil when present, else the cached guess stands."""
+    None while no core is running. psutil when present, else the cached guess stands. On a Linux AMD host the core is found by
+    `_amd_linux_core_pid`; on any other Linux host there is nothing to read it with and the answer is None."""
     global _core_pid
     if os.name != "nt":
-        return None
+        return _amd_linux_core_pid() if _amd_linux() else None
     try:
         import psutil
     except ImportError:
@@ -429,6 +536,8 @@ def core_gpu_memory_mb(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
     if now - _core_query_t < min_interval_s:
         return last_core_dedicated_mb, last_core_shared_mb
     _core_query_t = now
+    if _amd_linux():
+        return _amd_linux_core_memory(pid)
     try:
         import subprocess
         out = subprocess.run(
@@ -472,6 +581,14 @@ def core_vram_stamp(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S, query: bo
     if core_pid() is None:
         return {}
     dedicated, shared = core_gpu_memory_mb(min_interval_s) if query else (last_core_dedicated_mb, last_core_shared_mb)
+    if _amd_linux():
+        # no shared figure is judged here (see AMD_PROC_ROOT), so none is claimed: null, with the raw readings under their own names
+        return {"core_pid": _core_pid,
+                "core_dedicated_mb": round(dedicated, 1),
+                "core_shared_mb": None,
+                "core_gtt_mb": round(last_core_gtt_mb, 1),
+                "core_evicted_vram_mb": None if last_core_evicted_vram_mb is None else round(last_core_evicted_vram_mb, 1),
+                "core_sampled": core_sampled}
     return {"core_pid": _core_pid,
             "core_dedicated_mb": round(dedicated, 1),
             "core_shared_mb": round(shared, 1),

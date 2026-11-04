@@ -358,6 +358,10 @@ class EngineWorker:
             from . import rocm_pacing
             event.setdefault("vram_dedicated_os_mb", round(rocm_pacing.last_process_dedicated_mb, 1))
             event.setdefault("vram_shared_process_mb", round(rocm_pacing.last_process_shared_mb, 1))
+            # a Linux AMD host: the raw GTT and evicted-VRAM readings, and the statement that the spill beside them is not judged
+            # (empty everywhere else, so no other host's events change shape)
+            for key, value in getattr(rocm_pacing, "amd_vram_stamp", dict)().items():
+                event.setdefault(key, value)
         except Exception:                       # a telemetry stamp must never break the event
             pass
         is_terminal = (event.get("event") if isinstance(event, dict) else "") in (
