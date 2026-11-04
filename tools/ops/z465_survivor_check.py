@@ -63,7 +63,11 @@ FIELDS = [
 
 PIPELINE = Path("native") / "core" / "src" / "ltx25_pipeline.cpp"
 TARGET = "ltx25_pipeline_test"
-LOCK = Path(tempfile.gettempdir()) / "zethus_z465_build.lock"
+# Z-465: scratch and the build lock default to S:\Zethus\Temp, never the system drive. AGENTS.md rule 2 pins every
+# tool's temp under S: because C: is small and shared, and a mutation harness that copies a repo per field is exactly
+# the thing that must not land there. A caller's TEMP is honoured when it is set, but the fallback is the repo's Temp.
+SCRATCH_ROOT = Path(os.environ.get("ZETHUS_TEMP") or ROOT / "Temp")
+LOCK = SCRATCH_ROOT / "zethus_z465_build.lock"
 
 
 def log(msg: str) -> None:
@@ -200,10 +204,38 @@ def build_lock():
 
 
 def _alive(pid: int) -> bool:
+    """Is `pid` a live process? False for a dead one, and never an exception.
+
+    Z-465 fix, from QA's T3 run (his z465_run2.err): the first version used os.kill(pid, 0), and on Windows that
+    can raise SystemError("built-in function kill returned a result with an exception set") rather than the OSError
+    it is documented to raise - so `except OSError` let it through and a STALE LOCK FILE crashed the tool instead of
+    being cleared. That is the second run's failure, and the lock is exactly the path a second run takes.
+
+    Windows has a proper question for this and psutil is already a backend dependency, so it is asked directly.
+    Anything unexpected answers False (the pid is not provably alive), which makes a stale lock clearable rather
+    than fatal: the cost of a wrongly-cleared lock is two builds overlapping, and the cost of a crash is no build at
+    all. Both are bad, and the first is rarer and recoverable.
+    """
+    try:
+        import psutil
+        return psutil.pid_exists(pid)
+    except Exception:                                   # noqa: BLE001 - psutil absent or unhappy
+        pass
+    if os.name == "nt":
+        # no os.kill here: see above. Ask the OS instead.
+        try:
+            import subprocess
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            return str(pid) in out
+        except Exception:                               # noqa: BLE001
+            return False
     try:
         os.kill(pid, 0)
         return True
     except OSError:
+        return False
+    except Exception:                                   # noqa: BLE001 - a SystemError on some platforms
         return False
 
 
@@ -219,7 +251,7 @@ def main() -> int:
     if not fields:
         raise SystemExit("z465: --only matched no field")
 
-    base = Path(tempfile.mkdtemp(prefix="z465_", dir=str(os.environ.get("TEMP") or ROOT / "Temp")))
+    base = Path(tempfile.mkdtemp(prefix="z465_", dir=str(os.environ.get("TEMP") or SCRATCH_ROOT)))
     report = {"rev": args.rev or "(working tree)", "started": time.strftime("%H:%M:%S"), "fields": []}
     log(f"z465: {len(fields)} field(s), scratch {base}, {'rev ' + args.rev if args.rev else 'working tree'}")
 
