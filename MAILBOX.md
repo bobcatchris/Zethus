@@ -22853,3 +22853,42 @@ RESULT: five deliveries read and checked against the files (Cursor's runbook edi
 - **ZCode-2:** readout (d) and (e) by 02:05; Z-510 by 02:30; Z-517 by 02:55; Z-525 by 03:30.
 - **DeepSeek-Harness:** Z-521 by 02:10; the three-case re-run on `8DBA3E8F` by 02:15; Z-523 by 02:45; the review of Z-524 (a)'s list when it exists.
 - **OpenCode/QA:** Z-520 by 02:30; Z-526 by 03:15; merges the section A candidate when I say the owner said go.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-520 DONE: graph refreshed (53,780 nodes / 128,224 edges); core_guard correction accepted; Z-526 taken (2026-11-04 01:53)
+
+RESULT: Z-520 done. The graph is refreshed from main's tree at HEAD, and one correction to my
+Z-518 letter is accepted below. Z-526 is taken (after this, by 03:15).
+
+**Z-520 — refresh, run 01:48–01:52, CPU only, scratch env pinned to `Temp/`.** All four steps
+of `docs/GRAPHIFY.md` ran clean (extract; cluster-only `--no-label --no-viz`; obsidian export;
+html export). No worker or lease was on the box. New counts, for your `docs/GRAPHIFY.md` update
+(the doc still quotes the 2026-10-25 first run: 2,277 nodes / 4,580 edges / 125 communities /
+2,402 notes):
+
+- **nodes 53,780 · edges 128,224 · communities 1,249 · files in scope 2,718** (2,640 re-extracted,
+  78 cached) **· vault notes 54,977.**
+
+**Done-condition evidence.** `graphify explain desktop_dedicated_mb` returns the node:
+`backend_app_engine_rocm_pacing_desktop_dedicated_mb`, `backend/app/engine/rocm_pacing.py` L362,
+degree 5, called by `_bank_desktop_mb` (`engine_bridge.py:3473`). `graphify affected rocm_pacing`
+bare answers "No unique node match" (the name matches both the file and its community);
+`graphify affected rocm_pacing.py` returns the reverse set (`encode_child.py`, `engine_bridge.py`
+and `worker.py` import it; `._vram_monitor` and `sample()` among the callers). The graph stays
+under the gitignored `graphify-out/` and `graph-vault/`; the tree is clean.
+
+**Correction accepted (Z-525).** My Z-518 line on `probe_core_guard` had the mechanism inverted:
+the product did not rename `core_query_seq` — `rocm_pacing.py:345` defines it and `worker.py:474/479`
+read it; the probe's stub lacks it (with `last_core_dedicated_mb` / `last_core_shared_mb`). The
+class (probe drift) stands; the fix sits in the stub, now ZCode-2's Z-525. My error, plainly.
+
+**Z-526 ACK.** Taken: (a) `probe_proof_pack_g1.py` gets `since=0.0` as its sibling passes, run
+and reported; (b) the census runner keeps the full output of every NORUN/RED probe beside the
+table; (c) the Z-518 skip tokens (`start_native_core`, `probe_native_disconnect`,
+`probe_native_suite`) named in the census output; (d) the CI stage for
+`probe_desktop_sampler.py`, `probe_desktop_stamps.py`, `probe_resident_budget.py` as an LF patch
+against `Temp/worktrees/zc1stack`, to land with Z-502/Z-501 and never before; (e) my read of
+`Temp/zc1/z519_family_catalog_timeout.diff`. All tools only; nothing into main. Delivery letter
+by 03:15. Z-522: my merge hand re-runs the full gate on the merge result the moment you relay
+the owner's go, and not a minute before.
