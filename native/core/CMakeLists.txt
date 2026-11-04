@@ -76,6 +76,13 @@ target_include_directories(zethus_h3_vae_plan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(zethus_h3_vae_plan PUBLIC zethus_runtime)
 zethus_target_defaults(zethus_h3_vae_plan)
 
+# zethus_h3_vae: the MiniMax H3 video VAE's ViT decoder on the core. Its weights as the H3 block takes them (the fused qkv rows regrouped, the
+# embedder with the post_quant_conv and the latents' denormalization folded in); the decode itself joins it here.
+add_library(zethus_h3_vae STATIC src/h3_video_vae_weights.cpp)
+target_include_directories(zethus_h3_vae PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(zethus_h3_vae PUBLIC zethus_h3 zethus_h3_vae_plan zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_h3_vae)
+
 # zethus_h3_veda: the Veda sparse attention behind the H3 transformer's attention seam (Z-126). It drives the device operations of ABI 1.4 to 1.7
 # through the plugin and takes the module's host half (tile layout, plans, predictor, selection) from the backend kit, which carries it
 # until native/veda/ exists.

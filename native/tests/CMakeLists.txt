@@ -1164,6 +1164,13 @@ zethus_add_test(h3_video_vae_plan_test
     SOURCES models/h3_video_vae_plan_test.cpp
     LIBS zethus_h3_vae_plan zethus_formats)
 
+# The weights of the MiniMax H3 video VAE's ViT decoder as the H3 block takes them, on a synthetic checkpoint with the real one's names and layout:
+# the fused qkv rows regrouped in every form a block reads them, the other layers, the vectors and the modulation table, the embedder with the
+# post_quant_conv and the denormalization folded in, and each way the file can be wrong. No checkpoint, no backend.
+zethus_add_test(h3_video_vae_weights_test
+    SOURCES models/h3_video_vae_weights_test.cpp
+    LIBS zethus_h3_vae)
+
 # The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
 # tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
 # engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.
