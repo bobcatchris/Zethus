@@ -290,10 +290,55 @@ _SHARED_QUERY = (
 )
 
 
+_linux_probe_at = 0.0
+_linux_probe_lock = threading.Lock()
+
+
+def own_dedicated_mb(smi_text: str, pid: int) -> float:
+    """MiB this pid holds, from ``nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits`` (one 'pid, MiB' row per context;
+    a process with no context on the card has no row and holds 0.0; a row whose figure the driver does not report, '[N/A]', is an unreadable
+    answer and raises, because 0.0 there would pass for a clean worker). Pure, so a test can feed it a canned answer."""
+    total = 0.0
+    for row in smi_text.splitlines():
+        cells = [cell.strip() for cell in row.split(",")]
+        if len(cells) == 2 and cells[0] == str(pid):
+            if not cells[1].replace(".", "", 1).isdigit():
+                raise ValueError(f"nvidia-smi gives no per-process memory for pid {pid} ({cells[1]!r})")
+            total += float(cells[1])
+    return total
+
+
+def _linux_gpu_memory_counters():
+    """Linux with an NVIDIA card: this process's dedicated GPU memory as the driver books it (nvidia-smi's per-process figure, about 35 ms), so the
+    pre-job gate and the vram events have a reading to judge. There is no WDDM to page into, so the shared figures stay 0.0 and the spill the guard
+    judges is 0.0 by construction. The monitor asks several times a second, so a reading younger than a second is reused. A Linux ROCm card keeps
+    its old behaviour (no counter, three zeros)."""
+    global last_process_dedicated_mb, dedicated_sampled, _shared_probe_failures, _linux_probe_at
+    if not sys.platform.startswith("linux") or getattr(torch.version, "hip", None):
+        return 0.0, 0.0, 0.0
+    with _linux_probe_lock:
+        now = time.monotonic()
+        if now - _linux_probe_at < 1.0:
+            return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
+        _linux_probe_at = now
+    try:
+        import subprocess
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5, check=True)
+        last_process_dedicated_mb = own_dedicated_mb(out.stdout, os.getpid())
+        dedicated_sampled = True
+    except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job
+        _shared_probe_failures += 1
+        _note("shared_probe", f"GPU memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last readings "
+                              f"(dedicated {last_process_dedicated_mb:.1f} MB)")
+    return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
+
+
 def _gpu_memory_counters():
     """Dedicated and shared GPU memory of THIS process (plus the adapter-wide shared figure), MiB, from the
     Windows performance counters. A probe that cannot be read is reported once and the last values are kept
-    (never silently 0.0); non-Windows hosts have no WDDM paging and read 0.0.
+    (never silently 0.0); non-Windows hosts have no WDDM paging, so the shared figures read 0.0 there (a Linux NVIDIA host still
+    reads its dedicated figure, from nvidia-smi: ``_linux_gpu_memory_counters``).
 
     The two views this feeds disagree by design (docs/VRAM_WDDM_NOTES.md): after a model cycle plus the
     Z-034 idle unload, the runtime's mem_get_info view returns to the context baseline (~409 MB) while the
@@ -303,7 +348,7 @@ def _gpu_memory_counters():
     global last_system_shared_mb, last_process_shared_mb, last_process_dedicated_mb, _shared_probe_failures
     global dedicated_sampled
     if os.name != "nt":
-        return 0.0, 0.0, 0.0
+        return _linux_gpu_memory_counters()
     try:
         import subprocess
         out = subprocess.run(

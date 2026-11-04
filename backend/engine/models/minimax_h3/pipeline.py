@@ -387,7 +387,13 @@ class MiniMaxH3Pipeline:
         if torch.cuda.is_available() and torch.cuda.get_device_properties(None).total_memory >= 10 * 1024**3:
             self.video_decoder._budget = 0
             if self.text_encoder is not None:
-                if hasattr(self.text_encoder, "language_model"):
+                # A budget of 0 asks for every layer of the 13.8 GB language model to sit in VRAM. A 16 GB NVIDIA card cannot do that
+                # inside the Zethus cap: the memory manager clips the request to 85% of the card and the first forward then peaks
+                # above the cap (measured on a 5070 Ti: 14,395 MB against 13,458 MB, and the guard cancels the job). On a CUDA
+                # card under 22 GB (the memory manager's own "24 GB card" line) the profile's budget for a text encoder applies
+                # instead and the layers stream. 24 GB cards and every ROCm card keep the setting they had.
+                streams_language_model = torch.version.hip is None and torch.cuda.get_device_properties(None).total_memory < 22 * 1024**3
+                if hasattr(self.text_encoder, "language_model") and not streams_language_model:
                     self.text_encoder.language_model._budget = 0
                 if hasattr(self.text_encoder, "visual"):
                     self.text_encoder.visual._budget = 0

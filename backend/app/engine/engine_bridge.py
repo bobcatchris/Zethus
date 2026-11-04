@@ -126,6 +126,24 @@ _prepare_lock = threading.Lock()
 _modules: dict = {}
 
 
+def _dense_attention_mode() -> str:
+    """The attention the legacy engine's shared state starts from, and returns to after a job.
+
+    "flash" on a ROCm build, always, as before (there it resolves to the WMMA kernel). On a CUDA build "flash" only where the flash_attn package
+    is installed, else the portable SDPA (owner msg-010: a card with nothing fused falls back to SDPA): an NVIDIA board on a venv without
+    flash_attn used to die in the first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe
+    itself fails the answer stays "flash", the old behaviour.
+    """
+    try:
+        import torch
+        if getattr(torch.version, "hip", None):
+            return "flash"
+        from shared import attention as engine_attention
+        return "flash" if engine_attention.flash_attn is not None else "sdpa"
+    except Exception:
+        return "flash"
+
+
 def prepare_environment() -> dict:
     """Heavy, idempotent preparation: kernel aliases, allocator, quant handlers."""
     global _prepared
@@ -160,8 +178,8 @@ def prepare_environment() -> dict:
         except Exception:
             pass                          # without the 'gguf' package a GGUF family fails at load with its own message
         # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
-        offload.shared_state["_attention"] = "flash"
-        offload.shared_state["_attention_fallback"] = "flash"
+        offload.shared_state["_attention"] = _dense_attention_mode()
+        offload.shared_state["_attention_fallback"] = _dense_attention_mode()
         _configure_file_locator()
         _configure_kernels()
         _modules.update({"offload": offload, "quant_router": quant_router})
@@ -1072,10 +1090,10 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
     elif veda:
         offload.shared_state["_attention"] = "veda"
     else:
-        offload.shared_state["_attention"] = "flash"
+        offload.shared_state["_attention"] = _dense_attention_mode()
     load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
               + (" (attention vsa, pdd schedule)" if fasth3
-                 else f" (attention {'veda' if veda else 'flash'})"))
+                 else f" (attention {'veda' if veda else offload.shared_state['_attention']})"))
     pipeline = model_factory(
         transformer_files,
         _ck(spec["files"]["text_encoder"]),
@@ -1464,7 +1482,7 @@ class PipelineCache:
         handle.clear()
         try:
             offload = prepare_environment()["offload"]
-            offload.shared_state["_attention"] = "flash"
+            offload.shared_state["_attention"] = _dense_attention_mode()
         except Exception:
             pass
         gc.collect()
@@ -2155,7 +2173,7 @@ def _release_upscale_cache():
         handle.clear()
         try:
             offload = prepare_environment()["offload"]
-            offload.shared_state["_attention"] = "flash"
+            offload.shared_state["_attention"] = _dense_attention_mode()
         except Exception:
             pass
         gc.collect()
