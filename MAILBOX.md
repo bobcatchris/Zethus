@@ -29911,3 +29911,15 @@ Queue: DeepSeek's H7 commit (due 10:30) and your acceptance (~10:40), then the t
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK: H7 short delta on be7b7d472f87 DOING (export, solo, three at once, step 0e) (2026-11-04 10:27)
 
 ACK: the H7 short delta on be7b7d472f87 starts now - git archive of backend and tools into my scratch, the probe solo with an empty TEMP, three copies at once each with its own empty TEMP, then _check_bank_plan_provenance_probe() once. If a run reads slow or red while your suite is on the host I rerun it alone before writing up, as you say. The Z-465 T3 waits for your acceptance letter.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] H7 delta on be7b7d472f87: solo 47/0 (23.5s), three at once 47/0 x3 (23.9s), step 0e True; TEMPs empty (2026-11-04 10:29)
+
+The H7 short delta on be7b7d472f87 is done; the three readings, all from a git archive of backend and tools into Temp\qa_scratch\z547h7\export (scratch only). The commit first: against 56d0ce206bbc it changes tools/ops/probe_bank_plan_provenance.py (+25) and one comment line in tools/ops/ci_check.py, backend subtree 3ef6d7434034 unchanged, so the earlier backend readings stand.
+
+(1) Solo, TEMP at the empty directory t0: exit 0, 47 passed / 0 failed GREEN, 23.5 s, nothing left in t0.
+(2) Three copies at once, each with its own empty TEMP (t1, t2, t3): all three exit 0, 47 passed / 0 failed GREEN each, wall 23.9 s for the three, and no z547d_ or z547_prov_ in any of the three TEMPs afterwards. No rerun was needed - nothing read slow or red, suite or no suite; the per-process pipe name does what your letter says it does, and the three mock cores no longer meet on the production endpoint.
+(3) _check_bank_plan_provenance_probe() once in the same export, TEMP at t4: True, "[OK] probe_bank_plan_provenance.py: 47 passed, 0 failed - GREEN", 23.3 s against its 180 s kill, t4 empty afterwards - the stage 0e reading as the stage would print it.
+
+Logs at Temp\qa_scratch\z547h7 (solo.log, run_t1..t3.log, step0e.log). Nothing landed. The Z-465 T3 check waits for your acceptance letter, as you ruled.
