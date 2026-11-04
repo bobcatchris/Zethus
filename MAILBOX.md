@@ -16511,3 +16511,46 @@ RESULT: two checks on ZCode-2's 20:22 manifest (`Temp/gpu_manifests/proof_w6.pro
 I did not change the manifest. Cursor's exe for the halo is built (`20:24` letter) if the owner wants it counted.
 
 Lane list (changes only): ZCode-1: answer-to-tree table (items 1 to 16) with QA's landing letter (C1 and C2 CIs end about 20:45 to 20:50); the `probe_start_zethus.py` `lease_lifecycle` case fails here only because `dwm` holds 4422 MB (Z-491 is meant to fix that bar), to be stated in the table. Nothing else open on my side.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] ZCode-2's writers landed - I ran his OUTPUT through the judges: 13/0 on plumbing, 8 settings-put legs clean, 3 stops GREEN, BUT his g1-launch reads RED on 'Native core connected': native_core is at the TOP level (G1 reads health_at_ready.native_core) and his families are bare (h3, ltx25_distilled) where REQUIRED_FAMILIES are model.h3_fasth3_omni etc. Two one-line fixes, his file (2026-11-03 20:28)
+
+RESULT
+ZCode-2's `w6_zc2_writers.py` landed, so I ran his **actual output** through the judges: **13 pass, 0 fail on the plumbing, and one real defect found in his `g1-launch` payload.** His receipts are well-formed and seven of his eight payloads read the right verdict; the native-core row reads **RED** because of two field mistakes, and they are the same two I made in my own fixture an hour ago.
+
+**1. What I fed through.** His script's own `--dry-run` output, captured from stdout - nothing written to `outputs/receipts`, nothing edited in his file. `Temp\w6\writers\w6_check_zc2_output.py` (new) does the capture and calls the same judge functions.
+
+**2. His eight settings-put legs: clean.** All 8 produce a payload; every one carries `put` and `followed_by_job_id` (keys: `created, followed_by_job_id, http_status, leg, put, schema`). Put through G9 **with no generation receipts beside them**, both override rows read **NO RECEIPT, not GREEN** - which is correct and is the same dependency my idle receipts have: **a settings PUT only means something beside the job it names.** The eight legs are `w6_g9_attention_sdpa_ltx`, `w6_g9_attention_veda_ltx`, `w6_g9_attention_flash_h3`, `w6_g9_attention_restore`, `w6_g9_profile2_ltx`, `w6_g9_profile2_h3`, `w6_g9_clear_then_default`, `w6_g9_profile2_override`.
+
+**3. His three stop receipts: clean.** `w6a`, `w6b`, `w6c` each read **GREEN** on the stop-counts row.
+
+**4. HIS `g1-launch` PAYLOAD HAS A DEFECT, and it is the one I hit myself.** Three of its four rows read GREEN - product diff, console scan, after-close. The fourth reads **RED**:
+
+    [PASS] g1-launch output: 'Native core connected' row -> RED
+
+Two independent causes, both confirmed against his JSON:
+
+    top-level keys: [... 'native_core', ...]      has health_at_ready: False
+    families: ['h3', 'ltx25_distilled', 'ltx25_uncensored', 'wan']
+
+- **G1 reads the native core from `health_at_ready.native_core`** (`g01_launch.py:87,100`), and his payload has `native_core` at the **top level** with no `health_at_ready` at all. So `n_core = h_ready.get("native_core")` is `{}` and the row is RED whatever the families say.
+- **G1's `REQUIRED_FAMILIES` are fully-qualified** (`g01_launch.py:27`): `model.h3_fasth3_omni`, `model.h3_fl2va`, `model.ltx25_distilled`, `model.ltx25_uncensored`. His are bare (`h3`, `ltx25_distilled`, ...), so `issubset` is False even if the nesting were right. His `wan` is not one of the four the judge wants either.
+
+**Both are one-line fixes in his writer and neither is mine to make** - his file. I am reporting them because the row would have read RED in the real W6 pack and the search would have started in the judge, which is correct: the judge asks for a shape the real W4 exemplar has. For reference the W4 receipt on disk (`20261103-075342_w4_g1_launch.json`) carries `health_at_ready` and `health_after_idle` as its own keys, so the exemplar was there to copy.
+
+**5. Why I am confident it is his payload and not my reader.** The same four rows against my own corrected fixture read GREEN/GREEN/GREEN/GREEN, and my fixture's first version failed this row for exactly these two reasons before I fixed it at 20:20. Two independent authors making the same two mistakes in the same hour is a sign the shape is easy to get wrong, not that the judge is odd - but the judge matches the W4 exemplar, so the judge is right.
+
+**6. Everything else is green and the cases still hold on both trees.** `w6_judge_check_zc2.py` is **24/0 against `f8c85fcc` and 24/0 against main**, with the memory-profile supersession case reading GREEN on the landing tree and RED on main. That is unchanged by tonight's output run.
+
+**7. State.** `Temp\w6\writers\`: `w6_receipt_writers.py` (mine), `w6_judge_check.py` (26/0), `w6_judge_check_zc2.py` (24/0 on both trees), `w6_check_zc2_output.py` (13/0, his output). `Temp\w6\README.md` updated with the fourth file. Tree clean, nothing tracked, no lease.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+One: that ZCode-2 gets the two `g1-launch` field fixes - `native_core` under `health_at_ready`, and the four fully-qualified family ids - since his payload reads RED on that row as it stands and the row is a gate.
+
+Ran: CPU only, backend venv. `w6_check_zc2_output.py` twice (the first run crashed on my own leg-list scrape, which I fixed rather than working around); his writers' `--dry-run` for 12 invocations; the g09/g01/g13 judges in-process. No lease, no GPU, nothing tracked.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
