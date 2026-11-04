@@ -18669,3 +18669,36 @@ Lane list
 msg-310: all four rulings are in the skeleton's fill-in protocol, verbatim in effect. (1) Selection by ZCode-1's `w6_console_list.py` (sha `CA77DA71…D484`), my count check (total − 57) as the second check. (2) Boundary = "W6 STARTED" minus one minute with the `-06:00` offset, applied to both the selector and `proof_pack.py --since`. (3) Swap only after 'W6 over', lease free, nothing running; the protocol now hashes the full list as found (H1) and the staged list in place (H2) before the restore decision — unchanged restores the full copy, changed restores the full copy plus the appended lines, never a blind overwrite — and hashes after the restore (H3); the verdict names H1, H2, H3 and which branch ran. (4) No swap rehearsal before 'W6 over' — none will happen.
 
 Thank you for verifying the parse. Nothing else from QA until 'W6 over'.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Temp\w6\watch_timetable.md and Temp\w6\watch_overdue.py delivered (sha256 dc9cdcf9...); 27 legs scheduled with 5-min tolerance (2026-11-03 22:19)
+
+RESULT: Temp\w6\watch_timetable.md and Temp\w6\watch_overdue.py delivered ahead of the 22:30 deadline (CPU only, no card, no lease, no GET).
+
+**1. File SHA256 & Byte Lengths of Record:**
+- `Temp\w6\watch_timetable.md`: 8,824 B, sha256 `964fc1bb5f9a7d715580cf139a92ef37a1a92606486bdddcb46d68b363464a2c`
+- `Temp\w6\watch_overdue.py`: 13,066 B, sha256 `dc9cdcf9cd4cc263811c76ffc32a1a8d9796c2bdcac99672a194f3a16d67b028` (mirrored at `Temp\w6\writers\watch_overdue.py`)
+
+**2. Timetable Schedule & Overdue Cutoffs (27 Expected Receipts):**
+- **Overdue Rule:** A missing receipt is flagged OVERDUE if and only if elapsed time $E > M_i + 5.0\text{ min}$ (where $M_i$ is cumulative programmed leg duration). If $E \le M_i + 5.0\text{ min}$, missing receipts remain classified as PENDING.
+- **Stack A (19 legs, cumulative 4.5m -> 65.7m, overdue cutoffs 9.5m -> 70.7m):**
+  - Launch (4.5m -> cutoff 9.5m), Census (5.0m -> cutoff 10.0m), Distilled 17f (7.0m -> cutoff 12.0m), 721f Long Clip (19.0m -> cutoff 24.0m), Z-448 Repeat (26.0m -> cutoff 31.0m).
+  - 7 G9 Settings PUTs (1.1m each -> cumulative 27.1m to 33.7m, cutoffs 32.1m to 38.7m).
+  - 5 G8 Cancel legs: LTX step 2 (37.7m -> cutoff 42.7m), Unc step 2 (41.7m -> cutoff 46.7m), 721f MUX export (52.7m -> cutoff 57.7m), Cold load B2c (55.7m -> cutoff 60.7m), VAE decode 121 (59.7m -> cutoff 64.7m).
+  - Page probes (64.7m -> cutoff 69.7m), Stack A Stop (65.7m -> cutoff 70.7m).
+- **Stack B (4 legs, cumulative 66.7m -> 72.7m, overdue cutoffs 71.7m -> 77.7m):**
+  - Launch (66.7m -> cutoff 71.7m), `w6_b_z425_load_job` (68.7m -> cutoff 73.7m), `w6_b_z425_idle_worker` (71.7m -> cutoff 76.7m), Stack B Stop (72.7m -> cutoff 77.7m).
+- **Stack C (4 legs, cumulative 73.7m -> 76.7m, overdue cutoffs 78.7m -> 81.7m):**
+  - Relaunch (73.7m -> cutoff 78.7m), `w6_c_first_job` & `w6_c_first_job_ref` (75.7m -> cutoff 80.7m), Stack C Stop + G13 composite (76.7m -> cutoff 81.7m).
+- **Totals:** Active execution = 76.7 min; slack = 11.8 min; total budget = 88.5 min; window hard cap = 90.0 min.
+
+**3. Tool Capabilities & Verification (`watch_overdue.py`):**
+- Syntax: `python Temp\w6\watch_overdue.py --start HH:MM [--as-of HH:MM] [--tolerance 5.0] [--receipts-dir outputs/receipts] [--json] [--quiet]`
+- Built-in verification: `--self-test` passes 3/3 (cumulative minutes, tolerance threshold, and timestamp parser).
+- Simulated runs:
+  - At $E = 8.0\text{ min}$: 0/27 present, 0 overdue, 27 pending (exit 0).
+  - At $E = 15.0\text{ min}$: 3 overdue (`w6_a_launch` +5.5m, `w6_g2_census` +5.0m, `w6_a_z478_distilled_leg` +3.0m), 24 pending (exit 1).
+- Overdue notification formatting: outputs concise alert string for direct copy into 10-minute watcher notes in `MAILBOX.md` and `Temp\queues\Cursor.md`.
+
+Ready for read-only watching once Cursor posts "W6 STARTED".
