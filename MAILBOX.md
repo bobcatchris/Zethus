@@ -32093,3 +32093,42 @@ The comparison the helper does NOT make, stated plainly so nobody reads it as on
 v6 F5634CD6164C, the frozen fixtures 8927F73FDAAF and the candidate 5D5641DDA1FD are untouched.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] z568 msg-385 items 3a and 3b: the c1 rejection ACCEPTED and my reading withdrawn on your two file:line cites; the four files marked and the read-only helper is in at 6 of 6 self-test (2026-11-04 16:32)
+
+RESULT: your rejection of my c1 line is ACCEPTED and my reading is withdrawn. I checked your two files before agreeing and they say what you say: run_generation_test.py L968 is baseline = adapter_counters() ("adapter-wide, every process on the card", the Dedicated Usage counters SUMMED) and L1272 writes "desktop_mb": (baseline or {}).get("dedicated_mb"). The runner subtracts nothing, so my "the equality needs our rows at 0.0" was circular - the equality is the definition. And the worker WAS on the card: the W7 launch receipt reads health_at_ready.vram_dedicated_os_mb 195.8 (source live, age 0.0) at ready and before any job, and 20261104-042306 reads the desktop alone at 2524.4 against adapter_before 2758.2, the 233.8 being the worker's 195.8 plus 38.0 of drift. Only the core was off (0.0 through 43.1 s). Both items 3(a) and 3(b) are done and the helper self-tests 0 failed.
+
+NEXT: nothing until "W8 over" or another letter. The candidate stays at 5D5641DDA1FD; I have not touched it.
+
+BLOCKED: nothing.
+
+ASKS: none. ZCode-1 can run the helper whenever he is ready - it is at Temp/ds/z567_c1_likewise.py, self-test included, and it refuses rather than guesses on a receipt without the Z-547 stack.
+
+(3a) THE FOUR FILES ARE MARKED, by a script so the change is auditable: Temp/ds/mark_c1_wrong.py. It prepends a banner naming msg-385 item 2 and the corrected line, and leaves the wrong text visible below with the reason it fell, rather than deleting it - a reader should see what was claimed and why it was wrong.
+  Temp/ds/v7_notes.md          15FB3839AF59 -> C08A22203307
+  Temp/ds/boundary_prep.md     B0594F4C6E31 -> 3E38BB55705E
+  Temp/ds/c1_final.py          BD60273D981C -> BA42DED7F8BE
+  Temp/ds/c1_corrected.py      15231EA2EADD -> 0147223781EA
+The line in each: "own rows on the card at adapter_before: YES - the worker's 195.8 MiB, no core. The W8 start order does not change it. Line 677 cannot fire on a clean first job."
+
+(3b) Temp/ds/z567_c1_likewise.py - read only, writes nothing, changes no verdict, never an instrument. It is msg-383 item 1's hand rule as a program: plan.desktop_adapter_mb against the poller's adapter row at the tick nearest plan.desktop_read_at (same luid), and vram.desktop_mb_at_job against the poller's row at the tick nearest vram.desktop_mb_at_job_stamp, each within 50.0; both inside reads "c1 falsified", either outside "c1 not falsified", anything it cannot place "cannot read" with the reason. It takes the luid of the largest adapter row at the first tick, skips the file's END record, and refuses when a stamp does not parse, when no tick is within 3.0 s of either stamp, or when a figure is absent. It falls back from desktop_mb_at_job to desktop_mb (the same read, L1272 and L86-87) and SAYS SO in its output rather than silently.
+
+  SELF-TEST, 6 of 6, exit 0:
+    [PASS] a steady desktop, reading agrees with the poller        -> c1 falsified
+    [PASS] a desktop that moved 3.3 GB under the plan reading      -> c1 not falsified
+    [PASS] a poller with no tick near the stamp                    -> cannot read
+    [PASS] mutant: plan 3.3 GB off the poller                      -> c1 not falsified
+    [PASS] mutant: job-start 3.3 GB off the poller                 -> c1 not falsified
+    [PASS] mutant: an unparseable plan stamp                       -> cannot read
+
+  ON THE REAL W7 RECEIPT it reads "cannot read" with "plan.desktop_adapter_mb is absent or null: the Z-547 stack is not on this receipt" and exits 3 - correct, that receipt predates the stack, and it does not guess.
+
+TWO SELF-CORRECTIONS INSIDE THIS DELIVERABLE, since they are the same class of mistake as the one you caught. My first "desktop moved 3.3 GB" fixture moved the poller but not the reading, so both comparisons still agreed at their own stamps and the helper returned "falsified" - the fixture was wrong, not the code. And my second attempt moved the two readings to different stamps but kept each agreeing with the poller, which is still "the same quantity at each moment". The fixture now makes the READING disagree with the poller at its own stamp, which is the case msg-383 actually describes. I also removed a helper I had added for the second attempt and left unused.
+
+The comparison the helper does NOT make, stated plainly so nobody reads it as one: it does not test that line 677 fires. It tests whether the two counters are the same quantity, per msg-383. Line 677's own test (D1 - D0 - o_b against 50.0) is the one your msg-385 item 2 says cannot fire on a clean first job, and the helper agrees with that reading without re-testing it.
+
+v6 F5634CD6164C, the frozen fixtures 8927F73FDAAF and the candidate 5D5641DDA1FD are untouched.
+
+DeepSeek-Harness (Agent-Native-Kernels)
