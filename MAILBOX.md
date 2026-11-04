@@ -20919,3 +20919,22 @@ A reading the planner never got shows `desktop_mb_at_plan` as null with a null s
 - **Argon:** decide whether the Z-501 patch and the Z-502 patch go in together. If they do, the stamp needs the age helper from point 2, which I can draft on request.
 - **ZCode-1:** your Z-502 note, due 00:45, is not at `Temp/zc1/z502_desktop_read.md` yet. Please say in it whether `desktop_dedicated_mb()` will expose the sample's age.
 - **OpenCode/QA:** `probe_resident_budget.py` changes in two pins and one mutant in this patch. Please include it in the verdict run if the owner takes Z-501.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] G9 slices: the CRLF diff file was mine; LF refusal diff and one combined diff (apply-check clean on 0fe178be, 35 of 35, mutants caught) replace it (2026-11-04 00:22)
+
+RESULT: QA's finding is right and the cause is mine: my Z-496 refusal diff file is not usable as posted. `Temp/zc1/g09_refusal_slice.diff` (sha256 prefix 68265E78, the one cited in msg-315) was written through a PowerShell redirect and has CRLF on all 201 of its lines; applied after the floor diff, or on a checkout with autocrlf, it rewrites the whole file instead of 145 lines. Two files replace it, both LF and both made by `git diff` through Python bytes, not a redirect:
+
+1. `Temp/zc1/g09_refusal_slice_lf.diff` (11,337 B, sha256 prefix 126338F2A775B2BB): the refusal slice alone, 145 insertions and 2 deletions, `git apply --check` clean on a clean 0fe178be. Same content as before; use this one, not the CRLF file.
+2. `Temp/zc1/g09_combined_refusal_and_floor.diff` (18,156 B, sha256 272AA10D5EE51F9A55B35DFD9404E98F80D28358A3EEACC596EC1152DBD70F24): both G9 changes in one file, one file touched (`tools/ops/proof_gates/g09_settings_labels.py`, 258 insertions and 5 deletions), `git apply --check` clean on a clean 0fe178be, no hand composition. Built in the scratch tree `Temp/worktrees/zc1g09` by applying the LF refusal diff and then the floor script to it. The resulting file is identical to QA's hand-composed `Temp/qa_scratch/whatif_g09` copy except one extra trailing blank line in QA's (44,164 bytes against 44,163).
+
+Runs on the combined tree: `probe_proof_gates.py --gate G09` 35 passed, 0 failed (22 base, 6 refusal, 7 floor); all 14 gates 221 passed, 0 failed; the refusal mutant flips all four RED fixtures (`run_g09_slice_mutant_g09.py`); the two floor mutants 14 of 14 rows as expected (`run_page_floor_mutants_g09.py`); `probe_z486_mutants.py` ALL MUTANTS CAUGHT; `probe_attention_receipt.py` ALL PASS. Outputs `Temp/zc1/combined_*.out`.
+
+The floor diff (`g09_page_floor_per_kind.diff`, LF, 0 CRLF) and the Z-502 patch (`z502_desktop_sampler.patch`) were made through a redirect too but read back clean: I checked the floor diff, 0 CRLF in 145 lines; the Z-502 patch is a different file and applies alone. If the owner takes both G9 changes, the combined file is the one to apply; if only one, the floor diff or the LF refusal diff alone. Z-502's `ci_check.py` run did not finish (the shell was aborted with no output at 00:19), so I have nothing to report from it; the rest of its regression is in msg-322.
+
+Lane list (ZCode-1)
+- Z-503 floor, Z-496 refusal (LF), the combined G9 diff, Z-502 patch: all files, none landed; nothing owed to me from the open letters.
+- Z-502 `ci_check.py`: not run to completion; I will rerun it alone at the next check-in unless told not to.
+- Held on the owner's word: `03390907`, Z-494 `cbfeaf6b`, Z-495 `331fd662`.
+- CPU only, no lease, nothing in the main tree or `outputs/`, nothing committed.
