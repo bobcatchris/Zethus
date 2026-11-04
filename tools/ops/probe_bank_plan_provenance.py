@@ -588,10 +588,13 @@ def main() -> int:
           and not stage_runs_probe(ci_source.replace("if not _check_bank_plan_provenance_probe():", "if False:")),
           "the call in check_gateway_pins, and a copy without it reads red")
 
-    scratch = Path(os.environ.get("TEMP") or ROOT / "Temp") / "z547_provenance_stand_in"
-    if scratch.exists():
-        import shutil
-        shutil.rmtree(scratch, ignore_errors=True)
+    # Z-547: a per-run scratch dir. This was a FIXED path (`z547_provenance_stand_in`) with an rmtree of it at the
+    # start, so two lanes running the probe at once - which is what the gate and an independent mutation run do -
+    # deleted each other's stand-in trees mid-run. Measured: of two concurrent runs, one is green and the other
+    # crashes with no summary line, which the stage reads as a red probe on a tree with nothing wrong with it.
+    import shutil
+    import tempfile
+    scratch = Path(tempfile.mkdtemp(prefix="z547_prov_", dir=str(os.environ.get("TEMP") or ROOT / "Temp")))
     stand_in = scratch / "ci_stand_in"
     # `quiet` is the one this probe's stage check added and Z-555's has not: a probe that runs no check at all exits 0,
     # so exit code alone cannot tell it from a green one. It must fail, and must say why.
@@ -720,6 +723,7 @@ def main() -> int:
         check("D. the probe drove the REAL dispatch_generate over the mock core", False, f"{type(exc).__name__}: {exc}")
 
     failed = [r for r in results if not r["pass"]]
+    shutil.rmtree(scratch, ignore_errors=True)          # the per-run dir; nothing another run can still be using
     print()
     print(f"probe_bank_plan_provenance: {len(results) - len(failed)} passed, {len(failed)} failed"
           + (" - RED: " + "; ".join(r["check"].split(".")[0] for r in failed) if failed else " - GREEN"), flush=True)
