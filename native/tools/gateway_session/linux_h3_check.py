@@ -438,18 +438,22 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         gw = final.get("cancel_latency_ms")
         v.add(8, f"{job['id']}: the gateway's own cancel figure is inside the bound", isinstance(gw, (int, float)) and 0 <= gw <= bound, f"{gw} ms against {bound}")
         later = [j for j in jobs if j.get("t_post", 0) >= job.get("t_end", 0)]
-        first = jobs[0] if jobs else {}
+        earlier = [j for j in jobs if j.get("t_end", 0) <= job.get("t_post", 0)]
         if later:
-            # the card must have given the cancelled job's memory back before the job after it began to denoise (the next job's POST is milliseconds after
-            # the cancelled job's last event, so the board's reading at that POST still shows the unwind)
+            # the card must have given the cancelled job's memory back before the job after it began to denoise. The level to compare with is the one the same
+            # processes left it at: the core and the worker keep their CUDA contexts up between jobs (about 0.6 GiB together), so the card never goes back to its
+            # level before the session; it goes back to where the last job before the cancelled one left it (the last reading of that job's board series). The next
+            # job's POST is milliseconds after the cancelled job's last event, so the board's reading at that POST still shows the unwind and is not used.
             nxt = later[0]
             series = dig(nxt, "board.series") or []
-            base = (first.get("board") or {}).get("before_mib")
+            prior = dig(earlier[-1], "board.series") if earlier else None
+            settled = prior[-1][1] if prior else None
             first_step = next((e.get("t") for e in nxt.get("step_events") or [] if e.get("phase") == "denoise"), None)
-            back = [t for t, used in series if base is not None and used <= base + 500]
+            back = [t for t, used in series if settled is not None and used <= settled + 300]
             v.add(8, "the card had given the cancelled job's memory back before the job after it began to denoise",
                   bool(back) and first_step is not None and back[0] < float(first_step) and dig(nxt, "final_event.event") == "job_completed",
-                  f"first reading within 500 MiB of the {base} MiB baseline at +{back[0] if back else None} s; the next job's first denoise step at +{first_step} s; readings {series[:5]}")
+                  f"first reading within 300 MiB of the {settled} MiB the card settled at after {earlier[-1].get('id') if earlier else None} at +{back[0] if back else None} s; "
+                  f"the next job's first denoise step at +{first_step} s; readings {series[:5]}")
         else:
             v.add(8, "a job followed the cancel", False, "none did")
 
@@ -669,7 +673,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
         job_id = f"zethus_job_{i}"
         request = {k: base["workloads"]["frozen"].get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
         board = {"samples": 140, "peak_mib": 11034, "min_mib": 861, "before_mib": 509 if i == 0 else 11034 if i == 2 else 862,
-                 "series": [[0.43, 862], [0.95, 1342], [1.46, 1918], [1.98, 10388], [2.5, 10388]] if i == 2 else [[0.5, 545], [1.0, 545], [1.5, 2100], [2.0, 10388]]}
+                 "series": [[0.43, 862], [0.95, 1342], [1.46, 1918], [1.98, 10388], [2.5, 10388]] if i == 2 else [[0.5, 545], [1.0, 545], [1.5, 2100], [2.0, 10388], [39.5, 862]]}
         job = {"id": item["id"], "kind": item["kind"], "workload": item["workload"], "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
                "wall_s": 40.0, "vram_events": {"count": 80, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 11023.8}, "board": board,
                "host_before": {"mem_available_mb": 50000}, "host_after": {"mem_available_mb": 49000}, "health_after": copy.deepcopy(health),
@@ -939,6 +943,9 @@ def self_test() -> int:
 
     @mutant("a card that gave it back only after the next job began to denoise", "given the cancelled job's memory back")
     def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 11034], [1.0, 10388], [2.5, 862]]
+
+    @mutant("a card that kept 1.2 GiB of the cancelled job (a leak) while the next job began", "given the cancelled job's memory back")
+    def _(l, s, r): job(l, "c3")["board"]["series"] = [[0.4, 2100], [0.9, 2100], [1.5, 2200], [2.5, 2200]]
 
     @mutant("a job after the cancel that did not complete", "accepted and completed")
     def _(l, s, r): job(l, "c3")["final_event"] = {"event": "job_failed", "job_id": "zethus_job_2"}
