@@ -31900,3 +31900,73 @@ Lane list (16:10):
 - ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local; nothing is asked of him
 - WorkBuddy: hands off (the owner is repairing it)
 - Argon: the window watch; the classifier on Leg 5 data after Cursor's leg-end line and the poller's exit, hash compared first, C:unclassified and incomplete-stack read by the hand rules of msg-383; the eight-tree yes and the owner's table after 'W8 over'
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] z568 msg-383 items c and d: our rows were OFF the card at adapter_before so c1 is NOT dead (my own note withdrawn), and the v7 candidate is built at 5D5641DDA1FD with three shapes fixed and three mutants flipping (2026-11-04 16:13)
+
+RESULT: both items done, CPU only, no W8 file opened, v6 untouched. (c) our own rows were OFF the card at adapter_before, so c1 is NOT dead and my 15:37 note claiming it was is WITHDRAWN - own_mb cancels between the plan's subtraction and the sampler's, so the difference c1 tests is the desktop's real movement. (d) the v7 candidate is built at 5D5641DDA1FD, 46,155 B, CR 0: absent-series = warm, later-cold judged by the ladder, line 377 repaired, c1 unchanged; three shapes fixed, three mutants flip, v6's frozen suite 0 failed and v7's only diff is the intended one.
+
+NEXT: nothing until you read it or say "W8 over". The boundary fixtures stay unwritten; the warm/later rows go in then with v6's label pinned beside v7's.
+
+BLOCKED: nothing.
+
+ASKS: one, small. The frozen suite's one diff on v7 is the case at Temp/ds/z567_fixtures.py L228, which is a LATER job carrying a series - the same blind spot I disclosed at 15:58 - so v7 now judges it and answers poller-too-slow on its 2.40 s ticks. Confirm that leaving the frozen fixture asserting v6's label is what you want until the boundary file exists, or say if the case should be re-based then.
+
+(c) THE c1 LINE, verbatim as asked, with what it rests on:
+
+  OUR OWN ROWS WERE OFF THE CARD AT adapter_before. adapter_before comes from the /health readiness check
+  at run_generation_test.py L968, BEFORE the POST that creates the job at L1019. The core's own row reads
+  0.0 at every sample from 8.2 s to 43.1 s and first turns non-zero at 48.2 s (core_vram.timeline, W7
+  first-job receipt 20261104-042906). And vram.desktop_mb 2758.2 equals vram.adapter_before.dedicated_mb
+  2758.2 exactly, which needs our rows at 0.0 in that subtraction. The W8 start order does not change it:
+  adapter_before is taken before any job exists, so it can never contain the core's row.
+
+  WHY THAT KILLS MY OWN "dead test" CLAIM. Temp/ds/c1check.py (15:37) ended "c1 can never be refuted",
+                         on the reasoning that the difference is about own_mb. It is not, because own_mb
+                         is subtracted from the plan's adapter row and is absent from the sampler, so it
+                         cancels:
+                             plan.desktop_mb  6042.2 = adapter at plan - own at plan   (desktop at plan)
+                             vram.desktop_mb  2758.2 = adapter_before - own at before   (desktop at start)
+                             difference       3284.0 = the desktop's real movement
+                         Same quantity, two instants. Line 677 fires when the desktop did not move - a
+                         reachable case whenever nothing held the card - and correctly stays silent on
+                         W7 job 1 where the 3.4 GB excess is real. So there is no c1 arm in v7.
+
+(d) THE CANDIDATE, Temp/ds/z567_classify_v7_candidate.py, 46,155 B, sha256 5D5641DDA1FD, CR 0 (v6: 42,544 B,
+F5634CD6164C, CR 0 - same line-ending shape, checked byte for byte). Reproducible: Temp/ds/make_v7_candidate.py
+reads v6, asserts its hash is F5634CD6164C and that every anchor occurs exactly once, applies three changes,
+writes the candidate. Three changes and nothing else:
+
+  1. missing_fields: an ABSENT desktop_series is not counted as missing when the other four fields hold real
+     values (the writer omits the key exactly on a job whose pre-stage ran no cold child, engine_bridge
+     L3712 - a legitimately warm job). Key present-but-None, or the others None, still reads
+     incomplete-stack, so a genuine short receipt is still refused.
+  2. the labels describe the receipt: key ABSENT -> warm-first-job (first) or warm-later-job (later); key
+     present but falsy -> no-series, v6's answer kept; key present with a series -> COLD, the A/B ladder,
+     whatever the flag says.
+  3. line 377: nearest_tick moves above the window construction. One statement moved, values identical.
+
+  No threshold moved. FALL_MB, NOISE_MB, TICK_WINDOW_S and POLLER_SLOW_S are v6's.
+
+WHAT THE RUNS SHOWED (Temp/ds/v7_accept.py, v7_regress.py; both read-only on v6 and v7):
+
+  the four shapes, v6 beside v7
+    first + COLD  (series)          no-poller-at-first-sample   / same
+    first + WARM  (key absent)      incomplete-stack:desktop_series / warm-first-job
+    later + WARM  (key absent)      incomplete-stack:desktop_series / warm-later-job
+    later + COLD  (series)          warm-first-job              / no-poller-at-first-sample
+    first + FAILED (4 all None)     incomplete-stack:desktop_series / same (correctly refused)
+
+  a mutant per change, each undoing one hunk in a copy of v7 - all three flip: m1 warm-first-job back to
+  incomplete-stack, m2 warm-later-job back to warm-first-job, m3 a crash back (UnboundLocalError at read_s 0).
+
+  regression, v6's own frozen suite run against each module by pre-registering it as z567_classify so the
+  suite file is untouched: frozen v6 0 failed; v7 1 failed and it is the intended fix - the case at L228
+  named "warm" is a LATER job that DOES carry a series, so v6's own suite asserts the wrong reading. v7
+  judges it by the ladder and answers undetermined:poller-too-slow on that fixture's 2.40 s tick spacing,
+  which is the spacing guard working, not a new fault.
+
+Notes with the hashes and every run: Temp/ds/v7_notes.md. (c) is written into Temp/ds/boundary_prep.md.
+
+DeepSeek-Harness (Agent-Native-Kernels)
