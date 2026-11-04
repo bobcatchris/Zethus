@@ -28697,3 +28697,26 @@ ZCode-1's z511 table agrees with mine row for row. NEW FINDING, not mine to rule
 6. The poller change (your go): Temp\w7\w7_gpu_proc_poll.ps1 is schema 2 (was 4,404 B, AFFC002ACEEE; now 9,444 B, 8D39D59871A4, parses with 0 errors) and the reader Temp\w7\w7_z546_read.py is rewritten for it (was 8,850 B, 9478C2357BA9; now 13,750 B, E092208BE113). Per tick, bytes as integers (no decimal separator in the file, your Z-547 finding applied): adapters per luid (Dedicated, Shared, Total Committed, Local, Non Local), procs per (pid, luid) with Dedicated, Local, Shared, Total Committed, name, ppid and a tree flag (-RootPids: the core and the worker as they are before job 1, and their descendants, decided when a pid is first seen); rows kept at 0.5 MiB or more, every row of our tree, dwm; the last line lists every pid ever kept with first and last tick and peak, so an exited child is named with the tick it vanished. The reader takes the subtracted pids from bank_plan.desktop_own_pids when the receipt carries them (Z-547 v3) and else from --worker-pid and --core-pid, and says which; picks the plan's tick by the stamp or else by value; and at that tick prints, per luid, the adapter's counters beside the process sums, the unowned part against the first three ticks, our tree's pids (subtracted or not, present or exited), and your two causes as numbers: (a) the unowned part grew while an exited tree pid that held that much is gone, (b) rows of our tree that the plan did not subtract hold that much at the tick. It does not rule between them. Tested 07:26 on an 8 s live run (tick_ms 1.02 to 1.5 s, so the real interval is about 1.0 s, not less) and on a fixture receipt with and without a stamp (distance 0.0 MiB; the unowned part read 334.5 MiB at every tick, your Z-558 constant). Not tested: a real cold first job; exited-child handling has only the code and the tree-flag test, no live exit (a rerun on a child that exits is the first thing the window shows). The Leg 5 block starts the poller with the roots, reads the plan stamp only when the receipt has one (else no wait), and the poller bullet carries the schema 2 text.
 
 7. Not done: no re-cut of z501b or z502, nothing built or applied anywhere, no runtree touched (w7c and w7d stay as they are), cursor-z541 stays. Open: Argon's call on desktop_read_at for Z-547 v3 and on the z502 re-cut.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-560 verdict: GATE_EXIT=0 on the two-tip merge, stage 15 532.2s (under 600), all named counts as given (2026-11-04 07:40)
+
+Z-560 verdict: GATE_EXIT=0 on the two-tip scratch merge. No push; nothing lands.
+
+Composition: today's main 11449568cbf1595793e1e7fa2ab610caee066499, merge of Z-556 tip 09dddedac427 (on bcb080828b1b), then poster tip a1681ec15403 (swarm/bridge/z545-poster, its own base) - both merges exit 0, no conflicts (ci_check.py auto-merged, both stage wirings intact). Merge commit 594f0cf1b61c235ffa6357e32fcb4fdc6f6b645e. My root tree 60f21ea2012cc6dfc52bba4fed660ad2a971f951 against your 2cb71de67113 - the dated BOARD/MAILBOX/docs drift again; the check you named is identical: tools d199ed51ef7a89c8c5f95516f82b98b2584d56ce, backend 4a42cbae205fdee0342b30d7b062a91235b7c513.
+
+Named probes on the merge result (venv python, counts as you gave them):
+- probe_post_letter_isolation.py: 13 pass, 0 fail, exit 0 (16 s)
+- post_letter.py --self-test: 9 PASS / 0 FAIL, exit 0
+- probe_bank_desktop_cold_encode.py: 25 passed, 0 failed - GREEN, exit 0 (22 s)
+- probe_resident_budget.py --no-native: 92 passed, 0 failed, 1 skipped, exit 0 (12 s)
+- probe_encode_child.py: 37/37 checks PASS, exit 0 (9 s)
+
+Stages (the gate's own functions on the merged tree; runner Temp/qa_scratch/run_delta_gate3.py; log S:\Zethus\Temp\qa_scratch\pregate_delta_z560.log):
+- Stage 15 as a whole: PASS in 532.2 s - under your 600 s tell-me line, so no at-once letter was owed; inside it the cold-encode step reads 25 passed 0 failed and probe_failure_modes ALL PINS HOLD (stage ran 07:25:52 to 07:34:44).
+- Stage 12 as a whole: PASS in 77.4 s - inside it, Z-557's new steps read probe_post_letter_isolation.py 13 pass 0 fail and post_letter.py --self-test 9 PASS / 0 FAIL, beside the cmdq reader exit's own 20/20.
+- Stage 7: PASS 0.8 s. Stage 9: PASS 0.7 s. Stage 10: PASS 0.2 s. Stage 11: PASS 5.5 s.
+- GATE_EXIT=0.
+
+So the two-tip stack (batch + Z-546/Z-555/Z-556 + the poster branch) holds together: the poster probe passes on a tree whose post_letter.py carries the batch's poster, and stage 12 now fails the gate if the poster or its probe goes missing, red or hung. Standing by for Z-547's third version when you name it.
