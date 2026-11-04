@@ -94,14 +94,48 @@ figures are, and what is **not** judged on them yet, is §4.
 Code generation only, no device: the Prompt+ kernels compile for gfx1201 under Triton 3.7.0 and 3.9.0 (the Prompt+ paragraph of NVIDIA_LINUX_CELL.md §2.6).
 They have not run on a Radeon.
 
+### 2.6 The device-test runner
+
+`native/tools/run_gpu_check_amd.py` is what puts one device test on the card (the Linux AMD counterpart of `run_gpu_check.py`, which is NVIDIA's, and of
+`run_gpu_gemm_check.ps1`, which is Windows). It reads the card from sysfs and procfs only (no `rocminfo`, `rocm-smi`, `amd-smi`, `clinfo` or `nvidia-smi`);
+the only thing that opens a device node is the test binary it starts.
+
+- **Release.** A real run and `--status-only` need `Temp/GO_9070`, a file whose first line starts `go 9070`: the owner's word, copied in by the agent that
+  read it. Without it the script exits 2 before it has read the card, taken a lock or started anything.
+- **Refusals that run nothing and write no receipt (exit 3).** The lane lock `Temp/gpu_amd.lock` is held; another process this user can read has an amdgpu
+  file open on the card (`--allow-proc` by program, `--allow-pid` by process); more VRAM is in use than the readable processes account for (more than
+  `--max-unattributed-mib`, 1024 by default: a process of another user cannot be read, so what it holds shows up as this difference; unreadable processes
+  are counted and are a reason only under `--strict-unreadable`, since root always has some); or less than `--min-free-mib` (4096) of VRAM is free.
+- **The child.** It runs in a memory-capped systemd scope with swap off and `oom_score_adj` 1000 (no cap available = refuse), with
+  `ZETHUS_GPU_LEASE_HELD=1`, the card chosen by its ROCm index (the n-th GPU node of the KFD topology) in `ROCR_VISIBLE_DEVICES` with `HIP_VISIBLE_DEVICES=0`
+  over it, NVIDIA hidden, `ROCM_PATH` and `HIP_PATH` set to the SDK the build was configured with (`--rocm-root` overrides), and `ZETHUS_BACKEND_DLL_DIRS`,
+  `ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS` and `HSA_OVERRIDE_GFX_VERSION` removed (the receipt says if they were set). A timeout kills the child's own process
+  group and nothing else. A child still there `--kill-wait-s` (60) after its SIGKILL (a wedged card can hold a process in the kernel) is verdict HUNG: the
+  receipt says so, `Temp/gpu_amd.wedged` names its pid, and nothing runs, or reads as free, while that process exists.
+- **The receipt** (`outputs/receipts/<stamp>_amdtp1_<test>_<verdict>.json`, never deleted): the release line, the commit and whether the tree was dirty, the
+  hashes of the test binary and the plugin, the card (PCI address, ids, gfx, ROCm index, unique id, link), the ROCm root and version, what was true before
+  (VRAM free, holders, unattributed VRAM), the board's VRAM baseline, peak and free minimum with the sample count, the child's VRAM, GTT and evicted-VRAM
+  peaks from its fdinfo (raw, `child_figures_judged: false`), who is on the card afterwards, a scan of the plugin sources for host-memory allocations
+  (the staging ring's pinned memory is expected there), and the log and timeline.
+
+`python native/tools/run_gpu_check_amd.py --dry-run-with hip_image_test` runs a host-only binary through all of it without a card read, a lock or a lease
+(it passed on the real build tree: 4 tests). `python tools/ops/probe_amd_gpu_check.py --self-test` runs the script's own `main` against a fake sysfs, a fake
+procfs and a shell script for a test binary: 98 checks, and 34 of 34 mutants (a release not required, a foreign holder ignored, the card chosen by index 0 or
+by node number, the lease held in a dry run or never, a timeout killing only the child, a hung child called finished, a run with no counted tests passing, and
+the rest) read red.
+What that does not cover: the fixtures are the files' documented formats, not captures. The KFD `properties` lines, `mem_info_vram_*` and the claim that
+the ROCm index is the n-th GPU node are read for the first time on the card, and the first receipt's `rocr_index`, `unique_id` and the architecture the
+plugin reports (`gfx1201`) are that check.
+
 ## 3. The first day on the card
 
 Nothing opens the card until the owner says so (the lane's own rule, and it follows the standing rule that nothing may disturb the other service on
 this machine's AMD side; on the development machine the card was held by that service, about 15 GB of the 16, at the last read). The order is fixed so
 that each step answers one question and stops on a red:
 
-1. **Pre-flight.** `amd_fdinfo.scan_holders(pdev="0000:03:00.0")` lists who has the card open and how many processes it could not read; the run goes
-   on only with nobody else on it. The device tests run under the lease wrapper (`ZETHUS_GPU_LEASE_HELD=1`), one at a time.
+1. **Pre-flight.** The owner's release goes into `Temp/GO_9070`, then `python native/tools/run_gpu_check_amd.py --status-only` (§2.6) says whether the card
+   is free: nobody else on it, enough VRAM, no VRAM held by a process it cannot read. The device tests then run through the same script, one at a time,
+   under its lane lock (`--test hip_gpu_test`, and so on), each leaving a receipt.
 2. **The plugin on the runtime.** The plugin finds the runtime (`ZETHUS_BACKEND_DLL_DIRS`), a context opens, `ContextInfo.architecture` reads `gfx1201`,
    and the three code objects load (this is where code object version, §2.2, and the 6.3.3 question are answered). `hip_gpu_test`.
 3. **The operations.** `hip_gpu_test`, `hip_row_norm_test`, `hip_head_rope_test`, `hip_w8a8_test`, `hip_memory_counter_test` against the host references.
@@ -148,7 +182,7 @@ Either way `memory_verified` stays unclaimed until the owner picks one and a cle
 - **Which ROCm the runtime comes from.** The build is 7.2.4; the 6.3.3 system stack names gfx1201, carries its BLAS kernels and, with §2.2, should load the
   images. Either is a choice of `ROCM_PATH` or `ZETHUS_BACKEND_DLL_DIRS`; 7.2.4 is the default here.
 - **The Linux spill rule** (§4).
-- **Cell-aware tools.** `native/tools/run_gpu_check.py` and `native/tools/gateway_session/linux_cell_check.py`, `linux_cell_session.py`, `linux_h3_check.py` and
-  their baselines are the NVIDIA lane's: the board sampler is `nvidia-smi`, the baselines are sm_120 measurements, the claims they grant are CUDA's. An AMD
-  session needs its own board sampler (sysfs, for the card's total), its own baselines (frozen from the first judged runs) and its own claim files; none
-  of that can be made before the card has run.
+- **Cell-aware tools.** The device-test runner exists (§2.6). `native/tools/gateway_session/linux_cell_check.py`, `linux_cell_session.py`, `linux_h3_check.py`
+  and their baselines are the NVIDIA lane's: the board sampler is `nvidia-smi`, the baselines are sm_120 measurements, the claims they grant are CUDA's. An AMD
+  session needs its own board sampler (the runner's sysfs reading is the starting point), its own baselines (frozen from the first judged runs) and its own
+  claim files; none of that can be made before the card has run.
