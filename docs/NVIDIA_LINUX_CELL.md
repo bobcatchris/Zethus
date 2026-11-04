@@ -109,9 +109,57 @@ meanwhile), the gateway and the core run in the memory-capped scope, the committ
 (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
-What does not work there yet: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s), and a longer request is accepted and then fails in the
-Python worker (`ImportError: cannot import name 'resolve_revision' from 'huggingface_hub'`: the worker's legacy LTX path needs a diffusers and a huggingface_hub
-that agree with transformers 4.56.2, and that environment is not set up here). The studio does not know the ceiling, so it does not grey those chips out.
+Beyond the core's ceiling: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s). A longer request, or one the core does not take
+(an adapter, an image, a negative prompt), runs on the Python worker, the legacy engine on memory profile 4. It works on this cell once the venv's `diffusers`
+(0.36.0), `huggingface_hub` (0.36.2) and `soundfile` agree with `transformers` 4.56.2, and once the engine bridge stops asking for the ROCm attention kernel when
+`flash_attn` is absent (`engine_bridge._dense_attention_mode`: `sdpa` on CUDA, the ROCm path unchanged). An LTX 65-frame clip took 50.2 s there against 30.5 s on the
+core; `linux_generate.py --worker` runs one on purpose (the session's route table is then a copy without this cell's entry). Not qualified, and the studio does not know
+the core's ceiling, so it does not grey those chips out.
+
+The same call answers for a stack the studio's own launcher would start: `--serve` accepts `--provisional --baseline FILE` (§2.3), and it tolerates a desktop app that holds
+a small compute context (Obsidian does) instead of refusing to start. `run_gpu_check.basename_of` now cuts a context's name at its first ` --option`, because nvidia-smi
+names a desktop app by its whole command line and the allow list is by program.
+
+### 2.3 MiniMax H3 on this cell: runs, not claimed
+
+Both H3 families (`h3_fasth3_omni`, `h3_fl2va`) produce clips with audio on the 5070 Ti, on either route. Neither has a route entry or a claim for this cell, so the
+committed table sends them to the Python worker. Single runs, 832x480, prompt "A red fox trots through fresh snow at dawn…", seed 1234 (the 175-frame row is the
+AMD side's frozen FastH3 workload with its prompt):
+
+| Route | Family | Frames | Wall | What it spent | Card peak |
+|---|---|---|---|---|---|
+| Python worker | FastH3 Omni (8 steps) | 22 (0.9 s) | 51 s | 8 steps at 1.78 s, model load 3.4 s | 3.9 GB |
+| Python worker | FL2VA (20 steps) | 22 | 102 s | 20 steps at 2.95 s, model load 8.3 s | 3.9 GB |
+| CUDA core (hybrid, provisional) | FastH3 Omni | 22 | 24 s (42 s on the very first run: a cold kernel cache and the old pre-job worker restart) | 8 steps at 2.03 s | 3.1 GB |
+| CUDA core (hybrid, provisional) | FastH3 Omni | 175 (7.3 s) | 84 s as polled (it includes the old pre-job worker restart) | encode 8 s, 8 steps at 6.09 s (first 9.4 s), VAE decode 15.6 s, mux 1.2 s | 11,067 MB |
+| CUDA core (hybrid, provisional) | FL2VA | 22 | 66 s (it includes the old pre-job worker restart) | 20 steps at 1.9 s, dense flash attention | 3.75 GB |
+
+Two repeats of the 22-frame FastH3 job on the core gave the same latents and the same mp4 byte for byte. The two routes' clips of one prompt and seed show the same scene
+(PSNR 23.8 dB and SSIM 0.89 for FastH3, 20.0 dB and 0.81 for FL2VA): a sparse-attention or int8 pair is not bit-stable between two implementations, which is what the AMD
+cell's ratified latent envelope (cosine at least 0.7 on the video latent against the legacy anchor) exists for. No such envelope has been measured on this card.
+
+What had to change for a 16 GB CUDA card, none of it touching ROCm or a 24 GB card:
+
+- `backend/engine/models/minimax_h3/pipeline.py`: the pipeline asked for the whole 13.8 GB Qwen3-VL encoder resident in VRAM (`_budget = 0`, written for 24 GB). The memory
+  manager clips that to 85% of the card and the first forward peaked at 14,395 MB against the 13,458 MB cap, so the guard cancelled the job (`vram_violation`). Under
+  22 GB on CUDA (the memory manager's own line for a "24 GB card") the profile's budget for a text encoder applies instead and the layers stream.
+- `backend/app/engine/rocm_pacing.py`: on Linux with an NVIDIA card the worker's dedicated memory is read from `nvidia-smi` (`_linux_gpu_memory_counters`, about 35 ms,
+  at most once a second). Without a reading the gateway's pre-job gate treated every worker as unclean and restarted it before every core job (a cost of several seconds
+  each); the vram events also had `vram_dedicated_os_mb` at 0.0. A Linux ROCm card still reads nothing, as before.
+
+To run them on the core for yourself (an experiment: the route and the claim exist only inside that session, and nothing in the repository changes), give the driver a
+baseline that names the families. It must live under the repository (the record names it relative to it); `Temp/` is ignored:
+
+```bash
+cat > Temp/h3_serve_baseline.json <<'EOF'
+{"schema": "zethus.baseline/1", "family": "h3_fasth3_omni", "also_families": ["h3_fl2va"], "cell": "linux+sm120+single", "backend": "cuda",
+ "bounds": {"cancel_ms": 250, "stage2_tokens_ceiling": 0}, "plan": []}
+EOF
+python native/tools/gateway_session/linux_cell_session.py --serve --studio --provisional --baseline Temp/h3_serve_baseline.json
+```
+
+What a claim would still need: a Linux baseline for the frozen workload with reference latents from the worker on this card (`WGP_H3_DUMP_LATENTS`), a judge for the H3 plan
+(the AMD `h3_cell_check.py` is tied to PowerShell receipts and the Z-148 anchor), then the entry and the claim.
 
 ## 3. How a job reaches the core on this cell
 
@@ -193,9 +241,9 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
   the Linux gate, the judge can stamp the state; until then this cell stops at `e2e_verified`.
 - The `probe_release_cells.py` row for this cell is a release decision; it is an ordinary commit and can be reverted.
 - `tools/ops/ci_check.py` does not run `probe_ipc_close.py` or the judge's `--self-test`; both are CPU-only and quick if you want them there.
-- Environment: the engine's Gemma 4 encoder needs `transformers==4.56.2` (5.x fails on `head_dim`, 4.57.x in `_patch_mistral_regex`). In the CUDA venv used here
-  `diffusers` 0.42.1 does not import against `huggingface_hub` 0.36.2, so the legacy Python LTX path fails: a clip above the ceiling or an adapter job falls
-  back to it and would fail until that is fixed.
+- Environment: the engine's Gemma 4 encoder needs `transformers==4.56.2` (5.x fails on `head_dim`, 4.57.x in `_patch_mistral_regex`), which needs
+  `huggingface_hub` below 1.0. `diffusers` 0.36 to 0.39 import against hub 0.36.2 (0.36.0 is installed here, and has the `AutoencoderMixin` the H3 handler needs); 0.40 and up need
+  hub 1.23 or later. H3's audio path imports `soundfile`. With `diffusers` 0.42.1 (what a plain `pip install` gives) the legacy Python path does not import at all.
 - The worker's health report shows `capability_cell: "unknown"` on this cell (the routing derives the cell correctly), and any NVIDIA card is labelled `sm120`.
 - A hard freeze of the desktop on this machine at about 14:54 on 2026-11-03 was never explained (no log survived). Every gateway session since, with nothing else on the card,
   ended as planned. The lane keeps a one-line-a-second flight recorder of the card, the link and the host while it runs GPU work.

@@ -135,7 +135,9 @@ def query_compute_apps(index: str) -> list[dict]:
 
 
 def basename_of(name: str) -> str:
-    return Path(name.strip()).name
+    """The program's file name. nvidia-smi gives a desktop app's whole command line as its name ('obsidian --gpu-preferences=...'), and the
+    allow list is by program, so the options are cut off first (an Electron app never matched its own entry before)."""
+    return Path(name.strip().split(" --", 1)[0].strip()).name
 
 
 class Sampler:

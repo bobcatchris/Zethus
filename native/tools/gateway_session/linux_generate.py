@@ -69,7 +69,13 @@ def main() -> int:
     ap.add_argument("--ceiling-tokens", type=int, default=0,
                     help="EXPERIMENT: run a clip above the qualified ceiling by raising it for this one session (a session-local copy of the route table; nothing in the "
                          "repository changes). Not part of the proof: what the cell was shown to do stops at the ceiling. The memory cap and the lease still apply.")
+    ap.add_argument("--worker", action="store_true",
+                    help="run the job on the Python worker (the legacy engine, memory profile 4) instead of the CUDA core: the session's route table is a copy without this "
+                         "cell's entry. Not qualified on this cell, and the worker's own limits apply; for a comparison or for a clip the CUDA route would not take.")
     args = ap.parse_args()
+    if args.worker and args.ceiling_tokens:
+        print("REFUSED: --worker and --ceiling-tokens are two different experiments (the first sends the job to the Python worker, the second keeps it on the CUDA core)")
+        return 3
 
     base = json.loads(BASELINE.read_text(encoding="utf-8"))
     family, cell = base["family"], base["cell"]
@@ -92,11 +98,14 @@ def main() -> int:
         print(f"[generate] EXPERIMENT: the qualified ceiling is {ceiling:,} stage-2 tokens; this session runs under {args.ceiling_tokens:,}. Beyond what the cell was shown to do: "
               f"the card's memory cap and the lease still apply, and a job that does not fit is cancelled or fails, nothing more.", flush=True)
         ceiling = args.ceiling_tokens
-    if tokens > ceiling:
+    if args.worker:
+        print(f"[generate] WORKER: this session has no route entry for {family} on {cell}, so the gateway sends the job to the Python worker (the legacy engine) "
+              f"and nothing runs on the CUDA core. Not qualified on this cell; the worker's own limits apply.", flush=True)
+    elif tokens > ceiling:
         longest = max((n for n in range(9, 2049, 8) if stage2_tokens(n, "832x480") <= ceiling), default=0)
         print(f"REFUSED: {args.frames} frames at {args.resolution} is {tokens:,} stage-2 tokens; the route's ceiling on this cell is {ceiling:,} "
               f"({longest} frames at 832x512). A bigger clip would run on the Python worker, which this cell has not qualified (see docs/NVIDIA_LINUX_CELL.md); "
-              f"--ceiling-tokens {tokens} runs it on the CUDA core as an experiment, beyond what was proved")
+              f"--worker runs it there (the legacy engine, slower), --ceiling-tokens {tokens} runs it on the CUDA core as an experiment, beyond what was proved")
         return 3
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -109,13 +118,16 @@ def main() -> int:
     adhoc["plan"] = [{"id": "g1", "kind": "complete", "workload": "adhoc"}]
     adhoc["what"] = "an ad-hoc single job made by linux_generate.py; not the frozen plan"
     routes_path = None
-    if experiment:
+    if experiment or args.worker:
         table = json.loads(ROUTES.read_text(encoding="utf-8"))
-        for route in table["routes"]:
-            if route.get("family") == family and route.get("capability_cell") == cell:
-                route["max_stage2_tokens"] = ceiling
-                route["reason"] = f"EXPERIMENT (linux_generate.py --ceiling-tokens {ceiling}): the ceiling is raised for one session; " + str(route.get("reason", ""))
-        routes_path = workdir / "native_routes.experiment.json"
+        if args.worker:
+            table["routes"] = [r for r in table["routes"] if not (r.get("family") == family and r.get("capability_cell") == cell)]
+        else:
+            for route in table["routes"]:
+                if route.get("family") == family and route.get("capability_cell") == cell:
+                    route["max_stage2_tokens"] = ceiling
+                    route["reason"] = f"EXPERIMENT (linux_generate.py --ceiling-tokens {ceiling}): the ceiling is raised for one session; " + str(route.get("reason", ""))
+        routes_path = workdir / ("native_routes.worker.json" if args.worker else "native_routes.experiment.json")
         routes_path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
     baseline_path = workdir / "adhoc_baseline.json"
     baseline_path.write_text(json.dumps(adhoc, indent=2) + "\n", encoding="utf-8")
@@ -159,7 +171,7 @@ def main() -> int:
         print(f"[generate] the job did not complete: {final.get('event') or job.get('post_status')}; errors {legs.get('errors')}; record {record}")
         return code or 2
     result = final.get("result") or {}
-    if result.get("execution_mode") != "hybrid" or result.get("engine") != "zethus-core":
+    if not args.worker and (result.get("execution_mode") != "hybrid" or result.get("engine") != "zethus-core"):
         print(f"[generate] NOTE: the job ran as {result.get('execution_mode')!r} on {result.get('engine')!r}, not the hybrid CUDA route")
 
     source = Path(clip["path"])
@@ -174,7 +186,7 @@ def main() -> int:
     print(f"\n[generate] done in {job.get('wall_s')} s: {out} ({out.stat().st_size:,} bytes, sha256 {sha256_file(out)[:16]}...)")
     print(f"[generate] {result.get('width_out')}x{result.get('height_out')}, {result.get('frames_out')} frames, {result.get('audio_samples')} audio samples at "
           f"{result.get('audio_sample_rate')} Hz; text cache {'hit' if (result.get('staging') or {}).get('text_cache', {}).get('hit') else 'miss (encoded)'}; "
-          f"core peak {result.get('vram_dedicated_peak_mb')} MB; {len(steps)} progress events; record {record}")
+          f"{'worker' if args.worker else 'core'} peak {result.get('vram_dedicated_peak_mb')} MB; {len(steps)} progress events; record {record}")
     return 0
 
 

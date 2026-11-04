@@ -278,18 +278,34 @@ class BoardPoll:
 
 # ------------------------------------------------------------------------------------------------ the route and the claim of this session
 
+H3_FAMILIES = ("h3_fl2va", "h3_fasth3_omni")   # the staged families: the worker keeps the text encoder and both VAEs, the core runs the DiT
+
+
+def session_route(family: str, cell: str, baseline: dict, minimum: str) -> dict:
+    """The entry a session grants itself for a family the committed table does not carry on this cell."""
+    reason = "SESSION-LOCAL grant for one linux_cell_session.py run; the committed table does not carry this entry"
+    if family in H3_FAMILIES:   # the shape of the committed windows+gfx1100 entries of the same families
+        return {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                "accepts": {"kind": "h3_staged"}, "qualification": minimum, "reason": reason}
+    return {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder"],
+            "accepts": {"kind": "two_stage", "adapters": False}, "qualification": minimum,
+            "max_stage2_tokens": int(baseline["bounds"]["stage2_tokens_ceiling"]), "reason": reason}
+
+
 def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> dict:
-    """The session-local route table and claim directory: the repository's, plus the one entry and the one claim this session tests."""
+    """The session-local route table and claim directory: the repository's, plus the entry and the claim this session tests (the baseline's
+    family; a serving session may carry ``also_families`` in its baseline to grant more than one, e.g. both H3 families for the Studio)."""
     family, cell, backend = baseline["family"], baseline["cell"], baseline["backend"]
+    families = [family] + [f for f in baseline.get("also_families", []) if f != family]
     table = json.loads(ROUTES_FILE.read_text(encoding="utf-8"))
-    added_route = None
-    has_entry = any(r.get("family") == family and r.get("capability_cell") == cell for r in table.get("routes", []))
-    if not has_entry:
-        added_route = {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder"],
-                       "accepts": {"kind": "two_stage", "adapters": False}, "qualification": table.get("minimum_qualification", "e2e_verified"),
-                       "max_stage2_tokens": int(baseline["bounds"]["stage2_tokens_ceiling"]),
-                       "reason": "SESSION-LOCAL grant for one linux_cell_session.py run; the committed table does not carry this entry"}
-        table["routes"] = list(table.get("routes", [])) + [added_route]
+    minimum = table.get("minimum_qualification", "e2e_verified")
+    added_routes = []
+    for fam in families:
+        if not any(r.get("family") == fam and r.get("capability_cell") == cell for r in table.get("routes", [])):
+            entry = session_route(fam, cell, baseline, minimum)
+            table["routes"] = list(table.get("routes", [])) + [entry]
+            added_routes.append(entry)
+    added_route = next((r for r in added_routes if r["family"] == family), None)
     routes_path = session_dir / "native_routes.provisional.json"
     routes_path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
 
@@ -298,14 +314,18 @@ def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> d
     quals.mkdir(parents=True)
     for claim in sorted(CLAIMS_DIR.glob("*.json")):
         shutil.copy2(claim, quals / claim.name)
-    added_claim = None
     committed = [json.loads(p.read_text(encoding="utf-8")) for p in CLAIMS_DIR.glob("*.json")]
-    if not any(c.get("family") == family and c.get("backend") == backend for c in committed):
-        added_claim = {"schema": "zethus.qualification/1", "family": family, "state": table.get("minimum_qualification", "e2e_verified"),
-                       "backend": backend, "cell": cell, "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
-                       "note": "SESSION-LOCAL claim for one linux_cell_session.py run; the repository carries no claim for this backend"}
-        (quals / f"{family}_{backend}.json").write_text(json.dumps(added_claim, indent=2) + "\n", encoding="utf-8")
-    return {"routes_path": str(routes_path), "quals_dir": str(quals), "added_route": added_route, "added_claim": added_claim,
+    added_claims = []
+    for fam in families:
+        if not any(c.get("family") == fam and c.get("backend") == backend for c in committed):
+            claim = {"schema": "zethus.qualification/1", "family": fam, "state": minimum,
+                     "backend": backend, "cell": cell, "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
+                     "note": "SESSION-LOCAL claim for one linux_cell_session.py run; the repository carries no claim for this backend"}
+            (quals / f"{fam}_{backend}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
+            added_claims.append(claim)
+    added_claim = next((c for c in added_claims if c["family"] == family), None)
+    extra = {"added_routes": added_routes, "added_claims": added_claims} if len(families) > 1 else {}
+    return {"routes_path": str(routes_path), "quals_dir": str(quals), "added_route": added_route, "added_claim": added_claim, **extra,
             "routes_sha256": sha256_file(routes_path), "repo_routes_sha256": sha256_file(ROUTES_FILE)}
 
 
@@ -629,6 +649,8 @@ def outer(args: argparse.Namespace) -> int:
         cmd.append("--keep-text-cache")
     if args.serve:
         cmd.append("--serve")
+    if args.provisional:
+        cmd.append("--provisional")
     if args.studio:
         cmd.append("--studio")
     if args.routes:
@@ -738,14 +760,26 @@ def main() -> int:
                     help="no plan, no judge: start the core and the gateway under the lease and keep them until stopped (Ctrl-C, or SIGTERM to this process); "
                          "the committed route table and claim, the text cache kept, no time limit unless --timeout-min is given")
     ap.add_argument("--studio", action="store_true", help="with --serve: the gateway also serves the built studio (frontend/dist) on its own port")
+    ap.add_argument("--provisional", action="store_true",
+                    help="with --serve: serve under the session-local route and claim of the baseline's family (and its also_families) instead of the committed "
+                         "tables: an experiment, for a family that has no entry on this cell yet; its clips are unqualified and the record says so")
     ap.add_argument("--routes", default="", help="a route table to run under instead of the repository's (the claims stay the repository's): an experiment, recorded "
                                                    "in the record as source 'custom', which the judge does not accept")
     ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--session-dir", default="", help=argparse.SUPPRESS)
     ap.add_argument("--bin-dir", default="", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    args.baseline = str(Path(args.baseline).resolve())    # the record names it relative to the repository, so it must be a path under it
+    if args.provisional and not args.serve:
+        ap.error("--provisional only means something with --serve")
     if args.serve:
-        args.use_repo_tables = args.keep_text_cache = args.no_judge = True
+        args.keep_text_cache = args.no_judge = True
+        args.use_repo_tables = not args.provisional
+        # a Studio is started by a person at a desktop whose card also draws the desktop: an editor window that holds a small compute context
+        # (obsidian does, a few hundred MiB) is no reason to refuse it. A plan session (the judged one) keeps the stricter list.
+        for desktop_app in ("obsidian",):
+            if desktop_app not in args.allow_proc:
+                args.allow_proc.append(desktop_app)
         if args.timeout_min is None:
             args.timeout_min = 0.0                     # a server has no time limit of its own
         if args.studio and not (REPO / "frontend" / "dist" / "index.html").is_file() and not args.inner:
