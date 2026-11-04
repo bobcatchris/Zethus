@@ -52,17 +52,33 @@ if(NOT ZETHUS_HIP_CLANG)
 endif()
 message(STATUS "HIP operation kernels: ${ZETHUS_HIP_CLANG} for ${ZETHUS_HIP_OFFLOAD_ARCH}")
 
+# The code object version of the gfx12 (RDNA4) images. A ROCm 7 clang writes version 6 by default; the ROCm 6.3 stack (the one
+# /opt/rocm is on the RX 9070 XT machine) treats version 6 as "still in development" (its clang 18 says so when asked for it)
+# and its loader names unsupported versions, so an image the runtime refuses would only show on the first load on the card.
+# Version 5 is read by every runtime from ROCm 5.5 on, and these kernels use nothing that version 6 adds. "default" leaves the
+# compiler's own choice. The gfx11 images take no flag at all, so they are the bytes they always were.
+set(ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION "5" CACHE STRING
+    "Code object version of the gfx12 images (5 loads on ROCm 6.x and 7.x; 'default' = the compiler's own choice)")
+function(zethus_hip_code_object_flags arch out)
+  if(arch MATCHES "^gfx12" AND NOT ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION STREQUAL "default")
+    set(${out} "-mcode-object-version=${ZETHUS_HIP_GFX12_CODE_OBJECT_VERSION}" PARENT_SCOPE)
+  else()
+    set(${out} "" PARENT_SCOPE)
+  endif()
+endfunction()
+
 set(_zethus_ops_source "${_zethus_kernels_src}/zethus_ops_kernels.hip")
 set(_zethus_ops_images "")
 set(_zethus_ops_image_files "")
 foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
   set(_zethus_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_ops_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   # --no-gpu-bundle-output: the raw ELF code object, which hipModuleLoadData takes directly (the default is a
   # clang offload bundle wrapping it).
   add_custom_command(
       OUTPUT "${_zethus_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               "${_zethus_ops_source}" -o "${_zethus_image}"
       DEPENDS "${_zethus_ops_source}" "${_zethus_kernels_src}/zethus_conv_kernels.hpp" "${_zethus_kernels_src}/zethus_conv_args.h"
       COMMENT "Compiling the HIP operation kernels for ${_zethus_arch}"
@@ -121,10 +137,11 @@ set(_zethus_attn_images "")
 set(_zethus_attn_image_files "")
 foreach(_zethus_arch IN LISTS _zethus_attn_archs)
   set(_zethus_attn_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_attn_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   add_custom_command(
       OUTPUT "${_zethus_attn_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               -Wno-unused-parameter -Wno-unused-variable
               -I${_zethus_kernels_src} -I${ZETHUS_REPO_ROOT}/native/runtime/include
               -I${ZETHUS_REPO_ROOT}/native/backends/common/include
@@ -162,10 +179,11 @@ set(_zethus_veda_images "")
 set(_zethus_veda_image_files "")
 foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
   set(_zethus_veda_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_veda_${_zethus_arch}.co")
+  zethus_hip_code_object_flags("${_zethus_arch}" _zethus_cov)
   add_custom_command(
       OUTPUT "${_zethus_veda_image}"
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
-              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              ${_zethus_cov} -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               -Wno-unused-parameter -Wno-unused-variable
               -I${_zethus_kernels_src}
               "${_zethus_veda_source}" -o "${_zethus_veda_image}"
