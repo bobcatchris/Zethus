@@ -8,6 +8,7 @@ torch-free (it is a gateway-side tool).
 """
 from __future__ import annotations
 
+import inspect
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,53 @@ def main() -> int:
     rows = R.engine_expectation_checks("hybrid", {}, {"pid": 36056, "samples": 3, "peak_dedicated_mb": 200.0},
                                        cancelled=True)
     check("cancelled with a peak under the floor: the core row fails", not rows[0][1], rows[0][2])
+
+    # Z-481: memory floor waiver for early triggers before weight load (text_encode, cold_load)
+    c1_core = {"pid": 32952, "samples": 1, "peak_dedicated_mb": 998.0}
+    rows_c1 = R.engine_expectation_checks("hybrid", {}, c1_core, cancelled=True, trigger="text_encode:0")
+    check("Z-481: early trigger text_encode:0 waives the memory floor (998 MB passes)",
+          len(rows_c1) == 1 and rows_c1[0][1] and "waived" in rows_c1[0][0], str(rows_c1))
+
+    rows_cold = R.engine_expectation_checks("native", {}, c1_core, cancelled=True, trigger={"status": "cold_load", "phase": "cold_load"})
+    check("Z-481: early trigger dict cold_load waives the memory floor",
+          len(rows_cold) == 1 and rows_cold[0][1] and "waived" in rows_cold[0][0], str(rows_cold))
+
+    rows_denoise = R.engine_expectation_checks("hybrid", {}, c1_core, cancelled=True, trigger="denoise:0")
+    check("Z-481: non-early trigger denoise:0 does not waive the floor (998 MB fails)",
+          len(rows_denoise) == 1 and not rows_denoise[0][1], str(rows_denoise))
+
+    # Z-481 mutant: waiver disabled -> text_encode:0 fails under 1024 MB
+    mutant_ec: dict = {}
+    mut_src = inspect.getsource(R.engine_expectation_checks).replace("waived = trig_phase in EARLY_TRIGGERS", "waived = False")
+    exec(compile(mut_src, "<mutant>", "exec"), {**R.__dict__, "CORE_CANCEL_FLOOR_MB": R.CORE_CANCEL_FLOOR_MB, "EARLY_TRIGGERS": R.EARLY_TRIGGERS}, mutant_ec)
+    m_res = mutant_ec["engine_expectation_checks"]("hybrid", {}, c1_core, cancelled=True, trigger="text_encode:0")
+    check("Z-481 mutant: waiver disabled -> c1 fails", not m_res[0][1], str(m_res))
+
+    # Z-481: wrong engine detection
+    check("Z-481: expect native but worker status -> mismatch detected",
+          bool(R.check_engine_status_mismatch("native", "denoising")))
+    check("Z-481: expect legacy but core status -> mismatch detected",
+          bool(R.check_engine_status_mismatch("legacy", "denoise")))
+    check("Z-481: expect native and core status -> no mismatch",
+          R.check_engine_status_mismatch("native", "denoise") is None)
+    check("Z-481: expect legacy and worker status -> no mismatch",
+          R.check_engine_status_mismatch("legacy", "denoising") is None)
+
+    rows_wrong = R.engine_expectation_checks("native", {}, None, cancelled=True, wrong_engine="worker engine status detected")
+    check("Z-481: wrong_engine flag fails the mode check immediately",
+          len(rows_wrong) == 1 and not rows_wrong[0][1] and "wrong engine" in rows_wrong[0][2], str(rows_wrong))
+
+    # Z-481 mutant: wrong engine check disabled -> no mismatch
+    mut_mismatch = inspect.getsource(R.check_engine_status_mismatch).replace("if expect_engine in (\"native\", \"hybrid\") and st in WORKER_STATUSES:", "if False:")
+    mutant_mm: dict = {}
+    exec(compile(mut_mismatch, "<mutant>", "exec"), {**R.__dict__, "WORKER_STATUSES": R.WORKER_STATUSES, "CORE_STATUSES": R.CORE_STATUSES}, mutant_mm)
+    check("Z-481 mutant: mismatch logic disabled -> returns None",
+          mutant_mm["check_engine_status_mismatch"]("native", "denoising") is None)
+
+    # Z-481: CLI exposes --cancel-delay-ms
+    help_text_runner = subprocess.run([sys.executable, str(HERE / "run_generation_test.py"), "--help"],
+                                      capture_output=True, text=True, timeout=60).stdout
+    check("the CLI exposes --cancel-delay-ms (Z-481)", "--cancel-delay-ms" in help_text_runner)
 
     rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid", "component_routes": {"denoise": "native"},
                                                   "kernel_ids": ["zethus.conv.v1"]})
@@ -177,8 +225,6 @@ def main() -> int:
           and "standby" in ram["source"], str(ram))
 
     # Z-333: the guard's own record per receipt, and the worker's word when it has no guard
-    import inspect
-
     guard_events = [
         {"job_id": "j1", "core_guard": "clean", "core_judged_excess_mb": 0.0, "core_over_readings": 0, "core_reading_age_s": 1.2},
         {"job_id": "j1", "core_guard": "over", "core_judged_excess_mb": 421.7, "core_over_readings": 1, "core_reading_age_s": 2.4},

@@ -121,6 +121,8 @@ $env:TRITON_CACHE_DIR = Join-Path $T "triton-cache"
 $env:TORCHINDUCTOR_CACHE_DIR = Join-Path $T "inductor-cache"
 $env:MIOPEN_USER_DB_PATH = Join-Path $T "miopen-db"
 $env:MIOPEN_CUSTOM_CACHE_DIR = Join-Path $T "miopen-cache"
+# Z-420: the FP8 kernel's own autotune JSON (default %USERPROFILE%\.triton\autotune\, the user's profile folder on the system drive); the kernel creates the folder when it saves.
+$env:WAN2GP_FP8_TRITON_CACHE = Join-Path (Join-Path $T "triton-autotune") "fp8_w8a16_cache.json"
 # Engine switches. The VRAM cap is deliberately NOT pinned here: the worker derives it from the installed
 # card (min(installed - 2048, 85 %), owner msg-010 item 3 / Z-052). ZETHUS_VRAM_CAP_MB still overrides it.
 if (-not $env:ZETHUS_HOLD_MARGIN_MB) { $env:ZETHUS_HOLD_MARGIN_MB = "2048" }

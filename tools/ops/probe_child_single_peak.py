@@ -90,5 +90,53 @@ gone = encode_child.fold_into_vram(vram_event(2.0), stripped)
 check("child_peak_single_judged_mb" not in gone and R.summarise_vram([gone], "j").get("child_peak_single_judged_mb") is None,
       "F: MUTANT: a block that drops the single peak loses it in the event and the receipt (B and C would go red)")
 
+# G-H. Z-409 clause 3: a forced breach reaches the RECEIPT's vram block with raw, both pinned figures, the floor and the judged figure.
+# The event half is probe_encode_breach_streak.py (checks E and F); `summarise_vram` copied only five child keys and dropped the breach's.
+breach_block = {"peak_shared_process_mb": 301.6, "peak_judged_mb": 45.6, "peak_single_judged_mb": 45.6, "peak_dedicated_mb": 9000.0, "samples": 3,
+                "source": "text-encode child (breach)", "breach": True, "pinned_registered_mb": 11.5, "pinned_allocator_mb": 7.25,
+                "floor_mb": 256.0, "previous_judged_mb": 45.6, "streak": 2}
+breach_event = encode_child.fold_into_vram(vram_event(4.0), breach_block)
+receipt = R.summarise_vram([vram_event(1.0), breach_event, vram_event(5.0, vram_shared_mb=0.0)], "j")
+kept = receipt.get("child_breach") or {}
+check(kept == {"raw_mb": 301.6, "judged_mb": 45.6, "pinned_registered_mb": 11.5, "pinned_allocator_mb": 7.25, "floor_mb": 256.0,
+               "previous_judged_mb": 45.6},
+      "G: a forced breach's receipt carries raw 301.6, judged 45.6, both pinned figures, the floor and the previous judged figure", str(kept))
+peak = receipt.get("spill_event") or {}
+check(peak.get("child_spill_breach") is True and peak.get("child_spill_floor_mb") == 256.0 and peak.get("child_spill_pinned_registered_mb") == 11.5
+      and peak.get("child_spill_pinned_allocator_mb") == 7.25 and peak.get("child_spill_mb") == 301.6 and peak.get("child_spill_judged_mb") == 45.6,
+      "G: ...and the spill_event the peak came from shows the same five breach keys beside raw and judged", str(peak)[:220])
+check(R.summarise_vram([vram_event(1.0), folded], "j").get("child_breach") is None,
+      "G: a job with a child figure but no breach reads child_breach None")
+check(R.summarise_vram([vram_event(1.0, vram_shared_mb=900.0), breach_event, vram_event(6.0, vram_shared_mb=900.0, child_spill_judged_mb=900.0,
+                                                                                      child_spill_mb=900.0)], "j").get("child_breach") == kept,
+      "G: a later event with a larger figure does not replace the breach's own figures")
+
+import importlib.util  # noqa: E402
+
+
+def runner_without(old: str, new: str):
+    """run_generation_test.py with one edit, loaded as its own module (a mutant of the receipt code)."""
+    path = Path(R.__file__)
+    text = path.read_text(encoding="utf-8")
+    assert text.replace("\r\n", "\n").count(old) == 1, old[:60]
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("rgt_mutant", loader=None, origin=str(path)))
+    module.__file__ = str(path)
+    exec(compile(text.replace("\r\n", "\n").replace(old, new), str(path), "exec"), module.__dict__)
+    return module
+
+
+def breach_reads_whole(mod) -> bool:
+    got = mod.summarise_vram([vram_event(1.0), breach_event], "j")
+    return (got.get("child_breach") or {}).get("floor_mb") == 256.0 and (got.get("spill_event") or {}).get("child_spill_floor_mb") == 256.0
+
+
+check(breach_reads_whole(R), "H: the unmutated runner reads the breach whole (control for the mutants)")
+check(not breach_reads_whole(runner_without('"child_spill_floor_mb", "child_spill_previous_judged_mb"):', '"child_spill_previous_judged_mb"):')),
+      "H: MUTANT: the floor dropped from the spill_event keys turns G red")
+check(not breach_reads_whole(runner_without('"floor_mb": e.get("child_spill_floor_mb"), ', '"floor_mb": None, ')),
+      "H: MUTANT: child_breach built without the floor turns G red")
+check(not breach_reads_whole(runner_without('            if e.get("child_spill_breach"):\n', '            if False:\n')),
+      "H: MUTANT: child_breach never built turns G red")
+
 print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}  (hygiene only)")
 sys.exit(1 if failures else 0)

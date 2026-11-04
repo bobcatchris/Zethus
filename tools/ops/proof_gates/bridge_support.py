@@ -155,7 +155,7 @@ def runnable_families(census: Receipt) -> set[str] | None:
 
 def generation_receipts(ctx: GateContext, counted: bool = True) -> list[Receipt]:
     pool = ctx.w4_receipts() if counted else ctx.receipts
-    return [r for r in pool if r.schema == GENERATION_SCHEMA]
+    return [r for r in pool if r.schema == GENERATION_SCHEMA and not r.is_diagnostic]   # Z-486 A: a diagnostic leg is no anchor either
 
 
 # ---------------------------------------------------------------------------------------------------- matching a leg
@@ -296,6 +296,11 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
         if r.data.get("job_id") in recovery:            # a recovery job after a cancel is no anchor (Argon B19q(65))
             continue
         if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
+            continue
+        # Z-483: Compare only receipts served the same shape
+        s_cand = served_shape(r.data) or f"{q.get('resolution')}x{q.get('frames')}"
+        s_curr = served_shape(data) or f"{rq.get('resolution')}x{rq.get('frames')}"
+        if s_cand != s_curr:
             continue
         if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
             continue

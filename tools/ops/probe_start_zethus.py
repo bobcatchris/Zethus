@@ -387,6 +387,10 @@ def case_happy_path_and_stop(c: Case) -> list[str]:
         fails.append("the port is not clear after -Stop")
     if c.state_path.exists() or c.registry_path.exists():
         fails.append("the state or the core registry was left after -Stop")
+    # A requested stop ends the launcher with 0. The Desktop shim prints '[ERROR] The launcher returned N' for any other code, and a forced
+    # Stop-Process on the launcher reads -1 (G11 counted 44 of them in the W4 stack logs).
+    if proc.poll() is not None and proc.returncode != 0:
+        fails.append(f"the launcher ended with exit code {proc.returncode} after a requested -Stop, wanted 0")
     return fails
 
 
@@ -559,6 +563,52 @@ def case_lease_lifecycle(c: Case) -> list[str]:
     return fails
 
 
+def suspend_pid(pid: int) -> bool:
+    """Freeze a process (NtSuspendProcess) so it neither exits nor releases anything: a launcher that does not leave."""
+    import ctypes
+    handle = ctypes.windll.kernel32.OpenProcess(0x0800, False, pid)  # PROCESS_SUSPEND_RESUME
+    if not handle:
+        return False
+    try:
+        return ctypes.windll.ntdll.NtSuspendProcess(handle) == 0
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def case_lease_released_when_launcher_hangs(c: Case) -> list[str]:
+    # Z-445: -Stop waits up to 20 s for the launcher to leave by itself (which releases the lease) and forces it after that. A forced
+    # launcher cannot release anything, so the lease is -Stop's to release. A launcher that leaves by itself hides a missing release here.
+    skip = lease_skip()
+    if skip:
+        return skip
+    fails = []
+    proc = c.launch(lease_args(c))
+    if not c.ready():
+        return ["no READY line with the lease path on: " + c.text()[-400:]]
+    st = c.state() or {}
+    if not read_lock():
+        return ["no lease file while the stack was ready"]
+    launcher = int(st.get("launcher_pid") or 0)
+    pids = [int(st.get("core_pid") or 0), int(st.get("gateway_pid") or 0), launcher, *listener_pids(c.port)]
+    if not launcher or not suspend_pid(launcher):
+        kill_pid(launcher) if launcher else None
+        return ["could not freeze the launcher (pid %s) to stand in for one that does not leave" % launcher]
+    t0 = time.time()
+    code, out = c.run(["-Stop", "-Port", str(c.port)], timeout=120)
+    took = time.time() - t0
+    if code != 0:
+        fails.append(f"-Stop exited {code}: {out.strip()[:160]}")
+    if took < 18:
+        fails.append(f"-Stop returned after {took:.1f} s: it did not give a frozen launcher its 20 s")
+    if LOCK.exists():
+        fails.append("the lease file is still there after -Stop forced a launcher that did not leave")
+    if not all_gone([p for p in pids if p], 15):
+        fails.append("something is still running after -Stop forced the launcher")
+    if proc.poll() is None:
+        wait_for(lambda: proc.poll() is not None, 5)
+    return fails
+
+
 def case_lease_ends_with_gateway(c: Case) -> list[str]:
     skip = lease_skip()
     if skip:
@@ -706,6 +756,7 @@ CASES = [
     ("listener_list_fails_warns", case_listener_list_fails_warns),
     ("lease_lifecycle", case_lease_lifecycle),
     ("lease_ends_with_gateway", case_lease_ends_with_gateway),
+    ("lease_released_when_launcher_hangs", case_lease_released_when_launcher_hangs),
     ("lease_stale_after_window_close", case_lease_stale_after_window_close),
     ("lease_held_refuses", case_lease_held_refuses),
     ("lease_held_by_studio_names_stop", case_lease_held_by_studio_names_stop),
@@ -728,7 +779,7 @@ MUTANTS = {
     "no_bind_test": ("listener_list_fails_warns", [("if (-not (Test-PortBindable $Port)) {", "if ($false) {")]),
     "lease_never_taken": ("lease_lifecycle", [("$lease = Take-Lease $state.core_pid", "$lease = [pscustomobject]@{ ok = $true; text = '' }")]),
     "lease_flag_leaks_to_gateway": ("lease_lifecycle", [("Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue", "$null = 0")]),
-    "lease_not_released_on_stop": ("lease_lifecycle", [("Release-Lease ([string]$st.lease_agent)", "$null = 0")]),
+    "lease_not_released_on_stop": ("lease_released_when_launcher_hangs", [("Release-Lease ([string]$st.lease_agent)", "$null = 0")]),
     "lease_not_released_on_exit": ("lease_ends_with_gateway", [("Release-Lease ([string]$state.lease_agent)", "$null = 0")]),
     "lease_failure_ignored": ("lease_refused_after_core_start", [("if (-not $lease.ok) {", "if ($false) {")]),
     "studio_lease_sentence_missing": ("lease_held_by_studio_names_stop",

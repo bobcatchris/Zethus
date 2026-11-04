@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -71,22 +72,32 @@ class Reader {
     if (!raw) return std::move(raw).take_error();
     const std::byte* src = raw.value().data();
     std::vector<float> out(static_cast<std::size_t>(info.element_count));
-    switch (info.dtype) {
-      case DType::F32: std::memcpy(out.data(), src, out.size() * sizeof(float)); break;
-      case DType::BF16:
-        for (std::size_t i = 0; i < out.size(); ++i) {
-          std::uint16_t h;
-          std::memcpy(&h, src + 2 * i, sizeof h);
-          out[i] = bf16_to_f32(h);
-        }
-        break;
-      default:
-        for (std::size_t i = 0; i < out.size(); ++i) {
-          std::uint16_t h;
-          std::memcpy(&h, src + 2 * i, sizeof h);
-          out[i] = f16_to_f32(h);
-        }
-        break;
+    // Z-351b: in slices of about weight_block_elements() values, asking the cancel in scope (ltx25_weight_load.hpp; none: no ask) between them. The
+    // distilled model's head layers are BF16 (adaln_single.linear is 36,864 x 4,096, 604 MB as float32): this is the read B2c's cold load waited out.
+    // The conversion of each value is the one it always was; a slice is a run of them.
+    const std::size_t slice = static_cast<std::size_t>(std::max<std::uint64_t>(1, detail::weight_block_elements()));
+    for (std::size_t at = 0; at < out.size(); at += slice) {
+      if (at != 0) {
+        if (Status asked = detail::ask_decode(); !asked.ok()) return std::move(asked).take_error();
+      }
+      const std::size_t end = std::min(out.size(), at + slice);
+      switch (info.dtype) {
+        case DType::F32: std::memcpy(out.data() + at, src + at * sizeof(float), (end - at) * sizeof(float)); break;
+        case DType::BF16:
+          for (std::size_t i = at; i < end; ++i) {
+            std::uint16_t h;
+            std::memcpy(&h, src + 2 * i, sizeof h);
+            out[i] = bf16_to_f32(h);
+          }
+          break;
+        default:
+          for (std::size_t i = at; i < end; ++i) {
+            std::uint16_t h;
+            std::memcpy(&h, src + 2 * i, sizeof h);
+            out[i] = f16_to_f32(h);
+          }
+          break;
+      }
     }
     return out;
   }
@@ -395,10 +406,30 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       // Straight into the storage type, across the cores: no float32 copy of the layer, no clearing pass, no second conversion pass.
       encoded.weight_bytes = winfo.element_count * dtype_size(*storage);
       encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
-      dequantize_parallel(q, scales.value().data(), out.out_features, out.in_features, *storage, encoded.weight.get());
+      // Z-351b: with a cancel in scope (ltx25_weight_load.hpp) the rows go in slices of about weight_block_elements() weights, asking it between
+      // them; the rows are independent, so the bytes are those of the one call. No cancel in scope: the one call.
+      if (detail::current_decode_cancel.cancel == nullptr) {
+        dequantize_parallel(q, scales.value().data(), out.out_features, out.in_features, *storage, encoded.weight.get());
+      } else {
+        const std::size_t slice_rows = static_cast<std::size_t>(detail::rows_per_block(out.in_features, detail::weight_block_elements()));
+        const std::size_t row_bytes = static_cast<std::size_t>(out.in_features) * dtype_size(*storage);
+        for (std::size_t row = 0; row < out.out_features; row += slice_rows) {
+          if (row != 0) {
+            if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+          }
+          const std::size_t count = std::min<std::size_t>(slice_rows, out.out_features - row);
+          dequantize_parallel(q + row * out.in_features, scales.value().data() + row, count, out.in_features, *storage,
+                              encoded.weight.get() + row * row_bytes);
+        }
+      }
     } else {
       out.weight.resize(static_cast<std::size_t>(winfo.element_count));
+      // Z-351b: the cancel in scope (none: no ask) is asked every `slice_rows` rows, the loop below unchanged.
+      const std::uint64_t slice_rows = detail::rows_per_block(out.in_features, detail::weight_block_elements());
       for (std::size_t row = 0; row < out.out_features; ++row) {
+        if (row != 0 && row % slice_rows == 0) {
+          if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+        }
         const float s = scales.value()[row];
         const std::int8_t* src = q + row * out.in_features;
         float* dst = out.weight.data() + row * out.in_features;
@@ -521,6 +552,28 @@ std::string gguf_shape_text(const GgufTensorInfo& info) {
   return have;
 }
 
+// Z-351b: dequantize_q6_k and its two siblings in slices of about `weight_block_elements()` weights, the cancel in scope (ltx25_weight_load.hpp) asked before each slice after
+// the first. The blocks are independent (210 bytes in, 256 weights out, one template for all three), so the bytes out are those of the one call; with no cancel in scope, or
+// a tensor of one slice, or a size the decoder will refuse, it is that one call.
+template <class Out>
+Status dequantize_q6_k_sliced(Status (*decode)(std::span<const std::byte>, std::span<Out>), std::span<const std::byte> blocks, std::span<Out> out) {
+  const std::uint64_t per_slice = std::max<std::uint64_t>(1, detail::weight_block_elements() / kQ6KBlockElements);
+  const std::uint64_t total = blocks.size() / kQ6KBlockBytes;
+  if (detail::current_decode_cancel.cancel == nullptr || blocks.size() % kQ6KBlockBytes != 0 || out.size() != total * kQ6KBlockElements || total <= per_slice) {
+    return decode(blocks, out);
+  }
+  for (std::uint64_t at = 0; at < total; at += per_slice) {
+    if (at != 0) {
+      if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+    }
+    const std::uint64_t count = std::min(per_slice, total - at);
+    Status done = decode(blocks.subspan(static_cast<std::size_t>(at * kQ6KBlockBytes), static_cast<std::size_t>(count * kQ6KBlockBytes)),
+                         out.subspan(static_cast<std::size_t>(at * kQ6KBlockElements), static_cast<std::size_t>(count * kQ6KBlockElements)));
+    if (!done.ok()) return done;
+  }
+  return {};
+}
+
 // One GGUF tensor decoded to float32, whichever of the supported types stores it.
 Result<std::vector<float>> gguf_floats(const GgufFile& file, const std::string& key, const GgufTensorInfo& info) {
   if (info.element_count > kMaxLayerElements) {
@@ -531,7 +584,7 @@ Result<std::vector<float>> gguf_floats(const GgufFile& file, const std::string& 
   if (!raw) return std::move(raw).take_error();
   std::vector<float> out(static_cast<std::size_t>(info.element_count));
   if (info.type == GgufType::Q6_K) {
-    if (Status s = dequantize_q6_k(raw.value(), out); !s.ok()) return std::move(s).take_error();
+    if (Status s = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), out); !s.ok()) return std::move(s).take_error();
     return out;
   }
   const std::byte* src = raw.value().data();
@@ -600,19 +653,19 @@ Status read_gguf_layer(const GgufFile& file, const std::string& stem, std::optio
       Status decoded;
       switch (*storage) {
         case DType::F32:
-          decoded = dequantize_q6_k(raw.value(), std::span<float>(reinterpret_cast<float*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), std::span<float>(reinterpret_cast<float*>(encoded.weight.get()), elements));
           break;
         case DType::BF16:
-          decoded = dequantize_q6_k_bf16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<std::uint16_t>(&dequantize_q6_k_bf16, raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
           break;
         default:
-          decoded = dequantize_q6_k_f16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          decoded = dequantize_q6_k_sliced<std::uint16_t>(&dequantize_q6_k_f16, raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
           break;
       }
       if (!decoded) return std::move(decoded).take_error();
     } else {
       out.weight.resize(static_cast<std::size_t>(winfo.element_count));
-      if (Status s = dequantize_q6_k(raw.value(), out.weight); !s.ok()) return std::move(s).take_error();
+      if (Status s = dequantize_q6_k_sliced<float>(&dequantize_q6_k, raw.value(), out.weight); !s.ok()) return std::move(s).take_error();
     }
   } else {
     if (view != nullptr) {

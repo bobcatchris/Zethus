@@ -171,7 +171,14 @@ if ($Stop) {
     $launcher = [int]$st.launcher_pid
     if ((Alive $launcher) -and $launcher -ne $PID) {
         $name = (Get-Process -Id $launcher -ErrorAction SilentlyContinue).ProcessName
-        if ($name -match 'powershell|pwsh') { Stop-Process -Id $launcher -Force -ErrorAction SilentlyContinue }
+        if ($name -match 'powershell|pwsh') {
+            # The launcher's loop ends on its own once the gateway is gone (it stops what is left, releases the lease and exits with its own
+            # code, 0 on a requested stop), so give it that time first. A forced Stop-Process ends it with exit code -1, which the Desktop shim
+            # prints as '[ERROR] The launcher returned -1' after every normal stop and G11 counts as an ERROR line. Force only what does not leave.
+            $until = (Get-Date).AddSeconds(20)
+            while ((Alive $launcher) -and ((Get-Date) -lt $until)) { Start-Sleep -Milliseconds 250 }
+            if (Alive $launcher) { Stop-Process -Id $launcher -Force -ErrorAction SilentlyContinue }
+        }
     }
     Release-Lease ([string]$st.lease_agent)
     Start-Sleep -Seconds 1

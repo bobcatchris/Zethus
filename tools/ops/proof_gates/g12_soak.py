@@ -507,8 +507,13 @@ def judge(ctx: GateContext) -> dict:
     lease_file = None
     if pool:
         since_pool = pool[0].timestamp
+        loop_end = pool[-1].timestamp
         for r in sorted((r for r in w4 if r.timestamp >= since_pool),
                         key=lambda r: r.timestamp):
+            # Z-486 D: the lease the row judges is the one the loop ends with; a lease acquired after the loop's last receipt is a new
+            # session (Cursor's, the owner's Studio), and a release after it is not the loop's release.
+            if r.timestamp > loop_end and (r.data.get("action") == "acquire" or r.data.get("verdict") == "ACQUIRED"):
+                break
             text = None
             if r.data.get("verdict") == "RELEASED":
                 text = "gpu lease receipt verdict RELEASED"
@@ -664,3 +669,29 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "The between-jobs dedicated reading sits 604 MB over the first idle reference, past the 300 MB bar",
     },
 ]
+
+# Z-486 D: a lease acquired after the loop's last receipt is a new session; its release is not the loop's release.
+FIXTURES.append({
+    "name": "no_receipt_a_later_session_release_is_not_the_loops",
+    "since": FREEZE_STAMP,
+    "receipts": GREEN_SET + [
+        {"filename": "20261103-175638_gpu_lease_acquire.json", "created": "2026-11-03T17:56:38Z", "action": "acquire", "verdict": "ACQUIRED"},
+        {"filename": "20261103-175900_gpu_lease_release.json", "created": "2026-11-03T17:59:00Z", "action": "release", "verdict": "RELEASED"},
+    ],
+    "expected_verdict": "NO RECEIPT",
+    "description": "No stop of the loop's own: the only release on disk follows a later acquire (Cursor's or the owner's session), so the loop's lease row has no receipt",
+})
+
+# Z-486 (OpenCode's want, 19:06): a lease acquire DURING the loop (a restart between two jobs) must not end the lease scan; the loop's own stop,
+# later, still names the lease free.
+FIXTURES.append({
+    "name": "green_an_acquire_during_the_loop_does_not_hide_the_loops_own_stop",
+    "since": FREEZE_STAMP,
+    "receipts": GREEN_SET + [
+        {"filename": "20261103-095800_gpu_lease_acquire.json", "created": "2026-11-03T09:58:00Z", "action": "acquire", "verdict": "ACQUIRED"},
+        STOP],
+    "expected_verdict": "GREEN",
+    "expected_text": ["The lease is released at the end of the loop"],
+    "description": "A lease acquired between loop jobs 2 and 3 (a restart inside the loop) comes before the loop's last receipt, so the scan goes on to the loop's own stop, which names the lease free",
+})
+

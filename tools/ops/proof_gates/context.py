@@ -70,9 +70,19 @@ class Receipt:
     tag: str = ""
 
     @property
+    def is_diagnostic(self) -> bool:
+        """Z-486 A: a card-day diagnostic leg (file name `<stamp>_d1_`, `_d2_`, `_d3_`, or `"diagnostic": true` in the body) is never a counted receipt.
+        It runs a held branch, a pinned setting or a probe; it can neither displace a counted leg nor be one (the newest receipt of a shape used to win)."""
+        if re.match(r"^\d{8}-\d{6}_d\d_", self.filename):
+            return True
+        return self.data.get("diagnostic") is True
+
+    @property
     def is_w4(self) -> bool:
-        """True if written at or after since AND not tagged as a rehearsal receipt."""
+        """True if written at or after since AND not tagged as a rehearsal receipt AND not a diagnostic leg (Z-486 A)."""
         if not self.after_since:
+            return False
+        if self.is_diagnostic:
             return False
         # Rehearsal receipts (w3c, w3d, w3, w2, w1, etc.) can never be read as W4
         tag_lower = (self.tag or "").lower()

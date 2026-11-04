@@ -399,6 +399,7 @@ def section_order_and_dispatch() -> None:
                                                     "capability_cell": "windows+gfx1100",
                                                     "mode": "hybrid",
                                                     "hybrid_components": ["text_encoder"],
+                                                    "accepts": {"kind": "two_stage", "adapters": True},   # Z-411: an entry without it takes no input
                                                     "qualification": "e2e_verified",
                                                     "reason": "probe hybrid"}]}), encoding="utf-8")
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
@@ -415,7 +416,8 @@ def section_order_and_dispatch() -> None:
             try:
                 order.clear()                      # only the dispatch call's ordering matters here
                 events: list[dict] = []
-                result = engine_bridge.dispatch_generate(job, emit=events.append,
+                # Z-411: the core defines no camera move but static on this route, so a job that carries one goes to the worker
+                result = engine_bridge.dispatch_generate({**job, "camera_motion": "static"}, emit=events.append,
                                                         hardware={"vendor": "AMD", "backend": "rocm",
                                                                   "device": "AMD Radeon RX 7900 XTX"})
                 route = next(e for e in events if e.get("event") == "route_selected")["route"]
@@ -1374,10 +1376,12 @@ def section_z241_staging_release() -> None:
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
             "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100",
                         "mode": "hybrid", "hybrid_components": ["text_encoder"],
+                        "accepts": {"kind": "two_stage", "adapters": True},
                         "qualification": "e2e_verified", "reason": "probe z241 ltx"},
                        {"family": "h3_fl2va", "capability_cell": "windows+gfx1100",
                         "mode": "hybrid",
                         "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                        "accepts": {"kind": "h3_staged"},
                         "qualification": "e2e_verified", "reason": "probe z241 h3"}]}),
             encoding="utf-8")
         stage2 = staging.stage_root(scratch2)
@@ -1441,7 +1445,7 @@ def section_z241_staging_release() -> None:
                 def ltx_job(name: str, prompt: str) -> dict:
                     return {"job_id": f"{token}_{name}", "model_id": ltx_model, "prompt": prompt,
                             "negative_prompt": "blurry", "resolution": "640x384", "steps": 2,
-                            "camera_motion": "zoomin"}
+                            "camera_motion": "static"}
 
                 def run(job: dict) -> dict:
                     return engine_bridge.dispatch_generate(job, emit=lambda event: None,
