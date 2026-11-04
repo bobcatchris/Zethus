@@ -296,7 +296,7 @@ def section_gateway() -> None:
     calls = re.findall(r"\.run_generate\(([^)]*)\)", source, re.S)
     sites = [c for c in calls if "job" in c]
     planned = re.search(r"bank_plan\s*=\s*config\.native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*"
-                        r"resolution=job\.get\(\"resolution\"\)\s*,\s*adapters=bool\(job\.get\(\"loras\"\)\)\s*(?:,\s*desktop_mb=_bank_desktop_mb\(family\)\s*)?\)", source)
+                        r"resolution=job\.get\(\"resolution\"\)\s*,\s*adapters=bool\(job\.get\(\"loras\"\)\)\s*(?:,\s*desktop_mb=(?:desktop_mb|_bank_desktop_mb\(family\))\s*)?\)", source)
     check("engine_bridge has one place that sends a native job, and it hands the client the budget config.native_resident_budget_plan worked out "
           "for that job (Z-330: the family, the job's frames, its served size and whether it carries adapters)",
           len(sites) == 1 and re.search(r"resident_budget_mb\s*=\s*bank_plan\[\"budget_mb\"\]", sites[0]) is not None and planned is not None,
@@ -502,8 +502,10 @@ def desktop_rows_failures(config_module) -> list[str]:
 
 
 def bridge_passes_desktop(source: str) -> bool:
-    return re.search(r"native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*resolution=job\.get\(\"resolution\"\)\s*,\s*"
-                     r"adapters=bool\(job\.get\(\"loras\"\)\)\s*,\s*desktop_mb=_bank_desktop_mb\(family\)\s*\)", source) is not None
+    # Z-546: the reading comes from _bank_desktop_reading (one read for a warm job, settled for a cold one) and the plan is handed what it answered
+    return (re.search(r"desktop_mb, desktop_series = _bank_desktop_reading\(family, cold_since=cold_since\)", source) is not None
+            and re.search(r"native_resident_budget_plan\(\s*family\s*,\s*frames=job\.get\(\"frames\"\)\s*,\s*resolution=job\.get\(\"resolution\"\)\s*,\s*"
+                          r"adapters=bool\(job\.get\(\"loras\"\)\)\s*,\s*desktop_mb=desktop_mb\s*\)", source) is not None)
 
 
 def bank_reader_answer(bridge_source: str, engine_bridge, rocm_pacing, reading):
@@ -574,7 +576,7 @@ def section_desktop() -> None:
     check("...and is None, not a number, when the counter answers nothing, answers 0 for the adapter or fails (the plan then falls back to the card's cap)",
           (read_zero, read_empty, read_fail) == (None, None, None) if os.name == "nt" else True, f"{read_zero} {read_empty} {read_fail}")
     bridge = read(BACKEND / "app" / "engine" / "engine_bridge.py")
-    check("engine_bridge hands the plan the reading (desktop_mb=_bank_desktop_mb(family)) and reads it only for a family with a demand curve, unless the owner pinned a figure",
+    check("engine_bridge hands the plan the reading (desktop_mb from _bank_desktop_reading, Z-546) and reads it only for a family with a demand curve, unless the owner pinned a figure",
           bridge_passes_desktop(bridge) and re.search(r"def _bank_desktop_mb\(family[^)]*\):.*?NATIVE_RESIDENT_BUDGET_PINNED or family not in config\.NATIVE_BANK_FAMILIES.*?return None", bridge, re.S) is not None)
     # the bridge's reader fails closed (Argon msg-279): a failed or zero read on Windows is planned as a desktop of NATIVE_BANK_DESKTOP_FAILCLOSED_MB, never as no desktop
     from app.engine import engine_bridge
@@ -615,7 +617,7 @@ def section_desktop() -> None:
     check(f"each of the {len(DESKTOP_MUTANTS)} mutants of the desktop rule turns the desktop rows red", not survivors and not missing,
           ("survived: " + "; ".join(survivors) if survivors else "") + (" | text not found: " + "; ".join(missing) if missing else ""))
     check("a bridge that did not hand the plan the reading is caught (mutant: the call without desktop_mb)",
-          not bridge_passes_desktop(bridge.replace(", desktop_mb=_bank_desktop_mb(family))", ")")))
+          not bridge_passes_desktop(bridge.replace(", desktop_mb=desktop_mb)", ")")))
 
 
 DESKTOP_MUTANTS = (

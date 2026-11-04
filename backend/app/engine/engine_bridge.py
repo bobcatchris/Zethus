@@ -3035,6 +3035,10 @@ def pop_child_spill(job_id: str | None) -> dict | None:
     return encode_child.pop_child_spill(job_id or "")
 
 
+_CHILD_EXITED_AT: dict[str, float] = {}      # job_id -> time.monotonic() of the cold encode child's end (Z-546); taken once by the dispatch, bounded below
+_CHILD_EXITED_KEEP = 8
+
+
 def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, job_id: str | None = None) -> dict:
     """Run the cold text encode in a short-lived child (Z-343); return what it staged.
 
@@ -3059,6 +3063,11 @@ def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, j
         if job_id and getattr(exc, "spill", None):
             _child.record_child_spill(job_id, exc.spill)     # Z-409: a breach receipt shows the figures its error names
         raise HybridStagingRefused(str(exc)) from exc
+    finally:
+        if job_id:                                            # Z-546: this job ran a cold child, and it ended now; the bank plan's desktop reading settles after it
+            _CHILD_EXITED_AT[job_id] = time.monotonic()
+            while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:
+                _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
 
     spill = result.get("spill") or {}
     if job_id:
@@ -3484,6 +3493,42 @@ def _bank_desktop_mb(family: str):
     return read
 
 
+BANK_SETTLE_MAX_READS = 4          # Z-546: a cold job's desktop is read at most this many times in a row (each read is one PowerShell round trip, about 1.5 s)
+BANK_SETTLE_FALL_MB = 150.0        # ...and a step of more than this is a fall (or a rise); within it, the figure is flat
+
+
+def _bank_desktop_reading(family: str, *, cold_since: float | None = None):
+    """(the desktop's MiB for the bank plan, the series it was read in or None) for a job of `family` (Z-546).
+
+    A job whose pre-stage ran a cold text-encode child passes `cold_since`, the `time.monotonic()` at the end of the pre-stage: the child's
+    megabytes can still be on the adapter counter then (W7 job 1 read 6,042.2 MB against 2,758.2 at the job's start and cut the bank from 39 to 31
+    blocks on the same family). So it reads up to BANK_SETTLE_MAX_READS times in a row, and what it does after each read is:
+      * the reading ROSE by more than BANK_SETTLE_FALL_MB since the one before: stop and take it (a desktop that really grew is accepted at once);
+      * the series has FALLEN (first reading less this one by more than BANK_SETTLE_FALL_MB) and this reading is within BANK_SETTLE_FALL_MB of the one
+        before: stop, it has settled;
+      * otherwise read again: still falling, or flat and not yet fallen (a leftover the counter holds for a few seconds and then drops reads flat first,
+        so two equal readings prove nothing; a settled desktop costs the full count, about 4.5 s, on a cold job only).
+    The last reading is the plan's; the series, `[seconds since `cold_since`, MiB]` for every read, rides on the plan (`bank_plan.desktop_series`) so
+    the receipt shows what settled. A warm job (no `cold_since`) reads once, exactly as before, and has no series. A counter that cannot be read
+    answers the fail-closed figure of `_bank_desktop_mb`, which ends the settle at once: that is no reading to wait on."""
+    first = _bank_desktop_mb(family)
+    if cold_since is None or first is None:
+        return first, None
+    series = [[round(time.monotonic() - cold_since, 1), first]]
+    last = first
+    while len(series) < BANK_SETTLE_MAX_READS and last != config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:
+        reading = _bank_desktop_mb(family)
+        if reading is None:
+            break
+        series.append([round(time.monotonic() - cold_since, 1), reading])
+        step, fallen, last = reading - last, first - reading > BANK_SETTLE_FALL_MB, reading
+        if step > BANK_SETTLE_FALL_MB:
+            break                                       # rose: a desktop that grew
+        if fallen and abs(step) <= BANK_SETTLE_FALL_MB:
+            break                                       # fell, and has stopped falling
+    return last, series
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3607,10 +3652,16 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                  hybrid_components=tuple(decision.hybrid_components) or None,
                                  flush_policy=policy)
         job = {**job, **staged}
+    # Z-546: a job whose pre-stage ran a cold encode child has its desktop read after the counter has let the child go; any other job reads once
+    cold_child_ended = _CHILD_EXITED_AT.pop(job.get("job_id") or "", None) if decision.mode == "hybrid" else None
+    cold_since = time.monotonic() if cold_child_ended is not None else None
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
+    desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
-                                                   adapters=bool(job.get("loras")), desktop_mb=_bank_desktop_mb(family))
+                                                   adapters=bool(job.get("loras")), desktop_mb=desktop_mb)
+    if desktop_series:
+        bank_plan["desktop_series"] = desktop_series      # Z-546: [seconds since the pre-stage ended, MiB] per read, a cold job only
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
