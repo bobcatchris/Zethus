@@ -45,8 +45,8 @@ struct DeviceImage {
 // Defined by the source the build generates (native/backends/hip/cmake/embed_device_images.cmake).
 std::span<const DeviceImage> ops_device_images() noexcept;
 
-// The attention kernels (veda_sparse_rdna3.hip and flash_rdna3.hip through zethus_attn_entry.hip), compiled with
-// -ffp-contract=off into their own code object per architecture. A separate image on purpose: the operation code
+// The attention kernels (veda_sparse_rdna3.hip and flash_rdna3.hip for gfx11, veda_sparse_rdna4.hip and flash_rdna4.hip for
+// gfx12, through zethus_attn_entry.hip), compiled with -ffp-contract=off into their own code object per architecture. A separate image on purpose: the operation code
 // object above is built with the default contraction, and a fused score multiply changes the kernels' bits.
 std::span<const DeviceImage> attn_device_images() noexcept;
 

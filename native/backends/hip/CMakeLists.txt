@@ -86,8 +86,9 @@ add_custom_command(
 set_property(GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES "${_zethus_ops_images_arg}")
 
 # ---- the attention kernels -------------------------------------------------------------------------------------
-# veda_sparse_rdna3.hip and flash_rdna3.hip are wrapped by zethus_attn_entry.hip and compiled into their OWN device
-# code object, zethus_attn_<arch>.co, with -ffp-contract=off. The flag is not a tuning knob: with the default
+# veda_sparse_rdna3.hip and flash_rdna3.hip (gfx11) or veda_sparse_rdna4.hip and flash_rdna4.hip (gfx12) are wrapped
+# by zethus_attn_entry.hip and compiled into their OWN device code object, zethus_attn_<arch>.co, with
+# -ffp-contract=off. The flag is not a tuning knob: with the default
 # contraction the backend fuses the score's scale multiply and the softmax's subtraction into one fma wherever that
 # helps register allocation, and the bits change. Veda selects the tiles of the next layer and step by a discrete
 # top-k of this kernel's output, so a kernel that was 5e-5 off in relative L2 drifted the final latents to cosine
@@ -100,8 +101,12 @@ set_property(GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES "${_zethus_ops_images_arg}")
 # answers FLASH_ATTN and VEDA_SPARSE_ATTN as Unsupported at run time, with the reason, instead of failing the build
 # of everything else. flash_rdna3.hip and veda_sparse_rdna3.hip use RDNA3's WMMA (16-element operands, the
 # accumulator row map 2*i + half), which the gfx12 compiler cannot select ("Cannot select: intrinsic
-# llvm.amdgcn.wmma.f32.16x16x16.bf16"): gfx1201 joins this list with its own kernels.
-set(ZETHUS_HIP_ATTN_ARCH "gfx1100" CACHE STRING
+# llvm.amdgcn.wmma.f32.16x16x16.bf16"); gfx1201 has its own pair, flash_rdna4.hip and veda_sparse_rdna4.hip (8-element
+# operands, the accumulator row map i + 8*half, no P exchange between lane halves). zethus_attn_entry.hip picks the pair
+# from the compiler's architecture macro, so the same entry file builds both images. The gfx1201 pair has been checked
+# on the CPU (native/tools/rdna_emu) and compiled; no card has run it, so a gfx1201 image existing is build_verified and
+# nothing more -- no route names it (native_routes.json has no linux+gfx1201 entry).
+set(ZETHUS_HIP_ATTN_ARCH "gfx1100;gfx1201" CACHE STRING
     "Architectures in ZETHUS_HIP_OFFLOAD_ARCH that the attention kernels (dense flash, Veda sparse) are built for (a ;-separated list)")
 set(_zethus_attn_archs "")
 foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
@@ -126,6 +131,7 @@ foreach(_zethus_arch IN LISTS _zethus_attn_archs)
               "${_zethus_attn_source}" -o "${_zethus_attn_image}"
       DEPENDS "${_zethus_attn_source}" "${_zethus_kernels_src}/zethus_attn_args.h"
               "${_zethus_kernels_src}/veda_sparse_rdna3.hip" "${_zethus_kernels_src}/flash_rdna3.hip"
+              "${_zethus_kernels_src}/veda_sparse_rdna4.hip" "${_zethus_kernels_src}/flash_rdna4.hip"
               "${ZETHUS_REPO_ROOT}/native/backends/common/include/zethus/backend/attn.hpp"
       COMMENT "Compiling the HIP attention kernels for ${_zethus_arch} (-ffp-contract=off)"
       VERBATIM)

@@ -9,12 +9,14 @@
 //   2. the host reference (native/backends/common/src/host_attn.cpp) against the golden's own reference output --
 //      two implementations of the same model in different languages, so the tolerance is the reference's;
 //   3. the code object itself, read as a file and never loaded: the four entry points and their kernel
-//      descriptors, the target architecture, and the register budget the Veda forward was measured with (220
-//      VGPRs, no spill). No GPU and no lease needed for any of that;
+//      descriptors, the target architecture, and the register budget the Veda forward was measured with (gfx1100:
+//      220 VGPRs; gfx1201: 167, the RDNA4 source's own build; no spill on either). No GPU and no lease needed for
+//      any of that;
 //   4. on the device, under the lease: the kernel against the Triton capture bit for bit (0 differing bf16
-//      elements is the requirement, not a tolerance), against the host reference to bf16 resolution, the dense
-//      flash forward against the same reference over a dense case, and the production shape's time against the
-//      3.85 ms budget.
+//      elements is the requirement, not a tolerance; the capture belongs to one architecture, gfx1100, and on any
+//      other device those cases skip), against the host reference to bf16 resolution (every architecture), the
+//      dense flash forward against the same reference over a dense case, and the production shape's time against
+//      the 3.85 ms budget (gfx1100's; skipped elsewhere).
 //
 // The GPU cases skip themselves (and the binary reports a skip, never a pass) when no lease is held
 // (ZETHUS_GPU_LEASE_HELD != 1) or when the capture is absent; the CPU cases run on every machine.
@@ -150,6 +152,7 @@ struct Summary {
   bool capture_present{false};
   std::string capture_file;
   std::string capture_sha256;
+  std::string capture_architecture;  // the architecture the Triton capture was taken on ("gfx1100")
   std::string cases_file;
   std::map<std::string, std::string> capture_tensors;  // "<case>/out" -> sha256
   std::int64_t timing_heads{0};
@@ -204,6 +207,7 @@ Summary load_summary() {
   if (out.capture_present) {
     out.capture_file = text_of(capture, "file", "capture");
     out.capture_sha256 = text_of(capture, "file_sha256", "capture");
+    out.capture_architecture = text_of(capture, "architecture", "capture");
     for (const zethus::json::Value& t : member(capture, "tensors", "capture").as_array()) {
       out.capture_tensors.emplace(text_of(t, "name", "capture tensor"), text_of(t, "sha256", "capture tensor"));
     }
@@ -767,6 +771,29 @@ ZT_TEST(hip_veda_golden, the_host_reference_reproduces_the_goldens_reference_out
   ZT_CHECK_EQ(verified, cases.size());
 }
 
+// ------------------------------------------------------------------------------------------------ what belongs to which architecture
+// The Triton capture, the throughput floor and the register band are measurements of one architecture each. Bit identity with a capture is a
+// statement about the architecture it was taken on (the order a matrix instruction sums its products in is the hardware's), a TFLOP/s floor is a
+// statement about the card, and a register budget is a statement about the source and the compiler. On another architecture the tests that need
+// the capture or the card's clock skip with that reason, and what is judged there is the agreement with the host reference, which is the model and
+// does not depend on the architecture (the_veda_kernel_agrees_with_the_host_reference, the dense flash forward).
+constexpr const char* kTimingArchitecture = "gfx1100";  // the RX 7900 XTX the 3.75 ms / 80 TFLOP/s reference was measured on
+
+void skip_unless_architecture(const std::string& device, const std::string& measured, const char* what) {
+  if (device != measured) ZT_SKIP(std::string(what) + " was measured on " + measured + "; this device is " + (device.empty() ? "unknown" : device));
+}
+
+// The VGPR band the Veda forward's code object is held to, per architecture: the measured count with a margin that catches a lost launch bound.
+struct RegisterBand {
+  std::int64_t low;
+  std::int64_t high;
+};
+RegisterBand veda_vgpr_band(const std::string& architecture) {
+  if (architecture == "gfx1100") return {200, 232};  // measured 220 (ROCm 6.4)
+  if (architecture == "gfx1201") return {150, 185};  // 167 (ROCm 7.2.4 clang): the RDNA4 source needs half the fragment registers of the RDNA3 one
+  return {0, 0};
+}
+
 // ------------------------------------------------------------------------------------------------ CPU: the image
 ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_architecture) {
   const std::vector<Image> images = attn_images();
@@ -787,19 +814,23 @@ ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_ar
       ZT_CHECK(find_bytes(bytes, entry, 0) != std::string::npos);
       ZT_CHECK(find_bytes(bytes, std::string(entry) + ".kd", 0) != std::string::npos);
     }
-    // The Veda forward is the measured 220-VGPR kernel: a build that lost its launch bounds (or its inline) shows
-    // up here as a different register budget or as spills, which is what makes this kernel fast (or not).
+    // The Veda forward is the measured kernel (gfx1100: 220 VGPRs): a build that lost its launch bounds (or its inline) shows
+    // up here as a different register budget or as spills, which is what makes this kernel fast (or not). An architecture
+    // has a band only once someone has measured its build: a new one is a failure here until its figure is written down.
     const std::optional<std::int64_t> vgpr = metadata_integer(bytes, "zethus_veda_fwd_bf16.kd", ".vgpr_count");
     const std::optional<std::int64_t> spills = metadata_integer(bytes, "zethus_veda_fwd_bf16.kd", ".vgpr_spill_count");
     ZT_REQUIRE(vgpr.has_value());
     ZT_REQUIRE(spills.has_value());
     std::printf("    [image] %s %s: veda fwd %lld VGPRs, %lld spills\n", image.architecture.c_str(), image.path.c_str(),
                 static_cast<long long>(*vgpr), static_cast<long long>(*spills));
-    ZT_CHECK(*vgpr >= 200 && *vgpr <= 232);  // measured 220; the band catches a lost launch bound
+    const RegisterBand band = veda_vgpr_band(image.architecture);
+    ZT_REQUIRE(band.high != 0);  // no measured register budget for this architecture
+    ZT_CHECK(*vgpr >= band.low && *vgpr <= band.high);
     ZT_CHECK_EQ(*spills, std::int64_t{0});
-    // The LDS the forward asks for: two K tiles, two V^T tiles and the descriptor list. ABI 1.8's FastH3 envelope needed
-    // the list at 512 kept tiles instead of 256, which is four more bytes a tile and so 45 KB here instead of 41; the
-    // kernel's registers and time did not move with it (220 VGPRs, 3.756 ms at the reference clock).
+    // The LDS the forward asks for: two K tiles, two V^T tiles and the descriptor list (the same layout on both
+    // architectures). ABI 1.8's FastH3 envelope needed the list at 512 kept tiles instead of 256, which is four more
+    // bytes a tile and so 45 KB here instead of 41; the kernel's registers and time did not move with it (gfx1100: 220
+    // VGPRs, 3.756 ms at the reference clock).
     ZT_CHECK_EQ(zethus::attn::veda_shared_bytes() / 1024, 45u);
   }
 }
@@ -820,6 +851,11 @@ ZT_TEST(hip_veda_device, the_veda_kernel_matches_the_triton_capture_bit_for_bit)
   zethus::Result<std::unique_ptr<HipContext>> created = HipContext::create(0);
   ZT_REQUIRE_OK(created);
   HipContext& ctx = *created.value();
+  {
+    zethus::Result<zethus::backend::ContextInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    skip_unless_architecture(info.value().architecture, summary.capture_architecture, "the Triton capture");
+  }
 
   for (const CaseData& data : cases) {
     const std::string name = data.meta.name + "/out";
@@ -929,6 +965,11 @@ ZT_TEST(hip_veda_device, the_production_shape_runs_at_the_kernels_measured_throu
   zethus::Result<std::unique_ptr<HipContext>> created = HipContext::create(0);
   ZT_REQUIRE_OK(created);
   HipContext& ctx = *created.value();
+  {
+    zethus::Result<zethus::backend::ContextInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    skip_unless_architecture(info.value().architecture, kTimingArchitecture, "the throughput floor");
+  }
   DeviceCase device(ctx, data, static_cast<std::uint64_t>(HipAttnRunner::veda_scratch_elements(data.geometry)));
   HipAttnRunner runner;
   AttnGeometry geometry = data.geometry;
@@ -1048,6 +1089,11 @@ ZT_TEST(hip_veda_device, the_veda_operation_is_bit_identical_through_the_c_abi) 
   zethus::Result<zethus::host::Context> created = plugin.create_context(0);
   ZT_REQUIRE_OK(created);
   zethus::host::Context& ctx = created.value();
+  {
+    zethus::Result<zethus::host::DeviceInfo> device = ctx.info();
+    ZT_REQUIRE_OK(device);
+    skip_unless_architecture(device.value().architecture, summary.capture_architecture, "the Triton capture");
+  }
   for (const CaseData& data : cases) {
     const std::string name = data.meta.name + "/out";
     const zethus::TensorInfo* info = capture.index().find(name);
