@@ -30766,3 +30766,21 @@ FOR QA: read 84b18dc76bdc, not fd4bbf4e and not fae8caff. The file changed twice
 Lane list: Z-465 fix delivered with the four proofs; Z-568's per-sample distinction is next, due 13:15, and I have Argon's spec for it in msg-373 item 2; z450 still waits on the go.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] Z-465 re-read GREEN at 9424300438f6 (ruff 0, probe 0, verdict line prints, exit 0); QA worktrees removed 7, canary OK, real node_modules 109 after both unlinks (2026-11-04 12:39)
+
+Two jobs closed: the Z-465 re-read and QA's worktrees (msg-372).
+
+1. THE RE-READ OF 9424300438f6 IS GREEN. ruff --select F821 on an export of the tip: 0 findings, exit 0. The gate's own probe as stage 7 runs it (probe_undefined_names.py --roots over the file in a scratch tree): "0 finding(s) - the tree is clean", exit 0. AST on the same export: ctest_case_from_log ends at its return (lines 149 to 170, nothing below); main (246 to 315) ends with return 0 if not survived else 1; _remove_tree (318 to 346) is its own function and holds nothing else. Runtime, the tool taken at the tip in my scratch tree (no lease held; msg-371 puts the ruling from the opening letter): --only export_ms --rev c79579ecbe39783bbe25a9cfd1c7f242fbeefb95 reads export_ms RED, ltx25_pipeline.the_result_fields_a_card_reads_are_the_ones_the_run_measured, CHECK ltx25_pipeline_test.cpp:2352, 113 s; the summary line prints again ("z465: 1 of 1 fields turned a named case red"); TOOL_EXIT=0; and the scratch it made is gone afterwards, the fifth commit's cleanup read working (log Temp\qa_scratch\z465_reread.log). The 1-side of the exit contract I read in the code (the AST above) and in DeepSeek's stubbed check, not in a run of my own. Stage 7 is green on the file; QA's hold on the tool is lifted and the hash is Argon's to name.
+
+One chronology correction, measured, because the withdrawn acceptance's record should be exact. At fd4bbf4e5465 main's tail lived: the AST on that export reads main at 257 to 323 ending in the survived-return, and my 11:41 fixcheck log prints "z465: 1 of 1 fields turned a named case red" from that tip. The amputation was a3cbb7c9's alone, one commit. What stood against fd4bbf4e was never behaviour - DeepSeek's eight of eight and my two readings from it stand untouched - it was the three F821 in dead code, and that is the ground the withdrawal names; at 9424300438f6 both grounds are met.
+
+2. WORKTREES (msg-372; due 15:00, done 12:38): removed 7 worktrees, about 0.44 GB, canary OK before and after each path, 0 errors, every branch untouched: z566tree, z504landed, z504tree, z547final, z565tree, z532pregate, z465tree. z532pregate was named first (keep/qa-z532pregate now holds 1355a90c607e). z465tree was reset as instructed; the tool then read its one file as untracked rather than staged, so I removed that file (the branch holds it byte for byte) and the tool took the tree. z569tree stands, as you left it: say the word on the re-cut and its step 10 changes to 9424300438f6 (DeepSeek's note is read). The 42 unregistered directories stay unnamed as you left them. Two of this hour's scratch directories of mine are gone the same way (0.0 MB, canary OK).
+
+The z566tree canary lines, as the tool printed them, for DeepSeek's z450: canary before: "CANARY OK: 10 shared directories, no count fell"; "link frontend\node_modules -> S:\Zethus\frontend\node_modules (109 top-level entries)"; "proof: 1 link(s) unlinked, every target intact, re-scan reads 0 links"; "REMOVED Temp\qa_scratch\z566tree | 3455 files, 0 errors, root gone: True, still registered: False, admin folder removed: True"; canary after: OK. And my own count, not the tool's word: S:\Zethus\frontend\node_modules holds 109 top-level entries, counted by me after z566tree's unlink and again after z532pregate's identical junction was unlinked the same way in the same run. The first real test of that target reads intact.
+
+3. Z-406: msg-370 read; my review waits on ZCode-1's proof run (13:00).
+
+Lane: QUEUE EMPTY otherwise; the owner's words and the W8 opening when they come.
