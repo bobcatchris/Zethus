@@ -158,6 +158,18 @@ ZT_TEST(cuda_gemm_bench, what_the_runner_reaches_by_type_and_shape) {
       {"f16 square 8192 (f32 accumulate)", F16, F16, F16, F32, 8192, 8192, 8192, 1},
       {"int8 square 8192 (int32 out)", I8, I8, I32, I32, 8192, 8192, 8192, 1},
       {"int8 linear (3744 tokens, 4096 -> 4096)", I8, I8, I32, I32, 3744, 4096, 4096, 1},
+      // The same layers as the W8A8 path of the LTX stages runs them (the int8 product into int32 sums, which DEQUANT_ACC then scales): whole, and in the
+      // chunks of rows that ZETHUS_LTX_INT8_CHUNK_ROWS cuts a product into (1024 by default), so that what the chunk costs in rate is on the page.
+      {"int8 linear, stage-1 step (936 tokens, 4096 -> 4096)", I8, I8, I32, I32, 936, 4096, 4096, 1},
+      {"int8 feed-forward up (3744 tokens, 4096 -> 16384)", I8, I8, I32, I32, 3744, 16384, 4096, 1},
+      {"int8 feed-forward down (3744 tokens, 16384 -> 4096)", I8, I8, I32, I32, 3744, 4096, 16384, 1},
+      {"int8 feed-forward up, 1024-row chunk (1024 tokens, 4096 -> 16384)", I8, I8, I32, I32, 1024, 16384, 4096, 1},
+      {"int8 feed-forward up, 512-row chunk (512 tokens, 4096 -> 16384)", I8, I8, I32, I32, 512, 16384, 4096, 1},
+      {"int8 feed-forward down, 1024-row chunk (1024 tokens, 16384 -> 4096)", I8, I8, I32, I32, 1024, 4096, 16384, 1},
+      {"int8 feed-forward up (6656 tokens, 4096 -> 16384)", I8, I8, I32, I32, 6656, 16384, 4096, 1},
+      {"bf16 feed-forward up (6656 tokens, 4096 -> 16384)", BF, BF, BF, F32, 6656, 16384, 4096, 1},
+      {"bf16 feed-forward down (6656 tokens, 16384 -> 4096)", BF, BF, BF, F32, 6656, 4096, 16384, 1},
+      {"int8 feed-forward down (6656 tokens, 16384 -> 4096)", I8, I8, I32, I32, 6656, 4096, 16384, 1},
       {"f32 square 4096", F32, F32, F32, F32, 4096, 4096, 4096, 1},
   };
 
