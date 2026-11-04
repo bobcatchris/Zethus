@@ -450,7 +450,19 @@ FIXTURES += [
             _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json", simulated=False),
         ],
         "expected_verdict": "GREEN",
-        "expected_text": ["close_was_simulated: true"],
-        "description": "msg-359 (3): the simulated-close note comes from any judged launch, not only the last (any(), not launches[-1])",
+        "expected_text": ["every one clean | close_was_simulated: true"],
+        "description": "msg-359 (3), sharpened msg-361: the simulated-close note in the VERDICT STRING comes from any judged launch, not only the last (any(), not launches[-1]); the needle is the verdict's own fragment, since a launch's close row prints the same words (kills n4)",
+    },
+    {
+        "name": "green_no_simulated_close_no_note",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            _w7_launch("w7a", "2026-11-04T04:00:00Z", "20261104-040000_w7_a_launch.json", simulated=False),
+            _w7_launch("w7d", "2026-11-04T04:10:00Z", "20261104-041000_w7_d_launch.json", simulated=False),
+        ],
+        "expected_verdict": "GREEN",
+        "expected_text": ["window W7"],
+        "forbidden_text": ["close_was_simulated: true"],
+        "description": "msg-361: two plain launches, no simulated close anywhere; the note may not appear in the verdict or on any row (kills n5, the note always on)",
     },
 ]
