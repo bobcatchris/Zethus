@@ -41,6 +41,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
+# Z-547 H3: this probe's own start, taken BEFORE the app imports (they load torch and take seconds). The worker's
+# stamp must lie between this and now - a constant, or a stamp from another process, fails that. One second is
+# allowed at the early end because strftime truncates to the second.
+PROBE_STARTED_AT = time.time()
 for p in (str(BACKEND), str(HERE)):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -112,6 +116,7 @@ def section_d(results_check) -> None:
     patches), and each of those four edits must turn it red."""
     import json
     import os as _os
+    import shutil
     import subprocess as _sub
     import tempfile
 
@@ -252,14 +257,66 @@ def section_d(results_check) -> None:
             # G1..G3 (Z-547 g): the two new fields on the real plan, the stamp parses and carries an offset, read_s
             # is a real duration and not negative, and a FAILED read leaves both None rather than 0.
             _stamp, _secs = plan.get("desktop_read_at"), plan.get("desktop_read_s")
-            _parsed = None
-            try:
-                _parsed = datetime.fromisoformat(_stamp) if isinstance(_stamp, str) else None
-            except ValueError:
-                _parsed = None
             results_check("G1. the real plan carries desktop_read_at and desktop_read_s from the reading it used",
                           isinstance(_stamp, str) and isinstance(_secs, (int, float)),
                           f"read_at {_stamp!r} read_s {_secs!r}")
+            # Z-547 H1 (Argon msg-358 item 3): the stamps' MEANING, in one check on one stub query that sleeps
+            # 0.3 s and notes its own start time. read_at must parse, carry a UTC offset and three millisecond
+            # digits, and be taken AT OR BEFORE the query's start (never after it); read_s must lie between 0.25
+            # and 1.5, so neither a constant nor a wall-clock origin passes. Four of Argon's nine survivors live
+            # here: m_read_at_late, m_read_at_naive, m_read_at_seconds, m_read_s_wall.
+            import re as _re
+            import time as _t2
+            _h1_saved = rocm_pacing._LAST_READING
+            _h1_core = rocm_pacing.core_pid
+
+            class _H1Out:
+                stdout = "2615097754 104857600 8765:654311424"
+                stderr = ""
+                returncode = 0
+
+            _h1_stub_started = None
+
+            def _h1_query(*a, **k):
+                nonlocal_holder[0] = _t2.time()
+                _t2.sleep(0.3)
+                return _H1Out()
+
+            nonlocal_holder = [None]
+            _h1_run_saved = _sub.run
+            try:
+                _sub.run = _h1_query
+                rocm_pacing.core_pid = lambda: None
+                _h1 = rocm_pacing.desktop_reading()
+            finally:
+                _sub.run = _h1_run_saved
+                rocm_pacing.core_pid = _h1_core
+                rocm_pacing._LAST_READING = _h1_saved
+            _h1_stub_started = nonlocal_holder[0]
+            _h1_stamp, _h1_secs = _h1.get("read_at"), _h1.get("read_s")
+            _h1_parsed = None
+            try:
+                _h1_parsed = datetime.fromisoformat(_h1_stamp) if isinstance(_h1_stamp, str) else None
+            except ValueError:
+                _h1_parsed = None
+            _h1_ms = bool(isinstance(_h1_stamp, str) and _re.search(r"\.\d{3}(?:[+-]\d{2}:\d{2}|Z)$", _h1_stamp))
+            # "at or before": the stamp is truncated to milliseconds, so allow one millisecond of rounding. A stamp
+            # taken after the query is ~0.3 s late and fails this by two orders of magnitude.
+            # Z-547 H1 LOWER BOUND (Argon msg-362): `<= start` alone passes any stamp in the PAST - a constant from
+            # yesterday with a valid offset and milliseconds (m_read_at_const_past), or local wall time mislabelled
+            # UTC so it reads six hours early (m_read_at_wrong_offset). The stamp must be within a few seconds of the
+            # query it stamps, which is what "taken just before the query" means.
+            _H1_EARLY_S = 5.0
+            _h1_early = (_h1_parsed.timestamp() <= _h1_stub_started + 0.001) if _h1_parsed is not None else False
+            _h1_not_past = (_h1_parsed.timestamp() >= _h1_stub_started - _H1_EARLY_S) if _h1_parsed is not None else False
+            _h1_window = isinstance(_h1_secs, (int, float)) and 0.25 <= _h1_secs <= 1.5
+            results_check("H1. the stamps mean what they say: read_at parses, carries a UTC offset and milliseconds, "
+                          "is taken at or before the query's start AND within 5 s of it; read_s is a real 0.25 to 1.5 s",
+                          _h1_parsed is not None and _h1_parsed.tzinfo is not None
+                          and _h1_parsed.utcoffset() is not None and _h1_ms and _h1_early and _h1_not_past and _h1_window,
+                          f"offset {getattr(_h1_parsed, 'utcoffset', lambda: None)()}, ms {_h1_ms}, "
+                          f"at-or-before {_h1_early}, not-in-the-past {_h1_not_past}, "
+                          f"read_s {_h1_secs!r} (0.25 to 1.5)")
             # G3: a failed read leaves both None, never 0. Tested directly on the reader (deterministic), because
             # inside section D the mock core's own vram path re-reads the counter mid-dispatch and would mask this.
             # That the dispatch COPIES them is G1 (a good read) plus the two source assertions below.
@@ -291,6 +348,23 @@ def section_d(results_check) -> None:
             results_check("D5. the first-job flag is counted where the plan is made, before the core runs",
                           counted_here and bridge_src.count("job_is_first = _first_job_since_worker_start()") == 1,
                           f"counted before the core: {counted_here}")
+            # Z-547 v4: D5 is a TEXT check and a count moved to the result satisfied it (measured GREEN). This is the
+            # behavioural form: a job whose core raises must still count, so the NEXT job is not "first" again.
+            from app.engine.ipc import ZethusCoreClient as _ZCC
+            _real_connect = _ZCC.connect
+            _before_count = engine_bridge._BANK_PLANS_MADE
+            try:
+                _ZCC.connect = staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("core unavailable")))
+                try:
+                    real_dispatch({**job, "job_id": job["job_id"] + "-boom"}, emit=lambda e: None, hardware=hardware)
+                except Exception:                                   # noqa: BLE001 - the raise is the point
+                    pass
+            finally:
+                _ZCC.connect = staticmethod(_real_connect)
+            _counted = engine_bridge._BANK_PLANS_MADE == _before_count + 1
+            results_check("D5b. a job whose core RAISES still counts as a plan (so the next job is not first)",
+                          _counted,
+                          f"counter {_before_count} -> {engine_bridge._BANK_PLANS_MADE} across a job that raised")
         finally:
             try:
                 mock.stop()
@@ -304,6 +378,10 @@ def section_d(results_check) -> None:
         engine_bridge.hybrid_prestage = real_prestage
         config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
         rocm_pacing._LAST_READING = None
+        # Z-547 H5: THIS section's own fixture dir. Argon measured 106 leftover dirs under Temp because this
+        # finally restored the hooks and left the tree; the earlier edit that was meant to land here matched main's
+        # finally instead, so the probe kept one rmtree and it removed the wrong directory.
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def main() -> int:
@@ -502,8 +580,11 @@ def main() -> int:
             got = rocm_pacing.desktop_reading()
         finally:
             subprocess.run = real_run
-        return (got.get("holders") == [] and got.get("mb") is None,
-                f"mb {got.get('mb')} holders {got.get('holders')}")
+        # Z-547 v4: the zero-adapter return carries the stamps too, and this is the ONLY check on that path
+        # (G3 takes the exception path, 438; this one takes 443). A half-stamp here was invisible until now.
+        return (got.get("holders") == [] and got.get("mb") is None
+                and got.get("read_at") is None and got.get("read_s") is None,
+                f"mb {got.get('mb')} holders {got.get('holders')} read_at {got.get('read_at')!r} read_s {got.get('read_s')!r}")
 
     _ok, _detail = f8_probe()
     check("F8. an adapter row of zero drops the holders (no receipt may show holders beside no figure)", _ok, _detail)
@@ -697,9 +778,10 @@ def main() -> int:
         _sp.run = _real_run_s
         rocm_pacing.core_pid = _saved_core2
         rocm_pacing._LAST_READING = _saved_reading
-    check("E3. read_s is the query's real duration (a stub that sleeps 0.3 s reports at least 0.25)",
-          isinstance(_timed.get("read_s"), (int, float)) and _timed["read_s"] >= 0.25,
-          f"read_s {_timed.get('read_s')!r} against a 0.3 s query")
+    check("E3. read_s is the query's real duration: at least 0.25 against a 0.3 s stub AND within a sane ceiling",
+          isinstance(_timed.get("read_s"), (int, float)) and 0.25 <= _timed["read_s"] <= 5.0,
+          f"read_s {_timed.get('read_s')!r} against a 0.3 s query (a floor alone let a wrong clock origin through: "
+          f"round(monotonic(), 2) is a huge positive number)")
 
     # ZCode-1's M13: the query must cast its byte sums to [long] so no `-f` formatting can pick a decimal separator.
     # Nothing on a Windows host can run PowerShell under a comma culture here, so this is pinned in the query TEXT.
@@ -778,13 +860,78 @@ def main() -> int:
     def _dcheck(name: str, ok: bool, detail: str = "") -> bool:
         return check(name, ok, detail)
 
+    # Z-547 H3 (Argon msg-358 item 3): the worker stamp is REAL, not a constant. Run OUTSIDE section D, because a
+    # dispatch that crashes on a broken stamp would otherwise abort the section before this line and the failure
+    # would read as a crash rather than a named red - which Argon's own rule does not count as a kill, and rightly.
+    # PROBE_STARTED_AT was taken at the top of this file, before the app imports; a real stamp of this process's
+    # start lies between it (less one second, for strftime's truncation) and now.
+    _ws = engine_bridge._WORKER_STARTED_AT
+    _ws_parsed = None
+    try:
+        _ws_parsed = datetime.fromisoformat(_ws) if isinstance(_ws, str) else None
+    except ValueError:
+        _ws_parsed = None
+    _ws_lo = PROBE_STARTED_AT - 1.0
+    _ws_hi = time.time()
+    # A stamp with no offset is NAIVE, and `.timestamp()` on a pre-epoch naive datetime raises OSError on Windows
+    # (measured: "1970-01-01T00:00:00" gives Errno 22). An unusable stamp is a FAILED check, never a crash - a
+    # crash is not a kill (Argon's rule, and the reason this check moved out of section D).
+    _ws_epoch = None
+    try:
+        _ws_epoch = _ws_parsed.timestamp() if _ws_parsed is not None else None
+    except (OSError, OverflowError, ValueError):
+        _ws_epoch = None
+    _ws_ok = (_ws_epoch is not None and _ws_lo <= _ws_epoch <= _ws_hi)
+    check("H3. the worker stamp is a real time between this probe's own start and now (not a constant)",
+          _ws_ok,
+          f"stamp {_ws!r} -> {_ws_epoch}, window {_ws_lo:.3f} to {_ws_hi:.3f}")
+
     try:
         section_d(_dcheck)
     except Exception as exc:                                    # noqa: BLE001 - a probe reports, it does not crash
         check("D. the probe drove the REAL dispatch_generate over the mock core", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        # Z-547 H5 (Argon msg-358 item 3): the stage dir's removal is a `finally`, so a crash above still clears it.
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    # Z-547 H6 (Argon msg-358 item 3, information): two facts a receipt's reader relies on and nothing pinned.
+    # (1) desktop_reading() makes exactly ONE subprocess.run per read - a second PowerShell process per read doubles
+    #     the cost of every bank plan (Argon's m_extra_roundtrip survived).
+    # (2) the plan's rows_over_adapter entries are COPIES, like the holders, so a later read cannot rewrite them
+    #     (Argon's m_over_alias survived).
+    import subprocess as _sp6
+    _h6_saved_run, _h6_core = _sp6.run, rocm_pacing.core_pid
+    _h6_calls = []
+
+    class _H6Out:
+        stdout = "2615097754 104857600 6130212864:6130212864,8765:654311424"
+        stderr = ""
+        returncode = 0
+
+    def _h6_counting(*a, **k):
+        _h6_calls.append(1)
+        return _H6Out()
+
+    _h6_stash = rocm_pacing._LAST_READING
+    try:
+        _sp6.run = _h6_counting
+        rocm_pacing.core_pid = lambda: None
+        _h6_reading = rocm_pacing.desktop_reading()
+    finally:
+        _sp6.run, rocm_pacing.core_pid = _h6_saved_run, _h6_core
+        rocm_pacing._LAST_READING = _h6_stash
+    check("H6a. one counter read costs exactly one subprocess.run (a second PowerShell per read is 2.4 s a plan)",
+          len(_h6_calls) == 1, f"{len(_h6_calls)} subprocess.run calls for one read")
+
+    # (2) the copies: the DISPATCH's own line must build new dicts. Testing a copy expression written here would
+    #     prove nothing (that is how M4 survived once already), so this reads the real dispatch text.
+    _h6_src = inspect.getsource(engine_bridge._dispatch_generate)
+    _h6_copy = 'bank_plan["desktop_rows_over_adapter"] = [dict(h) for h in (_reading.get("rows_over_adapter") or [])]'
+    check("H6b. the dispatch COPIES the over-adapter rows into the plan (not the reading's own dicts)",
+          _h6_copy in _h6_src,
+          f"copy expression present in the dispatch: {_h6_copy in _h6_src}")
 
     failed = [r for r in results if not r["pass"]]
-    shutil.rmtree(scratch, ignore_errors=True)          # the per-run dir; nothing another run can still be using
     print()
     print(f"probe_bank_plan_provenance: {len(results) - len(failed)} passed, {len(failed)} failed"
           + (" - RED: " + "; ".join(r["check"].split(".")[0] for r in failed) if failed else " - GREEN"), flush=True)

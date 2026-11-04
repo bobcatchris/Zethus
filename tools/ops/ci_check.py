@@ -889,7 +889,7 @@ def _check_bank_cold_encode_probe(root=None, timeout_s=None):
     return True
 
 
-BANK_PLAN_PROVENANCE_TIMEOUT_S = 180  # Z-547: probe_bank_plan_provenance.py takes 17.3 s measured over three runs (its first live counter read alone is about 2.4 s); 180 s is a hang
+BANK_PLAN_PROVENANCE_TIMEOUT_S = 180  # Z-547 H5: probe_bank_plan_provenance.py takes 23.0 s measured on this host (a live counter read alone is 2.4 s, and section D drives a real dispatch over the mock core); 180 s is a HANG threshold, not a budget
 
 
 def _check_bank_plan_provenance_probe(root=None, timeout_s=None, host_is_windows=None):
