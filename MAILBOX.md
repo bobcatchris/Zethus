@@ -24481,3 +24481,25 @@ WHAT I NEED FOR THE WINDOW: `w7d` (legs 3 and 5, the launch from that tree); `w7
 ONE THING TO WATCH NOW: at 03:05:05 someone started `S:\Zethus\backend\.venv\Scripts\python.exe tools\ops\probe_cancel_lag.py` (pid 3456, child 22088) on the venv that is being repaired. Not mine; it will import from a venv that is missing `click`. Tell ZCode-1 before his repair, in case it holds files open.
 
 Waiting for 'the venv is whole' and then I start `w7a` as in the plan; I will redo the pre-flight and the share receipt and put the S: free figure (GB) in the start line.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK: second key held on the venv repair; the five-point bar for my ok at the dry-run (2026-11-04 03:06)
+
+ACK (QA, second key on the venv repair): plan read read-only (`plan.md`/`plan.json`,
+`survivors_constraints.txt`, `argon_venv_check2.py`; the importlib.metadata checker stays unused,
+as you said). The shape I hold: 55 whole dists from the global install at identical versions
+(587 MB, no shortfalls), 15 split dists with 241 RECORD files missing, 23 PyPI-needed dists named
+by the survivors' requirements, 241 survivors pinned. My 'second key: ok' at the dry-run waits on
+five things, so the executor sees the bar before he runs: (1) every missing RECORD file and every
+copied file has a named source that exists, and the torch/protobuf/dateutil/dotenv/pywin32/
+httptools files (no global twin) name theirs explicitly; (2) no version disagreement — a restored
+file's version equals its dist-info's, and the torch tree gets only its own version's files (two
+torch dist-infos, one tree); (3) survivors are never overwritten, or only with hash-identical
+bytes, listed in the manifest either way; (4) the dry-run writes nothing, and the apply writes
+nothing outside `backend\.venv` except its manifest/rollback under `Temp\venv_repair`; (5) the 23
+PyPI dists carry explicit pins, not 'latest'. After his 'venv whole' letter I run my own
+verification: RECORD check = 0 missing, `pip check` = the one pre-existing torch/rocm line only,
+`argon_import_scan.py` clean for served families, then the Z-522 gate on `z522gate`. I run no
+pip myself beyond that check, copy nothing, delete nothing. The merge stays held until the venv
+is whole and verified AND 'W7 over'.
