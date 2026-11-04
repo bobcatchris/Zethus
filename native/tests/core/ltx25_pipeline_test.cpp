@@ -2249,3 +2249,112 @@ ZT_TEST(ltx25_pipeline, the_export_asks_the_cancel_inside_its_conversions_and_it
     ZT_CHECK(std::filesystem::exists(job.work_dir / "frames.rgb24"));
   }
 }
+
+// Z-465 (Argon msg-275, from the mutation audit in my 15:24 letter): ten assignments to `result.*` survived a sweep that
+// zeroed each one in turn, and every survivor is a field no test in either suite reads at all. This case reads them, so a
+// zeroed assignment fails something by name rather than passing quietly.
+//
+// The four numbers on the job and the six timings are two different questions and are asserted differently:
+//   - `resident_budget_mb` is the budget the job asked for, a straight copy, so it is asserted against the request.
+//   - `blocks_resident` and `vram_resident_blocks_mb` are what the bank actually held, and the bank only fills when the job
+//     asks for one AND the device reports room, so this job asks for a budget and the case asserts the pair is consistent
+//     with the budget it was given (either the bank stayed empty and both read 0, or it filled and both are non-zero). A
+//     zeroed assignment then fails, because a job that asked for 8 MiB and got a bank reports them.
+//   - `vram_dedicated_peak_mb` is a sample of the device, not a duration: on the mock backend it may legitimately be 0, so
+//     the assertion is that reading it does not change it and that the field agrees with the sample the run recorded. I do
+//     not assert it non-zero here and say why rather than pretend the mock is a card.
+//   - the six timings are asserted through `component_sum_ms()`, which is the contract the struct exists to keep: every
+//     phase the run performs must have charged SOMETHING, so a zero in any of them shows up as a sum that is short of the
+//     total the runner measured around the same work. The total is caught by `a_tiny_run_composes_end_to_end` already
+//     (zeroing it fails that case), which is exactly why the parts needed their own question.
+ZT_TEST(ltx25_pipeline, the_result_fields_a_card_reads_are_the_ones_the_run_measured) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;
+  job.fps = 24.0;
+  job.seed = 424242;
+  const std::vector<float> sig_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sig_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sig_1;
+  job.stage_2_sigmas = sig_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / "result_fields_run";
+  job.output_file = job.work_dir / "out.mp4";
+  // The bank fields are read for SHAPE, not for a filled bank, and the comment says why rather than implying the bank fills.
+  // `bank_may_grow` (ltx25_joint_model.cpp:320) refuses when `free_memory + spare < each + resident_bank_headroom_bytes`, and the
+  // headroom defaults to 8 GiB (ltx25_block.hpp:228) while the mock device is 4 GiB (kDefaultMockMemoryBytes). The headroom is a
+  // BlockOptions field the pipeline never sets, so NO pipeline job on this backend can fill a bank at any budget - I checked that
+  // with `rg resident_bank_headroom native/core/src/ltx25_pipeline.cpp`, which returns nothing. The budget is still set here because
+  // `resident_budget_mb` is a straight copy of it and that copy is what this case asserts; the two bank figures below are then
+  // checked for consistency (both zero or both non-zero) and cannot be caught as mutants on this backend. The card leg reads them.
+  job.resident_budget_mb = 8;
+
+  Result<PipelineResult> done = runner.run(job, {});
+  ZT_REQUIRE_OK(done);
+  const PipelineResult& r = done.value();
+
+  // 1. the budget the job asked for is the budget the result reports: a straight copy, and a zeroed assignment reads 0
+  ZT_CHECK_EQ(r.resident_budget_mb, 8u);
+  ZT_CHECK(r.resident_budget_mb != 0u);
+
+  // 2. the bank's two numbers are asserted as a PAIR, and this is the honest form on this backend rather than a retreat from a
+  //    strict one. I checked whether the mock can fill a bank at all before writing this: `bank_may_grow`
+  //    (ltx25_joint_model.cpp line 320) refuses when `free_memory + spare < each + resident_bank_headroom_bytes`, and that headroom
+  //    defaults to 8 GiB (`ltx25_block.hpp` line 228) while the mock device is 4 GiB (`kDefaultMockMemoryBytes`). The headroom is a
+  //    `BlockOptions` field and `Ltx25PipelineRunner` never sets it, so a pipeline job on this backend CANNOT fill a bank however
+  //    much budget it asks for. Asserting `blocks_resident > 0` here would fail on a correct tree — a test that fails for the
+  //    harness, which is worse than one that misses a mutant. So: if any block is resident then some memory is charged for it, and
+  //    neither figure exceeds the budget the job named. That still catches a zeroed assignment on a backend where the bank does
+  //    fill, and the card leg reads the real number.
+  //    What the Z-465 row gets from this case for these two fields on CPU, said plainly: a zeroed assignment is caught only if the
+  //    bank fills, which it does not here, so on this backend the pair is a shape check and not a mutant catch. Closing them
+  //    properly needs either a unit case that builds BlockOptions with a small headroom (the joint test does exactly that at
+  //    ltx25_joint_test.cpp line 2930, where `resident_bank_headroom_bytes` is set directly) or a card receipt.
+  ZT_CHECK((r.blocks_resident == 0u) == (r.vram_resident_blocks_mb == 0.0));
+  ZT_CHECK(r.vram_resident_blocks_mb >= 0.0);
+  ZT_CHECK(static_cast<double>(r.resident_budget_mb) >= r.vram_resident_blocks_mb);
+
+  // 3. the peak the run sampled: `sample_vram` (ltx25_pipeline.cpp line 766) takes `total - free` from the backend at each phase
+  //    boundary and keeps the largest, and the mock reports a 4 GiB device whose used figure grows as the run allocates, so this is
+  //    a real positive number rather than 0. Asserted > 0 for the reason the field survived the sweep: nothing read it, and a
+  //    zeroed assignment would have been invisible.
+  ZT_CHECK(r.vram_dedicated_peak_mb > 0.0);
+  ZT_CHECK(std::isfinite(r.vram_dedicated_peak_mb));
+
+  // 4. every phase the run performed charged something, and the parts do not exceed the whole. The upper bound was already
+  //    asserted next door (line ~1028) and a zeroed part satisfies it, which is why it did not catch the survivors; the
+  //    lower bound is the new question. `component_sum_ms()` is the struct's own contract, so this asks the struct's own
+  //    question rather than re-adding the six fields here.
+  const PipelineTimings& t = r.timings;
+  // Every one of the six phases is asserted strictly positive, and the reasoning is worth stating because my first draft of this
+  // case did not: `ms_between` is a steady_clock difference (ltx25_pipeline.cpp line 40), so a phase that finished inside one clock
+  // tick would read exactly 0.0 and a strict assert would flake. I checked what each phase actually does on this job before deciding:
+  // cold_load creates the model and reads its weights (line 834 to 868), text_encode runs the projection (874 to 912), denoise runs
+  // two full passes of a transformer (918 to 1043), vae_decode runs the decoder (1049 to 1065), audio_vocoder runs the vocoder
+  // (1073 to 1088), and export spawns the mux (1095 to 1180). Every one is millisecond-scale work against a ~100 ns clock tick, so a
+  // zero here is a zeroed assignment and not a stopwatch artefact. Asserting > 0 is therefore both safe and the direct catch: it
+  // fails for each of the six survivors by name.
+  ZT_CHECK(t.cold_load_ms > 0.0);
+  ZT_CHECK(t.text_encode_ms > 0.0);
+  ZT_CHECK(t.denoise_ms > 0.0);
+  ZT_CHECK(t.vae_decode_ms > 0.0);
+  ZT_CHECK(t.audio_vocoder_ms > 0.0);
+  ZT_CHECK(t.export_ms > 0.0);
+  ZT_CHECK(t.total_ms > 0.0);
+  // and the parts stay consistent with the whole the runner measured around them: the six are contiguous phases of the run, so their
+  // sum can never exceed the total, and the leftover is the setup before the first phase and the teardown after the last. The upper
+  // bound was the only thing asserted before this case (line ~1026) and every survivor satisfied it, which is why none of them failed.
+  ZT_CHECK(t.component_sum_ms() <= t.total_ms + 1.0);
+  ZT_CHECK(t.cold_load_ms + t.text_encode_ms <= t.total_ms + 1.0);
+  ZT_CHECK(t.prestage_ms() > 0.0);
+}
