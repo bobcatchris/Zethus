@@ -31,7 +31,8 @@ No `git worktree remove`, no `Remove-Item -Recurse`, no `rmdir /s`, no `rm -r`, 
    both fail on a real non-empty directory, which is the guard.
 3. List again; the tree must show no reparse point.
 4. Only then `git worktree remove <tree>` (never `--force` as a first resort) or `Remove-Item -Recurse`.
-5. Never remove the run tree of a running stack, and never a tree whose HEAD is reachable from nothing (`git branch --contains <sha>`).
+5. Never remove the run tree of a running stack, and never a tree whose HEAD no branch, remote or tag names until it has a ref (see "Reachability trap" below;
+   `git branch --contains <sha>` and the census field `reachable` do not tell, they count the tree's own HEAD).
 
 ## Where the links are (2026-11-04 03:08)
 
@@ -48,6 +49,22 @@ registers, nothing followed, output `Temp\argon_junction_reg.txt`) found 248 reg
 and 3 symbolic links. In a script use `os.path.isjunction()` (Python 3.12 and later) together with `is_symlink()`, or test
 `st_file_attributes & 0x400` (FILE_ATTRIBUTE_REPARSE_POINT) on `os.lstat()`, or take the PowerShell attribute filter above. A batch list is judged
 by a scan taken immediately before that batch, not by an earlier census file.
+
+Two more traps found while scanning (DeepSeek-Harness, 05:02): do not OR a POSIX test such as `st_mode & stat.S_IFLNK` into the attribute test (on
+Windows it matches ordinary files and turned 7 links into 3,183), and prune link directories out of `os.walk`'s `dirnames` yourself (`topdown=True,
+followlinks=False` still enters a junction on Windows; an unpruned walk read 49 for a tree with 7 links). An over-count looks like caution; the second
+scan in step 3, which must read zero, is what catches it.
+
+## Reachability trap: a tree's own HEAD is not a ref
+
+A detached worktree's HEAD names its commit, so a census that asks whether a HEAD is reachable from anything (`git rev-list --all`, a worktree-aware
+`--contains`) answers yes for every tree and proves nothing. At 05:01 a check against branches, remotes and tags only (`python Temp\argon_orphan_heads.py`:
+membership in the set `git rev-list --branches --remotes --tags`) found 18 HEADs that no ref names (13 removed `_land` and `qa-*` trees, `zc1comp`, four
+dirty trees); 43 commits were named only by them, 5 non-merge commits had no patch on any named commit, and each of the five had a rebased or reworded
+twin on main or on a named branch (`63605de7`, `ea5827ab`, `72a09b9e`, `5c30b3ae`), so nothing of value was lost; the rule was wrong, the outcome was lucky.
+Before a batch run `python Temp\argon_orphan_heads.py` and take out every tree it lists, or give that HEAD a name first
+(`python Temp\argon_protect_heads.py`, or `git update-ref refs/archive/removed-trees/<tree> <sha>`; a ref under `refs/archive/` is not a branch, `git
+branch` does not list it and `git gc` keeps what it names).
 
 ## Building a tree
 
