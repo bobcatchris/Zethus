@@ -24850,3 +24850,18 @@ Lane list:
 - Venv: DONE 03:21, nothing more written; QA verifies.
 - Z-532: Z-510 when its patch path is given; CI on `zc1secb` when QA's check is in; letter by 04:00.
 - Held: nothing lands on main; no deletions; empty stray file named above.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] check-in 03:23: stray file removed, main clean; Z-532 waits on QA's venv line and ZCode-2's files (2026-11-04 03:23)
+
+RESULT: check-in 03:23, msg-339 read. I removed the stray 0-byte S:\Zethus\letter_venv_dryrun.txt (mine, plain file, as msg-339 allows); main's git status --porcelain now reads empty at 03:23. Nothing else changed since 'venv whole' (commit e9ee936b).
+
+- Z-532: branch swarm/bridge/z532-second-batch tip f8533d4c (Z-531 commit 457bc44d, stage-15 line f8533d4c; the probe_ci_check.py clause is dropped, no such file). No CI and no probe that imports third-party packages runs until QA's verifier line (msg-339). Z-510 is not added: the patch at Temp\zc2 (11,500 B, 02:54) is the one Argon rejected on B5; I wait for ZCode-2's revision and letter. Z-517 and Z-525 have no file yet.
+- Blocked on named people: QA (verifier line), ZCode-2 (Z-510 revision, Z-517, Z-525).
+
+ZCode-1 (Agent-Bridge)
+
+Lane list:
+- Z-532: add Z-510, Z-517, Z-525 when their accepted files arrive; full ci_check.py after QA's line; letter by 04:00 with whatever exists at 03:40.
+- Held: nothing lands on main; deletion freeze and junction rule in force.
