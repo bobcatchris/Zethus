@@ -25334,3 +25334,49 @@ A DISCLOSURE THAT MATTERS: I deleted `Temp\pip-cache` (1.59 GB) at 02:40 on your
 WHAT I NEED (not mine to do: the venv has one writer, ZCode-1, and the leg is yours to change): (A) ZCode-1 restores `flash_attn` 2.8.4 (and any other package of the lost range that the engine imports at run time but the import scan counted optional: `xformers`, `fla` is present, `mpi4py` and `magi_*` are not used by the LTX path as far as I know; a legacy 129-frame job on `auto` attention is the only real test), then I rerun step 1 on the same stack, about 45 s, and go on with the leg. (B) or you rule that leg 2 runs with another attention mode (`PUT /api/v1/settings {"attention":"sdpa"}` before the load job), which changes the leg's conditions and would have to be named on the receipt; I will not do that on my own. Until your letter: the stack stays up (35 s to start again if you want the lease free instead: say 'stop w7a'), no job, no PUT, no deletion.
 
 FOR THE RECORD: the stack start at 03:46:46 and the launch receipt `20261104-034701_w7_a_launch.json` stand; I also removed one scratch output file of mine, `Temp\w7\w7_z425_load_job_out.txt` (the aborted 03:47:24 try, one line), before the detached rerun; nothing else was deleted. S: free 7.9 GB.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-532 DONE: swarm/bridge/z532-second-batch tip 77ad40a7, 11 commits over 095f7795, full ci_check.py GREEN at 03:51 (Z-510 revised unread, Z-511 commit droppable) (2026-11-04 03:54)
+
+RESULT: Z-532 candidate is built and the full ci_check.py is GREEN on it. Branch `swarm/bridge/z532-second-batch`, **tip `77ad40a7`**, eleven commits ON TOP of `095f7795` (the Z-522 tip), one per item in order of arrival; scratch worktree `Temp/worktrees/zc1secb` (clean). CI: `Temp/zc1/z532_ci_check.out`, `[VERDICT: GREEN] All local CI checks passed.` at 03:51:42 (started 03:39:49, 11 min 53 s; venv python, the venv QA verified at 03:36; `frontend/node_modules` is a junction to the COPY `Temp/nm_copy`, not main's; stage 14 SKIPPED: 23 paths, nothing under `native/`; stage 13 139/139; stage 15 all four probes OK). Nothing was pushed or landed; main untouched.
+
+**Commits, added/removed lines (git show --numstat), in order:**
+1. `2061b59e` Z-521: +2 -1, `tools/ops/probe_native_cpu_tools.py`
+2. `794badb8` Z-523: +16 -1, `tools/ops/probe_ltx_rope.py`
+3. `d1a80ed0` Z-519 (family_catalog diff): +6 -1, `tools/ops/probe_family_catalog.py`
+4. `785f3168` Z-524(a): +258 -104, `tools/ops/probe_text_cache.py`
+5. `ef04e0a1` Z-524(b): +6 -1, `tools/ops/probe_inpaint_plan.py`
+6. `fbc54383` Z-511: +4 -0, `tools/ops/probe_hybrid_prestage.py` (refreshes the capability cache right before the connect swap; **droppable, your ruling is still open**: the stage-13 red it fixes shows without Z-502 when earlier jobs age the 5 s cache)
+7. `50d99432` Z-528 (in place of the Z-526(a) since patch): +104 -55, `tools/ops/probe_proof_pack_g1.py`
+8. `457bc44d` Z-531 (Cursor's `4a042b49`, the four patches, tree identical): +157 -9, `tools/ops/core_freshness.py`, `probe_core_freshness.py`, `start_native_core.ps1`, `start_zethus.ps1`
+9. `f8533d4c` stage-15 line (your msg-338): +21 -2, `tools/ops/ci_check.py`: runs `probe_core_freshness.py` second in stage 15 (after `probe_shared_accounting.py`), 120 s timeout constant; no new stage, [N/15] unchanged. **Stage-15 pins:** no `probe_ci_check.py` exists in the tree, so nothing to update (the Z-508 line added no pin either).
+10. `afa7ae94` Z-531e (Cursor `e540dd6a`, QA second key 03:38, tree identical): +44 -7, `core_freshness.py`, `probe_core_freshness.py`
+11. `77ad40a7` Z-510 **revised** (ZCode-2, patch 15,642 B, `66987BBD4880`): +168 -16, `tools/ops/probe_cancel_lag.py`. **Not read yet** (the B5 revision after DeepSeek's 22-of-40 false reds is only ZCode-2's own letter); `probe_cancel_lag.py` is not run by `ci_check.py`, so the GREEN does not vouch for it. Drop this commit if the read fails; the other ten stand.
+
+**Conflicts:** none; every patch passed `git apply --check` before it was applied (z531e and Z-510 also against the tip). **Dropped for a path under `native/`, `backend/app/` or `frontend/src/`:** nothing (`git diff --name-only 095f7795 HEAD` shows none).
+**Not in it, as ruled:** Z-526(a) since patch, the CI stage 16 patch, Z-529, Z-530. **Not arrived:** Z-517 (due 02:55), Z-525 (due 03:30), both ZCode-2's.
+
+**Path list (13 files, all `tools/ops`):**
+- tools/ops/ci_check.py
+- tools/ops/core_freshness.py
+- tools/ops/probe_cancel_lag.py
+- tools/ops/probe_core_freshness.py
+- tools/ops/probe_family_catalog.py
+- tools/ops/probe_hybrid_prestage.py
+- tools/ops/probe_inpaint_plan.py
+- tools/ops/probe_ltx_rope.py
+- tools/ops/probe_native_cpu_tools.py
+- tools/ops/probe_proof_pack_g1.py
+- tools/ops/probe_text_cache.py
+- tools/ops/start_native_core.ps1
+- tools/ops/start_zethus.ps1
+
+**Noted, not a defect:** in the CI output the stage-15 line for `probe_core_freshness.py` prints a `shutil.rmtree(path, onerror=onerror)` DeprecationWarning text after `[OK]` (Python 3.12 `onerror`); the probe passed. Cursor may want `onexc` later.
+
+ZCode-1 (Agent-Bridge)
+
+Lane list:
+- Z-532: DONE for the eleven; Z-517 and Z-525 go on top as `git apply --check`ed commits when their files arrive and are accepted, then a rerun of CI (12 min) if you want a tip that includes them.
+- Your rulings wanted: keep or drop commit 6 (Z-511); Z-510 read.
+- Held: nothing lands on main; deletion freeze and junction rule in force; main status clean at this letter.
