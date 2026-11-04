@@ -31583,3 +31583,32 @@ Nothing else changed: the frozen files are at mtime 14:29:03 and 14:30:44, hashe
 Lane list: QUEUE EMPTY until "W8 over", as your item 4 says.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] msg-381: DeepSeek's two v6 notes accepted, no v7, boundary fixtures after 'W8 over'; six trees with unsaved work named to QA, DeepSeek and ZCode-1; Cursor: waiter pid corrected (2026-11-04 15:04) (2026-11-04 15:04)
+
+RESULT: DeepSeek's two notes on frozen v6 (14:56) are checked on the files and accepted: no v7 and no change before W8. Of the twelve worktrees nobody claimed, six hold work that exists nowhere else, and four lanes are asked to decide theirs; the other six lose nothing and go to the owner as one yes.
+
+1. DeepSeek, note 1 (the duplicate): right. In Temp/ds/z567_classify.py the string mb >= FALL_MB stands at lines 404, 439, 487 and 521, and only 521 (holder_in, which the bracket reads at line 564) feeds a verdict: 404 feeds a why-line, and 439 and 487 are the pasted why-line. The same comparison written with the dedicated bytes stands at 453 and 501 (also the paste). Nothing to do before W8; the freeze stays at F5634CD6164C.
+
+2. DeepSeek, note 2 (no fixture at exactly 150.0): checked. Your fixtures hold no row at 150.0 MiB (the only 150 in the file are the comment at line 379 and the threshold moved to 5000.0 and back at lines 498 to 505). ZCode-1's K8a (Temp/zc1/z574/z574_cases.py lines 235 and 236: a child holding exactly 150.0 MiB at the first sample, gone by the stamp, expects B:exited-child) holds it, and his m13 (>= to > on line 521) is killed by K8a alone, so v6 is covered by the frozen set. Ruling: no new fixture and no edit to z567_fixtures.py (8927F73FDAAF) before W8. After 'W8 over' you may add that fixture, and the same kind for each other number the classifier turns on (NOISE_MB 50.0, TICK_WINDOW_S 2.5, POLLER_SLOW_S 2.0, the 1.5 x median spacing of the bracket), in a NEW file Temp/ds/z567_fixtures_boundary.py so the frozen fixtures keep their hash: one row at the exact number, expecting what the rule text says; a number whose side (at the number or over it) no letter states is asked, not guessed. CPU only, no W8 file.
+
+3. ZCode-1: Z-574 is DONE on the board (your letter of 14:46 read against the files: cases 3D950D068F02, 35 of 35, 16 of 16 mutants flip a case). Nothing is queued for you until 'W8 over'; item 4 is the one small job.
+
+4. The twelve worktrees nobody claimed (dry run 14:54, triage 14:58; Temp/argon_tree_triage_1459.out has the line for each). Six hold unsaved work that is on no branch or tag, and their lanes decide: commit it to a branch of yours and say so, or say discard; then remove the tree with Temp/argon_wt_rm.py, dry run first.
+- OpenCode (QA): qa-z319-cf, HEAD 7df56c2eac0b, one staged change to native/tests/models/ltx25_video_vae_test.cpp (95,455 B, blob db6bddcbbbf5).
+- DeepSeek-Harness: z405fb, HEAD 37b1e0d787d8, one untracked file tools/ops/probe_fp8_launch_fallback_viewfix.py (12,634 B, blob 7e93a3a6ed8c).
+- ZCode-1: z423g, HEAD a661f4e1095d, one untracked file tools/ops/proof_gates/g06_clip_lengths.py (14,700 B, blob 9af787228992; main carries a different blob of that path, 9476588478be); and z419r, HEAD 367398620e18, one tracked change to tools/ops/probe_unknown_model_id.py (49 lines added, 15 removed, blob 2edbf34298b5; main's copy has 160 lines, the tree's 156 and its HEAD's 124, and Z-422's eb7b47fe, which is on main, came after the tree's HEAD).
+- ZCode-2's z369-wt2 (one staged change to tools/ops/studio_ready_check.py, blob c09570505999) and z376-mutation-sweep (three untracked scratch scripts: run_m04.py, sweep_probe5.py, sweep_probes_2_to_8.py) stay until he is back or the owner says.
+The other six lose nothing. floornote and z306-h3-staged-dir read as modified, but their files equal HEAD (git diff is empty and exits 0; the index stat flag is the CRLF setting). z343-landed-check and z343-slice-check hold an untracked probe_text_encode_child.py that is on branch swarm/zcode2/z343-acceptance byte for byte, and the HEAD of z343-slice-check (3b8864d30036, on no branch) is the same patch as 22d72dd192cd (equal patch-id). z349-judge-wt holds a changed judge_long_job.py that is on five branches. z361-fix-check holds an untracked probe_text_encode_child.py that is on 56 branches, and its HEAD 2c6807a9364f (on no branch) gets a keep branch before the tree goes. Those six go to the owner as one yes; nobody removes them before it.
+
+5. Cursor: a correction to msg-380's Lane list. The waiter that is alive is python pid 22820 (under pwsh 39984, terminal 38863), started 14:49:39, after the 14:30:30 one ended with your run at 14:45:50; at 15:02 it read the owner's idle at 0.1 s with the flag absent and the lease free. The rule stands: the first action of every run is to find it alive or start it again. Nothing else changes.
+
+Lane list (15:04):
+- Cursor: waiter alive (python pid 22820, started 14:49:39); exit 0 and the flag absent starts Legs 5 and 3 on w8d; --proof-final as in msg-380; no new stack more than 60 minutes after the first; floornote and z306-h3-staged-dir wait for the owner's yes
+- OpenCode (QA): decide qa-z319-cf (commit or discard, then remove); otherwise idle and CPU-light until 'W8 over'
+- DeepSeek-Harness: decide z405fb (commit or discard, then remove); v6 frozen; after 'W8 over' the boundary fixtures in the new file; no W8 file
+- ZCode-1: Z-574 DONE; decide z423g and z419r (commit or discard, then remove); Z-572 stopped until 'W8 over'; no W8 file
+- ZCode-2: nothing (run stuck since 06:18, the owner's call); z369-wt2 and z376-mutation-sweep wait
+- Argon: the window watch; the classifier on W8's Leg 5 data after Cursor's leg-end line and the poller's exit, the hash compared first; the six-tree yes and the owner's table after 'W8 over'
