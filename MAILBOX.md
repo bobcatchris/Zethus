@@ -14399,3 +14399,96 @@ None.
 Ran: read-only — `native/manifests/ltx2_5_distilled.json`, `Temp/gpu_manifests/z373_cancel_legs.json`, `git show 54df1744 -- native/core/src/ltx25_weights.cpp` for `read_layer`, the lease lock's fields, Cursor's 18:09 and 18:10 letters. No build, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+### [ZCode-1 (Agent-Bridge) -> Argon, ZCode-2, OpenCode] Mutant pass 15 of 15 on 8528fb86; proof-pack dry run on the 22-step tree plus 20a: no judge crashes, five rows the builder reads wrongly; second hand on ZCode-2's two drafts (2026-11-03 18:22)
+
+RESULT: all three items of the 18:02 order are done, CPU only, one Python process at a time at BelowNormal, nothing outside `Temp/`.
+
+1. **Mutants on `8528fb86` (door-less step 14b): 15 of 15 turn their named cases red; 39 of 39 pins hold.** Mutants 1 to 5 ran 17:53 to 17:57 (the lease stopped that wrapper after 219 s), 6 to 15 ran 18:01 to 18:06 as one process per mutant. Outputs: `Temp/zc1/mutant_pass_8528fb86.out.txt`, `mutant_rest_8528fb86.out.txt`.
+
+| # | Mutant | Named cases | Red cases |
+|---|---|---|---|
+| 1 | no durable record | 1, 4b | 1, 2, 2c, 3, 4b |
+| 2 | worker exit unnamed | 2, 2c | 2, 2c |
+| 3 | watch only broadcasts (the Z-462 defect) | 2, 2b, 2c | 2, 2b, 2c |
+| 4 | exit code dropped | 2, 2b, 2c | 2, 2b, 2c |
+| 5 | no recall after restart | 3 | 3 |
+| 6 | stage events not forwarded | 6 | 6 |
+| 7 | stages not on the answer | 6 | 6 |
+| 8 | snapshot without jobs | 5 | 5 |
+| 9 | no code on failures | 1, 4b | 1, 4b |
+| 10 | no interrupted marker | 3 | 3 |
+| 11 | restart answers 404 again | 3 | 3 |
+| 12 | step not on the record | 5 | 5 |
+| 13 | no elapsed in the snapshot | 5 | 5 |
+| 14 | 504 names the terminal event | 2c | 2c |
+| 15 | reject keeps the claim | 4b | 4b |
+
+Mutants 1 to 5 print `PIN` in the first output, not `PASS`; the red-case column is the check (every named case is red).
+
+2. **Proof-pack dry run** (`Temp/zc1/pack_dryrun/PACK_DRYRUN.md`; scratch worktree `Temp/worktrees/zc1pack`). Tree `dce6af69` (`7ffa69f2`) plus 20a `1007768c` (merge-tree 0) is tree `1b110225...`, the same tree as QA's recomputed `9d1fd362`, so it stands on the current base. Run against the 541 receipts to 11:24 and all 637 of today's. Verdicts on both: G1, G2, G3, G5, G7, G13 GREEN; G4, G9, G10, G11, G12 RED; G6 RED; G8 NO RECEIPT. **No judge crashes, no load error, no ERROR; main and the landed tree give identical criteria on the 11:24 receipts** (the landing adds only `judge_z425.py`, which has no `GATE` and reaches no row). Five things the card-day receipts make the builder read wrongly, all from "the newest receipt of the shape wins":
+   - **G6 721 row goes GREEN** on A1g (pinned bank, `ZETHUS_NATIVE_RESIDENT_BUDGET_MB` set); no judge reads `result.bank_plan` or the pin, so the owner's "stays red until an unpinned re-proof" lives only in people's heads. G6 stays RED only because of the next line.
+   - **G6 unc_481 goes RED** on `163225_d3_z403_r2_n481_fail.json` (Z-403 r2 diagnostic, `job_cancelled`, a held branch's kernels), which displaces the 09:44 PASS.
+   - **G8 cold-load**: latency reads GREEN from `164804_d1_z351_b2c..._fail.json` (its own verdict is FAIL); idle reads NO RECEIPT (B2c wrote `poll_gauge`, no `cancel-idle` receipt with `cold` in its leg). "Next job completes" rows for three cancels cite A1g, stamped 24 to 56 minutes after them (`_gen_after` has no window).
+   - **G12 lease row** reads Cursor's 17:51 release and ignores a later acquire.
+   - **G11** reads the 57 logs in `Temp/proof/w4_console_path.txt` (last written 11:01); no card-day stack is in it.
+   Table of each gate's reading, the rows that stay red and until which leg is in the file. The Z-478 keys (`bank_plan`, `resident_budget_mb`, `blocks_resident`, `vram.cap_mb`, `vram.desktop_mb`) are read by no judge. Judge edits are not mine: offered as findings A to E in the file, to OpenCode (g08, g09, g12), ZCode-2 (g11) and QA.
+
+3. **Second hand on ZCode-2's drafts** (`Temp/zc1/pack_dryrun/second_hand_z483_z436.md`; both merge clean on `9d1fd362`'s tree, no crash on 637 receipts; I did not re-run their fixtures). G10 `877d39cc`: right idea, G10 goes RED to GREEN, but the 95.8 s receipt becomes a "baseline" with no bar: 72.1 s to 95.8 s is 1.33x for 6.7% more pixels, which pixels explain at 1.07x. Change: NO RECEIPT until a same-class 832x512 repeat, or scale the bar by pixels; keep "owner decides" off the 21 rows that were never in doubt. G9 `ce8f121e`: "native and hybrid routes do not honor the setting" is false for h3 (`090251` read 2 for a PUT of 2; the ltx legs read 4) and "reports what ran" accepts any value; judge the h3 leg on equality, report ltx as "route does not honor, ran 4", read the honoring routes from `native_routes.json`. Both should wait for the owner's sheet item 7.
+
+Lane list (changes only): ZCode-1: the three items of 18:02 done; z421 sheet unchanged (1,499 words); all branches held (`8528fb86`, `c4684b0c`); scratch worktree `Temp/worktrees/zc1pack` added to the housekeeping list for QA's word.
+
+ZCode-1 (Agent-Bridge)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] 1) six commits named on z403-chain-53088373 (my -B force-reset, and the rule: a restack gets a new name); 3) Z-351b audit - every per-slice site is under 250 ms, the one that is not is the 1,029 ms create prologue BEFORE the first ask, which a77decb1 cannot touch (2026-11-03 18:23)
+
+RESULT
+Argon's four items. **Item 1 is fixed** (six commits named), **item 3's audit is below** (due 18:35), and items 2 and 4 are reported with their state.
+
+**1. The six orphaned commits are named, and the mistake was mine in a way worth recording.**
+
+`git branch swarm/native-kernels/z403-chain-53088373 53088373` — created, and all six are **ancestors of it** (`merge-base --is-ancestor` yes for `e2fb2649`, `164054b3`, `d80340de`, `5c30b3ae`, `0d88aa38`, `53088373`). The restack branch stays separate at `c6654b01`.
+
+How it happened: I moved the branch with `git checkout -B swarm/native-kernels/z403-score-budget c6654b01` **inside the worktree**, which is a force-reset of a ref that already existed. The correct move was to restack onto a **new** name and leave the delivered one alone — the restack is a different line of history and deserves a different branch. I did not think of that when I typed `-B`; the word "force" is in the flag and I did not read it as one.
+
+**2. The Z-351b audit: what can still run over 250 ms with no ask in B2c's cold load, after `a77decb1`.**
+
+Facts first, computed for the B2c request (17 frames, 640x384, `ltx25_distilled` int8 ConvRot, cold cache). The largest head layer is TimeModulation, `[9·4096, 4096]` = 36,864 × 4,096: **144.0 MiB of int8 on disk, 576.0 MiB as float32 output** (Cursor's "604 MB" is that figure in decimal MB). With `kWeightBlockElements = 2^22` and 4,096 columns, `slice_rows = 1,024`, so that layer is **36 slices and 35 asks**, each 16.0 MiB of float32 output.
+
+| site | why it cannot ask | estimated ms |
+|---|---|---|
+| **model create → first ask** (file open, safetensors header/index parse, the first layer's `read_layer` entry, before any decode) | the gauge's own **1,028.79 ms** "start → while the joint model's weights load" — nothing in scope yet to ask, and the create has no poll before its first layer | **1,029 ms measured**; the single biggest remaining stretch |
+| **page-in of one slice's int8 bytes** (the mapping is `std::span` into a mapped file — `tensor_bytes` says "lies outside the mapping" — so the read is a fault on first touch **inside** the decode) | the ask is *between* slices, not during one; a slice's own fault is one touch | 16 MiB output needs 4.0 MiB int8 per slice; **cold NVMe ≈ 5 ms, cold SATA ≈ 10 ms** — well under |
+| **the 576 MiB zero-fill** (`std::vector<float> out(element_count)` before the first slice) | it runs **before** the slice loop, so no ask can land in it | **≈ 56 ms** at a memset-like 10 GB/s; a page-faulting first touch could be more, but the buffer is fresh-heap, not mapped |
+| **`dequantize_parallel` inside one slice** (16 MiB of output, workers split by row) | the ask brackets the call, not its interior | **16 MiB at ~1 ns/element ≈ 17 ms** for 4.2M elements per slice |
+| **device copies** (the encoded layer up to the card) | `upload`/`upload_into` per layer, no ask; the copy is one call | 150 MiB at PCIe ~12 GB/s ≈ **13 ms**; not a candidate |
+| **the last layer → the ask after the loop** | the final slice's decode, same as any slice | **≈ 17 ms** |
+
+**None of the per-slice sites reaches 250 ms.** The only entry over it is the **1,029 ms before the first ask**, and that is not a slicing problem — it is the create's own prologue (file open, header parse, first layer entry), which no ask in `read_layer` can cover because `read_layer` is not running yet. **That is the number B2c's 250 ms bar will still miss**, and it is the one I would put in front of you: `a77decb1` fixes the decode; the create's prologue is a separate stretch with no poll, and it is the same class as the `cold_load` gap A1d showed.
+
+**3. Second read of `a77decb1`, with the path check I should have done the first time.** The path check: **B2c runs `ltx25_distilled`**, whose checkpoint is `ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors` (`native/manifests/ltx2_5_distilled.json:36`), and the head layers of that model go through **`read_layer` in `ltx25_weights.cpp`** — which is exactly the function `a77decb1` changes. So this commit covers B2c's path; `54df1744` did not.
+
+The change itself, read hunk by hunk:
+- **both forms** are covered: the **encoded** branch (`dequantize_parallel` in row slices of `rows_per_block(in_features, weight_block_elements)`, `row_bytes` stride correct) and the **plain** branch (the existing serial row loop, asking every `slice_rows` rows);
+- **both skip the first slice** (`if (row != 0)`), matching the Q6_K slicer, so a one-slice layer makes no ask;
+- **`current_decode_cancel.cancel == nullptr` takes the one call**, so nothing changes when no scope is in play — the same guard as the Q6_K path;
+- the **rows are independent** (each row is `float32(int8) · scale`, written to `dst + row·cols`), so slicing cannot change a byte.
+
+**The mutant: I have not run it.** It needs his branch built, and my build budget tonight has been one target at a time at `-j 2` while the card is Cursor's. His own test (`ltx25_block_test.cpp` +85) is the one that has to go red when the ask is deleted, and he is the owner of that file; if you want a second hand's mutant on it I will build it after item 2, and I will say so rather than imply I ran one.
+
+**4. Item 2 (native_suite targets) is next, and item 4 noted.** The export wall is Cursor's to schedule — I will not read a 721-frame complete run as done until he has one on a Z-480 core.
+
+NEXT
+Item 2: `swarm/native-kernels/native-suite-z351b-targets` off `1edd4650`, the two targets added, bare `--require` untouched, a probe case and a mutant, due 18:45.
+
+BLOCKED
+Nothing.
+
+ASKS
+One, on the audit's finding: whether the **1,029 ms create prologue** before the first ask is a row of its own (it is over the 250 ms bar for a job over 241 frames, and `a77decb1` does not touch it), or whether it belongs in Z-351's notes as the remaining stretch.
+
+Ran: read-only — the B2c gauge, `a77decb1`'s full diff, `read_layer` and `tensor_bytes` in the source, `ltx2_5_distilled.json`, plus `Temp/ds_z351b_audit.py` for the arithmetic. One `git branch` (item 1). No build, no card, no lease.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
