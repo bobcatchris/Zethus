@@ -1,0 +1,1087 @@
+{
+  "schema": "zethus.linux_h3_check/1",
+  "stamp": "20261103-194915",
+  "agent": "Agent-Nvidia-TP1",
+  "task": "h3-judged-repo",
+  "verdict": "PASS",
+  "family": "h3_fasth3_omni",
+  "cell": "linux+sm120+single",
+  "backend": "cuda",
+  "tables": "repo",
+  "code": {
+    "commit": "e170f5d22ce14de119a916819ded486d11bb2d7f",
+    "branch": "swarm/nvidia-tp1/cuda-bringup",
+    "tree_dirty": false,
+    "core_version": "zethus-core 0.1.0 (git e170f5d22ce1, native sources clean)",
+    "core_sha256": "fe7dbec54699000d901fdf1200aeabbcfa0b509ef190929c4cf5cc6dad6cb7b3",
+    "cuda_plugin_sha256": "855c2e7f32b77838bd192d38dec9b61825e78dd04553cbdd67b730d378954c9f"
+  },
+  "judge": {
+    "file": "native/tools/gateway_session/linux_h3_check.py",
+    "sha256": "4b345274ae035721cbe2cccbe8b88cd39e070f0272c17ca2c7f23dae7c9169ea",
+    "commit": "e170f5d22ce14de119a916819ded486d11bb2d7f",
+    "tree_dirty": false
+  },
+  "device": {
+    "name": "NVIDIA GeForce RTX 5070 Ti",
+    "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+    "compute_capability": "12.0",
+    "driver": "595.99.02",
+    "memory_total_mib": 16303,
+    "used_before_mib": 310,
+    "used_after_mib": 310,
+    "contexts_before": [
+      {
+        "pid": 396127,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 39
+      }
+    ],
+    "contexts_after": [
+      {
+        "pid": 396127,
+        "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+        "used_mib": 39
+      }
+    ],
+    "pcie": "gen1 x4"
+  },
+  "gateway_python": {
+    "executable": "/home/chris/wt-zethus-nvidia-tp1-scratch/venv-cuda/bin/python",
+    "python": "3.12.3",
+    "torch": "2.15.0+cu132",
+    "transformers": "4.56.2",
+    "triton": "3.9.0",
+    "websockets": "17.4",
+    "fastapi": "0.162.0",
+    "uvicorn": "0.54.0"
+  },
+  "checks": {
+    "total": 99,
+    "failed": 0,
+    "failed_list": [],
+    "all": [
+      {
+        "group": 10,
+        "name": "the record is this checker's version",
+        "ok": true,
+        "detail": "zethus.linux_cell_legs/1"
+      },
+      {
+        "group": 10,
+        "name": "the record names no error",
+        "ok": true,
+        "detail": "none"
+      },
+      {
+        "group": 10,
+        "name": "the baseline is the file the session read",
+        "ok": true,
+        "detail": "tools/baselines/h3_fasth3_omni_sm120.json"
+      },
+      {
+        "group": 10,
+        "name": "the baseline names this judge",
+        "ok": true,
+        "detail": "linux_h3_check.py"
+      },
+      {
+        "group": 10,
+        "name": "the session ran under the GPU lease and exited 0 without a timeout",
+        "ok": true,
+        "detail": "exit 0, timed_out False, task h3-judged-repo"
+      },
+      {
+        "group": 10,
+        "name": "both process groups the session started ended (gateway, core)",
+        "ok": true,
+        "detail": "[{\"name\": \"gateway\", \"was_alive\": true, \"signalled\": \"SIGTERM\", \"exit_code\": -15}, {\"name\": \"core\", \"was_alive\": true, \"signalled\": \"SIGTERM\", \"exit_code\": 0}]"
+      },
+      {
+        "group": 10,
+        "name": "the gateway was asked to keep the jobs' output latents, and the record says so",
+        "ok": true,
+        "detail": "True"
+      },
+      {
+        "group": 10,
+        "name": "the anchor files are present, readable, and have the digests the baseline pins (over their float32 bytes)",
+        "ok": true,
+        "detail": "[{\"id\": \"a1\", \"path\": \"Temp/golden/h3_fasth3_omni_sm120_legacy_a1.pt\", \"present\": true, \"video_sha256\": \"c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f\", \"audio_sha256\": \"92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69\", \"digests_ok\": true, \"shapes\": {\"video\": [1, "
+      },
+      {
+        "group": 10,
+        "name": "the anchor has the baseline's latent shapes",
+        "ok": true,
+        "detail": "([1, 24, 52, 30, 52], [1, 32, 2, 297]) vs {'video': (1, 24, 52, 30, 52), 'audio': (1, 32, 2, 297)}"
+      },
+      {
+        "group": 1,
+        "name": "the record names the commit",
+        "ok": true,
+        "detail": "e170f5d22ce1"
+      },
+      {
+        "group": 1,
+        "name": "the tracked tree under backend/ native/ tools/ was clean before and after (and no untracked file there), and the commit did not move",
+        "ok": true,
+        "detail": "dirty before [], after [], untracked []"
+      },
+      {
+        "group": 1,
+        "name": "the core binary says it was built from clean sources at that commit",
+        "ok": true,
+        "detail": "zethus-core 0.1.0 (git e170f5d22ce1, native sources clean)"
+      },
+      {
+        "group": 1,
+        "name": "the core's own core_ready line names the commit and the CUDA backend",
+        "ok": true,
+        "detail": "e170f5d22ce1 / cuda"
+      },
+      {
+        "group": 1,
+        "name": "the cuda plugin and the core binary are hashed in the record",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository's route table did not change while the session ran",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository's own table carries this family's entry for this cell at the minimum or above, hybrid with the baseline's split",
+        "ok": true,
+        "detail": "{\"family\": \"h3_fasth3_omni\", \"capability_cell\": \"linux+sm120+single\", \"mode\": \"hybrid\", \"hybrid_components\": [\"text_encoder\", \"video_vae\", \"audio_vae\"], \"accepts\": {\"kind\": \"h3_staged\"}, \"qualification\": \"e2e_verified\", \"max_h3_tokens\": 208"
+      },
+      {
+        "group": 2,
+        "name": "the repository's entry carries the baseline's token ceiling (the frozen workload's own count) and says why it stops there",
+        "ok": true,
+        "detail": "20874 against the baseline's 20874"
+      },
+      {
+        "group": 2,
+        "name": "the repository's route table is still the file the session ran under",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 2,
+        "name": "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
+        "ok": true,
+        "detail": "{\"schema\": \"zethus.qualification/1\", \"family\": \"h3_fasth3_omni\", \"state\": \"e2e_verified\", \"backend\": \"cuda\", \"cell\": \"linux+sm120+single\", \"receipts\": [\"outputs/receipts/20261103-193535_nvtp1_linux_h3"
+      },
+      {
+        "group": 2,
+        "name": "the core loaded a claim for this family at or above the minimum",
+        "ok": true,
+        "detail": "h3_fasth3_omni: e2e_verified"
+      },
+      {
+        "group": 2,
+        "name": "the gateway read the table the session named and its minimum",
+        "ok": true,
+        "detail": "native_routes.json"
+      },
+      {
+        "group": 3,
+        "name": "the plan is the baseline's whole plan, in order",
+        "ok": true,
+        "detail": "ran ['c1', 'c2', 'c3']"
+      },
+      {
+        "group": 3,
+        "name": "c1: the request is the baseline's frozen request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c1: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "c2: the request is the baseline's frozen request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c2: accepted and ended cancelled",
+        "ok": true,
+        "detail": "job_cancelled"
+      },
+      {
+        "group": 3,
+        "name": "c3: the request is the baseline's frozen request",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 3,
+        "name": "c3: accepted and completed",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 3,
+        "name": "one core process served every job: one core_ready line, the pid the session started",
+        "ok": true,
+        "detail": "1 ready line(s)"
+      },
+      {
+        "group": 3,
+        "name": "the core and the gateway were both alive at the end",
+        "ok": true,
+        "detail": "{\"core\": true, \"gateway\": true}"
+      },
+      {
+        "group": 3,
+        "name": "nothing of the session is left running after the teardown",
+        "ok": true,
+        "detail": "[]"
+      },
+      {
+        "group": 4,
+        "name": "c1: ran on the zethus core, hybrid, for h3_fasth3_omni, on the CUDA device",
+        "ok": true,
+        "detail": "hybrid / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c1: the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"veda_predictor\": \"not_used\", \"video_vae\": \"python_compatibility\", \"audio_vae\": \"python_compatibility\", \"text_encoder\": \"python_compatibility\"}"
+      },
+      {
+        "group": 4,
+        "name": "c1: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c1: the kernels and the attention mode the baseline froze (and the attention that ran is the sparse one)",
+        "ok": true,
+        "detail": "['cuda.gemm', 'cuda.ops', 'cuda.vsa'], ran vsa, resolved vsa"
+      },
+      {
+        "group": 4,
+        "name": "c1: the core's own steps, schedule and geometry as frozen",
+        "ok": true,
+        "detail": "steps 8/8/8, pdd_shifted_flow_8_steps_euler, grid_max_t 0.999, profile 4, 832x480 175f"
+      },
+      {
+        "group": 4,
+        "name": "c1: the staged grid is the baseline's (latent frames, rows, columns, audio latents, packed tokens) and the geometry was served as asked",
+        "ok": true,
+        "detail": "{\"text_tokens\": 30, \"packed_tokens\": 20904, \"keyframes\": 0, \"latent_frames\": 52, \"latent_height\": 30, \"latent_width\": 52, \"audio_latents\": 297}"
+      },
+      {
+        "group": 4,
+        "name": "c1: the job's video and audio tokens (the core's packed tokens less the prompt's) are the ceiling the baseline names",
+        "ok": true,
+        "detail": "20904 - 30 against 20874"
+      },
+      {
+        "group": 4,
+        "name": "c1: the core produced no media and the worker's post-stage did: every frame decoded, audio at the baseline's rate",
+        "ok": true,
+        "detail": "produced_media False, {\"frames_decoded\": 175, \"audio_samples\": 237333, \"audio_sample_rate\": 32000}, duration 7.292"
+      },
+      {
+        "group": 4,
+        "name": "c1: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "4578925 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c1: the file decodes without an error, with the baseline's video (h264, size, frames, duration) and audio (aac, rate, duration) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 480, 'duration': '7.291667', 'nb_frames': '175'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '32000', 'channels': 2, 'duration': '7.264000', 'nb_frames': '228'}"
+      },
+      {
+        "group": 4,
+        "name": "c3: ran on the zethus core, hybrid, for h3_fasth3_omni, on the CUDA device",
+        "ok": true,
+        "detail": "hybrid / zethus-core / {\"name\": \"cuda\", \"vendor\": \"nvidia\", \"version\": \"0.1.0\", \"device\": true}"
+      },
+      {
+        "group": 4,
+        "name": "c3: the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)",
+        "ok": true,
+        "detail": "{\"transformer\": \"native\", \"veda_predictor\": \"not_used\", \"video_vae\": \"python_compatibility\", \"audio_vae\": \"python_compatibility\", \"text_encoder\": \"python_compatibility\"}"
+      },
+      {
+        "group": 4,
+        "name": "c3: stamped at or above the minimum",
+        "ok": true,
+        "detail": "e2e_verified"
+      },
+      {
+        "group": 4,
+        "name": "c3: the kernels and the attention mode the baseline froze (and the attention that ran is the sparse one)",
+        "ok": true,
+        "detail": "['cuda.gemm', 'cuda.ops', 'cuda.vsa'], ran vsa, resolved vsa"
+      },
+      {
+        "group": 4,
+        "name": "c3: the core's own steps, schedule and geometry as frozen",
+        "ok": true,
+        "detail": "steps 8/8/8, pdd_shifted_flow_8_steps_euler, grid_max_t 0.999, profile 4, 832x480 175f"
+      },
+      {
+        "group": 4,
+        "name": "c3: the staged grid is the baseline's (latent frames, rows, columns, audio latents, packed tokens) and the geometry was served as asked",
+        "ok": true,
+        "detail": "{\"text_tokens\": 30, \"packed_tokens\": 20904, \"keyframes\": 0, \"latent_frames\": 52, \"latent_height\": 30, \"latent_width\": 52, \"audio_latents\": 297}"
+      },
+      {
+        "group": 4,
+        "name": "c3: the job's video and audio tokens (the core's packed tokens less the prompt's) are the ceiling the baseline names",
+        "ok": true,
+        "detail": "20904 - 30 against 20874"
+      },
+      {
+        "group": 4,
+        "name": "c3: the core produced no media and the worker's post-stage did: every frame decoded, audio at the baseline's rate",
+        "ok": true,
+        "detail": "produced_media False, {\"frames_decoded\": 175, \"audio_samples\": 237333, \"audio_sample_rate\": 32000}, duration 7.292"
+      },
+      {
+        "group": 4,
+        "name": "c3: the clip is on disk, whole, the size the result says and the digest the record says",
+        "ok": true,
+        "detail": "4578925 bytes"
+      },
+      {
+        "group": 4,
+        "name": "c3: the file decodes without an error, with the baseline's video (h264, size, frames, duration) and audio (aac, rate, duration) streams",
+        "ok": true,
+        "detail": "decode exit 0 ''; video {'codec_name': 'h264', 'codec_type': 'video', 'width': 832, 'height': 480, 'duration': '7.291667', 'nb_frames': '175'}; audio {'codec_name': 'aac', 'codec_type': 'audio', 'sample_rate': '32000', 'channels': 2, 'duration': '7.264000', 'nb_frames': '228'}"
+      },
+      {
+        "group": 4,
+        "name": "the worker reported an NVIDIA CUDA card, and the cell the gateway's own function derives from its report is this cell",
+        "ok": true,
+        "detail": "derived linux+sm120+single from {\"vendor\": \"NVIDIA\", \"backend\": \"cuda\", \"device\": \"NVIDIA GeForce RTX 5070 Ti\", \"total_vram_mb\": 15833.4, \"vram_cap_mb\":"
+      },
+      {
+        "group": 4,
+        "name": "the gateway saw a connected core, advertising the family, after every job",
+        "ok": true,
+        "detail": "[True, True, True]"
+      },
+      {
+        "group": 5,
+        "name": "c1: the staged text states are the file the result names, [1, tokens, 5120], finite, not all zero",
+        "ok": true,
+        "detail": "{\"name\": \"hidden_states\", \"dtype\": \"BF16\", \"shape\": [1, 30, 5120], \"finite\": true, \"nonzero\": true, \"count\": 153600}"
+      },
+      {
+        "group": 5,
+        "name": "c1: the worker's noise tape (video and audio) is on disk with the digests and the shapes the result names, finite",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 5,
+        "name": "c3: the staged text states are the file the result names, [1, tokens, 5120], finite, not all zero",
+        "ok": true,
+        "detail": "{\"name\": \"hidden_states\", \"dtype\": \"BF16\", \"shape\": [1, 30, 5120], \"finite\": true, \"nonzero\": true, \"count\": 153600}"
+      },
+      {
+        "group": 5,
+        "name": "c3: the worker's noise tape (video and audio) is on disk with the digests and the shapes the result names, finite",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 5,
+        "name": "c1: a text-cache miss, with an encode the stopwatch saw",
+        "ok": true,
+        "detail": "hit False, encode 5727.7 ms"
+      },
+      {
+        "group": 5,
+        "name": "c3: a text-cache hit on the entry c1 made",
+        "ok": true,
+        "detail": "hit True, key 5b0b5fb8eac0e178 vs 5b0b5fb8eac0e178"
+      },
+      {
+        "group": 5,
+        "name": "the session started from an empty text cache for the family, and the plan's prompt left exactly its own entry in it",
+        "ok": true,
+        "detail": "purged ['5b0b5fb8eac0e178'], entries after ['5b0b5fb8eac0e178'], keys the jobs used ['5b0b5fb8eac0e178']"
+      },
+      {
+        "group": 5,
+        "name": "every completion staged the same text bytes and the same noise tape",
+        "ok": true,
+        "detail": "['0313afb7055227c13bdfa2dc2eacd51efc2cca6e7eecfe74429309e6f4f63437'], 1 noise tape(s)"
+      },
+      {
+        "group": 6,
+        "name": "c1 video: on disk (kept by the gateway), the digest the result says, F32, finite, not all zero, the baseline's shape",
+        "ok": true,
+        "detail": "4b7e83ad5390 "
+      },
+      {
+        "group": 6,
+        "name": "c1 audio: on disk (kept by the gateway), the digest the result says, F32, finite, not all zero, the baseline's shape",
+        "ok": true,
+        "detail": "aecf9bd781eb "
+      },
+      {
+        "group": 6,
+        "name": "c3 video: on disk (kept by the gateway), the digest the result says, F32, finite, not all zero, the baseline's shape",
+        "ok": true,
+        "detail": "4b7e83ad5390 "
+      },
+      {
+        "group": 6,
+        "name": "c3 audio: on disk (kept by the gateway), the digest the result says, F32, finite, not all zero, the baseline's shape",
+        "ok": true,
+        "detail": "aecf9bd781eb "
+      },
+      {
+        "group": 6,
+        "name": "c1 and c3 (after the cancel, on a cache hit) left byte-identical output latents and a byte-identical clip",
+        "ok": true,
+        "detail": "latents {'video': True, 'audio': True}, clip fce7c880a056 / fce7c880a056"
+      },
+      {
+        "group": 6,
+        "name": "c1: the video latent's cosine against the anchor is inside the baseline's envelope",
+        "ok": true,
+        "detail": "0.769501915292958 against 0.7"
+      },
+      {
+        "group": 6,
+        "name": "c1: the audio latent's cosine against the anchor is inside the baseline's envelope",
+        "ok": true,
+        "detail": "0.9949514217081882 against 0.99"
+      },
+      {
+        "group": 6,
+        "name": "c1: the standard deviation of both latents is within the baseline's envelope of the anchor's",
+        "ok": true,
+        "detail": "0.0065365737090610065 against 0.01"
+      },
+      {
+        "group": 6,
+        "name": "c3: the video latent's cosine against the anchor is inside the baseline's envelope",
+        "ok": true,
+        "detail": "0.769501915292958 against 0.7"
+      },
+      {
+        "group": 6,
+        "name": "c3: the audio latent's cosine against the anchor is inside the baseline's envelope",
+        "ok": true,
+        "detail": "0.9949514217081882 against 0.99"
+      },
+      {
+        "group": 6,
+        "name": "c3: the standard deviation of both latents is within the baseline's envelope of the anchor's",
+        "ok": true,
+        "detail": "0.0065365737090610065 against 0.01"
+      },
+      {
+        "group": 7,
+        "name": "the worker reported the card's cap, from the card",
+        "ok": true,
+        "detail": "cap 13458.0 MB (card)"
+      },
+      {
+        "group": 7,
+        "name": "the worker's shared-memory limit is 0.0",
+        "ok": true,
+        "detail": "0.0"
+      },
+      {
+        "group": 7,
+        "name": "c1: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "11052.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c1: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+10517 MiB over 538 (142 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c1: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c1: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "c2: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+10172 MiB over 891 (38 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c2: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c2: the job did not fail",
+        "ok": true,
+        "detail": "job_cancelled"
+      },
+      {
+        "group": 7,
+        "name": "c3: the core's counted peak is under the cap",
+        "ok": true,
+        "detail": "11062.4 MB of 13458.0"
+      },
+      {
+        "group": 7,
+        "name": "c3: the board's rise during the job is inside the cap, and the board was sampled",
+        "ok": true,
+        "detail": "+10172 MiB over 891 (133 samples)"
+      },
+      {
+        "group": 7,
+        "name": "c3: no violation event, the shared reading 0.0",
+        "ok": true,
+        "detail": "0 violation(s)"
+      },
+      {
+        "group": 7,
+        "name": "c3: the job did not fail",
+        "ok": true,
+        "detail": "job_completed"
+      },
+      {
+        "group": 7,
+        "name": "the plugin calls no managed-memory, host-registration or host-mapping API (no device buffer can sit in host memory)",
+        "ok": true,
+        "detail": "found []"
+      },
+      {
+        "group": 7,
+        "name": "the plugin's one host allocation is the pinned staging ring of the copy path: default flags, not mapped",
+        "ok": true,
+        "detail": "[{'file': 'native/backends/cuda/src/cuda_context.cpp', 'line': 369, 'flags': 'cudaHostAllocDefault'}]"
+      },
+      {
+        "group": 7,
+        "name": "the card is back within 300 MiB of its starting level after the session, with the contexts it started with",
+        "ok": true,
+        "detail": "310 -> 310 MiB, contexts ['obsidian'] -> ['obsidian']"
+      },
+      {
+        "group": 8,
+        "name": "the plan carries a cancel",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "group": 8,
+        "name": "c2: the cancel went out at the requested denoise step and the gateway took it",
+        "ok": true,
+        "detail": "{\"requested_at_step\": 3, \"saw_step\": 3, \"http_status\": 200}"
+      },
+      {
+        "group": 8,
+        "name": "c2: ended cancelled before the last step, no clip",
+        "ok": true,
+        "detail": "saw step 3 of 8"
+      },
+      {
+        "group": 8,
+        "name": "c2: the gateway's own cancel figure is inside the bound",
+        "ok": true,
+        "detail": "44.6 ms against 250.0"
+      },
+      {
+        "group": 8,
+        "name": "the card had given the cancelled job's memory back before the job after it began to denoise",
+        "ok": true,
+        "detail": "first reading within 300 MiB of the 911 MiB the card settled at after c1 at +0.37 s; the next job's first denoise step at +1.652 s; readings [[0.37, 891], [0.89, 1371], [1.41, 1947], [1.93, 10417], [2.44, 10417]]"
+      },
+      {
+        "group": 9,
+        "name": "the core's own log is beside the record",
+        "ok": true,
+        "detail": "/home/chris/wt-zethus-nvidia-tp1/Temp/linux_cell/20261103-194624/core_stderr.log"
+      },
+      {
+        "group": 9,
+        "name": "the core started with this family's one attention mode (its startup line)",
+        "ok": true,
+        "detail": "H3 sparse attention (h3_fasth3_omni): VSA"
+      },
+      {
+        "group": 9,
+        "name": "the core never held more than 4 control sessions at once, refused none, and none was open at the end",
+        "ok": true,
+        "detail": "max open 2, refused 0, open at end 0"
+      },
+      {
+        "group": 9,
+        "name": "c1: a GENERATE line for the job's model",
+        "ok": true,
+        "detail": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"
+      },
+      {
+        "group": 9,
+        "name": "c2: a GENERATE line for the job's model",
+        "ok": true,
+        "detail": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"
+      },
+      {
+        "group": 9,
+        "name": "c3: a GENERATE line for the job's model",
+        "ok": true,
+        "detail": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"
+      }
+    ]
+  },
+  "readings": {
+    "jobs": [
+      {
+        "id": "c1",
+        "kind": "complete",
+        "wall_s": 74.07,
+        "prestage_ms": 1272.37,
+        "encode_ms": 5727.7,
+        "encoder_load_ms": 2272.1,
+        "cold_load_ms": 111.491,
+        "denoise_ms": 48702.046,
+        "step_times_s": [
+          6.133913,
+          6.087442,
+          6.068649,
+          6.077869,
+          6.082825,
+          6.084353,
+          6.083066,
+          6.082731
+        ],
+        "median_step_s": 6.08,
+        "vae_decode_ms": 15163.8,
+        "audio_vae_ms": 381.3,
+        "mux_ms": 1219.6,
+        "core_peak_mb": 11052.4,
+        "board_peak_mib": 11055,
+        "cancel_latency_ms": null,
+        "host_mem_available_mb": [
+          53536.1,
+          50699.9
+        ]
+      },
+      {
+        "id": "c2",
+        "kind": "cancel",
+        "wall_s": 19.78,
+        "prestage_ms": null,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": null,
+        "denoise_ms": null,
+        "step_times_s": null,
+        "median_step_s": 6.08,
+        "vae_decode_ms": null,
+        "audio_vae_ms": null,
+        "mux_ms": null,
+        "core_peak_mb": null,
+        "board_peak_mib": 11063,
+        "cancel_latency_ms": 44.6,
+        "host_mem_available_mb": [
+          50763.7,
+          50777.1
+        ]
+      },
+      {
+        "id": "c3",
+        "kind": "complete",
+        "wall_s": 68.94,
+        "prestage_ms": 1194.611,
+        "encode_ms": null,
+        "encoder_load_ms": null,
+        "cold_load_ms": 105.571,
+        "denoise_ms": 48793.504,
+        "step_times_s": [
+          6.074149,
+          6.096518,
+          6.084823,
+          6.10383,
+          6.101732,
+          6.119815,
+          6.107641,
+          6.103507
+        ],
+        "median_step_s": 6.1,
+        "vae_decode_ms": 15264.9,
+        "audio_vae_ms": 263.0,
+        "mux_ms": 1467.5,
+        "core_peak_mb": 11062.4,
+        "board_peak_mib": 11063,
+        "cancel_latency_ms": null,
+        "host_mem_available_mb": [
+          50777.1,
+          48214.7
+        ]
+      }
+    ],
+    "measurements": {
+      "c1": {
+        "latent_cosine": 0.769501915292958,
+        "latent_cosine_video": 0.769501915292958,
+        "latent_cosine_audio": 0.9949514217081882,
+        "latent_rel_l2_video": 0.6767452136947166,
+        "latent_rel_l2_audio": 0.10060025860524961,
+        "latent_max_abs_video": 5.329358100891113,
+        "latent_max_abs_audio": 0.4112515449523926,
+        "digest_equal_video": false,
+        "digest_equal_audio": false,
+        "latent_stats_video": {
+          "shape": [
+            1,
+            24,
+            52,
+            30,
+            52
+          ],
+          "dtype": "float32",
+          "sha256": "4b7e83ad53908cc2b0e2702299d5a1babd2059043f3fa6d22964719d102fa822",
+          "finite": true,
+          "abs_max": 5.07832145690918,
+          "mean": 0.028035289116262452,
+          "std": 0.9323862491371264,
+          "anchor_mean": 0.030996073487483088,
+          "anchor_std": 0.9385209605734133,
+          "anchor_abs_max": 4.75,
+          "std_rel_dev": 0.0065365737090610065,
+          "abs_max_rel_dev": 0.06912030671772204
+        },
+        "latent_stats_audio": {
+          "shape": [
+            1,
+            32,
+            2,
+            297
+          ],
+          "dtype": "float32",
+          "sha256": "aecf9bd781eb3ad8b2224870e88b29b6b5a1a3a45b0dc8cda765b19031b62e71",
+          "finite": true,
+          "abs_max": 2.109893798828125,
+          "mean": -0.029278320183372675,
+          "std": 0.4995471685031865,
+          "anchor_mean": -0.03399529455461687,
+          "anchor_std": 0.49828065171693875,
+          "anchor_abs_max": 2.078125,
+          "std_rel_dev": 0.0025417739618900687,
+          "abs_max_rel_dev": 0.015287241541353384
+        },
+        "latent_std_rel_dev": 0.0065365737090610065,
+        "latent_abs_max_rel_dev": 0.06912030671772204,
+        "latent_cosine_floor": 0.95,
+        "latent_std_rel_dev_bound": 0.004,
+        "latent_abs_max_rel_dev_bound": 0.074,
+        "meets_floor": false,
+        "meets_statistical_bounds": false,
+        "latent_cosine_video_by_frame": [
+          0.7790088225515265,
+          0.8062744669613939,
+          0.8394436894897901,
+          0.8341928530863937,
+          0.8523260896604816,
+          0.8585050354496622,
+          0.8200463678431017,
+          0.8208401618943528,
+          0.8116324205169073,
+          0.822546494291138,
+          0.8139278193949963,
+          0.7630887278680408,
+          0.7436213431352022,
+          0.7452055565582739,
+          0.758574630715113,
+          0.76762457175823,
+          0.7158559681000205,
+          0.7026688274175414,
+          0.6958301458018201,
+          0.7031114569757545,
+          0.713167691013785,
+          0.6966235780726994,
+          0.7421406943016424,
+          0.7657874555682329,
+          0.8109104271194606,
+          0.8165282669576814,
+          0.7955144355734037,
+          0.8227396229344531,
+          0.8283320664843357,
+          0.830563752072519,
+          0.8276997337759272,
+          0.8023789416328873,
+          0.8158242304926284,
+          0.7951791165675756,
+          0.7741431492972604,
+          0.73726999360469,
+          0.7278366659034281,
+          0.7730127456087927,
+          0.752329106163175,
+          0.7653940047221368,
+          0.7479092660899391,
+          0.7142502109007636,
+          0.748628514270692,
+          0.7273214851494567,
+          0.7027372098279638,
+          0.74945865271251,
+          0.7137466582037908,
+          0.7405434309211468,
+          0.746866699269473,
+          0.741278082416553,
+          0.6931413216516586,
+          0.6380153999881414
+        ]
+      },
+      "c3": {
+        "latent_cosine": 0.769501915292958,
+        "latent_cosine_video": 0.769501915292958,
+        "latent_cosine_audio": 0.9949514217081882,
+        "latent_rel_l2_video": 0.6767452136947166,
+        "latent_rel_l2_audio": 0.10060025860524961,
+        "latent_max_abs_video": 5.329358100891113,
+        "latent_max_abs_audio": 0.4112515449523926,
+        "digest_equal_video": false,
+        "digest_equal_audio": false,
+        "latent_stats_video": {
+          "shape": [
+            1,
+            24,
+            52,
+            30,
+            52
+          ],
+          "dtype": "float32",
+          "sha256": "4b7e83ad53908cc2b0e2702299d5a1babd2059043f3fa6d22964719d102fa822",
+          "finite": true,
+          "abs_max": 5.07832145690918,
+          "mean": 0.028035289116262452,
+          "std": 0.9323862491371264,
+          "anchor_mean": 0.030996073487483088,
+          "anchor_std": 0.9385209605734133,
+          "anchor_abs_max": 4.75,
+          "std_rel_dev": 0.0065365737090610065,
+          "abs_max_rel_dev": 0.06912030671772204
+        },
+        "latent_stats_audio": {
+          "shape": [
+            1,
+            32,
+            2,
+            297
+          ],
+          "dtype": "float32",
+          "sha256": "aecf9bd781eb3ad8b2224870e88b29b6b5a1a3a45b0dc8cda765b19031b62e71",
+          "finite": true,
+          "abs_max": 2.109893798828125,
+          "mean": -0.029278320183372675,
+          "std": 0.4995471685031865,
+          "anchor_mean": -0.03399529455461687,
+          "anchor_std": 0.49828065171693875,
+          "anchor_abs_max": 2.078125,
+          "std_rel_dev": 0.0025417739618900687,
+          "abs_max_rel_dev": 0.015287241541353384
+        },
+        "latent_std_rel_dev": 0.0065365737090610065,
+        "latent_abs_max_rel_dev": 0.06912030671772204,
+        "latent_cosine_floor": 0.95,
+        "latent_std_rel_dev_bound": 0.004,
+        "latent_abs_max_rel_dev_bound": 0.074,
+        "meets_floor": false,
+        "meets_statistical_bounds": false,
+        "latent_cosine_video_by_frame": [
+          0.7790088225515265,
+          0.8062744669613939,
+          0.8394436894897901,
+          0.8341928530863937,
+          0.8523260896604816,
+          0.8585050354496622,
+          0.8200463678431017,
+          0.8208401618943528,
+          0.8116324205169073,
+          0.822546494291138,
+          0.8139278193949963,
+          0.7630887278680408,
+          0.7436213431352022,
+          0.7452055565582739,
+          0.758574630715113,
+          0.76762457175823,
+          0.7158559681000205,
+          0.7026688274175414,
+          0.6958301458018201,
+          0.7031114569757545,
+          0.713167691013785,
+          0.6966235780726994,
+          0.7421406943016424,
+          0.7657874555682329,
+          0.8109104271194606,
+          0.8165282669576814,
+          0.7955144355734037,
+          0.8227396229344531,
+          0.8283320664843357,
+          0.830563752072519,
+          0.8276997337759272,
+          0.8023789416328873,
+          0.8158242304926284,
+          0.7951791165675756,
+          0.7741431492972604,
+          0.73726999360469,
+          0.7278366659034281,
+          0.7730127456087927,
+          0.752329106163175,
+          0.7653940047221368,
+          0.7479092660899391,
+          0.7142502109007636,
+          0.748628514270692,
+          0.7273214851494567,
+          0.7027372098279638,
+          0.74945865271251,
+          0.7137466582037908,
+          0.7405434309211468,
+          0.746866699269473,
+          0.741278082416553,
+          0.6931413216516586,
+          0.6380153999881414
+        ]
+      }
+    },
+    "anchor": [
+      {
+        "id": "a1",
+        "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a1.pt",
+        "present": true,
+        "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f",
+        "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69",
+        "digests_ok": true,
+        "shapes": {
+          "video": [
+            1,
+            24,
+            52,
+            30,
+            52
+          ],
+          "audio": [
+            1,
+            32,
+            2,
+            297
+          ]
+        }
+      },
+      {
+        "id": "a2",
+        "path": "Temp/golden/h3_fasth3_omni_sm120_legacy_a2.pt",
+        "present": true,
+        "video_sha256": "c68b3bbe3e8a2bb0a43caff4f868a949eaa6fdcd205e127b36753cefffa0300f",
+        "audio_sha256": "92168860cea52812c5517b2e7cf32cbc20c5c4f2601be1e56e1b306d35875b69",
+        "digests_ok": true,
+        "shapes": {
+          "video": [
+            1,
+            24,
+            52,
+            30,
+            52
+          ],
+          "audio": [
+            1,
+            32,
+            2,
+            297
+          ]
+        }
+      }
+    ],
+    "envelope_bounds": {
+      "video_cosine_min": 0.7,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.01
+    },
+    "legacy_reading": {
+      "denoise_step_s": [
+        9.5325,
+        8.7896,
+        8.8598,
+        8.9315,
+        8.8588,
+        8.8878,
+        8.9025,
+        8.7739
+      ],
+      "wall_s": 96,
+      "peak_dedicated_mb": 4087,
+      "note": "a reading beside the claim, not a bound: the same eight steps on the core ran at 6.09 s each in the three runs made before this baseline"
+    },
+    "gateway_python": {
+      "executable": "/home/chris/wt-zethus-nvidia-tp1-scratch/venv-cuda/bin/python",
+      "python": "3.12.3",
+      "torch": "2.15.0+cu132",
+      "transformers": "4.56.2",
+      "triton": "3.9.0",
+      "websockets": "17.4",
+      "fastapi": "0.162.0",
+      "uvicorn": "0.54.0"
+    },
+    "card": {
+      "name": "NVIDIA GeForce RTX 5070 Ti",
+      "uuid": "GPU-8f74b7ef-8b70-3881-1e98-4cef030be7ef",
+      "compute_capability": "12.0",
+      "driver": "595.99.02",
+      "memory_total_mib": 16303,
+      "used_before_mib": 310,
+      "used_after_mib": 310,
+      "contexts_before": [
+        {
+          "pid": 396127,
+          "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+          "used_mib": 39
+        }
+      ],
+      "contexts_after": [
+        {
+          "pid": 396127,
+          "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox --ozone-platform=wayland --render-node-override=/dev/dri/renderD128 --enable-crash-reporter=9b73facf-ae78-4bd2-87ac-ac3d9ff6c1f8?no_channel --user-data-dir=/home/chris/.config/obsidian --gpu-preferences=WAAAAAAAAAAgAQAEAAAAAAAAAAAAAGAAQAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3?i?14007248156479405296?6500885560319194251?262144 --enable-features=GlobalShortcutsPortalPreferredTrigger?PdfUseShowSaveFilePicker?SharedArrayBuffer --disable-features=DropInputEventsWhilePaintHolding?LocalNetworkAccessChecks?ScreenAIOCREnabled?SpareRendererForSitePerProcess?TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=7?i?6666924567798041546?12314074195573604083?4 --trace-process-track-uuid=3190708988185955192 --log-level=3",
+          "used_mib": 39
+        }
+      ],
+      "pcie": "gen1 x4"
+    },
+    "cap_mb": 13458.0,
+    "shared_gpu_memory": "not measured: this platform has no counter for it; the verdict is not memory_verified"
+  },
+  "legs": {
+    "path": "Temp/linux_cell/20261103-194624/legs.json",
+    "sha256": "e45a18ab8c70ebad16633c007bcfdda48b331ddf4d61f24056ad0df9ece63c70",
+    "started": "2026-11-03T19:46:24-05:00",
+    "ended": "2026-11-03T19:49:13-05:00",
+    "plan": [
+      "c1",
+      "c2",
+      "c3"
+    ]
+  }
+}
