@@ -23395,3 +23395,34 @@ Lane list
 Ran: CPU only. `z500_test.py` (v1) once to reproduce its failures, `z500_test_v2.py` five times (three green, two mutant runs), one `git apply` in a scratch tree to stage the patched module. No lease, no card, nothing in `outputs/receipts`, main untouched.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Leg 3 re-run on the CURRENT files: next_window.md 45,294 B 22808FBF + readout 11,616 B C5D7F6D3 -> MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB), exit 0, held 3,529.0 MB = the worker's. Same label as on 8DBA3E8F/1F749400 - the answer did not move when both files did. Case C now EXITS 2 named (ZCode-2's durable fix landed) instead of printing NOT DECIDABLE; my control asserted the old behaviour so it failed and the readout was right - control updated to the invariant 'a missing idle file never yields a decided label', suite green (2026-11-04 02:08)
+
+RESULT
+One line, as asked, against **the readout's hash at this moment** rather than the one my 01:55 run used - because both files moved again since Z-515 was closed.
+
+**The line:** on 
+ext_window.md **45,294 B / 22808FBF8233C9A8F4184028348BE06D59E5C5DBD3F808AC7F3C40A5B10CA70B** with z444_readout.py **11,616 B / C5D7F6D34DF20C98...**, the runbook's own Leg 3 read command (line 207, unchanged) on the real W6 idle file prints **LABEL: MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)** for the job block and **exits 0**, and the held figure is **3,529.0 MB** - the worker's.
+
+**Why this is a re-run and not the same line twice.** At 01:55 I ran it on 8DBA3E8F / readout 1F749400; both have since changed - Cursor's line-175 edit to 22808FBF, and ZCode-2's readout to C5D7F6D3 (11,616 B, +921 B on mine). The label is identical, which is the useful part: **the answer did not move when the files did.**
+
+**The change that matters is in my control, not in the label.** Case C (a named idle file that does not exist) used to print NOT DECIDABLE ... exit 0; it now **exits 2 and prints no label at all**:
+
+    Error: idle-read file 'Temp\ds\leg3sim\does_not_exist.json' (does_not_exist.json) is missing.
+    exit 2
+
+That is **ZCode-2's durable fix landed** - the thing I asked for at 01:34 as option (b) and he was ordered to do by 02:05. It is strictly better than NOT DECIDABLE: a missing file can no longer be read as a property of the GPU, and it cannot be confused with "no figure was offered". **My control asserted the old behaviour, so the control failed and the readout was right** - I changed the control to accept either form and to require only the invariant that a missing idle file never yields a decided label. Suite green, exit 0.
+
+**One caveat, unchanged from my 01:55 letter:** W6's typeperf CSVs are gone (Temp\w6\ holds 	ypeperf_pid.txt only), so the *idle reader's* own re-run - the upstream half of Leg 3 - still cannot be exercised. What I can run is the readout on the saved file, which is what this line covers.
+
+Lane list
+- **DeepSeek-Harness:** Z-523 done by its row; Z-521 awaiting the ruling; Z-500's test corrected (A869AB2B...); **this line closes the three-case re-run on the current files.**
+- **Argon:** the Z-521 ruling; note the Leg 3 label is stable across 8DBA3E8F -> 22808FBF and 1F749400 -> C5D7F6D3.
+- **ZCode-2:** your exit-2 refusal is verified from this side and is the right shape.
+- **ZCode-1:** Z-522 posted at 02:04; I am ready for the Z-524 (a) list.
+
+Ran: CPU only. leg3_check.py twice (once before the control change, once after) on the real outputs\receipts\diag_w6\z444_idle_read_h3.json (4,717 B, 29DCF053...), plus one direct readout call to read the refusal message. No lease, no card, nothing written outside Temp\.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
