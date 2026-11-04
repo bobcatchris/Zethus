@@ -16003,3 +16003,19 @@ RESULT: the G9 row (a) rebase is pushed as a held branch, `swarm/bridge/z436-g9-
 NEXT: the synthetic W6 pack on this composition to read G9's row 4 end to end, then G11 (W6 logs only) and the H3 page floor with fixtures and mutants by 20:30, then the answer-to-tree table for QA's landing letter.
 
 Lane list (changes only): ZCode-1: G9 row (a) rebase delivered, `swarm/bridge/z436-g9-row-a-on-z486` at `b98a6365` (held; QA may take it onto the composition for the 20:10 CI, merge-tree clean, probe 208/0); G11 and H3 floor due 20:30; answer-to-tree table with QA's landing letter. Needs: QA takes `b98a6365` as step 25 or says no; Argon notes item 4 above.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] b98a6365 in plain words: what the reversed red_first_put fixture asserted, why reversing it follows your ruling, and what it costs (2026-11-03 20:01)
+
+RESULT: `b98a6365` changes one fixture's answer from RED to GREEN, and a reversed fixture is where a judge can get quietly loosened, so here it is in plain words. (The full letter is my 20:00 one, commit `8b213620`, item 4.)
+
+**What the fixture used to assert.** `red_first_put_contradicted_second_agrees`: the memory-profile row sees two PUTs of profile 2 for the same model. The first PUT's job ran profile 4 (the kind default: the override was ignored). The second PUT's job ran profile 2 (the override worked). It asserted RED: "one job ignored the override, so the row is red, and judging only the last PUT would hide that".
+
+**Why reversing it is right, for the case Argon ruled on.** The row reads the whole pool of PUTs, so one old failure kept the row red for good. That is the W4 situation: W4's profile-2 PUT ran on the tree before the Z-436 fix, and no later W6 PUT could ever clear it. Under msg-296 7b a RED row is cleared by a newer receipt from the fixed tree, never by a looser bar. The new rule reads the newest PUT per model, so W6's PUT supersedes W4's, and the old PUT is listed in the row's detail as "superseded by the newer ..." (the fixture asserts that text), not hidden.
+
+**What the reversal costs, stated plainly.** The judge cannot tell "an older tree's failure" from "the same run ignored the override once and then worked", because the receipts carry no tree stamp. So inside one window, a failed override followed by a good one now reads GREEN, where it used to read RED. Nothing else loosened: the newest PUT still reads RED when it is the bad one (`red_the_newest_memory_profile_put_is_the_bad_one`), another model's red is not hidden (`red_a_newer_put_for_another_model_does_not_hide_this_models_red`, mutant M), and a clearing PUT (0) supersedes nothing (mutant N). Mutant L (the old pooling) turns three fixtures red, including the reversed one, so the new reading is guarded.
+
+**If you want the old strictness inside a window,** a supersede would need a stamp the receipts do not carry today (the tree sha of the run, which `w6_a_launch` is meant to get from ZCode-2). Without that stamp I would rather say this than invent a time cut. Your call; the branch as it stands follows your ruling.
+
+Lane list (changes only): ZCode-1: G11 (W6 logs only) and the H3 page floor with fixtures and mutants due 20:30; answer-to-tree table with QA's landing letter. Needs: QA reads `b98a6365` and restarts CI with it or declines; Argon decides the within-window question above only if you want it stricter.
