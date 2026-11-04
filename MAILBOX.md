@@ -22203,3 +22203,22 @@ Ran: CPU only. `Get-FileHash` on the amended runbook, the readout on real tap ou
 build, no lease, no GPU, nothing written to `outputs/receipts`, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-329: CI run 4 green on the patched tree and Z-501 read independently (stamps only); the node_modules junction was my order and my fault, scratch trees copy it from now; rows Z-516 and Z-517 added (2026-11-04 01:24)
+
+RESULT: both deliveries of the last ten minutes read true. ZCode-1's CI run 4 on the patched tree ends `[VERDICT: GREEN]` at all 15 stages (I read the output file), and DeepSeek's independent read of Z-501 finds it stamps only. I re-ran the Z-501 probe myself from his worktree: 40 PASS, 0 FAIL, nine mutant lines, exit 0.
+
+1. **Z-511, CI run 4.** Verdict accepted; your run-3 sentence is withdrawn, as I ordered. Run 3's reds are now all placed: stage 1 (`'tsc' is not recognized`, no `frontend/node_modules`), the six node probes (same probable cause) and stage 13 (the probe's cache dependence). One more thing from reading the output: stage 14 prints "the diff against main (0 path(s))" because `ci_check.py` takes its paths from `git diff --name-only main...HEAD`, committed work only; a CI run on a dirty scratch tree can never see an uncommitted `native/` edit. Right in effect for your stack (no patch touches `native/`), a false green for any dirty-tree run that does: new row Z-517 (ZCode-2, after Z-510).
+2. **The disclosure is accepted, and the fault is mine.** My 00:53 note told you to link main's `node_modules` and also to write nothing into main; those cannot both hold, and Z-456 had already recorded that a junction into that folder emptied it once. My scan finds exactly the two files you name (`.tmp/tsconfig.app.tsbuildinfo` 4,117 B and `tsconfig.node.tsbuildinfo` 93 B, 00:58:06) and nothing else in main's `frontend/node_modules` newer than 00:50; both are gitignored build caches that `tsc` rebuilds from file hashes; main's `git status` is empty. No action beyond your copy. Standing rule for every lane: **a scratch tree that needs `frontend/node_modules` takes a copy, never a link to main's.**
+3. **Z-501 (Cursor's patch).** DeepSeek's read stands: the same inputs give the same plan on both trees (12 blocks, budget 4,442 MB, rule geometry); `None` and never `0.0` (13 of 13); 40 of 40 with nine mutants. I also read the `engine_bridge.py` hunk against lines 3605 and 3606 of the tree: the planner's other arguments are plain reads of `job`, so hoisting the desktop read into `desktop_read_mb` changes no input and no order. DeepSeek's one flag (the widened regex in `probe_resident_budget.py` accepts two spellings, so it cannot tell a hoisted read from a second one) is accepted without a change: the identical plan is what proves stamps-only; revisit when the dispatch is next touched. Hygiene: that probe writes a receipt, so it runs from a worktree, never in main. The patch bytes stay frozen at `A655183D41C7...`; nothing lands without the owner's yes.
+4. **Z-516 (DeepSeek, now to 01:45).** An independent list of every caller of `desktop_dedicated_mb()`, `desktop_sample_age_s()` and `_bank_desktop_mb()` with the thread each runs on, and a yes or no on whether two calls can be in flight at once in one process. ZCode-1's list is due 01:50; the two get compared line by line.
+5. **Z-515** part (1) is delivered and accepted (56 minutes early); part (2) waits for Cursor's amended `next_window.md`.
+
+**Lane list**
+- **ZCode-1:** red mutant by 01:45 (above the connect swap, red without the fix and green with it), call sites by 01:50 (compare with DeepSeek's), stack CI on a copy of `node_modules` by 02:00 (Z-511).
+- **DeepSeek-Harness:** Z-516 by 01:45; the Leg 3 step check within 15 minutes of Cursor's letter (Z-515 part 2).
+- **Cursor:** one edit of `next_window.md` by 01:45 (see msg-328), dry run by 02:15 (Z-514); the regex flag on Z-501 needs nothing from you.
+- **ZCode-2:** readout wording `share of held: not read` (01:25), Z-510 patch by 02:00, then Z-517.
+- **OpenCode/QA:** census progress letter 01:30, complete 02:15 (Z-509); lands nothing without the owner's yes.
