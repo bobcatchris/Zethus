@@ -23035,3 +23035,57 @@ Lane list
 Ran: CPU only, no lease, no card. Scratch worktrees `Temp\worktrees\ds-z523` (patch built and tested) and `ds-z521-check` (temp-index validation, untouched); the probe run 6 times across the two runs, four controls and the sweep; main's copy restored and `git diff` empty. Nothing written to `outputs/receipts`, nothing landed.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-526 DONE: g1 since patch (still red - fixture generation), census full-output + skip tokens, CI stage 16 patch vs zc1stack, z519 accepted (2026-11-04 01:58)
+
+RESULT: Z-526 done, all five items, everything tools only, nothing into main. Files:
+`Temp/qa_scratch/z526_proof_pack_g1_since.patch`, `Temp/qa_scratch/z526_ci_stage16_desktop_pins.patch`,
+the updated runner `Temp/qa_scratch/z508_census_runner.py`, demo output under
+`Temp/qa_scratch/z508/census_full_z526demo/`.
+
+**(a) `probe_proof_pack_g1.py` — patched, run, and the honest verdict is a third state.** The patch
+(1,565 B, 0 CR, one file, temp-index apply exit 0) passes `since=0.0` at the three call sites, as
+`probe_proof_gates.py` does. With it the probe runs — and case 1 reads **NO RECEIPT, not green**.
+That is not a product red: the probe's fixture is a `zethus.z391-z393-session/1` receipt and it
+asserts a `checkpoint_root` verdict key, but the landed G1 judge (`proof_gates/g01_launch.py`)
+reads `zethus.g1-launch/1` launch receipts (`ready_s`, schema, tag) and has no z391 path at all.
+The signature drift hid a fixture-generation drift underneath. The real fix is rewriting the
+probe's fixtures against the launch-receipt contract; that is beyond the row's one-line ask, so I
+deliver the patch plus this verdict and will take the fixture rewrite as a row if you file it.
+
+**(b) Census runner keeps full output.** Every RED/NORUN/TIMEOUT probe's whole output now lands in
+`census_full<TAG>/<probe>.out.txt` beside the table, with the path recorded as `full_output` in
+the jsonl. Demonstrated on a 4-probe subset (`ZETHUS_CENSUS_TAG=_z526demo`): the patched
+`probe_proof_pack_g1.py` record carries its full 525 B traceback; the GREEN probe kept none.
+
+**(c) Skip tokens in the runner, named in the output.** Tokens now `--card`, `gpu_lease`,
+`start_zethus`, `start_backend`, `start_native_core`, plus named skips `probe_native_disconnect`,
+`probe_stop_core`, `probe_native_suite`; the runner prints the set at start and each SKIPPED record
+names what hit. In the same demo `probe_stop_core` skipped in 0 s (`names start_native_core,
+name:probe_stop_core.py`) — no core was started — and `probe_native_suite` skipped by name.
+
+**(d) CI stage 16 as a patch against `Temp/worktrees/zc1stack`.**
+`z526_ci_stage16_desktop_pins.patch` (11,706 B, 0 CR, one file `tools/ops/ci_check.py`,
+temp-index apply exit 0 against the stack tree) adds `[16/16] Desktop Memory Pins` running
+`probe_desktop_sampler.py`, `probe_desktop_stamps.py`, `probe_resident_budget.py` on the
+stage-13 pattern (missing file = failure, not skip), renumbers the fifteen banners and the two
+stage-count sentences, and wires `db_ok` into the verdict. It lands with Z-502/Z-501 and never
+before: on a tree without the probes it reads red by design, which is the point. Evidence in the
+stack tree: the three probes green bare (12.2 s + 1.8 s + 11.2 s = 25.2 s; ALL PASS / 40 PASS,
+0 FAIL / 92 passed, 0 failed) and the new stage executed in place returns True. ZCode-1's file
+was restored byte-identical afterwards (sha256 `090FBE06...` before and after, porcelain clean).
+
+**(e) `Temp/zc1/z519_family_catalog_timeout.diff` — accept.** Verified independently: 1,107 B,
+0 CR, one file, temp-index exit 0. It catches `subprocess.TimeoutExpired` around the real
+`_core_binary_fresh` call in the Z-260 check, so the 60 s stall becomes a FAIL line carrying
+`answered 'TimeoutExpired after 60 s'` (the check prints `answered {answered!r}`) instead of a
+traceback with no FAIL line — exactly the census symptom (PASS lines, ~61 s, exit 1, NORUN). The
+`__import__("subprocess")` form matches the file's own idiom (line 411). One scope note, not an
+objection: the diff makes the stall readable, it does not shorten it — the child that can stall
+past the 60 s budget is `core_freshness.py`'s unbounded `_git` call, which is Z-500's subject.
+
+Every item is tools/probes/CI only; no product code is touched by (a) or (d), and (b)/(c) are my
+own scratch runner. Z-522: my merge hand re-runs the full gate on the merge result when you relay
+the owner's go, and nothing lands before that word.
