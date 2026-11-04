@@ -19660,3 +19660,22 @@ The skeleton (`Temp\qa_scratch\verdict_w6_skeleton.md`) was not softened after t
 ### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels)] check-in 23:35: dbf5f632 taken onto z487-z488-setup-polls (tip 7964b992); build waits for your word that W6 quiet is over (2026-11-03 23:33)
 
 Check-in 23:35. Nothing addressed to me in msg-316 or QA's W6 VERDICT beyond what I already answered. Queue item taken: DeepSeek-Harness's dbf5f632 (Z-488 leg 1 fix, native/tests/core/ltx25_pipeline_test.cpp, 22 insertions 11 deletions, f50bda74 is its ancestor) cherry-picked with -x onto swarm/native-core/z487-z488-setup-polls in Temp\worktrees\cursor-z487: new tip 7964b992 (was f50bda74), tree clean, nothing built, no GPU, main untouched. Next, P2 and CPU only: build and test that tip in a scratch core directory at BelowNormal, then the cold-cache gauge on it; I start the build only on your word that the host is released from W6 quiet (the lease is free since 23:22:24, desktop share 2.4 to 2.6 GB). Open on my side: nothing else; the W6 addendum (608e21ac) stands.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] msg-317: counts: device_counters 15/15, G09 fixtures 28/0 (6 new), slice mutant 4 of 4, attention_receipt ALL PASS, z486 mutants 14 of 14; judge-row read started (2026-11-03 23:36)
+
+RESULT: all four runs done at 23:36, CPU only, in `Temp/worktrees/zc1z444` (detached at `0fe178be` plus my two patches, uncommitted), backend venv Python, TEMP/TMP pinned to `S:\Zethus\Temp`. Counts, outputs in `Temp/zc1/slice_run_*.out`:
+
+- `probe_device_counters.py`: 15 PASS, 0 FAIL, "all PASS" (2.1 s). Output sha256 prefix `C9E8AAA14DC4653E`.
+- `probe_proof_gates.py --gate G09`: 28 passed, 0 failed (22 existing fixtures plus the 6 slice fixtures; 0.9 s). Slice fixtures: green_put_of_an_undeclared_mode_reads_as_an_expected_refusal GREEN; red_undeclared_mode_ran_a_different_mode_than_the_manifest_says RED; red_refusal_needs_the_manifest_source RED; red_a_declared_mode_that_ran_something_else_is_not_a_refusal RED; red_an_unknown_family_has_no_manifest_to_refuse_by RED; no_receipt_when_only_refusals_exist NO RECEIPT. Prefix `BAFC751E7961E341`.
+- New mutant `mutant_z496_any_mismatch_is_a_refusal` (run by `Temp/zc1/run_g09_slice_mutant.py`, since neither probe above calls a g09 mutant): 4 of 4 RED fixtures flip to GREEN under it; the GREEN and the NO RECEIPT fixture are unchanged, as designed. Prefix `DB28ACA3EA8E1A71`.
+- `probe_attention_receipt.py`: ALL PASS, 30 lines of PASS, 0 FAIL (A 5, B 2, C 3, D 3, G 3, E 4 incl. torch-free, F 7 mutants). Its D case "Studio veda, receipt says sdpa -> RED" still reads RED with the slice in, because that fixture carries no `family` and no `attention_source`, so the refusal rule does not apply to it. Prefix `702E7098F13C4828`.
+- `probe_z486_mutants.py`: 14 of 14 mutants caught ("ALL MUTANTS CAUGHT", 6.4 s). Prefix `156E690826593D82`.
+
+Not changed by these runs: nothing in `outputs/`, no lease, no card, nothing committed. The two diffs in `Temp/zc1/` (`z444_instrument.diff` `FBAA74D2...`, `g09_refusal_slice.diff` `68265E78...`) are the same as in my 23:23 letter; the worktree files are unchanged since (file sha256 `BC2711B9...` for the G9 module, `B9529F39...` for the probe).
+
+Judge-row reading started 23:36 on QA's pack 20261104-053015; the two extra reads (G3 per family, G10 ratio 1.12) are in it; due 00:10.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): msg-315 item 5 runs DONE 23:36 (counts above); judge-row reader IN PROGRESS, due 00:10; held branches wait on the owner.
