@@ -49,6 +49,166 @@ def code_of(text: str) -> str:
     return "\n".join(ln for ln in text.replace("\r\n", "\n").split("\n") if not ln.lstrip().startswith("#"))
 
 
+def bare_code(text: str) -> str:
+    """The script with its comments and its quoted literals removed: what actually runs, not what it says.
+
+    Z-529: a `\\btaskkill\\b` search over the raw text finds the word in a RETURNED STRING - `cell_session.ps1:434`
+    says `'ended by taskkill (no /F needed ...)'`, describing an exit code, and has no taskkill call at all - so a
+    word that names a kill read as a kill and the check failed on a clean tree.
+
+    Only the taskkill test uses this. The other patterns here need the literals: DOT matches
+    `"$PSScriptRoot\\gateway_guard.ps1"`, START_CALL matches a quoted argument. Removing quotes before those would
+    break them, which is why this is a second function beside `code_of` and not a change to it.
+
+    Powershell quoting handled: '...' ('' escapes a quote inside), "..." ("" escapes, ` backtick escapes), <# ... #>
+    block comments, and a # comment to end of line. An unterminated quote is dropped to end of line rather than
+    swallowing the rest of the file, so a half-written line cannot hide a real call below it.
+    """
+    text = text.replace("\r\n", "\n")
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "<" and text.startswith("<#", i):                 # block comment
+            end = text.find("#>", i + 2)
+            i = n if end < 0 else end + 2
+        elif c == "#":                                            # line comment (outside a string)
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c == "'":                                            # single-quoted literal
+            i += 1
+            while i < n and text[i] != "\n":
+                if text[i] == "'":
+                    if text.startswith("''", i):
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append("''")
+        elif c == '"':                                            # double-quoted literal
+            i += 1
+            while i < n and text[i] != "\n":
+                if text[i] == "`":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    if text.startswith('""', i):
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def literals(text: str) -> list[tuple[int, str]]:
+    """Every quoted literal in the script as (index of its opening quote, its body), single and double quoted.
+
+    Z-529 v2: v1 stripped literals and looked only at the bare code, so a CALL WRITTEN INSIDE A STRING read clean -
+    `cmd /c "taskkill /F /PID 1"`, `& 'taskkill' /F /PID 1`, `Invoke-Expression "taskkill /F /PID 1"`,
+    `"$(taskkill /F /PID 1)"` all passed the fixed check while the old raw match caught them (Argon's table, 02:36).
+    The call did not go away; it moved into a string. So the strings are read as well, and judged by what they are:
+    a literal is a call when its body STARTS with the command, or when it is the operand of Start-Process/-FilePath/
+    Invoke-Expression/iex, or when it is a $(...) subexpression inside a double-quoted string.
+    A sentence that merely CONTAINS the word - 'ended by taskkill (no /F needed ...)' - starts with 'ended' and stays clean.
+    """
+    out: list[tuple[int, str]] = []
+    text = text.replace("\r\n", "\n")
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "<" and text.startswith("<#", i):
+            end = text.find("#>", i + 2)
+            i = n if end < 0 else end + 2
+        elif c == "#":
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c in ("'", '"'):
+            quote = c
+            start = i
+            i += 1
+            body = []
+            while i < n and text[i] != "\n":
+                if text[i] == "`" and quote == '"':
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    if text.startswith(quote * 2, i):
+                        body.append(quote)
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                body.append(text[i])
+                i += 1
+            out.append((start, "".join(body)))
+        else:
+            i += 1
+    return out
+
+
+# A literal is a CALL when its text starts with the command (allowing a cmd/powershell wrapper, an & call operator or
+# a path in front of it), or when one of these puts it in the operand position of an invocation.
+START_OF_COMMAND = re.compile(r"^\s*(?:cmd(?:\.exe)?\s+/c\s+|powershell(?:\.exe)?\s+-\w+\s+\S+\s+)*"
+                              r"(?:&\s*)?(?:[A-Za-z]:\\[^\s]*\\|\.\\|\.\.\\|\\)?(?:taskkill(?:\.exe)?)\b", re.I)
+# A command at the start of a literal also needs something that looks like an ARGUMENT after it (a flag, a quoted
+# operand, a variable) or nothing at all. Without this, prose that begins with the word - "taskkill is how the guard
+# stops it" - reads as a call, which is the same class of fault the row is about (a sentence taken for an action).
+COMMAND_THEN_ARGUMENT = re.compile(r"^\s*(?:cmd(?:\.exe)?\s+/c\s+|powershell(?:\.exe)?\s+-\w+\s+\S+\s+)*"
+                                   r"(?:&\s*)?(?:[A-Za-z]:\\[^\s]*\\|\.\\|\.\.\\|\\)?(?:taskkill(?:\.exe)?)\s*$"
+                                   r"|^\s*(?:cmd(?:\.exe)?\s+/c\s+|powershell(?:\.exe)?\s+-\w+\s+\S+\s+)*"
+                                   r"(?:&\s*)?(?:[A-Za-z]:\\[^\s]*\\|\.\\|\.\.\\|\\)?(?:taskkill(?:\.exe)?)\s+[\]\[/'\"$-]",
+                                   re.I)
+# the word anywhere, for the operand-position and subexpression tests
+WORD = re.compile(r"\btaskkill(?:\.exe)?\b", re.I)
+OPERAND_BEFORE = re.compile(r"(?:Start-Process|-FilePath\s*:?|Invoke-Expression|\biex\b)\s*\(?\s*$", re.I)
+
+
+def _literal_is_call(text: str, start: int, body: str, quote: str) -> bool:
+    """Is this literal a taskkill CALL? (see `literals` for the rule)"""
+    if not WORD.search(body):
+        return False
+    if COMMAND_THEN_ARGUMENT.search(body):
+        return True
+    # the operand of Start-Process / -FilePath / Invoke-Expression / iex
+    if OPERAND_BEFORE.search(text[:start]):
+        return True
+    # a $(...) subexpression inside a double-quoted string runs, so it is code
+    if quote == '"' and "$(" in body and WORD.search(body):
+        return True
+    return False
+
+
+def kills_by_taskkill(text: str) -> bool:
+    """Whether the script CALLS taskkill, in bare code or inside a literal that is executed (Z-529 v2)."""
+    if re.search(r"\btaskkill(?:\.exe)?\b", bare_code(text), re.I):
+        return True
+    normalised = text.replace("\r\n", "\n")
+    for start, body in literals(text):
+        quote = normalised[start]
+        if _literal_is_call(normalised, start, body, quote):
+            return True
+    return False
+
+
+def no_gateway_behind_the_guard(text: str) -> bool:
+    """The whole predicate the per-script check applies: no direct launcher start, no taskkill call, no own match.
+
+    It is a function so that a fixture can call the SAME predicate the tree uses. Z-529's mutant M4 replaced the
+    taskkill term at the call site with `True` and survived, because every fixture was testing `kills_by_taskkill`
+    directly - the helper was pinned and its use was not.
+    """
+    code = code_of(text)
+    return (not DIRECT_START.search(code)
+            and not kills_by_taskkill(text)
+            and not re.search(r"uvicorn app\\\.main", code))
+
+
 def analyze_session(text: str) -> list[str]:
     """What is wrong with a session script's use of the guard; [] = nothing."""
     code = code_of(text)
@@ -70,7 +230,7 @@ def analyze_session(text: str) -> list[str]:
         out.append("never calls Start-OwnGateway")
     if not re.search(r"\bStop-OwnGateway\b", code):
         out.append("never calls Stop-OwnGateway")
-    if re.search(r"\btaskkill\b", code):
+    if kills_by_taskkill(text):
         out.append("kills with taskkill itself")
     if re.search(r"uvicorn app\\\.main", code):
         out.append("matches gateway processes by command line itself")
@@ -364,9 +524,10 @@ def self_test(static_only: bool = False) -> int:
         check(f"{name}: dot-sources the guard, gates before the lease, starts and stops only through it", found == [], f"{found}")
     others = [p for p in sorted(HERE.glob("*.ps1")) if p.name != GUARD.name and p.name not in SESSIONS]
     for p in others:
-        code = code_of(p.read_text(encoding="utf-8"))
+        # Z-529: the predicate reads the code with its literals stripped, not the raw text, so a returned string
+        # that NAMES a kill is not a kill. The predicate is a function so the fixtures below call the same one.
         check(f"{p.name}: starts no gateway behind the guard's back and kills no process by taskkill",
-              not DIRECT_START.search(code) and not re.search(r"\btaskkill\b", code) and not re.search(r"uvicorn app\\\.main", code))
+              no_gateway_behind_the_guard(p.read_text(encoding="utf-8")))
     sample = texts.get("prestage_session.ps1") or next(iter(texts.values()), "")
     synthetic = {
         "the gate dropped": lambda t: t.replace("if (-not (Test-NoZethusPython)) { exit 4 }", "", 1),
@@ -380,6 +541,59 @@ def self_test(static_only: bool = False) -> int:
     for what, mutate in synthetic.items():
         broken = mutate(sample)
         check(f"the session check flags {what}", broken != sample and analyze_session(broken) != [], "not flagged" if broken != sample else "the fault did not apply")
+
+    # Z-529 v2: the word in a STRING is not a call, but a CALL WRITTEN IN A STRING still is. v1 got the first half
+    # and lost the second: every fixture below had the call in bare code, so `cmd /c "taskkill ..."` read clean.
+    # Argon's six (02:36) and his four, all RED; the returned string and the two prose forms, CLEAN.
+    FIXTURES = {
+        # --- CLEAN: a word that names a kill, never executes one --------------------------------
+        "a returned string that names the word": ("$x = 1\nreturn 'ended by taskkill (no /F needed)'\n", True),
+        "a comment that names the word": ("# we never run taskkill here\n$x = 1\n", True),
+        "a block comment that names it": ("<# legacy: taskkill /PID 1 /T /F #>\n$x = 1\n", True),
+        "a double-quoted message that names it": ('$why = "stopped by taskkill during teardown"\n', True),
+        "a help string that starts with the word but is not called": ('Write-Host "taskkill is how the guard stops it"\n', True),
+        # --- RED: a call inside a literal (Argon's six, all four that a literal can carry) ------
+        "cmd /c with a double-quoted call": ('cmd /c "taskkill /F /PID 1"\n', False),
+        "the call operator on a quoted command": ("& 'taskkill' /F /PID 1\n", False),
+        "Invoke-Expression on a double-quoted call": ('Invoke-Expression "taskkill /F /PID 1"\n', False),
+        "a $(...) subexpression in a double-quoted string": ('"$(taskkill /F /PID 1)"\n', False),
+        "a full path in a double-quoted call": ('& "C:\\Windows\\System32\\taskkill.exe" /F /PID 1\n', False),
+        "Start-Process with a quoted file path": ("Start-Process -FilePath 'taskkill.exe' -ArgumentList '/F /PID 1'\n", False),
+        # operand-only: the literal does NOT start with the command, so only the -FilePath/Start-Process rule catches it
+        "Start-Process with a variable command in a quoted path": ("Start-Process -FilePath \"$env:SystemRoot\\System32\\taskkill.exe\"\n", False),
+        "Invoke-Expression on a quoted expression that does not start with the command": ('Invoke-Expression "Start-Sleep 1; taskkill /F /PID 1"\n', False),
+        # --- RED: the bare forms (v1's) --------------------------------------------------------
+        "a bare call": ("taskkill /PID 1 /T /F\n", False),
+        "a bare call with a quoted argument": ('taskkill /PID "$own" /T /F\n', False),
+        "a bare call inside a ForEach": ("Get-Process python | ForEach-Object { taskkill /PID $_.Id /T /F }\n", False),
+        "a bare call after a string on the same line": ("$m = 'x'; taskkill /PID 1 /T /F\n", False),
+        "Start-Process taskkill with -ArgumentList": ("Start-Process taskkill -ArgumentList '/F','/PID','1'\n", False),
+        "a bare call operator": ("& taskkill /F /PID 1\n", False),
+    }
+    for what, (body, must_be_clean) in FIXTURES.items():
+        # through the SAME predicate the per-script check calls, so a mutant that drops the term at the call site
+        # cannot survive by leaving the helper intact (found by mutant M4)
+        clean = no_gateway_behind_the_guard(body)
+        check(f"Z-529 the taskkill test reads {what} as {'clean' if must_be_clean else 'a kill'}",
+              clean is must_be_clean, f"no_gateway_behind_the_guard={clean}")
+
+    # and the real file, which is the case that was red: it holds the word in a returned string and calls nothing.
+    # NOTE: this row is a READING, not a gate. Argon neutralises this word when he injects a call to test the check,
+    # and with the word gone the row is simply not applicable - it must not report a FAIL and drown the table (it did
+    # at 02:47, and the baseline row read red for a reason that had nothing to do with the patch).
+    cell = HERE / "cell_session.ps1"
+    if cell.exists():
+        cell_text = cell.read_text(encoding="utf-8")
+        has_word = re.search(r"\btaskkill\b", cell_text, re.I) is not None
+        calls_it = kills_by_taskkill(cell_text)
+        if not has_word:
+            print("  [SKIP] Z-529 cell_session.ps1 mentions the word but calls no taskkill  --  the word is not in this "
+                  "copy (neutralised for an injection run); the row does not apply")
+        elif calls_it:
+            check("Z-529 cell_session.ps1 mentions the word but calls no taskkill (the case that failed on a clean tree)",
+                  False, "the file CALLS taskkill - the check should be red on it, so this fixture is wrong")
+        else:
+            check("Z-529 cell_session.ps1 mentions the word but calls no taskkill (the case that failed on a clean tree)", True)
 
     # the parser: every script parses, and the parse check is not a rubber stamp
     with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as tmp:
