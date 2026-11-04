@@ -243,6 +243,40 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _remove_tree(path: Path, tries: int = 10, wait_s: float = 3.0) -> bool:
+    """Remove a scratch tree, or say so. Never silently leaves it behind.
+
+    Z-465 fix, measured: a run that finished with 1 of 1 field RED left its scratch directory in place, and deleting
+    the same directory a minute later worked - so a build child still held a handle at cleanup time and
+    shutil.rmtree(ignore_errors=True) swallowed the failure. That is ZCode-1's finding in another form: ignore_errors
+    makes a failed cleanup indistinguishable from a successful one, and the cost here is a copied repository left on
+    disk with nothing said.
+
+    Ten tries three seconds apart (30 s), because the first attempt at five and one was NOT enough: measured, a
+    held-open tree still refused after 5 s and deleted on the first try a minute later, so the release is deferred
+    rather than blocked. This waits out that deferral and then prints the path if it still will not go.
+
+    A note on what this is and is not: it is a workaround for a symptom. The cause is that the build children can
+    outlive the tool's own exit; waiting is the cheap mitigation, and the honest long-term fix is for the tool to
+    reap its build tree before it returns. That is not done here and should not be read as done.
+    """
+    for attempt in range(tries):
+        try:
+            shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt + 1 < tries:
+                time.sleep(wait_s)
+    print(f"  z465: could not remove {path} (a build child may still hold it); delete it by hand",
+          file=sys.stderr, flush=True)
+    return False
+
+
+
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rev", default=None, help="commit to test (git archive); default is the working tree")
@@ -313,37 +347,6 @@ def main() -> int:
     log(f"z465: {len(report['fields']) - len(survived)} of {len(report['fields'])} fields turned a named case red"
         + ("" if not survived else "; NOT RED: " + ", ".join(f"{f['field']} ({f['verdict']})" for f in survived)))
     return 0 if not survived else 1
-
-
-def _remove_tree(path: Path, tries: int = 10, wait_s: float = 3.0) -> bool:
-    """Remove a scratch tree, or say so. Never silently leaves it behind.
-
-    Z-465 fix, measured: a run that finished with 1 of 1 field RED left its scratch directory in place, and deleting
-    the same directory a minute later worked - so a build child still held a handle at cleanup time and
-    shutil.rmtree(ignore_errors=True) swallowed the failure. That is ZCode-1's finding in another form: ignore_errors
-    makes a failed cleanup indistinguishable from a successful one, and the cost here is a copied repository left on
-    disk with nothing said.
-
-    Ten tries three seconds apart (30 s), because the first attempt at five and one was NOT enough: measured, a
-    held-open tree still refused after 5 s and deleted on the first try a minute later, so the release is deferred
-    rather than blocked. This waits out that deferral and then prints the path if it still will not go.
-
-    A note on what this is and is not: it is a workaround for a symptom. The cause is that the build children can
-    outlive the tool's own exit; waiting is the cheap mitigation, and the honest long-term fix is for the tool to
-    reap its build tree before it returns. That is not done here and should not be read as done.
-    """
-    for attempt in range(tries):
-        try:
-            shutil.rmtree(path)
-            return True
-        except FileNotFoundError:
-            return True
-        except OSError:
-            if attempt + 1 < tries:
-                time.sleep(wait_s)
-    print(f"  z465: could not remove {path} (a build child may still hold it); delete it by hand",
-          file=sys.stderr, flush=True)
-    return False
 
 
 if __name__ == "__main__":
