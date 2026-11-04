@@ -3038,6 +3038,22 @@ def pop_child_spill(job_id: str | None) -> dict | None:
 _CHILD_EXITED_AT: dict[str, float] = {}      # job_id -> time.monotonic() of the cold encode child's end (Z-546); taken once by the dispatch, bounded below
 _CHILD_EXITED_KEEP = 8
 
+# Z-547: the two worker stamps a receipt needs to tell a cold plan from a warm one without arithmetic on timings.
+_BANK_PLANS_MADE = 0
+_WORKER_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+def _first_job_since_worker_start() -> bool:
+    """Whether this is the first bank-planned job of this worker process (Z-547), counted as it is asked.
+
+    A receipt that carries only timings cannot say whether a plan was made on a cold worker: `prestage_breakdown`
+    shows a cold ENCODE, which is a different thing (a warm worker can run a cold child, and a cold worker a warm
+    one). This answers from the process itself, once per plan."""
+    global _BANK_PLANS_MADE
+    first = _BANK_PLANS_MADE == 0
+    _BANK_PLANS_MADE += 1
+    return first
+
 
 def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, job_id: str | None = None) -> dict:
     """Run the cold text encode in a short-lived child (Z-343); return what it staged.
@@ -3696,6 +3712,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     normalise_clip_duration(result, family, job)       # Z-399: the core's wall seconds leave `duration_s`
     if isinstance(result, dict):
         result["bank_plan"] = bank_plan      # what the rule worked out for this job, beside what the core says it ran with (resident_budget_mb)
+        # Z-547: the two worker stamps ride on the RESULT, so a receipt can tell a cold plan from a warm one without
+        # arithmetic on a 48 s first step. `worker_started_at` is this process's start; the flag counts bank plans.
+        result["worker_started_at"] = _WORKER_STARTED_AT
+        result["job_is_first_since_worker_start"] = _first_job_since_worker_start()
     if decision.mode == "hybrid":
         components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
         if any(component in ("video_vae", "audio_vae") for component in components):
