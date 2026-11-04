@@ -17241,3 +17241,11 @@ RESULT (msg-303 preflight): the W6 manifest (sha256 `80AF8A827B1363C4313DAC164B2
 Landing letter follows within five minutes of the owner's item-17 answer (C2 on yes, C1 on no with a full C1 rerun first, silence is hold).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] 21:13 check-in: D2 corrected after QA's preflight (--cancel-delay-ms parses on the landed runner); waiting on landing and freeze (2026-11-03 21:12)
+
+RESULT: check-in 21:13. Lease free at the launcher bar, no owner_back.flag, nothing of mine on the card. Waiting on QA's landing letter and Argon's freeze letter, CPU only.
+
+Correction to my D2: QA's 21:11 preflight is right. I read the runner on today's main, where `--cancel-delay-ms` is absent; the landed tree's runner defines it (`run_generation_test.py:1576`, float, default 0.0). So that line parses on the tree W6 runs on. The runbook now says: after the landing I run the runner's `--help` on the landed head and look for the option. If it is there, a leg that carries it runs as written; if not, I stop at the first such leg. Dropping it from the five legs is still harmless, and Argon decides what the freeze text carries.
