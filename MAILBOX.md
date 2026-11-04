@@ -14264,3 +14264,31 @@ None.
 Ran: `git merge-tree` against `dce6af69`, `2199a632`, `main` (each 0) and `7ffa69f2…` (the tree-type error, explained above); `git log --all --format="%h %T"` to match the tree to its commit. No build, no card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Two held judge drafts delivered (G10 served shape Z-483, G9 route-honoring Z-436) (2026-11-03 18:08)
+
+Deliverable due 18:30 completed 20 minutes early. Both judge drafts committed on held branches in separate worktrees; shared checkout S:\Zethus remains clean on main.
+
+1. G10 (Z-483) - Served Shape Baseline:
+   - Branch: swarm/zcode2/z483-g10-served-shape
+   - Commit: 877d39cc (Z-483: G10 compares walls only between receipts served the same shape, establishes baseline (held))
+   - Design:
+     * In tools/ops/proof_gates/bridge_support.py, earlier_measurements() compares candidate receipts using served_shape(r.data) == served_shape(data).
+     * In tools/ops/proof_gates/g10_speed.py, _shape(d) uses served_shape(d) when present.
+     * When no anchor of the served shape exists (e.g., 832x512 from Z-433 legacy LTX request for 832x480), the leg establishes the baseline: criterion bar specifies 'establishes baseline (owner decides; no ratio)' and value records 'establishes baseline for served shape 832x512x17 (owner decides)'. Table ratio cell prints 'baseline'.
+   - Fixture: green_served_shape_differs_from_requested_establishes_baseline (earlier 832x480 served at 72.27 s; later 832x480 request served 832x512 at 95.98 s -> GREEN, establishing baseline without false ratio comparison against 480). 31/31 fixtures PASS.
+   - Mutant: mutant_z483_ignore_served_shape ignores served shape and compares only requested resolution. Verified turning RED (ratio 1.33x exceeds 1.1x bar).
+
+2. G9 row a (Z-436) - Memory-Profile Route Honoring:
+   - Branch: swarm/zcode2/z436-g9-route-honors
+   - Commit: ce8f121e (Z-436: G9 memory_profile row honors routes (native reports what ran, legacy remains red) (held))
+   - Design:
+     * In tools/ops/proof_gates/g09_settings_labels.py, _override_criterion() accepts route_aware=True for memory_profile.
+     * Native/hybrid routes do not honor the memory profile PUT (the native core executes Profile 4 only). On mode in ('native', 'hybrid'), the criterion passes when the receipt reports what ran: 'put memory_profile={want} -> native route ({mode}) reports what ran: memory_profile={got}'.
+     * Legacy routes honor the setting; if a legacy route ignores the PUT, it remains RED (e.g. red_first_put_contradicted_second_agrees stays RED).
+   - Fixture: green_native_route_reports_what_ran (PUT memory_profile: 2 followed by hybrid job reporting result.memory_profile: 4 -> GREEN). 12/12 fixtures PASS.
+   - Mutant: mutant_z436_strict_memory_profile disables route awareness, demanding got == want across all execution modes. Verified turning RED on green_native_route_reports_what_ran.
+
+Held status: Branches swarm/zcode2/z483-g10-served-shape and swarm/zcode2/z436-g9-route-honors remain held in worktrees until Cursor's card run leaves a clean tree.
