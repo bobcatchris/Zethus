@@ -17,6 +17,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -142,6 +143,15 @@ def run_self_test(verbose: bool = True) -> int:
     """Run self-test asserting teeth: a naive by-name mutant MUST be caught as RED."""
     if verbose:
         print("=== Running probe_proof_gates self-test (Mutant Detection) ===")
+
+    pin_failures = hermetic_pin_failures()
+    if pin_failures:
+        if verbose:
+            for f in pin_failures:
+                print(f"  [FAIL] hermetic pin: {f}")
+        return 1
+    elif verbose:
+        print("  [PASS] Z-563 hermetic pin: every shared_root use sits on the allow-list")
 
     # Seeded mutant: naive judge that matches filenames only and ignores timestamps / failure fields
     class ByNameMutantJudge:
@@ -298,11 +308,52 @@ def run_self_test(verbose: bool = True) -> int:
     return 0
 
 
+# Z-563 static pin (msg-360 item 3): every shared_root use under tools/ops/proof_gates/ outside the
+# GateContext definition must sit on this allow-list of tracked-source reads, so a live read through
+# shared_root fails the run in every tree, clean ones included. The three runner lines that give the
+# fixture world its own root are pinned as text beside the scan.
+_HERMETIC_ALLOW = [
+    re.compile(r"shared_root\s*:\s*Path"),                                   # the definition plumbing
+    re.compile(r"return self\.fixture_root or self\.shared_root"),
+    re.compile(r"live_root = fixture_root or shared_root"),
+    re.compile(r"shared_root=shared_root"),
+    re.compile(r'path = shared_root / "outputs" / "receipts" / filename'),   # receipt-path bookkeeping
+    re.compile(r'shared_root\) / "tools" / "baselines"'),                    # tracked source
+    re.compile(r'shared_root\) / "backend" / "app" / "engine" / "ipc" / "native_routes\.json"'),
+]
+_HERMETIC_RUNNER_LINES = ("fixture_root=" + "OWNED_ROOT", "_bf.FIX_DIR = " + "OWNED_ROOT",
+                          "os.environ.pop(" + '"ZETHUS_PROOF_MANIFEST"')
+
+
+def hermetic_pin_failures() -> list[str]:
+    failures: list[str] = []
+    gates_dir = ROOT / "tools" / "ops" / "proof_gates"
+    for py in sorted(gates_dir.glob("*.py")):
+        for n, line in enumerate(py.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "shared_root" not in line or line.lstrip().startswith("#"):
+                continue
+            if not any(p.search(line) for p in _HERMETIC_ALLOW):
+                failures.append(f"{py.name}:{n}: shared_root use off the allow-list: {line.strip()[:100]}")
+    own = Path(__file__).read_text(encoding="utf-8", errors="replace")
+    own = own.split("def hermetic_pin_failures", 1)[0]      # the pin's own text is not evidence
+    for needle in _HERMETIC_RUNNER_LINES:
+        if needle not in own:
+            failures.append(f"probe_proof_gates.py: runner line missing: {needle}")
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Z-423: Proof Gates Fixture Runner")
     parser.add_argument("--gate", default="all", help="Gate ID to test (e.g. G00, G01, G02, or 'all')")
     parser.add_argument("--self-test", action="store_true", help="Run harness teeth self-test against seeded mutants")
     args = parser.parse_args()
+
+    pin_failures = hermetic_pin_failures()
+    if pin_failures:
+        print("=== Z-563 hermetic pin: a live read through shared_root fails the run ===")
+        for f in pin_failures:
+            print(f"  [FAIL] hermetic pin: {f}")
+        return 1
 
     if args.self_test:
         return run_self_test(verbose=True)
