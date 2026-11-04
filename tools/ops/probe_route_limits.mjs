@@ -157,9 +157,10 @@ console.log("\n# first and last frames (Z-275)");
 check("the core dispatches a family to one validator or the other",
   /is_h3_family\(found->family\)\s*\n?\s*\?\s*validate_h3_job\(spec, manifest, found->family,/.test(core) &&
   /:\s*validate_two_stage_job\(spec, found->family, manifest\)/.test(core));
-check("the two-stage validator refuses the last frame and the guides, and the first frame unless the job carries its staged picture",
-  /if \(\(spec\.image_start && !first_frame\) \|\| spec\.image_end \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core) &&
-  /const bool first_frame = static_cast<bool>\(spec\.image_start\) && has_core_first_frame_stage\(family\);/.test(core));
+check("the two-stage validator refuses the guides, a mask and a base image, and a frame unless the job carries its staged picture and the family has the stage",
+  /if \(\(spec\.image_start && !first_frame\) \|\| \(spec\.image_end && !last_frame\) \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core) &&
+  /const bool first_frame = static_cast<bool>\(spec\.image_start\) && has_core_first_frame_stage\(family\);/.test(core) &&
+  /const bool last_frame = static_cast<bool>\(spec\.image_end\) && has_core_last_frame_stage\(family\);/.test(core));
 check("the H3 validator takes them through their staged latents instead",
   /if \(spec\.image_start && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
   /if \(spec\.image_end && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
@@ -224,9 +225,9 @@ check("only the staged (H3) kind skips them",
   /if name in \("image_start", "image_end"\) and staged_frames:\n\s+continue/.test(routing) &&
   /staged_frames = kind == "h3_staged"/.test(routing));
 check("a refused input answers 'the supervised Python worker runs it', with the reason",
-  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:\n\s+refused = _refused_input\(entry, inputs, first_frame=first_frame\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
+  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+last_frame, last_frame_why = last_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:\n\s+refused = _refused_input\(entry, inputs, first_frame=first_frame, last_frame=last_frame\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
 const forcedAt = routing.indexOf('if forced == "native":');
-const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs, first_frame=first_frame)");
+const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs, first_frame=first_frame, last_frame=last_frame)");
 check("a forced native route returns before that check, so the core gets the job as it is",
   forcedAt > 0 && refusedAt > forcedAt && /forced=True/.test(routing.slice(forcedAt, refusedAt)));
 const ltxRoutes = shipped.routes.filter((r) => /^ltx/.test(r.family));
@@ -299,12 +300,17 @@ check("the rack shows the first-frame note only for a start picture with no last
 check("the type declares the flag, and the gateway publishes it only when true",
   /first_frame\?: boolean;/.test(readSrc(path.join("frontend", "src", "types", "zethus.ts"))) &&
   /if self\.first_frame:\n\s+out\["first_frame"\] = True/.test(routing) &&
-  /hybrid_components=components,\n\s+first_frame=first_frame\)/.test(routing));
+  /if self\.last_frame:\n\s+out\["last_frame"\] = True/.test(routing) &&
+  /hybrid_components=components,\n\s+first_frame=first_frame, last_frame=last_frame\)/.test(routing));
 check("the flag is the stage's own decision, made once from the route entry and the core's advertisement",
-  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:/.test(routing) &&
-  /if not \(\(entry or \{\}\)\.get\("accepts"\) or \{\}\)\.get\("first_frame"\):/.test(routing));
+  /first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+last_frame, last_frame_why = last_frame_stage\(entry, core_capabilities, minimum\)\n\s+if inputs:/.test(routing) &&
+  /if not \(\(entry or \{\}\)\.get\("accepts"\) or \{\}\)\.get\(flag\):/.test(routing) &&
+  /return _picture_stage\(entry, core_capabilities, minimum, flag="first_frame", capability=FIRST_FRAME_CAPABILITY,/.test(routing) &&
+  /return _picture_stage\(entry, core_capabilities, minimum, flag="last_frame", capability=LAST_FRAME_CAPABILITY,/.test(routing));
 check("the shipped table lets exactly one entry hold a first frame: the NVIDIA cell's distilled route",
   show(shipped.routes.filter((r) => r.accepts && r.accepts.first_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
+check("... and exactly one entry hold a last frame: the same one (the AMD cell's routes and numerics are untouched)",
+  show(shipped.routes.filter((r) => r.accepts && r.accepts.last_frame).map((r) => [r.family, r.capability_cell])) === show([["ltx25_distilled", "linux+sm120+single"]]));
 
 check("the deck sends the frame unless the route would fail on it",
   /const imagesRefused = routeFailsOnImages\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\);/.test(deckForGuides) &&

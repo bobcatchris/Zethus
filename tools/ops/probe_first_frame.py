@@ -102,10 +102,10 @@ def section_core_source() -> None:
                      "first_frame_latent is the staged latent of image_start, which this job does not carry",
                      "denoising_strength is not defined by the text-to-video route"):
         check(f"the core's own words are in validate_two_stage_job: {sentence[:60]}", sentence in two)
-    check("the core takes a partial denoise only with a first frame (the strength it is held at), as the gateway mirrors",
-          "if (!first_frame && spec.denoising_strength != 0.0" in two)
-    check("the core still refuses the last frame, a mask, a base image and guide frames beside a first frame",
-          "(spec.image_start && !first_frame) || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty()" in two)
+    check("the core takes a partial denoise only with a first or a last frame (the strength they are held at), as the gateway mirrors",
+          "if (!first_frame && !last_frame && spec.denoising_strength != 0.0" in two)
+    check("the core still refuses a mask, a base image and guide frames, and a picture of a family that has no stage for it",
+          "(spec.image_start && !first_frame) || (spec.image_end && !last_frame) || spec.mask || spec.base_image || !spec.guide_frames.empty()" in two)
     shipped = json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))
     declared = {(e["family"], e.get("capability_cell")): bool((e.get("accepts") or {}).get("first_frame")) for e in shipped["routes"]}
     check("only the NVIDIA cell's distilled entry declares accepts.first_frame (the AMD cell's numerics and route are untouched)",
@@ -620,7 +620,7 @@ def section_worker_parity() -> None:
     run here (no torch, no card), so this holds the source of both sides to each other: what the worker's call hands the engine, what the engine does with it, and
     what the child does. A change on either side turns a line red before it turns a picture soft on the card."""
     import inspect
-    child = inspect.getsource(bridge._encode_first_frame_only)
+    child = inspect.getsource(bridge._encode_picture_only)       # the body both pictures' encodes share (the first frame's is the wrapper of it)
     source = read(ROOT / "backend/app/engine/engine_bridge.py")
     engine = read(ROOT / "backend/engine/models/ltx2/ltx2.py")
     distilled = read(ROOT / "backend/engine/models/ltx2/ltx_pipelines/distilled.py")
@@ -630,7 +630,7 @@ def section_worker_parity() -> None:
           "start = _image_tensor(image, width, height, frame=False)" in call and "image_start=start" in call)
     check("the child makes the same tensor with the same helper from the same decoded picture", "start = _image_tensor(picture, width, height, frame=False)" in child)
     check("the engine holds the first frame at latent index 0 with the job's strength, resampled by lanczos, and the child resamples by lanczos",
-          '(image_start, _to_latent_index(0, latent_stride), input_video_strength, "lanczos")' in engine and 'resample="lanczos"' in child)
+          '(image_start, _to_latent_index(0, latent_stride), input_video_strength, "lanczos")' in engine and 'resample = None if last else "lanczos"' in child)
     check("the engine conditions stage 1 at half the served size and stage 2 at the served size (stage 2 reusing the same entries), as the child encodes them",
           "width=width if skip_stage_2 else width // 2" in distilled and "images=images_stage2 if images_stage2 is not None else images" in distilled
           and '("stage_1", (height // 2, width // 2)), ("stage_2", (height, width))' in child)
@@ -639,7 +639,7 @@ def section_worker_parity() -> None:
     check("the child encodes under that same config (the streamed path a single frame takes when a temporal config exists), never with none",
           'tiling = _build_tiling_config(None, spec["fps"])' in child and "encode_video(tensor, encoder, tiling)" in child and "encode_video(tensor, encoder, None)" not in child)
     check("the picture goes to the encoder as bfloat16 on the card (a test's device is the only other choice), the engine loader's own arguments",
-          'dtype=torch.bfloat16, device=torch.device(device_name), resample="lanczos")' in child and 'device_name = str(request.get("device") or "cuda")' in child)
+          'dtype=torch.bfloat16, device=torch.device(device_name), resample=resample)' in child and 'device_name = str(request.get("device") or "cuda")' in child)
     # the loader's keywords: the engine's _load_component passes postprocess_sd (there is no `postprocess`); a keyword the vendored loader does not have is a TypeError
     # at the first line of the encode, on the card, after the queue wait, so the child's call is held to the loader's signature and to the engine's own arguments
     import ast

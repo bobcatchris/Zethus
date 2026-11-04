@@ -47,15 +47,19 @@ HYBRID_PRESTAGE_COMPONENTS = ("text_encoder",)
 HYBRID_POSTSTAGE_COMPONENTS = ("video_vae", "audio_vae")
 
 
-def stage2_tokens(width: int, height: int, frames: int) -> int:
+def stage2_tokens(width: int, height: int, frames: int, guides: int = 0) -> int:
     """The LTX 2.5 core's stage-2 token count for a clip (Z-251): one latent frame per 8 pixel frames
     plus the first, one latent cell per 32 pixels with each side rounded up to a multiple of 64
     (``ltx25_pipeline.cpp`` kTimeScale 8, kSpaceScale 32, round_up_64). 832x512 at 145 frames is 19 x 26 x 16 =
     7,904 tokens; at 241 frames 12,896. A route entry that names ``max_stage2_tokens`` sends a bigger clip
-    to the Python worker, with the number in the reason."""
+    to the Python worker, with the number in the reason.
+
+    ``guides`` is the number of pictures the core appends to the video stream as guides (the last frame, ``ltx.last_frame``): each one adds
+    one latent frame's tokens after the clip's own, in both stages, so the joint pass carries that many more. The first frame replaces a
+    frame of the clip and adds none."""
     def cells(pixels: int) -> int:
         return ((int(pixels) + 63) // 64 * 64) // 32
-    return ((int(frames) - 1) // 8 + 1) * cells(width) * cells(height)
+    return (((int(frames) - 1) // 8 + 1) + int(guides)) * cells(width) * cells(height)
 
 
 def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
@@ -194,20 +198,56 @@ def job_inputs(job: dict | None) -> dict | None:
 # (``ltx.first_frame``, claimed at its own state the way ``text.gemma4`` is). A route entry that declares ``"first_frame": true`` in its
 # ``accepts`` takes a job's first frame (``image_start``) when the connected core advertises it at the manifest's minimum state, or
 # whatever state it claims when the owner asks for it by name (``ZETHUS_FIRST_FRAME_CORE=1``): a judged stage is the default, an unjudged
-# one stays opt-in, as the core's own Gemma 4 text stage does (``engine_bridge.core_text_wanted``). The last frame, a mask, a base image
+# one stays opt-in, as the core's own Gemma 4 text stage does (``engine_bridge.core_text_wanted``). A mask, a base image
 # and guide frames are still not defined, so a job that carries one runs on the worker with the reason.
 FIRST_FRAME_CAPABILITY = "ltx.first_frame"
+# The last frame is a stage of its own (``ltx.last_frame``), judged and claimed apart from the first: the core does not replace a frame of the clip with
+# it but appends it to the video stream as a guide (one more latent frame of tokens, after the clip's own, in both stages). A route entry that declares
+# ``"last_frame": true`` takes a job's last frame (``image_end``) on the same terms as the first frame above, with ``ZETHUS_LAST_FRAME_CORE`` as the
+# owner's word and the same default: a judged stage is taken, an unjudged one stays opt-in.
+LAST_FRAME_CAPABILITY = "ltx.last_frame"
 
 
-def first_frame_core_setting() -> str | None:
-    """The owner's word in ``ZETHUS_FIRST_FRAME_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says
-    nothing and the core's own claim decides (see :func:`first_frame_stage`)."""
-    raw = os.environ.get("ZETHUS_FIRST_FRAME_CORE", "").strip().lower()
+def _core_setting(variable: str) -> str | None:
+    """The owner's word in an environment variable that opts a core stage in or out: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off),
+    or None when it says nothing and the core's own claim decides."""
+    raw = os.environ.get(variable, "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
         return "on"
     if raw in ("0", "false", "no", "off"):
         return "off"
     return None
+
+
+def first_frame_core_setting() -> str | None:
+    """The owner's word in ``ZETHUS_FIRST_FRAME_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says
+    nothing and the core's own claim decides (see :func:`first_frame_stage`)."""
+    return _core_setting("ZETHUS_FIRST_FRAME_CORE")
+
+
+def last_frame_core_setting() -> str | None:
+    """The owner's word in ``ZETHUS_LAST_FRAME_CORE``, read as :func:`first_frame_core_setting` reads its own (see :func:`last_frame_stage`)."""
+    return _core_setting("ZETHUS_LAST_FRAME_CORE")
+
+
+def _picture_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None, *, flag: str, capability: str,
+                   setting: str | None, variable: str, plural: str) -> tuple[bool, str]:
+    """The decision both picture stages share: ``(taken, why not)`` for the stage a route entry declares as ``accepts.<flag>``."""
+    if not ((entry or {}).get("accepts") or {}).get(flag):
+        return False, ""
+    if setting == "off":
+        return False, f"{variable}=0 keeps {plural} on the worker"
+    state = (core_capabilities or {}).get(capability)
+    if not state:
+        return False, f"the connected core does not advertise {capability}"
+    if setting == "on":
+        return True, ""
+    if minimum is None:
+        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
+        return True, ""
+    return False, (f"the connected core's {capability} is {state}, below the required {minimum}; "
+                   f"{variable}=1 takes it anyway")
 
 
 def first_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
@@ -217,40 +257,37 @@ def first_frame_stage(entry: dict | None, core_capabilities: dict | None, minimu
     Needs all of: the entry declares ``accepts.first_frame``; ``ZETHUS_FIRST_FRAME_CORE`` is not ``0``; the connected core advertises
     ``ltx.first_frame``; and the state it advertises reaches ``minimum`` (the manifest's own when none is given) unless the owner asked for
     the stage by name (``ZETHUS_FIRST_FRAME_CORE=1``)."""
-    if not ((entry or {}).get("accepts") or {}).get("first_frame"):
-        return False, ""
-    setting = first_frame_core_setting()
-    if setting == "off":
-        return False, "ZETHUS_FIRST_FRAME_CORE=0 keeps first frames on the worker"
-    state = (core_capabilities or {}).get(FIRST_FRAME_CAPABILITY)
-    if not state:
-        return False, f"the connected core does not advertise {FIRST_FRAME_CAPABILITY}"
-    if setting == "on":
-        return True, ""
-    if minimum is None:
-        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
-    if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
-        return True, ""
-    return False, (f"the connected core's {FIRST_FRAME_CAPABILITY} is {state}, below the required {minimum}; "
-                   "ZETHUS_FIRST_FRAME_CORE=1 takes it anyway")
+    return _picture_stage(entry, core_capabilities, minimum, flag="first_frame", capability=FIRST_FRAME_CAPABILITY,
+                          setting=first_frame_core_setting(), variable="ZETHUS_FIRST_FRAME_CORE", plural="first frames")
 
 
-def _refused_input(entry: dict, inputs: dict, first_frame: bool = False) -> tuple[str, str, str] | None:
+def last_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
+    """``(taken, why not)``: whether this route takes a job's last frame through the core's staged-latent stage, on the terms of
+    :func:`first_frame_stage` with the entry's ``accepts.last_frame``, the core's ``ltx.last_frame`` and the owner's ``ZETHUS_LAST_FRAME_CORE``."""
+    return _picture_stage(entry, core_capabilities, minimum, flag="last_frame", capability=LAST_FRAME_CAPABILITY,
+                          setting=last_frame_core_setting(), variable="ZETHUS_LAST_FRAME_CORE", plural="last frames")
+
+
+def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_frame: bool = False) -> tuple[str, str, str] | None:
     """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
 
     An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker.
     ``first_frame`` is :func:`first_frame_stage`'s answer: the route takes ``image_start`` through the core's staged-latent stage, and (as the core
-    does) a partial ``denoising_strength`` is then the strength the picture is held at, not a start from an input clip."""
+    does) a partial ``denoising_strength`` is then the strength the picture is held at, not a start from an input clip. ``last_frame`` is
+    :func:`last_frame_stage`'s, for ``image_end``, and the partial strength is then also the strength the guide is held at."""
     accepts = entry.get("accepts") or {}
     kind = accepts.get("kind")
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
     adapters = bool(accepts.get("adapters"))
     staged_frames = kind == "h3_staged"
     held_first_frame = bool(first_frame and inputs.get("image_start") and not staged_frames)
+    held_last_frame = bool(last_frame and inputs.get("image_end") and not staged_frames)
     for name in order:
         if name in ("image_start", "image_end") and staged_frames:
             continue
         if name == "image_start" and held_first_frame:
+            continue
+        if name == "image_end" and held_last_frame:
             continue
         if name == "loras" and adapters:
             continue
@@ -267,7 +304,7 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False) -> tupl
                 core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")
                 return name, f"a cfg of {value:g}", core
         elif name == "denoising_strength":
-            if held_first_frame:
+            if held_first_frame or held_last_frame:
                 continue
             if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                 core = ("denoising_strength is not defined by this route" if staged_frames
@@ -335,6 +372,8 @@ class RouteDecision:
     # the core holds this family's first frame itself on this route (first_frame_stage): a request's start picture does not move the job to the worker. The
     # page reads it to say so; it is published only when true, so a route that does not take the stage reads exactly as it always did.
     first_frame: bool = False
+    # the same for the last frame (last_frame_stage): the core guides the clip with it, and the request's end picture does not move the job to the worker
+    last_frame: bool = False
 
     def as_dict(self) -> dict:
         out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
@@ -354,6 +393,8 @@ class RouteDecision:
             out["hybrid_components"] = list(self.hybrid_components)
         if self.first_frame:
             out["first_frame"] = True
+        if self.last_frame:
+            out["last_frame"] = True
         return out
 
 
@@ -640,22 +681,28 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                        f"{minimum}; the supervised Python worker runs it")
         return base
     first_frame, first_frame_why = first_frame_stage(entry, core_capabilities, minimum)
+    last_frame, last_frame_why = last_frame_stage(entry, core_capabilities, minimum)
     if inputs:
-        refused = _refused_input(entry, inputs, first_frame=first_frame)
+        refused = _refused_input(entry, inputs, first_frame=first_frame, last_frame=last_frame)
         if refused is not None:
             name, carries, core_says = refused
-            hint = f"; {first_frame_why}" if first_frame_why and name == "image_start" else ""
+            why_not = {"image_start": first_frame_why, "image_end": last_frame_why}.get(name)
+            hint = f"; {why_not}" if why_not else ""
             base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
                            f"(the core would refuse it: {core_says}{hint}); the supervised Python worker runs it")
             return base
+    # the last frame the core guides the clip with adds one latent frame to the stream (stage2_tokens' ``guides``): the ceiling and the memory curve are
+    # read at the length the core will actually run, not at the clip's own
+    guides = 1 if (last_frame and inputs and inputs.get("image_end")) else 0
+    with_guides = " and a last frame (one more latent frame in the stream)" if guides else ""
     cap = entry.get("max_stage2_tokens")
     if cap is not None and shape:
         try:
-            tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"])
+            tokens = stage2_tokens(shape["width"], shape["height"], shape["frames"], guides)
         except (KeyError, TypeError, ValueError):
             tokens = None
         if tokens is not None and tokens > int(cap):
-            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
+            base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is "
                            f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
                            f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
                            "the supervised Python worker runs it")
@@ -675,7 +722,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     memory_model = entry.get("memory_model")
     if memory_model and shape:
         cap_mb = card_cap_mb(hardware)
-        measure = {"h3_tokens": h3_tokens, "stage2_tokens": stage2_tokens}.get(str(memory_model.get("tokens")))
+        measure = {"h3_tokens": h3_tokens,
+                   "stage2_tokens": lambda width, height, frames: stage2_tokens(width, height, frames, guides)}.get(str(memory_model.get("tokens")))
         if cap_mb is not None and measure is not None:
             try:
                 count = measure(shape["width"], shape["height"], shape["frames"])
@@ -684,7 +732,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
             need = core_peak_mb(memory_model, count) if count is not None else None
             if need is not None and need > cap_mb:
                 margin = float(memory_model.get("margin") or 1.0)
-                base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is {count:,} tokens, which the core "
+                base.reason = (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is {count:,} tokens, which the core "
                                f"is expected to hold {need:,.0f} MB for (its measured peaks, {(margin - 1.0) * 100:.0f} % margin), over this "
                                f"card's {cap_mb:,.0f} MB cap; the supervised Python worker, which streams its weights, runs it")
                 return base
@@ -709,7 +757,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path, hybrid_components=components,
-                         first_frame=first_frame)
+                         first_frame=first_frame, last_frame=last_frame)
 
 
 # The core may spell a family with the hyphen form until its canonical alias

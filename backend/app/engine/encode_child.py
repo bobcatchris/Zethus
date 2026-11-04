@@ -11,7 +11,8 @@ its committed segments die with that process, and the parent reads the result ba
 
 The same child also encodes the start picture of an LTX job (``"kind": "first_frame"``): the family's video VAE encoder alone, at the two stage sizes, so the
 core can hold the clip's first frame at the picture (the capability ``ltx.first_frame``). It is the same spawn, the same spill judgement and the same named
-failures, with the sentences saying "first-frame encode" where the text encode's say "cold text encode".
+failures, with the sentences saying "first-frame encode" where the text encode's say "cold text encode". The end picture is the same encode with the engine's
+guide recipe (``"kind": "last_frame"``, capability ``ltx.last_frame``): "last-frame encode".
 
 This module holds **both sides** and imports no torch at module scope, so the spawn contract can be
 probed on the CPU with fake children:
@@ -49,6 +50,8 @@ DEFAULT_WHAT = "cold text encode"        # what a child is doing, in the sentenc
 DEFAULT_SOURCE = "text-encode child"     # the spill block's source
 FIRST_FRAME_WHAT = "first-frame encode"
 FIRST_FRAME_SOURCE = "first-frame encode child"
+LAST_FRAME_WHAT = "last-frame encode"
+LAST_FRAME_SOURCE = "last-frame encode child"
 KILL_GRACE_S = 5.0               # terminate, wait this long, then kill
 SAMPLE_INTERVAL_S = 1.0
 
@@ -485,16 +488,20 @@ def child_main(argv: list[str]) -> int:
     kind = request.get("kind") or "text"
     if kind == "first_frame":
         sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE, what=FIRST_FRAME_WHAT, source=FIRST_FRAME_SOURCE)
+    elif kind == "last_frame":
+        sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE, what=LAST_FRAME_WHAT, source=LAST_FRAME_SOURCE)
     elif kind == "text":
         sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
     else:
-        print(f"the child has no encode of kind {kind!r} (text, first_frame)", file=sys.stderr)
+        print(f"the child has no encode of kind {kind!r} (text, first_frame, last_frame)", file=sys.stderr)
         return 2
     sampler.start()
     started = time.perf_counter()
     try:
         if kind == "first_frame":
             staged = engine_bridge._encode_first_frame_only(request, lambda message: print(message, flush=True))
+        elif kind == "last_frame":
+            staged = engine_bridge._encode_last_frame_only(request, lambda message: print(message, flush=True))
         else:
             staged = engine_bridge._encode_text_only(
                 request["family"], request.get("prompt") or "", request.get("negative") or "",
