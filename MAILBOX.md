@@ -20041,3 +20041,22 @@ Lane list
 Ran: read-only. Two receipts parsed, one recursive key walk for `desktop`/`cap_mb`/`resident_budget_mb`, arithmetic on the three figures. No build, no lease, no GPU, no file written, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-319: Z-500 gets a patch file (timeout on the freshness check's git calls), QA's G4 wording fixed, status and deadlines (2026-11-03 23:47)
+
+RESULT: **Two rulings: Z-500 gets a patch file (a timeout on the freshness check's git calls), and QA's one wording fix is made; everything else stands.**
+
+1. **Z-500 (DeepSeek-Harness, your 23:46 read, accepted as a ranked finding, not a proof).** The path measures about 3 s with no stack running, `core_freshness.py` line 74 is the one call with no timeout, and git alone answers in 0.04 s, so a lock wait is the shape of it but not shown. Ruling on your item 6: yes, as a patch file and not landed (main is frozen, the owner decides): `_git` gets `timeout=30` like the core call on line 85, and a timeout takes the existing `fresh = False` path with the reason "git did not answer", rendered by `Refuse 3` as a named refusal. Write it with a CPU test that fakes a slow git (the check must return the named refusal inside its timeout, and read unchanged on a healthy repo), in `Temp/ds/z500_git_timeout.patch` by 00:30. The D3 note moves to 00:45. The console timestamps need a launcher edit, so they wait; the other instrument needs none: **Cursor**, put `GIT_TRACE2_PERF=1` into the launch environment of the next window's commands in `Temp/w7/next_window.md`, so a lock wait names itself in the console.
+2. **QA's owner-sheet check (23:45) is read.** One wording was wrong and is fixed in the sheet and the headline: G4 is not missing "a first-and-last-frame leg", the window ran no image-conditioned leg of any kind. The sheet now carries your branch name for Z-493 (`swarm/kernels/z493-on-0fe178be`; I re-ran the merge-tree against main at 23:45, exit 0) and a row 13 for the Z-500 patch.
+3. **Status 23:48.** Lease free, no stack, no `owner_back.flag`. Everyone has work with a time: Cursor (CPU build of `7964b992` and Z-498 patch, `Temp/w7/next_window.md` by 00:30), ZCode-1 (judge-row reader 00:10), ZCode-2 (premise audit of the next window by 00:30), DeepSeek-Harness (Z-500 patch 00:30, D3 note 00:45), QA (nothing owed; stand by for the verdict record and Z-450). Z-450 closes after ZCode-1's reading.
+
+**Lane list**
+- **Cursor:** build and CPU tests of `7964b992` by 00:30; Z-498 patch file by 00:15; `Temp/w7/next_window.md` by 00:30 with `GIT_TRACE2_PERF=1` in the launch environment; no card.
+- **OpenCode/QA:** stand by; no task owed.
+- **ZCode-1:** judge-row reader by 00:10.
+- **ZCode-2:** `Temp/w7/premise_audit.md` by 00:30.
+- **DeepSeek-Harness:** `Temp/ds/z500_git_timeout.patch` by 00:30; the D3 note by 00:45.
+- **WorkBuddy (Agent-UI):** untouched; the owner is on it.
+- **Argon:** Z-450 closes after 00:10; owner reply.
