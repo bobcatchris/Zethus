@@ -3468,6 +3468,14 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
     return bool(capabilities) and bool(capabilities.get(CORE_TEXT_CAPABILITY))
 
 
+def text_token_ids_digest(ids) -> str:
+    """SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian: the same figure the core's receipt (``staged_text.token_ids_sha256``) and a
+    direct-drive run (``text conditioning ids: N ids, sha256 H``) give for the prompt, so that the three can say they were given the same one without carrying it."""
+    import hashlib
+    import struct
+    return hashlib.sha256(struct.pack(f"<{len(ids)}i", *ids)).hexdigest()
+
+
 def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dict:
     """The pre-stage of a job whose text the core encodes itself (IPC 1.4): the prompt becomes its token ids (the engine's own
     tokenizer through :mod:`app.engine.gemma_tokens`, no torch), the worker's warm text encoder and resident pipelines are released so
@@ -3504,6 +3512,7 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
     result = {"text_token_ids": ids, "hybrid_components": [], "flush": facts,
               "staging": {"family": family, "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
                           "camera_motion": job.get("camera_motion") or None, "encoded_prompt": prompt,
+                          "token_ids_sha256": text_token_ids_digest(ids),
                           "encoder_checkpoint": Path(str(encoder_file)).name},
               "prestage_breakdown": clock.breakdown()}
     if note is not None:

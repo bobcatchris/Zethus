@@ -470,6 +470,50 @@ Result<StagedText> staged_text_from_states(std::span<const float> states, std::u
   return out;
 }
 
+Result<EncodedText> encode_text_from_ids(host::Context& context, const std::filesystem::path& encoder_file, std::span<const std::int32_t> ids,
+                                         const std::function<bool()>& cancelled, bool keep_states) {
+  const auto begun = Clock::now();
+  const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+  if (ids.empty()) return make_error(Errc::InvalidArgument, "the text stage was given no token ids");
+
+  Result<SafetensorsFile> file = SafetensorsFile::open(encoder_file);
+  if (!file) return std::move(file).take_error();
+  Result<GemmaDims> dims = read_gemma_dims(*file);
+  if (!dims) return std::move(dims).take_error();
+  CheckpointGemmaSource source(*file);
+  Result<Ltx25Gemma> encoder = Ltx25Gemma::create(context, *dims, DType::BF16, source);
+  if (!encoder) return std::move(encoder).take_error();
+  const double made = since(begun);
+
+  GemmaInputs inputs;
+  inputs.ids = ids;
+  inputs.window = kGemmaMaxTokens;
+  inputs.cancelled = cancelled;
+  Result<GemmaResult> ran = encoder->run(inputs);
+  Status given_back = encoder->release();  // on every way out: the transformer after this finds the device as it was
+  if (!ran) return std::move(ran).take_error();
+  if (!given_back.ok()) return std::move(given_back).take_error();
+
+  Result<StagedText> staged = staged_text_from_states(ran->states, ran->tokens);
+  if (!staged) return std::move(staged).take_error();
+  EncodedText out;
+  out.staged = std::move(staged).value();
+  out.run = std::move(ran).value();
+  if (!keep_states) {
+    out.run.states.clear();
+    out.run.states.shrink_to_fit();  // a full prompt's states are 0.8 GB; the staged form holds them now
+  }
+  out.made_seconds = made;
+  out.seconds = since(begun);
+  return out;
+}
+
+std::string text_token_ids_digest(std::span<const std::int32_t> ids) {
+  Sha256 hash;
+  for (const std::int32_t id : ids) hash.update_u32_le(static_cast<std::uint32_t>(id));
+  return digest_hex(hash.finish());
+}
+
 // ------------------------------------------------------------------------------------ the size a job decodes
 
 VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::uint32_t frames) {

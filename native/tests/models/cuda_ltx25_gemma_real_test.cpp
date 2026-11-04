@@ -121,24 +121,11 @@ Distance distance(const float* got, const float* want, std::size_t count) {
   return d;
 }
 
-// One run of the core's text stage, as encode_core_text does it, on a fresh encoder; the encoder's memory is given back before this returns.
-zethus::ltx25::GemmaResult encode(zethus::host::Context& ctx, const std::filesystem::path& checkpoint, const std::vector<std::int32_t>& ids, double* made_seconds) {
-  const auto begun = Clock::now();
-  zethus::Result<zethus::SafetensorsFile> file = zethus::SafetensorsFile::open(checkpoint);
-  ZT_REQUIRE_OK(file);
-  zethus::Result<zethus::ltx25::GemmaDims> dims = zethus::ltx25::read_gemma_dims(file.value());
-  ZT_REQUIRE_OK(dims);
-  zethus::ltx25::CheckpointGemmaSource source(file.value());
-  zethus::Result<zethus::ltx25::Ltx25Gemma> encoder = zethus::ltx25::Ltx25Gemma::create(ctx, dims.value(), DType::BF16, source);
-  ZT_REQUIRE_OK(encoder);
-  if (made_seconds != nullptr) *made_seconds = seconds_since(begun);
-  zethus::ltx25::GemmaInputs in;
-  in.ids = ids;
-  in.window = zethus::ltx25::kGemmaMaxTokens;
-  zethus::Result<zethus::ltx25::GemmaResult> out = encoder.value().run(in);
+// One run of the core's text stage on a fresh encoder: ltx25::encode_text_from_ids, the call the job engine itself makes (ipc_engine.cpp), with the
+// encoder's own states kept for the per-state comparison below. The encoder's memory is given back before it returns.
+zethus::ltx25::EncodedText encode(zethus::host::Context& ctx, const std::filesystem::path& checkpoint, const std::vector<std::int32_t>& ids) {
+  zethus::Result<zethus::ltx25::EncodedText> out = zethus::ltx25::encode_text_from_ids(ctx, checkpoint, ids, {}, true);
   ZT_REQUIRE_OK(out);
-  zethus::Status given_back = encoder.value().release();
-  ZT_REQUIRE_OK(given_back);
   return std::move(out).value();
 }
 
@@ -156,32 +143,35 @@ ZT_TEST(cuda_ltx25_gemma_real, the_real_encoder_runs_a_real_prompt_repeatably_an
   zethus::host::Context ctx = cuda_context();
 
   std::printf("LTX 2.5 Gemma 4 encoder, bfloat16, real checkpoint %s, %zu prompt tokens\n", zethus::path_to_utf8(checkpoint).c_str(), ids.size());
-  double made = 0.0;
   const auto first_began = Clock::now();
-  const zethus::ltx25::GemmaResult first = encode(ctx, checkpoint, ids, &made);
+  const zethus::ltx25::EncodedText first = encode(ctx, checkpoint, ids);
   const double first_total = seconds_since(first_began);
   std::printf("  first run (cold file, fresh encoder): %.3f s whole | made %.3f s | layers: read and uploaded %.3f s, run %.3f s | the run itself %.3f s\n", first_total,
-              made, first.layer_load_seconds, first.layer_run_seconds, first.seconds);
+              first.made_seconds, first.run.layer_load_seconds, first.run.layer_run_seconds, first.run.seconds);
   const auto second_began = Clock::now();
-  const zethus::ltx25::GemmaResult second = encode(ctx, checkpoint, ids, &made);
+  const zethus::ltx25::EncodedText second = encode(ctx, checkpoint, ids);
   const double second_total = seconds_since(second_began);
   std::printf("  second run (warm file, fresh encoder): %.3f s whole | made %.3f s | layers: read and uploaded %.3f s, run %.3f s | the run itself %.3f s\n",
-              second_total, made, second.layer_load_seconds, second.layer_run_seconds, second.seconds);
+              second_total, second.made_seconds, second.run.layer_load_seconds, second.run.layer_run_seconds, second.run.seconds);
+  std::printf("  token ids: %zu, sha256 %s\n", ids.size(), zethus::ltx25::text_token_ids_digest(ids).c_str());
 
   const std::size_t expected = static_cast<std::size_t>(ids.size()) * zethus::ltx25::kTextSourceDim * zethus::ltx25::kTextLayers;
-  ZT_CHECK_EQ(first.tokens, static_cast<std::uint32_t>(ids.size()));
-  ZT_REQUIRE_EQ(first.states.size(), expected);
+  ZT_CHECK_EQ(first.run.tokens, static_cast<std::uint32_t>(ids.size()));
+  ZT_REQUIRE_EQ(first.run.states.size(), expected);
   std::size_t not_finite = 0;
-  for (const float v : first.states) {
+  for (const float v : first.run.states) {
     if (!std::isfinite(v)) ++not_finite;
   }
   ZT_CHECK_EQ(not_finite, std::size_t{0});
-  ZT_CHECK(same_bits(first.states, second.states));  // the same bits on a second encoder: nothing depends on what ran before
+  ZT_CHECK(same_bits(first.run.states, second.run.states));  // the same bits on a second encoder: nothing depends on what ran before
 
-  // the canonical form the transformer's text head reads
-  zethus::Result<zethus::ltx25::StagedText> mine = zethus::ltx25::staged_text_from_states(first.states, first.tokens);
-  ZT_REQUIRE_OK(mine);
-  std::printf("  staged form: %u fixed rows, %u real, abs_max %.3f\n", mine.value().tokens, mine.value().real_tokens, static_cast<double>(mine.value().abs_max));
+  // the canonical form the transformer's text head reads: the call's own, and the same bits from the states it kept
+  zethus::Result<zethus::ltx25::StagedText> made = zethus::ltx25::staged_text_from_states(first.run.states, first.run.tokens);
+  ZT_REQUIRE_OK(made);
+  ZT_CHECK(same_bits(first.staged.hidden, made.value().hidden) && first.staged.mask == made.value().mask && first.staged.real_tokens == made.value().real_tokens);
+  ZT_CHECK(first.staged.hidden == second.staged.hidden && first.staged.mask == second.staged.mask);
+  const zethus::ltx25::StagedText& mine_ref = first.staged;
+  std::printf("  staged form: %u fixed rows, %u real, abs_max %.3f\n", mine_ref.tokens, mine_ref.real_tokens, static_cast<double>(mine_ref.abs_max));
 
   if (states_path == nullptr || *states_path == '\0') {
     std::printf("  (ZETHUS_TEST_GEMMA_STATES is not set: no comparison with the engine's states)\n");
@@ -189,21 +179,21 @@ ZT_TEST(cuda_ltx25_gemma_real, the_real_encoder_runs_a_real_prompt_repeatably_an
   }
   zethus::Result<zethus::ltx25::StagedText> reference = zethus::ltx25::read_staged_text(states_path);
   ZT_REQUIRE_OK(reference);
-  ZT_CHECK_EQ(reference.value().real_tokens, mine.value().real_tokens);
-  ZT_REQUIRE_EQ(reference.value().hidden.size(), mine.value().hidden.size());
-  ZT_CHECK(reference.value().mask == mine.value().mask);
+  ZT_CHECK_EQ(reference.value().real_tokens, mine_ref.real_tokens);
+  ZT_REQUIRE_EQ(reference.value().hidden.size(), mine_ref.hidden.size());
+  ZT_CHECK(reference.value().mask == mine_ref.mask);
 
-  const std::uint32_t hidden = zethus::ltx25::kTextSourceDim, layers = zethus::ltx25::kTextLayers, fixed = mine.value().tokens;
-  const std::size_t first_row = static_cast<std::size_t>(fixed - mine.value().real_tokens);
-  const float* got = mine.value().hidden.data() + first_row * hidden * layers;
+  const std::uint32_t hidden = zethus::ltx25::kTextSourceDim, layers = zethus::ltx25::kTextLayers, fixed = mine_ref.tokens;
+  const std::size_t first_row = static_cast<std::size_t>(fixed - mine_ref.real_tokens);
+  const float* got = mine_ref.hidden.data() + first_row * hidden * layers;
   const float* want = reference.value().hidden.data() + first_row * hidden * layers;
-  const std::size_t real_values = static_cast<std::size_t>(mine.value().real_tokens) * hidden * layers;
+  const std::size_t real_values = static_cast<std::size_t>(mine_ref.real_tokens) * hidden * layers;
 
   // the padding rows are zero in both
   const std::size_t pad_values = first_row * hidden * layers;
   std::size_t pad_nonzero = 0;
   for (std::size_t i = 0; i < pad_values; ++i) {
-    if (mine.value().hidden[i] != 0.0F || reference.value().hidden[i] != 0.0F) ++pad_nonzero;
+    if (mine_ref.hidden[i] != 0.0F || reference.value().hidden[i] != 0.0F) ++pad_nonzero;
   }
   ZT_CHECK_EQ(pad_nonzero, std::size_t{0});
 
@@ -215,7 +205,7 @@ ZT_TEST(cuda_ltx25_gemma_real, the_real_encoder_runs_a_real_prompt_repeatably_an
   // per state (the layer index is the fastest axis): the 49 hidden states of the prompt's rows
   double worst = 0.0;
   std::uint32_t worst_state = 0;
-  std::vector<float> a(static_cast<std::size_t>(mine.value().real_tokens) * hidden), b(a.size());
+  std::vector<float> a(static_cast<std::size_t>(mine_ref.real_tokens) * hidden), b(a.size());
   for (std::uint32_t s = 0; s < layers; ++s) {
     for (std::size_t i = 0; i < a.size(); ++i) {
       a[i] = got[i * layers + s];

@@ -38,6 +38,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_adapters.hpp"
 #include "zethus/core/ltx25_audio_vae.hpp"
+#include "zethus/core/ltx25_gemma.hpp"
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_joint_sampler.hpp"
 #include "zethus/core/ltx25_text.hpp"
@@ -128,6 +129,26 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
 Result<StagedText> staged_text_from_states(std::span<const float> states, std::uint32_t tokens, std::uint32_t source_dim = kTextSourceDim,
                                            std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
                                            std::uint32_t padded_tokens = kTextFixedTokens);
+
+// The text stage of a job the core encodes itself (IPC 1.4), as one call: the Gemma 4 encoder of `encoder_file` (the family's text_encoder
+// component) is opened and made on `context` in bfloat16, run over the prompt's token ids (<bos> and the prompt's tokens, 1 to kGemmaMaxTokens of
+// them), and its 49 states are put in the staged form. The encoder's device memory is given back before this returns, on every way out, so the
+// transformer that follows finds the device as it was. `cancelled` is asked between layers (a true ends the call with Errc::Cancelled). This is the
+// function the core's job engine runs, the real-checkpoint test judges and the direct-drive harness conditions its references on: one code path.
+// `keep_states` keeps the encoder's own [tokens, hidden, states] floats in `run` (a test reads them per state); otherwise they are dropped as soon
+// as the staged form holds them (a full prompt's are 0.8 GB).
+struct EncodedText {
+  StagedText staged;
+  GemmaResult run;             // the encoder's timings and, with keep_states, its states; the stages list is empty
+  double made_seconds{0.0};    // opening the checkpoint and making the encoder
+  double seconds{0.0};         // the whole call
+};
+Result<EncodedText> encode_text_from_ids(host::Context& context, const std::filesystem::path& encoder_file, std::span<const std::int32_t> ids,
+                                         const std::function<bool()>& cancelled = {}, bool keep_states = false);
+
+// SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian, so that a gateway's receipt, the core's and a direct-drive run's
+// can say they were given the same prompt without carrying it.
+std::string text_token_ids_digest(std::span<const std::int32_t> ids);
 
 // The token positions of one stage, as the engine's patchifiers form them (patch size 1):
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,

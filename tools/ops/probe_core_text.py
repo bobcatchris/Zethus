@@ -201,6 +201,12 @@ def section_prestage() -> None:
               and out["staging"]["family"] == "ltx25_distilled", str(out["staging"]))
         check("it announces itself through the job's model_load events", any(e.get("event") == "model_load" and "core text" in str(e.get("phase")) for e in events), str(events)[:200])
 
+        # the digest the receipts name the prompt by: pinned here and in the C++ tests (ltx25_pipeline_test) to the same bytes' SHA-256
+        check("text_token_ids_digest is the SHA-256 of the ids as int32 little endian (the figure the core and the direct drive give)",
+              bridge.text_token_ids_digest([2, 1000, 258884, 7]) == "1556bf4235e5dc358918e343bbe42758579fce260cb310f6bddf2874d60e3f01"
+              and bridge.text_token_ids_digest([2]) == "26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece")
+        check("...and the receipt's staging block carries it", out["staging"]["token_ids_sha256"] == bridge.text_token_ids_digest([2, 11, 12]), str(out["staging"]))
+
         # a camera move chosen in the Studio is conditioning that the worker's encoder reads out of the prompt: the ids are made from the same words
         encoder_path = "S:/ckpts/encoders/gemma4/enc.safetensors"
         calls.clear()

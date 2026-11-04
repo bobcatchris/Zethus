@@ -22,6 +22,10 @@
 //   ZETHUS_TEST_LTX_TEXT                        (default: the synthetic states below) a staged-text safetensors file as the gateway's hybrid
 //                                               pre-stage writes it (hidden_states [tokens, 3840, 49] f32 + attention_mask), i.e. the
 //                                               engine's own Gemma encoder's states for a real prompt; the determinism gate still applies
+//   ZETHUS_TEST_LTX_GEMMA_IDS                   (default: unset) the prompt's token ids, comma separated (<bos> and the prompt's tokens, as gemma_tokens.py
+//                                               makes them): the conditioning is then the CORE's own Gemma 4 encode of them (ltx25::encode_text_from_ids, the
+//                                               call the job engine makes for a job that carries text_token_ids), before the runner is made. It wins over
+//                                               ZETHUS_TEST_LTX_TEXT. The run prints "text conditioning ids: N ids, sha256 H" where the staged file's line would be.
 //   ZETHUS_TEST_LTX_SEED                        (default 1234)
 //   ZETHUS_TEST_LTX_KEEP / _NAME                (default: nothing kept) a directory, and a file stem, the clip of the last run is copied to
 // Skipped without the checkpoint files, the CUDA plugin, or the lease-gated runner.
@@ -34,6 +38,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -113,6 +118,42 @@ std::filesystem::path staged_text_file() {
        {"attention_mask", "I64", {tokens}, mask_bytes}});
 }
 
+// ZETHUS_TEST_LTX_GEMMA_IDS: the prompt's token ids, when the conditioning is to be the core's own encode of them.
+std::optional<std::vector<std::int32_t>> gemma_ids_from_environment() {
+  const char* text = std::getenv("ZETHUS_TEST_LTX_GEMMA_IDS");
+  if (text == nullptr || *text == '\0') return std::nullopt;
+  std::vector<std::int32_t> ids;
+  const char* p = text;
+  while (*p != '\0') {
+    char* end = nullptr;
+    const long value = std::strtol(p, &end, 10);
+    if (end == p) zt::fatal(__FILE__, __LINE__, std::string("ZETHUS_TEST_LTX_GEMMA_IDS is not a list of integers near '") + p + "'");
+    ids.push_back(static_cast<std::int32_t>(value));
+    p = end;
+    while (*p == ',' || *p == ' ') ++p;
+  }
+  if (ids.empty() || ids.size() > kGemmaMaxTokens) zt::fatal(__FILE__, __LINE__, "ZETHUS_TEST_LTX_GEMMA_IDS holds no ids or more than the encoder's window");
+  return ids;
+}
+
+// The core's own text stage over `ids` with the family's text_encoder component (a skip when the checkpoint is not there).
+Result<StagedText> gemma_conditioning(host::Context& ctx, const std::vector<std::int32_t>& ids) {
+  std::filesystem::path encoder;
+  for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+    if (f.id != "text_encoder") continue;
+    const auto found = models::locate_checkpoint(ckpts_root(), f.path);
+    if (!found) ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(ckpts_root()) + " (set ZETHUS_CKPTS_DIR)");
+    encoder = *found;
+  }
+  if (encoder.empty()) zt::fatal(__FILE__, __LINE__, "the family has no component 'text_encoder'");
+  Result<EncodedText> encoded = encode_text_from_ids(ctx, encoder, ids);
+  if (!encoded) return std::move(encoded).take_error();
+  std::printf("  text conditioning: the core's own Gemma 4 encode of %zu token ids (%.2f s: made %.2f, layers read and uploaded %.2f, run %.2f)\n", ids.size(),
+              encoded->seconds, encoded->made_seconds, encoded->run.layer_load_seconds, encoded->run.layer_run_seconds);
+  std::printf("  text conditioning ids: %zu ids, sha256 %s\n", ids.size(), text_token_ids_digest(ids).c_str());
+  return std::move(encoded->staged);
+}
+
 std::vector<float> as_floats(const std::vector<double>& in) {
   std::vector<float> out;
   out.reserve(in.size());
@@ -154,14 +195,18 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
               info.value().architecture.c_str(), static_cast<double>(info.value().total_memory_bytes) / (1 << 20),
               static_cast<double>(info.value().free_memory_bytes) / (1 << 20));
 
-  const std::filesystem::path text_path = staged_text_file();
-  {
+  const std::optional<std::vector<std::int32_t>> gemma_ids = gemma_ids_from_environment();
+  Result<StagedText> text = Error{};
+  if (gemma_ids) {
+    text = gemma_conditioning(*ctx, *gemma_ids);
+  } else {
+    const std::filesystem::path text_path = staged_text_file();
     std::uint64_t text_bytes = 0;
     std::string text_sha;
     ZT_REQUIRE(file_digest(text_path, text_bytes, text_sha));
     std::printf("  text conditioning file: %llu bytes, sha256 %s\n", static_cast<unsigned long long>(text_bytes), text_sha.c_str());
+    text = read_staged_text(text_path);
   }
-  const Result<StagedText> text = read_staged_text(text_path);
   ZT_REQUIRE_OK(text);
 
   const auto load_began = std::chrono::steady_clock::now();

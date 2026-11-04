@@ -1113,8 +1113,10 @@ namespace {
 struct CoreTextFacts {
   std::uint32_t tokens{0};          // the prompt's tokens that ran (the encoder runs the real rows only)
   double seconds{0.0};              // wall time of the whole stage
+  double made_seconds{0.0};         // of which: opening the checkpoint and making the encoder
   double layer_load_seconds{0.0};   // of which: reading and uploading the layers' weights
   double layer_run_seconds{0.0};    // of which: running the layers
+  std::string token_ids_sha256;     // of the ids as they came (int32 little endian): what a receipt names the prompt by
 };
 
 struct CoreText {
@@ -1124,40 +1126,23 @@ struct CoreText {
 
 // The text the core makes itself (IPC 1.4): the Gemma 4 encoder of the family's text_encoder component over the prompt's token ids (already judged
 // by check_text_token_ids), on the job's context, in the engine's activation type (bfloat16). What it hands back is the staged form a gateway-staged
-// file would have been read into. The encoder's device memory (its resident layer sets and scratch) is given back before this returns, on every way
-// out, so the transformer that follows finds the card as it was; the checkpoint's mapping goes with the function's locals. `cancelled` is asked
-// between layers and ends the run with Errc::Cancelled.
+// file would have been read into. ltx25::encode_text_from_ids is the whole stage (the encoder's device memory is given back before it returns, on every
+// way out, so the transformer that follows finds the card as it was); `cancelled` is asked between layers and ends the run with Errc::Cancelled.
 Result<CoreText> encode_core_text(host::Context& context, const std::filesystem::path& encoder_file, const PayloadRef& token_ids,
                                   const std::function<bool()>& cancelled) {
-  const auto begun = Clock::now();
   std::vector<std::int32_t> ids(token_ids.inline_bytes->size() / 4);
   std::memcpy(ids.data(), token_ids.inline_bytes->data(), ids.size() * 4);
 
-  Result<SafetensorsFile> file = SafetensorsFile::open(encoder_file);
-  if (!file) return std::move(file).take_error();
-  Result<ltx25::GemmaDims> dims = ltx25::read_gemma_dims(*file);
-  if (!dims) return std::move(dims).take_error();
-  ltx25::CheckpointGemmaSource source(*file);
-  Result<ltx25::Ltx25Gemma> encoder = ltx25::Ltx25Gemma::create(context, *dims, DType::BF16, source);
-  if (!encoder) return std::move(encoder).take_error();
-
-  ltx25::GemmaInputs inputs;
-  inputs.ids = ids;
-  inputs.window = ltx25::kGemmaMaxTokens;
-  inputs.cancelled = cancelled;
-  Result<ltx25::GemmaResult> ran = encoder->run(inputs);
-  Status given_back = encoder->release();
-  if (!ran) return std::move(ran).take_error();
-  if (!given_back.ok()) return std::move(given_back).take_error();
-
-  Result<ltx25::StagedText> staged = ltx25::staged_text_from_states(ran->states, ran->tokens);
-  if (!staged) return std::move(staged).take_error();
+  Result<ltx25::EncodedText> encoded = ltx25::encode_text_from_ids(context, encoder_file, ids, cancelled);
+  if (!encoded) return std::move(encoded).take_error();
   CoreText out;
-  out.staged = std::move(staged).value();
-  out.facts.tokens = ran->tokens;
-  out.facts.seconds = seconds_of(Clock::now() - begun);
-  out.facts.layer_load_seconds = ran->layer_load_seconds;
-  out.facts.layer_run_seconds = ran->layer_run_seconds;
+  out.staged = std::move(encoded->staged);
+  out.facts.tokens = encoded->run.tokens;
+  out.facts.seconds = encoded->seconds;
+  out.facts.made_seconds = encoded->made_seconds;
+  out.facts.layer_load_seconds = encoded->run.layer_load_seconds;
+  out.facts.layer_run_seconds = encoded->run.layer_run_seconds;
+  out.facts.token_ids_sha256 = ltx25::text_token_ids_digest(ids);
   return out;
 }
 
@@ -1395,8 +1380,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     }
     text = std::move(made->staged);
     core_text_facts = made->facts;
-    note(strf("job %s core_text tokens=%u layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens, core_text_facts.layer_run_seconds,
-              core_text_facts.layer_load_seconds, core_text_facts.seconds));
+    note(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
+              core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
   }
   pjob.text = &text.value();
 
@@ -1532,7 +1517,9 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
     w.key("source").value("core_gemma4");
     w.key("encoder_tokens").value(core_text_facts.tokens);
+    w.key("token_ids_sha256").value(core_text_facts.token_ids_sha256);
     w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
+    w.key("encoder_made_ms").raw(json_number(rounded(core_text_facts.made_seconds * 1000.0, 1000.0)));
     w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
     w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
   } else {

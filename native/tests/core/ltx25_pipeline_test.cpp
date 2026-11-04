@@ -696,6 +696,28 @@ ZT_TEST(ltx25_pipeline, text_states_from_the_core_stage_are_the_staged_files_can
   }
 }
 
+// The digest a core text job's receipts name the prompt by (the gateway's staging block, the core's staged_text block and log line, a direct-drive run's
+// "text conditioning ids" line): the SHA-256 of the ids as int32 little endian. The two constants are pinned in tools/ops/probe_core_text.py to the same
+// bytes hashed by hashlib, so a gateway and a core that disagree about it cannot both pass.
+ZT_TEST(ltx25_pipeline, the_text_ids_digest_is_the_sha256_of_the_ids_as_little_endian_int32) {
+  ZT_CHECK_EQ(text_token_ids_digest(std::vector<std::int32_t>{2, 1000, 258884, 7}), std::string("1556bf4235e5dc358918e343bbe42758579fce260cb310f6bddf2874d60e3f01"));
+  ZT_CHECK_EQ(text_token_ids_digest(std::vector<std::int32_t>{2}), std::string("26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece"));
+  ZT_CHECK(text_token_ids_digest(std::vector<std::int32_t>{2, 1000}) != text_token_ids_digest(std::vector<std::int32_t>{1000, 2}));  // order matters
+}
+
+// encode_text_from_ids refuses before it reads a weight: no ids, a file that is not there, a file that is not a Gemma 4 checkpoint. (The encoder itself is
+// held by ltx25_gemma_test on a tiny model and by cuda_ltx25_gemma_real_test on the real one.)
+ZT_TEST(ltx25_pipeline, the_core_text_stage_refuses_what_it_cannot_encode_by_name) {
+  host::Context ctx = mock_context();
+  const std::vector<std::int32_t> ids{2, 5, 9};
+  ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, "/nonexistent/gemma.safetensors", {}), Errc::InvalidArgument, "no token ids");
+  const Result<EncodedText> missing = encode_text_from_ids(ctx, "/nonexistent/gemma.safetensors", ids);
+  ZT_CHECK(!missing.ok());
+  const std::filesystem::path other = write_safetensors("pipeline_not_gemma.safetensors", {{"weight", "F32", {2, 2}, f32_bytes(std::vector<float>(4, 1.0F))}});
+  const Result<EncodedText> not_gemma = encode_text_from_ids(ctx, other, ids);
+  ZT_CHECK(!not_gemma.ok());
+}
+
 // -------------------------------------------------------------------------------------------- positions
 
 ZT_TEST(ltx25_pipeline, positions_follow_the_patchifier_formulas) {
