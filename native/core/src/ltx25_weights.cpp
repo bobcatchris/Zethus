@@ -396,10 +396,30 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       // Straight into the storage type, across the cores: no float32 copy of the layer, no clearing pass, no second conversion pass.
       encoded.weight_bytes = winfo.element_count * dtype_size(*storage);
       encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
-      dequantize_parallel(q, scales.value().data(), out.out_features, out.in_features, *storage, encoded.weight.get());
+      // Z-351b: with a cancel in scope (ltx25_weight_load.hpp) the rows go in slices of about weight_block_elements() weights, asking it between
+      // them; the rows are independent, so the bytes are those of the one call. No cancel in scope: the one call.
+      if (detail::current_decode_cancel.cancel == nullptr) {
+        dequantize_parallel(q, scales.value().data(), out.out_features, out.in_features, *storage, encoded.weight.get());
+      } else {
+        const std::size_t slice_rows = static_cast<std::size_t>(detail::rows_per_block(out.in_features, detail::weight_block_elements()));
+        const std::size_t row_bytes = static_cast<std::size_t>(out.in_features) * dtype_size(*storage);
+        for (std::size_t row = 0; row < out.out_features; row += slice_rows) {
+          if (row != 0) {
+            if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+          }
+          const std::size_t count = std::min<std::size_t>(slice_rows, out.out_features - row);
+          dequantize_parallel(q + row * out.in_features, scales.value().data() + row, count, out.in_features, *storage,
+                              encoded.weight.get() + row * row_bytes);
+        }
+      }
     } else {
       out.weight.resize(static_cast<std::size_t>(winfo.element_count));
+      // Z-351b: the cancel in scope (none: no ask) is asked every `slice_rows` rows, the loop below unchanged.
+      const std::uint64_t slice_rows = detail::rows_per_block(out.in_features, detail::weight_block_elements());
       for (std::size_t row = 0; row < out.out_features; ++row) {
+        if (row != 0 && row % slice_rows == 0) {
+          if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+        }
         const float s = scales.value()[row];
         const std::int8_t* src = q + row * out.in_features;
         float* dst = out.weight.data() + row * out.in_features;
