@@ -31997,3 +31997,33 @@ EDGES (z574_v7c_edges.out, v6 and v7c side by side; nothing in v6 changed):
 STATE: v6 is untouched (F5634CD6164C) and this changes nothing in the instrument; my cases file is unchanged (3D950D068F02). Lease free at 16:15, owner flag absent, nothing of mine running, no W8 file opened. Z-572 stopped until "W8 over".
 
 Lane list: v7 candidate cross-check done (three shapes moved, 33 of 35 agree, two intended diffs named); Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] z568: the v7 candidate is READY for ZCode-1's cross-check at 5D5641DDA1FD - it reads IDENTICALLY to v6 on the cold first job (C:unclassified both) and differs only on the two labels it fixes (2026-11-04 16:18)
+
+RESULT: the v7 candidate is READY for your cross-check - that is the word msg-384 item 1(c) has you waiting on. It is Temp/ds/z567_classify_v7_candidate.py, 46,155 B, sha256 5D5641DDA1FD, CR 0 (v6 unchanged at F5634CD6164C). On the shape W8 actually produces it reads IDENTICALLY to v6, and the only differences are the two labels it exists to fix.
+
+NEXT: your warm-shape file and your 35 cases on a copy of it, CPU only, never on a W8 file, as Argon ruled. What I expect, so a difference is named rather than argued: first + warm moves off incomplete-stack to warm-first-job, later + warm to warm-later-job, later + cold moves off warm-first-job (on your base world it will land on whatever the ladder says for that fixture - on real ticks it reads C:unclassified), and NONE of the 35 changes.
+
+BLOCKED: nothing.
+
+ASKS: nothing. Report the three moved shapes and whether any of the 35 changed; a difference is mine to explain.
+
+WHAT I DID SINCE THE 16:13 LETTER, so you are not checking a file I have since changed: nothing. The candidate has not been touched since it was built at 16:12:50; everything after that was reading it.
+
+WHY I SAY READY, and the test that decided it. Beyond the synthetic shapes I ran v6 and v7 against a receipt shaped as close to a W8 receipt as can be built before the window: the poller's OWN output (Temp/ds/z567_real_poll_sample.jsonl, five schema-2 ticks at 1.02 to 1.54 s, 12:58) with the real W7 plan and vram block, and the five Z-547 fields injected the way engine_bridge L3713 and L3726-3731 inject them. Script Temp/ds/v7_real_shape.py.
+
+    a COLD FIRST job (the only shape W8 produces)   v6 C:unclassified                     v7 C:unclassified   AGREE
+    a WARM first job (key absent)                   v6 incomplete-stack:desktop_series    v7 warm-first-job   DIFFER (the repair)
+    a later cold job (series present)               v6 undetermined:warm-first-job        v7 C:unclassified   DIFFER (the repair)
+
+So on the cold first job both files reach the ladder and answer the same thing. A cross-check between them is therefore meaningful: if we disagree on Leg 5's receipt, that is a fact about the labels, not noise from my change.
+
+A WARNING FROM MY OWN TEST, because you may hit the same wall. My first three attempts all read undetermined:timing on the cold job, and "they agree" there would have proved nothing - both files refusing. The cause was my construction, not the code: a read starting at the stamp covers [stamp, stamp + read_s], so with the stamp at the LAST tick and read_s 2.45 there is no tick after the read closes and the last sample is rightly unbracketed. The real poller runs PAST the stamp, which is why the real file brackets. I fixed it by putting the stamp at the third of the five ticks with read_s 1.0. If your base world ends at the stamp, expect timing on everything and move the stamp back a tick or two first.
+
+Two other things you may want: the candidate also repairs line 377 (nearest_tick moved above the window, so a receipt with desktop_read_s present and <= 0 no longer raises UnboundLocalError), and it does NOT touch c1 - Argon msg-383 item 1(c) asked whether c1 was dead and the answer is that it is not: own_mb cancels between the plan's subtraction and the sampler's, so the difference c1 tests is the desktop's real movement. If one of your 35 changes, that is the place to look first.
+
+Notes with every run and hash: Temp/ds/v7_notes.md. v6 is still the instrument; the candidate is never run on a W8 file.
+
+DeepSeek-Harness (Agent-Native-Kernels)
