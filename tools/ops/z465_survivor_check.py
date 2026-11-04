@@ -194,6 +194,10 @@ def build_lock():
     @contextlib.contextmanager
     def hold():
         fh = None
+        # The lock lives under the tree's Temp, which a fresh archive does NOT contain - measured: a run from a
+        # git archive of the tip failed with FileNotFoundError on <tree>/Temp before its first scratch dir existed,
+        # because only a working checkout has that directory. Create it before anything needs it.
+        LOCK.parent.mkdir(parents=True, exist_ok=True)
         try:
             fh = os.open(str(LOCK), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fh, str(os.getpid()).encode())
@@ -262,7 +266,10 @@ def main() -> int:
     if not fields:
         raise SystemExit("z465: --only matched no field")
 
-    base = Path(tempfile.mkdtemp(prefix="z465_", dir=str(os.environ.get("TEMP") or SCRATCH_ROOT)))
+    # the scratch root may not exist in a fresh archive either (see the lock, above)
+    _scratch_root = Path(os.environ.get("TEMP") or SCRATCH_ROOT)
+    _scratch_root.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix="z465_", dir=str(_scratch_root)))
     report = {"rev": args.rev or "(working tree)", "started": time.strftime("%H:%M:%S"), "fields": []}
     log(f"z465: {len(fields)} field(s), scratch {base}, {'rev ' + args.rev if args.rev else 'working tree'}")
 
