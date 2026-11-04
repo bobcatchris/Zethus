@@ -25,6 +25,8 @@ PROTOCOL_MINOR = 4                 # 1.1: hybrid staging fields on GenerateSpec 
                                   # 1.4: the core's own text stage: GenerateSpec tag 33 (text_token_ids,
                                   #      inline int32 ids); sent only to a core that advertises the
                                   #      capability text.gemma4
+                                  #      (the first-frame stage, capability ltx.first_frame, adds no field:
+                                  #      the staged picture rides first_frame_latent, which is 1.2's)
 SCHEMA_REVISION = 1
 
 # Envelope.kind — every frame on either channel carries exactly one of these.

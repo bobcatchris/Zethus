@@ -190,17 +190,67 @@ def job_inputs(job: dict | None) -> dict | None:
     }
 
 
-def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
+# A core that holds the first frame of an LTX clip at a picture the gateway's encoder staged says so in its handshake
+# (``ltx.first_frame``, claimed at its own state the way ``text.gemma4`` is). A route entry that declares ``"first_frame": true`` in its
+# ``accepts`` takes a job's first frame (``image_start``) when the connected core advertises it at the manifest's minimum state, or
+# whatever state it claims when the owner asks for it by name (``ZETHUS_FIRST_FRAME_CORE=1``): a judged stage is the default, an unjudged
+# one stays opt-in, as the core's own Gemma 4 text stage does (``engine_bridge.core_text_wanted``). The last frame, a mask, a base image
+# and guide frames are still not defined, so a job that carries one runs on the worker with the reason.
+FIRST_FRAME_CAPABILITY = "ltx.first_frame"
+
+
+def first_frame_core_setting() -> str | None:
+    """The owner's word in ``ZETHUS_FIRST_FRAME_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says
+    nothing and the core's own claim decides (see :func:`first_frame_stage`)."""
+    raw = os.environ.get("ZETHUS_FIRST_FRAME_CORE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def first_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
+    """``(taken, why not)``: whether this route takes a job's first frame through the core's staged-latent stage, and when it does not,
+    the sentence that says why (empty when the entry never declared the stage, so the refusal reads as it always did).
+
+    Needs all of: the entry declares ``accepts.first_frame``; ``ZETHUS_FIRST_FRAME_CORE`` is not ``0``; the connected core advertises
+    ``ltx.first_frame``; and the state it advertises reaches ``minimum`` (the manifest's own when none is given) unless the owner asked for
+    the stage by name (``ZETHUS_FIRST_FRAME_CORE=1``)."""
+    if not ((entry or {}).get("accepts") or {}).get("first_frame"):
+        return False, ""
+    setting = first_frame_core_setting()
+    if setting == "off":
+        return False, "ZETHUS_FIRST_FRAME_CORE=0 keeps first frames on the worker"
+    state = (core_capabilities or {}).get(FIRST_FRAME_CAPABILITY)
+    if not state:
+        return False, f"the connected core does not advertise {FIRST_FRAME_CAPABILITY}"
+    if setting == "on":
+        return True, ""
+    if minimum is None:
+        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
+        return True, ""
+    return False, (f"the connected core's {FIRST_FRAME_CAPABILITY} is {state}, below the required {minimum}; "
+                   "ZETHUS_FIRST_FRAME_CORE=1 takes it anyway")
+
+
+def _refused_input(entry: dict, inputs: dict, first_frame: bool = False) -> tuple[str, str, str] | None:
     """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
 
-    An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker."""
+    An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker.
+    ``first_frame`` is :func:`first_frame_stage`'s answer: the route takes ``image_start`` through the core's staged-latent stage, and (as the core
+    does) a partial ``denoising_strength`` is then the strength the picture is held at, not a start from an input clip."""
     accepts = entry.get("accepts") or {}
     kind = accepts.get("kind")
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]
     adapters = bool(accepts.get("adapters"))
     staged_frames = kind == "h3_staged"
+    held_first_frame = bool(first_frame and inputs.get("image_start") and not staged_frames)
     for name in order:
         if name in ("image_start", "image_end") and staged_frames:
+            continue
+        if name == "image_start" and held_first_frame:
             continue
         if name == "loras" and adapters:
             continue
@@ -217,6 +267,8 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
                 core = ("cfg must be 1.0 for this route" if staged_frames else "cfg must be 1.0 for the distilled route")
                 return name, f"a cfg of {value:g}", core
         elif name == "denoising_strength":
+            if held_first_frame:
+                continue
             if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                 core = ("denoising_strength is not defined by this route" if staged_frames
                         else "denoising_strength is not defined by the text-to-video route")
@@ -583,11 +635,13 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                        f"{minimum}; the supervised Python worker runs it")
         return base
     if inputs:
-        refused = _refused_input(entry, inputs)
+        first_frame, first_frame_why = first_frame_stage(entry, core_capabilities, minimum)
+        refused = _refused_input(entry, inputs, first_frame=first_frame)
         if refused is not None:
             name, carries, core_says = refused
+            hint = f"; {first_frame_why}" if first_frame_why and name == "image_start" else ""
             base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
-                           f"(the core would refuse it: {core_says}); the supervised Python worker runs it")
+                           f"(the core would refuse it: {core_says}{hint}); the supervised Python worker runs it")
             return base
     cap = entry.get("max_stage2_tokens")
     if cap is not None and shape:

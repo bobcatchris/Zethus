@@ -3541,6 +3541,272 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
     return result
 
 
+# ---------------------------------------------------------------------------
+# The first frame of an LTX clip: the core holds it at a picture the worker's video VAE encoder staged (capability ltx.first_frame)
+# ---------------------------------------------------------------------------
+# The engine conditions a start image by encoding it with the video VAE encoder at each stage's size and replacing the first latent frame (stage 1 at half
+# the pixels of stage 2, stage 2 at the full size, the same picture in both: `image_conditionings_by_replacing_latent`). The core holds the frame at those
+# latents (`ltx25::FrameCondition`) and reads no pictures, so the worker does the one thing the core has no encoder for: the encode, in a child process that
+# loads the video VAE and nothing else (a second or two of weights and one convolutional pass), and writes both latents to one staged file
+# (`first_frame_latent.safetensors`: "stage_1" and "stage_2", float32, [1, 128, 1, h, w]). The gateway sends it as the spec's `first_frame_latent`, the field the H3
+# route's keyframe latents travel in. The same picture at the same size is the same file, so a seed sweep over one picture pays the encode once (the staged-text cache).
+FIRST_FRAME_CACHE_VERSION = 1
+FIRST_FRAME_LATENT_FILE = "first_frame_latent.safetensors"
+
+
+def first_frame_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's start picture goes to the core as a staged latent: an LTX family's job that carries a start picture, on a core that advertised
+    ``ltx.first_frame`` (a core that did not would refuse the picture by name). The ROUTE decided the rest: it keeps a first frame native only when its entry
+    declares ``accepts.first_frame`` and the core's state (or the owner's ``ZETHUS_FIRST_FRAME_CORE=1``) takes it, so a job that reaches here with a picture
+    on a native route is one the route took."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_b64") or job.get("image_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return bool((capabilities or {}).get(routing.FIRST_FRAME_CAPABILITY))
+
+
+def _start_picture_bytes(job: dict) -> bytes | None:
+    """The bytes of the job's start picture, read where ``_load_image_bytes`` reads it: the request's base64 (plain or a ``data:`` URL), or its stored path
+    (``/outputs/...`` resolved against the outputs root)."""
+    image_b64, image_path = job.get("image_b64"), job.get("image_path")
+    if image_b64:
+        payload = image_b64.split(",", 1)[1] if image_b64.startswith("data:") else image_b64
+        return base64.b64decode(payload)
+    if image_path:
+        source = image_path
+        if source.startswith("/outputs/"):
+            source = str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
+        return Path(source).read_bytes()
+    return None
+
+
+def _decode_start_picture(data: bytes):
+    """The picture as ``_load_image_bytes`` hands it to the pipeline: upright by its orientation tag, RGB."""
+    from PIL import Image, ImageOps
+    image = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    return image.convert("RGB")
+
+
+def _first_frame_cache_key(family: str, picture_sha256: str, width: int, height: int, vae_file: str) -> str:
+    """Everything the staged latents depend on and nothing else: the picture's bytes, the size the clip is served at, the encoder's weights file, and the
+    recipe's version. Canonical JSON, as the text cache's key is, so no two parts can run together."""
+    import hashlib
+    payload = json.dumps(["first_frame", FIRST_FRAME_CACHE_VERSION, family, picture_sha256, int(width), int(height), vae_file], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _encode_first_frame_only(request: dict, note=None) -> dict:
+    """The child's half: the start picture through the family's video VAE encoder, at both stage sizes, with no transformer and no text encoder built.
+
+    ``request`` names the family, the served size (``width`` x ``height``, the multiples of 64 the core renders) and ``picture_file`` (the picture's bytes).
+    Its ``device`` is "cuda" and only a test says otherwise: the same body then runs on the CPU with the real weights, minus the memory manager's placement.
+    The picture is prepared as the worker's own LTX route prepares it: upright and RGB (``_load_image_bytes``), resized to the served size (``_image_tensor``),
+    then each stage's size is the engine's ``load_image_conditioning`` (lanczos, [-1, 1], bfloat16) and the encoder is the engine's ``encode_video``. Stage 1
+    is half the served size, which is what ``distilled_pipeline`` conditions its first pass at. Returns ``stage_1`` and ``stage_2`` as float32 arrays
+    [1, 128, 1, h / 32, w / 32] and the facts the receipt carries; the encoder is released and the allocator emptied before it returns."""
+    import numpy as np                                              # noqa: PLC0415
+    import torch                                                    # noqa: PLC0415
+
+    note = note or (lambda _message: None)
+    family = request["family"]
+    width, height = int(request["width"]), int(request["height"])
+    if width <= 0 or height <= 0 or width % 64 or height % 64:
+        raise ValueError(f"the first-frame encode takes the served size, a multiple of 64 on both sides; got {width}x{height}")
+    device_name = str(request.get("device") or "cuda")
+    on_card = device_name == "cuda"
+    spec = FAMILY_SPECS[family]
+    vae_file = spec["files"]["video_vae"]
+    load_started = time.perf_counter()
+    prepare_environment()
+    config.set_profile_for_kind(spec.get("kind", "video"))
+    from accelerate import init_empty_weights                        # noqa: PLC0415
+    from mmgp import offload as mmgp_offload                         # noqa: PLC0415
+    from models.ltx2.ltx2 import (_VAEContainer, _build_tiling_config,                  # noqa: PLC0415
+                                  _load_config_from_checkpoint, _make_vae_postprocess)
+    from models.ltx2.ltx_core.model.video_vae import (VideoDecoderConfigurator,         # noqa: PLC0415
+                                                      VideoEncoderConfigurator, encode_video)
+    from models.ltx2.ltx_pipelines.utils.media_io import load_image_conditioning        # noqa: PLC0415
+
+    picture = _decode_start_picture(Path(request["picture_file"]).read_bytes())
+    note(f"{family}: video VAE encoder for the first frame ({picture.size[0]}x{picture.size[1]} picture, served {width}x{height})")
+    video_config = dict(_load_config_from_checkpoint(_ck(vae_file), fallback_config_path=_ltx_fallback_config("ltx2_25_22B")))
+    vae_config = video_config.setdefault("vae", {})
+    vae_config["spatial_padding_mode"] = "reflect"
+    vae_config["encoder_spatial_padding_mode"] = "reflect"
+    vae_config["decoder_spatial_padding_mode"] = "reflect"
+    with init_empty_weights():
+        vae = _VAEContainer(VideoEncoderConfigurator.from_config(video_config), VideoDecoderConfigurator.from_config(video_config))
+    # the engine's own call (ltx2.py `_load_component`): the state-dict hook is `postprocess_sd`, there is no `postprocess`
+    mmgp_offload.load_model_data(vae, _ck(vae_file), postprocess_sd=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,
+                                 writable_tensors=False, ignore_missing_keys=False, ignore_unused_weights=True)
+    vae.eval().requires_grad_(False)
+    encoder = vae.encoder
+    vae.decoder = None                      # the clip's decode is the core's; only the encoder is wanted here
+    offload = _profile_pipe({"video_encoder": encoder}, None) if on_card else None
+    load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
+    previous_device = torch.get_default_device()
+    torch.set_default_device(device_name)   # the reference pipelines run under a CUDA default
+    # the tiling the worker's own call builds (its LTX `generate` gets fps=spec["fps"] and no VAE_tile_size, and builds _build_tiling_config(VAE_tile_size, fps)):
+    # no spatial tiles, and a temporal config that a single frame still takes through the streamed encoder, so the staged latents are the ones the worker's
+    # route holds the picture at
+    tiling = _build_tiling_config(None, spec["fps"])
+    encode_ms: dict[str, float] = {}
+    out: dict = {}
+    try:
+        start = _image_tensor(picture, width, height, frame=False)
+        with torch.no_grad():
+            for stage, (h, w) in (("stage_1", (height // 2, width // 2)), ("stage_2", (height, width))):
+                began = time.perf_counter()
+                tensor = load_image_conditioning(start, h, w, dtype=torch.bfloat16, device=torch.device(device_name), resample="lanczos")
+                latent = encode_video(tensor, encoder, tiling)
+                if on_card:
+                    torch.cuda.synchronize()
+                out[stage] = latent.detach().float().cpu().numpy().astype(np.float32, copy=False)
+                encode_ms[stage] = round((time.perf_counter() - began) * 1000.0, 1)
+                note(f"first frame {stage}: {w}x{h} pixels -> latent {tuple(out[stage].shape)} in {encode_ms[stage]:g} ms")
+    finally:
+        torch.set_default_device(previous_device)
+        try:
+            if offload is not None:
+                offload.release()
+        except Exception:
+            pass
+        del encoder, vae, offload
+        gc.collect()
+        if on_card and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    return {**out, "family": family, "video_vae": vae_file, "picture_size": [picture.size[0], picture.size[1]],
+            "served_size": [width, height], "encoder_load_ms": load_ms, "encode_ms": encode_ms, "dtype": "bfloat16"}
+
+
+def _encode_first_frame_via_child(request: dict, work: Path, note=None, job_id: str | None = None) -> dict:
+    """Run the first-frame encode in a short-lived child (the cold text encode's way: a CUDA context that ends with the process, the spill sampled at 1 Hz and judged
+    by the job's guard, every way it can end badly a named sentence, no in-process fallback). Returns what the child staged, the arrays read back."""
+    import sys as _sys                                 # noqa: PLC0415
+    from . import encode_child as _child                # noqa: PLC0415
+
+    work.mkdir(parents=True, exist_ok=True)
+    request = {**request, "kind": "first_frame", "memory_profile": config.memory_profile_override()}
+    try:
+        result = _child.run_child(
+            request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
+            env=dict(os.environ), request_path=work / "request.json",
+            result_path=work / "result.json", log_path=work / "child.log", what=_child.FIRST_FRAME_WHAT)
+    except _child.EncodeChildFailed as exc:
+        if job_id and getattr(exc, "spill", None):
+            _child.record_child_spill(job_id, exc.spill)
+        raise HybridStagingRefused(str(exc)) from exc
+    spill = result.get("spill") or {}
+    if job_id:
+        _child.record_child_spill(job_id, spill)
+    if note is not None:
+        if spill.get("samples"):
+            note(f"first frame: encode in a child, peak shared {spill.get('peak_shared_process_mb')} MB over {spill.get('samples')} samples")
+        else:
+            note("first frame: the encode child reported NO spill samples - the guard cannot see this encode (Z-343 condition 5)")
+    return result
+
+
+def first_frame_prestage(job: dict, *, emit, encode=None, staging_root=None) -> dict:
+    """The pre-stage of a job whose first frame the core holds at a staged picture: encode the start picture (or take the cached latents of the same picture at the
+    same size), stage ``first_frame_latent.safetensors`` under the job's directory, and return what the spec needs (``first_frame_latent_path``) with the facts a
+    receipt carries (``first_frame``) and the stage's own clock (``first_frame_breakdown``).
+
+    The card is the encode child's alone while it runs and the core's after: nothing stays resident here. ``encode`` is injectable so a probe runs this with no
+    torch and no checkpoint; it takes ``(request, work_dir, note)`` and returns the arrays as :func:`_encode_first_frame_only` does."""
+    from .ipc import staging
+
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if not family or not family.startswith("ltx25"):
+        raise HybridStagingRefused(
+            f"the first-frame stage has no video encoder for {job.get('model_id')!r}: it stages the first frame of the LTX 2.5 families' clips")
+    if job.get("benchmark") or job.get("strict_backend"):
+        raise HybridStagingRefused(
+            "a benchmark/strict run refuses the first-frame stage: its picture encode would run in a worker process, not on the part being measured")
+    width, height = _resolution_pair(job.get("resolution"))
+    if not width or not height:
+        raise HybridStagingRefused("the first-frame stage needs the job's size (resolution as WxH), and this job has none")
+    try:
+        picture = _start_picture_bytes(job)
+    except (OSError, ValueError) as exc:               # a stored path that is not there, a base64 that is not base64 (binascii.Error is a ValueError)
+        raise HybridStagingRefused(f"the job's first frame could not be read: {exc}") from exc
+    if not picture:
+        raise HybridStagingRefused("the job names a first frame that could not be read")
+    import hashlib
+    picture_sha256 = hashlib.sha256(picture).hexdigest()
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    vae_file = ((FAMILY_SPECS.get(family) or {}).get("files") or {}).get("video_vae") or ""
+    cache_on = _text_cache_enabled()
+    key = _first_frame_cache_key(family, picture_sha256, width, height, vae_file)
+    cache_dir = _text_cache_dir(root, family, key)
+    cached = _text_cache_load(cache_dir, directory, ("first_frame_latent",)) if cache_on else None
+    facts: dict = {"picture_sha256": picture_sha256, "picture_bytes": len(picture), "served_size": [width, height],
+                   "stage_sizes": {"stage_1": [width // 2, height // 2], "stage_2": [width, height]}, "video_vae": vae_file,
+                   "cache": {"hit": cached is not None, "key": key}}
+    if cached is not None:
+        entry = cached["first_frame_latent"]
+        facts.update(path=entry["path"], sha256=entry.get("sha256"), bytes=entry.get("bytes"), shapes=entry.get("shapes"))
+        if note is not None:
+            note(f"first frame: staged latents cache HIT {key} (encoder skipped)")
+    else:
+        work = directory / "first_frame_child"
+        with clock.span("first_frame_encode"):
+            directory.mkdir(parents=True, exist_ok=True)
+            source = directory / "first_frame_source.bin"
+            source.write_bytes(picture)
+            request = {"family": family, "width": width, "height": height, "picture_file": str(source)}
+            if encode is not None:
+                staged = encode(request, work, note)
+            else:
+                staged = _encode_first_frame_via_child(request, work, note, job_id=job_id)
+        if staged.get("encoder_load_ms") is not None:
+            clock.subshare("first_frame_encoder_load", staged["encoder_load_ms"])
+        with clock.span("first_frame_write"):
+            import numpy as np                                            # noqa: PLC0415
+            stage_1 = np.asarray(staged["stage_1"], dtype="<f4")
+            stage_2 = np.asarray(staged["stage_2"], dtype="<f4")
+            write = staging.write_safetensors(directory / FIRST_FRAME_LATENT_FILE, {"stage_1": stage_1, "stage_2": stage_2})
+        shapes = {"stage_1": list(stage_1.shape), "stage_2": list(stage_2.shape)}
+        facts.update(path=write["path"], sha256=write["sha256"], bytes=write["bytes"], shapes=shapes,
+                     encode_ms=staged.get("encode_ms"), encoder_load_ms=staged.get("encoder_load_ms"), dtype=staged.get("dtype"))
+        if cache_on:
+            facts["cache"].update(_text_cache_receipt(_text_cache_commit(
+                cache_dir, directory, {"first_frame_latent": {"shapes": shapes, "sha256": write["sha256"], "bytes": write["bytes"]}})))
+        try:
+            (directory / "first_frame_source.bin").unlink()      # the picture is the job's, and it already travels in the request; the stage keeps its latents
+        except OSError:
+            pass
+    breakdown = clock.breakdown()
+    if note is not None:
+        phases = breakdown["phases_ms"]
+        note("first frame: " + (", ".join(f"{name} {value:g} ms" for name, value in phases.items()) or "no phase (cache)") + f" (total {breakdown['total_ms']:g} ms)")
+    return {"first_frame_latent_path": facts["path"], "first_frame": facts, "first_frame_breakdown": breakdown}
+
+
+def _with_first_frame_stage(staged: dict, first: dict) -> dict:
+    """The job's staging after the first-frame stage: its facts under ``first_frame`` and its phases in the one pre-stage breakdown (the text stage's, when the route
+    has one), so ``total_ms`` is every wall second between ``route_selected`` and the core's handoff, not the text stage's alone."""
+    own = first["first_frame_breakdown"]
+    breakdown = dict(staged.get("prestage_breakdown") or {})
+    if breakdown:
+        breakdown = {**breakdown, "total_ms": round(float(breakdown.get("total_ms") or 0.0) + float(own.get("total_ms") or 0.0), 1),
+                     "phases_ms": dict(sorted({**(breakdown.get("phases_ms") or {}), **(own.get("phases_ms") or {})}.items())),
+                     "subshares_ms": dict(sorted({**(breakdown.get("subshares_ms") or {}), **(own.get("subshares_ms") or {})}.items()))}
+    else:
+        breakdown = own
+    return {**staged, "first_frame": first["first_frame"], "prestage_breakdown": breakdown}
+
+
 STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
 
 
@@ -3819,6 +4085,13 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                      hybrid_components=tuple(decision.hybrid_components) or None,
                                      flush_policy=policy)
         job = {**job, **staged}
+    # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
+    # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
+    # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
+    if first_frame_wanted(job, family, core_capabilities):
+        first = first_frame_prestage(job, emit=emit)
+        job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
+        staged = _with_first_frame_stage(staged, first)
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")))
@@ -3868,6 +4141,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                          "core_connect_ms": core_connect_ms}}
     elif result is not None:
         result["core_connect_ms"] = core_connect_ms
+    if isinstance(result, dict) and staged.get("first_frame"):
+        # what the picture's stage did (the picture's digest, both latents' shapes, the cache entry, the encode's own milliseconds), beside what the core says
+        # it held (result["conditioning"]["first_frame"]): a receipt can show the one picture was staged, and the core held that file
+        result["first_frame_stage"] = {**staged["first_frame"], "breakdown": (staged.get("prestage_breakdown") or {})}
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
         out = Path(result["output_file"])

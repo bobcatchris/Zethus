@@ -156,8 +156,9 @@ console.log("\n# first and last frames (Z-275)");
 check("the core dispatches a family to one validator or the other",
   /is_h3_family\(found->family\)\s*\n?\s*\?\s*validate_h3_job\(spec, manifest, found->family,/.test(core) &&
   /:\s*validate_two_stage_job\(spec, found->family, manifest\)/.test(core));
-check("the two-stage validator refuses both frames, with the guides",
-  /if \(spec\.image_start \|\| spec\.image_end \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core));
+check("the two-stage validator refuses the last frame and the guides, and the first frame unless the job carries its staged picture",
+  /if \(\(spec\.image_start && !first_frame\) \|\| spec\.image_end \|\| spec\.mask \|\| spec\.base_image \|\| !spec\.guide_frames\.empty\(\) \|\|/.test(core) &&
+  /const bool first_frame = static_cast<bool>\(spec\.image_start\) && has_core_first_frame_stage\(family\);/.test(core));
 check("the H3 validator takes them through their staged latents instead",
   /if \(spec\.image_start && !staged_by_path\(spec\.first_frame_latent\)\)/.test(core) &&
   /if \(spec\.image_end && !staged_by_path\(spec\.end_frame_latent\)\)/.test(core));
@@ -222,9 +223,9 @@ check("only the staged (H3) kind skips them",
   /if name in \("image_start", "image_end"\) and staged_frames:\n\s+continue/.test(routing) &&
   /staged_frames = kind == "h3_staged"/.test(routing));
 check("a refused input answers 'the supervised Python worker runs it', with the reason",
-  /if inputs:\n\s+refused = _refused_input\(entry, inputs\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
+  /if inputs:\n\s+first_frame, first_frame_why = first_frame_stage\(entry, core_capabilities, minimum\)\n\s+refused = _refused_input\(entry, inputs, first_frame=first_frame\)\n\s+if refused is not None:[\s\S]{0,700}the supervised Python worker runs it/.test(routing));
 const forcedAt = routing.indexOf('if forced == "native":');
-const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs)");
+const refusedAt = routing.indexOf("refused = _refused_input(entry, inputs, first_frame=first_frame)");
 check("a forced native route returns before that check, so the core gets the job as it is",
   forcedAt > 0 && refusedAt > forcedAt && /forced=True/.test(routing.slice(forcedAt, refusedAt)));
 const ltxRoutes = shipped.routes.filter((r) => /^ltx/.test(r.family));

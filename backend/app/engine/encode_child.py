@@ -9,6 +9,10 @@ in-process release, a counter that did not move, and a worker holding 3,543 MB a
 So the encode moves to a child (`python -m app.engine.encode_child <request.json>`): the encoder and
 its committed segments die with that process, and the parent reads the result back: the plain fields from JSON and the arrays from the .npy files beside it.
 
+The same child also encodes the start picture of an LTX job (``"kind": "first_frame"``): the family's video VAE encoder alone, at the two stage sizes, so the
+core can hold the clip's first frame at the picture (the capability ``ltx.first_frame``). It is the same spawn, the same spill judgement and the same named
+failures, with the sentences saying "first-frame encode" where the text encode's say "cold text encode".
+
 This module holds **both sides** and imports no torch at module scope, so the spawn contract can be
 probed on the CPU with fake children:
 
@@ -41,6 +45,10 @@ BREACH_EXIT = 9                  # the child's own exit when it breaches the sha
 # earlier, judged 0.0. A real spill persists for seconds; a counter lag does not.
 BREACH_STREAK = 2
 BREACH_FILE = "breach.json"      # written before the exit so the parent can name the figure
+DEFAULT_WHAT = "cold text encode"        # what a child is doing, in the sentences that name it (the first-frame encode says its own)
+DEFAULT_SOURCE = "text-encode child"     # the spill block's source
+FIRST_FRAME_WHAT = "first-frame encode"
+FIRST_FRAME_SOURCE = "first-frame encode child"
 KILL_GRACE_S = 5.0               # terminate, wait this long, then kill
 SAMPLE_INTERVAL_S = 1.0
 
@@ -65,7 +73,7 @@ def breach_spill(breach: dict) -> dict | None:
              "peak_single_judged_mb": breach.get("peak_single_judged_mb") or breach.get("judged_mb") or 0.0,
              "peak_dedicated_mb": breach.get("peak_dedicated_mb") or 0.0,
              "samples": breach.get("samples") or 0,
-             "source": "text-encode child (breach)", "breach": True}
+             "source": f"{breach.get('source') or DEFAULT_SOURCE} (breach)", "breach": True}
     for key in ("pinned_registered_mb", "pinned_allocator_mb", "floor_mb", "previous_judged_mb", "streak"):
         if breach.get(key) is not None:
             block[key] = breach[key]
@@ -109,7 +117,7 @@ def split_arrays(staged: dict, directory: Path) -> dict:
     return payload
 
 
-def restore_arrays(result: dict, directory: Path) -> dict:
+def restore_arrays(result: dict, directory: Path, what: str = DEFAULT_WHAT) -> dict:
     """The parent's half: read the named .npy files back into the dict, as ``_encode_text_only`` would have returned it, and remove them.
 
     A name that is not a plain file name, or a file that will not read, is a named failure, not a KeyError further on.
@@ -119,11 +127,11 @@ def restore_arrays(result: dict, directory: Path) -> dict:
     for key, name in (result.get("arrays") or {}).items():
         path = directory / name
         if Path(name).name != name:
-            raise EncodeChildFailed(f"the cold text encode child's result names an array outside its own directory: {name!r}")
+            raise EncodeChildFailed(f"the {what} child's result names an array outside its own directory: {name!r}")
         try:
             restored[key] = np.load(path, allow_pickle=False)
         except (OSError, ValueError) as exc:
-            raise EncodeChildFailed(f"the cold text encode child's result names an array it did not leave readable ({name}): {exc}") from exc
+            raise EncodeChildFailed(f"the {what} child's result names an array it did not leave readable ({name}): {exc}") from exc
         finally:
             try:
                 path.unlink()
@@ -158,7 +166,7 @@ def stop_child(proc: subprocess.Popen) -> None:
 _EXCEPTION_LINE = re.compile(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Warning)|[A-Za-z_][\w.]*)\s*:\s*\S")
 
 
-def child_failure_sentence(code: int, log_path: Path) -> str:
+def child_failure_sentence(code: int, log_path: Path, what: str = DEFAULT_WHAT) -> str:
     """The sentence for a child that exited non-zero: the child's own last line when it names one.
 
     A traceback's last non-empty line is the exception the child actually raised, and it is the only
@@ -174,15 +182,15 @@ def child_failure_sentence(code: int, log_path: Path) -> str:
         pass
     last = lines[-1] if lines else ""
     if last and _EXCEPTION_LINE.match(last) and len(last) <= 400:
-        return f"the cold text encode child exited {code}: {last}"
-    return f"the cold text encode child exited {code}; log: {_tail(log_path)}"
+        return f"the {what} child exited {code}: {last}"
+    return f"the {what} child exited {code}; log: {_tail(log_path)}"
 
 
 def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path: Path,
               result_path: Path, log_path: Path, timeout_s: float = CHILD_TIMEOUT_S,
               cancel_flag=None, popen=subprocess.Popen, now=time.monotonic,
-              sleep=time.sleep) -> dict:
-    """Run the encode in a child and return its result. Raises EncodeChildFailed with a sentence."""
+              sleep=time.sleep, what: str = DEFAULT_WHAT) -> dict:
+    """Run the encode in a child and return its result. Raises EncodeChildFailed with a sentence (``what`` names the encode in it)."""
     request = {**request, "result_path": str(result_path)}
     request_path.parent.mkdir(parents=True, exist_ok=True)
     request_path.write_text(json.dumps(request), encoding="utf-8")
@@ -197,11 +205,11 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
         while proc.poll() is None:
             if cancel_flag is not None and cancel_flag.is_set():
                 stop_child(proc)
-                raise EncodeChildFailed("the job was cancelled while the cold text encode was running")
+                raise EncodeChildFailed(f"the job was cancelled while the {what} was running")
             if now() > deadline:
                 stop_child(proc)
                 raise EncodeChildFailed(
-                    f"the cold text encode exceeded {timeout_s:g} s and was killed; log: {_tail(log_path)}")
+                    f"the {what} exceeded {timeout_s:g} s and was killed; log: {_tail(log_path)}")
             sleep(0.1)
 
     if proc.returncode == BREACH_EXIT:
@@ -211,30 +219,50 @@ def run_child(request: dict, *, python: str, cwd: Path, env: dict, request_path:
         except (OSError, ValueError):
             pass
         raise EncodeChildFailed(breach.get("sentence")
-                                or f"the cold text encode breached the shared GPU memory bar and was "
+                                or f"the {what} breached the shared GPU memory bar and was "
                                    f"stopped; log: {_tail(log_path)}",
                                 spill=breach_spill(breach))
     if proc.returncode != 0:
-        raise EncodeChildFailed(child_failure_sentence(proc.returncode, log_path))
+        raise EncodeChildFailed(child_failure_sentence(proc.returncode, log_path, what))
     if not result_path.exists():
         raise EncodeChildFailed(
-            "the cold text encode child exited 0 without writing its result; log: " + _tail(log_path))
+            f"the {what} child exited 0 without writing its result; log: " + _tail(log_path))
     try:
         result = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise EncodeChildFailed(f"the cold text encode child wrote an unreadable result: {exc}") from exc
-    return restore_arrays(result, result_path.parent)
+        raise EncodeChildFailed(f"the {what} child wrote an unreadable result: {exc}") from exc
+    return restore_arrays(result, result_path.parent, what)
 
 
 _CHILD_SPILL: dict[str, dict] = {}
 _CHILD_SPILL_KEEP = 8
 
 
+_PEAK_KEYS = ("peak_shared_process_mb", "peak_judged_mb", "peak_single_judged_mb", "peak_dedicated_mb")
+
+
+def merge_spills(earlier: dict, later: dict) -> dict:
+    """Two children's spill blocks of one job as one: the highest of each peak, every sample counted, and a breach kept.
+
+    A job with a text encode AND a first-frame encode runs two children before the core takes the card, and the guard judges one block at the job's
+    next vram event: the second child's must not replace the first's, or a spill in the first would never be judged."""
+    merged = {**earlier, **later}       # a breach block's own keys (breach, streak, the pinned figures, the floor) are in whichever block carries them
+    for key in _PEAK_KEYS:
+        if key in earlier or key in later:
+            merged[key] = max(float(earlier.get(key) or 0.0), float(later.get(key) or 0.0))
+    merged["samples"] = int(earlier.get("samples") or 0) + int(later.get("samples") or 0)
+    if earlier.get("source") and later.get("source") and earlier["source"] != later["source"]:
+        merged["source"] = f"{earlier['source']} + {later['source']}"
+    return merged
+
+
 def record_child_spill(job_id: str, spill: dict) -> None:
-    """Remember a finished child's spill for the job's next vram event (Z-343 condition 5)."""
+    """Remember a finished child's spill for the job's next vram event (Z-343 condition 5). A second child of the same job adds to the first's."""
     if not job_id:
         return
-    _CHILD_SPILL[job_id] = dict(spill or {})
+    new = dict(spill or {})
+    earlier = _CHILD_SPILL.get(job_id)
+    _CHILD_SPILL[job_id] = merge_spills(earlier, new) if earlier else new
     while len(_CHILD_SPILL) > _CHILD_SPILL_KEEP:
         _CHILD_SPILL.pop(next(iter(_CHILD_SPILL)))
 
@@ -283,7 +311,7 @@ def fold_into_vram(event: dict, spill: dict | None) -> dict:
             if spill.get(key) is not None:
                 folded[field] = spill[key]
     if samples <= 0:
-        folded["child_spill_warning"] = ("the cold text encode child sampled no spill figure; the "
+        folded["child_spill_warning"] = (f"the {spill.get('what') or DEFAULT_WHAT} child sampled no spill figure; the "
                                          "guard cannot see this encode (Z-343 condition 5)")
     return folded
 
@@ -302,11 +330,13 @@ class _SpillSampler(threading.Thread):
     """Sample this process's shared and dedicated figures at ~1 Hz and keep the peaks."""
 
     def __init__(self, interval: float = SAMPLE_INTERVAL_S, limit_mb: float | None = None,
-                 breach_path: Path | None = None) -> None:
+                 breach_path: Path | None = None, what: str = DEFAULT_WHAT, source: str = DEFAULT_SOURCE) -> None:
         super().__init__(name="z343-spill-sampler", daemon=True)
         self.interval = interval
         self.limit_mb = limit_mb
         self.breach_path = breach_path
+        self.what = what                 # what the child is doing, in the sentence that names a breach
+        self.source = source             # the spill block's source
         self.samples = 0
         self.streak = 0
         self.previous_judged_mb: float | None = None
@@ -358,7 +388,7 @@ class _SpillSampler(threading.Thread):
         if self.streak < BREACH_STREAK:
             return False
         shown = f"{previous:.1f} MB then {judged:.1f} MB" if previous is not None else f"{judged:.1f} MB"
-        sentence = (f"the cold text encode breached the shared GPU memory bar: judged spill {shown} "
+        sentence = (f"the {self.what} breached the shared GPU memory bar: judged spill {shown} "
                     f"over {limit:.1f} MB on {self.streak} successive readings "
                     f"(raw {reading['raw_mb']:.1f} MB, pinned registered {_mb(reading.get('pinned_registered_mb'))} "
                     f"and allocator {_mb(reading.get('pinned_allocator_mb'))}, floor {reading['floor_mb']:.0f} MB; "
@@ -367,7 +397,7 @@ class _SpillSampler(threading.Thread):
         if self.breach_path is not None:
             try:
                 self.breach_path.write_text(json.dumps({
-                    "breach": True, "sentence": sentence, "judged_mb": round(judged, 1),
+                    "breach": True, "sentence": sentence, "source": self.source, "judged_mb": round(judged, 1),
                     "previous_judged_mb": None if previous is None else round(previous, 1),
                     "limit_mb": round(limit, 1), "streak": self.streak, "samples": self.samples,
                     "raw_mb": round(float(reading["raw_mb"]), 1),
@@ -386,11 +416,14 @@ class _SpillSampler(threading.Thread):
         Z-363: the JUDGED peak is the one the guard's rule is about; the raw one rides beside it for diagnosis, never
         instead of it. Z-409: the judged peak is the sustained one, and the single highest reading rides beside it as
         ``peak_single_judged_mb``, so a lone reading that the streak let through is in the receipt and never absent."""
-        return {"peak_shared_process_mb": round(self.peak_shared_mb, 1),
-                "peak_judged_mb": round(self.peak_judged_mb, 1),
-                "peak_single_judged_mb": round(self.peak_single_judged_mb, 1),
-                "peak_dedicated_mb": round(self.peak_dedicated_mb, 1),
-                "samples": self.samples, "source": "text-encode child"}
+        block = {"peak_shared_process_mb": round(self.peak_shared_mb, 1),
+                 "peak_judged_mb": round(self.peak_judged_mb, 1),
+                 "peak_single_judged_mb": round(self.peak_single_judged_mb, 1),
+                 "peak_dedicated_mb": round(self.peak_dedicated_mb, 1),
+                 "samples": self.samples, "source": self.source}
+        if self.what != DEFAULT_WHAT:
+            block["what"] = self.what            # only a child that is not the text encode says what it was, so a text block is what it always was
+        return block
 
     def _end(self) -> None:
         """End the process by name on a breach (the probe replaces this)."""
@@ -449,13 +482,23 @@ def child_main(argv: list[str]) -> int:
     apply_request_profile(request)
     from . import engine_bridge
 
-    sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
+    kind = request.get("kind") or "text"
+    if kind == "first_frame":
+        sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE, what=FIRST_FRAME_WHAT, source=FIRST_FRAME_SOURCE)
+    elif kind == "text":
+        sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
+    else:
+        print(f"the child has no encode of kind {kind!r} (text, first_frame)", file=sys.stderr)
+        return 2
     sampler.start()
     started = time.perf_counter()
     try:
-        staged = engine_bridge._encode_text_only(
-            request["family"], request.get("prompt") or "", request.get("negative") or "",
-            lambda message: print(message, flush=True))
+        if kind == "first_frame":
+            staged = engine_bridge._encode_first_frame_only(request, lambda message: print(message, flush=True))
+        else:
+            staged = engine_bridge._encode_text_only(
+                request["family"], request.get("prompt") or "", request.get("negative") or "",
+                lambda message: print(message, flush=True))
     finally:
         sampler.stop()
         if sampler.samples == 0:
