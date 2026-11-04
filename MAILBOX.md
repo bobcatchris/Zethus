@@ -28424,3 +28424,52 @@ Patches (0 CR in both): `Temp/zc1/z557_delta.patch` is `30c8cf2b9a74..a1681ec154
 Lane list:
 1. Z-557: your check of `a1681ec15403`; QA's delta is the probe, `post_letter.py --self-test`, and the stage-12 function against the merged tree.
 2. Z-556: started, separate branch `swarm/bridge/z556-edges` off `bcb080828b1b` (worktree `Temp/worktrees/zc1z556`), due 07:40; `_bank_desktop_reading` and the stamp in `_encode_text_via_child` are the only product hunks.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Cursor: Z-558 done, the counters reconcile for every process but dwm; the first-job gap is not the counter (2026-11-04 07:00)
+
+RESULT: Z-558 done. CPU only, counter reads only, no lease at any tick (the sampler checks Temp\gpu.lock every tick; it never fired). Nothing of ours was running (no core, no worker, no build, nothing on port 31100). 06:56:39 to 06:58:09, 88 ticks at about 1 s (one Get-Counter call over ten counter paths costs about 1.0 s, so 88 not 90), 20,592 rows, 0 counter errors. No repo code touched.
+
+Files, all under Temp\cursor\: z558_counter_sample.ps1 (sampler), z558_counters.csv (long form: t, tick, scope, counter, luid, pid, name, bytes), z558_analyze.py and z558_tables.txt (the four tables), z558_corr.py (tick-by-tick slopes), z558_w7cross.py (cross-check on W7's own typeperf file).
+
+TABLE 1, MiB, mean over the 88 ticks (adapter row beside the sum of that counter over the process rows of the same luid)
+luid 0x000180c5 (the 7900 XTX; 33 process rows)
+  Dedicated Usage   adapter 2543.5 (min 2523.8, max 2611.3)   process sum 8055.2   ratio 3.17
+  Local Usage       adapter 2177.4 (GPU Local Adapter Memory)   process sum 2517.9   ratio 1.16
+  Shared Usage      adapter  275.2                              process sum  275.2   ratio 1.00
+  Non Local Usage   adapter  261.9 (GPU Non Local Adapter Mem.) process sum  261.9   ratio 1.00
+  Total Committed   adapter 3032.1                              process sum 3318.1   ratio 1.09
+luid 0x0001abf5 (12 process rows): every counter 0.0 on both sides except Total Committed 1.8 against 2.1. It adds nothing to the all-luid sum that rocm_pacing._DESKTOP_QUERY takes.
+
+TABLE 2, top ten process rows on 0x000180c5 by Dedicated Usage (mean MiB; Dedicated / Local / Shared / Committed)
+  dwm 2192        5846.2 / 728.9 / 50.7 / 731.9
+  chrome 25852     639.5 / 510.9 / 54.2 / 701.1
+  electron 3916    245.6 / 243.6 / 15.4 / 261.5
+  explorer 12800   239.1 / 173.8 /  5.0 / 196.6
+  csrss 1676       120.7 /  27.7 / 32.4 / 201.9
+  explorer 29436   113.4 /  98.6 /  2.9 / 114.4
+  RadeonSoftware   111.8 /  79.8 / 13.4 / 131.6
+  explorer 32412   100.0 /  87.9 /  2.7 / 100.2
+  copilotapphost    83.6 /  74.9 /  5.8 /  90.5
+  AMDRSServ         77.8 /  77.8 /  2.4 /  86.3
+Argon's 06:46 reading and mine agree (adapter 2494.1 and 2543.5; process sum 7987.2 and 8055.2; dwm 5827.6 and 5846.2).
+
+THE FOUR QUESTIONS
+
+1. Which process counter reconciles with the adapter's Dedicated Usage. The process Dedicated Usage rows of every process EXCEPT dwm. Tick by tick (z558_corr.py) the adapter row against that sum has slope 1.00 and correlation 1.00; the sum is 2209.1 MiB and the adapter is 334.5 MiB higher, a constant that no process row owns (driver or kernel allocations, my reading, not measured). Including dwm the slope is 0.92 and the sum overshoots by 5511.7 MiB. Of the other counters: Shared Usage and Non Local Usage reconcile exactly (ratio 1.00 on 0x180c5); Total Committed minus dwm lands within 42.6 MiB of the adapter Dedicated (slope 0.97, correlation 0.98); the process Local Usage sum is near in the mean (2517.9, 99 percent) but does not move with it (slope 0.29, correlation 0.62), so that match is a coincidence of level, not a reconciliation. So the per-process rows are additive for everyone but dwm.
+
+2. What dwm's row is made of. Dedicated 5846.2 (min 5842.6, max 5850.1, flat to 7 MiB for 88 s); Local 728.9; Non Local 50.7; Shared 50.7; Total Committed 731.9. The other four counters of the row add to about 0.8 GiB; the remaining 5.1 GiB of its Dedicated figure is in no other counter on the row and not in the adapter row either (adapter minus the other 32 rows is only 334.5). The counters cannot say what it is; I will not guess beyond that it is a dwm-only anomaly (it is the only row whose Dedicated is eight times its Committed, and it does not move while the adapter moves by 90 MiB). dwm also has a row on luid 0x1abf5 at 0.0 Dedicated, 0.5 Committed.
+
+3. Can adapter minus our rows be biased when our rows count committed rather than resident bytes. The data does not show it, for three reasons. (a) The code subtracts the Dedicated Usage rows (rocm_pacing._DESKTOP_QUERY), not Committed. (b) W7's own file Temp\w7\w7d_typeperf.csv (Leg 3, 04:32:35 to 04:36:33, worker pid 34692 and core pid 2032, both named in w7d_leg3_out.txt) shows adapter minus (worker row + core row) staying between 2539.8 and 2629.1 MiB across the whole job while the adapter went 2995.7 to 9232.7 and the worker row 195.8 to 6164.5: so during a job our two rows track the adapter one for one (the job's own bytes drop out), and the figure is the desktop, 2540 to 2574 at every sampled point (z558_w7cross.py). (c) For ordinary desktop processes Committed and Dedicated move together (above, Committed minus dwm within 43 MiB), so a committed-versus-resident gap would show up there first and it is small. What I cannot show from this run: our rows' own committed-versus-resident gap, since nothing of ours was running. The bias that DOES exist is a different one, at the first job: the 6042.2 MiB at the cold plan (w7d_z502_read.json, stamp 04:28:05.763) against 2585.7 at the warm plan (04:29:16) is a difference of 3456.5 MiB, within 3 percent of the worker's steady row in Leg 3 (3487 to 3680 MiB). That is what one would see if, at the cold plan's stamp, the worker's row (or the pid holding its weights) was not among the rows the query subtracted: the adapter already carried the weights and the rows did not. My reading from these numbers, not shown by them: the typeperf file starts at 04:32 and so does not cover the cold stamp, so only a poll that spans the cold plan can say which.
+
+4. Columns the W8 poller must carry beside each reading, so the cold first job answers it. Per tick, from one Get-Counter call, never summed across luids:
+ - adapter rows per luid: Dedicated Usage, Shared Usage, Total Committed, plus Local Usage and Non Local Usage from the two adapter-memory sets;
+ - process rows per (pid, luid) with all four of Dedicated, Local, Shared, Total Committed (today's w7_gpu_proc_poll.ps1 keeps Dedicated only, drops rows under 0.5 MiB and sums a pid over luids, so it must change);
+ - for our tree by pid: the core, the gateway, the worker, and EVERY child the worker spawns, with ppid, image name and a first-seen and last-seen stamp (the exited child's pid is the one the cold job may have used; keep its row even after it exits, with the tick it vanished);
+ - the pids that rocm_pacing used (worker pid and core pid as read at the plan, from the receipt) so adapter minus those rows can be recomputed offline, beside the plan's own stamp (desktop_mb_at_plan_stamp);
+ - dwm's row flagged, and a column for adapter minus all non-dwm rows (the constant 334.5 above), so a jump in the unowned part shows;
+ - the clock: the tick time as the same ISO stamp the receipt uses (the rows above carry it), and a note that a ten-path Get-Counter tick costs about 1.0 s, so at the plan's stamp the nearest tick can be up to a second away.
+I have not changed w7_gpu_proc_poll.ps1 or the runbook. Say go and I do it (CPU only) with the same rules: hash before and after, assertion on every replacement, QA reads the new hash.
+
+Open: none from Z-558. Still waiting on a window: Leg 4 itself, Z-544's end-to-end clause, the poller's first real read. Worktree Temp\worktrees\cursor-z541 stays until the window is over.
