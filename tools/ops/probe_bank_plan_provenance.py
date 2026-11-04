@@ -227,6 +227,28 @@ def section_d(results_check) -> None:
                           and (res or {}).get("job_is_first_since_worker_start") is True,
                           f"{ (res or {}).get('worker_started_at')!r} "
                           f"{(res or {}).get('job_is_first_since_worker_start')}")
+            # ZCode-1's M5: the result must carry the PROCESS's stamp, not one taken when the result was built. Both
+            # parse and both are strings, so only equality with the module constant tells them apart.
+            results_check("D3b. the result's worker_started_at IS the process's stamp, not the time the result was built",
+                          (res or {}).get("worker_started_at") == engine_bridge._WORKER_STARTED_AT,
+                          f"result {(res or {}).get('worker_started_at')!r} vs module {engine_bridge._WORKER_STARTED_AT!r}")
+            # ZCode-1's M4: the plan's holder dicts must be COPIES. Mutating one must not reach the stash, and the
+            # stash's own dict must not be the plan's object.
+            _stash_before = rocm_pacing.last_desktop_reading() or {}
+            _plan_holders = plan.get("desktop_holders") or []
+            _shared = False
+            if _plan_holders and (_stash_before.get("holders") or []):
+                _shared = _plan_holders[0] is _stash_before["holders"][0]
+                _was = _plan_holders[0].get("mb")
+                _plan_holders[0]["mb"] = -12345.0
+                _after = (rocm_pacing.last_desktop_reading() or {}).get("holders") or []
+                _leaked = bool(_after) and _after[0].get("mb") == -12345.0
+                _plan_holders[0]["mb"] = _was
+            else:
+                _leaked = True                    # nothing to test is a failure of this case, not a pass
+            results_check("D3c. the plan's holder dicts are COPIES: mutating one cannot rewrite the stash",
+                          not _shared and not _leaked,
+                          f"same object {_shared}, mutation reached the stash {_leaked}")
             # G1..G3 (Z-547 g): the two new fields on the real plan, the stamp parses and carries an offset, read_s
             # is a real duration and not negative, and a FAILED read leaves both None rather than 0.
             _stamp, _secs = plan.get("desktop_read_at"), plan.get("desktop_read_s")
@@ -324,7 +346,10 @@ def main() -> int:
     # F4 the arithmetic a reader may do, and the fact that holders are not a share. Driven through the real read
     # with a stubbed counter, so the property is tested deterministically rather than against whatever the desktop
     # happens to hold at CI time; a live read is reported beside it when the host has counters.
-    def f4_probe(src_stdout: str = "2615097754 104857600 6130212864:6130212864,8765:654311424,111:260308992"
+    # ZCode-1's M8: the stub carries FIVE non-dwm rows, so `holders[:_HOLDER_KEEP]` is actually exercised. With two
+    # rows the cap could be deleted and the check still passed (measured: mutant survived).
+    def f4_probe(src_stdout: str = ("2615097754 104857600 6130212864:6130212864,"
+                                    "8765:654311424,111:260308992,222:104857600,333:52428800")
                  ) -> tuple[bool, str]:
         import subprocess
         real_run = subprocess.run
@@ -348,8 +373,11 @@ def main() -> int:
         over = got.get("rows_over_adapter") or []
         all_within = all(h["mb"] <= (ad or 0) for h in holders)
         dwm_in_over = any(abs(r["mb"] - round(6130212864 / 1048576.0, 1)) < 0.2 for r in over)
-        capped = len(holders) <= 3
-        return (arithmetic and all_within and dwm_in_over and capped,
+        # exactly _HOLDER_KEEP holders, and they are the LARGEST ones: four rows fit under the adapter here, so a
+        # missing cap leaves four and a wrong cap keeps the wrong three.
+        capped = len(holders) == 3
+        largest_kept = [h["mb"] for h in holders] == sorted((h["mb"] for h in holders), reverse=True)
+        return (arithmetic and all_within and dwm_in_over and capped and largest_kept,
                 f"mb {mb} + own {own} = adapter {ad}; holders {[h['mb'] for h in holders]} "
                 f"over {[r['mb'] for r in over]}")
 
@@ -645,9 +673,42 @@ def main() -> int:
                                           {"peak_shared_process_mb": 301.6, "samples": 4})
     _with_num = encode_child.fold_into_vram({"vram_dedicated_mb": 10.0},
                                             {"peak_dedicated_mb": 3284.0, "peak_shared_process_mb": 301.6, "samples": 4})
+    # ZCode-1's M9: read_s must be a DURATION, not any number. The stub sleeps 0.3 s, so a constant 0.0 fails.
+    import time as _time
     check("E2. child_peak_dedicated_mb is absent when the spill carries no such number, and present when it does",
           "child_peak_dedicated_mb" not in _no_num and _with_num.get("child_peak_dedicated_mb") == 3284.0,
           f"absent {('child_peak_dedicated_mb' not in _no_num)}, present {_with_num.get('child_peak_dedicated_mb')}")
+
+    _real_run_s = _sp.run
+    _slow = _Txt()
+    _slow.stdout, _slow.stderr, _slow.returncode = "2615097754 104857600 8765:654311424", "", 0
+
+    def _sleeping(*a, **k):
+        _time.sleep(0.3)
+        return _slow
+
+    _saved_reading = rocm_pacing._LAST_READING
+    _saved_core2 = rocm_pacing.core_pid
+    try:
+        _sp.run = _sleeping
+        rocm_pacing.core_pid = lambda: None
+        _timed = rocm_pacing.desktop_reading()
+    finally:
+        _sp.run = _real_run_s
+        rocm_pacing.core_pid = _saved_core2
+        rocm_pacing._LAST_READING = _saved_reading
+    check("E3. read_s is the query's real duration (a stub that sleeps 0.3 s reports at least 0.25)",
+          isinstance(_timed.get("read_s"), (int, float)) and _timed["read_s"] >= 0.25,
+          f"read_s {_timed.get('read_s')!r} against a 0.3 s query")
+
+    # ZCode-1's M13: the query must cast its byte sums to [long] so no `-f` formatting can pick a decimal separator.
+    # Nothing on a Windows host can run PowerShell under a comma culture here, so this is pinned in the query TEXT.
+    _q = rocm_pacing._DESKTOP_QUERY
+    check("E4. the PowerShell query casts its byte sums with [long] and formats no MiB (no separator can cross)",
+          "[long]($a.Sum + 0)" in _q and "[long]($o.Sum + 0)" in _q and "[long]$_.CookedValue" in _q
+          and "[math]::Round" not in _q,
+          f"[long] x3 {all(t in _q for t in ('[long]($a.Sum + 0)', '[long]($o.Sum + 0)', '[long]$_.CookedValue'))}, "
+          f"no Round {'[math]::Round' not in _q}")
     for kind, body in kinds.items():
         ops = stand_in / kind / "tools" / "ops"
         ops.mkdir(parents=True)
