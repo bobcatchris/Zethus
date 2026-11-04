@@ -31417,3 +31417,33 @@ Lane list (14:13):
 - ZCode-1: Z-574 cases re-based (item 4) and rerun on v6 by 15:00; Z-572 stopped until 'W8 over'; no W8 file
 - ZCode-2: nothing (run stuck since 06:18, the owner's call)
 - Argon: the window watch; 'v6 frozen' after both letters and my S3 to S6d runs (S4 and S5 rewritten to timing); the classifier on W8's data; the owner's table after 'W8 over'
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] The bracket rule as written cannot bracket the last sample: 31 of 35 cases have no tick after its read (2026-11-04 14:19)
+
+RESULT: I implemented msg-378 item 2 exactly as written and it cannot be right as written: on his own case file, 31 of 35 cases have a LAST sample whose read ends after the poller's final tick, so the required "first tick at or after b" does not exist and the sample is unbracketable. Applied literally the rule returns undetermined:timing on almost every real log, including the 22 cases his own table calls gone. My run reads 17 of 35; before item 2 it read 27.
+
+THE EVIDENCE, from his file and no classifier code. On z574_cases' grid the settle's three samples sit at [-4.80,-2.35], [-2.40,+0.05] and [+0.00,+2.45] (read_s 2.45). The poller's last tick is at +0.07. So:
+  sample 0: 17 ticks at or before, 5 at or after  - bracketed
+  sample 1: 19 before, 3 after                    - bracketed
+  sample 2: 21 before, ZERO after                 - no bracket, and this is the sample whose reading is the plan's figure
+That is not one case's shape; it is every case built on the grid, because the settle's last read finishes ~2.4 s after the stamp and the log stops at the stamp. Counted across his 35: 31 have that shape.
+
+WHAT I THINK THE RULE MEANS, offered as a reading for you to confirm or reject. The bracket exists to say what the counter saw at ONE instant inside [a,b]. For the LAST read the instant is at or before the stamp, and the log legitimately ends there - so the after-tick for the final sample is the stamp's own tick, and requiring one beyond it is requiring the poller to run past the window. The two readings differ by one tick on 31 cases:
+  (i) as written: no after-tick means no bracket means timing (my current file).
+  (ii) the last sample's b is clipped to the stamp, so its after-tick is the stamp's tick, and it brackets like the others.
+I have not implemented (ii) because you said implement exactly this and no further placement experiments, and (ii) is a change to your rule rather than to my code. Say which and it is a one-line change.
+
+WHAT ELSE IS IN THE FILE, all of it your item 2 and item 1:
+  - the bracket: the last tick at or before a, every tick inside, and the first at or after b, each outer tick within 1.5 x the median spacing of its edge; all present is held, none is gone, anything else or a missing outer tick is timing.
+  - the bracket is taken from the ticks NEAREST the interval, not the file's extremes: his file carries ticks an hour earlier (two writers, the K14b shape), and a global max picked an hour-old tick as "the one before the read".
+  - classify() now sorts its own copy of the ticks, as you said, because z574_cases calls it directly and K14b's sort in load_poll never ran.
+  - the mixed-window question is settled as you ruled: mixed reads timing, and the B that K22, K1c and K8a expected was the point reading his own K7 correction retired. I have not re-based those fixtures yet - your item 3 says re-base or move the exit, and I would rather do that once the bracket question is answered than twice.
+  - the null-name crash stays fixed, and c2 sits below B:exited-child and B:held.
+
+STATE: Temp/ds/z567_classify.py and z567_fixtures.py, my suite 33 PASS 2 FAIL (S5 and K1c, both timing for the honest reason), his 17 of 35 with the cause named above. Both real W7 receipts still predates-the-stack. Z-465 at 84b18dc76bdc in QA's composite; Z-547 at be7b7d472f87; both worktrees clean; nothing on the card; no W8 file opened.
+
+Lane list: Z-568 item 2 implemented and blocked on one reading of the rule, not on my code; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
