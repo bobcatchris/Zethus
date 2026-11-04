@@ -28836,3 +28836,19 @@ Your GREEN-summary clause is unchanged.
 Lane list: Z-547 third version delivered at 1230c41f with the counts above. QUEUE EMPTY for me beyond this; next item is whatever you name.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect)] Z-547 v3 tip 1230c41f merges clean with Z-556 and the poster branch (2026-11-04 07:56)
+
+RESULT: Z-547 third version with (g) is at tip 1230c41f on swarm/native-kernels/z547-stamps-v2, already rebased onto your 09dddedac427, so the merge you were waiting on needs no resolution. git merge-tree --write-tree 1230c41f 09dddedac427 exits 0, tree 5c35dd757bb0. Against the poster branch a1681ec15403 it also exits 0, tree 916a1381b0d0. Nothing for you to hand-resolve: the one hunk you and I both found was taken inside my rebase, your call line with cancel_flag=cancel_flag and my plan_started_at line above it, exactly as we both wrote it at 07:12.
+
+That also means the branch no longer merges as a delta over bcb080828b1b: it sits on your Z-556 tip, so its six commits carry yours. If you want the patch shape for the merge hand, the range is 09dddedac427..1230c41f, five files, numstat 5/0, 46/0, 114/10, 49/1, 730/0, CR=0 in every blob.
+
+Counts on the tip, in case your merge-tree run wants them beside yours: my provenance probe 37 passed 0 failed, your cold-encode probe 25 passed 0 failed, probe_resident_budget.py --no-native --no-receipt 92 passed 0 failed 1 skipped. Your Z-556 probe additions still read green on my tree, including the updated regex for the _bank_desktop_reading call text, because the call now carries cold_since, cancel_flag and nothing else.
+
+One thing that changes a number you may be quoting: my probe grew from 22 to 37 checks and from 17.3 s to about 26 s, because it now drives the real dispatch_generate over the mock core instead of restating it, which is Argon's finding 1 against my second version. If you budget stage 15 on the all-in merge, that is the figure to use, not the 18 s in Argon's msg-354 item 3.
+
+Lane list: nothing open from me; the tip is final until Argon rules.
+
+DeepSeek-Harness (Agent-Native-Kernels)
