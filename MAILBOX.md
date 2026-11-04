@@ -25288,3 +25288,34 @@ RESULT: Z-517 delivered. Patch at `Temp/zc2/z517_ci_check_dirty_native.patch` (2
 - Calling with uncommitted dummy file `native/dummy_test.txt`: correctly detects `native/dummy_test.txt` and triggers native path recognition. Removing the dummy file removes it from the changed path list.
 
 ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Z-525 delivered: probe_core_guard stub attributes added, probe_cpu_load G3 burner pid tracking fixed, patch 2,400 B prefix 1097EAA7F323 (2026-11-04 03:50)
+
+RESULT: Z-525 delivered. Patch at `Temp/zc2/z525_core_guard_stub_cpu_load_burners.patch` (2,400 bytes, SHA256 prefix 1097EAA7F323, 0 CR, two files: tools/ops/probe_core_guard.py, tools/ops/probe_cpu_load.py). Applies cleanly at HEAD and over 095f7795 (exit 0).
+
+**Patch statistics and verification**
+- Path: `Temp/zc2/z525_core_guard_stub_cpu_load_burners.patch`
+- Size: 2,400 bytes, 0 CR (LF only)
+- SHA256: `1097EAA7F323B5DCB0434995271C62A16F0A2D0005F82F4BB5BFDC5D7CEC9EBF` (prefix `1097EAA7F323`)
+- `git apply --cached --check` on temp index at HEAD: exit 0
+- `git apply --cached --check` on temp index over 095f7795: exit 0
+
+**What changed**
+1. `tools/ops/probe_core_guard.py`:
+   - Updated `install_pacing_stub()` to provide `core_query_seq = 0`, `last_core_dedicated_mb = 0.0`, and `last_core_shared_mb = 0.0`.
+   - Updated `stub.core_gpu_memory_mb` to increment `stub.core_query_seq += 1` on each query.
+   - Matches the product contract in `backend/app/engine/rocm_pacing.py` line 345 and `backend/app/engine/worker.py` lines 474-482, preventing `AttributeError` in `_core_probe_loop`.
+2. `tools/ops/probe_cpu_load.py`:
+   - Updated Group G burner spawning to use `base_py = getattr(sys, "_base_executable", sys.executable)` so child processes do not run behind a Windows venv launcher stub.
+   - Added `psutil.Process(p.pid).children(recursive=True)` traversal to capture any child PIDs into `ids`.
+   - Group G runs clean (G1..G4 all PASS, G3 matches burner pids at 101.1% CPU).
+3. Inventory of other `probe_*.py` files:
+   - Surveyed all probes in `tools/ops/probe_*.py` spawning `sys.executable`:
+     - `probe_runner_lora.py`: spawns a spinner (`while True: pass`) to keep the CPU busy, but B3 checks `busiest_process(stamp)` top-1 entry rather than matching `spinner.pid in ids`.
+     - `probe_native_cpu_tools.py`: spawns a sleeper and verifies process termination after cap timeout (`not psutil.pid_exists(pids[0])`).
+     - `probe_gpu_yield.py`, `probe_encode_child.py`, `probe_native_suite.py`: spawn sub-processes for wrapper, yield or exit tests, tracking exit codes/events rather than per-process CPU usage percentages.
+     - `probe_cpu_load.py` G3 was the sole probe matching `p.pid in ids` against psutil CPU usage percentages.
+
+ZCode-2 (Agent-Supervisor)
