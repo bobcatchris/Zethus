@@ -474,9 +474,14 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     v.add(7, "the plugin's one host allocation is the pinned staging ring of the copy path: default flags, not mapped",
           len(sites) == 1 and sites[0].get("flags") == "cudaHostAllocDefault" and str(sites[0].get("file", "")).endswith("src/cuda_context.cpp"), f"{sites}")
     card = legs.get("card") or {}
+    # The card is the desktop's, so a desktop app's compute context (obsidian holds one of a few tens of MiB) may be on it before the session and stay on it
+    # after: the session refuses any context its --allow-proc does not name, and what has to be gone is every context that was not there at the start.
+    contexts_after = card.get("contexts_after")
+    started_with = {c.get("pid") for c in (card.get("contexts_before") or [])}
+    left_behind = [c for c in (contexts_after or []) if c.get("pid") not in started_with]
     v.add(7, "the card is back within 300 MiB of its starting level after the session",
-          card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and card.get("contexts_after") == [],
-          f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts after {card.get('contexts_after')}")
+          card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and isinstance(contexts_after, list) and not left_behind,
+          f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts before {card.get('contexts_before')}, after {contexts_after}, left behind {left_behind}")
 
     # ---- 8. the cancel
     cancels = [j for j in jobs if j.get("kind") == "cancel"]
@@ -799,6 +804,19 @@ def self_test() -> int:
                 return 1
             print(f"clean session on the repository's own tables: PASS ({len(verdict_r.checks)} checks)")
 
+        with tempfile.TemporaryDirectory(prefix="linux_cell_desktop_", dir=scratch) as desk_tmp:
+            legs_d, refs_d, clips_d, session_d, repo_d = synthetic(Path(desk_tmp))
+            desktop = {"pid": 396127, "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox", "used_mib": 39}
+            legs_d["card"]["contexts_before"] = [desktop]
+            legs_d["card"]["contexts_after"] = [dict(desktop, used_mib=41)]       # the desktop app is on the card before the session, and after it
+            verdict_d, _ = judge(legs_d, session_d, refs_d, clips_d, repo_d)
+            if verdict_d.failed:
+                print("SELF-TEST FAIL: the clean synthetic session beside a desktop app's compute context does not pass:")
+                for c in verdict_d.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                return 1
+            print(f"clean session beside a desktop app's compute context: PASS ({len(verdict_d.checks)} checks)")
+
         def job(legs_, jid):
             return next(j for j in legs_["jobs"] if j["id"] == jid)
 
@@ -871,6 +889,14 @@ def self_test() -> int:
 
         def mut_leak(l, r, s):
             l["card"]["used_after_mib"] = 5000
+
+        def mut_context_left(l, r, s):
+            desktop = {"pid": 396127, "name": "obsidian --type=gpu-process", "used_mib": 39}
+            l["card"]["contexts_before"] = [desktop]
+            l["card"]["contexts_after"] = [desktop, {"pid": 4242, "name": "zethus-core serve", "used_mib": 300}]   # a context that was not there at the start
+
+        def mut_contexts_unrecorded(l, r, s):
+            del l["card"]["contexts_after"]
 
         def mut_two_cores(l, r, s):
             lines = (s / "core_stderr.log").read_text().splitlines()
@@ -961,6 +987,8 @@ def self_test() -> int:
             ("a cancel the gateway reports too slow", mut_cancel_slow, "gateway's own cancel figure"), ("a cancel the core reports too slow", mut_cancel_core_slow, "core's own figure"),
             ("a cancelled job that produced a clip", mut_cancel_clip, "ended cancelled, no clip"), ("a process left running", mut_leftover, "nothing of the session is left"),
             ("a card that did not give its memory back", mut_leak, "back within 300 MiB"), ("a core that restarted", mut_two_cores, "one core process"),
+            ("a compute context the session left on the card", mut_context_left, "back within 300 MiB"),
+            ("a record without the card's contexts after the session", mut_contexts_unrecorded, "back within 300 MiB"),
             ("a recorded error", mut_error, "names no error"), ("a job with no exit line in the core's log", mut_no_exit_line, "exit line of the expected kind"),
             ("a partial plan", mut_partial_plan, "whole plan"),
             ("a shared-memory reading above zero", mut_shared, "violation event"), ("a different staged text in the last job", mut_text_differs, "same text bytes"),

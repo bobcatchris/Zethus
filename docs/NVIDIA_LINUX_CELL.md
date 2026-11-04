@@ -68,10 +68,11 @@ The plan is `tools/baselines/ltx25_distilled_sm120_v2.json`: c1 the short clip c
 long clip (121 frames, the studio's default length), c4 a job cancelled at denoise step 3, c5 the short clip again after the cancel, c6 the xl clip (361
 frames, 15 s, the longest the route claims). The first version of the plan, `ltx25_distilled_sm120.json`, stops at c5 and is the one the two earlier
 receipts name. The judge
-(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 51 faults) holds the record to ten groups of checks: provenance (clean tree,
+(`native/tools/gateway_session/linux_cell_check.py`, `--self-test` plants 53 faults and runs a clean session beside a desktop app's compute context) holds the record to ten groups of checks: provenance (clean tree,
 the core built from HEAD), the route and the claim, the plan, the hybrid route on the CUDA core, the text pre-stage, byte identity (between jobs, before
 and after the cancel, and to the references), the memory bar (peaks under the cap, no managed or mapped host memory in the plugin sources, the card
-back to its starting level), the cancel (inside 250 ms on the gateway's and the core's own figures, the memory back before the next job loads), the
+back to its starting level with no compute context on it that was not there at the start: this card is the desktop's, an editor's own context (obsidian holds
+one of a few tens of MiB) may be there before and after, the session is then started with `--allow-proc obsidian` and the record names what was allowed), the cancel (inside 250 ms on the gateway's and the core's own figures, the memory back before the next job loads), the
 core's own log, and the record's health. A record can be judged again without the card: `python native/tools/gateway_session/linux_cell_check.py
 --legs Temp/linux_cell/<stamp>/legs.json`. A receipt written from `e6d6dd10` on names the judge's own digest and commit, so a record judged again by a
 judge that has changed since says so.
@@ -90,7 +91,7 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 ### 2.1 Make a clip of your own
 
 `native/tools/gateway_session/linux_generate.py` is the same session with a job of your own instead of the frozen plan: the lease (one process on the card at a
-time, refused when a foreign compute context is on it), the memory cap, the committed route table and claim, and the teardown of exactly the two process groups
+time, refused when a foreign compute context is on it, except an editor's small one: obsidian's is always allowed and `--allow-proc NAME` adds another), the memory cap, the committed route table and claim, and the teardown of exactly the two process groups
 it started. It judges nothing and writes no receipt (a clip made this way is a clip, not evidence), and it keeps the text cache, so a prompt used before skips the
 Gemma encode.
 

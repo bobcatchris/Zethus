@@ -732,7 +732,8 @@ def outer(args: argparse.Namespace) -> int:
         return 1
     legs = json.loads(legs_path.read_text(encoding="utf-8"))
     legs["lease"] = {"agent": args.agent, "task": args.task, "memory_cap": args.mem_cap, "timeout_min": args.timeout_min, "timed_out": timed_out,
-                     "stopped_by_signal": stop["signal"], "session_exit_code": exit_code, "duration_s": round(duration, 1)}
+                     "stopped_by_signal": stop["signal"], "session_exit_code": exit_code, "duration_s": round(duration, 1),
+                     "allowed_processes": list(args.allow_proc)}
     legs["card"] = {"name": card["name"], "uuid": card["uuid"], "compute_capability": card["compute_cap"], "driver": card["driver_version"],
                     "memory_total_mib": int(card["memory.total"]), "used_before_mib": int(card["memory.used"]),
                     "used_after_mib": int(after_card["memory.used"]), "contexts_before": apps, "contexts_after": after_apps,

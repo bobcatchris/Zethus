@@ -66,6 +66,9 @@ def main() -> int:
     ap.add_argument("--mem-cap", default="36G")
     ap.add_argument("--min-free-mib", type=int, default=12000)
     ap.add_argument("--timeout-min", type=float, default=20.0)
+    ap.add_argument("--allow-proc", action="append", default=[],
+                    help="a program whose compute context may be on the card (repeatable): a clip is made by a person at a desktop whose card also draws the desktop, so obsidian's "
+                         "context of a few tens of MiB is always allowed, as it is for --serve")
     ap.add_argument("--ceiling-tokens", type=int, default=0,
                     help="EXPERIMENT: run a clip above the qualified ceiling by raising it for this one session (a session-local copy of the route table; nothing in the "
                          "repository changes). Not part of the proof: what the cell was shown to do stops at the ceiling. The memory cap and the lease still apply.")
@@ -137,6 +140,8 @@ def main() -> int:
            "--min-free-mib", str(args.min_free_mib), "--timeout-min", str(args.timeout_min), "--deadline-min", str(max(5.0, args.timeout_min - 3))]
     if args.ckpts:
         cmd += ["--ckpts", args.ckpts]
+    for allowed in dict.fromkeys(["obsidian", *args.allow_proc]):
+        cmd += ["--allow-proc", allowed]
     if routes_path is not None:
         cmd += ["--routes", str(routes_path)]
     print(f"[generate] {args.frames} frames at {args.resolution} ({tokens:,} stage-2 tokens, ceiling {ceiling:,}), seed {args.seed}: {args.prompt[:100]!r}", flush=True)
