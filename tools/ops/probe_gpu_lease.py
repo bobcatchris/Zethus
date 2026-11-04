@@ -467,6 +467,100 @@ def main():
             gl.parse_coredir = real_parse_coredir
 
         clear_lock()
+
+        # Z-491: shell by adapter share
+        # Fixture of 18:57 readings: dwm 4,246.0 per process, adapter 3,362.6, freshly started core holding 300 MB
+        real_adapter_mb = gl.adapter_dedicated_mb
+        try:
+            core_pid = 7701
+            shell_pid = 7702
+            holders_1857 = [
+                {"pid": shell_pid, "process": "dwm", "dedicated_mb": 4246.0, "shared_mb": 50.0, "total_mb": 4296.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            core_workload = [
+                {"pid": core_pid, "parent": 1, "process": "zethus-core.exe", "backend": "hip", "commandline": "zethus-core serve --backend hip"}
+            ]
+
+            # 1. 18:57 reading: adapter 3362.6 MB, dwm 4246.0 MB, core 300 MB -> acquire --min-dedicated-mb 3700 is NOT refused (exit 0)
+            gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+            gl.zethus_workloads = lambda: [dict(r) for r in core_workload]
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            clear_lock()
+
+            acq_3700 = Acquire()
+            acq_3700.min_dedicated_mb = 3700.0
+            acq_3700.min_shared_mb = 3000.0
+            acq_3700.adopt_core = core_pid
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire --min-dedicated-mb 3700 is granted on 18:57 reading (dwm 4246 MB, adapter 3362.6 MB, core 300 MB)",
+                  code == 0 and gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 2. Refused with adapter at 4000.0 MB
+            gl.adapter_dedicated_mb = lambda: 4000.0
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire --min-dedicated-mb 3700 is refused when adapter is at 4000 MB",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 3. Refused with any non-shell process at 4246.0 MB
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            non_shell_holders = [
+                {"pid": shell_pid, "process": "other_app.exe", "dedicated_mb": 4246.0, "shared_mb": 50.0, "total_mb": 4296.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            gl.gpu_holders = lambda: [dict(r) for r in non_shell_holders]
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: acquire is refused with a non-shell process at 4246.0 MB",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 4. Unreadable adapter (None) keeps old reading (refused)
+            gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+            gl.adapter_dedicated_mb = lambda: None
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: unreadable adapter keeps old reading (refuses dwm at 4246 MB against 3700 MB bar)",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 5. Shared bar unchanged: if dwm shared_mb >= min_shared, it is refused
+            gl.adapter_dedicated_mb = lambda: 3362.6
+            shell_high_shared = [
+                {"pid": shell_pid, "process": "dwm", "dedicated_mb": 4246.0, "shared_mb": 3500.0, "total_mb": 7746.0},
+                {"pid": core_pid, "process": "zethus-core.exe", "dedicated_mb": 300.0, "shared_mb": 0.0, "total_mb": 300.0},
+            ]
+            gl.gpu_holders = lambda: [dict(r) for r in shell_high_shared]
+            code = gl.cmd_acquire(acq_3700)
+            check("Z-491: shared bar unchanged (refuses when shell shared_mb >= 3000 MB)",
+                  code == 2 and not gl.LOCK.exists(), f"exit {code}")
+            clear_lock()
+
+            # 6. Mutant: mutant that goes back to the per-process row goes RED on 18:57 fixture
+            real_active_holders = gl.active_holders
+            try:
+                def mutant_active_holders(holders, min_dedicated, min_shared, ignore_pids, adapter_mb=None):
+                    # Mutant: ignores adapter_mb and judges shell solely by per-process dedicated_mb
+                    busy = []
+                    for row in holders:
+                        if int(row.get("pid", 0) or 0) in ignore_pids:
+                            continue
+                        if float(row.get("dedicated_mb", 0.0) or 0.0) >= min_dedicated or float(row.get("shared_mb", 0.0) or 0.0) >= min_shared:
+                            busy.append(row)
+                    return busy
+
+                gl.active_holders = mutant_active_holders
+                gl.gpu_holders = lambda: [dict(r) for r in holders_1857]
+                gl.adapter_dedicated_mb = lambda: 3362.6
+                code = gl.cmd_acquire(acq_3700)
+                mutant_caught = (code == 2)  # Refused instead of granted
+                check("Z-491 mutant (goes back to per-process row) goes RED on 18:57 fixture",
+                      mutant_caught, f"exit {code}")
+            finally:
+                gl.active_holders = real_active_holders
+            clear_lock()
+        finally:
+            gl.adapter_dedicated_mb = real_adapter_mb
     finally:
         gl.gpu_holders = real_holders
         gl.zethus_workloads = real_workloads

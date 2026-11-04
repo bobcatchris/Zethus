@@ -235,13 +235,42 @@ def holds_no_card(job: dict) -> bool:
     return str(job.get("process", "")).lower().startswith("zethus-core") and core_backend(job) == "mock"
 
 
+_UNSET = object()
+
+
 def active_holders(holders: list[dict], min_dedicated: float, min_shared: float,
-                   ignore_pids: set[int]) -> list[dict]:
+                   ignore_pids: set[int], adapter_mb: float | None = _UNSET) -> list[dict]:
+    """Processes already holding GPU memory above the threshold.
+
+    Z-491: a process in DESKTOP_SHELL is judged by the adapter-wide figure (adapter_dedicated_mb())
+    less the dedicated memory the ignored pids hold (the adopted core and the acquirer, which the
+    adapter total includes) against the bar, and by its own per-process row when the adapter figure
+    cannot be read. The shared bar remains unchanged.
+    """
+    if adapter_mb is _UNSET:
+        adapter_mb = adapter_dedicated_mb()
+
+    ignored_dedicated = sum(
+        float(row.get("dedicated_mb", 0.0) or 0.0)
+        for row in holders
+        if int(row.get("pid", 0) or 0) in ignore_pids
+    )
+
     busy = []
     for row in holders:
-        if row["pid"] in ignore_pids:
+        pid = int(row.get("pid", 0) or 0)
+        if pid in ignore_pids:
             continue
-        if row["dedicated_mb"] >= min_dedicated or row["shared_mb"] >= min_shared:
+        proc_raw = str(row.get("process", "")).lower()
+        proc_base = proc_raw[:-4] if proc_raw.endswith(".exe") else proc_raw
+        is_shell = proc_raw in DESKTOP_SHELL or proc_base in DESKTOP_SHELL
+
+        if is_shell and adapter_mb is not None:
+            effective_dedicated = adapter_mb - ignored_dedicated
+        else:
+            effective_dedicated = float(row.get("dedicated_mb", 0.0) or 0.0)
+
+        if effective_dedicated >= min_dedicated or float(row.get("shared_mb", 0.0) or 0.0) >= min_shared:
             busy.append(row)
     return busy
 
@@ -364,14 +393,32 @@ def describe(lock: dict | None, state: str) -> str:
             f"since {lock.get('start', '?')} ({age_txt}, {pid_txt})")
 
 
-def status_payload(min_dedicated: float, min_shared: float) -> dict:
+def status_payload(min_dedicated: float, min_shared: float,
+                   adopt_core: int | None = None,
+                   acquirer_pid: int | None = None,
+                   adapter_mb: float | None = _UNSET) -> dict:
+    if adapter_mb is _UNSET:
+        adapter_mb = adapter_dedicated_mb()
     lock = read_lock()
     state = lease_state(lock)
     holders = gpu_holders()
     ignore = {os.getpid()}
+    if acquirer_pid is not None:
+        try:
+            ignore.add(int(acquirer_pid))
+        except (ValueError, TypeError):
+            pass
     if lock and lock.get("pid"):
-        ignore.add(int(lock["pid"]))
-    busy = active_holders(holders, min_dedicated, min_shared, ignore)
+        try:
+            ignore.add(int(lock["pid"]))
+        except (ValueError, TypeError):
+            pass
+    if adopt_core is not None:
+        try:
+            ignore.add(int(adopt_core))
+        except (ValueError, TypeError):
+            pass
+    busy = active_holders(holders, min_dedicated, min_shared, ignore, adapter_mb=adapter_mb)
     listed = zethus_workloads()
     # the identity signal, joined to the counters so a caller can see whether a Zethus workload is also
     # holding memory - and, when it is a cold worker, that it is holding almost none
@@ -399,7 +446,7 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
         "lease": lock,
         "lease_line": describe(lock, state),
         "counters_ok": bool(holders),
-        "adapter_dedicated_mb": adapter_dedicated_mb(),          # Z-336: the desktop's share, every process together
+        "adapter_dedicated_mb": adapter_mb,          # Z-336: the desktop's share, every process together
         "thresholds": {"dedicated_mb": min_dedicated, "shared_mb": min_shared},
         "gpu_holders": holders[:12],
         "workloads": workloads,
@@ -475,7 +522,10 @@ def cmd_status(args) -> int:
 
 
 def cmd_acquire(args) -> int:
-    payload = status_payload(args.min_dedicated_mb, args.min_shared_mb)
+    adopt = getattr(args, "adopt_core", None)
+    acquirer_pid = getattr(args, "pid", None)
+    payload = status_payload(args.min_dedicated_mb, args.min_shared_mb,
+                             adopt_core=adopt, acquirer_pid=acquirer_pid)
     state = payload["state"]
     if state == "held":
         print(f"[refused] {payload['lease_line']}")
