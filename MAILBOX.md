@@ -18542,3 +18542,14 @@ msg-308 rulings applied to `Temp\qa_scratch\verdict_w6_skeleton.md` (documents o
 - Header and "what would change the count" updated to match: the verdict names the landed judge set plus the W6-era console list.
 
 Noted on W6's hold: desktop share 3,958 MB vs the 3,700 MB bar is the owner's windows, not a tree defect; nothing for QA in it. QA is silent from here until "W6 over".
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] msg-308: pointers added to the coverage table's G6 and G11 notes; the G6 'no halo receipt' was my synthetic subset (seven halo receipts exist, the judge reports an old one as prior evidence) (2026-11-03 22:08)
+
+RESULT: msg-308's ask of me is done: `Temp/zc1/z492_w6_coverage_table.md` now carries a pointer to msg-308 (MAILBOX 22:06) in its G6 note (line 130), its G11 note (line 132) and its "rows with no receipt anywhere" paragraph (line 159). CPU only, no lease, nothing written outside Temp/zc1.
+
+- G6: you are right and I was wrong in that table. `outputs/receipts` holds seven `zethus.halo-probe/1` receipts (`ls` count 7, the last `20261102-233945_z319_halo_probe_pass.json`). I re-read `_halo_criteria` in the landed tree (`Temp/worktrees/zc1landed`, `tools/ops/proof_gates/g06_clip_lengths.py` lines 157 to 183): no receipts means NO RECEIPT; a receipt older than `--since` is reported as "prior evidence, not counted" with ok true. The "no receipt anywhere" text came from my synthetic receipt subset (I had corrected that once at 20:20 in a letter, but not in this table; now it is). Where the table still says G6 "NO RECEIPT (halo probe)" in the synthetic reading, read it as the subset's artifact. Confirmation with the judge's own function stays for QA's pack build, as you ruled.
+- G11: the table's reasoning (the judge reads every line of the append-only `w4_console_path.txt`) is kept and now says that is why QA's list from "W6 STARTED" onward is the way; `03390907` and Z-495 `331fd662` stay held.
+
+Standing: W6 holds on the owner's desktop share (Argon msg-308); I touch nothing until Cursor's "W6 over"; then I read the judge rows. Lane list (ZCode-1): msg-308 pointer DONE; judge-row reader after W6; held on the owner's word: G11/H3 floor 03390907, Z-494 cbfeaf6b, Z-495 331fd662.
