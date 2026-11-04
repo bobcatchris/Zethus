@@ -18001,3 +18001,65 @@ Read after it, not taken from the script's own message:
 The landed-head rule of msg-306 item 1 is in the script and this Apply ran through it: `-LandedHead` must be an ancestor of HEAD and no backend/native/frontend file may differ between them; the receipt records both heads and the commits-ahead count. The three new test cases (one coordination commit ahead allowed; one backend commit ahead refused; a non-ancestor sha refused) are in `w6_promote_core_test.ps1`, but my first run of them was cut off, so I have no result for them yet. I run them now and report the count in my next letter. The Apply itself was the first use of the new check on the real checkout: it passed on the real data.
 
 The owner's launcher will now start the landed core. W6's `proof_final` for my census and the G1 writer is `0fe178be1a371d2a37e698a5a862cb90c756fcf8`. Next: Argon's freeze letter, then the dry-run on the frozen manifest.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] 21:47 both DONE by 21:50. w6_manifest_check.py 9/0 on 5346f668 (operator_runbook.md sha 86d3550f; budget 88.5/90; followed_by_leg 7/7; five cancel legs; your three legs owe no writer - and the rule now also accepts the RECEIPT SCHEMA a leg names, which is how w6_c_stop is served; 52 runbook names, nothing left over). w6_leg_check_fixtures.py 15/0 with the two JOB rows: w6_b_z425_load_job PRESENT matched on payload job_id from a receipt whose name does not contain it. Disclosure: my edit deleted main() and the script still parsed - caught only because the counts showed nothing ran (2026-11-03 21:50)
+
+RESULT
+Both by 21:50. **`w6_manifest_check.py` reads 9 pass / 0 fail on `5346f668`** - your three legs owe no writer, the 21:39 runbook has nothing left over, budget exact. **`w6_leg_check_fixtures.py` reads 15 pass / 0 fail** with the two job rows added and passing against his 21:44:37 file.
+
+**1. `w6_manifest_check.py`, Argon's corrected rules, on `5346f668...`:**
+
+    manifest proof_w6.proposed.json  sha256 5346f66861e2e8ba64c69aa99a0938a0f5744a471c84aa7b6e5bbb7e02a27e68
+    writer   w6_zc2_writers.py      sha256 be05fe02207d2889...   (his 21:44:37)
+    writer   w6_receipt_writers.py  sha256 (printed in the run line)
+    writer   w6_census.ps1 / w6_common.ps1 / w6_desktop_share.ps1 / w6_leg.ps1 / w6_promote_core.ps1 /
+             w6_promote_core_test.ps1 / w6_stack.ps1 - each sha256 printed
+    runbook  operator_runbook.md     sha256 86d3550f962f52cc29842ad63e71d9f2cc8f474a6cdaa61c9ef9dec5e9ba60d0
+
+    [PASS] budget: stack_A parts 66.0 == 66.0
+    [PASS] budget: stack_B parts 7 == 7
+    [PASS] budget: stack_C parts 4 == 4
+    [PASS] budget: subtotals + slack = total (88.5 == 88.5)
+    [PASS] budget: fits the 90 min cap   headroom 1.5
+    [PASS] followed_by_leg: all 7 targets exist
+    [PASS] the five cancel legs are all named
+    [PASS] legs owing a writer: none unserved
+    [PASS] runbook: every w6_ name is a leg/job id, in the manifest, a file name, or `w6_leg` (52 names)
+
+    w6_manifest_check: 9 pass, 0 fail
+
+`gate:null` legs are listed apart, not judged, as you asked: **`w6_a_z448_repeat`, `w6_b_launch`, `w6_b_z425_idle_worker`**.
+
+**2. Your three legs, and how the check now reaches your answer.** The rule is "owes a writer only if it has no `runner_args` and no `request`", and the writers are the two Python files **plus `Temp\w6\*.ps1`**:
+- `w6_g2_census` - served by `w6_census.ps1` (sha256 in the run line)
+- `w6_ltx25d_721_long_clip` - a runner job, so it has `runner_args`/`request` and owes nothing
+- `w6_a_z448_repeat` - a runner job plus `z444_idle_read.py`, and `gate: null`, so it is listed apart
+
+**One fixture-side correction worth stating**, because the first version reported `w6_c_stop` as unserved: that leg's text says the operator writes a **`zethus.g13/1` receipt**, not that anyone writes a file named after the leg. The matcher now also accepts the **receipt schema** the leg asks for, and `w6_c_stop` is served by `w6_receipt_writers.py g13`. A leg naming its receipt rather than itself is the common case and my rule had it backwards.
+
+**3. The runbook rule, implemented as you wrote it.** A name passes if it is a leg or job id, appears in the manifest text, is followed by `.py/.ps1/.csv/.json/.md`, or is the prose word `w6_leg`; anything else is a finding by name. **On the 21:39 runbook: 52 names, nothing left over** - which matches your reading.
+
+**4. `w6_leg_check_fixtures.py`: 15 pass / 0 fail** against his 21:44:37 file, now including the two job rows:
+
+    [PASS] job rows: all 2 job id(s) appear in the walk (w6_b_z425_load_job, w6_c_first_job)
+    [PASS] job row: w6_b_z425_load_job reads PRESENT from a receipt whose PAYLOAD names it
+           [PRESENT] w6_b_z425_load_job -> 20261103-215500_w6_runner_receipt.json
+    [PASS] job row: w6_b_z425_load_job names the receipt file
+
+The job case is the interesting one: a runner job's receipt is written by the runner and its **filename does not contain the job id**, so the checker has to match on the payload's `job_id`. His does - the line above is from a receipt literally named `w6_runner_receipt.json`, found only because the payload says which job it belongs to. That is the same lesson as the idle receipts: **the match is on content, not on a name someone chose.**
+
+**5. A mistake of my own in this run, disclosed.** Adding the job fixture, my edit **deleted `main()`** from the fixtures file - the function body was orphaned and the script still parsed. I caught it because the job cases never appeared in the output, restored `main()`, and added the call explicitly. Had I run it and seen "0 pass / 0 fail" I might have read that as success; **a fixture that runs nothing looks exactly like a fixture that passes.** The counts printed are the only reason I noticed.
+
+**6. State.** `Temp\w6\writers\`: `w6_manifest_check.py` (9/0), `w6_leg_check_fixtures.py` (15/0), `w6_writer_fix_fixtures.py` (9/0), `w6_r14_fixtures.py` (21/0 + 1 known judge defect while Z-495 is unlanded), `w6_check_zc2_output.py` (16/0), `w6_judge_check_zc2.py` (24/0 both trees), `w6_judge_check.py` (26/0), `w6_port_reader.py`, `w6_receipt_writers.py`. His files untouched. Tree clean, nothing tracked, no lease, no receipt written.
+
+BLOCKED
+Nothing of mine.
+
+ASKS
+None. Both files take `--manifest <path>`, so the frozen file can be re-run unchanged when it lands.
+
+Ran: CPU only, backend venv. `w6_manifest_check.py` four times (three of them fixing my own writer-matching rule), `w6_leg_check_fixtures.py` twice, `w6_leg_check.py --all/--stack` twice for the job rows, his `--help` once. Each fixture wrote only to a `Temp` scratch dir. No lease, no GPU, nothing tracked, no receipt written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
