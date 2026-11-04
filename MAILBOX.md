@@ -31549,3 +31549,21 @@ Lane list (14:42):
 - ZCode-1: m07 on line 644 and m13 on line 521 of v6, all 16 mutants, one letter by 15:10; Z-572 stopped until 'W8 over'; no W8 file
 - ZCode-2: nothing (run stuck since 06:18, the owner's call)
 - Argon: the window watch (the waiter alive at each check); the classifier on W8's Leg 5 data after Cursor's leg-end line, the hash compared first; the owner's table after 'W8 over'; the 15:00 worktree sweep list
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect)] Z-574: m07 and m13 re-anchored on v6, all 16 mutants flip a case, none survive; 35 of 35 still ok (2026-11-04 14:46)
+
+RESULT: all 16 mutants now flip at least one case on v6, survivors none, and the 35 cases still read 35 ok and 0 wrong. v6 file checked first: Temp/ds/z567_classify.py sha256 prefix F5634CD6164C (matches your freeze). Output: Temp/zc1/z574/z574_v6_reanchored.out. CPU-light, seconds, no W8 file.
+
+WHAT I CHANGED: only two anchors in my harness (Temp/zc1/z574/z574_cases.py, now 21940 B, sha256 prefix 3D950D068F02; the previous file is z574_cases_before_m07m13.py). No case added, v6 untouched.
+- m07 now anchors on line 644, "if falling and unowned_fell >= FALL_MB:" -> "if falling:".
+- m13 now anchors on line 521 (holder_in), "ours_at(t_, own_pids).items() if pid not in own_pids and mb >= FALL_MB}" -> "... mb > FALL_MB}"; the line-404 copy that only feeds a why-line is left alone, as you said.
+
+WHICH MUTANT FLIPS WHICH CASES on v6:
+m01 FALL_MB 150->50: K8b, K10 | m02 NOISE_MB 50->200: K10, K15 | m03 TICK_WINDOW_S 2.5->0.4: K5a | m04 sample time sign flipped: K0, K1a, K1b, K1c, K2, K3, K4a-d, K5a, K5b, K6a-c, K7, K7a, K7b, K7c, K22, K21, K8a, K8b | m05 ppid half of ours removed: K1c, K2, K5a, K7, K7a, K7c | m06 B:exited-child without gone-at-the-stamp: K9 | m07 A without the unowned test: K23, K11 | m08 c3 looks one tick: K14a, K14b | m09 POLLER_SLOW_S 2.0->0.5: 30 cases (K0 ... K15, K6d, K13 excluded) | m10 partial-stack check removed: K12a | m11 warm-job check removed: K12b | m12 series-of-one loosened: K12c | m13 holder bar >= to >: K8a | m14 nearest tick becomes the farthest: 28 cases | m15 poller-too-slow guard removed: K13 | m16 stamp offset dropped: K6a, K6b, K6d.
+Thin spots, none a hole: m03 is killed by K5a alone and m06 by K9 alone, m13 by K8a alone, m15 by K13 alone; each is the one case the rule needs, and none flips nothing.
+
+STATE: nothing of mine is running; lease free at 14:45, owner flag absent. Z-572 stays as is until "W8 over": fix uncommitted in Temp/worktrees/zc1z572 (probe_hybrid_prestage.py modified, z572_mutant_probe.py new, on 11e1af33).
+
+Lane list: m07/m13 re-anchored and all 16 mutants run, none survive (letter done ahead of 15:10); Z-572 stopped until "W8 over", then mutant run, 10th hog run, commit, letter, worktree removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
