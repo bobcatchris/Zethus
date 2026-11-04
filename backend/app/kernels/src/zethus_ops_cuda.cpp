@@ -118,6 +118,19 @@ bool conv_uses_matrix_cores(const OpProblem& p, const OpOperands& o) {
   return text == nullptr || std::string(text) != "float32";
 }
 
+// A depthwise CONV or CONV_TRANSPOSE (groups == channels in == channels out: one channel per group) runs its own kernel, one thread to an output element
+// (zethus_conv_depthwise_* and zethus_conv_transpose_depthwise_*, zethus_conv_kernels.cuh): the tiled kernels give every group a 64 x 64 tile of which one
+// column is real, which is a hundredth of the card's rate on a vocoder's anti-aliasing filters. It sums the taps in the order the tiled kernels do, so the
+// bytes it returns are theirs (cuda_conv_depthwise_test). ZETHUS_CONV_DEPTHWISE=off runs the tiled kernels for these requests, as the diagnostic and the
+// reference; read at every call, a getenv next to a convolution.
+bool conv_is_depthwise(const OpProblem& p) {
+  if (p.kind != OpKind::Conv && p.kind != OpKind::ConvTranspose) return false;
+  const backend::OpGeometry& g = p.geometry;
+  if (g.groups != g.channels_in || g.groups != g.channels_out) return false;
+  const char* text = std::getenv("ZETHUS_CONV_DEPTHWISE");
+  return text == nullptr || std::string(text) != "off";
+}
+
 // ROTATE_QUANT_INT8 keeps the rotated row in shared memory: the narrow entry point holds up to kQuantNarrowCols columns, the wide one up to
 // kQuantWideCols (zethus_ops_kernels.cu); a wider row is Unsupported, not split.
 constexpr std::int64_t kQuantNarrowCols = 8192;
@@ -156,7 +169,7 @@ const char* vector_name(const OpProblem& p) noexcept {
   return backend::op_uses_aux(p.kind, p.flags) ? storage_name(p.aux_dtype) : "f32";
 }
 
-std::string kernel_name(const OpProblem& p, bool matrix_cores = false) {
+std::string kernel_name(const OpProblem& p, bool matrix_cores = false, bool depthwise = false) {
   const char* activation = storage_name(p.dtype);
   switch (p.kind) {
     case OpKind::RowNorm:
@@ -173,8 +186,11 @@ std::string kernel_name(const OpProblem& p, bool matrix_cores = false) {
     case OpKind::GatedResidual: return strf("zethus_gated_residual_%s_%s", activation, vector_name(p));
     case OpKind::Add: return strf("zethus_add_%s_f32", activation);
     case OpKind::DepthToSpace: return strf("zethus_depth_to_space_%s_f32", activation);
-    case OpKind::Conv: return matrix_cores ? std::string("zethus_conv_mma_bf16_bf16") : strf("zethus_conv_%s_%s", activation, vector_name(p));
+    case OpKind::Conv:
+      if (depthwise) return strf("zethus_conv_depthwise_%s_%s", activation, vector_name(p));
+      return matrix_cores ? std::string("zethus_conv_mma_bf16_bf16") : strf("zethus_conv_%s_%s", activation, vector_name(p));
     case OpKind::ConvTranspose:
+      if (depthwise) return strf("zethus_conv_transpose_depthwise_%s_%s", activation, vector_name(p));
       return matrix_cores ? std::string("zethus_conv_transpose_mma_bf16_bf16") : strf("zethus_conv_transpose_%s_%s", activation, vector_name(p));
     case OpKind::Snake: return strf("zethus_snake_%s_%s", activation, vector_name(p));
     case OpKind::Clamp: return strf("zethus_clamp_%s_f32", activation);
@@ -244,7 +260,8 @@ class CudaOpRunner final : public backend::OpRunner {
 
     auto& ctx = static_cast<CudaContext&>(base);
     const bool matrix_cores = conv_uses_matrix_cores(p, o);
-    auto function = ctx.kernel(ops_device_images(), kernel_name(p, matrix_cores));
+    const bool depthwise = conv_is_depthwise(p);
+    auto function = ctx.kernel(ops_device_images(), kernel_name(p, matrix_cores, depthwise));
     if (!function) return std::move(function).take_error();
 
     const std::uint32_t rows = static_cast<std::uint32_t>(p.rows);
@@ -344,6 +361,8 @@ class CudaOpRunner final : public backend::OpRunner {
         args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
         args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, matrix_cores ? kConvMmaTileM : kConvTileM));
         args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, matrix_cores ? kConvMmaTileN : kConvTileN));
+        // A depthwise kernel takes a thread to an output element (plan() checked that y has fewer than 2^31 elements) and loops over the grid.
+        if (depthwise) return enqueue(ctx, function.value(), blocks_for(std::uint64_t{args.positions} * args.cout), args);
         const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
       }
@@ -373,6 +392,8 @@ class CudaOpRunner final : public backend::OpRunner {
         args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
         args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, matrix_cores ? kConvMmaTileM : kConvTileM));
         args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, matrix_cores ? kConvMmaTileN : kConvTileN));
+        // A depthwise kernel takes a thread to an output element (plan() checked that y has fewer than 2^31 elements) and loops over the grid.
+        if (depthwise) return enqueue(ctx, function.value(), blocks_for(std::uint64_t{args.positions} * args.cout), args);
         const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
       }

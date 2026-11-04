@@ -131,9 +131,10 @@ std::vector<std::string> expected_kernels() {
     for (const char* vector : types) {
       // row_norm_wave is ROW_NORM of at most 256 columns, one warp a row (the same operation as row_norm, to the bit); head_rope is ABI 1.11's norm
       // and partial rotation of a head, one warp a (token, head) row; conv, conv_transpose and snake are named for the activations and for the
-      // type of the filter (or bias, or alpha).
+      // type of the filter (or bias, or alpha); conv_depthwise and conv_transpose_depthwise are the same two operations for a request with one channel
+      // to a group (the vocoder's anti-aliasing filters).
       for (const char* operation : {"row_norm", "row_norm_wave", "bias_add", "heads_split", "heads_merge", "gated_residual", "conv", "conv_transpose",
-                                    "snake", "head_rope"}) {
+                                    "conv_depthwise", "conv_transpose_depthwise", "snake", "head_rope"}) {
         names.push_back(std::string("zethus_") + operation + "_" + activation + "_" + vector);
       }
       // SOFTMAX_ROWS with OUTPUT_AUX is named for its input and its output type; CONVERT_ROWS for the type it reads and the type it writes (AFFINE is
@@ -205,8 +206,8 @@ ZT_TEST(cuda_image, every_image_defines_every_kernel_the_runner_launches_and_no_
   // Written out: activations f32 and bf16 over vectors f32 and bf16 for ten operations (40: the ROW_NORM pair, BIAS_ADD, HEADS_SPLIT and MERGE,
   // GATED_RESIDUAL, CONV, CONV_TRANSPOSE, SNAKE, HEAD_ROPE); the four input and output pairs of SOFTMAX_ROWS with an output type and of
   // CONVERT_ROWS (8); twelve operations that take no vector over two activations (24); VSA_SELECT (1); ROTATE_QUANT_INT8's two widths (2); the two
-  // matrix-core convolutions (2).
-  ZT_CHECK_EQ(wanted.size(), 77u);
+  // matrix-core convolutions (2); the depthwise CONV and CONV_TRANSPOSE over the four type pairs (8).
+  ZT_CHECK_EQ(wanted.size(), 85u);
   const std::set<std::string> listed(wanted.begin(), wanted.end());
   ZT_CHECK_EQ(listed.size(), wanted.size());  // no name twice
   for (const Image& image : images()) {

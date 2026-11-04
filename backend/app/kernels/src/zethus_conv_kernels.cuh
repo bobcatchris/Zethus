@@ -346,6 +346,90 @@ __device__ __forceinline__ void conv_transpose_tiled(const ZethusConvArgs& a) {
 
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_CONV_TRANSPOSE)
 
+// ------------------------------------------------------------------------------ depthwise CONV and CONV_TRANSPOSE (groups = channels)
+//
+// A depthwise request (groups == channels in == channels out: one input channel and one output channel per group) is what a vocoder's anti-aliased
+// activations send, 200 or so times a clip: a 12-tap filter on every channel on its own. The implicit GEMMs above give every group a 64 x 64 tile of
+// which one column is real and a 16-deep step of which one channel is real, so a depthwise layer ran at about a hundredth of the card's rate (12.8 ms
+// a call, 2.6 s of a 5 s LTX clip, measured with Nsight). Here one thread owns one output element and walks its taps.
+//
+// The result is the tiled kernels' result to the bit, not merely within the tolerance. The tiled kernels add the taps in ascending tap order, one fused
+// multiply-add per tap on a float32 accumulator that starts at +0.0, add the bias to the sum and round once; a tap that meets no input contributes a
+// product of two zeros, which leaves the sum as it was. This kernel does exactly that sum with the taps that meet an input (ascending, fused) and the
+// same bias and rounding, and cuda_conv_depthwise_test holds the two kernels to the same bytes on every geometry it sweeps (ZETHUS_CONV_DEPTHWISE=off
+// runs the tiled kernels for a depthwise request, as the diagnostic and the reference).
+namespace {
+
+// The input position along `axis` that output coordinate `o` reads at tap `k`, or -1 when the tap lands in zero padding; outside the input the axis
+// either repeats its edge element (replicate) or contributes nothing. The same arithmetic as conv_input_row, one axis at a time.
+__device__ __forceinline__ int32_t conv_axis_source(const ZethusConvArgs& a, int axis, int32_t o, int32_t k) {
+  int32_t p = o * static_cast<int32_t>(a.stride[axis]) - static_cast<int32_t>(a.pad_before[axis]) + k * static_cast<int32_t>(a.dilation[axis]);
+  const int32_t extent = static_cast<int32_t>(a.extent[axis]);
+  if (p < 0 || p >= extent) {
+    if (((a.replicate >> axis) & 1u) == 0u) return -1;
+    p = p < 0 ? 0 : extent - 1;
+  }
+  return p;
+}
+
+// The same for CONV_TRANSPOSE (transpose_input_row, one axis at a time): the tap meets an input position when o + pad_before - k * dilation is an exact
+// multiple of the stride.
+__device__ __forceinline__ int32_t transpose_axis_source(const ZethusConvArgs& a, int axis, int32_t o, int32_t k) {
+  const int32_t numerator = o + static_cast<int32_t>(a.pad_before[axis]) - k * static_cast<int32_t>(a.dilation[axis]);
+  const int32_t stride = static_cast<int32_t>(a.stride[axis]);
+  if (numerator % stride != 0) return -1;
+  int32_t p = numerator / stride;
+  const int32_t extent = static_cast<int32_t>(a.extent[axis]);
+  if (p < 0 || p >= extent) {
+    if (((a.replicate >> axis) & 1u) == 0u) return -1;
+    p = p < 0 ? 0 : extent - 1;
+  }
+  return p;
+}
+
+template <class A, class W, bool kTransposed>
+__device__ __forceinline__ void conv_depthwise(const ZethusConvArgs& a) {
+  const uint32_t total = a.positions * a.cout;
+  const uint32_t step = gridDim.x * kThreads;
+  const uint32_t taps = a.kernel[0] * a.kernel[1] * a.kernel[2];
+  for (uint32_t e = blockIdx.x * kThreads + threadIdx.x; e < total; e += step) {
+    // e is the element [position, channel] of y: the channel runs fastest, so a warp reads and writes whole rows.
+    const uint32_t c = e % a.cout;
+    const uint32_t m = e / a.cout;
+    const int32_t o2 = static_cast<int32_t>(m % a.out_extent[2]);
+    const uint32_t r = m / a.out_extent[2];
+    const int32_t o1 = static_cast<int32_t>(r % a.out_extent[1]);
+    const int32_t o0 = static_cast<int32_t>(r / a.out_extent[1]);
+
+    float acc = 0.0f;
+    for (uint32_t k0 = 0; k0 < a.kernel[0]; ++k0) {
+      const int32_t p0 = kTransposed ? transpose_axis_source(a, 0, o0, static_cast<int32_t>(k0)) : conv_axis_source(a, 0, o0, static_cast<int32_t>(k0));
+      if (p0 < 0) continue;
+      for (uint32_t k1 = 0; k1 < a.kernel[1]; ++k1) {
+        const int32_t p1 = kTransposed ? transpose_axis_source(a, 1, o1, static_cast<int32_t>(k1)) : conv_axis_source(a, 1, o1, static_cast<int32_t>(k1));
+        if (p1 < 0) continue;
+        const int32_t plane = (p0 * static_cast<int32_t>(a.extent[1]) + p1) * static_cast<int32_t>(a.extent[2]);
+        for (uint32_t k2 = 0; k2 < a.kernel[2]; ++k2) {
+          const int32_t p2 = kTransposed ? transpose_axis_source(a, 2, o2, static_cast<int32_t>(k2)) : conv_axis_source(a, 2, o2, static_cast<int32_t>(k2));
+          if (p2 < 0) continue;
+          const uint32_t tap = (k0 * a.kernel[1] + k1) * a.kernel[2] + k2;  // ascending, as the tiled kernels' depth runs
+          acc = fmaf(A::load(a.x, static_cast<uint32_t>((plane + p2) * static_cast<int32_t>(a.cin)) + c), W::load(a.weight, c * taps + tap), acc);
+        }
+      }
+    }
+    if (a.bias != nullptr) acc += W::load(a.bias, c);
+    A::store(a.y, e, acc);
+  }
+}
+
+}  // namespace
+
+#define ZETHUS_CONV_DEPTHWISE(A, an, W, wn)                                                                              \
+  ZETHUS_KERNEL void zethus_conv_depthwise_##an##_##wn(ZethusConvArgs args) { conv_depthwise<A, W, false>(args); }       \
+  ZETHUS_KERNEL void zethus_conv_transpose_depthwise_##an##_##wn(ZethusConvArgs args) { conv_depthwise<A, W, true>(args); }
+
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_CONV_DEPTHWISE)
+
 // ------------------------------------------------------------------------------ CONV and CONV_TRANSPOSE on the matrix cores (bf16)
 //
 // The same implicit GEMM as conv_tiled and conv_transpose_tiled, run on the tensor cores: mma.sync m16n8k16 with bf16 operands and a

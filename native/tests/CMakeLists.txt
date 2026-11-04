@@ -842,6 +842,16 @@ if(ZETHUS_ENABLE_CUDA)
       GPU
       TIMEOUT 900)
 
+  # The depthwise CONV and CONV_TRANSPOSE (one channel to a group: a vocoder's anti-aliasing filters): every geometry the ABI allows a depthwise layer,
+  # four type pairs, judged by the operation oracle with guard elements AND compared byte for byte with the tiled kernels' result of the same request
+  # (ZETHUS_CONV_DEPTHWISE=off), plus the speed on the shapes a vocoder sends (a request that stayed on the tiled kernels would still be correct).
+  zethus_add_test(cuda_conv_depthwise_test
+      SOURCES backends/cuda_conv_depthwise_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
   # The Veda tile-order operations (GATHER_TILES, SCATTER_TILES, TRIP_POOL, TILE_SCORES, SCATTER_GATED) on the card, through the C ABI, against the
   # host reference: movement exact at every alignment the ABI allows, the pool and the gated return to the bit, the predictor's scores to a tolerance
   # with the same kept tiles. Synthetic data (nothing depends on the committed H3 goldens). Routing cases run without a GPU.
