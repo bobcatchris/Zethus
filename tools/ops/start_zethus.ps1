@@ -28,7 +28,7 @@
 #   * The owner's file is this file: it has no edits after the smoke that ran it.
 #
 # Exit codes: 0 stopped cleanly, 1 an unexpected failure (everything started is stopped first), 2 port held or not bindable, 3 core or lease refused,
-# 4 gateway interpreter missing, 6 the core did not start or answer, 7 the gateway did not become healthy or does not see the core,
+# 4 gateway interpreter missing or lacking a hard dependency (probe_venv_hard_deps.py, Z-540), 6 the core did not start or answer, 7 the gateway did not become healthy or does not see the core,
 # 8 a start is already running. (5 is retired: a window-close guard that cannot be bound is a yellow warning, not a refusal - Argon msg-187 5a.)
 #
 # -Backend mock, -AllowStaleCore, -TakeLease and -GatewayCommand exist for the probe (tools\ops\probe_start_zethus.py): a core with no card, a core
@@ -259,6 +259,12 @@ if ($GatewayCommand -eq '') {
     if (-not (Test-Path -LiteralPath $bat)) { Refuse 4 "backend\run-backend.bat is missing at $bat" }
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Refuse 4 "the project's python is not at $venvPython (backend\.venv is missing); the gateway cannot start, so the core is not started either"
+    }
+    # Z-540: the interpreter has what the engine and the gateway cannot run without. The probe imports nothing (find_spec and importlib.metadata), so it
+    # is safe beside another lane's lease; a leaf package with no dist-info (flash_attn, aiter) is invisible to pip check, so nothing else says it is gone.
+    $depsOut = (& $venvPython (Join-Path $PSScriptRoot 'probe_venv_hard_deps.py') 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        Refuse 4 "the project's python at $venvPython lacks hard dependencies, so the stack is not started (the core is not started either): $depsOut. Sources and the way back: docs\VENV_SOURCES.md"
     }
 }
 

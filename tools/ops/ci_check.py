@@ -37,7 +37,7 @@ Verifies:
     unapplied settings, and that a claim held by the dead worker is failed (CPU only, no engine, no GPU).
 13. Hybrid pre-stage (Z-458): probe_hybrid_prestage.py checks hybrid pre-staging, memory eviction, and gateway routing.
 14. Native suite (Z-454): native_suite.py runs when native/ diff is non-empty.
-15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first, probe_core_freshness.py (Z-531) second.
+15. Gateway failure and visibility pins (Z-463): probe_failure_modes.py and probe_enhance_stage_visibility.py pin gateway failure modes and stage visibility without mutants; self-test mutant turns red; probe_shared_accounting.py (Z-508) runs first, probe_core_freshness.py (Z-531) second, probe_venv_hard_deps.py (Z-540) third.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -827,6 +827,7 @@ def check_native_suite():
 GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555 s on this host; 650 s budget
 SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU only and takes about a second; 120 s is a hang
 CORE_FRESHNESS_TIMEOUT_S = 120  # Z-531: probe_core_freshness.py is CPU only and takes about 13 s (fast mocks, no real git hang); 120 s is a hang
+VENV_HARD_DEPS_TIMEOUT_S = 60  # Z-540: probe_venv_hard_deps.py imports nothing and takes about a second; 60 s is a hang
 
 
 def check_gateway_pins():
@@ -840,7 +841,8 @@ def check_gateway_pins():
     p2 = ROOT / "tools" / "ops" / "probe_enhance_stage_visibility.py"
     p0 = ROOT / "tools" / "ops" / "probe_shared_accounting.py"
     p3 = ROOT / "tools" / "ops" / "probe_core_freshness.py"
-    for p in (p0, p1, p2, p3):
+    p4 = ROOT / "tools" / "ops" / "probe_venv_hard_deps.py"
+    for p in (p0, p1, p2, p3, p4):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
@@ -877,6 +879,23 @@ def check_gateway_pins():
             print(f"       {line}")
         return False
     log(f"probe_core_freshness.py: {tail3[-1] if tail3 else 'exit 0'}")
+
+    # 0c. probe_venv_hard_deps.py (Z-540): its self-test (a name that does not exist reads red), then the interpreter that runs CI asked for every
+    # hard dependency of the engine and the gateway by find_spec and importlib.metadata; imports nothing, CPU only. A leaf package with no
+    # dist-info (flash_attn, aiter) is invisible to pip check and to RECORD, so nothing else says it is gone (Z-536).
+    try:
+        res4 = subprocess.run([sys.executable, str(p4), "--ci"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=VENV_HARD_DEPS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_venv_hard_deps.py: exceeded {VENV_HARD_DEPS_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail4 = [line for line in ((res4.stdout or "") + (res4.stderr or "")).splitlines() if line.strip()]
+    if res4.returncode != 0:
+        log(f"probe_venv_hard_deps.py: exit {res4.returncode}", ok=False)
+        for line in tail4[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_venv_hard_deps.py: {tail4[-1] if tail4 else 'exit 0'}")
 
     # 1. probe_enhance_stage_visibility.py (runs pins and mutants)
     try:
