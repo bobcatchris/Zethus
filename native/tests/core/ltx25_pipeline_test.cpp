@@ -1841,3 +1841,435 @@ ZT_TEST(ltx25_pipeline, a_value_of_the_variable_that_is_neither_one_nor_zero_ref
     ZT_CHECK(!std::filesystem::exists(job.work_dir));      // and nothing was made
   }
 }
+
+// ------------------------------------------------------------------------------------------ image conditioning
+
+namespace {
+
+// The tokens of a latent file ([channels, frames, height, width] on disk, F32, its data last) in the order the sampler holds them: token
+// (f * height * width + y * width + x), channel fastest.
+std::vector<float> latent_tokens_of(const std::filesystem::path& file, std::uint32_t channels, std::uint32_t frames, std::uint32_t height,
+                                    std::uint32_t width) {
+  const std::vector<std::uint8_t> bytes = zt::read_file(file);
+  const std::size_t grid = static_cast<std::size_t>(frames) * height * width;
+  const std::size_t count = grid * channels;
+  ZT_REQUIRE(bytes.size() > count * sizeof(float));
+  std::vector<float> on_disk(count);
+  std::memcpy(on_disk.data(), bytes.data() + (bytes.size() - count * sizeof(float)), count * sizeof(float));
+  std::vector<float> tokens(count);
+  for (std::size_t c = 0; c < channels; ++c) {
+    for (std::size_t p = 0; p < grid; ++p) tokens[p * channels + c] = on_disk[c * grid + p];
+  }
+  return tokens;
+}
+
+std::vector<float> picture_latent(std::size_t tokens, std::uint32_t channels, std::uint64_t seed) {
+  Lcg rng(seed);
+  return random_floats(rng, tokens * channels, 1.0);
+}
+
+bool same_floats(std::span<const float> a, std::span<const float> b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+// The tiny job's latent grid: 64 x 64 pixels over the scale of 32 is 2 x 2 tokens a frame at stage 2 and 1 x 1 at stage 1, and 9 frames are 2 latent frames.
+constexpr std::uint32_t kTinyChannels = 4;
+constexpr std::uint32_t kTinyFrames = 2;
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, pictures_that_do_not_fit_the_job_are_refused_by_name) {
+  const std::uint32_t frames = 3, height = 4, width = 6, channels = 4;  // stage 2: 24 tokens a frame; stage 1: 6
+  const std::vector<float> small = picture_latent(6, channels, 1);
+  const std::vector<float> large = picture_latent(24, channels, 2);
+  FrameCondition good;
+  good.stage_1 = small;
+  good.stage_2 = large;
+  const std::vector<FrameCondition> none;
+  ZT_CHECK(check_frame_conditions(none, frames, height, width, channels).ok());
+  ZT_CHECK(check_frame_conditions(std::vector<FrameCondition>{good}, frames, height, width, channels).ok());
+  FrameCondition last = good;
+  last.latent_frame = 2;
+  last.strength = 0.0;  // a picture that is replaced into the latent and not held is a picture all the same
+  ZT_CHECK(check_frame_conditions(std::vector<FrameCondition>{good, last}, frames, height, width, channels).ok());
+
+  const auto refused = [&](const std::vector<FrameCondition>& pictures, const char* what) {
+    ZT_CHECK_ERR_MSG(check_frame_conditions(pictures, frames, height, width, channels), Errc::InvalidArgument, what);
+  };
+  FrameCondition beyond = good;
+  beyond.latent_frame = 3;
+  refused({beyond}, "latent frame 3, and the clip has 3");
+  refused({good, good}, "both held at latent frame 0");
+  FrameCondition strong = good;
+  strong.strength = 1.5;
+  refused({strong}, "strength 1.5");
+  strong.strength = -0.1;
+  refused({strong}, "strength -0.1");
+  strong.strength = std::numeric_limits<double>::quiet_NaN();
+  refused({strong}, "strength nan");
+  FrameCondition short_1 = good;
+  short_1.stage_1 = std::span<const float>(small).first(small.size() - 1);
+  refused({short_1}, "stage-1 latent has 23 values, and its grid holds 24");
+  FrameCondition long_2 = good;
+  const std::vector<float> too_long = picture_latent(25, channels, 3);
+  long_2.stage_2 = too_long;
+  refused({long_2}, "stage-2 latent has 100 values, and its grid holds 96");
+  FrameCondition swapped = good;
+  swapped.stage_1 = large;  // the stage-2 picture where the stage-1 one belongs
+  swapped.stage_2 = small;
+  refused({swapped}, "stage-1 latent has 96 values");
+  std::vector<float> infinite = large;
+  infinite[17] = std::numeric_limits<float>::infinity();
+  FrameCondition bad_value = good;
+  bad_value.stage_2 = infinite;
+  refused({bad_value}, "stage-2 latent holds a value that is not finite");
+  std::vector<float> not_a_number = small;
+  not_a_number[0] = std::nanf("");
+  bad_value = good;
+  bad_value.stage_1 = not_a_number;
+  refused({bad_value}, "stage-1 latent holds a value that is not finite");
+}
+
+ZT_TEST(ltx25_pipeline, a_job_with_a_picture_that_does_not_fit_is_refused_before_anything_is_made) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::vector<float> stage_1 = picture_latent(1, kTinyChannels, 5);
+  const std::vector<float> stage_2 = picture_latent(4, kTinyChannels, 6);
+  PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "picture_refused");
+  std::filesystem::remove_all(job.work_dir);
+  FrameCondition picture;
+  picture.latent_frame = kTinyFrames;  // one past the last
+  picture.stage_1 = stage_1;
+  picture.stage_2 = stage_2;
+  job.conditions.push_back(picture);
+  std::vector<std::string> phases;
+  PipelineCallbacks callbacks;
+  callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+  Result<PipelineResult> done = runner.run(job, callbacks);
+  ZT_REQUIRE(!done.ok());
+  ZT_CHECK(done.error().code == Errc::InvalidArgument);
+  ZT_CHECK(done.error().message.find("latent frame 2, and the clip has 2") != std::string::npos);
+  ZT_CHECK(phases.empty());
+  ZT_CHECK(!std::filesystem::exists(job.work_dir));
+}
+
+// Image conditioning end to end on the mock plugin. The held frame is the picture's latent at each stage's size, bit for bit, in the latents the run
+// writes (the sampler puts the picture back after every step, and the last step lands on it), whatever the transformer made of it; the rest of the clip is made
+// around it, so it is not the clip a job without a picture makes; the same job makes the same bytes; a picture held at another latent frame holds that frame.
+ZT_TEST(ltx25_pipeline, a_picture_is_held_through_both_stages_and_the_rest_of_the_clip_is_made_around_it) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::vector<float> picture_1 = picture_latent(1, kTinyChannels, 11);  // 1 x 1 tokens of one latent frame at stage 1
+  const std::vector<float> picture_2 = picture_latent(4, kTinyChannels, 12);  // 2 x 2 at stage 2
+
+  struct Made {
+    std::vector<float> stage_1, stage_2;  // the tokens of the two stages' latents
+    std::vector<std::uint8_t> stage_1_file, stage_2_file;
+  };
+  const auto make = [&](const std::string& tag, const std::vector<FrameCondition>& pictures) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    job.conditions = pictures;
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    Made made;
+    made.stage_1 = latent_tokens_of(job.work_dir / "latent_stage1.safetensors", kTinyChannels, kTinyFrames, 1, 1);
+    made.stage_2 = latent_tokens_of(job.work_dir / "latent_stage2.safetensors", kTinyChannels, kTinyFrames, 2, 2);
+    made.stage_1_file = zt::read_file(job.work_dir / "latent_stage1.safetensors");
+    made.stage_2_file = zt::read_file(job.work_dir / "latent_stage2.safetensors");
+    for (const float v : made.stage_1) ZT_CHECK(std::isfinite(v));
+    for (const float v : made.stage_2) ZT_CHECK(std::isfinite(v));
+    return made;
+  };
+  const auto picture_at = [&](std::uint32_t frame, double strength) {
+    FrameCondition c;
+    c.latent_frame = frame;
+    c.strength = strength;
+    c.stage_1 = picture_1;
+    c.stage_2 = picture_2;
+    return c;
+  };
+  // the tokens of one latent frame of a stage's tokens
+  const auto frame_of = [](const std::vector<float>& tokens, std::uint32_t frame, std::uint32_t grid) {
+    return std::span<const float>(tokens).subspan(static_cast<std::size_t>(frame) * grid * kTinyChannels, static_cast<std::size_t>(grid) * kTinyChannels);
+  };
+
+  const Made plain = make("picture_plain", {});
+  const Made first = make("picture_first", {picture_at(0, 1.0)});
+
+  // the picture is the first frame, at each stage's size, to the bit
+  ZT_CHECK(same_floats(frame_of(first.stage_1, 0, 1), picture_1));
+  ZT_CHECK(same_floats(frame_of(first.stage_2, 0, 4), picture_2));
+  // and the rest of the clip is not what it is with no picture (the held frame is read by every other token), nor the picture
+  ZT_CHECK(!same_floats(frame_of(first.stage_1, 1, 1), frame_of(plain.stage_1, 1, 1)));
+  ZT_CHECK(!same_floats(frame_of(first.stage_2, 1, 4), frame_of(plain.stage_2, 1, 4)));
+  ZT_CHECK(!same_floats(frame_of(first.stage_2, 1, 4), picture_2));
+  ZT_CHECK(!same_floats(frame_of(plain.stage_2, 0, 4), picture_2));
+  ZT_CHECK(first.stage_2_file != plain.stage_2_file);
+
+  // the same job makes the same bytes
+  const Made again = make("picture_first_again", {picture_at(0, 1.0)});
+  ZT_CHECK(again.stage_1_file == first.stage_1_file);
+  ZT_CHECK(again.stage_2_file == first.stage_2_file);
+
+  // a picture held at the second latent frame holds that frame and leaves the first to the denoise
+  const Made second = make("picture_second", {picture_at(1, 1.0)});
+  ZT_CHECK(same_floats(frame_of(second.stage_1, 1, 1), picture_1));
+  ZT_CHECK(same_floats(frame_of(second.stage_2, 1, 4), picture_2));
+  ZT_CHECK(!same_floats(frame_of(second.stage_2, 0, 4), picture_2));
+  ZT_CHECK(!same_floats(frame_of(second.stage_2, 0, 4), frame_of(first.stage_2, 0, 4)));
+  ZT_CHECK(second.stage_2_file != first.stage_2_file);
+
+  // a picture at both frames holds both
+  const Made both = make("picture_both", {picture_at(0, 1.0), picture_at(1, 1.0)});
+  ZT_CHECK(same_floats(frame_of(both.stage_1, 0, 1), picture_1));
+  ZT_CHECK(same_floats(frame_of(both.stage_1, 1, 1), picture_1));
+  ZT_CHECK(same_floats(frame_of(both.stage_2, 0, 4), picture_2));
+  ZT_CHECK(same_floats(frame_of(both.stage_2, 1, 4), picture_2));
+
+  // a strength below one lets the held frame follow the denoise part of the way: not the picture, not the clip without one, and not the held clip
+  const Made half = make("picture_half", {picture_at(0, 0.5)});
+  ZT_CHECK(!same_floats(frame_of(half.stage_1, 0, 1), picture_1));
+  ZT_CHECK(!same_floats(frame_of(half.stage_2, 0, 4), picture_2));
+  ZT_CHECK(!same_floats(frame_of(half.stage_2, 0, 4), frame_of(plain.stage_2, 0, 4)));
+  ZT_CHECK(half.stage_2_file != first.stage_2_file);
+  // the picture still pulls: the held frame is nearer the picture than the clip made with none
+  const auto distance = [&](std::span<const float> got) {
+    double d = 0.0;
+    for (std::size_t i = 0; i < got.size(); ++i) d += std::fabs(static_cast<double>(got[i]) - picture_2[i]);
+    return d;
+  };
+  ZT_CHECK(distance(frame_of(half.stage_2, 0, 4)) < distance(frame_of(plain.stage_2, 0, 4)));
+}
+
+// The held tokens' timestep reaches the transformer: the joint model takes at most kMaxModulationRuns runs of tokens of an equal timestep in the video
+// stream and says so by name beyond that, so a clip held at a picture at every other latent frame (more runs than it takes) cannot be run, and the job says
+// why. (A run that dropped the token scale would not meet the limit, and would make a clip.) Both stages ask for the runs; stage 1 is the first to meet it.
+ZT_TEST(ltx25_pipeline, pictures_at_so_many_alternate_frames_are_more_runs_than_the_model_takes_and_the_job_says_so) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::vector<float> picture_1 = picture_latent(1, kTinyChannels, 21);
+  const std::vector<float> picture_2 = picture_latent(4, kTinyChannels, 22);
+  PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "picture_runs");
+  job.frames = 8 * 17 + 1;  // 18 latent frames
+  std::filesystem::remove_all(job.work_dir);
+  // frames 0, 2, ..., 16 held, 1, 3, ..., 15 and 17 free: 18 runs of tokens, and the limit is 16
+  for (std::uint32_t frame = 0; frame <= 16; frame += 2) {
+    FrameCondition c;
+    c.latent_frame = frame;
+    c.stage_1 = picture_1;
+    c.stage_2 = picture_2;
+    job.conditions.push_back(c);
+  }
+  ZT_CHECK_ERR_MSG(runner.run(job, {}), Errc::Unsupported, "more than");
+}
+
+// The denoise of a job written out again from the pieces, in the order the runner forms it: the staged text through the projections and the connectors, the
+// joint model, the noise (the job seed for the states, seed + 10000 for the ancestral draws), each stage's video state under the pictures (the picture's
+// latent in place of its frame's tokens, the mask 1 - strength there), the held tokens' share of sigma, the two passes of the joint sampler and the upsample
+// between them, wrapped in the encoder's statistics. The pictures and the glue are written here from the contract, not taken from the runner, so that a
+// run that passed the wrong state, mask, clean latent or token scale to a pass, or drew the noise in another order, makes other latents than these.
+namespace {
+
+struct ReferenceLatents {
+  std::vector<float> stage_1, stage_2;  // the video tokens each stage ended with
+};
+
+ReferenceLatents reference_denoise(RunFixture& fixture, host::Context& ctx, const SafetensorsFile& projection_file, const StagedText& text,
+                                   const PipelineJob& job) {
+  const PipelineDims& dims = fixture.dims;
+  const std::uint32_t channels = dims.joint.video.in_channels;
+  const std::uint32_t audio_channels = dims.joint.audio.in_channels;
+  const VideoExtent extent = job_latent_extent(job.width, job.height, job.frames);
+  const std::uint32_t frames = extent.frames, h2 = extent.height, w2 = extent.width, h1 = h2 / 2, w1 = w2 / 2;
+  const std::uint32_t audio_frames = static_cast<std::uint32_t>(std::nearbyint((static_cast<double>(job.frames) / job.fps) * 25.0));
+
+  // the text states of each stream
+  const auto text_states = [&](ProjectionDims projection_dims, Stream stream, ConnectorDims connector_dims, ConnectorWeightSource& connector_weights) {
+    Result<Ltx25TextProjection> projection = Ltx25TextProjection::create(ctx, projection_dims, job.activation, projection_file, stream);
+    ZT_REQUIRE_OK(projection);
+    Result<ProjectionResult> features = projection.value().run(text.tokens, text.hidden, text.mask);
+    ZT_REQUIRE_OK(features);
+    Result<Ltx25Connector> connector = Ltx25Connector::create(ctx, connector_dims, job.activation, connector_weights);
+    ZT_REQUIRE_OK(connector);
+    ConnectorInputs in;
+    in.tokens = text.tokens;
+    in.features = features.value().features;
+    in.mask = text.mask;
+    Result<ConnectorResult> out = connector.value().run(in);
+    ZT_REQUIRE_OK(out);
+    return out.value().out;
+  };
+  const std::vector<float> video_context = text_states(dims.video_projection, Stream::Video, dims.video_connector, fixture.video_connector);
+  const std::vector<float> audio_context = text_states(dims.audio_projection, Stream::Audio, dims.audio_connector, fixture.audio_connector);
+
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims.joint, job.activation, fixture.joint);
+  ZT_REQUIRE_OK(model);
+  const std::vector<float> positions_audio = audio_token_positions(audio_frames);
+  PipelineRng main_rng(static_cast<std::uint64_t>(job.seed));
+  PipelineRng ancestral_rng(static_cast<std::uint64_t>(job.seed) + 10000u);
+
+  // a stage's video tokens under the pictures: the clean latent (the stage's own, or zeros) with the pictures in place, and the mask
+  const auto held = [&](bool second, const std::vector<float>& base, std::uint32_t grid) {
+    struct Held {
+      std::vector<float> clean, mask;
+    } h;
+    h.clean = base;
+    h.mask.assign(h.clean.size() / channels, 1.0F);
+    for (const FrameCondition& c : job.conditions) {
+      const std::span<const float> picture = second ? c.stage_2 : c.stage_1;
+      for (std::size_t i = 0; i < picture.size(); ++i) h.clean[static_cast<std::size_t>(c.latent_frame) * grid * channels + i] = picture[i];
+      for (std::size_t t = 0; t < grid; ++t) h.mask[static_cast<std::size_t>(c.latent_frame) * grid + t] = static_cast<float>(1.0 - c.strength);
+    }
+    return h;
+  };
+  const auto noised = [&](std::uint32_t tokens, std::uint32_t width, std::span<const float> clean, float scale, std::span<const float> mask) {
+    std::vector<float> noise(static_cast<std::size_t>(tokens) * width), state(noise.size());
+    main_rng.fill_gaussian(noise);
+    ZT_REQUIRE(add_noise(Layout{tokens, width}, noise, clean, mask, scale, state).ok());
+    return state;
+  };
+  const auto stage = [&](std::span<const float> sigmas, StepRule rule, const std::vector<float>& video_state, const std::vector<float>& mask,
+                         const std::vector<float>& clean, const std::vector<float>& audio_state, std::uint32_t h, std::uint32_t w) {
+    const std::uint32_t video_tokens = frames * h * w;
+    const std::vector<float> positions = video_token_positions(frames, h, w, job.fps);
+    std::vector<float> token_scale;
+    if (!job.conditions.empty()) {
+      Result<std::vector<float>> scale = token_scale_from_mask(mask, sigmas.front());
+      ZT_REQUIRE_OK(scale);
+      token_scale = scale.value();
+    }
+    JointStepContext context;
+    context.video_tokens = video_tokens;
+    context.video_context_tokens = text.tokens;
+    context.video_positions = positions;
+    context.video_context = video_context;
+    context.audio_tokens = audio_frames;
+    context.audio_context_tokens = text.tokens;
+    context.audio_positions = positions_audio;
+    context.audio_context = audio_context;
+    context.video_token_scale = token_scale;
+    JointSamplerCallbacks callbacks;
+    callbacks.velocity = joint_model_velocity(model.value(), context, {}, nullptr);
+    callbacks.noise = [&ancestral_rng](const StepInfo&, std::span<float> video, std::span<float> audio) {
+      ancestral_rng.fill_gaussian(video);
+      ancestral_rng.fill_gaussian(audio);
+      return Status{};
+    };
+    SamplerPass pass;
+    pass.sigmas = sigmas;
+    pass.rule = rule;
+    JointSamplerInputs inputs;
+    const bool conditioned = !job.conditions.empty();
+    inputs.video = JointLane{Layout{video_tokens, channels}, video_state, conditioned ? std::span<const float>(mask) : std::span<const float>(),
+                             conditioned ? std::span<const float>(clean) : std::span<const float>()};
+    inputs.audio = JointLane{Layout{audio_frames, audio_channels}, audio_state, {}, {}};
+    Result<JointSamplerResult> done = run_joint_sampler(pass, inputs, callbacks);
+    ZT_REQUIRE_OK(done);
+    return std::move(done).value();
+  };
+
+  ReferenceLatents out;
+  // stage 1: from the picture (or from nothing), the ancestral rule
+  const auto first = held(false, std::vector<float>(static_cast<std::size_t>(frames) * h1 * w1 * channels, 0.0F), h1 * w1);
+  const std::vector<float> video_state_1 =
+      noised(frames * h1 * w1, channels, first.clean, 1.0F, job.conditions.empty() ? std::span<const float>() : std::span<const float>(first.mask));
+  const std::vector<float> audio_state_1 = noised(audio_frames, audio_channels, {}, 1.0F, {});
+  JointSamplerResult one = stage(job.stage_1_sigmas, StepRule::EulerAncestral, video_state_1, first.mask, first.clean, audio_state_1, h1, w1);
+  out.stage_1 = one.video_latent;
+
+  // the upsample, wrapped in the encoder's statistics
+  std::vector<float> upscaled = one.video_latent;
+  for (std::size_t i = 0; i < upscaled.size(); ++i) upscaled[i] = upscaled[i] * fixture.encoder_std[i % channels] + fixture.encoder_mean[i % channels];
+  Result<LatentUpscaler> upscaler = LatentUpscaler::create(ctx, dims.upscaler, job.activation, fixture.upscaler);
+  ZT_REQUIRE_OK(upscaler);
+  Result<std::vector<float>> upscaled_out = upscaler.value().run(upscaled, UpscalerGrid{frames, h1, w1});
+  ZT_REQUIRE_OK(upscaled_out);
+  std::vector<float> latent_2 = std::move(upscaled_out).value();
+  for (std::size_t i = 0; i < latent_2.size(); ++i) latent_2[i] = (latent_2[i] - fixture.encoder_mean[i % channels]) / fixture.encoder_std[i % channels];
+
+  // stage 2: the picture at the full size in place of its frame of the upsampled latent, re-noised at the first sigma, the Euler rule
+  const float scale_2 = job.stage_2_sigmas.front();
+  const auto second = held(true, latent_2, h2 * w2);
+  const std::vector<float> video_state_2 =
+      noised(frames * h2 * w2, channels, second.clean, scale_2, job.conditions.empty() ? std::span<const float>() : std::span<const float>(second.mask));
+  const std::vector<float> audio_state_2 = noised(audio_frames, audio_channels, one.audio_latent, scale_2, {});
+  JointSamplerResult two = stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, second.mask, second.clean, audio_state_2, h2, w2);
+  out.stage_2 = two.video_latent;
+  return out;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, the_denoise_with_pictures_is_the_pieces_run_in_the_contracts_order_to_the_bit) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  // two steps at stage 2, so that a token scale formed at a sigma other than the pass's first (it is one rounding off for some masks, and the timestep
+  // of the first step cancels it: (scale * sigma) is the mask times sigma again there) meets a second sigma
+  const std::vector<float> sigmas_2{0.85F, 0.6F, 0.0F};
+  const std::vector<float> picture_1 = picture_latent(1, kTinyChannels, 31);
+  const std::vector<float> picture_2 = picture_latent(4, kTinyChannels, 32);
+  const std::vector<float> other_1 = picture_latent(1, kTinyChannels, 33);
+  const std::vector<float> other_2 = picture_latent(4, kTinyChannels, 34);
+  const auto picture = [&](std::uint32_t frame, double strength, bool other) {
+    FrameCondition c;
+    c.latent_frame = frame;
+    c.strength = strength;
+    c.stage_1 = other ? other_1 : picture_1;
+    c.stage_2 = other ? other_2 : picture_2;
+    return c;
+  };
+  const std::vector<std::pair<std::string, std::vector<FrameCondition>>> jobs = {
+      {"none", {}},
+      {"first", {picture(0, 1.0, false)}},
+      {"second", {picture(1, 1.0, false)}},
+      {"both", {picture(0, 1.0, false), picture(1, 1.0, true)}},
+      {"half", {picture(0, 0.5, false)}},
+      {"fifth", {picture(0, 0.8, false)}},  // a mask that is not a float32 of its strength: 1 - 0.8 in double, rounded once
+      // a mask whose share of sigma comes back one rounding off at the second stage's first sigma (0.75 * 0.85 / 0.85 in float32 is 0.75000006), which
+      // the engine's cached base timestep has too: the token scale is formed at the pass's first sigma, not at 1
+      {"quarter", {picture(0, 0.25, false)}},
+      {"fourteenth", {picture(0, 0.14, false)}},  // and others of the strengths whose mask is a rounding off there
+      {"nineteenth", {picture(0, 0.19, false)}},
+      {"fifty-seventh", {picture(0, 0.57, false)}},
+  };
+  for (const auto& [name, pictures] : jobs) {
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, "picture_ref_" + name);
+    job.conditions = pictures;
+    std::filesystem::remove_all(job.work_dir);
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    const std::vector<float> got_1 = latent_tokens_of(job.work_dir / "latent_stage1.safetensors", kTinyChannels, kTinyFrames, 1, 1);
+    const std::vector<float> got_2 = latent_tokens_of(job.work_dir / "latent_stage2.safetensors", kTinyChannels, kTinyFrames, 2, 2);
+    const ReferenceLatents want = reference_denoise(fixture, ctx, projection.value(), text, job);
+    std::printf("  pictures '%s': stage 1 and stage 2 latents %s the pieces run in order\n", name.c_str(),
+                (same_floats(got_1, want.stage_1) && same_floats(got_2, want.stage_2)) ? "are" : "are NOT");
+    ZT_CHECK(same_floats(got_1, want.stage_1));
+    ZT_CHECK(same_floats(got_2, want.stage_2));
+  }
+}

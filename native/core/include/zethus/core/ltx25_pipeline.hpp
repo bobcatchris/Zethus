@@ -171,6 +171,28 @@ class PipelineRng {
   bool has_spare_{false};
 };
 
+// A picture the clip is held at (image conditioning: the engine's VideoConditionByLatentIndex). The encoder's latent of the picture REPLACES the
+// video tokens of one latent frame in each stage, at that stage's size, and those tokens are held at it: their denoise mask is 1 - strength, so
+// strength 1 holds them at the picture through the whole denoise (their timestep in the transformer is 0 and the sampler puts the picture back after
+// every step, bit for bit), and a smaller strength lets them follow the denoise part of the way. Stage 2 conditions the upsampled stage-1 latent
+// afresh with the picture at the full size (the engine does the same: the held frame is the picture, not an upsample of stage 1's).
+//
+// The latents are the video encoder's, normalised the way the engine's load_image_conditioning leaves them, made by the caller: the core reads no
+// pictures. Each is the tokens of ONE latent frame, token-major, [grid height * grid width, channels] row-major (token (y * width + x), channel
+// fastest), which is the encoder's [channels, 1, height, width] as the patchifier orders it. The spans must outlive the run.
+struct FrameCondition {
+  std::uint32_t latent_frame{0};   // the latent frame the picture replaces; 0 is the first frame of the clip
+  double strength{1.0};            // in [0, 1]; the denoise mask is the float32 of 1.0 - strength, as the engine's (a Python float into a float32 tensor)
+  std::span<const float> stage_1;  // the picture at the stage-1 grid (the job's latent grid halved in height and width)
+  std::span<const float> stage_2;  // the picture at the stage-2 grid (the job's latent grid, job_latent_extent)
+};
+
+// Whether the pictures fit a job: the frames named exist and each is named once, the strengths are in [0, 1], and each picture's latent has the
+// values of its stage's grid (`height` x `width` is the stage-2 grid, the job's latent grid; the stage-1 grid is half of it), all finite. The pipeline
+// asks it before anything is made; the IPC layer asks it at the door. An empty list is a job with no picture.
+Status check_frame_conditions(std::span<const FrameCondition> conditions, std::uint32_t latent_frames, std::uint32_t height, std::uint32_t width,
+                              std::uint32_t channels);
+
 // One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
 // the manifest; it is validated there). The sigma spans are the manifest's locked schedules.
 struct PipelineJob {
@@ -193,6 +215,9 @@ struct PipelineJob {
   // bank, BlockOptions::resident_bank_bytes; the SETTINGS command's resident_budget_mb). 0: none, every pass streams every block. The bank is given
   // back before the decode.
   std::uint32_t resident_budget_mb{0};
+  // The pictures the clip is held at (FrameCondition), or none: no picture is the run it was before this field, bit for bit. The video stream
+  // only; the audio is never conditioned. Must outlive the run.
+  std::vector<FrameCondition> conditions;
 };
 
 // What the plugin holds on the device at one moment of a run (Z-268): the plugin's own count of the device memory it was asked for (ABI 1.16,
