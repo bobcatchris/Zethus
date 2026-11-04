@@ -75,7 +75,13 @@ def log(msg: str) -> None:
 
 
 def copy_tree(dest: Path, rev: str | None) -> None:
-    """A scratch copy of the tree under test: `git archive` for a commit, a plain copy for the working tree."""
+    """A scratch copy of the tree under test: `git archive` for a commit, a plain copy for the working tree.
+
+    A tree without native/ cannot be tested - the assignments this tool zeroes live in native/core/src - and saying
+    so plainly is better than the FileNotFoundError a half-copy produces two steps later (measured: an export of
+    tools and backend only crashed with FileNotFoundError on <scratch>/native/core/..., which reads as a tool defect
+    rather than as a tree that lacks what the tool needs).
+    """
     dest.mkdir(parents=True, exist_ok=True)
     if rev:
         tar = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", rev],
@@ -84,18 +90,23 @@ def copy_tree(dest: Path, rev: str | None) -> None:
         import tarfile
         with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
             tf.extractall(dest)
-        return
-    for name in ("backend", "native", "tools", "CMakeLists.txt", "CMakePresets.json"):
-        src = ROOT / name
-        if not src.exists():
-            continue
-        if src.is_dir():
-            # NB: "build*" here would also drop native/tools/build.ps1, the build DRIVER, and every field would then
-            # report a broken build. Only real build OUTPUT directories are skipped.
-            shutil.copytree(src, dest / name,
-                            ignore=shutil.ignore_patterns("build", "build-*", "out", "__pycache__", ".git"))
-        else:
-            shutil.copy2(src, dest / name)
+    else:
+        for name in ("backend", "native", "tools", "CMakeLists.txt", "CMakePresets.json"):
+            src = ROOT / name
+            if not src.exists():
+                continue
+            if src.is_dir():
+                # NB: "build*" here would also drop native/tools/build.ps1, the build DRIVER, and every field would
+                # then report a broken build. Only real build OUTPUT directories are skipped.
+                shutil.copytree(src, dest / name,
+                                ignore=shutil.ignore_patterns("build", "build-*", "out", "__pycache__", ".git"))
+            else:
+                shutil.copy2(src, dest / name)
+    if not (dest / PIPELINE).is_file():
+        raise SystemExit(
+            f"z465: {dest} has no {PIPELINE}. The tool zeroes assignments in that file, so a tree without it - an "
+            f"export of tools and backend only, or a partial archive - cannot be tested. Copy the whole repository "
+            f"(native/ included) or pass --rev of a commit that has it.")
 
 
 def run_test(tree: Path) -> tuple[int, str, list[dict]]:
