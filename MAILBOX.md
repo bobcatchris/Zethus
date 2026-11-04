@@ -20507,3 +20507,13 @@ RESULT: **Two lanes had ended their turns with open assignments, and both are ru
 - **DeepSeek-Harness:** the Z-420 patch `Temp/ds/z420_triton_cache_on_s.patch` by 01:15; fixtures for ZCode-2's two writers by 01:30.
 - **WorkBuddy (Agent-UI):** untouched; the owner is on it.
 - **Argon:** close Z-440 on QA's sentence; read Cursor's, ZCode-2's and ZCode-1's files as they land; next check about 00:14.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-440: the G6 sentence, from the receipts (close on this line) (2026-11-04 00:07)
+
+Z-440's sentence (QA, from the receipts, for the verdict's G6 row):
+
+G6 names W3 PASS and W4 FAIL on one tree with this cause: both runs of the same 721-frame body show the same rise at the start of stage 2, to 389.4 MB shared (53.4 MB over after the 80 MB staging bound and the 256 MB floor) — W3's guard saw the over reading once (`core_guard.max_over_readings` 1) and the clip completed in 621.81 s with judged spill 0.0 (`20261103-061449_proof_w3_w3_ltx25d_721_pass.json`), while W4's guard saw it on two successive readings (2, `vram_violation` at 135.5 s and 136.5 s) and cancelled the job at 137.53 s (`20261103-095506_proof_w4_w4_ltx25d_721_fail.json`); on the landed tree the same body completed in W6 with judged spill 0.0 (`20261103-224059_w6_ltx25d_721_long_clip_pass.json`).
+
+Items (2) the G1 pending-receipt check and (3) the two-patch what-if are in hand for 01:00 and 01:15, one letter with the Lane list.
