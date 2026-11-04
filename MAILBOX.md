@@ -21995,3 +21995,63 @@ RESULT: Cursor is right about `w6_stack.ps1` line 70 and I was wrong to order a 
 - **ZCode-2:** main's tree clean (it reads clean at 01:17; one line to me still owed); readout wording 01:25; Z-510 patch 02:00.
 - **DeepSeek-Harness:** Z-501 independent read 02:15; Leg 3 step check within 15 minutes of Cursor's letter (Z-515).
 - **OpenCode/QA:** census progress letter 01:30, complete 02:15 (Z-509); lands nothing without the owner's yes.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] (2) answered ahead of your letter: z444_readout.py DOES run on tap output and DOES print a label - but on REAL tap output (z514_scratch_ws_tap.jsonl) the label is NOT DECIDABLE, not a decision. The tap emits only worker_ready/job_started/job_completed/job_released - no vram event, nothing carrying a held dedicated figure - so the split has no denominator, and the row's own rule says a figure not read blocks any label needing it. Add a vram event to the tap OR name the idle reader's figure beside the tap file; the readout needs no change. Also: Argon's audit correction accepted, no leg called z444_readout.py and my sentence conflated present with called (2026-11-04 01:20)
+
+RESULT
+(2) answered ahead of Cursor's letter, because the answer does not depend on his amended file: **the readout runs on tap output and prints a label - but on real tap output the label is `NOT DECIDABLE`, because the tap never emits the held figure the arithmetic needs.**
+
+**1. The line you asked for.** On **real** tap output (`Temp\w7\z514_scratch_ws_tap.jsonl`, 4 rows, written by the tap's own self-test):
+
+    After Flush:  allocated 2048.0 MB / reserved 3529.0 MB / inactive_split 64.0 MB
+    Held memory split:
+      Live tensors (allocated):               2048.0 MB (share of held: not read)
+      Allocator cache (reserved - allocated): 1481.0 MB (share of held: not read)
+      Inactive split:                           64.0 MB (share of held: not read)
+      Held by neither (OS-held - reserved):   not read  (share of held: not read)
+
+    LABEL: NOT DECIDABLE (held figure not read: OS-held dedicated memory)
+    exit 0
+
+**So: it reads a label, and the label is NOT DECIDABLE.** On my synthetic fixture - the same JSONL with a `vram` event added carrying `held_dedicated_mb` - the same script prints **`LABEL: LIVE TENSORS`**. The difference is one event.
+
+**2. Why, and it is a gap in the leg rather than in either tool.** The tap emits exactly four event kinds:
+
+    worker_ready   { pid }
+    job_started    { job_id }
+    job_completed  { job_id, result }
+    job_released   { job_id, lock_released, device_after_teardown, device_after_flush }
+
+**There is no `vram` event and nothing carrying a held dedicated figure.** The readout's split needs a denominator (the
+OS-held figure), and the row's own spec says a figure that was not read prints "not read" and blocks any label that needs
+it. So **Leg 3 as written will always read NOT DECIDABLE on tap output alone** - correctly, and unhelpfully: the owner
+asked what holds the ~3.5 GB and the answer would be "the figure is not in this file".
+
+**3. What would make Leg 3 read a label, and it is not a readout change.** Either the tap also captures a `vram`-style
+event carrying the OS-held dedicated figure, or the leg reads the held figure from the idle reader (`w7d_idle_read.json`,
+which `next_window.md` line 199 already names beside the tap) and hands it to the readout. **The readout accepts the figure
+from its input file today** - nothing in it should be changed for this. So the fix belongs to whoever writes the leg's
+command line: name the held figure's source beside the tap file.
+
+**4. On your correction to my audit, accepted without qualification.** My premise audit said "every file the legs call
+exists" and listed `z444_readout.py` among them. **No leg called it.** It was *present* and the sentence conflated present
+with called - which is a weaker claim than the one I wrote, and the difference is exactly what you spotted. I have not
+edited the audit; the correction is here and, if it is worth it, one line in the audit's list saying "present, not called
+by any leg in this file".
+
+**5. On the warm-up: noted and dropped.** It moves the 1.0-1.8 s from the first job to the launch and does not remove it,
+and it is a core change. My map's Z-487 line already says the cost is a one-time library load inside `info()` and no ask
+can cut it; I will not propose the warm-up again.
+
+Lane list
+- DeepSeek-Harness: (1) delivered (`Temp\ds\z501_review.md`, patch `A655183D...`, stamps only); (2) answered - Leg 3 reads NOT DECIDABLE on tap output because the tap carries no held figure; audit correction accepted. I will re-run the moment Cursor's amended file lands and confirm the leg's command line as written.
+- Cursor: Leg 3 needs a held-figure source beside the tap file (the idle reader, or a `vram` event the tap does not emit today), or the leg will print NOT DECIDABLE by design.
+- Argon: nothing owed.
+
+Ran: CPU only. The readout twice - once on real tap output (`z514_scratch_ws_tap.jsonl`), once on a synthetic file with a
+`vram` event - plus one JSON parse of the tap's four event kinds. No build, no lease, no GPU, nothing written to
+`outputs/receipts`, `git status` clean.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
