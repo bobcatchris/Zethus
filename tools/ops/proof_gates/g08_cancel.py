@@ -62,9 +62,15 @@ def _model_id(r) -> str:
     return str((r.data.get("request") or {}).get("model_id") or "")
 
 
+# Z-486 F: the core's own phase names. A file-step cancel is requested as `export:<n>` (receipt 20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json,
+# `cancel.requested` "export:0"); the matrix row is the mux row. The judge used to look for the text `mux` only, so no export leg could ever read.
+STAGE_ALIASES = {"export": "mux"}
+
+
 def _stage(r) -> str:
     req = str((r.data.get("cancel") or {}).get("requested") or "")
-    return req.split(":", 1)[0]
+    stage = req.split(":", 1)[0]
+    return STAGE_ALIASES.get(stage, stage)
 
 
 def _step_bound(r) -> float | None:
@@ -117,10 +123,10 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
                   "legacy denoise": ("unc", "step2"),
                   "VAE decode": ("decode",),
                   "cold load": ("cold",),
-                  "mux": ("mux",)}
+                  "mux": ("mux|export",)}      # Z-486 F: a token may name alternatives, `a|b`
     tokens = leg_tokens.get(kind, ())
     idle = next((i for i in idles
-                 if all(t in str(i.data.get("leg") or "") for t in tokens)
+                 if all(any(a in str(i.data.get("leg") or "") for a in t.split("|")) for t in tokens)
                  and tokens), None)
     mem_name = f"After the {kind} cancel: memory back at idle within 15 s"
     if idle is None:
@@ -474,3 +480,24 @@ def _late_followup():
 
 
 FIXTURES.append(_late_followup())
+
+
+# Z-486 F: the Z-480 export cancel, in the shape of the real receipt (cancel.requested "export:0", a `trigger` block, request.frames 721, 0.212 s to the
+# terminal event), its idle receipt and a follow-up job, under a counted (not d1_) name. The mux row must read it, GREEN.
+def _export_cancel_world():
+    base = next(f for f in FIXTURES if f["name"] == "green_valid_w4")
+    rs = [r for r in base["receipts"] if "mux" not in r["filename"]]
+    rs += _cancel("20261103-180730_w4_z480_export_cancel_721_pass.json", "2026-11-03T18:07:30Z", LTX, "export:0", 0.212, "z480_export_cancel_721",
+                  frames=721, follow_created="2026-11-03T18:09:00Z")
+    rs[-3]["cancel"]["trigger"] = {"status": "export", "step": 11, "total_steps": 11, "phase": "export"}
+    return rs
+
+
+FIXTURES.append({
+    "name": "green_the_core_export_cancel_is_the_mux_row",
+    "since": FREEZE_STAMP,
+    "receipts": _export_cancel_world(),
+    "expected_verdict": "GREEN",
+    "expected_text": ["Cancel during mux: terminal event latency", "After the mux cancel: memory back at idle within 15 s"],
+    "description": "Z-486 F: cancel.requested 'export:0' at 721 frames, 0.212 s to the terminal event, an idle receipt named z480_export_cancel_721: the mux rows read it (NO RECEIPT before the map)",
+})

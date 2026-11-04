@@ -47,7 +47,7 @@ def run_fixtures_for_module(mod: Any, verbose: bool = True) -> tuple[int, int]:
 
     if not fixtures:
         if verbose:
-            print(f"  [FAIL] Module {mod.__name__} defines zero FIXTURES")
+            print(f"  [FAIL] Module {mod.__name__} defines zero FIXTURES" + (f" (FIXTURE_ERROR: {getattr(mod, 'FIXTURE_ERROR')})" if getattr(mod, "FIXTURE_ERROR", None) else ""))
         return 0, 1
 
     passed = 0

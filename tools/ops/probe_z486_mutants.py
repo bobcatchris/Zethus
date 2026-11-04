@@ -24,6 +24,13 @@ def failing(mod) -> set[str]:
     return set(re.findall(r"\[FAIL\] (\S+?):", buf.getvalue()))
 
 
+def fixture_verdict(mod, name: str) -> str:
+    """What the module's judge says on one of its own fixtures (the 'before' reading of a mutant)."""
+    from tools.ops.proof_gates.context import make_context
+    fix = next(f for f in mod.FIXTURES if f["name"] == name)
+    return mod.judge(make_context(receipt_items=fix["receipts"], since=fix.get("since", 0.0), shared_root=ROOT))["verdict"]
+
+
 def mutated_source(module_name: str, old: str, new: str):
     path = ROOT / "tools" / "ops" / "proof_gates" / (module_name.rsplit(".", 1)[1] + ".py")
     src = path.read_text(encoding="utf-8")
@@ -73,6 +80,16 @@ def main() -> int:
     # D: the lease row never stops at a later acquire
     m12 = mutated_source("tools.ops.proof_gates.g12_soak", "if r.timestamp > loop_end and (", "if False and (")
     verdict("D: the lease row reads a release after a later acquire", "no_receipt_a_later_session_release_is_not_the_loops", failing(m12), clean12)
+
+    # F: the core's file-step cancel `export:<n>` is not the mux row (the judge as it stood before Z-486 F)
+    guard = "green_the_core_export_cancel_is_the_mux_row"
+    m_stage = mutated_source("tools.ops.proof_gates.g08_cancel", 'STAGE_ALIASES = {"export": "mux"}', "STAGE_ALIASES = {}")
+    bad = failing(m_stage)
+    verdict("F1: `export` is not mapped onto the mux row", guard, bad, clean08)
+    print(f"      before the map the judge reads that receipt shape as {fixture_verdict(m_stage, guard)!r}, with it {fixture_verdict(g08, guard)!r}")
+    m_tok = mutated_source("tools.ops.proof_gates.g08_cancel", '"mux": ("mux|export",)', '"mux": ("mux",)')
+    verdict("F2: the idle row looks for the leg token `mux` only", guard, failing(m_tok), clean08)
+    print(f"      with the idle token `mux` only the judge reads it as {fixture_verdict(m_tok, guard)!r}")
 
     print("ALL MUTANTS CAUGHT" if ok else "A MUTANT SURVIVED")
     return 0 if ok else 1
