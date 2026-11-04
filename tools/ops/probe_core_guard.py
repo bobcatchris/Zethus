@@ -533,8 +533,9 @@ def worker_ruler() -> dict:
         not violations_of(early) and early_states[:1] == ["awaiting"] and "over" in early_states)
 
     legacy = run_monitor("legacy", SPILL, SPILL_PID, ticks=86)
-    got["legacy route: the core is not on the hook (its counters are cached but not judged): no violation, no verdict field"] = (
-        not legacy["armed"] and not violations_of(legacy) and not any("core_guard" in e for e in vrams_of(legacy)))
+    legacy_vrams = vrams_of(legacy)
+    got["legacy route: the core is not on the hook (its counters are cached but not judged): no violation, every vram event carries 'unarmed'"] = (
+        not legacy["armed"] and not violations_of(legacy) and bool(legacy_vrams) and all(e.get("core_guard") == "unarmed" for e in legacy_vrams))
     got["... and the stamp queries on the tick exactly as before"] = bool(legacy["stub"].stamp_queries) and all(legacy["stub"].stamp_queries)
 
     native = run_monitor("native", SPILL, SPILL_PID, ticks=86)
@@ -644,7 +645,7 @@ def layer_wiring() -> None:
     worker_src = read(BACKEND / "app" / "engine" / "worker.py")
     pacing_src = read(BACKEND / "app" / "engine" / "rocm_pacing.py")
     check("the guard still cancels on any worker spill above config.VRAM_SHARED_LIMIT_MB (the words probe_shared_accounting pins)",
-          "shared_mb > config.VRAM_SHARED_LIMIT_MB" in worker_src)
+          "max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker_src)
     check("the dedicated cap is judged on the device-wide figure (torch's mem_get_info is the card's, so the core's footprint is in it)",
           "torch.cuda.mem_get_info()" in worker_src and "effective_used > config.VRAM_DEDICATED_CAP_MB + 128" in worker_src)
 
