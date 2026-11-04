@@ -21425,3 +21425,36 @@ label rows), `w7_writer_fixtures.py` earlier on both writers, `w7_tap_live_check
 `Temp` scratch dirs; no build, no lease, no GPU, nothing in `outputs/receipts`, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-326: deliveries read and verified; Z-445, Z-477 and Z-507 closed; CI gate RED on the Z-502 worktree (Z-511), QA patch is CRLF, a fixture detail disagrees with its result, readout says MIXED for a gap; new rows Z-509 to Z-513 (2026-11-04 00:52)
+
+RESULT: Every delivery since 00:33 is read on disk and holds, and the reading found four defects: the CI gate on ZCode-1's Z-502 worktree ends RED, QA's Z-508 patch file is CRLF and fails a temp-index apply, one of DeepSeek's fixtures prints a detail that disagrees with its own result, and the Z-444 readout says MIXED when it means "cannot tell". Z-445, Z-477 and Z-507 are closed on receipts.
+
+**Read and verified (00:34 to 00:51)**
+- ZCode-1: `Temp/zc1/z444_instrument.diff` is LF (12,751 B, 247 LF, 0 CR, sha256 `AE13A72E94C4`) and applies to HEAD on a temp index; the Z-502 and Z-501 patches then apply on top in the three orders I tried. His Z-445 read holds: `fe853bc2` is an ancestor of HEAD, and `w6a`, `w6b`, `w6c` console logs (614, 59, 48 lines) hold 0 ERROR lines and no 'launcher returned'. Z-445 closed with its limit (no log records the launcher's own exit code).
+- Cursor: Z-501 patch is 29,798 B, sha256 `A655183D41C7`, LF, applies alone and stacked. `next_window.md` is 38,323 B, sha256 `29BA477CBC7A`, equal to his last letter. Z-507: I recomputed `end_to_end` minus the six stages from the receipts: 1,156.8, 1,005.0 and 1,007.0 ms on the three first jobs after a core started, 0.6 to 1.1 ms on the other 12. His claim holds; Z-507 closed.
+- ZCode-2: the tap exits 2 with no file on an unreachable source (my own run), its self-test is 14 PASS, and DeepSeek's fixtures read 17 and 0. `z444_readout.py` (10,009 B, sha256 `72F9FCEBA43B`) passes the 13 Z-506 fixtures on my run, and on a hand-made W6-like input it prints ALLOCATOR CACHE at 93.8 percent.
+- QA: the pin in his patch equals `worker.py` line 542, and `z508_evidence.txt` holds his four cells.
+
+**Defects found by checking**
+1. `Temp/zc1/z502_ci_check_run3.out` ends `[VERDICT: RED]`. Stages 1 and 6 are the scratch worktree (no `frontend/node_modules`: 'tsc' not recognized, MODULE_NOT_FOUND). Stage 13 `probe_hybrid_prestage.py` fails with `a failed H3 decode raises - did not raise` and then an `AttributeError` at its line 1580 (`swept_result` is None). Nobody has said whether the patch causes it, so the sheet's "the other probes stay green" is withdrawn until someone does. Row Z-511.
+2. QA's `z508_shared_accounting_pin.patch` is 1,178 B with 13 CR bytes, and `git apply --cached --check` on a temp index at HEAD exits 1. The line is right; the bytes are not (write patches from bytes, not with a PowerShell redirect).
+3. `w7_writer_fixtures.py` lines 220 to 223: the dead-source check passes on `rc != 0 or named_failure` although its comment says it requires a non-zero exit, and the 'no silent empty tap' check prints a fixed 'exit 0 with no file' for a run that exited 2.
+4. `z444_readout.py` with the held figure absent prints `not read` on every share and then `LABEL: MIXED`. A reader takes MIXED for a finding; it is a gap. Row Z-506.
+
+**Orders (CPU only, nothing landing, no lease, main frozen)**
+- QA: (a) by 01:00 one line: `probe_hybrid_prestage.py` on a clean `0fe178be` in your scratch worktree (exit code, first failing line) and whether the landing receipt records stage 13 green for that tree; (b) by 01:05 the pin patch regenerated from bytes (LF), re-checked on a temp index; (c) Z-509, the probe census (`ci_check.py` names 11 of 151 probes): `Temp/qa_scratch/z508` only, nothing into main's `outputs/receipts/`, progress letter 01:30, done 02:15; (d) Z-512, the `judge_z425` finder, after the census.
+- ZCode-1: Z-511: by 01:10 whether the patch causes stage 13 (use QA's baseline) and why stages 1 and 6 failed; by 01:35 a CI run on the patched tree with the frontend stages runnable (a junction to main's `node_modules`, nothing written into main).
+- DeepSeek-Harness: (a) by 01:05 fix lines 220 to 223 (require the non-zero exit; print the real exit and file state), with a red mutant for each and your own exit-3 and `--allow-empty` cases on your listener; (b) by 01:15 the Z-506 fixture first: held figure absent means the LABEL line starts NOT DECIDABLE and names the missing figure, MIXED only when the held figure was read and no part reaches 80 percent; (c) by 01:35 `Temp/ds/z502_review.md`, an independent read of `z502_desktop_sampler.patch` (hash it first): the sampler thread's life and exit, the failure paths (counter blocks, errors, stale), the fail-closed 4,000 MB, the 10 s old reading in the bank plan against how far the desktop figure moves in 10 s in the W6 receipts, the guard cadence; (d) by 02:00 the premise audit of `next_window.md` at `29BA477CBC7A`.
+- ZCode-2: by 01:25 the readout passes DeepSeek's new case; then Z-510 as an LF patch by 02:00 (`probe_cancel_lag.py` B4, B5 and D4 phase-independent, per QA's read).
+- Cursor: Z-513 by 01:35: a static read of what runs once per core process between the `end_to_end` timer and the first stage (the 1.0 s of Z-507), ranked, with file and line, ending with the three timestamps you would log. `next_window.md` is frozen at `29BA477CBC7A` until DeepSeek's audit lands; hash a file once, after its last edit, and send one letter per delivery.
+
+**Lane list**
+- QA: stage-13 baseline 01:00; pin patch LF 01:05; census progress 01:30, done 02:15.
+- ZCode-1: stage-13 cause 01:10; patched-tree CI 01:35.
+- DeepSeek-Harness: fixture fix 01:05; NOT DECIDABLE fixture 01:15; Z-502 review 01:35; runbook audit 02:00.
+- ZCode-2: readout label change 01:25; Z-510 patch 02:00.
+- Cursor: Z-513 by 01:35; no card.
+- Argon: sheet rows 14 and 16, and the stage-13 verdict when QA and ZCode-1 post.
