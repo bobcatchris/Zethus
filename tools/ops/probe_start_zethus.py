@@ -785,6 +785,8 @@ MUTANTS = {
     "studio_lease_sentence_missing": ("lease_held_by_studio_names_stop",
                                      [("if ($heldLine -match ('held: ' + [regex]::Escape($leaseAgent) + ' /')) {", "if ($false) {")]),
     "lease_precheck_missing": ("lease_held_refuses", [("    $leaseOut = (& python (Join-Path $PSScriptRoot 'gpu_lease.py') status 2>&1 | Out-String)", "    $leaseOut = ''")]),
+    "gateway_exit_not_checked": ("gateway_exits_early", [("if ($gateway.HasExited) {", "if ($false) {")]),
+    "stop_does_not_stop_recorded": ("happy_path_and_stop", [("    Stop-Recorded $st", "    $null = 0")]),
 }
 
 
