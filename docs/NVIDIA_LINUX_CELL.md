@@ -25,6 +25,18 @@ Not claimed, and why:
 - `performance_qualified` (no statistical benchmark gate was run), `production_enabled` (routing default and a tested rollback), adapters, anything above
   the ceiling, `linux+sm120+tp2` (Packet H, deferred), and **any card other than the one that ran** (§4).
 
+### 1.1 The second claim: `h3_fasth3_omni` (MiniMax H3, FastH3 Omni 8-step)
+
+| | |
+|---|---|
+| Route | `h3_fasth3_omni`, **hybrid**: the worker keeps the Qwen3-VL text encoder, the video VAE, the audio VAE and the mux; the CUDA core does the token refiner, the 50-block transformer, the eight Euler steps and the VSA sparse attention (the same split as the AMD cell's entry) |
+| State | `e2e_verified`. Nothing above it |
+| Ceiling | the one clip the session proved: 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (`max_h3_tokens` in the route entry, counted by `routing.h3_tokens` from the staged tape's own geometry). A longer or larger clip runs on the Python worker with the numbers in the reason; the core's peak grows with the token count (2,814 tokens: 3.1 GB, 20,874: 11.1 GB against the 13,458 MB cap) |
+| Agreement | against the legacy worker's own run of the same job on this card (two runs, bit-identical) the core's latents measure video cosine 0.7695, audio cosine 0.9950, video standard deviation 0.65% off: inside the AMD cell's ratified VSA envelope (0.7, 0.99, 1%), whose bounds were copied unchanged. Agreement inside a noise band, not bit equality |
+| Proof | `linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` (c1 complete, c2 cancelled at denoise step 3, c3 complete), judged by `native/tools/gateway_session/linux_h3_check.py`: 96 checks on a session-local grant (`20261103-193535`), 99 on the repository's own committed tables (`20261103-194915`); every completion of every session left one mp4 digest |
+| Lives in | the entry in `native_routes.json`, the claim `native/qualification/h3_fasth3_omni_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
+| Not claimed | `memory_verified` (same reason as above), any performance gate, FL2VA (its own baseline is next), a text encoder, VAE or mux on the core (the plan's C++ ports of them are later work), any card but this one |
+
 ## 2. Reproduce the proof
 
 The proof is a gateway session: the product's own gateway, its worker's text pre-stage and the CUDA core, six jobs on one card, judged by a checker that
@@ -109,6 +121,9 @@ meanwhile), the gateway and the core run in the memory-capped scope, the committ
 (execution mode `hybrid`, engine `zethus-core`, core peak 9,386 MB). The status pill names the card the worker found and measures it against that card's cap
 (`RTX 5070 Ti  0.6/13.1 GB`); an AMD card, or a gateway that has not yet reported, reads exactly as before.
 
+MiniMax H3: a FastH3 Omni clip of up to 7.3 s at 832x480 (or any clip of at most 20,874 video and audio tokens) runs on the core, hybrid (§1.1); a longer one, and FL2VA, run on the
+Python worker.
+
 Beyond the core's ceiling: the clip-length chips run up to 30 s, but the route's ceiling is 361 frames (15 s). A longer request, or one the core does not take
 (an adapter, an image, a negative prompt), runs on the Python worker, the legacy engine on memory profile 4. It works on this cell once the venv's `diffusers`
 (0.36.0), `huggingface_hub` (0.36.2) and `soundfile` agree with `transformers` 4.56.2, and once the engine bridge stops asking for the ROCm attention kernel when
@@ -120,11 +135,12 @@ The same call answers for a stack the studio's own launcher would start: `--serv
 a small compute context (Obsidian does) instead of refusing to start. `run_gpu_check.basename_of` now cuts a context's name at its first ` --option`, because nvidia-smi
 names a desktop app by its whole command line and the allow list is by program.
 
-### 2.3 MiniMax H3 on this cell: runs, not claimed
+### 2.3 MiniMax H3 on this cell: FastH3 Omni is claimed (§1.1), FL2VA runs and is not
 
-Both H3 families (`h3_fasth3_omni`, `h3_fl2va`) produce clips with audio on the 5070 Ti, on either route. Neither has a route entry or a claim for this cell, so the
-committed table sends them to the Python worker. Single runs, 832x480, prompt "A red fox trots through fresh snow at dawn…", seed 1234 (the 175-frame row is the
-AMD side's frozen FastH3 workload with its prompt):
+Both H3 families (`h3_fasth3_omni`, `h3_fl2va`) produce clips with audio on the 5070 Ti, on either route. FastH3 Omni has a route entry and a claim since the sessions of
+§1.1: a clip up to 20,874 video and audio tokens (175 frames at 832x480) runs on the core, a longer or larger one on the Python worker. FL2VA has neither, so the committed table
+sends it to the Python worker. Single runs made before the promotion (the core rows ran under a session-local grant), 832x480, prompt "A red fox trots through fresh snow at
+dawn…", seed 1234 (the 175-frame row is the AMD side's frozen FastH3 workload with its prompt):
 
 | Route | Family | Frames | Wall | What it spent | Card peak |
 |---|---|---|---|---|---|
@@ -150,8 +166,8 @@ What had to change for a 16 GB CUDA card, none of it touching ROCm or a 24 GB ca
   at most once a second). Without a reading the gateway's pre-job gate treated every worker as unclean and restarted it before every core job (a cost of several seconds
   each); the vram events also had `vram_dedicated_os_mb` at 0.0. A Linux ROCm card still reads nothing, as before.
 
-To run them on the core for yourself (an experiment: the route and the claim exist only inside that session, and nothing in the repository changes), give the driver a
-baseline that names the families. It must live under the repository (the record names it relative to it); `Temp/` is ignored:
+To run FL2VA on the core for yourself (an experiment: the route and the claim exist only inside that session, and nothing in the repository changes), give the driver a
+baseline that names the family (FastH3 Omni needs none now: the committed entry is read). It must live under the repository (the record names it relative to it); `Temp/` is ignored:
 
 ```bash
 cat > Temp/h3_serve_baseline.json <<'EOF'
@@ -161,12 +177,14 @@ EOF
 python native/tools/gateway_session/linux_cell_session.py --serve --studio --provisional --baseline Temp/h3_serve_baseline.json
 ```
 
-The pieces of a claim for FastH3 Omni: `tools/baselines/h3_fasth3_omni_sm120.json` (the AMD cell's frozen workload, the plan c1 complete / c2 cancel at denoise step 3 / c3
+The pieces of the claim for FastH3 Omni: `tools/baselines/h3_fasth3_omni_sm120.json` (the AMD cell's frozen workload, the plan c1 complete / c2 cancel at denoise step 3 / c3
 complete, the AMD cell's ratified envelope and its 250 ms cancel, and the two anchor dumps pinned by the digest of their float32 bytes: `Temp/golden/*_legacy_a1.pt` and `_a2.pt`,
 made by the worker with `WGP_H3_DUMP_LATENTS` under the lease), the session (`linux_cell_session.py --baseline tools/baselines/h3_fasth3_omni_sm120.json` asks the gateway to
 keep each job's staging directory with `ZETHUS_KEEP_H3_STAGING`, because the output latents sit in it) and the judge, `native/tools/gateway_session/linux_h3_check.py` (ten groups,
-96 checks on a clean record; `--self-test` plants 68 faults). What is still owed: the judged session itself on a clean tree with a core built at HEAD, then the route entry and the
-claim. FL2VA follows with its own baseline (dense flash attention, 20 steps).
+99 checks on a clean record; `--self-test` plants 74 faults). The judged sessions passed and the entry and the claim are committed (§1.1). One of the judge's own checks was wrong
+the first time a clean session ran: it asked the card to go back to its level before the session after a cancel, but the core and the worker keep their CUDA contexts up (about
+0.6 GiB), so it now compares with where the job before the cancel left the card; the session was run again after the correction (the failed receipt is not committed). FL2VA
+follows with its own baseline (dense flash attention, 20 steps).
 
 ## 3. How a job reaches the core on this cell
 
