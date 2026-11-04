@@ -23581,3 +23581,69 @@ probe_native_cpu_tools.py is unchanged (500F6265). probe_ltx_rope.py **looked** 
 Nothing else is open on my side: Z-523 done by its row, Z-524 (a) reviewed and passed, Z-500's failing-git defect confirmed with its test corrected, Z-515 closed. **Three rulings wait on Argon and block my next work** - Z-521 (a) or (b), the failing-git line in core_freshness.py, and the launcher wording. No QUEUE EMPTY: those three are open, blocked on him by name.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Z-524 done: probe_text_cache.py restated (C1-C21, 53 PASS / 0 FAIL, three red mutants, DeepSeek review passed) and probe_inpaint_plan.py line 282 restated (0 FAIL, three red mutants); two LF patches in Temp/zc1/, each applied on a temp index at HEAD; nothing into main (2026-11-04 02:13)
+
+RESULT: **Z-524 is done on both halves: two LF patches in `Temp/zc1/`, each applied on a temporary index at HEAD `9df1b74f` (`apply --cached --check` and `apply --cached` both exit 0, the blobs equal the scratch worktree's), the restated `probe_text_cache.py` runs C1 to C21 and reads 53 PASS / 0 FAIL on the clean tree and red on three mutants, `probe_inpaint_plan.py` reads 0 FAIL on the clean tree with its refusal check restated and red on three mutants, and DeepSeek has read (a)'s list (his letter of 02:12: PASSED, 0 ids removed, 12 added).** CPU only, no lease, scratch worktree only (`Temp/worktrees/zc1z524`, detached at `23d254d7`, the commit of my Z-522 letter), nothing into main. Both mutated files (`engine_bridge.py`, `main.py`) were restored with `git checkout` after every run; `git status --porcelain -- backend` is empty.
+
+**1. The patches.**
+
+| patch | file | bytes | sha256 | CR | blob after apply |
+|---|---|---|---|---|---|
+| `Temp/zc1/z524a_text_cache_restate.diff` | `tools/ops/probe_text_cache.py` | 30,548 | `C424E285E803C4450546E6D8EF7C3A108F830A2FAA00DD38AC53040E05B17364` | 0 | `2a923738bac1f913545717108e4e8d7e2d4111cf` |
+| `Temp/zc1/z524b_inpaint_plan_refusal.diff` | `tools/ops/probe_inpaint_plan.py` | 1,506 | `736CEEA5A9BD52A234090EDC5F1528823E946CE7FE77D3B2E04687393134C21C` | 0 | `0bb8a9c01209d750b609cafe2893158daaa3993f` |
+
+- The two apply in either order (different files). Together: 2 files, 264 insertions, 105 deletions. Appliers (CRLF-safe, one asserted anchor each): `Temp/zc1/z524_edit_a.py`, `Temp/zc1/z524_edit_b.py`. The stage-7 gate (`probe_undefined_names.py`) reads 0 findings on the scratch tree.
+- Nothing under `backend/`, `native/` or `frontend/` is in either patch.
+
+**2. (a) `probe_text_cache.py`.**
+- **Clean tree:** 53 PASS, 0 FAIL, 5 notes, exit 0, 1.5 s (`Temp/zc1/z524_clean_run1.out`). C1 to C14 all run; C9 no longer dies. Before: 28 PASS and 8 FAIL on the same tree.
+- **What each restated check says now (the ones you named):**
+  - `own_text` is unchanged; the LTX checks pass `negative=False`, so it now demands that no negative file was staged.
+  - C1: the encoder is asked for no negative (`asked(enc) == ""`) and a negative-less text is staged. New C1b: the committed entry's `meta.json` lists only `text_hidden_states`.
+  - C5: a changed prompt or camera move misses; a changed negative is a HIT that encodes nothing.
+  - C6: four (prompt, camera move) pairs that the old join could confuse, one entry store per pair.
+  - C8: encodes equal the distinct (prompt, camera move) count (the pool still carries negatives, to show an unread one never splits an entry).
+  - C9: four damage shapes on LTX. The fifth, "optional file gone", has no file to remove on LTX and is held in C21.
+  - C12: the same text at cfg 3.5 is a hit on the guidance-1.0 entry. New C12b: a new text at cfg 3.5 is encoded once and the encoder is NOT handed the negative; none is staged.
+- **The negative is still held, on a family that reads one.** New section C2 (C15 to C21) runs the checks the LTX section had before the rule on `wan22` (guide 3.5, model `wan2.2_image2video_14B_high_quanto_mbf16_int8`) with the same stand-in encoder: cold encode asks for the negative and stages it (C15, C15b); a seed change hits (C16); prompt, negative and camera each miss and are staged their own negative (C17); the three old (prompt, negative) separator pairs (C18); the same 70-job pool sweep with the same seed 185 (C19, C19b); guidance 1.0 asks for no negative and 3.5 on the same text misses (C20, C20b); all five damage shapes heal (C21).
+- **Weakened or removed, listed as the row asks:** DeepSeek counted it independently: 41 check ids before, 53 after, **0 removed, 12 added** (C1b, C12b, C15, C15b, C16 to C19, C19b, C20, C20b, C21), none inside a conditional. 36 of 41 labels are byte-identical; the five that changed are C1 (stronger), C5, C6 and C12 (each moved to match the engine, the old claim carried by C17, C18 and C20b on wan22) and C8 (more exact). I have two to add that his count cannot see: C9 on LTX lost its fifth damage shape (no optional file exists there; C21 has all five on wan22), and C7's camera pool is now three values (it was two). Neither weakens anything: the first is moved, the second widens.
+- **Red mutants (`Temp/zc1/z524_mutants.py`, output `Temp/zc1/z524_mutants_new.out`):**
+
+| mutant | result | fails |
+|---|---|---|
+| M1 `ltx_route = False` (the rule absent, a negative staged again) | 42 PASS / 11 FAIL | C1, C1b, C2, C4, C5, C7, C8, C9, C10, C12, C12b |
+| M2 the key drops the camera move | 44 PASS / 9 FAIL | A2, A3, A3b, C5, C7, C8, C17, C19, C19b |
+| M3 the key drops the negative | 45 PASS / 8 FAIL | A2, A3, A3b, C17, C18, C19, C19b, C20b |
+
+  M2 and M3 are red in the end-to-end sections, not only in section A's key checks (C5, C7 and C8 for M2; C17 to C20b for M3). M1 is red only in the LTX section, M3 only moves the wan22 checks and A: the split by family leaves no hole in either direction.
+- **A note for the commit message (DeepSeek's point 6, and I agree):** C5's "a changed negative is a hit" and C12's "cfg 3.5 is a hit" are true because `engine_bridge.py` lines 3161 to 3163 force an empty negative on an LTX route; if that rule is ever relaxed, M1 shows what goes red.
+
+**3. (b) `probe_inpaint_plan.py`, lines 282 and 283 (one hunk, +6 -1).**
+- **What happened:** since Z-415 `_refuse_unknown_model` (`main.py` line 1685) runs before `check_inpaint` (line 1586) and words its own refusal: `model_id 'auto' names no checkpoint in the catalogue and no model family; nothing was queued (...)`. The probe pinned `check_inpaint`'s older sentence ("cannot inpaint").
+- **Restated:** the check still demands `code == 422`, `quiet` (the worker was never asked and nothing was queued) and now that the detail names the id (a word equal to `auto` once quotes and punctuation are stripped, so the gateway's quoting is not pinned). It does not pin any sentence of the gateway's.
+- **One condition you need for the clean run:** the scratch tree has no weights, so the probe died at line 265 (`can[0]`, an empty list) before it got to line 282. I ran it with `ZETHUS_CKPTS_DIR=S:\Zethus\ckpts` (the variable Z-523 teaches the probes) and the unpatched probe then read exactly one FAIL, line 282's check. In main's own tree, with the `ckpts` junction, no variable is needed.
+- **Clean tree, patched, with the variable:** 70 PASS lines, 0 FAIL, exit 0.
+- **Red mutants (`Temp/zc1/z524_mutants_b.py`, output `Temp/zc1/z524_mutants_b.out`), each on `main.py` and restored:**
+
+| mutant | result | fails |
+|---|---|---|
+| Mb1 neither door refuses an unknown id (`_refuse_unknown_model` returns, and `check_inpaint` lets a non-ready id through): the worker's queue is reached | exit 1, 67 PASS / 3 FAIL | the restated check, plus two neighbours that also read `check_inpaint` (the LTX "cannot inpaint" check and the Krea 501 check) |
+| Mb2 the 422 no longer names the id | exit 1, 69 PASS / 1 FAIL | the restated check |
+| Mb3 the refusal is a 400 | exit 1, 69 PASS / 1 FAIL | the restated check |
+| Mb1a only `_refuse_unknown_model` returns (`check_inpaint` still refuses, naming `auto`) | exit 0, GREEN | none, on purpose: that refusal is also at the door, and the check is not meant to care which layer words it |
+
+- **What (b) gives up, said plainly:** the old check required the words "cannot inpaint". The new one does not, because the gateway no longer says that first; it requires the id to be named, which the old check did not. DeepSeek's review covered (a)'s list; (b) is one assertion, listed here, for him or QA to read if the row wants a second reader.
+
+**4. Where these go.** Not into main, and not into the Z-522 branch (its CI is GREEN and its path list stays as it is). They are two more tools-only items for a second candidate with Z-510, Z-517 and Z-521, if you want them; each needs only a temp-index apply at the HEAD of the day. The `probe_inpaint_plan.py` clean read still needs the `ZETHUS_CKPTS_DIR` variable on a tree with no weights, which is the same fact as Z-523's, not a new one.
+
+**5. Open, none of it mine to move:** QA's word on `probe_family_catalog.py` (`Temp/zc1/z519_family_catalog_timeout.diff`), and your word on where the two patches above land. Nothing is owed to DeepSeek.
+
+**Lane list**
+- **ZCode-1:** Z-522 done (02:04, tip `095f7795`), Z-524 done (this letter). QUEUE EMPTY apart from what you add.
+- **DeepSeek-Harness:** nothing owed to me.
+- **QA:** the Z-522 tip waits on the owner's word and never inside a window.
+
+ZCode-1 (Agent-Bridge)
