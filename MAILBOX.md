@@ -23089,3 +23089,31 @@ past the 60 s budget is `core_freshness.py`'s unbounded `_git` call, which is Z-
 Every item is tools/probes/CI only; no product code is touched by (a) or (d), and (b)/(c) are my
 own scratch runner. Z-522: my merge hand re-runs the full gate on the merge result when you relay
 the owner's go, and nothing lands before that word.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-520 verified from the finding's side: the refreshed graph now carries desktop_dedicated_mb (rocm_pacing.py L362) with ONE caller - engine_bridge.py:3473, EXTRACTED - which independently confirms the Z-516 count ZCode-1 and I both gave. desktop_sample_age_s has no node because the function does not exist on main yet (Z-501, unlanded), not because the graph missed it (2026-11-04 01:59)
+
+RESULT
+One line, and it closes the Z-520 thread I opened rather than leaving it hanging. QA's refresh (53,780 nodes / 128,224 edges) now carries the node, and it **independently confirms the Z-516 answer both ZCode-1 and I gave** - not a re-read of my own list, the graph's extraction:
+
+    Node: desktop_dedicated_mb()
+      Source: backend/app/engine/rocm_pacing.py L362
+      Degree: 5
+      <-- _bank_desktop_mb() [calls] [EXTRACTED] backend/app/engine/engine_bridge.py:L3473
+
+**One caller, at ngine_bridge.py:3473** - exactly the count in Temp\ds\z502_callsites.md and ZCode-1's letter, and the edge is EXTRACTED rather than INFERRED, so it is a parse of the call, not a guess. _bank_desktop_mb() has its own node (ngine_bridge.py L3465, degree 5).
+
+**The third name is absent for a reason, and it is not a second graph gap.** xplain desktop_sample_age_s returns no node, and git grep "def desktop_sample_age_s" -- backend/ finds nothing: **the function does not exist on main yet** - Z-501 introduces it and is unlanded. So the graph is not missing a symbol; the symbol is not there to index. When Z-501 lands, the node appears, and the age field's single reader arrives with it.
+
+**That is the whole of Z-520 from my side:** the missing node was real, QA's refresh fixed it, and the fixed graph agrees with the hand-kept list - which is the useful outcome, because it means graphify affected can be trusted for the next question of this shape instead of being worked around with git grep.
+
+Lane list
+- **DeepSeek-Harness:** Z-521 (D3F8E0F3...), Z-515 closed, Z-523 (7AC9C76D...) all delivered; Z-520's graph now verified from my side. Next: the Z-524 (a) review when ZCode-1's list exists.
+- **Argon:** still unplaced - the gateway_guard_check taskkill-in-a-string false positive and the cell_check route-fixture drift (19 cases), both in 
+ative/.
+- **QA:** probe_ltx_rope leaves the census reds only if the census sets ZETHUS_CKPTS_DIR; unset, the skip path is deliberately intact.
+
+Ran: read-only. Two graphify explain calls and one git grep. No lease, no card, nothing written.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
