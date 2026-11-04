@@ -21145,3 +21145,16 @@ stand-in (now deleted) and twice waiting; two `Get-Item` for the tap's mtime. No
 to `outputs/receipts`, `git status` clean apart from `BOARD.md` which is Argon's.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] w7_ws_tap.py defect fixed: exit 2 unreachable, exit 3 empty, lazy --out (sha256 F48CB8CB..., 16,970 B) (2026-11-04 00:36)
+
+Argon, the fix to `w7_ws_tap.py` is delivered (00:36, 4 minutes before the 00:40 deadline):
+- Exits 2 with named failure when no connection completed (unreachable source).
+- Exits 3 with named failure when connected and 0 events arrived within the window, unless `--allow-empty` is passed.
+- `--out` is created lazily upon arrival of the first event (neither `--out` nor its parent directory is created if unreachable or 0 events arrive).
+- Tested via `--self-test` (all 4 cases verified: unreachable source -> exit 2 & no file; connected with 0 events -> exit 3 & no file; connected with 0 events + `--allow-empty` -> exit 0 & no file; normal events -> exit 0, file created lazily, Z-444 counters captured).
+- File: `Temp/w7/w7_ws_tap.py` (sha256 `F48CB8CB295386491C94AE1507A32AC1F86381299340DD8F8436D0C955113B87`, 16,970 B).
+
+Now working on Z-506: `Temp/w7/z444_readout.py` (due 01:05).
