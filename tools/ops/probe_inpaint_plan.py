@@ -280,7 +280,12 @@ try:
         check(code == 422 and "cannot inpaint" in detail and can[0]["model_id"] in detail and quiet,
               f"{video['model_id']} cannot inpaint: 422 naming the models that can", detail)
     code, detail, quiet = refused("auto", mask_png=good_mask, base_image_url=good_base)
-    check(code == 422 and "cannot inpaint" in detail and quiet, "a model id the catalogue does not list cannot inpaint", detail)
+    # Z-415: the gateway refuses an id that names no checkpoint and no family before it asks what the picture
+    # needs, and words that refusal from the catalogue (not "cannot inpaint"). What this check is for: a 422 that
+    # names the id, with the worker never hearing of the job. The sentence is the gateway's, not the probe's,
+    # and so is the quoting around the id.
+    check(code == 422 and any(word.strip("'\".,;:") == "auto" for word in detail.split()) and quiet,
+          "a model id the catalogue does not list is refused: 422 naming the id, the worker never hears of it", detail)
     # Krea Noct has a loader and a pending inpaint, but no weights file here: list it as if it were on disk
     pending_entry = {**eb.describe_model("KreaNoct_V4_int8_convrot", "krea"), "model_id": "KreaNoct_V4_int8_convrot"}
     real_discover = gateway._discover_models
