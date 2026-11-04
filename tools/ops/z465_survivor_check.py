@@ -168,17 +168,6 @@ def ctest_case_from_log(tree: Path) -> str:
         if m:
             return f"{m.group(1).split(chr(92))[-1].split('/')[-1]}:{m.group(2)} {m.group(3).strip()[:90]}"
     return ""
-    """The case ctest named, from the suite's own FAILED line or ctest's assertion text."""
-    m = re.search(r"FAILED\s+(\S+):\s*(.*)", out)
-    if m:
-        return f"{m.group(1)}: {m.group(2).strip()[:200]}"
-    m = re.search(r"(\S+\.cpp:\d+):\s*(CHECK failed:.*)", out)
-    if m:
-        return f"{m.group(1)} {m.group(2).strip()[:200]}"
-    m = re.search(r"(\S+\.cpp:\d+):\s*(.*)", out)
-    if m:
-        return f"{m.group(1)} {m.group(2).strip()[:200]}"
-    return "(no case named in the output)"
 
 
 def ctest_case(out: str) -> str:
@@ -314,6 +303,17 @@ def main() -> int:
         if not args.keep:
             _remove_tree(base, tries=10, wait_s=3.0)
 
+    # Z-465 fix: these three lines were stranded inside _remove_tree by the insert that added it, so main() never
+    # printed a verdict and never returned a non-zero exit - a tool that could not fail its own gate. QA's stage 7
+    # found the symptom (F821 'report' undefined, and 'out' before it); this is the cause.
+    survived = [f for f in report["fields"] if f["verdict"] != "RED"]
+    log("")
+    for f in report["fields"]:
+        log(f"  {f['field']:<24} {f['verdict']:<15} {f.get('blame', '')[:110]}")
+    log(f"z465: {len(report['fields']) - len(survived)} of {len(report['fields'])} fields turned a named case red"
+        + ("" if not survived else "; NOT RED: " + ", ".join(f"{f['field']} ({f['verdict']})" for f in survived)))
+    return 0 if not survived else 1
+
 
 def _remove_tree(path: Path, tries: int = 10, wait_s: float = 3.0) -> bool:
     """Remove a scratch tree, or say so. Never silently leaves it behind.
@@ -344,14 +344,6 @@ def _remove_tree(path: Path, tries: int = 10, wait_s: float = 3.0) -> bool:
     print(f"  z465: could not remove {path} (a build child may still hold it); delete it by hand",
           file=sys.stderr, flush=True)
     return False
-
-    survived = [f for f in report["fields"] if f["verdict"] != "RED"]
-    log("")
-    for f in report["fields"]:
-        log(f"  {f['field']:<24} {f['verdict']:<15} {f.get('blame', '')[:110]}")
-    log(f"z465: {len(report['fields']) - len(survived)} of {len(report['fields'])} fields turned a named case red"
-        + ("" if not survived else "; NOT RED: " + ", ".join(f"{f['field']} ({f['verdict']})" for f in survived)))
-    return 0 if not survived else 1
 
 
 if __name__ == "__main__":
