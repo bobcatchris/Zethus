@@ -76,11 +76,22 @@ def _step_bound(r) -> float | None:
     return max(times) if times else None
 
 
-def _gen_after(receipts, at: float):
-    """The first job_completed generation receipt after `at`."""
+RECOVERY_WINDOW_S = 900.0     # Z-486 C: the next job starts within 15 minutes of the cancel (bridge_support.RECOVERY_WINDOW_S, G10's rule)
+
+
+def _start_ts(r) -> float:
+    """When the job started: its receipt is stamped at the end, `timing.end_to_end_s` earlier."""
+    e2e = (r.data.get("timing") or {}).get("end_to_end_s")
+    return r.timestamp - (float(e2e) if isinstance(e2e, (int, float)) else 0.0)
+
+
+def _gen_after(receipts, at: float, base=None):
+    """The first job_completed generation receipt that STARTED after `at` and within RECOVERY_WINDOW_S of it, on the cancel's gateway base
+    (Z-486 C: a job that finished 24 to 56 minutes later, on another stack, is no recovery proof)."""
     for r in sorted(receipts, key=lambda x: x.timestamp):
-        if r.timestamp > at and r.data.get("outcome") == "job_completed" \
-                and not r.is_failed:
+        st = _start_ts(r)
+        if st > at and st - at <= RECOVERY_WINDOW_S and r.data.get("outcome") == "job_completed" \
+                and not r.is_failed and (base is None or r.data.get("base") in (None, base)):
             return r
     return None
 
@@ -128,12 +139,12 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
             else "RED",
             idle.filename, "Read from the leg's idle receipt"))
     # Recovery: the next job on the same gateway completes.
-    follow = _gen_after(gens, r.timestamp)
+    follow = _gen_after(gens, r.timestamp, r.data.get("base"))
     rec_name = f"After the {kind} cancel: the next job completes"
     if follow is None:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
                               None, "NO RECEIPT", r.filename,
-                              "No job completes after this cancel on disk"))
+                              "No job completes within 15 minutes after this cancel on its base (Z-486 C)"))
     else:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
                               f"{follow.filename} (outcome "
@@ -447,3 +458,19 @@ FIXTURES: list[dict[str, Any]] = [
         "description": "The 09:39 redo shape: a measured (not derived) cold-load leg supersedes the derived one and its follow-up completes",
     },
 ]
+
+# Z-486 C: a job that finishes 40 minutes after the cancel is no recovery proof.
+def _late_followup():
+    import copy
+    base = next(f for f in FIXTURES if f["name"] == "green_redo_cold_leg_with_followup")
+    f = copy.deepcopy(base)
+    for r in f["receipts"]:
+        if r["filename"] == "20261103-093939_w4_cancel_cold_followup_pass.json":
+            r["created"] = "2026-11-03T10:19:39Z"
+    f["name"] = "no_receipt_next_job_forty_minutes_after_the_cancel"
+    f["expected_verdict"] = "NO RECEIPT"
+    f["description"] = "The cold-load cancel's only later completed job is stamped 40 minutes after it: outside the 15-minute window, so its next-job row has no receipt"
+    return f
+
+
+FIXTURES.append(_late_followup())
