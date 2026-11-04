@@ -24,6 +24,11 @@ the one property that matters:
      built to collide is staged right every time and encodes exactly once per distinct input; a damaged entry is
      rewritten by the next miss and hit by the one after; the off switch encodes every time and writes nothing;
      the guidance-1.0 negative skip (commit 3) never leaves a job without a negative it needs
+     Z-524: since 143f9527 (Z-197, plan v4 section 5.3 C1 part 3) the LTX route never encodes, stages or keys a
+     negative, at any cfg (`ltx_route` in `hybrid_prestage`). Section C holds the property under that rule: the
+     encoder is asked for no negative, no negative is staged or cached, a changed negative is a hit, and a changed
+     prompt or camera move is not. Section C2 (C15-C21) holds what a cache must never serve across a NEGATIVE on a
+     family that still reads one (wan 2.2, guide 3.5), with the same checks the LTX section had before the rule
   D. H3 end to end (the real `h3_prestage`) - context and tags hit across a seed change, and the noise tape of
      the hit job is its own seed's (never the first job's); a changed conditioning frame misses
   E. observations (never failures) - gaps that are design choices until the owner says otherwise, each measured
@@ -73,6 +78,8 @@ READS = [
 LTX_MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"       # -> family ltx25_distilled
 LTX_FAMILY = "ltx25_distilled"
 H3_MODEL = "MiniMax-H3-FL2VA_int8_convrot"                             # -> family h3_fl2va
+WAN_MODEL = "wan2.2_image2video_14B_high_quanto_mbf16_int8"           # -> family wan22 (guide 3.5: reads a negative)
+WAN_FAMILY = "wan22"
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -153,8 +160,9 @@ class LtxEncoder:
     """What the pre-stage's `encode` hook is handed is recorded: `seen[i]["negative"]` is the negative the
     pipeline asked the encoder to encode (commit 3: empty at guidance 1.0)."""
 
-    def __init__(self, eb) -> None:
+    def __init__(self, eb, family: str = LTX_FAMILY) -> None:
         self.eb = eb
+        self.family = family
         self.seen: list[dict] = []
 
     @property
@@ -165,7 +173,7 @@ class LtxEncoder:
         negative = job.get("negative_prompt") or ""
         self.seen.append({"job_id": job.get("job_id"), "negative": negative})
         out = {"text_hidden_states": ltx_positive(self.eb, job), "text_attention_mask": np.ones((4,), "<f4"),
-               "prompt": job.get("prompt"), "family": LTX_FAMILY}
+               "prompt": job.get("prompt"), "family": self.family}
         if negative:
             out["negative_text_hidden_states"] = ltx_negative(negative)
             out["negative_text_attention_mask"] = np.ones((4,), "<f4")
@@ -173,8 +181,8 @@ class LtxEncoder:
 
 
 def run_ltx(eb, root: Path, enc: LtxEncoder, job_id: str, prompt: str, negative: str = "", camera: str = "",
-            cfg=3.5, seed: int = 0, steps: int = 8, resolution: str = "640x384"):
-    job = {"job_id": job_id, "model_id": LTX_MODEL, "prompt": prompt, "negative_prompt": negative,
+            cfg=3.5, seed: int = 0, steps: int = 8, resolution: str = "640x384", model: str = LTX_MODEL):
+    job = {"job_id": job_id, "model_id": model, "prompt": prompt, "negative_prompt": negative,
            "camera_motion": camera, "seed": seed, "steps": steps, "resolution": resolution}
     if cfg is not None:
         job["cfg"] = cfg
@@ -474,22 +482,126 @@ def section_entry(eb) -> None:
 
 
 # --- C. end to end: LTX ----------------------------------------------------------------------------------------
+def asked(enc: "LtxEncoder"):
+    """The negative the pipeline last asked the encoder for (None when it has not been called)."""
+    return enc.seen[-1]["negative"] if enc.seen else None
+
+
+def entry_files(eb, root: Path, family: str, staged: dict) -> list[str]:
+    """The names the cache entry of a staged job lists in its meta.json ([] when there is no entry)."""
+    try:
+        meta = json.loads(retry(lambda: (eb._text_cache_dir(root, family, key_of(staged)) / "meta.json").read_text(
+            encoding="utf-8")))
+        return sorted(meta.get("files", {}))
+    except Exception:                                           # noqa: BLE001 - no entry is an empty list
+        return []
+
+
+def damage_required(entry: Path) -> None:
+    (entry / "text_hidden_states.safetensors").unlink()
+
+
+def damage_optional(entry: Path) -> None:
+    (entry / "negative_text_hidden_states.safetensors").unlink()
+
+
+def damage_meta_cut(entry: Path) -> None:
+    (entry / "meta.json").write_text('{"version": "2", "fi', encoding="utf-8")
+
+
+def damage_meta_gone(entry: Path) -> None:
+    (entry / "meta.json").unlink()
+
+
+def damage_version(entry: Path) -> None:
+    body = json.loads((entry / "meta.json").read_text(encoding="utf-8"))
+    body["version"] = "0-stale"
+    (entry / "meta.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def heal_run(eb, tag: str, model: str, family: str, negative: str, reads_negative: bool) -> tuple[list[str], int]:
+    """A damaged entry is rewritten by the next miss and hit by the one after. The optional file exists only for a
+    family that reads a negative, so only that family has an 'optional file gone' shape."""
+    root = fresh_root(tag)
+    enc = LtxEncoder(eb, family)
+    shapes = {"required file gone": damage_required, "meta.json cut off": damage_meta_cut,
+              "meta.json gone": damage_meta_gone, "stale version": damage_version}
+    if reads_negative:
+        shapes["optional file gone"] = damage_optional
+    stuck: list[str] = []
+    for number, (what, damage) in enumerate(shapes.items()):
+        prompt = f"heal case {number}"
+        seeded, why = attempt(lambda number=number, prompt=prompt: run_ltx(
+            eb, root, enc, f"{tag}_{number}_seed", prompt, negative, model=model))
+        if seeded is None:
+            stuck.append(f"{what}: the seed job raised {why}")
+            continue
+        entry = eb._text_cache_dir(root, family, key_of(seeded[1]))
+        damage(entry)
+        before = enc.calls
+        ran, why = attempt(lambda number=number, prompt=prompt: (
+            run_ltx(eb, root, enc, f"{tag}_{number}_miss", prompt, negative, model=model),
+            run_ltx(eb, root, enc, f"{tag}_{number}_hit", prompt, negative, model=model)))
+        if ran is None:
+            stuck.append(f"{what}: the pre-stage raised {why}")
+            continue
+        (j_miss, s_miss), (j_hit, s_hit) = ran
+        healed = (not hit_of(s_miss) and hit_of(s_hit) and enc.calls == before + 1
+                  and own_text(eb, j_miss, s_miss, negative=reads_negative)
+                  and own_text(eb, j_hit, s_hit, negative=reads_negative))
+        if not healed:
+            stuck.append(f"{what}: next miss hit={hit_of(s_miss)}, the one after hit={hit_of(s_hit)}")
+    return stuck, len(shapes)
+
+
+def collision_sweep(eb, tag: str, model: str, family: str, prompts: list, negatives: list, cameras: list,
+                    reads_negative: bool, jobs_run: int = 70) -> tuple[list[str], int, int, int]:
+    """A seeded sequence drawn from a pool built to collide: (wrong texts, hits, encoder calls, distinct inputs).
+    The distinct inputs are the keys the cache is allowed to tell apart: the negative only counts for a family that
+    reads one."""
+    root = fresh_root(tag)
+    enc = LtxEncoder(eb, family)
+    rng = random.Random(185)
+    distinct: set = set()
+    bad: list[str] = []
+    hits = 0
+    for number in range(jobs_run):
+        prompt, negative, camera = rng.choice(prompts), rng.choice(negatives), rng.choice(cameras)
+        seed = rng.randrange(10 ** 6)
+        distinct.add((prompt, negative if reads_negative else "", camera))
+        ran, why = attempt(lambda number=number, prompt=prompt, negative=negative, camera=camera, seed=seed: run_ltx(
+            eb, root, enc, f"{tag}_{number:03d}", prompt, negative, camera, seed=seed, model=model))
+        if ran is None:
+            bad.append(f"job {number}: ({prompt!r},{negative!r},{camera!r}) raised {why}")
+            continue
+        job, staged = ran
+        hits += 1 if hit_of(staged) else 0
+        if not own_text(eb, job, staged, negative=reads_negative and bool(negative)):
+            bad.append(f"job {number}: ({prompt!r},{negative!r},{camera!r}) staged another text (hit={hit_of(staged)})")
+    return bad, hits, enc.calls, len(distinct)
+
+
 def section_property_ltx(eb) -> None:
-    print("\n# C. the property end to end (LTX hybrid pre-stage)")
+    print("\n# C. the property end to end (LTX hybrid pre-stage: no negative is ever encoded, staged or keyed)")
     from app.engine.ipc import staging
 
-    # C1/C2: a seed sweep hits; everything the text depends on misses
+    # C1/C2: a seed sweep hits; what the text depends on (prompt, camera move) misses; a negative is not one of them
     root = fresh_root("c1")
     enc = LtxEncoder(eb)
     j1, s1 = run_ltx(eb, root, enc, "c1_a", "a lighthouse at dusk", "blurry", "zoom_in", seed=1, steps=8)
-    check("C1 a cold job encodes once and stages the encoder's own text",
-          not hit_of(s1) and enc.calls == 1 and own_text(eb, j1, s1, negative=True), f"calls={enc.calls}")
+    check("C1 a cold job encodes once, the encoder is asked for no negative, and it is staged the encoder's own text "
+          "and no negative (the job asked for 'blurry' at cfg 3.5)",
+          not hit_of(s1) and enc.calls == 1 and asked(enc) == "" and own_text(eb, j1, s1, negative=False),
+          f"calls={enc.calls} asked for {asked(enc)!r}")
+    check("C1b the cache entry it commits lists no negative file (nothing to serve a later job from)",
+          entry_files(eb, root, LTX_FAMILY, s1) == ["text_hidden_states"],
+          f"entry lists {entry_files(eb, root, LTX_FAMILY, s1)}")
     j2, s2 = run_ltx(eb, root, enc, "c1_b", "a lighthouse at dusk", "blurry", "zoom_in", seed=2, steps=20,
                      resolution="1280x704")
     receipt = s2["staging"]["text_hidden_states"]
     check("C2 the same text under another seed, step count and resolution is a hit that encodes nothing and "
           "stages the same bytes",
-          hit_of(s2) and enc.calls == 1 and key_of(s2) == key_of(s1) and own_text(eb, j2, s2, negative=True),
+          hit_of(s2) and enc.calls == 1 and key_of(s2) == key_of(s1) and own_text(eb, j2, s2, negative=False),
           f"calls={enc.calls}")
     check("C3 the hit's receipt describes the bytes it staged (sha256 and size of the file on disk)",
           hashlib.sha256(retry(lambda: Path(s2["text_hidden_states_path"]).read_bytes())).hexdigest() == receipt["sha256"]
@@ -498,118 +610,66 @@ def section_property_ltx(eb) -> None:
     shutil.rmtree(staging.stage_dir(root, "c1_b"), ignore_errors=True)
     j3, s3 = run_ltx(eb, root, enc, "c1_c", "a lighthouse at dusk", "blurry", "zoom_in", seed=3)
     check("C4 the entry outlives the staging dirs of the jobs that made and used it (cleanup after a job is safe)",
-          hit_of(s3) and enc.calls == 1 and own_text(eb, j3, s3, negative=True))
+          hit_of(s3) and enc.calls == 1 and own_text(eb, j3, s3, negative=False))
 
+    # (what changes, the job, whether it must miss): the negative is read by no LTX job, so it is a hit
     moves = {
-        "prompt": dict(prompt="a lighthouse at dawn", negative="blurry", camera="zoom_in"),
-        "negative": dict(prompt="a lighthouse at dusk", negative="blurry, dark", camera="zoom_in"),
-        "camera move": dict(prompt="a lighthouse at dusk", negative="blurry", camera="pan_left"),
+        "prompt": (dict(prompt="a lighthouse at dawn", negative="blurry", camera="zoom_in"), True),
+        "camera move": (dict(prompt="a lighthouse at dusk", negative="blurry", camera="pan_left"), True),
+        "negative": (dict(prompt="a lighthouse at dusk", negative="blurry, dark", camera="zoom_in"), False),
     }
     verdicts = {}
-    for index, (what, kwargs) in enumerate(moves.items()):
+    for index, (what, (kwargs, misses)) in enumerate(moves.items()):
         before = enc.calls
         ran, why = attempt(lambda index=index, kwargs=kwargs: run_ltx(eb, root, enc, f"c2_{index}", **kwargs, seed=9))
         if ran is None:
             verdicts[what] = False
             continue
         job, staged = ran
-        verdicts[what] = (not hit_of(staged) and enc.calls == before + 1 and own_text(eb, job, staged, negative=True))
-    check("C5 a changed prompt, negative or camera move each misses and is staged its own text",
+        verdicts[what] = (hit_of(staged) != misses and enc.calls == before + (1 if misses else 0)
+                          and (asked(enc) == "" if misses else True) and own_text(eb, job, staged, negative=False))
+    check("C5 a changed prompt or camera move each misses and is staged its own text; a changed negative is a hit "
+          "that encodes nothing and stages no negative (the LTX route never reads it)",
           all(verdicts.values()), json.dumps(verdicts))
 
-    # C6: the pairs that shared a key under the unescaped join
-    root = fresh_root("c6")
+    # C6: the pairs that shared a key under the unescaped join. The negative left the LTX key, so the fields that
+    # can still be confused are the prompt and the camera move; the negative's pairs are held in C18
     enc = LtxEncoder(eb)
-    # each pair joins to one string under "|".join(version, family, prompt, negative, camera): the old key
-    pairs = [(("a|b", "c"), ("a", "b|c")), (("|n", "m"), ("", "n|m")), (("a|b|c", "d"), ("a", "b|c|d"))]
+    pairs = [(("a|b", "zoom_in"), ("a", "zoom_in")), (("a|zoom_in", ""), ("a", "zoom_in")),
+             (("|b", "pan_left"), ("", "pan_left")), (("a|b|c", "zoom_in"), ("a", "zoom_out"))]
     wrong: list[str] = []
-    for number, ((p1, n1), (p2, n2)) in enumerate(pairs):
-        ran, why = attempt(lambda number=number, p1=p1, n1=n1, p2=p2, n2=n2: (
-            run_ltx(eb, root, enc, f"c6_{number}a", p1, n1), enc.calls,
-            run_ltx(eb, root, enc, f"c6_{number}b", p2, n2)))
+    for number, ((p1, c1), (p2, c2)) in enumerate(pairs):
+        root = fresh_root(f"c6_{number}")                     # one entry store per pair: the pairs share a job
+        ran, why = attempt(lambda number=number, p1=p1, c1=c1, p2=p2, c2=c2, root=root: (
+            run_ltx(eb, root, enc, f"c6_{number}a", p1, "", c1), enc.calls,
+            run_ltx(eb, root, enc, f"c6_{number}b", p2, "", c2)))
         if ran is None:
-            wrong.append(f"({p1!r},{n1!r}) then ({p2!r},{n2!r}): {why}")
+            wrong.append(f"({p1!r},{c1!r}) then ({p2!r},{c2!r}): {why}")
             continue
         (first_job, first), calls_between, (second_job, second) = ran
         good = (not hit_of(second) and enc.calls == calls_between + 1 and key_of(first) != key_of(second)
-                and own_text(eb, first_job, first, negative=bool(n1)) and own_text(eb, second_job, second, negative=bool(n2)))
+                and own_text(eb, first_job, first, negative=False) and own_text(eb, second_job, second, negative=False))
         if not good:
-            wrong.append(f"({p1!r},{n1!r}) then ({p2!r},{n2!r}): hit={hit_of(second)}")
-    check("C6 jobs whose texts only differ across the old separator each encode and each get their own text "
-          f"({len(pairs)} pairs)", not wrong, "; ".join(wrong) or "no wrong hit")
+            wrong.append(f"({p1!r},{c1!r}) then ({p2!r},{c2!r}): hit={hit_of(second)}")
+    check("C6 jobs whose prompt and camera move only differ across the old separator each encode and each get their "
+          f"own text ({len(pairs)} pairs)", not wrong, "; ".join(wrong) or "no wrong hit")
 
-    # C7: a seeded sequence drawn from a pool built to collide
-    root = fresh_root("c7")
-    enc = LtxEncoder(eb)
-    pool_prompts = ["a", "a|b", "|b", "a|b|c"]
-    pool_negatives = ["", "c", "b|c", "|c", "a|b|c"]
-    pool_cameras = ["", "zoom_in"]
-    rng = random.Random(185)
-    distinct: set = set()
-    bad: list[str] = []
-    hits = 0
+    # C7/C8: a seeded sequence drawn from a pool built to collide; the pool still carries negatives, to show that an
+    # unread one never splits an entry
+    bad, hits, calls, distinct = collision_sweep(
+        eb, "c7", LTX_MODEL, LTX_FAMILY, ["a", "a|b", "|b", "a|b|c"], ["", "c", "b|c", "|c", "a|b|c"],
+        ["", "zoom_in", "pan_left"], reads_negative=False)
     jobs_run = 70
-    for number in range(jobs_run):
-        prompt, negative, camera = rng.choice(pool_prompts), rng.choice(pool_negatives), rng.choice(pool_cameras)
-        seed = rng.randrange(10 ** 6)
-        distinct.add((prompt, negative, camera))
-        ran, why = attempt(lambda number=number, prompt=prompt, negative=negative, camera=camera, seed=seed: run_ltx(
-            eb, root, enc, f"c7_{number:03d}", prompt, negative, camera, seed=seed))
-        if ran is None:
-            bad.append(f"job {number}: ({prompt!r},{negative!r},{camera!r}) raised {why}")
-            continue
-        job, staged = ran
-        hits += 1 if hit_of(staged) else 0
-        if not own_text(eb, job, staged, negative=bool(negative)):
-            bad.append(f"job {number}: ({prompt!r},{negative!r},{camera!r}) staged another text (hit={hit_of(staged)})")
     check(f"C7 a seeded sequence of {jobs_run} jobs over a pool built to collide is staged its own text every time",
           not bad and hits > 0, "; ".join(bad[:2]) or f"{hits} hits, {jobs_run - hits} misses, 0 wrong")
-    check("C8 and it encodes exactly once per distinct input (fewer is a wrong hit, more is a cache that is not caching)",
-          enc.calls == len(distinct), f"{enc.calls} encodes for {len(distinct)} distinct inputs")
+    check("C8 and it encodes exactly once per distinct (prompt, camera move) (fewer is a wrong hit, more is a cache "
+          "that is not caching or a negative that splits an entry)",
+          calls == distinct, f"{calls} encodes for {distinct} distinct (prompt, camera move) inputs")
 
     # C9: a damaged entry is rewritten by the next miss and hit by the one after
-    root = fresh_root("c9")
-    enc = LtxEncoder(eb)
-
-    def damage_required(entry: Path) -> None:
-        (entry / "text_hidden_states.safetensors").unlink()
-
-    def damage_optional(entry: Path) -> None:
-        (entry / "negative_text_hidden_states.safetensors").unlink()
-
-    def damage_meta_cut(entry: Path) -> None:
-        (entry / "meta.json").write_text('{"version": "2", "fi', encoding="utf-8")
-
-    def damage_meta_gone(entry: Path) -> None:
-        (entry / "meta.json").unlink()
-
-    def damage_version(entry: Path) -> None:
-        body = json.loads((entry / "meta.json").read_text(encoding="utf-8"))
-        body["version"] = "0-stale"
-        (entry / "meta.json").write_text(json.dumps(body), encoding="utf-8")
-
-    heals = {"required file gone": damage_required, "optional file gone": damage_optional,
-             "meta.json cut off": damage_meta_cut, "meta.json gone": damage_meta_gone, "stale version": damage_version}
-    stuck: list[str] = []
-    for number, (what, damage) in enumerate(heals.items()):
-        prompt = f"heal case {number}"
-        seed_job, seeded = run_ltx(eb, root, enc, f"c9_{number}_seed", prompt, "blurry")
-        entry = eb._text_cache_dir(root, LTX_FAMILY, key_of(seeded))
-        damage(entry)
-        before = enc.calls
-        ran, why = attempt(lambda number=number, prompt=prompt: (
-            run_ltx(eb, root, enc, f"c9_{number}_miss", prompt, "blurry"),
-            run_ltx(eb, root, enc, f"c9_{number}_hit", prompt, "blurry")))
-        if ran is None:
-            stuck.append(f"{what}: the pre-stage raised {why}")
-            continue
-        (j_miss, s_miss), (j_hit, s_hit) = ran
-        healed = (not hit_of(s_miss) and hit_of(s_hit) and enc.calls == before + 1
-                  and own_text(eb, j_miss, s_miss, negative=True) and own_text(eb, j_hit, s_hit, negative=True))
-        if not healed:
-            stuck.append(f"{what}: next miss hit={hit_of(s_miss)}, the one after hit={hit_of(s_hit)}")
+    stuck, shapes = heal_run(eb, "c9", LTX_MODEL, LTX_FAMILY, "blurry", reads_negative=False)
     check("C9 a damaged entry is rewritten by the next miss and hit by the one after (the docstring's \"gets rewritten\")",
-          not stuck, "; ".join(stuck) or f"{len(heals)} damage shapes, all healed")
+          not stuck, "; ".join(stuck) or f"{shapes} damage shapes, all healed")
 
     # C10: the off switch
     root = fresh_root("c10")
@@ -625,21 +685,25 @@ def section_property_ltx(eb) -> None:
         else:
             os.environ["ZETHUS_TEXT_CACHE"] = original
     check("C10 with the cache off the same job encodes every time, is staged its own text and writes no entry",
-          enc.calls == 2 and not hit_of(sa) and not hit_of(sb) and own_text(eb, ja, sa, negative=True)
-          and own_text(eb, jb, sb, negative=True) and not (root / "Temp" / "ipc_text_cache").exists(),
+          enc.calls == 2 and not hit_of(sa) and not hit_of(sb) and own_text(eb, ja, sa, negative=False)
+          and own_text(eb, jb, sb, negative=False) and not (root / "Temp" / "ipc_text_cache").exists(),
           f"calls={enc.calls}")
 
-    # C11-C14: commit 3 (the negative is only real at guidance > 1.0) never leaves a job without one it needs
+    # C11-C14: the negative is never handed to the LTX encoder, at guidance 1.0 or at 3.5
     root = fresh_root("c11")
     enc = LtxEncoder(eb)
     ja, sa = run_ltx(eb, root, enc, "c11_a", "g prompt", "blur", cfg=None)
     check("C11 at the family's guidance 1.0 the encoder is not asked for the negative and none is staged",
-          enc.seen[-1]["negative"] == "" and own_text(eb, ja, sa, negative=False), f"asked for {enc.seen[-1]['negative']!r}")
+          asked(enc) == "" and own_text(eb, ja, sa, negative=False), f"asked for {asked(enc)!r}")
     before = enc.calls
     jb, sb = run_ltx(eb, root, enc, "c11_b", "g prompt", "blur", cfg=3.5)
-    check("C12 the same text at guidance 3.5 misses (it needs a negative), the encoder is asked for it, and it is staged",
-          not hit_of(sb) and enc.calls == before + 1 and enc.seen[-1]["negative"] == "blur"
-          and own_text(eb, jb, sb, negative=True), f"hit={hit_of(sb)} asked for {enc.seen[-1]['negative']!r}")
+    check("C12 the same text at cfg 3.5 is a hit on the entry guidance 1.0 made: the LTX route stages no negative "
+          "whatever the cfg, so nothing is encoded and no negative appears",
+          hit_of(sb) and enc.calls == before and own_text(eb, jb, sb, negative=False), f"hit={hit_of(sb)}")
+    jb2, sb2 = run_ltx(eb, root, enc, "c11_b2", "g prompt two", "blur", cfg=3.5)
+    check("C12b a new text at cfg 3.5 is encoded once and the encoder is NOT handed the negative; none is staged",
+          not hit_of(sb2) and enc.calls == before + 1 and asked(enc) == "" and own_text(eb, jb2, sb2, negative=False),
+          f"hit={hit_of(sb2)} asked for {asked(enc)!r}")
     before = enc.calls
     jc, sc = run_ltx(eb, root, enc, "c11_c", "g prompt", "a different unread negative", cfg=None)
     check("C13 two guidance-1.0 jobs that differ only in an unread negative share one entry (the saving commit 3 is for)",
@@ -648,6 +712,95 @@ def section_property_ltx(eb) -> None:
     jd, sd = run_ltx(eb, root, enc, "c11_d", "g prompt", "", cfg=3.5)
     check("C14 an empty negative at guidance 3.5 is served by the entry that has none (nothing to encode, nothing missing)",
           hit_of(sd) and enc.calls == before and own_text(eb, jd, sd, negative=False), f"hit={hit_of(sd)}")
+
+
+# --- C2. end to end: a family that reads a negative -----------------------------------------------------------
+def section_negative_family(eb) -> None:
+    """Before 143f9527 the LTX section held these checks. The rule moved them to a family whose guide is above 1.0
+    (wan 2.2, 3.5), where the negative is encoded, staged and keyed, and a cache that served another negative's text
+    would change what the job is told to avoid."""
+    print("\n# C2. a family that reads a negative (wan 2.2, guide 3.5): the negative rides the key")
+    from app.engine.ipc import staging
+
+    root = fresh_root("w1")
+    enc = LtxEncoder(eb, WAN_FAMILY)
+    j1, s1 = run_ltx(eb, root, enc, "w1_a", "a harbour at night", "blurry", "zoom_in", seed=1, model=WAN_MODEL)
+    check("C15 a cold job at guidance 3.5 encodes once, the encoder is asked for the negative, and it is staged the "
+          "encoder's own text and its own negative",
+          not hit_of(s1) and enc.calls == 1 and asked(enc) == "blurry" and own_text(eb, j1, s1, negative=True),
+          f"calls={enc.calls} asked for {asked(enc)!r}")
+    check("C15b the cache entry it commits lists the negative file",
+          entry_files(eb, root, WAN_FAMILY, s1) == ["negative_text_hidden_states", "text_hidden_states"],
+          f"entry lists {entry_files(eb, root, WAN_FAMILY, s1)}")
+    j2, s2 = run_ltx(eb, root, enc, "w1_b", "a harbour at night", "blurry", "zoom_in", seed=2, steps=20,
+                     resolution="1280x704", model=WAN_MODEL)
+    check("C16 the same text and negative under another seed is a hit that encodes nothing and stages the same two files",
+          hit_of(s2) and enc.calls == 1 and key_of(s2) == key_of(s1) and own_text(eb, j2, s2, negative=True),
+          f"calls={enc.calls}")
+    shutil.rmtree(staging.stage_dir(root, "w1_a"), ignore_errors=True)
+    shutil.rmtree(staging.stage_dir(root, "w1_b"), ignore_errors=True)
+
+    moves = {
+        "prompt": dict(prompt="a harbour at dawn", negative="blurry", camera="zoom_in"),
+        "negative": dict(prompt="a harbour at night", negative="blurry, dark", camera="zoom_in"),
+        "camera move": dict(prompt="a harbour at night", negative="blurry", camera="pan_left"),
+    }
+    verdicts = {}
+    for index, (what, kwargs) in enumerate(moves.items()):
+        before = enc.calls
+        ran, why = attempt(lambda index=index, kwargs=kwargs: run_ltx(eb, root, enc, f"w2_{index}", **kwargs, seed=9,
+                                                                      model=WAN_MODEL))
+        if ran is None:
+            verdicts[what] = False
+            continue
+        job, staged = ran
+        verdicts[what] = (not hit_of(staged) and enc.calls == before + 1
+                          and asked(enc) == kwargs["negative"] and own_text(eb, job, staged, negative=True))
+    check("C17 a changed prompt, negative or camera move each misses and is staged its own text and negative",
+          all(verdicts.values()), json.dumps(verdicts))
+
+    root = fresh_root("w3")
+    enc = LtxEncoder(eb, WAN_FAMILY)
+    pairs = [(("a|b", "c"), ("a", "b|c")), (("|n", "m"), ("", "n|m")), (("a|b|c", "d"), ("a", "b|c|d"))]
+    wrong: list[str] = []
+    for number, ((p1, n1), (p2, n2)) in enumerate(pairs):
+        ran, why = attempt(lambda number=number, p1=p1, n1=n1, p2=p2, n2=n2: (
+            run_ltx(eb, root, enc, f"w3_{number}a", p1, n1, model=WAN_MODEL), enc.calls,
+            run_ltx(eb, root, enc, f"w3_{number}b", p2, n2, model=WAN_MODEL)))
+        if ran is None:
+            wrong.append(f"({p1!r},{n1!r}) then ({p2!r},{n2!r}): {why}")
+            continue
+        (first_job, first), calls_between, (second_job, second) = ran
+        good = (not hit_of(second) and enc.calls == calls_between + 1 and key_of(first) != key_of(second)
+                and own_text(eb, first_job, first, negative=bool(n1)) and own_text(eb, second_job, second, negative=bool(n2)))
+        if not good:
+            wrong.append(f"({p1!r},{n1!r}) then ({p2!r},{n2!r}): hit={hit_of(second)}")
+    check("C18 jobs whose texts only differ across the old separator each encode and each get their own text "
+          f"({len(pairs)} (prompt, negative) pairs)", not wrong, "; ".join(wrong) or "no wrong hit")
+
+    bad, hits, calls, distinct = collision_sweep(
+        eb, "w4", WAN_MODEL, WAN_FAMILY, ["a", "a|b", "|b", "a|b|c"], ["", "c", "b|c", "|c", "a|b|c"], ["", "zoom_in"],
+        reads_negative=True)
+    jobs_run = 70
+    check(f"C19 a seeded sequence of {jobs_run} jobs over a pool built to collide is staged its own text and negative "
+          "every time", not bad and hits > 0, "; ".join(bad[:2]) or f"{hits} hits, {jobs_run - hits} misses, 0 wrong")
+    check("C19b and it encodes exactly once per distinct (prompt, negative, camera move)",
+          calls == distinct, f"{calls} encodes for {distinct} distinct inputs")
+
+    root = fresh_root("w5")
+    enc = LtxEncoder(eb, WAN_FAMILY)
+    ja, sa = run_ltx(eb, root, enc, "w5_a", "g prompt", "blur", cfg=1.0, model=WAN_MODEL)
+    check("C20 at guidance 1.0 the encoder is not asked for the negative and none is staged",
+          asked(enc) == "" and own_text(eb, ja, sa, negative=False), f"asked for {asked(enc)!r}")
+    before = enc.calls
+    jb, sb = run_ltx(eb, root, enc, "w5_b", "g prompt", "blur", cfg=3.5, model=WAN_MODEL)
+    check("C20b the same text at guidance 3.5 misses (it needs a negative), the encoder is asked for it, and it is staged",
+          not hit_of(sb) and enc.calls == before + 1 and asked(enc) == "blur" and own_text(eb, jb, sb, negative=True),
+          f"hit={hit_of(sb)} asked for {asked(enc)!r}")
+
+    stuck, shapes = heal_run(eb, "w6", WAN_MODEL, WAN_FAMILY, "blurry", reads_negative=True)
+    check("C21 a damaged entry (the optional negative file included) is rewritten by the next miss and hit by the one after",
+          not stuck, "; ".join(stuck) or f"{shapes} damage shapes, all healed")
 
 
 # --- D. end to end: H3 ----------------------------------------------------------------------------------------
@@ -810,7 +963,8 @@ def main() -> int:
     try:
         from app.engine import engine_bridge as eb
         print(f"cache layout version under test: {eb.TEXT_CACHE_VERSION}")
-        for section in (section_key, section_entry, section_property_ltx, section_h3, section_observations):
+        for section in (section_key, section_entry, section_property_ltx, section_negative_family, section_h3,
+                        section_observations):
             try:
                 section(eb)
             except Exception as exc:                            # noqa: BLE001 - a section that dies is a failed check
