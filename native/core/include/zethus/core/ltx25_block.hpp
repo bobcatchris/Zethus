@@ -95,6 +95,14 @@ struct BlockOptions {
   // rows (BlockWeightSource::linear_quantized), the layer has no bias (or int8_bias is set) and a ConvRot group of 256, and the backend has both operations and an
   // I8 x I8 -> I32 GEMM (it asks with a probe at create); anything else runs W8A16. W8A8 insists on it (create fails when it cannot). When
   // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
+  //
+  // The same option runs the LTX stages' int8 ConvRot layers (the video and audio blocks, the audio/video cross attention), with two differences. Auto is
+  // W8A16 there, the reference path whose numerics the stages were qualified with, and W8A8 only when it is asked for (this option, or the variable
+  // ZETHUS_LTX_LINEAR, "w8a8" or "w8a16"); and every LTX layer has a bias, which is added to the dequantized rows after DEQUANT_ACC (a second rounding in
+  // bfloat16, where the W8A16 product rounds once). A layer the checkpoint does not store as int8 rows with ConvRot group 256 (the gates) is held as it
+  // always was. A W8A8 layer keeps the checkpoint's int8 rows and their scales on the device, so a streamed or banked block is swapped in, not decoded
+  // (ZETHUS_WEIGHT_DECODE does not apply to it). The products are cut into chunks of ZETHUS_LTX_INT8_CHUNK_ROWS rows (1024 unless the variable says
+  // otherwise, 0 is one chunk), a diagnostic knob that bounds the int32 sums' scratch.
   enum class Int8Linear : std::uint8_t { Auto, W8A16, W8A8 };
   Int8Linear int8_linear{Int8Linear::Auto};
   // Whether a layer with a bias may run W8A8 (the H3 block's: the LTX block runs its layers as they are): the bias (float32, on the device) is added to the

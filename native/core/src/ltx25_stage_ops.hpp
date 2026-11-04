@@ -54,13 +54,15 @@ struct LinearDevice {
   // Streaming ahead (StageOps::prefetch_layer, ABI 1.10): what the layer is to hold next, on its way to the device while the layer is in use.
   // The buffers are made by the first prefetch and kept. A layer that is int8 in the checkpoint waits as its rows and scales (Quantized) and
   // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
-  // the activation type, and the buffer is swapped with `weight`. Either way the biases are swapped with the layer's.
+  // the activation type, and the buffer is swapped with `weight`. A W8A8 layer (`int8`) waits as its rows and scales too, but they are what the
+  // layer's product reads, so nothing is decoded: `weight` (the rows) and `wscale` are swapped with the standby's `weight` and `scale` (Int8).
+  // Either way the biases are swapped with the layer's.
   struct Standby {
-    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant };
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant, Int8 };
     Kind kind{Kind::None};
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
-    std::optional<host::Buffer> scale;   // Quantized: their float32 scales, [out]
-    std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
+    std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
+    std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
     std::optional<host::Buffer> blocks;  // BlockQuant (ABI 1.15): the Q6_K blocks, [out, (in / 256) * 210] as bytes
     std::optional<std::size_t> blocks_cache;  // BlockQuant, when the blocks already sit in the resident cache: its index there
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
@@ -403,6 +405,26 @@ class StageOps {
   Result<LinearDevice> upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
   // The same bytes written into the buffers of a W8A8 layer of the same shape (streaming blocks through one set of buffers).
   Status refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The LTX stages (the video and audio blocks, the audio/video cross attention) and W8A8. Whether the stage runs the layers its checkpoint stores as int8
+  // ConvRot rows W8A8, with a bias added after DEQUANT_ACC (the LTX layers have biases; `int8_bias_allowed` is set), instead of decoding them to the
+  // activation type and rotating by GEMM (W8A16, the reference path): the option (BlockOptions::int8_linear), else the diagnostic environment variable
+  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else W8A16: for these stages Auto is the reference path, where the H3 block's is W8A8, so that the numerics
+  // another backend was qualified with change only when W8A8 is asked for. Decided once, when the stage is made, because the two keep different bytes on
+  // the device: the weights of a W8A8 layer are the checkpoint's int8 rows (half of bfloat16's bytes), a layer the checkpoint does not store as int8
+  // ConvRot rows (the gates) is held as it always was, and W8A8 asked for where it cannot be done (activations that are not bfloat16, a backend without
+  // the operations or an int8 GEMM) is an error that says so. Also reads ZETHUS_LTX_INT8_CHUNK_ROWS (a diagnostic) into `int8_chunk_rows`.
+  Result<bool> decide_ltx_int8_layers();
+  // The first upload of a layer of such a stage: the int8 rows as they are (upload_int8_layer) where `int8_layers` and the source has rows this stage can
+  // run W8A8 (Errc::Unsupported from either, a layer stored as floats or a group other than 256, falls on to the next), else the layer encoded to the
+  // activation type (upload_encoded_layer). `what` names the layer in messages.
+  Result<LinearDevice> upload_stage_layer(const std::string& what, bool int8_layers, std::uint32_t want_out, std::uint32_t want_in,
+                                          const std::function<Result<QuantizedLinear>()>& quantized,
+                                          const std::function<Result<EncodedLinear>()>& encoded);
+  // The scratch the stage's W8A8 layers need for a run: the quantized activation (`input_elements`, the largest source of any W8A8 layer, with
+  // `input_rows` rows, the most any source has: that many row scales) and the int32 sums of one chunk of `product_rows` rows by `product_cols` (the widest
+  // product), which int8_chunk_rows cuts down. Grown, never shrunk (ensure_quant, ensure_acc).
+  Status ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols);
+
   // ABI 1.10, weights that stream while the stage computes: the buffers of a W8A8 layer shaped like `like` and nothing in them yet, and the
   // refill queued on the plugin's copy stream (the call returns before the copy is done, and the source is free at once). The copy begins
   // after the work `after_mark` stands for; the layer is not used until the context's fence_uploads (or a synchronize).

@@ -959,6 +959,20 @@ if(ZETHUS_ENABLE_CUDA)
       TIMEOUT 900)
   target_compile_definitions(cuda_ltx25_joint_adapter_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
 
+  # W8A8 for the LTX stages on the NVIDIA card: the "w8a8" cases of ltx25_joint_test (the suite ltx25_w8a8) on the CUDA plugin, with widths that are
+  # multiples of the ConvRot group 256. A block run W8A8 against the W8A16 block (the activation rounding, in numbers), the option and the variable, the
+  # refusals, and every way the model holds its blocks (reloaded, streamed ahead, kept in the bank) giving the same bits through the cuBLAS int8 GEMM and
+  # the ROTATE_QUANT_INT8 / DEQUANT_ACC kernels. No checkpoint; skipped (exit 77) without the lease. native/tools/run_gpu_check.py does not pass ARGS, so
+  # give it `--test cuda_ltx25_w8a8_test --filter w8a8`.
+  zethus_add_test(cuda_ltx25_w8a8_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_cuda zethus_backend_mock
+      GPU
+      ARGS w8a8
+      TIMEOUT 900)
+  target_compile_definitions(cuda_ltx25_w8a8_test PRIVATE ZETHUS_JOINT_TEST_CUDA=1)
+
   # The MiniMax-H3 DiT on the CUDA plugin, ported from the HIP lane's h3_block_hip_test.cpp and h3_transformer_hip_test.cpp (the plugin they load and
   # the names changed; the harness headers, the goldens and the stated tolerances are the same): real blocks 0, 24 and 49, and then the whole
   # fifty-block call of the FL2VA checkpoint, every stage against the engine's own golden tensors, with the dense attention and with the plugin's own

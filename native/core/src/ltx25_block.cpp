@@ -125,7 +125,24 @@ Status Ltx25Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t cont
     if (Status s = make(*item.slot, item.bytes); !s.ok()) return s;
   }
   if (Status s = ensure_attention(fresh.att, T, key_max); !s.ok()) return s;
-  if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  // The scratch of the layers' inputs: a layer that rotates by GEMM needs the rotation buffer; a W8A8 layer the quantized activation, its row scales and
+  // the int32 sums of its products (of one chunk of rows, with int8_chunk_rows) and no rotation buffer at all.
+  bool dense_rotation = false, any_int8 = false;
+  std::uint64_t product_cols = 0;
+  for (const LinearDevice& l : linears) {
+    if (l.int8) {
+      any_int8 = true;
+      product_cols = std::max<std::uint64_t>(product_cols, l.out);
+    } else if (l.group != 0) {
+      dense_rotation = true;
+    }
+  }
+  if (dense_rotation || !any_int8) {
+    if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  }
+  if (any_int8) {
+    if (Status s = ensure_int8_scratch(rot_needed, key_max, key_max, product_cols); !s.ok()) return s;
+  }
   scratch = std::move(fresh);
   scratch_fresh = true;
   return {};
@@ -523,19 +540,19 @@ Result<Ltx25Block> Ltx25Block::create(host::Context& context, const BlockDims& d
 
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
 
-  // layers, one at a time: decode straight to the activation type, upload, drop the host copy
+  // W8A8 or W8A16 for the int8 layers (see StageOps::decide_ltx_int8_layers): decided once, here, because the two keep different bytes on the device
+  Result<bool> int8_layers = impl->decide_ltx_int8_layers();
+  if (!int8_layers) return std::move(int8_layers).take_error();
+
+  // layers, one at a time: the int8 rows as they are for a layer that runs W8A8, else decoded straight to the activation type; upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
-    Result<EncodedLinear> layer = weights.linear_encoded(slot, activation);
-    if (!layer) {
-      Error e = std::move(layer).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
     const LayerShape want = expected_shape(slot, dims);
-    Result<LinearDevice> device = impl->upload_encoded_layer(what, layer.value(), want.out, want.in);
+    Result<LinearDevice> device = impl->upload_stage_layer(
+        what, int8_layers.value(), want.out, want.in, [&] { return weights.linear_quantized(slot); },
+        [&] { return weights.linear_encoded(slot, activation); });
     if (!device) return std::move(device).take_error();
     // the adapters that ride beside the layer (none unless the weight source is given some)
     Result<std::vector<LowRankFactors>> adapters = weights.adapters(slot);

@@ -203,11 +203,20 @@ Shape cross_shape_of(CrossLinearSlot slot, const CrossDims& c, std::uint32_t que
 
 constexpr std::uint32_t kGroup = 16;  // every quantized layer rotates with this group; every width and inner width is a multiple
 
-// A stream's block weights: quantized layers rotate with kGroup, the gates are plain, the video stream's feed-forward has no bias and
+// How a source makes its rotated layers: the ConvRot group they rotate with (the default is kGroup; the W8A8 operations are for 256, so the tests of that
+// path give a shape whose widths are multiples of it), and whether the int8 rows of an Int8Block / Int8Cross decode to weights with the gain of a trained
+// layer (about one, the way RandomBlock's float weights are made) instead of the arbitrary gain the older tests' rows have (about 17 per layer, which a
+// forward through several blocks multiplies, and which would drown the comparisons of two paths that differ by activation rounding).
+struct RowStyle {
+  std::uint32_t group{kGroup};
+  bool unit_gain{false};
+};
+
+// A stream's block weights: quantized layers rotate with the style's group (kGroup), the gates are plain, the video stream's feed-forward has no bias and
 // the audio stream's has one.
 class RandomBlock final : public BlockWeightSource {
  public:
-  RandomBlock(const BlockDims& d, std::uint64_t seed, bool ff_bias) {
+  RandomBlock(const BlockDims& d, std::uint64_t seed, bool ff_bias, const RowStyle& style = {}) {
     Lcg rng(seed);
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
       const auto slot = static_cast<LinearSlot>(i);
@@ -217,7 +226,7 @@ class RandomBlock final : public BlockWeightSource {
       w.in_features = s.in;
       const bool gate = slot == LinearSlot::Attn1Gate || slot == LinearSlot::Attn2Gate;
       const bool ff = slot == LinearSlot::FfIn || slot == LinearSlot::FfOut;
-      w.rotation_group = gate ? 0 : kGroup;
+      w.rotation_group = gate ? 0 : style.group;
       w.weight = random_floats(rng, static_cast<std::size_t>(s.out) * s.in, 1.6 / std::sqrt(static_cast<double>(s.in)));
       if (!ff || ff_bias) w.bias = random_floats(rng, s.out, 0.2);
     }
@@ -245,7 +254,7 @@ class RandomBlock final : public BlockWeightSource {
 // and the two modulation tables. `edit_*` hooks hand out something wrong, for the refusal tests.
 class RandomCross final : public CrossWeightSource {
  public:
-  RandomCross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed) : dims_(cross) {
+  RandomCross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed, const RowStyle& style = {}) : dims_(cross) {
     Lcg rng(seed);
     for (const CrossDirection direction : {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio}) {
       const bool a2v = direction == CrossDirection::AudioToVideo;
@@ -256,7 +265,7 @@ class RandomCross final : public CrossWeightSource {
         LinearWeights& w = linears_[index(direction)][i];
         w.out_features = s.out;
         w.in_features = s.in;
-        w.rotation_group = slot == CrossLinearSlot::Gate ? 0 : kGroup;
+        w.rotation_group = slot == CrossLinearSlot::Gate ? 0 : style.group;
         w.weight = random_floats(rng, static_cast<std::size_t>(s.out) * s.in, 1.6 / std::sqrt(static_cast<double>(s.in)));
         w.bias = random_floats(rng, s.out, 0.2);
       }
@@ -317,15 +326,21 @@ struct StoredRows {
   std::vector<float> scale;
 };
 
-// Rows for a layer of shape `s`: every kind of value, the edge -128 included.
-StoredRows make_rows(Lcg& rng, Shape s) {
+// Rows for a layer of shape `s`: every kind of value, the edge -128 included. With `unit_gain` the scales make the decoded weights about as large as
+// RandomBlock's float ones (a row of rms-73 values times 0.0126 / sqrt(in), spread over a factor of three between rows), where the default scales
+// (0.004 to 0.024) give a layer that multiplies what goes through it by about seventeen: fine for tests that compare two ways of holding the same rows
+// bit for bit, wrong for the ones that compare a forward of several blocks.
+StoredRows make_rows(Lcg& rng, Shape s, bool unit_gain = false) {
   StoredRows rows;
   rows.q.resize(static_cast<std::size_t>(s.out) * s.in);
   for (std::size_t k = 0; k < rows.q.size(); ++k) {
     rows.q[k] = k % 89 == 0 ? static_cast<std::int8_t>(-128) : static_cast<std::int8_t>(std::lround(rng.next() * 127.0));
   }
   rows.scale.resize(s.out);
-  for (float& v : rows.scale) v = static_cast<float>(0.004 + 0.02 * std::fabs(rng.next()));
+  for (float& v : rows.scale) {
+    v = unit_gain ? static_cast<float>(0.0126 / std::sqrt(static_cast<double>(s.in)) * (0.5 + std::fabs(rng.next())))
+                  : static_cast<float>(0.004 + 0.02 * std::fabs(rng.next()));
+  }
   return rows;
 }
 
@@ -353,11 +368,11 @@ QuantizedLinear quantized_view(const LinearWeights& layer, const StoredRows& row
 
 class Int8Block final : public BlockWeightSource {
  public:
-  Int8Block(const BlockDims& d, std::uint64_t seed, bool ff_bias) : base_(d, seed, ff_bias) {
+  Int8Block(const BlockDims& d, std::uint64_t seed, bool ff_bias, const RowStyle& style = {}) : base_(d, seed, ff_bias, style) {
     Lcg rng(seed * 13 + 5);
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
       const LinearWeights plain = base_.linear(static_cast<LinearSlot>(i)).value();
-      if (plain.rotation_group != 0) rows_[i] = make_rows(rng, {plain.out_features, plain.in_features});
+      if (plain.rotation_group != 0) rows_[i] = make_rows(rng, {plain.out_features, plain.in_features}, style.unit_gain);
     }
   }
   Result<LinearWeights> linear(LinearSlot slot) override {
@@ -387,12 +402,13 @@ class Int8Block final : public BlockWeightSource {
 
 class Int8Cross final : public CrossWeightSource {
  public:
-  Int8Cross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed) : base_(video, audio, cross, seed) {
+  Int8Cross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed, const RowStyle& style = {})
+      : base_(video, audio, cross, seed, style) {
     Lcg rng(seed * 13 + 7);
     for (const CrossDirection direction : {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio}) {
       for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
         const LinearWeights plain = base_.linear(direction, static_cast<CrossLinearSlot>(i)).value();
-        if (plain.rotation_group != 0) rows_[index(direction)][i] = make_rows(rng, {plain.out_features, plain.in_features});
+        if (plain.rotation_group != 0) rows_[index(direction)][i] = make_rows(rng, {plain.out_features, plain.in_features}, style.unit_gain);
       }
     }
   }
@@ -1262,7 +1278,8 @@ LinearWeights random_dense(Lcg& rng, Shape s, double scale) {
 class RandomStream final : public ModelWeightSource {
  public:
   // `int8`: the blocks' layers that rotate are stored as int8 rows (Int8Block), so a reload can decode them on the device.
-  RandomStream(const ModelDims& m, std::uint64_t seed, bool ff_bias, bool int8 = false) : dims_(m), seed_(seed), ff_bias_(ff_bias), int8_(int8) {
+  RandomStream(const ModelDims& m, std::uint64_t seed, bool ff_bias, bool int8 = false, const RowStyle& style = {})
+      : dims_(m), seed_(seed), ff_bias_(ff_bias), int8_(int8), style_(style) {
     Lcg rng(seed ^ 0x5eedULL);
     for (std::size_t i = 0; i < kHeadLinearCount; ++i) head_[i] = random_dense(rng, head_shape(static_cast<HeadLinear>(i), m), 1.2);
     table_ = random_floats(rng, 2ULL * m.block.dim, 0.3);
@@ -1276,8 +1293,8 @@ class RandomStream final : public ModelWeightSource {
       if (fail_once) fail_block = 0xFFFFFFFFU;
       return make_error(code, "synthetic block failure");
     }
-    if (int8_) return std::unique_ptr<BlockWeightSource>(std::make_unique<Int8Block>(dims_.block, seed_ * 1009 + index, ff_bias_));
-    return std::unique_ptr<BlockWeightSource>(std::make_unique<RandomBlock>(dims_.block, seed_ * 1009 + index, ff_bias_));
+    if (int8_) return std::unique_ptr<BlockWeightSource>(std::make_unique<Int8Block>(dims_.block, seed_ * 1009 + index, ff_bias_, style_));
+    return std::unique_ptr<BlockWeightSource>(std::make_unique<RandomBlock>(dims_.block, seed_ * 1009 + index, ff_bias_, style_));
   }
   std::vector<std::uint32_t> requested;
   std::uint32_t fail_block{0xFFFFFFFFU};
@@ -1289,6 +1306,7 @@ class RandomStream final : public ModelWeightSource {
   std::uint64_t seed_;
   bool ff_bias_;
   bool int8_;
+  RowStyle style_;
   std::array<LinearWeights, kHeadLinearCount> head_;
   std::vector<float> table_;
 };
@@ -1296,8 +1314,8 @@ class RandomStream final : public ModelWeightSource {
 // The whole joint model's weights.
 class RandomJoint final : public JointModelWeightSource {
  public:
-  RandomJoint(const JointDims& d, std::uint64_t seed, bool int8 = false)
-      : dims_(d), seed_(seed), int8_(int8), video_(d.video, seed ^ 0x11, false, int8), audio_(d.audio, seed ^ 0x22, true, int8) {
+  RandomJoint(const JointDims& d, std::uint64_t seed, bool int8 = false, const RowStyle& style = {})
+      : dims_(d), seed_(seed), int8_(int8), style_(style), video_(d.video, seed ^ 0x11, false, int8, style), audio_(d.audio, seed ^ 0x22, true, int8, style) {
     Lcg rng(seed ^ 0xc055ULL);
     for (std::size_t i = 0; i < kCrossHeadLinearCount; ++i) {
       cross_head_[0][i] = random_dense(rng, cross_head_shape(static_cast<CrossHeadLinear>(i), d.video), 1.2);
@@ -1314,8 +1332,8 @@ class RandomJoint final : public JointModelWeightSource {
     requested_cross.push_back(index);
     hinted_at_request.push_back(hinted.size());
     if (index == fail_cross) return make_error(Errc::Io, "synthetic cross block failure");
-    if (int8_) return std::unique_ptr<CrossWeightSource>(std::make_unique<Int8Cross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
-    return std::unique_ptr<CrossWeightSource>(std::make_unique<RandomCross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
+    if (int8_) return std::unique_ptr<CrossWeightSource>(std::make_unique<Int8Cross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index), style_));
+    return std::unique_ptr<CrossWeightSource>(std::make_unique<RandomCross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index), style_));
   }
 
   std::uint64_t cross_seed(std::uint32_t index) const { return seed_ * 7919 + index; }
@@ -1339,6 +1357,7 @@ class RandomJoint final : public JointModelWeightSource {
   JointDims dims_;
   std::uint64_t seed_;
   bool int8_;
+  RowStyle style_;
   RandomStream video_;
   RandomStream audio_;
   std::array<std::array<LinearWeights, kCrossHeadLinearCount>, 2> cross_head_;
@@ -4534,4 +4553,338 @@ ZT_TEST(ltx25_joint, a_model_whose_adapters_are_refused_says_which_layer_and_whi
     adapters.add(block_layer_module(kLayers - 1, Stream::Audio, LinearSlot::FfIn), block_shape(LinearSlot::FfOut, dims.audio.block), 2, 1.0, 4);
     refused(adapters, "ff.net.0.proj");
   }
+}
+
+// ============================================================================================ W8A8 for the LTX stages
+//
+// The int8 ConvRot layers of the video and audio blocks and of the cross attention run W8A8 when asked (BlockOptions::int8_linear, or the diagnostic
+// variable ZETHUS_LTX_LINEAR): the checkpoint's int8 rows stay on the device as they are and nothing is decoded; the activation is rotated and quantized
+// per row, the product is an int8 GEMM into int32 sums, and the dequantization (the row's scale times the activation's) is followed by the bias. The
+// reference path (W8A16) decodes the rows to bfloat16 and rotates by GEMM. The two differ by the rounding of the activations to int8 and by the bias's
+// second rounding, and by nothing else; every way of holding a block (reloaded, streamed ahead, kept in the bank) must give the same bits within W8A8.
+
+namespace {
+
+// The rotated layers' input widths (the stream widths, the inner widths, the feed-forward widths) are multiples of 256, the group the W8A8 operations are
+// for, as small as that allows; the two streams differ in heads and head size, as the real ones do. The rows decode to weights of gain one, so a forward
+// of several blocks stays in range.
+const RowStyle kW8A8Style{256, true};
+
+JointDims w8a8_joint(std::uint32_t layers) {
+  JointShape s = small_shape();
+  s.video.dim = 256;
+  s.video.heads = 4;
+  s.video.head_dim = 64;
+  s.video.ff_dim = 512;
+  s.video.context_dim = 256;
+  s.audio.dim = 256;
+  s.audio.heads = 2;
+  s.audio.head_dim = 128;
+  s.audio.ff_dim = 512;
+  s.audio.context_dim = 256;
+  s.cross.heads = 4;
+  s.cross.head_dim = 64;
+  JointDims d;
+  d.video = small_video_model(s);
+  d.audio = small_audio_model(s);
+  d.cross = s.cross;
+  d.cross_gate_timestep_scale = 500.0F;
+  d.cross_max_pos = 12;
+  d.video.layers = d.audio.layers = layers;
+  return d;
+}
+
+BlockOptions linear_options(BlockOptions::Int8Linear mode) {
+  BlockOptions options;
+  options.int8_linear = mode;
+  return options;
+}
+
+BlockOptions w8a8_options() { return linear_options(BlockOptions::Int8Linear::W8A8); }
+BlockOptions w8a16_options() { return linear_options(BlockOptions::Int8Linear::W8A16); }
+
+JointResult run_model(host::Context& ctx, const JointDims& dims, DType act, JointModelWeightSource& weights, const BlockOptions& options, const ModelData& data) {
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights, options);
+  ZT_REQUIRE_OK(model);
+  Result<JointResult> run = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(run);
+  return std::move(run).value();
+}
+
+}  // namespace
+
+// What W8A8 costs in numbers, per stream block: the relative L2 distance of its output from the W8A16 block's, which has no activation rounding. Per-row
+// quantization of a rotated (so near-Gaussian) row has a noise of about 0.6 percent of the row's rms, a block has six such layers in a row and a softmax
+// between them.
+ZT_TEST(ltx25_w8a8, a_w8a8_block_is_the_w8a16_block_within_the_activation_rounding_and_holds_the_rows_not_the_decoded_weights) {
+  const JointDims dims = w8a8_joint(1);
+  for (std::uint64_t which = 0; which < 2; ++which) {
+    const BlockDims& d = which == 0 ? dims.video.block : dims.audio.block;
+    Lcg rng(41 + which);
+    const StreamData in = make_stream(d, 12, 5, rng);
+    Int8Block weights(d, 43 + which, which == 1, kW8A8Style);
+
+    host::Context reference_ctx = plugin_context();
+    Result<Ltx25Block> reference = Ltx25Block::create(reference_ctx, d, DType::BF16, weights, w8a16_options());
+    ZT_REQUIRE_OK(reference);
+    const std::uint64_t reference_bytes = reference_ctx.allocation_stats().live_bytes;
+    Result<BlockResult> want = reference.value().run(in.view(), false);
+    ZT_REQUIRE_OK(want);
+
+    host::Context ctx = plugin_context();
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, d, DType::BF16, weights, w8a8_options());
+    ZT_REQUIRE_OK(block);
+    const std::uint64_t w8a8_bytes = ctx.allocation_stats().live_bytes;
+    Result<BlockResult> got = block.value().run(in.view(), false);
+    ZT_REQUIRE_OK(got);
+
+    const double rel = rel_l2(got.value().x, widen(want.value().x));
+    std::printf("  %s block: W8A8 vs W8A16 rel L2 %.3e; weights on the device %llu vs %llu bytes\n", which == 0 ? "video" : "audio", rel,
+                static_cast<unsigned long long>(w8a8_bytes), static_cast<unsigned long long>(reference_bytes));
+    ZT_CHECK(rel > 1e-4);  // a different computation: the activations really were rounded to int8
+    ZT_CHECK(rel < 4e-2);
+    // the rows as stored, not the decoded weights: a little over half of the bytes (the rotation matrix and the small vectors are the same)
+    ZT_CHECK(w8a8_bytes * 10 < reference_bytes * 7);
+
+    // the same block again: the same bits
+    Result<BlockResult> again = block.value().run(in.view(), false);
+    ZT_REQUIRE_OK(again);
+    ZT_CHECK(same_bits(again.value().x, got.value().x));
+  }
+}
+
+ZT_TEST(ltx25_w8a8, a_w8a8_forward_is_the_w8a16_forward_within_the_activation_rounding) {
+  const JointDims dims = w8a8_joint(3);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 171);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 169, true, kW8A8Style);
+  const JointResult want = run_model(ctx, dims, DType::BF16, weights, w8a16_options(), data);
+  const JointResult got = run_model(ctx, dims, DType::BF16, weights, w8a8_options(), data);
+  const double video = rel_l2(got.video_velocity, widen(want.video_velocity));
+  const double audio = rel_l2(got.audio_velocity, widen(want.audio_velocity));
+  std::printf("  3-block forward: W8A8 vs W8A16 rel L2 video %.3e audio %.3e\n", video, audio);
+  ZT_CHECK(video > 1e-4);
+  ZT_CHECK(audio > 1e-4);
+  ZT_CHECK(video < 8e-2);
+  ZT_CHECK(audio < 8e-2);
+}
+
+// Which linear the stages run is the option's to say, then the variable's; the default is the reference path. The variable is the option's stand-in.
+ZT_TEST(ltx25_w8a8, the_option_decides_whether_the_stages_run_w8a8_and_wins_over_the_variable) {
+  const JointDims dims = w8a8_joint(2);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 173);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 175, true, kW8A8Style);
+  const auto run = [&](BlockOptions::Int8Linear mode, const char* variable) {
+    const EnvVariable env("ZETHUS_LTX_LINEAR", variable);  // "" removes it
+    return run_model(ctx, dims, DType::BF16, weights, linear_options(mode), data);
+  };
+  using Mode = BlockOptions::Int8Linear;
+  const JointResult reference = run(Mode::W8A16, "");
+  const JointResult w8a8 = run(Mode::W8A8, "");
+  ZT_CHECK(!same_bits(w8a8.video_velocity, reference.video_velocity));
+  ZT_CHECK(!same_bits(w8a8.audio_velocity, reference.audio_velocity));
+  const auto same = [](const JointResult& a, const JointResult& b) {
+    return same_bits(a.video_velocity, b.video_velocity) && same_bits(a.audio_velocity, b.audio_velocity);
+  };
+  ZT_CHECK(same(run(Mode::Auto, ""), reference));       // Auto is the reference path: the numerics another backend was qualified with
+  ZT_CHECK(same(run(Mode::Auto, "w8a16"), reference));
+  ZT_CHECK(same(run(Mode::Auto, "something else"), reference));
+  ZT_CHECK(same(run(Mode::Auto, "w8a8"), w8a8));
+  ZT_CHECK(same(run(Mode::W8A16, "w8a8"), reference));  // the option wins
+  ZT_CHECK(same(run(Mode::W8A8, "w8a16"), w8a8));
+}
+
+ZT_TEST(ltx25_w8a8, a_stage_that_cannot_run_w8a8_or_loses_its_rows_says_why) {
+  const JointDims dims = w8a8_joint(2);
+  const BlockDims& d = dims.video.block;
+  host::Context ctx = plugin_context();
+  Int8Block weights(d, 51, false, kW8A8Style);
+
+  // asked for where it cannot be done: the W8A8 operations are for bfloat16 activations
+  ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::F32, weights, w8a8_options()), Errc::Unsupported, "bfloat16");
+  {
+    const EnvVariable env("ZETHUS_LTX_LINEAR", "w8a8");
+    ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::F32, weights), Errc::Unsupported, "W8A8");
+  }
+  {  // and through the model, whose blocks are made by its first pass (the cross attention decides for itself, as the two streams' blocks do)
+    RandomJoint joint(dims, 53, true, kW8A8Style);
+    const ModelData data = make_model_data(dims, 0.9F, 0.6F, 57);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, joint, w8a8_options());
+    ZT_REQUIRE_OK(model);
+    ZT_CHECK_ERR_MSG(model.value().run(data.view(), false), Errc::Unsupported, "W8A8");
+  }
+
+  // a block made W8A8 is reloaded from rows: a source with none for a layer that was made from rows is refused by the layer's name, whatever the
+  // decode setting says, and the error is the source's own
+  Result<Ltx25Block> block = Ltx25Block::create(ctx, d, DType::BF16, weights, w8a8_options());
+  ZT_REQUIRE_OK(block);
+  Int8Block other(d, 52, false, kW8A8Style);
+  ZT_REQUIRE_OK(block.value().reload(other));
+  other.edit = [](LinearSlot slot, QuantizedLinear&) -> Status {
+    if (slot == LinearSlot::Attn1Q) return make_error(Errc::Corrupt, "the rows are damaged");
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::Corrupt, "attn1.to_q");
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::Corrupt, "the rows are damaged");
+  {
+    const EnvVariable host_decode("ZETHUS_WEIGHT_DECODE", "host");
+    ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::Corrupt, "the rows are damaged");  // W8A8 layers are not decoded, on the host or anywhere
+  }
+  other.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Attn2K) w.out_features += 1;
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::InvalidArgument, "attn2.to_k");
+  other.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Attn2Out) w.scale.pop_back();
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::InvalidArgument, "attn2.to_out.0");
+  other.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::FfIn) w.bias.assign(w.out_features, 0.5F);
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::InvalidArgument, "has a bias");
+  other.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Attn1K) w.bias.clear();
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::InvalidArgument, "has no bias");
+  other.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Attn1V) w.rotation_group = 16;
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(other), Errc::Unsupported, "ConvRot group");
+
+  // after the refusals a reload from good rows makes the block whole again, and it runs what a block made from them runs
+  Lcg rng(55);
+  const StreamData in = make_stream(d, 6, 3, rng);
+  other.edit = nullptr;
+  ZT_REQUIRE_OK(block.value().reload(other));
+  Result<Ltx25Block> fresh = Ltx25Block::create(ctx, d, DType::BF16, other, w8a8_options());
+  ZT_REQUIRE_OK(fresh);
+  Result<BlockResult> a = block.value().run(in.view(), false);
+  Result<BlockResult> b = fresh.value().run(in.view(), false);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK(same_bits(a.value().x, b.value().x));
+}
+
+// A W8A8 block waits as its int8 rows and their scales and is swapped in, with nothing decoded: whichever way the model holds its blocks (reloaded into the
+// resident one, streamed ahead through its standby set, kept whole in the bank) the velocities are the same bits, over sequences of two sizes (the scratch
+// of the int8 products is made again for the larger).
+ZT_TEST(ltx25_w8a8, w8a8_blocks_streamed_ahead_or_kept_in_the_bank_give_the_velocities_of_the_reloaded_blocks_bit_for_bit) {
+  const EnvVariable w8a8("ZETHUS_LTX_LINEAR", "w8a8");
+  const JointDims dims = w8a8_joint(5);
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 191);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 193, 3, 7);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 189, true, kW8A8Style);
+
+  // the reference: every block's rows written into the resident block before it runs
+  JointResult want, want_other;
+  {
+    const EnvVariable off("ZETHUS_LTX_PIPELINE", "off");
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> a = model.value().run(data.view(), false);
+    Result<JointResult> b = model.value().run(other.view(), false);
+    ZT_REQUIRE_OK(a);
+    ZT_REQUIRE_OK(b);
+    ZT_CHECK_EQ(a.value().blocks_streamed_ahead, std::uint32_t{0});
+    ZT_CHECK_EQ(b.value().blocks_streamed_ahead, std::uint32_t{0});
+    want = std::move(a).value();
+    want_other = std::move(b).value();
+  }
+  ZT_CHECK(want.video_velocity.size() != want_other.video_velocity.size());
+
+  // the layers are formed as the reloads form them: the rows of the 28 layers that rotate go to the device, the six gates are floats
+  const struct {
+    const ModelData* in;
+    const JointResult* expected;
+  } passes[] = {{&data, &want}, {&data, &want}, {&other, &want_other}, {&data, &want}, {&other, &want_other}};
+
+  {  // streamed ahead (the default): block 0 makes the model's block, the others stream
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(model);
+    std::uint64_t forward = 0;
+    for (const auto& pass : passes) {
+      Result<JointResult> run = model.value().run(pass.in->view(), false);
+      ZT_REQUIRE_OK(run);
+      ++forward;
+      ZT_CHECK_EQ(run.value().blocks_streamed_ahead, forward == 1 ? blocks - 1 : blocks);
+      ZT_CHECK(same_bits(run.value().video_velocity, pass.expected->video_velocity));
+      ZT_CHECK(same_bits(run.value().audio_velocity, pass.expected->audio_velocity));
+      const std::uint64_t activated = forward * blocks - 1;
+      ZT_CHECK(decoded_as(model.value().weight_decode_counts(), activated * kBlockInt8Layers, activated * (kBlockLayers - kBlockInt8Layers)));
+    }
+  }
+  {  // kept in the bank: the first pass fills it, the passes after it form every block from the card
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 30));
+    ZT_REQUIRE_OK(model);
+    std::uint64_t forward = 0, bytes = 0;
+    for (const auto& pass : passes) {
+      Result<JointResult> run = model.value().run(pass.in->view(), false);
+      ZT_REQUIRE_OK(run);
+      ++forward;
+      const JointResult& got = run.value();
+      ZT_CHECK(same_bits(got.video_velocity, pass.expected->video_velocity));
+      ZT_CHECK(same_bits(got.audio_velocity, pass.expected->audio_velocity));
+      ZT_CHECK_EQ(got.bank_blocks, blocks);
+      ZT_CHECK_EQ(got.blocks_from_bank, forward == 1 ? std::uint32_t{0} : blocks);
+      ZT_CHECK(got.bank_bytes > 0);
+      if (forward == 1) bytes = got.bank_bytes;
+      ZT_CHECK_EQ(got.bank_bytes, bytes);
+      ZT_CHECK(decoded_as(model.value().weight_decode_counts(), forward * blocks * kBlockInt8Layers, forward * blocks * (kBlockLayers - kBlockInt8Layers)));
+    }
+    // a bank slot holds the rows and the scales (about two megabytes a block here), not decoded weights
+    ZT_CHECK(bytes / blocks < 3'000'000);
+    std::printf("  the W8A8 bank held %u blocks in %llu bytes\n", blocks, static_cast<unsigned long long>(bytes));
+  }
+}
+
+// Z-320 for W8A8: the quantized activation, its row scales and the int32 sums are scratch like the rest, given back on request and made again by the
+// next pass at the size it needs, with nothing kept at the largest size that was run.
+ZT_TEST(ltx25_w8a8, the_w8a8_scratch_is_given_back_on_request_and_a_later_pass_makes_it_again_with_the_same_bits) {
+  const EnvVariable w8a8("ZETHUS_LTX_LINEAR", "w8a8");
+  JointDims dims = w8a8_joint(3);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 201);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 203, 3, 7);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 199, true, kW8A8Style);
+  const StreamedReferences want = streamed_references(ctx, dims, DType::BF16, weights, data, other);
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+  ZT_REQUIRE_OK(model);
+
+  Result<JointResult> first = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(first);
+  ZT_CHECK(same_bits(first.value().video_velocity, want.first.video_velocity));
+  const host::AllocationStats held = ctx.allocation_stats();
+  model.value().release_scratch();
+  const host::AllocationStats given = ctx.allocation_stats();
+  ZT_CHECK(given.live_buffers < held.live_buffers);
+  ZT_CHECK(given.live_bytes < held.live_bytes);
+
+  Result<JointResult> warm = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(warm);
+  ZT_CHECK(same_bits(warm.value().video_velocity, want.first.video_velocity));
+  ZT_CHECK(same_bits(warm.value().audio_velocity, want.first.audio_velocity));
+  model.value().release_scratch();
+  const host::AllocationStats baseline = ctx.allocation_stats();
+
+  // the larger sequence, then given back: what the model holds is what it held after the smaller, not a byte more
+  Result<JointResult> second = model.value().run(other.view(), false);
+  ZT_REQUIRE_OK(second);
+  ZT_CHECK(same_bits(second.value().video_velocity, want.second.video_velocity));
+  ZT_CHECK(same_bits(second.value().audio_velocity, want.second.audio_velocity));
+  model.value().release_scratch();
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, baseline.live_buffers);
+  ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, baseline.live_bytes);
+
+  Result<JointResult> third = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(third);
+  ZT_CHECK(same_bits(third.value().video_velocity, want.first.video_velocity));
+  ZT_CHECK(same_bits(third.value().audio_velocity, want.first.audio_velocity));
 }

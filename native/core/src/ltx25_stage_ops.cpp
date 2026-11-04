@@ -708,6 +708,20 @@ Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std
   using Choice = BlockOptions::WeightDecode;
   const Choice choice = weight_decode_choice();
 
+  if (device.int8) {
+    // A W8A8 layer is the checkpoint's int8 rows as they are: nothing is decoded, wherever the weight decode says the layers are decoded, and a source
+    // that has no rows for it now is an error (the layer was made from rows, and its buffers hold nothing a decoded weight could replace).
+    Result<QuantizedLinear> rows = quantized();
+    if (!rows) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": the layer runs W8A8 and its source gives no int8 rows for it: " + e.message;
+      return e;
+    }
+    if (Status s = refill_int8_layer(device, what, rows.value(), want_out, want_in); !s.ok()) return s;
+    ++counts.device_layers;
+    return {};
+  }
+
   if (choice != Choice::Host) {
     // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
     // int8, a source with nothing but decoded values, a backend without the operation) falls through to the host decode below.
@@ -945,6 +959,36 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
     return {};
   };
 
+  if (device.int8) {
+    // A W8A8 layer waits as the int8 rows and the scales its product reads: the activation swaps them in, nothing is decoded (so the rows are a private
+    // piece of a bank slot, read by the block's own work after the mark, not shared pieces read once by a DEQUANT). The source must still have rows.
+    Result<QuantizedLinear> rows = quantized();
+    if (!rows) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": the layer runs W8A8 and its source gives no int8 rows for it: " + e.message;
+      return e;
+    }
+    const QuantizedLinear& w = rows.value();
+    if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+    if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+    LinearDevice::Standby& standby = device.standby;
+    if (!standby.weight) {
+      Result<host::Buffer> made = allocate_standby(w.q.size(), BankUse::Private);
+      if (!made) return fail(Status(std::move(made).take_error()));
+      standby.weight.emplace(std::move(made).value());
+    }
+    if (!standby.scale) {
+      Result<host::Buffer> made = allocate_standby(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, BankUse::Private);
+      if (!made) return fail(Status(std::move(made).take_error()));
+      standby.scale.emplace(std::move(made).value());
+    }
+    if (Status s = ctx->upload_async(*standby.weight, 0, std::as_bytes(w.q), after_mark); !s.ok()) return fail(std::move(s));
+    if (Status s = ctx->upload_async(*standby.scale, 0, std::as_bytes(std::span<const float>(w.scale)), after_mark); !s.ok()) return fail(std::move(s));
+    if (Status s = queue_biases(w.bias); !s.ok()) return fail(std::move(s));
+    standby.kind = LinearDevice::Standby::Kind::Int8;
+    return {};
+  }
+
   if (choice != Choice::Host && device_decode != DeviceDecode::No) {
     // The int8 rows as the checkpoint stores them: they go up as they are and the activation forms the weight on the device. Unsupported (a layer
     // that is not int8, a source with nothing but decoded values) falls through to the weight itself below.
@@ -1054,6 +1098,15 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       std::swap(device.weight, *standby.weight);
       ++counts.host_layers;
       break;
+    case LinearDevice::Standby::Kind::Int8:
+      // The rows and their scales are what the layer's product reads: they are swapped in, and no operation is queued (nothing is decoded).
+      if (!device.int8 || !device.wscale || !standby.weight || !standby.scale) {
+        return make_error(Errc::Internal, what + ": a W8A8 standby was activated on a layer that is not a W8A8 layer, or one of its buffers is missing");
+      }
+      std::swap(device.weight, *standby.weight);
+      std::swap(*device.wscale, *standby.scale);
+      ++counts.device_layers;
+      break;
   }
   if (device.bias) device.bias.swap(standby.bias);
   if (device.bias_act) device.bias_act.swap(standby.bias_act);
@@ -1067,6 +1120,10 @@ void StageOps::deactivate_layer(LinearDevice& device) {
   LinearDevice::Standby& standby = device.standby;
   // the swaps of a kept activation, in the other direction: the set's buffers come back, the layer's own go where they were
   if (standby.kind == LinearDevice::Standby::Kind::Encoded) std::swap(device.weight, *standby.weight);
+  if (standby.kind == LinearDevice::Standby::Kind::Int8 && device.wscale && standby.weight && standby.scale) {
+    std::swap(device.weight, *standby.weight);
+    std::swap(*device.wscale, *standby.scale);
+  }
   if (device.bias) device.bias.swap(standby.bias);
   if (device.bias_act) device.bias_act.swap(standby.bias_act);
   device.branches.swap(standby.branches);
@@ -1085,7 +1142,8 @@ std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noex
 }
 
 bool StageOps::standby_keepable(const LinearDevice::Standby& standby) noexcept {
-  return standby.kind == LinearDevice::Standby::Kind::Quantized || standby.kind == LinearDevice::Standby::Kind::Encoded;
+  return standby.kind == LinearDevice::Standby::Kind::Quantized || standby.kind == LinearDevice::Standby::Kind::Encoded ||
+         standby.kind == LinearDevice::Standby::Kind::Int8;
 }
 
 Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
@@ -1200,6 +1258,67 @@ Status StageOps::ensure_acc2(std::uint64_t elements) {
   acc2.emplace(std::move(buffer).value());
   acc2_bytes = need;
   return {};
+}
+
+Result<bool> StageOps::decide_ltx_int8_layers() {
+  using Mode = BlockOptions::Int8Linear;
+  Mode mode = options.int8_linear;
+  if (mode == Mode::Auto) {
+    if (const char* text = std::getenv("ZETHUS_LTX_LINEAR"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "w8a8") mode = Mode::W8A8;
+      if (named == "w8a16") mode = Mode::W8A16;
+    }
+  }
+  // Auto is the reference path (W8A16) here: the LTX stages' qualified numerics are the decoded weight's, and W8A8 is for whoever asks for it.
+  if (mode != Mode::W8A8) return false;
+  if (act != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("%s: W8A8 layers need bfloat16 activations, not %s", label, dtype_name(act)));
+  }
+  if (Status s = probe_int8(); !s.ok()) return std::move(s).take_error();
+  if (int8_support != Int8Support::Yes) {
+    return make_error(Errc::Unsupported, strf("%s: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM "
+                                              "for this device", label));
+  }
+  int8_bias_allowed = true;  // the LTX layers have biases: each is added to the dequantized rows after DEQUANT_ACC
+  // Rows per product chunk: the int32 sums of one chunk are what the GEMM leaves for DEQUANT_ACC, so a chunk that the cache holds saves the trip to memory
+  // and the scratch is a chunk, not the sequence (a feed-forward layer of a 6656-token run is 436 MB of sums whole, 64 MB in chunks of 1024 rows).
+  int8_chunk_rows = 1024;
+  if (const char* text = std::getenv("ZETHUS_LTX_INT8_CHUNK_ROWS"); text != nullptr && *text != '\0') int8_chunk_rows = std::strtoull(text, nullptr, 10);
+  return true;
+}
+
+Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool int8_layers, std::uint32_t want_out, std::uint32_t want_in,
+                                                  const std::function<Result<QuantizedLinear>()>& quantized,
+                                                  const std::function<Result<EncodedLinear>()>& encoded) {
+  if (int8_layers) {
+    // the int8 rows as the checkpoint stores them, uploaded as they are; a layer the source or the operations cannot take is held as it always was
+    Result<QuantizedLinear> rows = quantized();
+    if (rows) {
+      Result<LinearDevice> made = upload_int8_layer(what, rows.value(), want_out, want_in);
+      if (made) return made;
+      Error why = std::move(made).take_error();  // upload_int8_layer names the layer
+      if (why.code != Errc::Unsupported) return why;
+    } else if (rows.error().code != Errc::Unsupported) {
+      Error e = std::move(rows).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+  }
+  Result<EncodedLinear> layer = encoded();
+  if (!layer) {
+    Error e = std::move(layer).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  return upload_encoded_layer(what, layer.value(), want_out, want_in);
+}
+
+Status StageOps::ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols) {
+  const std::uint64_t rows = std::max<std::uint64_t>(input_rows, 1);
+  if (Status s = ensure_quant(rows, (input_elements + rows - 1) / rows); !s.ok()) return s;
+  const std::uint64_t chunk = int8_chunk_rows == 0 ? product_rows : std::min(product_rows, int8_chunk_rows);
+  return ensure_acc(chunk * product_cols);
 }
 
 Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const {
@@ -1352,7 +1471,7 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
     }
     if (layer.bias) {
       // The layer's bias (the slice of this part's rows) joins the dequantized rows in place: a second rounding in a narrow type, where the
-      // fused dequantization has one. A layer without a bias skips this, and the DiT's layers have none.
+      // fused dequantization has one. A layer without a bias skips this: the DiT's layers have none, the LTX stages' have (int8_bias_allowed).
       const BufferRef rows_out{dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes};
       zethus_op_desc add = op_desc(ZETHUS_OP_BIAS_ADD, dst_type, n, part_rows);
       add.aux_dtype = code(kAux);

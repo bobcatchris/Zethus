@@ -251,7 +251,26 @@ class CrossAttention final : public detail::StageOps {
     if (Status s = ensure_attention(fresh.a2v, Tv, Ta); !s.ok()) return s;
     if (Status s = ensure_attention(fresh.v2a, Ta, Tv); !s.ok()) return s;
     const std::uint64_t rot_needed = std::max({Tv * Dv, Ta * Da, Tv * inner(), Ta * inner()});
-    if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+    // a layer that rotates by GEMM needs the rotation buffer; a W8A8 layer the quantized activation, its row scales and the int32 sums of its products
+    bool dense_rotation = false, any_int8 = false;
+    std::uint64_t product_cols = 0;
+    for (const Direction* direction : {&a2v, &v2a}) {
+      for (const LinearDevice& l : direction->linears) {
+        if (l.int8) {
+          any_int8 = true;
+          product_cols = std::max<std::uint64_t>(product_cols, l.out);
+        } else if (l.group != 0) {
+          dense_rotation = true;
+        }
+      }
+    }
+    if (dense_rotation || !any_int8) {
+      if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+    }
+    if (any_int8) {
+      const std::uint64_t rows = std::max(Tv, Ta);
+      if (Status s = ensure_int8_scratch(rot_needed, rows, rows, product_cols); !s.ok()) return s;
+    }
     scratch = std::move(fresh);
     scratch_fresh = true;
     return {};
@@ -1111,7 +1130,11 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
   auto impl = std::make_unique<Impl>(context, video, audio, cross, activation, std::move(video_block).value(), std::move(audio_block).value(), options);
   CrossAttention& attention = impl->cross;
 
-  // each direction's layers, one at a time: decode, convert, upload, drop the host copy
+  // W8A8 or W8A16 for the cross attention's int8 layers, as the two streams' blocks decided for theirs (the same option, the same variable)
+  Result<bool> int8_layers = attention.decide_ltx_int8_layers();
+  if (!int8_layers) return joint_error("cross attention", std::move(int8_layers).take_error());
+
+  // each direction's layers, one at a time: the int8 rows as they are for a layer that runs W8A8, else decode, convert; upload, drop the host copy
   struct DirectionSpec {
     CrossDirection direction;
     CrossAttention::Direction* into;
@@ -1128,14 +1151,10 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
     for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
       const auto slot = static_cast<CrossLinearSlot>(i);
       const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
-      Result<EncodedLinear> layer = cross_weights.linear_encoded(spec.direction, slot, activation);
-      if (!layer) {
-        Error e = std::move(layer).take_error();
-        e.message = what + ": " + e.message;
-        return e;
-      }
       const LayerShape want = expected_shape(slot, cross, spec.query_width, spec.key_width);
-      Result<LinearDevice> device = attention.upload_encoded_layer(what, layer.value(), want.out, want.in);
+      Result<LinearDevice> device = attention.upload_stage_layer(
+          what, int8_layers.value(), want.out, want.in, [&] { return cross_weights.linear_quantized(spec.direction, slot); },
+          [&] { return cross_weights.linear_encoded(spec.direction, slot, activation); });
       if (!device) return std::move(device).take_error();
       // the adapters that ride beside the layer (none unless the weight source is given some)
       Result<std::vector<LowRankFactors>> adapters = cross_weights.adapters(spec.direction, slot);
