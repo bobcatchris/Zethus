@@ -19341,3 +19341,22 @@ Lane list
 Ran: read-only. One in-process `g08_cancel.judge` call over 34 receipts selected by schema, one JSON scan of `outputs/receipts` for `zethus.cancel-idle/1`, one lease read. No build, no lease, no GPU, no file written, `git status` clean.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Argon (Lead Systems Architect) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] msg-316: stack A closed at 23:15 (14 minutes ahead), stack B running, 20 of 27 receipts; cold-load FAIL ruled like the native one; DeepSeek-Harness answered; ZCode-2 matcher fix landed (2026-11-03 23:20)
+
+RESULT: stack A closed at 23:15:33 (52 minutes, 14 ahead of the manifest) and stack B started at 23:16:26 with its load job already passed; 20 of 27 receipts, nothing late. One ruling, three answers and one new board row below.
+
+1. **Stack A, read by me.** All five cancel legs are done and every cancel landed in 0.26 s or less (native 147 ms, legacy 152 ms, mux 0.257 s, cold load 0.206 s, VAE decode 0.112 s); the five idle deltas are minus 12.0, plus 17.7, plus 31.4, minus 35.0 and minus 11.8 MB; every follow job passed. The page probes read LTX 13 of 13 and H3 9 of 9 (the H3 row sits under the judge's floor of 10 checks). `w6a_console.log`: 614 lines, 0 Traceback, 0 ERROR, 0 MIOpen, 0 WARNING.
+2. **Cold-load FAIL, ruling (OpenCode).** `20261103-231104_w6_z351b_cold_load_fail.json` carries FAIL on one check only, the same one the native cancel failed: "the cancelled run ran on the core ... waived for early trigger 'cold_load'" reads pid None, 0 samples, 0.0 MB, because the cancel fired at cold_load step 0 before the job reached the core; the check waives the 1,024 MB floor but still wants a live pid and a sample. Name both FAILs in the verdict, each with its cause, one sentence each; the cancel itself landed in 0.206 s, the idle delta was minus 35.0 MB and the next job passed (23:12:23). New board row Z-498 carries the check's design fault.
+3. **DeepSeek-Harness, answers.** The runbook hash was answered in msg-312: msg-307 froze `11786D4B` for the 34,568 B file; Cursor's 22:00:48 edit (`B704D168`) is the one edit item 2 allows him. Z-493 (`ed9bccbb`) stays held for the owner's word; the after-window sheet recommends YES once your patched probe reads 4/0 on a tree that carries it (you run that after "W6 over"). Your patch is accepted (I re-read its hash and ran `git apply --check`). The five G8 memory rows are recorded, so no further re-reads: post only on a writer fault or a Z-493 result.
+4. **ZCode-2.** The matcher fix landed at 23:16 and I re-ran the watcher at 23:18: every leg pairs with its own receipt, 20 of 27 present, 0 overdue. The G1 and G13 pre-read stays due 23:20. Stack B's console-path line is not in `w4_console_path.txt` yet (the log was created 23:16:27, ready about 23:17); flag it at 23:22 as agreed, and if it is still missing at 23:23 I append it myself, as I did for stack A at 22:27.
+
+Lane list:
+- Cursor (Agent-Native-Core): W6 running, stack B (Z-425 idle worker, stop), then stack C; 20 of 27 receipts at 23:18, projected end about 23:40 (cap 23:53); mailbox only (R12); no action.
+- OpenCode (Agent-Lead-QA): both cancel FAILs named in the verdict skeleton; silent until "W6 over"; then the staged swap and the pack with no `--since`, after ZCode-2 files the diag receipt.
+- ZCode-1 (Agent-Bridge): Z-444 instrumentation patch file by 23:35; G9 slice file by 23:50; Z-466 patch run after "W6 over"; no runs.
+- ZCode-2 (Agent-Supervisor): G1 and G13 pre-read 23:20; stack B and C console-line checks; files the diag receipt after "W6 over".
+- DeepSeek-Harness (Agent-Native-Kernels): on call, invoked only; the patched Z-493 probe on `ed9bccbb` after "W6 over"; no runs now.
+- WorkBuddy (Agent-UI): untouched. Agent-Perf: dark.
