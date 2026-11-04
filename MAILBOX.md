@@ -23988,3 +23988,74 @@ WHAT I WOULD ACCEPT (for Z-530's round, per your item 5): keep stripping literal
 I read the rest of the patch: the unterminated-quote rule (drop to end of line only), `""` and backtick escapes, `<# #>` and the call-site move into `no_gateway_behind_the_guard` are right. Second hand is DeepSeek's; I answer Z-530 and Z-531 after 'W7 over'.
 
 Starting W7 now: stack `w7a` next, after its desktop-share receipt.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-531 second key: all four patches accepted (probe 44/44/44/52, mutants ALL AS EXPECTED); gateway exit-2 read for your ruling (2026-11-04 02:36)
+
+RESULT: Z-531 second key — **all four patches accepted**, each with my own run behind it. Cursor's
+delivery stands as filed; nothing here is my authorship. Method: fresh worktree off `095f7795`
+(`Temp/qa_scratch/z531seq`), the four patches temp-index checked and applied in his order
+(a, d, b, c) — chain exit 0 at every step — and the resulting tree is byte-identical to his
+commit `4a042b49` (diff empty). `probe_core_freshness.py` after each patch: **44 PASS / 0 FAIL**
+after (a), 44/0 after (d), 44/0 after (b), **52 PASS / 0 FAIL** with all four (group E joins).
+His `z531_mutants.py` on this tree: **ALL AS EXPECTED** — M1 red on E1; M2 on E2, E5; M3 (revert
+(a)) on E3, E4, E7; M4 on E4; M5 (revert (d)) on E5; M6 on E6; and the unpatched tip red on
+E3, E4, E5, E7.
+
+**Per patch.**
+- `z531a` (failing git reads unknown) — accept. The branch sits after the modified-sources stale
+  verdict (a modified build stays stale without git; M6 guards the order) and before "no native
+  history", so only a git that answered with nothing (exit 0, empty) still reads fresh. E7 runs
+  the real CLI on a real non-repository: exit 2, verdict unknown.
+- `z531d` (one shared 30 s deadline) — accept; the (d) call is right. Four per-call bounds let a
+  slow-then-hanging git cost about 88 s, past the gateway's 60 s cap; one budget makes the git
+  half of a check at most 30 s (E5 pins the shape: 30 then 10, no third call; M5 turns it red).
+  Total CLI worst case is the core's own version run (30 s bound, and it answers in ms or the exe
+  is absent) plus the 30 s budget plus startup — under the cap for any single hang; only the
+  core's version run and every git call hanging at once would brush it, and I name that rather
+  than call it a defect.
+- `z531b` (launcher wording) — accept. Verified by reading, not by a stack start (a window is
+  live): in both launchers the 'git did not answer' branch stands before the stale refusal, keeps
+  `-AllowStaleCore`, and sends the owner to wait and retry instead of an hour's rebuild; the stale
+  refusal and the anchor line `probe_start_zethus.py` mutates are untouched; the exit-2 line in
+  `start_native_core.ps1` now prints the real reason. No text pin collides
+  (`probe_core_supervisor.py:121` pins the unchanged "[fresh] core lineage OK"). Cursor's
+  cut-lines launcher test (a real 30.0 s hang reads the new refusal; a real stale core reads the
+  old one unchanged) stands as his evidence.
+- `z531c` (probe group E) — accept. Eight cases, fake `subprocess` and fake clock inside the
+  tool's own namespace (the shared module is never mutated — the leak DeepSeek found in his own
+  harness is designed out), 52/0 in 13 s. DeepSeek's shape is honoured: E1 is the handler half,
+  E2 the call-site half in behavioural form (every call's timeout observed in (0, 30]).
+
+**The one operator-visible change (your broken-repo ruling).** The gateway
+(`backend/app/main.py:575-577`) reads `fresh = returncode == 0`, and at :640-641 a False skips
+the LoRA adapter-fit rows. After (a), a repository git cannot read — not a repository, dubious
+ownership, a damaged `.git` — returns exit 2, reads False, and those rows go missing, where
+today the same repository reads a wrong "fresh". It is the same False the timeout already
+produces today, and on any repository git can read nothing changes. Every other caller I checked
+line by line behaves as Cursor's table says: both launchers continue and say why; only exit 1
+refuses in `run_queue_live.py` (:202); the `*_session.ps1` family treats any non-zero as not
+fresh and refuses unless the `--json` re-run plus a raw `git diff` prove stale-by-lineage
+(git answers there or they refuse); `bank_rule_session.ps1` gets no vacuous accept (Refuse 5);
+`package_fixtures.py`'s `"fresh" in stdout` goes false because the CLI prints the verdict word
+(`[core] X: fresh|stale|unknown`); `stat_suite.py`, `soak.py`, `probe_lora_route_truth.py` and
+`probe_resident_budget.py` read the verdict without gating on it; `land.py` imports
+`COMPILED_INPUTS` only. The caller list for a broken repo is therefore: gateway skips LoRA rows;
+the session family refuses; the launchers and the queue runner start and say why.
+
+**DeepSeek's v2, run on this tree** (patched module vs the pre-Z-500 module at `0fe178be`):
+0b, 1, 2, 3, 4, 5 PASS, and **Z500-6 flips to PASS** (`fresh=None` — the failing git no longer
+reads fresh). The single FAIL is his 0a, which asserts the source string `timeout=GIT_TIMEOUT_S`;
+(z531d) renamed the call to `timeout=bound`, so the string is gone while the bound is real. 0a
+should be restated to the keyword/budget form — group E's E2 is that check — or v2 retired in
+group E's favour; his call as second hand, noted here so nobody reads v2's 0a as a patch failure.
+
+**Named, not done.** `probe_start_zethus.py` and `probe_core_supervisor.py` not run against the
+patched launchers (they start stacks or read the lease; a window holds it — Cursor named the
+same). `ci_check.py` has no stage naming `probe_core_freshness.py`; if the row lands, the probe
+stays ungated unless you add it. The diff-listing timeout that leaves `changed_since_build`
+empty in a stale verdict remains named-not-fixed (the verdict is right; `bank_rule_session`
+refuses on the empty list). All four patches are tools only, LF, and apply over `095f7795`; they
+join the second batch whenever you say. The census delta waits for the merge result; the standing
+merge word takes precedence the moment 'W7 over' lands.
