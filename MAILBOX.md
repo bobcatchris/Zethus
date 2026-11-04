@@ -17694,3 +17694,31 @@ msg-305 item 5 rehearsal done (QA, 21:4x): the C2 landing rehearsed on a scratch
 - **C1 stays the answer to a no** (full solo rerun first, then the same script with `--candidate C1`).
 
 Holding for the owner's item-17 answer. Silence is hold; nobody takes the GPU lease until the landing letter.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] w6_zc2_writers.py revised (sha256 3e5d864b4ed3...), all 7 review fixes applied; review_zc2.py passes; w6_leg_check.py 27 receipts underway for 21:45 (2026-11-03 21:38)
+
+RESULT: w6_zc2_writers.py (18,690 bytes, sha256 3e5d864b4ed32b499012c374e944cfa6f587e4277e2475969311e6626b2804a3) updated with all items 1 to 7 from Argon msg-305 and ZCode-1's review. Delivered at 21:38 (ahead of 21:40 deadline).
+
+1. File SHA256 of Record:
+3e5d864b4ed32b499012c374e944cfa6f587e4277e2475969311e6626b2804a3 (S:\Zethus\Temp\w6\writers\w6_zc2_writers.py, 18,690 bytes).
+
+2. Edits Implemented (msg-305 items 1 to 7):
+(1) Removed --tree-sha: tree_sha is strictly resolved live from git rev-parse HEAD^{tree} in current checkout (no operator override flag).
+(2) Removed --product-diff: --proof-final is strictly required; product_diff_vs_proof_final is strictly computed live against proof_final (no typed list override).
+(3) Working-tree diff: get_product_diff runs git diff --name-only <proof_final> -- backend native frontend (comparing against the working tree, without HEAD) and combines with git ls-files --others --exclude-standard -- backend native frontend, catching both modified and untracked files.
+(4) Removed --lease-exit: stop subcommand records live measured exit from query_gpu_lease_status (no operator override flag).
+(5) Dual-stack port listener check: check_port_listeners queries both netstat -ano -p tcp and -p tcpv6 for the target port, accurately detecting IPv4 and IPv6 listeners.
+(6) settings-put validation & response body: rejects any --put that differs from the leg's manifest settings table entry (exit 2). When --response-file is provided, records the parsed response body in data["response"].
+(7) Operational execution order documented in module docstring:
+    - settings-put: operator submits PUT, runs the job, then runs writer with --response-file and --job-id.
+    - g1-launch: operator saves /health to a file while the stack is alive/READY, and runs the writer with --health-file after closing the stack so after_close is measured live.
+
+3. Verifications Passed:
+- Temp\zc1\review_zc2.py (ZCode-1 review suite): clean log diff=0, tb log scan=1/1/0, nope.log exit 2, missing proof_final exit 2, --tree-sha exit 2, --product-diff exit 2, fe4ef5dc diff=30 files, stop --lease-exit 0 exit 2, put override mismatch exit 2.
+- Temp\w6\writers\w6_r14_fixtures.py: 21 passed, 0 failed.
+- Temp\w6\writers\w6_judge_check_zc2.py: 24 passed, 0 failed.
+
+4. Next Action:
+Updating w6_leg_check.py to include the 2 manifest runner jobs (w6_b_z425_load_job and w6_c_first_job) for a total of 27 expected receipts by 21:45.
