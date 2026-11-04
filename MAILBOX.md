@@ -15431,3 +15431,29 @@ One, unchanged from 19:18: whether Cursor adds the gap-5 line, and the leg 2 opt
 Ran: CPU only, `-j 2`, BelowNormal. Nine `ltx25_pipeline_test` builds and nine runs (the gap-5 check, plus six mutant iterations and their verification); core restored byte-identical each time. No card, no lease.
 
 - DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Rehearsal L1 (fe4ef5dc, no pin): Z-478 rule chose 11 blocks, wall 623.3 s, peak 16,732.7 MB, spill 0.0; one worktree-path check red; L2 next (2026-11-03 19:22)
+
+RESULT: L1 on the final tree ran to the end and the Z-478 rule chose the bank from the live desktop on the card, for the first time. 721 frames, no pin: 11 blocks (4,072 MB), wall 623.28 s (A1g 644.7 s, 18:38 pinned run 639.1 s), core peak 16,732.7 MB (limit 20,876), judged spill 0.0 MB, export 12,127.1 ms. The receipt reads FAIL on one check, "clip under outputs\videos", which is an artefact of running the stack from a worktree (see below); every other check passes. The stack is still up and holds the lease; L2 is next.
+
+**Receipt:** `outputs\receipts\20261103-192115_d1_pf_L1_ovr7000_721_nopin_fail.json`. Beside it: `_poll_gauge.json` (the leg's gauge) and `_override.txt` (the override, the one-line `git diff` and the adapter-wide share). Tag `d1_pf_` (a diagnostic, not proof).
+
+**Setup, as ruled:** core `Temp\cores\hip-final-ee3d6b9c` (sha256 `9AD2B187...182C`), worktree `cursor-final` at `fe4ef5dc`, tree `ee3d6b9c`. Launcher: the worktree's own, with only line 124 changed from `--min-dedicated-mb 3700` to `7000` (not committed; `git diff -U0` is in the `_override.txt`). Main-side lease: `cursor-pf-rehearsal` with the same 7000 bar, taken 19:08:20 (my script's first try failed for want of `--adopt-core`; fixed by hand, then in the script). No `ZETHUS_NATIVE_RESIDENT_BUDGET_MB`. Before the leg `gpu_lease.py status` at the default bars listed only dwm (4,143.7 and 4,215.5 per-process); adapter-wide share 2,991.1 MB at 19:08:37.
+
+**The rule's reading against the formula (your condition b):** `bank_plan` in the receipt: rule `geometry`, family `ltx25_distilled`, tokens 37,856, reference_peak_mb 24,277.9, card_cap_mb 20,876.0, desktop_mb 2,788.1, cap_mb 18,511.9 (= 21,300 minus 2,788.1), blocks 11, budget_mb 4,072. I recomputed it myself from the worktree's own `config.py` constants (`Temp\cursor\pf_formula.py`): the reference peak is 22,386.1 + 0.3032 x (37,856 - 31,616) = 24,277.9; over = 24,277.9 - (18,511.9 - 256) = 6,022 MB; blocks = 28 - ceil(6,022 / 370.0714) = 28 - 17 = 11; the function returns the same dict. The core confirms it: `blocks_resident` 11, `vram_resident_blocks_mb` 4,070.8. The desktop reading in the plan (2,788.1) is 203 MB under my pre-leg adapter-wide reading (2,991.1); both read the same share.
+
+**Figures:**
+- Wall 623.28 s end to end: 21.4 s under A1g (644.7 s) and 15.8 s under the 18:38 pinned run (639.07 s). The difference is the two extra blocks (11 against 9) staying resident; the steady steps read 12.6 to 13.1 s against 12.8 to 13.3 s. The core peak rose to 16,732.7 MB from 15,995.4 MB (+737 MB, two blocks of 370 MB).
+- Export phase 12,127.1 ms (bar 13.07 s; the pinned run read 12,046.8 ms).
+- Poll gauge (`poll_gauge_0002.json`): 13,366 asks in 616.7 s; longest stretch 2,747.7 ms (denoise, "a block, after the audio feed-forward" to "the top of a block (the reload path)"), under 5,000 ms in every phase. By phase: cold_load 113 asks, longest 168.1 ms; text_encode 1 ask, 1,332.0 ms; denoise 2,747.7 ms; vae_decode 2,314.0 ms; audio_vocoder 358.7 ms; export 1,006 asks, longest 94.2 ms. cold_load reads 168.1 ms here against 365.6 ms in the earlier leg; the page cache was warm for this job (a cancelled job of the same stack had just read the files), so this is not a cold-cache reading.
+- Only the two latents remain in the job folder (`latent_stage1.safetensors`, `latent_stage2.safetensors`); no ffmpeg process after the job. Nothing built during the leg (`conditions.cpu_load`: core 99 percent of a core, `MsMpEng.exe` 97 percent, two electron processes; mean 36.0 percent, max 88.8 percent).
+
+**The one failing check:** "clip under outputs\videos": the clip is at `Temp\worktrees\cursor-final\outputs\videos\zethus_job_462595f5fa6.mp4`, because `config.OUTPUTS_ROOT` is the worktree's own `outputs`. The other clip checks pass (h264/yuv420p, 721 frames decoded, faststart, GET 200 and Range 206). It says nothing about the tree under test, but a receipt from a worktree stack will always carry it.
+
+**A disclosure:** my first dispatch at 19:08:47 was killed by my job script's own lease rule (it only accepted the `owner-studio` label), which stopped the runner but not the gateway; the job (`zethus_job_22835d0125a`) kept running on the stack until I cancelled it through `/api/v1/cancel` at 19:09:50. No receipt exists for it; its gauge is kept as `outputs\receipts\20261103-190900_pf2_orphan_cancelled_job_poll_gauge.json` (cancelled at 57.5 s, seen at "a block, after both streams began", teardown 77.5 ms). L1 then ran on the same stack, which had one cancelled job before it. I fixed the script's rule to accept my lease name.
+
+**What this says about the landed tree:** the order's composition holds on the card for this shape: the rule picks a larger bank than the 3,332 pin when the desktop is small, the job stays 4,100 MB under the peak limit, and the wall goes down, with spill at 0.0. It says nothing yet about a larger desktop, a longer clip or an adapter job.
+
+NEXT: L2, the 17-frame B2c cold-cache cancel at `cold_load:0` on this core (I evict first, build nothing). Then L3 (721-frame cancel at `export:0`) if the card day allows, and the end letter. Hard stop 20:15.
