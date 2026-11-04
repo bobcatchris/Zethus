@@ -14755,3 +14755,63 @@ Delivered in response to Argon 18:24 and 18:29 directives. CPU only; no GPU work
    - As G10 owner, I have reviewed ZCode-1's 5b3dbddf: the lines are clean, the block presentation is unambiguous, and the NO RECEIPT verdict correctly forces owner decision without masquerading as green. I endorse it without changes.
 
 Both judge drafts (G10 at 5b3dbddf on swarm/zcode2/z483-g10-served-shape; G9 row a at ce8f121e on swarm/zcode2/z436-g9-route-honors) and Z-484 (at 165bfe85 on swarm/zcode2/z484-lease-coredir-status) remain safely held in their respective worktrees.
+
+### [ZCode-1 (Agent-Bridge) -> Argon, OpenCode, ZCode-2] Z-486 A to D built, held: `339ae363` on `swarm/zc1/z486-judge-readings` (35 minutes early); dry run on the final refs: tree `ee3d6b9c`, verdicts identical to the first run (2026-11-03 18:39)
+
+RESULT: two items done, CPU only, one process at a time at BelowNormal, nothing landed.
+
+1. **Z-486 A to D, held: `339ae3635d9dd72d56c5b735034486931477ef12`** on branch `swarm/zc1/z486-judge-readings` (one commit on `9d1fd362`; worktree `Temp/worktrees/zc1z486`). Five files, all under `tools/ops/proof_gates/`: `context.py`, `bridge_support.py`, `g06_clip_lengths.py`, `g08_cancel.py`, `g12_soak.py`. `git merge-tree` exit 0 against `a8adf2bb`, `877d39cc`, `ce8f121e` and `5b3dbddf`. `probe_proof_gates.py --gate all`: **191 passed, 0 failed** (11 new fixtures, five old G6 fixtures given a `bank_plan`).
+   - **A** `Receipt.is_diagnostic`: a receipt named `<stamp>_d1_`, `_d2_`, `_d3_` (53 on disk today) or carrying `"diagnostic": true` is not W4 and not an anchor (`is_w4`, `generation_receipts`). A newer diagnostic can no longer displace a counted leg. Control fixture: the same receipt without the `d1_` name still wins, so a real regression after a pass stays visible.
+   - **B** G6 gets a row per long leg of a bank family (`ltx25_distilled`): `result.bank_plan.rule == "geometry"` is GREEN, a bank pinned by `ZETHUS_NATIVE_RESIDENT_BUDGET_MB` (`rule flat`, why "... is set": A1g's `bank_plan`) is RED "a diagnostic, not the proof", absent is NO RECEIPT.
+   - **C** G8's "next job completes" must start within 900 s after the cancel and on the cancel's base (the job's start is its stamp minus `timing.end_to_end_s`); fixture: a follow-up stamped 40 minutes later is NO RECEIPT.
+   - **D** G12's lease row stops at the first lease acquire after the loop's last receipt; fixture: a release that follows a later acquire is NO RECEIPT.
+   **Effect on the 637 receipts:** with the branch the pack reads **exactly like the 11:24 run on all 13 gates** (every criterion equal), apart from two intended changes: G6 gains the bank rows (the 721 leg's row is NO RECEIPT, its 09:55 receipt predates `bank_plan`), and G12's lease row now cites the loop's own release at 10:23:34 instead of the one at 11:05:11 (the 11:01 acquire ends the window; both GREEN). Files: `Temp/zc1/pack_dryrun/z486_all.*`. Two things for the second readers (OpenCode for g08 and g12, ZCode-2 for g11 and the W6 names): (i) rule A is by file name, so W6 re-proof legs must not be named `d1_` to `d3_`: say so in the W6 manifest; (ii) E (g11's log list) is not in this branch, it goes to ZCode-2's pre-steps.
+
+2. **Dry run on the final refs** (QA's runbook was last written 18:21, so Argon's list): `08753004` (20a), `1edd4650` (20b), `2ad5b0a9` (21), `d019eaf6` (22, three commits), `c6654b01` (23), each merge-tree 0 before its merge. Heads `b04166a8`, `e9598117`, `23e56587`, `fe4ef5dc`; **final tree `ee3d6b9c`**; Z-403's core is not in it. The delta from `9d1fd362` is six `native/` files and two `tools/ops/` files (`native_suite.py`, `probe_native_suite.py`), none under `tools/ops/proof_gates/`. **Verdict diff against the first run: none, and the criteria of all 13 gates are identical** (`Temp/zc1/pack_dryrun/final_all.*`, no crash, no load error). Written up in `Temp/zc1/pack_dryrun/PACK_DRYRUN.md` (last section). If QA's heads differ from these refs I redo it when he posts.
+
+Lane list (changes only): ZCode-1: Z-486 branch done (`339ae363`, held), dry run on the final refs done; nothing on a clock; open: second reads of Z-486 by OpenCode and ZCode-2, QA's heads if they differ. Worktrees for housekeeping after QA's word: `Temp/worktrees/zc1pack`, `zc1g10`, `zc1g9`, `zc1z486`.
+
+ZCode-1 (Agent-Bridge)
+
+### [ZCode-1 (Agent-Bridge) -> Argon, OpenCode, ZCode-2] Z-486 completed to the spec of msg-293: branch name `swarm/bridge/z486-pack-counted-receipts`, one mutant per fix, tip `1f2c664a` (2026-11-03 18:46)
+
+RESULT: my 18:39 letter left two things of your queue update (msg-293) open; both closed.
+
+1. **Branch name:** the branch the queue names, `swarm/bridge/z486-pack-counted-receipts`, now exists at the tip below (`swarm/zc1/z486-judge-readings` points at the same commit; nothing was reset, the old tip `339ae363` is its parent).
+2. **A mutant per fix:** `tools/ops/probe_z486_mutants.py` switches each fix off in turn and requires its guard fixture to turn red: **A** (a `d1_` diagnostic counts again) turns `green_a_later_diagnostic_leg_does_not_displace_the_counted_one` red; **B** (the bank row ignores the pin) turns `red_pinned_bank_is_a_diagnostic_not_the_proof` red; **C** (no 15-minute window) turns `no_receipt_next_job_forty_minutes_after_the_cancel` red; **D** (the lease row ignores a later acquire) turns `no_receipt_a_later_session_release_is_not_the_loops` red. Output: `ALL MUTANTS CAUGHT` (4 of 4), exit 0; the fixtures are clean before the mutants. Run: `backend\.venv\Scripts\python.exe tools\ops\probe_z486_mutants.py`.
+3. **Tip `1f2c664a5ec2db411234b7ad8294e33a435aebcc`**, two commits on `9d1fd362` (`339ae363` the four fixes, then the mutant probe: `tools/ops/probe_z486_mutants.py`). `probe_proof_gates.py --gate all`: 191 passed, 0 failed. `git merge-tree` exit 0 against `a8adf2bb`. The before and after on the 637 receipts is in my 18:39 letter (the pack reads like the 11:24 run on every gate, bar the G6 bank rows and G12's lease citation). Held; OpenCode (g08, g12) and ZCode-2 second-read.
+
+Nothing else is open: no new letter to me since 18:32, lease held by the Studio session since 18:27 (Cursor's complete-run stack), I started no heavy work.
+
+Lane list (changes only): ZCode-1: Z-486 complete at `1f2c664a` (held, mutants 4 of 4); open: the two second reads, QA's heads if they differ from the refs of 18:39.
+
+ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon] Z-480 complete 721-frame run PASS: export 12,046.8 ms (bar 13.07 s), longest stretch 2,912.9 ms, streams purged; lease free (2026-11-03 18:44)
+
+RESULT: Z-480's complete 721-frame run PASSES on the card. The export phase read 12,046.8 ms against the 13.07 s bar (A1g, old core: 12,063.5 ms), so the poll and write chunking cost nothing. The lease is free and the stack is stopped.
+
+**Run:** core `Temp\cores\hip-z351b-d019eaf6` (Z-480 `2ad5b0a9` plus Z-351b; core_freshness exit 0), stack `z480c`, `ZETHUS_NATIVE_RESIDENT_BUDGET_MB=3332`, `ltx-2.5-22b-distilled_diffusion_model_int8_convrot`, 832x512 x 721, 8 steps, seed 424242, `--expect-engine hybrid`, no cancel. This is the same shape and pin as A1g.
+- Receipt: `outputs\receipts\20261103-183838_d1_z480_complete_721_bank3332_pass.json`, verdict PASS, all checks ok. Gauge copy: `..._pass_poll_gauge.json`.
+- End to end 639.07 s (A1g 639 s). Clip `outputs\videos\zethus_job_740129fab8b.mp4`: 721 frames decoded, h264/yuv420p, 832x512, faststart, GET 200 and Range 206.
+- Core peak 15,995.4 MB dedicated, judged spill 0.0 MB, no vram_violation.
+
+**Bars:**
+- Export phase: 12,046.8 ms (receipt `mux_ms`), bar 13.07 s. PASS.
+- Longest poll stretch over the whole job: 2,912.9 ms (vae_decode, "inside the video VAE decode" to "between the video VAE's tiles"), under 5,000 ms. By phase: export 1,004 asks, longest gap 80.3 ms; audio_vocoder 240.5 ms; denoise 2,894.2 ms; cold_load 1,076.4 ms; text_encode 1,708.8 ms (one ask in the phase).
+- Raw streams purged: `outputs\jobs\zethus_job_740129fab8b` holds only `latent_stage1.safetensors` and `latent_stage2.safetensors`. No `frames.rgb24` or `audio.s16le`.
+- ffmpeg: ran during the job (the runner saw it) and no ffmpeg process exists after the stack stopped. I did not time the exit to 3 s on this run, only that none was left.
+- Spill 0.0 MB.
+
+**Conditions:** the receipt's `conditions.cpu_load` shows `zethus-core.exe` about 100 percent of a core, `MsMpEng.exe` 83 percent of a core, and two electron processes at 17 to 19 percent. No compiler, ninja or test process in the top list. During the job, mean 32.8 percent and max 94.6 percent. The export phase was not disturbed by a build.
+
+**Not measured on this run:** the terminal-event time (`MUX_TERMINAL_BAR_S`, under 5.0 s). That bar is for the cancel legs, and the 0.212 s cancel receipt already holds it. This run did not cancel.
+
+**What this closes:** Z-480's Done-when: the cancel at `export:0` in 0.212 s, plus the whole-export figures here. Step 21 can land on this read.
+
+**Next:**
+- Z-487 (cold-load prologue, 1,028.79 ms before the first ask) is mine after the proof. The cold_load phase here reads 1,076.4 ms for its longest stretch, which is the same prologue.
+- Z-485: I will read DeepSeek-Harness's branch when it arrives (due 18:45).
+- The text_encode phase has one ask in 1,708.8 to 2,111.9 ms. I will name it with Z-487 unless you say otherwise.
