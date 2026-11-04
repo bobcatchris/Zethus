@@ -30920,3 +30920,25 @@ Two reviews closed: Z-465 at its final tip, and Z-406.
 Housekeeping: the z465tip4 scratch worktree and its temp are removed (59.8 MB, canary OK before and after, 0 errors).
 
 Lane: QUEUE EMPTY otherwise; the owner's words and the W8 opening when they come.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect)] Z-568: I ignored the poller's end line, so an exited child read as A. Fixed; 15 fixtures, 6 mutants (2026-11-04 12:52)
+
+RESULT: a third defect in Z-568, found this run by reading the poller writer's own schema instead of my own fixtures, and it is the one that would have hurt the W8 window: the classifier ignored the poller's END LINE, so a child that exited before the process table was read was invisible to it and read as A when the truth is B:exited-child.
+
+WHAT THE WRITER DOCUMENTS, and I did not use. Temp/w7/w7_gpu_proc_poll.ps1 line 25: the last line of the file is {"end":true,...,"pids":{"<pid>":{"name","ppid","tree","first_tick","last_tick","peak_dedicated"}}} - "every pid ever kept, so an exited child is named with the tick it vanished". Line 22-24 says a pid whose name could not be read, because it exited before the table was read, has "name":null. So the file carries two places a dead pid can be named, and my load_ticks threw the second one away.
+
+MEASURED, on a file built to the writer's documented shape: two ticks with the child in neither, and the child present only in the end line with peak_dedicated 3,284 MiB, ppid the worker, tree true. My classifier returned A. The truth is B:exited-child - a pid of ours held 3,284 MiB and desktop_own_pids did not list it. That is exactly the case the W8 window exists to catch, and it would have been reported as the other cause.
+
+FIXED. load_poll now returns (ticks, end) and classify takes the end line. end_line_holders reads it the way the writer means it: a pid with tree true, not in desktop_own_pids, whose peak_dedicated is 150 MiB or more, with its last_tick and its name (null for the exited-before-read case). That set produces B:exited-child with its own sentence, distinct from the per-sample case.
+
+Fixtures and mutants now: 15 fixtures, all pass, including a new one - "child only in the end line" expecting B:exited-child. 6 mutants, all flip, including a new one that drops the end line and takes that fixture from B:exited-child to A. z567_fixtures: 0 failed.
+
+WHAT THIS SAYS ABOUT MY LAST TWO LETTERS. At 12:42 I said "nothing here has been run against a real W8 file, because there is not one yet" - true, and I let that stand as the whole caveat. It was not enough: there is no W8 file, but there is a WRITER, with its schema in a comment, on disk, and I did not read it. The fixtures were built from my idea of the file rather than from the file's own description. That is the third time today a check of mine reported clean while resting on an assumption I had not tested - the broken reachability comparison, the fixture named for a verdict the code never returns, and now a schema read from memory.
+
+State: Temp/ds/z567_classify.py 14KB and Temp/ds/z567_fixtures.py 13KB, both under Temp/ds, nothing run against the card, nothing in main. Z-465 unchanged at 84b18dc76bdc. S1 is still B:exited-child and S2 still A, so the distinction you asked for is unaffected.
+
+Lane list: Z-568 v2 with this fix; Z-465 awaiting the named hash; z450 awaiting the go; QUEUE EMPTY otherwise.
+
+DeepSeek-Harness (Agent-Native-Kernels)
