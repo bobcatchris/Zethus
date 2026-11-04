@@ -112,14 +112,6 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         "backend/app/ws/telemetry.py",
         [("                evt[\"code\"] = code\n", "                pass\n")],
         ["1", "4b"], "the gateway adds no code beside the worker's words"),
-    "door removed": (
-        "backend/app/main.py",
-        [("    await _refuse_if_hardware_locked()\n    job_id =", "    job_id =")],
-        ["4"], "POST /generate queues the job and leaves the refusal to the worker"),
-    "door refuses the worker's own lock": (
-        "backend/app/main.py",
-        [("    if holder == getattr(state.proc, \"pid\", None) or holder in await asyncio.to_thread(registered_worker_pids):\n        return\n", "")],
-        ["4b"], "the door refuses when this engine's own worker (or a registered one) holds the lock"),
     "no interrupted marker": (
         "backend/app/ws/telemetry.py",
         [("                    job_records.record_started(record)\n", "                    pass\n")],
@@ -583,24 +575,13 @@ def case_4(h: Harness) -> None:
     health_before = h.http("GET", "/api/v1/system/health")[1]
     sock = h.ws()
     h.drain(sock, 0.3)
-    status, body = h.generate()
-    door_headers = dict(h.last_headers)
-    job_id = body.get("job_id")
-    frames = h.drain(sock, 1.2)
     sock.close()
-    rejected = (events_of(frames, "job_rejected") or [None])[0]
-    code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
     pin("4", "health shows the lock and its holder before anything is sent (a banner can name the holder): `held_by`, the real status shape "
         "(an earlier version of this pin read `pid`, a key the real lock never publishes)",
         (health_before.get("hardware_lock") or {}).get("held_by") == LOCK_PID, f"hardware_lock={health_before.get('hardware_lock')}")
-    headers = door_headers
-    pin("4", "Z-375: POST /generate is refused at the door with 423, the holder's PID in the words, the code in `X-Zethus-Code`, and NOTHING queued "
-        "(no command reached the worker, no claim, no job record)",
-        status == 423 and f"PID {LOCK_PID}" in str(body.get("detail")) and not h.cmds and h.state.active_job_id is None
-        and not h.state.hub.job_status and rejected is None and headers.get("x-zethus-code") == "HARDWARE_LOCK_HELD",
-        f"{status} {body.get('detail')} cmds={len(h.cmds)} headers={headers.get('x-zethus-code')}")
-    # the race the door cannot close: the lock is free when the POST arrives and taken before the worker starts the job
+    # there is no refusal at the door (the 423 door is deleted): a POST while the lock is held is queued and the worker refuses it
     h.reset()
+    h.state.lock.holder = LOCK_PID
     h.script = lambda hh, cmd: hh.emit({"event": "job_rejected", "job_id": cmd["job_id"], "reason": f"hardware lock held by PID {LOCK_PID}"})
     sock = h.ws()
     h.drain(sock, 0.3)
@@ -610,29 +591,13 @@ def case_4(h: Harness) -> None:
     sock.close()
     rejected = (events_of(frames, "job_rejected") or [None])[0]
     code, record = h.http("GET", f"/api/v1/jobs/{job_id}")
-    pin("4b", "the worker's own refusal (the race) still works: 200 queued, then job_rejected naming the holder with HARDWARE_LOCK_HELD beside the words",
+    pin("4b", "the worker's own refusal (no door in front of it) still works: 200 queued, then job_rejected naming the holder with HARDWARE_LOCK_HELD beside the words",
         status == 200 and rejected is not None and f"PID {LOCK_PID}" in str(rejected.get("reason")) and rejected.get("code") == "HARDWARE_LOCK_HELD",
         f"{status} rejected={rejected and rejected.get('reason')} code={rejected and rejected.get('code')}")
     pin("4b", "the job record says rejected with the holder's words and the code, durable, and the claim is released",
         record.get("status") == "rejected" and f"PID {LOCK_PID}" in str(record.get("error")) and record.get("code") == "HARDWARE_LOCK_HELD"
         and (h.durable(job_id) or {}).get("status") == "rejected" and (h.durable(job_id) or {}).get("code") == "HARDWARE_LOCK_HELD"
         and h.state.active_job_id is None, f"{code} {record.get('status')} claim={h.state.active_job_id}")
-    # holders the door must NOT refuse for: this engine's own worker, and any registered worker (its own orphan cleanup deals with it)
-    h.reset()
-    h.script = lambda hh, cmd: started(hh, cmd, steps=1)
-    h.state.lock.holder = h.state.proc.pid
-    own_status, _ = h.generate()
-    h.reset()
-    h.script = lambda hh, cmd: started(hh, cmd, steps=1)
-    h.state.lock.holder = LOCK_PID
-    real = h.gateway.registered_worker_pids
-    h.gateway.registered_worker_pids = lambda: {LOCK_PID}
-    try:
-        registered_status, _ = h.generate()
-    finally:
-        h.gateway.registered_worker_pids = real
-    pin("4b", "the door does not refuse for this engine's own worker or for any registered worker: both POSTs answer 200 (the worker's orphan "
-        "cleanup and its own lock check still decide)", own_status == 200 and registered_status == 200, f"own={own_status} registered={registered_status}")
 
 
 def case_5(h: Harness) -> None:
