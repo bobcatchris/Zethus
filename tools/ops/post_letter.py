@@ -9,7 +9,9 @@ What it does, in order:
   2. refuses control bytes in subject or body (Z-539);
   3. composes `### [<from> -> <to>] <subject> (<yyyy-mm-dd HH:mm>)` from `datetime.now()`, the machine clock;
   4. refuses if the composed text does not start with `### [` or if the body carries its own header;
-  5. appends it to `MAILBOX.md` and, unless `--no-commit`, commits the one file with a message that names the hash;
+  5. appends it to `MAILBOX.md` and, unless `--no-commit`, commits the one file with a message that names the hash,
+     holding an exclusive lock from the read of HEAD to the commit (Z-564) and checking afterwards that no letter
+     header HEAD held before is gone from it;
   6. prints the commit's short hash and the sha256 of the letter text, so a reader can check the bytes.
 
 Usage:
@@ -20,9 +22,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import os
+import re
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -75,6 +81,72 @@ def check_control_bytes(text: str, context: str) -> str | None:
         if b in CONTROL_BYTE_NAMES:
             return f"{context}: line {line_no}: 0x{b:02X} {CONTROL_BYTE_NAMES[b]}"
     return None
+
+
+# Z-564: two posts in the same second each read HEAD:MAILBOX.md, each built `HEAD + own letter` as the commit's blob, and the
+# second commit (its parent is the first commit) then did not contain the first letter: Argon's msg-358 (`98694005`) dropped out
+# of the committed file at 08:34:06 when DeepSeek's `17a3cbf1` landed in the same second, and sat only in the working tree until
+# `59f63f66` put it back. The window is the time from reading HEAD to the commit (five git calls). So the whole read-build-stage-
+# commit sequence runs under an exclusive-create lock file in the git directory, and the commit is checked afterwards.
+POST_LOCK_WAIT_S = 30.0    # how long a post waits for another post before it refuses (exit 7); a post itself takes about a second
+POST_LOCK_STALE_S = 60.0   # a lock file older than this belongs to a poster that died; it is taken over. Residual: two posts that
+#                            both find the same stale lock in the same instant can each remove the other's fresh one.
+
+
+class PostLockTimeout(Exception):
+    pass
+
+
+def lock_path(root: Path) -> Path:
+    """The lock file lives in this checkout's git directory (never in the tree, so it cannot be committed or swept)."""
+    r = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "post_letter.lock"], capture_output=True)
+    text = r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+    p = Path(text) if text else Path(".git") / "post_letter.lock"
+    return p if p.is_absolute() else root / p
+
+
+@contextlib.contextmanager
+def post_lock(path: Path, wait_s: float | None = None, stale_s: float | None = None):
+    wait_s = POST_LOCK_WAIT_S if wait_s is None else wait_s
+    stale_s = POST_LOCK_STALE_S if stale_s is None else stale_s
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):   # PermissionError: Windows, a lock that is being deleted right now
+            try:
+                age = time.time() - os.path.getmtime(str(path))
+            except OSError:
+                continue                              # it went away between the two calls: take it
+            if age > stale_s:
+                try:
+                    os.unlink(str(path))
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise PostLockTimeout(f"another post holds {path} (held {age:.0f} s; waited {wait_s:.0f} s); try again in a moment")
+            time.sleep(0.05)
+    try:
+        os.write(fd, f"{os.getpid()} {time.time():.0f}\n".encode("ascii"))
+        os.close(fd)
+        yield
+    finally:
+        try:
+            os.unlink(str(path))
+        except OSError:
+            pass
+
+
+def letter_headers(data: bytes) -> list[bytes]:
+    return [m.group(0).rstrip(b"\r") for m in re.finditer(rb"^### \[[^\n]*", data, re.MULTILINE)]
+
+
+def missing_headers(before: bytes, after: bytes) -> list[str]:
+    """The letter headers (`### [`) `before` held that `after` does not: what a commit built from a stale HEAD loses."""
+    have = set(letter_headers(after))
+    return [h.decode("utf-8", "replace") for h in letter_headers(before) if h not in have]
 
 
 def foreign_tail_of(original_bytes: bytes, head_bytes: bytes) -> bytes:
@@ -179,6 +251,29 @@ def self_test() -> int:
         globals()["check_control_bytes"] = orig_fn
     check("mutant: disabled control byte check allows control bytes (mutant caught)", mutant_caught)
 
+    # 7. Z-564: the lock and the header check, in-process (a scratch directory, no repo)
+    with tempfile.TemporaryDirectory() as td:
+        lock = Path(td) / "post_letter.lock"
+        with post_lock(lock, wait_s=1.0):
+            held = lock.exists()
+            try:
+                with post_lock(lock, wait_s=0.3):
+                    second = True
+            except PostLockTimeout:
+                second = False
+        check("a held lock is exclusive, and it is gone after release", held and not second and not lock.exists(), f"held {held}, second {second}")
+        lock.write_text("1 0\n", encoding="ascii")
+        os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        try:
+            with post_lock(lock, wait_s=0.5, stale_s=60.0):
+                took_stale = True
+        except PostLockTimeout:
+            took_stale = False
+        check("a lock older than the stale limit is taken over", took_stale and not lock.exists())
+    seen = b"x\n\n---\n\n### [A -> B] one (t)\n\nbody\n\n---\n\n### [C -> D] two (t)\n\nbody\n"
+    check("missing_headers names a header the new text lost", missing_headers(seen, seen.replace(b"### [C -> D] two (t)", b"")) == ["### [C -> D] two (t)"])
+    check("missing_headers is empty when headers are only added", missing_headers(seen, seen + b"\n### [E -> F] three (t)\n") == [])
+
     print(f"\n{passes} PASS / {failures} FAIL")
     return 1 if failures else 0
 
@@ -186,7 +281,17 @@ def self_test() -> int:
 def main() -> int:
     if "--self-test" in sys.argv:
         return self_test()
+    if "--dry-run" in sys.argv or "--help" in sys.argv or "-h" in sys.argv:
+        return post()                    # nothing is read from HEAD or written: nothing to serialise
+    try:
+        with post_lock(lock_path(ROOT)):
+            return post()
+    except PostLockTimeout as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 7
 
+
+def post() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--self-test", action="store_true", help="run self-test suite and exit")
     ap.add_argument("--from", dest="from_who", required=True,
@@ -295,7 +400,42 @@ def main() -> int:
         MAILBOX.write_bytes(original_bytes)
         print("refused at the commit: " + (commit.stderr or commit.stdout).decode("utf-8", "replace").strip()[:300], file=sys.stderr)
         return 3
-    tip = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True).stdout.decode("ascii").strip()
+    # Z-564: our commit must not have taken a letter out of the mailbox its parent held. The lock stops two posts from doing it;
+    # this stops anyone else (a hand commit, another tool) that moved HEAD between the read and the commit.
+    # `ours` is the commit just made, read straight after it. It is judged as `ours^` against `ours`, so a commit that lands AFTER
+    # ours (a hook, a hand commit) can neither condemn a clean post nor hide a bad one. The undo runs only while HEAD is still
+    # `ours`: then the commit is taken off, nothing else in the index or the tree is touched (soft reset, then MAILBOX.md alone is
+    # unstaged; never --hard, which would throw away another lane's uncommitted edit to a different file), and the post is
+    # refused (exit 5). If HEAD has moved on and ours did lose a letter, nothing is reset (that would drop the newer commit
+    # too): the post is refused with exit 6, naming ours, and a person repairs it. If ours is clean and HEAD moved: exit 0.
+    ours_run = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True)
+    ours = ours_run.stdout.decode("ascii", "replace").strip() if ours_run.returncode == 0 else ""
+    if not ours:
+        print("refused: the commit was made but HEAD cannot be read to check it; nothing was reset, look at `git log -1`", file=sys.stderr)
+        return 6
+    after = subprocess.run(["git", "-C", str(ROOT), "show", f"{ours}:MAILBOX.md"], capture_output=True)
+    parent = subprocess.run(["git", "-C", str(ROOT), "show", f"{ours}^:MAILBOX.md"], capture_output=True)
+    if after.returncode != 0:
+        lost = [f"{ours[:12]}:MAILBOX.md could not be read after the commit"]
+    else:
+        lost = missing_headers(parent.stdout if parent.returncode == 0 else head_bytes, after.stdout)
+    if lost:
+        now = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True).stdout.decode("ascii", "replace").strip()
+        if now != ours:
+            print("refused: commit " + ours[:12] + " took " + str(len(lost)) + " letter(s) out of the committed mailbox (" +
+                  "; ".join(h[:90] for h in lost[:3]) + ") and HEAD has moved on to " + now[:12] + " since; nothing was reset (a reset "
+                  "would take the newer commit too), a person must repair it", file=sys.stderr)
+            return 6
+        subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "--soft", "HEAD~1"], capture_output=True)
+        subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "HEAD", "--", "MAILBOX.md"], capture_output=True)
+        moved = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:MAILBOX.md"], capture_output=True)
+        if moved.returncode == 0:
+            MAILBOX.write_bytes(moved.stdout + foreign_tail)
+        print("refused: HEAD moved while this post was being built and the commit would have taken " + str(len(lost)) +
+              " letter(s) out of the committed mailbox (" + "; ".join(h[:90] for h in lost[:3]) + "); the commit was undone, "
+              "nothing was lost, post again", file=sys.stderr)
+        return 5
+    tip = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", ours], capture_output=True).stdout.decode("ascii").strip()
     print(f"[posted] stamp {stamp} | commit {tip} | letter sha256 {digest[:16]}")
     return 0
 

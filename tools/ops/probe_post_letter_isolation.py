@@ -13,6 +13,7 @@ import ast
 import contextlib
 import io
 import os
+import atexit
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # scratch goes under S:\Zethus\Temp (AGENTS.md rule 2) when that exists, ZETHUS_TEMP wins, the system temp is the last resort
 TEMP = Path(os.environ.get("ZETHUS_TEMP") or (r"S:\Zethus\Temp" if Path(r"S:\Zethus\Temp").is_dir() else tempfile.gettempdir()))
+# Argon msg-367 (b): everything this run makes lives in ONE directory of its own, which the probe checks is empty at the end (T1) and
+# removes (atexit, so an early exit leaves nothing either). Each run used to leave its scratch repositories behind: 740 z564_* and 101 z545_*.
+TEMP_BASE = TEMP
+TEMP = Path(tempfile.mkdtemp(prefix="zpli_", dir=str(TEMP_BASE)))
+atexit.register(lambda: drop_tree(TEMP))
 SRC = Path(__file__).resolve().parent / "post_letter.py"   # beside this probe: a scratch tree that is later removed (zpost, Z-545) made it NORUN
 
 FOREIGN = "\n---\n\n### [Other-Lane (Agent-Other) -> Argon] a letter nobody committed (2026-11-03 19:49)\n\nFOREIGN BODY LINE\n"
@@ -46,6 +52,17 @@ def run(cwd, *args):
 def run_bytes(cwd, *args):
     """git output as raw bytes - for anything whose encoding is the thing under test."""
     return subprocess.run(args, cwd=str(cwd), capture_output=True)
+
+
+def drop_tree(root):
+    """Remove a scratch directory. `shutil.rmtree(ignore_errors=True)` alone left every repo's read-only .git object files behind on Windows."""
+    for dirpath, dirnames, filenames in os.walk(str(root)):
+        for name in dirnames + filenames:
+            try:
+                os.chmod(os.path.join(dirpath, name), 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(str(root), ignore_errors=True)
 
 
 def scenario(name, script_text, expect_foreign_in_commit):
@@ -101,7 +118,7 @@ def scenario(name, script_text, expect_foreign_in_commit):
                   % (mine_in, foreign_in, foreign_kept, non_ascii_ok, mojibake, tree_exact))
         return name, ok, detail
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        drop_tree(root)
 
 
 def scenario_clean(name, script_text):
@@ -139,7 +156,7 @@ def scenario_clean(name, script_text):
         detail = "; ".join("%s: posted=%s tree==HEAD=%s status_clean=%s" % s for s in seen)
         return name, ok, detail
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        drop_tree(root)
 
 
 fixed = SRC.read_text(encoding="utf-8")
@@ -207,6 +224,290 @@ for name, script, is_mutant in (("fixed: two posts and a padded file leave git s
     _, ok, detail = scenario_clean(name, script)
     passed = (not ok) if is_mutant else ok
     print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", width, name, detail))
+    fails += 0 if passed else 1
+    total += 1
+
+# Z-564: two posts at the same moment must both land in HEAD. At 08:34:06 DeepSeek's `17a3cbf1` and Argon's `98694005` both read HEAD:MAILBOX.md
+# and each committed `HEAD + own letter`; the second commit did not contain the first letter, so msg-358 left the committed file and
+# sat in the working tree until `59f63f66` put it back. The window is a few git calls wide, so each scenario below widens it on purpose
+# by putting a sleep into a COPY of the poster right after the blob is built (the anchor must match once, or the scenario says so).
+if "def post_lock(" not in fixed:
+    print("RED: post_lock is missing from post_letter.py (the Z-564 lock is not in this poster)")
+    sys.exit(1)
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+LETTER_A, LETTER_B = "LETTER A BODY LINE\n", "LETTER B BODY LINE\n"
+# an unrelated tracked file and the uncommitted edit another lane has in it while a post is refused: the undo must leave it byte for byte
+# (CRLF, a lone CR, a NUL and non-ASCII on purpose: nothing may normalise it)
+NOTES_BASE = b"notes: committed\n"
+NOTES_EDIT = b"notes: an edit nobody committed\r\nsecond line\rthird \x00 \xe2\x80\x94 \xc3\xa9\n"
+SLOW_ANCHOR = '    blob_sha = blob.stdout.decode("ascii").strip()\n'
+WAIT_ANCHOR = "POST_LOCK_WAIT_S = 30.0"
+# the line right after `ours` is recorded; no mutant below edits it, so a shaped copy of a mutant still matches
+LATE_ANCHOR = "    if not ours:\n"
+
+
+def shaped(script_text, slow_s=0.0, wait_s=None, late_s=0.0, gate=False):
+    """A copy of the poster with the read-to-commit window widened and/or the lock wait shortened; the anchors must match exactly once."""
+    if slow_s:
+        if script_text.count(SLOW_ANCHOR) != 1:
+            return None
+        # the flag tells the harness the post has built its blob from HEAD and is asleep (no guessing with a timer)
+        pause = ("    [__import__('time').sleep(0.05) for _ in range(1200) if not (ROOT / 'go.flag').exists()]\n" if gate
+                 else "    __import__('time').sleep(%s)\n" % slow_s)
+        script_text = script_text.replace(SLOW_ANCHOR, SLOW_ANCHOR + "    (ROOT / 'asleep.flag').write_text('x')\n" + pause)
+    if late_s:
+        if script_text.count(LATE_ANCHOR) != 1:
+            return None
+        # the second flag: `ours` is recorded, the commit has not been judged yet
+        pause = ("    [__import__('time').sleep(0.05) for _ in range(1200) if not (ROOT / 'go2.flag').exists()]\n" if gate
+                 else "    __import__('time').sleep(%s)\n" % late_s)
+        script_text = script_text.replace(LATE_ANCHOR, "    (ROOT / 'asleep2.flag').write_text('x')\n" + pause + LATE_ANCHOR)
+    if wait_s is not None:
+        if script_text.count(WAIT_ANCHOR) != 1:
+            return None
+        script_text = script_text.replace(WAIT_ANCHOR, "POST_LOCK_WAIT_S = %s" % wait_s)
+    return script_text
+
+
+def poster_repo(script_text):
+    root = Path(tempfile.mkdtemp(prefix="z564_", dir=str(TEMP)))
+    (root / "tools" / "ops").mkdir(parents=True)
+    (root / "MAILBOX.md").write_bytes(SEED.encode("utf-8"))
+    (root / "letter_a.md").write_text(LETTER_A, encoding="utf-8")
+    (root / "notes.txt").write_bytes(NOTES_BASE)
+    (root / "letter_b.md").write_text(LETTER_B, encoding="utf-8")
+    (root / "tools" / "ops" / "post_letter.py").write_text(script_text, encoding="utf-8")
+    for cmd in (["git", "init", "-q"], ["git", "config", "user.email", "t@t"], ["git", "config", "user.name", "t"],
+                ["git", "config", "core.autocrlf", "false"],
+                ["git", "add", "MAILBOX.md", "tools/ops/post_letter.py", "notes.txt"], ["git", "commit", "-qm", "seed"]):
+        r = run(root, *cmd)
+        if r.returncode != 0:
+            raise RuntimeError("setup failed: " + r.stderr[:160])
+    return root
+
+
+def start_post(root, label, body):
+    return subprocess.Popen([sys.executable, str(root / "tools" / "ops" / "post_letter.py"), "--from", "Lane-" + label, "--to", "Argon",
+                             "--subject", "letter " + label, "--body", body], cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def finish(proc):
+    out, err = proc.communicate(timeout=120)
+    return proc.returncode, (out or b"").decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace")
+
+
+def head_text(root):
+    return run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout.decode("utf-8", "replace")
+
+
+def commits(root):
+    return int((run(root, "git", "rev-list", "--count", "HEAD").stdout or "0").strip() or 0)
+
+
+def lock_file(root):
+    return root / ".git" / "post_letter.lock"
+
+
+def case_race(script):
+    """P1: two posts started together: both exit 0, both letters in HEAD, three commits, the tree clean, no lock left."""
+    text = shaped(script, slow_s=1.5, wait_s=25.0)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        a, b = start_post(root, "A", "letter_a.md"), start_post(root, "B", "letter_b.md")
+        (rc_a, _, err_a), (rc_b, _, err_b) = finish(a), finish(b)
+        head = head_text(root)
+        clean = (run(root, "git", "status", "--porcelain", "MAILBOX.md").stdout or "").strip() == ""
+        ok = rc_a == 0 and rc_b == 0 and "LETTER A BODY LINE" in head and "LETTER B BODY LINE" in head and commits(root) == 3 and clean and not lock_file(root).exists()
+        return ok, "exits %s/%s; A in HEAD %s, B in HEAD %s; commits %d; status clean %s; lock left %s; %s" % (
+            rc_a, rc_b, "LETTER A BODY LINE" in head, "LETTER B BODY LINE" in head, commits(root), clean, lock_file(root).exists(), (err_a + err_b).strip()[:90])
+    finally:
+        drop_tree(root)
+
+
+def case_held(script):
+    """P2: a lock another post holds (fresh) makes the post refuse with exit 7, untouched mailbox, untouched HEAD, and the other post's lock stays."""
+    text = shaped(script, wait_s=2.0)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        lock_file(root).write_text("99999 0\n", encoding="ascii")
+        before = (root / "MAILBOX.md").read_bytes()
+        rc, out, err = finish(start_post(root, "A", "letter_a.md"))
+        ok = rc == 7 and "another post holds" in err and (root / "MAILBOX.md").read_bytes() == before and commits(root) == 1 and lock_file(root).exists()
+        return ok, "exit %s; refusal named %s; mailbox unchanged %s; commits %d; the other post's lock kept %s" % (
+            rc, "another post holds" in err, (root / "MAILBOX.md").read_bytes() == before, commits(root), lock_file(root).exists())
+    finally:
+        drop_tree(root)
+
+
+def case_stale(script):
+    """P3: a lock file an hour old (a poster that died) is taken over: exit 0, the letter in HEAD, no lock left."""
+    text = shaped(script, wait_s=2.0)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        lock_file(root).write_text("99999 0\n", encoding="ascii")
+        old = __import__("time").time() - 3600
+        os.utime(str(lock_file(root)), (old, old))
+        rc, out, err = finish(start_post(root, "A", "letter_a.md"))
+        ok = rc == 0 and "LETTER A BODY LINE" in head_text(root) and not lock_file(root).exists()
+        return ok, "exit %s; letter in HEAD %s; lock left %s; %s" % (rc, "LETTER A BODY LINE" in head_text(root), lock_file(root).exists(), err.strip()[:90])
+    finally:
+        drop_tree(root)
+
+
+def case_moved(script):
+    """P4: someone who is not a poster commits to the mailbox while a post is being built. The post must refuse (exit 5), HEAD must still
+    hold the hand letter, the tree must equal HEAD, an uncommitted edit to an unrelated tracked file must survive byte for byte
+    (a `reset --hard` undo would throw it away), and the next post must land."""
+    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        proc = start_post(root, "A", "letter_a.md")
+        t0 = __import__("time").time()
+        while not (root / "asleep.flag").exists() and __import__("time").time() - t0 < 60:   # the post has built its blob from the seed and is asleep
+            __import__("time").sleep(0.05)
+        hand = "\n---\n\n### [Hand -> All] a hand commit while the post is asleep (2026-11-04 08:34)\n\nHAND BODY LINE\n"
+        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes() + hand.encode("utf-8"))
+        h = run(root, "git", "commit", "-aqm", "hand")
+        (root / "notes.txt").write_bytes(NOTES_EDIT)     # another lane's uncommitted edit to a file the post never touches
+        (root / "go.flag").write_text("x")               # the harness is done: the post may go on
+        rc, out, err = finish(proc)
+        head = head_text(root)
+        notes_kept = (root / "notes.txt").read_bytes() == NOTES_EDIT and (run(root, "git", "status", "--porcelain", "notes.txt").stdout or "").strip() == "M notes.txt"
+        tree_is_head = (root / "MAILBOX.md").read_bytes() == run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout
+        refused = rc == 5 and "HEAD moved" in err
+        kept = "HAND BODY LINE" in head and "LETTER A BODY LINE" not in head and tree_is_head and commits(root) == 2 and notes_kept
+        (root / "tools" / "ops" / "post_letter.py").write_text(shaped(script, wait_s=3.0), encoding="utf-8")   # the next post is the unwidened poster
+        rc2, _, err2 = finish(start_post(root, "A2", "letter_a.md"))
+        head2 = head_text(root)
+        again = rc2 == 0 and "HAND BODY LINE" in head2 and "LETTER A BODY LINE" in head2
+        return (h.returncode == 0 and refused and kept and again), "hand commit %s; exit %s refusal named %s; hand letter kept and letter absent and tree==HEAD and the unrelated edit survived byte for byte %s (edit kept %s); next post exit %s, both in HEAD %s; %s" % (
+            h.returncode, rc, "HEAD moved" in err, kept, notes_kept, rc2, again, (err or err2).strip()[:90])
+    finally:
+        drop_tree(root)
+
+
+def wait_flag(root, name):
+    t0 = __import__("time").time()
+    while not (root / name).exists() and __import__("time").time() - t0 < 60:
+        __import__("time").sleep(0.05)
+    return (root / name).exists()
+
+
+def case_late_clean(script):
+    """P5a: our commit is clean and a hand commit lands right after it (HEAD moves after `ours` is recorded) and lacks an old header: the
+    post must exit 0 and name OUR commit, the hand commit must still be HEAD, and nothing may be undone. Judging HEAD~1 against HEAD
+    blames our post for the hand commit's loss and undoes the hand commit with it."""
+    text = shaped(script, late_s=3.0, wait_s=8.0, gate=True)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        proc = start_post(root, "A", "letter_a.md")
+        asleep = wait_flag(root, "asleep2.flag")
+        ours = (run(root, "git", "rev-parse", "HEAD").stdout or "").strip()
+        demoted = run_bytes(root, "git", "cat-file", "blob", "HEAD:MAILBOX.md").stdout.replace(b"### [Seed", b"#### [Seed", 1)
+        (root / "MAILBOX.md").write_bytes(demoted)
+        h = run(root, "git", "commit", "-aqm", "hand: lacks the seed header")
+        (root / "go2.flag").write_text("x")
+        rc, out, err = finish(proc)
+        subj = (run(root, "git", "log", "-1", "--format=%s").stdout or "").strip()
+        in_ours = "LETTER A BODY LINE" in run_bytes(root, "git", "cat-file", "blob", ours + ":MAILBOX.md").stdout.decode("utf-8", "replace")
+        head = head_text(root)
+        ok = (asleep and h.returncode == 0 and rc == 0 and "[posted]" in out and ours[:7] in out and subj.startswith("hand:") and commits(root) == 3
+              and in_ours and "#### [Seed" in head and "### [Seed" not in head.replace("#### [Seed", ""))
+        return ok, "exit %s; posted line names our commit %s; HEAD is still the hand commit %s; commits %d (3 = nothing undone); our letter in our commit %s; the hand commit's change still in HEAD %s; %s" % (
+            rc, ours[:7] in out, subj.startswith("hand:"), commits(root), in_ours, "#### [Seed" in head, err.strip()[:90])
+    finally:
+        drop_tree(root)
+
+
+def case_late_lost(script):
+    """P5b: our commit lost a letter (a hand commit landed while the post was being built) AND HEAD has moved again since `ours` was
+    recorded: the post must exit 6, name our commit, and reset nothing (the later commit stays HEAD). Undoing without asking whether
+    HEAD is still ours would take the later commit off instead."""
+    text = shaped(script, slow_s=3.0, late_s=3.0, wait_s=12.0, gate=True)
+    if text is None:
+        return False, "the anchors did not match (the script text changed)"
+    root = poster_repo(text)
+    try:
+        proc = start_post(root, "A", "letter_a.md")
+        a1 = wait_flag(root, "asleep.flag")
+        hand = "\n---\n\n### [Hand -> All] a hand commit while the post is asleep (2026-11-04 08:34)\n\nHAND BODY LINE\n"
+        (root / "MAILBOX.md").write_bytes((root / "MAILBOX.md").read_bytes() + hand.encode("utf-8"))
+        h1 = run(root, "git", "commit", "-aqm", "hand")
+        (root / "go.flag").write_text("x")
+        a2 = wait_flag(root, "asleep2.flag")
+        h2 = run(root, "git", "commit", "-q", "--allow-empty", "-m", "later: a commit after ours")
+        (root / "go2.flag").write_text("x")
+        rc, out, err = finish(proc)
+        ours = (run(root, "git", "log", "--format=%H", "--grep=^mailbox:", "-1").stdout or "").strip()
+        subj = (run(root, "git", "log", "-1", "--format=%s").stdout or "").strip()
+        head = head_text(root)
+        ok = (a1 and a2 and h1.returncode == 0 and h2.returncode == 0 and rc == 6 and bool(ours) and ours[:12] in err and subj.startswith("later:")
+              and commits(root) == 4 and "LETTER A BODY LINE" in head)
+        return ok, "exit %s (6 = refused, nothing reset); refusal names our commit %s; HEAD is still the later commit %s; commits %d (4 = nothing undone); %s" % (
+            rc, bool(ours) and ours[:12] in err, subj.startswith("later:"), commits(root), err.strip()[:110])
+    finally:
+        drop_tree(root)
+
+
+def mutate(text, old, new):
+    return text.replace(old, new, 1) if text.count(old) == 1 else None
+
+
+l_none = mutate(fixed, "        with post_lock(lock_path(ROOT)):\n", "        if True:\n")
+l_stale = mutate(fixed, "            if age > stale_s:\n", "            if False:\n")
+l_check = mutate(fixed, "    if lost:\n", "    if False:\n")
+l_hdrs = mutate(fixed, "if h not in have]", "if False]")
+l_hard = mutate(fixed, '"reset", "-q", "--soft", "HEAD~1"', '"reset", "-q", "--hard", "HEAD~1"')
+l_head = mutate(mutate(fixed, 'f"{ours}:MAILBOX.md"', '"HEAD:MAILBOX.md"') or "", 'f"{ours}^:MAILBOX.md"', '"HEAD~1:MAILBOX.md"')
+l_noours = mutate(fixed, "        if now != ours:\n", "        if False:\n")
+l_leak = mutate(fixed, "    finally:\n        try:\n            os.unlink(str(path))\n", "    finally:\n        try:\n            pass\n")
+CASES = (("P1 two posts started together land both letters", case_race), ("P2 a held lock refuses (exit 7) and is not removed", case_held),
+         ("P3 a stale lock is taken over", case_stale), ("P4 a hand commit between the read and the commit is not overwritten, an unrelated edit survives", case_moved),
+         ("P5a a clean post whose HEAD moved after it exits 0 and undoes nothing", case_late_clean),
+         ("P5b a lost letter with HEAD moved on exits 6 and resets nothing", case_late_lost))
+SCRIPTS = (("fixed", fixed, False),
+           ("MUTANT no lock (the Z-564 defect)", l_none, True),
+           ("MUTANT stale locks never taken over", l_stale, True),
+           ("MUTANT no after-commit check", l_check, True),
+           ("MUTANT the header check finds nothing", l_hdrs, True),
+           ("MUTANT the lock is never released", l_leak, True),
+           ("MUTANT undo by reset --hard (m_undo_hard)", l_hard, True),
+           ("MUTANT judge HEAD~1 against HEAD, not ours^ against ours", l_head, True),
+           ("MUTANT undo without asking whether HEAD is still ours", l_noours, True))
+jobs = []
+with ThreadPoolExecutor(max_workers=48) as pool:
+    for sname, script, is_mutant in SCRIPTS:
+        for cname, fn in CASES:
+            jobs.append((sname, is_mutant, cname, pool.submit(fn, script) if script is not None else None))
+    by_script = {}
+    for sname, is_mutant, cname, fut in jobs:
+        try:
+            ok, detail = fut.result(timeout=300) if fut is not None else (False, "the mutant text was not found in the poster")
+        except Exception as exc:                                        # noqa: BLE001 - a mutant that crashes a scenario is reported, not fatal
+            ok, detail = False, "%s: %s" % (type(exc).__name__, str(exc)[:100])
+        by_script.setdefault((sname, is_mutant), []).append((cname, ok, detail))
+for (sname, is_mutant), rows in by_script.items():
+    if is_mutant:
+        red = [c for c, ok, _ in rows if not ok]
+        passed = bool(red) and not all("was not found" in d for _, _, d in rows)
+        detail = "red on " + ", ".join(c.split()[0] for c in red) if red else "every case stayed green: this mutant is alive"
+    else:
+        passed = all(ok for _, ok, _ in rows)
+        detail = "; ".join("%s: %s" % (c.split()[0], d) for c, ok, d in rows) if not passed else "P1 to P5b hold (%s)" % "; ".join(d[:60] for _, _, d in rows[:1])
+    print("[%s] Z-564 %-70s -- %s" % ("PASS" if passed else "FAIL", sname + (": the mutant is caught" if is_mutant else ": two posts, a held lock, a stale lock, a moved HEAD, an unrelated edit, a late commit"), detail))
     fails += 0 if passed else 1
     total += 1
 
@@ -281,10 +582,29 @@ try:
             wrong = {"error": f"{type(exc).__name__}: {exc}"}
         w_results.append((f"{name}: turns W2 red", bool(seen) and wrong != EXPECTED, f"answers {wrong}" if seen else "mutant text not found"))
 finally:
-    shutil.rmtree(w_root, ignore_errors=True)
+    drop_tree(w_root)
 for name, passed, detail in w_results:
     print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", 0, name, detail))
     fails += 0 if passed else 1
     total += 1
+# Argon msg-367 (b), the way Z-547's H5 reads: this run's own scratch directory is empty when every scenario is done. T2 shows the reader
+# can go red (a planted leftover is seen), so T1 reading empty means something.
+def leftovers(directory):
+    return sorted(p.name for p in Path(directory).iterdir())
+
+
+_planted = TEMP / "planted_leftover"
+_planted.mkdir()
+_sees_planted = "planted_leftover" in leftovers(TEMP)
+_planted.rmdir()
+_left = leftovers(TEMP)
+for _name, _ok, _detail in (
+        ("T1. every scratch repository this run made is gone from its own TEMP when the probe ends", not _left,
+         "empty" if not _left else "left: " + ", ".join(_left[:6]) + (" ..." if len(_left) > 6 else "")),
+        ("T2. the leftover reader goes red on a planted leftover", _sees_planted, "a planted directory was %s" % ("seen" if _sees_planted else "NOT seen"))):
+    print("[%s] %s  -- %s" % ("PASS" if _ok else "FAIL", _name, _detail))
+    fails += 0 if _ok else 1
+    total += 1
+
 print("\n%d pass, %d fail" % (total - fails, fails))
 sys.exit(1 if fails else 0)

@@ -603,7 +603,7 @@ def check_thread_internal_names():
 
 
 CMDQ_TIMEOUT_S = 300
-POSTER_TIMEOUT_S = 120  # Z-557: probe_post_letter_isolation.py takes about 5 s and post_letter.py --self-test about a second (git on a scratch repo); 120 s is a hang
+POSTER_TIMEOUT_S = 120  # Z-557: probe_post_letter_isolation.py takes about 30 s alone and 47 s with three copies at once on a busy host (measured 2026-11-04, after the Z-564 lock and P5), post_letter.py --self-test about 3 s (git on scratch repos); 120 s is a hang
 
 
 def _check_poster_probes(root=None, timeout_s=None):
