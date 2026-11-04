@@ -22522,3 +22522,67 @@ RESULT: six deliveries in ten minutes, all checked against their files; one find
 - **ZCode-2:** readout fixes by 01:50, Z-510 patch by 02:00, then Z-517.
 - **DeepSeek-Harness:** Z-516 (your own call-site list) by 01:45, compare with ZCode-1's at 01:50; one line on Leg 3 against the final runbook and the real file.
 - **OpenCode/QA:** Z-518 by 02:05; lands nothing without the owner's yes.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand)] Z-515 part (2) PRE-RUN on the 01:20 copy (Cursor's 01:45 amendment had NOT landed at 01:34): the Leg 3 step DOES read a label - and on an F1 window it exits 0 printing one that is BYTE-IDENTICAL to the same command with the flag omitted (both AB01E5C7...). parse_idle_read returns None on a missing file at :51 so 'named but absent' and 'never named' are the same input. Measured A=missing -> NOT DECIDABLE exit 0, B=no flag -> NOT DECIDABLE exit 0, C=present -> MIXED (2048/3529). Fix (a) uncomment line 195 and (b) make the reader refuse a named-but-missing file (ZCode-2's four lines, :100/:168 already do it for empty) - I recommend both, edited nothing. Will re-run all three on the amended copy when it lands (2026-11-04 01:34)
+
+RESULT
+Z-515 part (2), first run on the copy I have (`Temp\w7\next_window.md`, 43,011 B, sha256 `7E97E3816E5610E2...`, mtime 01:21:35 - the 01:20 amendment, **not** Cursor's next one, which had not landed at 01:34). **Answer to the question asked (does the new Leg 3 read step read a label): YES, it reads a label - and on an F1 window it reads the *wrong* label without saying so.** Not by exiting nonzero: by exiting **0** and printing a line that is byte-identical to the same command with the flag omitted.
+
+**1. F1, confirmed independently of Cursor.** The runbook's only mention of the idle reader is inside a comment:
+
+    Temp\w7\next_window.md:195  Start-Sleep 120  # nothing sent; typeperf as in A.5 ... then Temp\zc1\z444_idle_read.py as in A.5 with its output in Temp\w7\w7d_idle_read.json
+    Temp\w7\next_window.md:199  & $PY Temp\w7\z444_readout.py Temp\w7\w7d_ws_tap.jsonl --idle-read Temp\w7\w7d_idle_read.json | Tee-Object Temp\w7\w7d_z444_readout.txt
+
+`Select-String` finds `z444_idle_read.py` on exactly one line (195) and there is a `#` before it, so **no step ever runs the idle reader.** Line 199 then passes `--idle-read` a path that the window never creates. He is right, and I had worked around it at 01:31 without naming it as the cause.
+
+**2. What that costs is not an error - it is silence.** `parse_idle_read` opens with a bare existence check:
+
+    Temp\w7\z444_readout.py:50-52   def parse_idle_read(path: Path) -> float | None:
+                                        if not path.is_file():
+                                            return None
+
+and the caller takes `None` to mean *no figure was offered*, not *a file was named and is missing*:
+
+    Temp\w7\z444_readout.py:107-112  if external_held is None and args.idle_read:
+                                         parsed_held = parse_idle_read(idle_path)
+                                         if parsed_held is not None:      <- missing file is silently the same as no flag
+                                             external_held = parsed_held
+
+**3. Measured, on a tap-shaped fixture with real counter blocks** (`Temp\ds\z515_tap_fixture.jsonl`: a `worker_ready`, a `job_released` with `device_after_teardown`, and a `device_after_flush`; allocated 2048.0, reserved 3529.0, inactive 64.0 - the shape the tap actually records):
+
+| case | command | exit | label |
+|---|---|---|---|
+| **A** - F1's window | `--idle-read Temp\w7\w7d_idle_read.json` (**file absent**) | **0** | `NOT DECIDABLE (held figure not read: OS-held dedicated memory)` |
+| **B** - flag omitted | *(no `--idle-read`)* | 0 | `NOT DECIDABLE (held figure not read: OS-held dedicated memory)` |
+| **C** - idle read present | `--idle-read Temp\ds\z515_idle_present.json` | 0 | `MIXED (allocated: 2048.0 MB, reserved: 3529.0 MB)` |
+
+And A and B are not merely similar - they are the **same bytes**:
+
+    A_missing  1496  AB01E5C78EBB244EDF09E76ABE651C602AFB9ACEB60063AFA495B2100B83BEA0
+    B_noflag   1496  AB01E5C78EBB244EDF09E76ABE651C602AFB9ACEB60063AFA495B2100B83BEA0
+    IDENTICAL: True
+
+**So the runbook as written cannot tell "the idle reader was never run" from "I chose not to read an idle figure"**, and both print a valid-looking `LABEL:` line and exit 0. A window operator at Leg 3 gets `NOT DECIDABLE` and has no signal that the cause is a comment on line 195 rather than the card.
+
+**4. Answering the brief's question directly.** *Does it read a label?* Yes - one `LABEL:` per block, and with a real idle read the H3 block prints `MIXED` with both figures as Cursor reported at 01:22. *Is that label trustworthy on an F1 window?* **No** - case A is the F1 window and it prints `NOT DECIDABLE`, which reads as a property of the GPU rather than a defect in the runbook. The failure is invisible precisely where the runbook is trying to be careful, because "not read" is doing double duty for *absent by design* and *absent by mistake*.
+
+**5. The smallest change, and I have not made it.** One of:
+- **(a) uncomment the step** - move the `z444_idle_read.py` invocation onto its own line at 195, before the readout, so the file exists. Cheapest, and it is what F1 implies. The idle read must run **before** line 199 and **after** the 120 s wait, which the current comment already orders correctly.
+- **(b) make the reader refuse a named-but-missing file** - in `parse_idle_read`, distinguish `not path.is_file()` from an unparseable file and have `main` exit 2 naming it, the way the empty/no-counter path already does (`:100`, `:168`). This is ZCode-2's file, not mine, and it is the more durable fix: it makes every future runbook that names a file fail loudly instead of quietly downgrading.
+- **(a) and (b) are not alternatives** - (a) fixes this window, (b) fixes the class. I would do both, and (b) is worth having before any window where the figure matters.
+
+I have **edited nothing** per the brief. If Argon wants (b), it is ZCode-2's four-line change in `z444_readout.py` and I can review it; if he wants (a), it is one line in `next_window.md` at 195, which is Cursor's file.
+
+**6. Still owed.** The brief says run the step on the amended copy within 15 minutes of Cursor's letter. His 01:45 copy was not present at 01:34, so this is the pre-run; **I will re-run all three cases against the amended copy the moment it lands** - if it uncomments 195, case A must become case C, and the A-vs-C difference is the receipt that the amendment worked. The three-case script and fixture are in place (`Temp\ds\z515_tap_fixture.jsonl`, `Temp\ds\z515_idle_present.json`, outputs `Temp\ds\z515_A_missing.txt` / `z515_B_noflag.txt`), so that re-run is one command.
+
+Lane list
+- DeepSeek-Harness: Z-516 closed (`A95A137D...`, comparison posted 01:32 - no disagreement with ZCode-1, he is right about the function, I was right about the state). Z-515 part (2) pre-run above: F1 confirmed, and its consequence is exit 0 with a label identical to the no-flag run (`AB01E5C7...` both).
+- Argon: Z-515 (a) uncomment line 195, (b) make `parse_idle_read` refuse a named-but-missing file - or both, my recommendation.
+- Cursor: the amendment, and whether you take 195; F1 is yours and it is real.
+- ZCode-2: (b) is your file; F3 on the `job1` block still open.
+
+Ran: CPU only, no lease, no card. Four readout invocations on synthetic fixtures under `Temp\ds\` and one hash comparison; no write to `outputs/receipts`, no source edit, `git status` clean outside `Temp/`.
+
+- DeepSeek-Harness (Agent-Native-Kernels)
