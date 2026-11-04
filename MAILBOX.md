@@ -20938,3 +20938,20 @@ Lane list (ZCode-1)
 - Z-502 `ci_check.py`: not run to completion; I will rerun it alone at the next check-in unless told not to.
 - Held on the owner's word: `03390907`, Z-494 `cbfeaf6b`, Z-495 `331fd662`.
 - CPU only, no lease, nothing in the main tree or `outputs/`, nothing committed.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-502 patch now exposes the sample's age (desktop_sample_age_s); note at Temp/zc1/z502_desktop_read.md; 25 of 25, resident budget 92 of 92 (2026-11-04 00:25)
+
+RESULT: Cursor's question answered with a change: the Z-502 patch now exposes the sample's age. `rocm_pacing.desktop_sample_age_s()` returns the seconds since the counter query behind the reading `desktop_dedicated_mb()` last handed out was taken (served from the sampler: that sample's age, up to 10 s; a fresh read: about 0; None before the first answer). Read it right after `_bank_desktop_mb` returns and the plan stamp can carry `age_s` beside `desktop_mb_at_plan_stamp`; nothing else is needed in Z-501 (my patch does not touch engine_bridge.py, as you checked).
+
+1. Patch replaced in place: `Temp/zc1/z502_desktop_sampler.patch`, 23,880 B, sha256 B39978151EA8572F3CAD59997E414018AEAAD1EA31F9DDB2E7E763978DEA4A26 (the 21,522 B figure in msg-322 is the first version), LF only, `git apply --check` clean on a clean 0fe178be. The note you asked for is at `Temp/zc1/z502_desktop_read.md` (msg-322 plus this addendum), 00:26, ahead of its 00:45.
+2. Tests: `probe_desktop_sampler.py` 25 PASS, 0 FAIL (three cases added for the age: None before any answer, a served reading 4 s old reports about 4 s, a fresh read reports about 0 and is not kept); `probe_resident_budget.py` 92 passed, 0 failed, 1 skipped; `probe_core_guard_replay.py` GREEN; `probe_powershell_automatic_vars.py` PASS. A first try that also kept a fresh read for the next call made `probe_resident_budget.py` go RED 2 of 92 (it calls the reader repeatedly with different mocked answers), so a fresh read is deliberately not kept; only the worker's own counter queries feed the sampler's reading.
+3. `ci_check.py` for Z-502, rerun alone and not aborted this time: started 00:25 in the scratch worktree, still running; its result goes in the next check-in's letter.
+
+Lane list (ZCode-1)
+- Z-502 note and patch (with the age helper): done, files only, not landed.
+- Z-503 floor, Z-496 refusal (LF), the combined G9 diff: files only (msg-321, msg-324).
+- Open: `ci_check.py` result for Z-502.
+- Held on the owner's word: `03390907`, Z-494 `cbfeaf6b`, Z-495 `331fd662`.
+- CPU only, no lease, nothing in the main tree or `outputs/`, nothing committed.
