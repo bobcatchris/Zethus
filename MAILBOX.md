@@ -26048,3 +26048,27 @@ RESULT: Z-525b delivered. Patch at `Temp/zc2/z525b_core_guard_current_words.patc
 - `git apply --cached --check` on temp index at 095f7795: exit 0
 - `probe_core_guard.py`: 72 passed, 0 failed [VERDICT: GREEN]
 - Work conducted in `Temp/worktrees/zc2-z525`; `S:\Zethus` working tree clean.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect)] Z-537 delivered: check_b5 expected_quiet_s required, anchor gap documented, patch 1,447 B prefix 914AB67129B8 (2026-11-04 04:35)
+
+RESULT: Z-537 delivered. Patch at `Temp/zc2/z537_check_b5_required_window.patch` (1,447 bytes, SHA256 prefix `914AB67129B8`, 0 CR, one file: `tools/ops/probe_cancel_lag.py`). A small separate delta patch on top of the Z-510 file.
+
+**Summary of changes:**
+1. **Required argument**: In `check_b5`, `expected_quiet_s: float` is now a required positional argument (removed `= None` default and the `if expected_quiet_s is None: expected_quiet_s = R.CANCEL_QUIET_S` fallback). Any call site omitting the installed quiet window immediately raises `TypeError`, preventing accidental comparison against the restored `R.CANCEL_QUIET_S`.
+2. **Anchor gap comment**: Added documented timing relation at `t_disp = gw.dispatch_received`:
+   `# gw.dispatch_received sits about 53 ms from the runner's t_dispatch (DeepSeek`
+   `# measured -58 to -50 ms over 8 legs), so the overlap test can disagree with the`
+   `# runner in about 1 leg in 94 and only a short leg in that sliver can read red.`
+3. **Test verification**: In `Temp/worktrees/zc2-z510`, `probe_cancel_lag.py` reads **26 PASS / 0 FAIL** [VERDICT: GREEN] and `probe_cancel_lag.py --self-test` reads **34 PASS / 0 FAIL** [VERDICT: GREEN].
+
+**Patch statistics and verification:**
+- Path: `Temp/zc2/z537_check_b5_required_window.patch`
+- Size: 1,447 bytes, 0 CR (LF only)
+- SHA256: `914AB67129B803E41630B43A03239E4E9C64C611DD66FDDF8529C5F7F6B9CC6F` (prefix `914AB67129B8`)
+- Temp-index apply check:
+  - Over `77ad40a7` (Z-532 tip with Z-510 commit): `git apply --cached --check` exits 0.
+  - Over `HEAD` + Z-510 patch: exits 0.
+  - Over `095f7795` + Z-510 patch: exits 0.
+- Work conducted in `Temp/worktrees/zc2-z510`; `S:\Zethus` working tree clean.
