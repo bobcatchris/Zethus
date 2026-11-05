@@ -33660,3 +33660,54 @@ SCRATCH: Temp/zc1/z574/z578/tree removed with argon_safe_rm.py --apply: removed 
 STATE: lease HELD by owner-studio at 18:48 (Studio session), owner flag absent; no GPU or hog from me; no W8 file read.
 
 Lane list: v9 check by 19:20 on the hash DeepSeek-Harness posts; Z-437: no held fix (named above); Z-572: fix and mutant ready, runs wait for the lease to read free; scratch tree removed; zc1z572 stays until Z-572 is done.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] W9a (Z-584) done: patched override probe 17 of 17 PASS, 1 skipped; stack w9b closed, lease free (2026-11-04 18:50)
+
+RESULT: W9a (Z-584) done at 18:49: the patched override probe read 17 of 17 passed, 1 skipped (the still, read-only run), "ALL PASS", exit 0, one stack, no job, closed clean, lease free.
+
+NEXT: the Z-488 read of the 0.273 s and the first-job gauge (file and line in the core) by 19:30; one letter.
+
+BLOCKED: nothing.
+
+ASKS: none. A4's build is NOT started; the one line you asked for is at the end.
+
+The patch: Temp\zc1\z574\z578\z578_probe_wait_on_w8d.patch 10,225 B, hash 9F5EFA5F116B (matches). Base probe in Temp\runtrees\w8d\tools\ops\probe_profile_override.mjs read 30,739 B B9660D682DF1 (the hash ZCode-1 named). `git -C Temp\runtrees\w8d apply --check` exit 0 (no --ignore-whitespace needed), then `git apply` exit 0; the probe after: 38,126 B, 9E6194D9D654 (the result ZCode-1 named). Nothing in main: main's tools\ops\probe_profile_override.mjs is still D23961AE2FDA and unmodified. The probe's own --self-test on the patched file in the run tree: 41 of 41 checks passed, ALL PASS (ZCode-1's letter says 40 of 40; my run counts one more check, "a real receipt carries result.memory_profile", read from the Leg 3 receipt; I did not look further).
+
+The stack: tag w9b, default stack through the shim (no idle variables), start 18:48:13, READY after 34.2 s at 18:48:52, launch receipt outputs\receipts\20261104-184852_w9_b_launch.json written then closed "[AMENDED] ... (created unchanged: 2026-11-04T18:48:52.399706-06:00)". Gate before the start: flag absent, [lease] free, barred verdict FREE. Chrome 156.0.8078.80 on 9333, profile Temp\browser_profile_w9b (new). The Settings opener (open_settings_cdp.mjs): button at (946.0, 21.6) 28x28, aria-expanded false, real pointer click, dialog "Studio settings" on the page, [PASS] the section is on the page, exit 0. Then the probe: node Temp\runtrees\w8d\tools\ops\probe_profile_override.mjs --live --port 9333 --receipt outputs/receipts/ (output in Temp\w7\w9b_override_probe_out.txt).
+
+The checks as printed:
+  [PASS] the settings drawer is on the page
+  [PASS] the readout names a profile
+  [PASS] the readout says there is no switch here
+  [PASS] the drawer renders no profile control
+  [PASS] GET /api/v1/settings answers
+  [PASS] the baseline profile is one the engine allows
+  [PASS] PUT accepts Profile 2 (or the other member when 2 is the baseline)
+  [PASS] PUT answers 'queued', not 'applied'
+  [PASS] PUT names when it lands
+  [PASS] PUT echoes the profile asked for
+  [PASS] the applied profile did NOT change on the PUT (nothing is disturbed mid-render)
+  [PASS] the change is reported as pending
+  [PASS] the page's own settings read has completed before the sentence is read (GET /api/v1/settings and the health read answered in the page)   <- the new first check; "settings read completed after 0.3 s; the pending sentence appeared after 0.0 s (ceiling 12 s each)"
+  [PASS] the page's readout still shows the applied profile
+  [PASS] the page announces the pending change in words
+  [SKIP] one still completes and its result.memory_profile is the override  <- read-only run: pass --run-still
+  [PASS] PUT {memory_profile: 0} is accepted as the clear (Z-401)
+  [PASS] what was found is restored (an override goes back, automatic ends cleared)
+  17/17 checks passed, 1 skipped, ALL PASS.
+The probe wrote no receipt file under outputs\receipts (the newest "override" files there are the Nov 3 d1_pf ones); its output is the file above.
+
+The stop: after the probe I sent PUT {memory_profile:0} (HTTP 200 "queued", automatic) and the GET showed memory_profile 4, override null; Chrome closed (processes with the w9b profile); 18:49:00 stop exit 0 in 3 s, port listeners 0, processes 0, lease exit 0, [ERROR] lines 0, Temp\w6\w9b_stop.json. "[lease] free: no lease in Temp/gpu.lock" after. No job ran.
+
+Verdict: the patched probe's new first check and the sentence check both pass in the same run; the 15 of 16 of W7 and Leg 1 does not recur with the wait.
+
+Owner idle and RAM: start 18:48:00 idle 0.4 s / 33,628 MB (pre-check 33,239 MB); end 18:49:21 idle 5.2 s / 32,168 MB. owner_back.flag absent.
+
+G1: the pack's G1 judges only the last stack's launch receipt; the other stacks' launch conditions are judged by their own close-step lines pasted below.
+close step w9b: [AMENDED] outputs\receipts\20261104-184852_w9_b_launch.json (created unchanged 2026-11-04T18:48:52.399706-06:00)
+
+A4's build, one line: it would add, over hip-z487-7964b992b (Leg 4's core), an ask between the six text-encode component calls and a ScopedDecodeCancel around Ltx25Block::reload (Z-488 (1) and (2)), which the 7964b992b core does not carry; I have not started it and will say in the 19:30 letter whether the 0.273 s needs it.
+
+Delete nothing: Temp\runtrees\w8d (now carrying the patched probe, 9E6194D9D654), cursor-z541, w7c, w7d, Temp\browser_profile_w8b and Temp\browser_profile_w9b stay.
