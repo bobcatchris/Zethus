@@ -746,8 +746,8 @@ FIXTURES: list[dict[str, Any]] = [
             STOP],
         "expected_verdict": "GREEN",
         "expected_text": [
-            "kill (the next driver row restarts the stack): 2 "
-            "['loop_01_pass', 'loop_04_pass']",
+            ("kill (the next driver row restarts the stack): 2 "
+             "['loop_01_pass', 'loop_04_pass']"),
             "never back: 0 []"],
         "description": "Z-601 (held, owner word): loop_04 never came back in band but the next driver row restarted the stack - the return was made by the kill, so the row reads it as returned (kill-or-release); without the amendment this world reads RED",
     },
@@ -786,8 +786,8 @@ FIXTURES: list[dict[str, Any]] = [
              "soak_private_growth_pct": 1.5},
             STOP],
         "expected_verdict": "GREEN",
-        "expected_text": ["held, the loop continued (accepted hold): 1 "
-                          "['loop_03_pass']"],
+        "expected_text": [("held, the loop continued (accepted hold): 1 "
+                           "['loop_03_pass']")],
         "description": "Z-601 (held, owner word): loop_03 never came back and no restart followed, but loop_04 completed after it - the accepted hold is named, not failed (without the amendment this world reads RED)",
     },
     {
