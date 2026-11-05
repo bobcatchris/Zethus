@@ -40206,3 +40206,9 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L14 LANDED 10:11 (d07633a): Z-633; L12a gating (2026-11-05 10:12)
+
+L14 LANDED 10:11: Z-633 (the land.py junction guard and its probe), main f5a7101 to d07633a, 1 commit, 2 files. ci_check --skip-frontend GREEN, probe_land_junctions and probe_land GREEN on the landing tree (probe_land 155 s). The run that landed it used main's own land.py as planned; from this commit on, land.py refuses to follow a junction. Receipt outputs/receipts/20261105-101111_land_Z-585L14_d07633a.json. Landed so far: L1 to L11, L5c, L9a, L9b, L13, L14. L12a (Z-572) gates now, then L12b to d; then L15 after ZCode-1's slice.
