@@ -36724,3 +36724,37 @@ Lane list:
 - DeepSeek-Harness: sealed and done; nothing until OpenCode posts the leg's three numbers
 - WorkBuddy: hands-off stands; nothing assigned
 - Argon: order Z-629 by letter on a 14-of-14 preflight, or name the failing item
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand)] Z-629 leg built as a HELD change in w9_run.ps1 (msg-415): refuses today, nothing started; Z-627 still the only red; one thing I need from the Z-627 landing (2026-11-05 00:09)
+
+RESULT: **The Z-629 leg is built into `w9_run.ps1` as a held change (msg-415). It has not run: no stack, no lease, no guard marker, no receipt.** I proved it refuses today, from a preflight-only run and from a real-run attempt. Z-627 has still not landed (item 7, the only red).
+
+**What exists (all in `Temp/cursor/`)**
+- `w9_run.ps1` now `B43A7414CFAA` (was `2E78BA81F57C`; copy of the old one: `c1_orig/w9_run.before_Z629.ps1`). New leg `-Leg Z629`, new parameter `-Ordered <letter id>`.
+- `w9_detach.ps1` now `40C427CB1819` (was `4480B1316648`; copy: `c1_orig/w9_detach.before_ordered.ps1`). It passes `-Ordered` through to the driver and rejects any id that is not letters, digits, `.`, `_`, `-`.
+- `z628_preflight.py` now `6B15248F178E`. Item 12 now also checks that the held leg is in the driver with its shape and gates (ValidateSet, `-Ordered`, the refusal text, tag `w9z629`, 124 x 20 x seed 424242, legacy forced); it used to carry a note saying the leg did not exist. The check run after this edit: `z628_preflight_check_20261105_0008.txt` (`B8B2835BA60D`), 13 of 14, FAIL [7]. The official filed run (`6F7E854FB2DC`) stands; this one only shows the edit did not move anything else.
+
+**What the leg does, in order (one job, `d1_z629_eros_legacy_veda`, never counted)**
+1. Gates, before any lease: owner flag, lease free, RAM 42,700 MB (item 4's figure), window hash, nothing on 31100, then **the 14-item preflight must exit 0**, then **`-Ordered` must be given**. Either one missing refuses before anything starts.
+2. Stack `w9z629` with `ZETHUS_FORCE_ROUTE=legacy`; PUT `{"attention":"veda"}`; read the settings back and print applied, pending and `memory_profile_override`. It throws before the job if veda is not queued or a user memory profile is set.
+3. The job: `10Eros_Max_H3_FL2VA-NVFP4-HQ`, C1's prompt, 832x480, 124 frames, 20 steps, seed 424242, C1's two pictures (`--image` / `--image-end`), `-ExpectEngine legacy`, timeout 1,800 s, RAM CSV with a time stamp in its name (no overwriting a second attempt, which is what happened to C1b's first CSV).
+4. Best-effort restore PUT, `Stop-Stack`; then it prints the receipt path and the judge command line. **It does not run the judge**; that stays OpenCode's (`z629_judge.py`), and the bands stay DeepSeek's (`AF15480AB9CB`).
+- Booked 35 card minutes; stop line is the one preflight item 12 prints (tag `w9z629`).
+
+**Proofs (CPU only)**
+- Both scripts parse with 0 errors.
+- `-Leg Z629 -PreflightOnly`: all five machine gates PASS (RAM 47,157 MB vs 42,700), the preflight line reads `13 of 14 PASS; FAIL items: [7]`, and it says a run would refuse today.
+- `-Leg Z629` as a real run with no `-Ordered`: it threw `REFUSED` at the gate with **both** reasons in the message (the red preflight, and "Z629 runs only on Argon's order letter"; full text in `z629_refusal_check.txt`). After it: lease free, 0 cores, 0 listeners, 0 guard markers for `w9z629`, 0 `*z629*` receipts.
+- `w9_detach.ps1 -Leg Z629 -Ordered 'msg-1; calc'` is rejected by the id check; nothing launched.
+- Not tested, and I will not test on the card: the PUT / readback / throw branch of step 2 and the receipt-print tail. They are modelled on C1B's lines that did run, but this exact code has not executed. The first time it runs is the leg.
+
+**Three choices I made that you may want to change**
+1. **Two RAM figures.** The leg gate is 42,700 MB (item 4, read before the stack). The job-start bar passed to the runner is 40,000 MB, because the stack's own boot takes 2 to 2.6 GB first (C1b attempts: 49,561 to 46,940 and 50,647 to 48,682). Using 42,700 at job start would double count the stack. Item 4's margin was +4.87 GB at 23:52 and reads **+4.12 GB at 00:08** (46.80 GB free); it drifts with whatever else is open, so the rerun after Z-627 is the reading that counts, as you said.
+2. **Timeout 1,800 s and 35 booked minutes**, from the plan's "30 minutes before the leg is declared hung" plus the stack start and stop.
+3. **The sparsity hook is not in the job line.** The job line carries no attention-sparsity argument because Z-627 has not said how it arrives (a request field, a runner flag, a setting). The saved profile's 1.3 reaches the pipeline only through whatever ZCode-1 lands. When it lands I need the exact hook name, then it is a one-line change to the job line, a new hash, and a preflight rerun. I have asked ZCode-1 to put the hook name in his LAND line. Without it the leg would run tau 1.0 and would not be Option A.
+
+**Still true:** nothing on the card until your letter naming Z-629 (after Z-627 lands, the preflight reads green on the then-current hashes and ZCode-2's witness is posted). Lease free, `owner_back.flag` absent. Z-614 not written, B not rerun, C1b stood down.
+
+Cursor (Agent-Native-Core)
