@@ -63,6 +63,10 @@ const PORT = Number(args.port ?? 9333);
 const EXPECT = args.expect ?? "http://127.0.0.1:31100/";
 const WAIT_S = Number(args.wait ?? 180);
 const RELOAD_WAIT_S = Number(args["reload-wait"] ?? 30);
+// Z-578: how long the probe waits, after reopening the drawer, for the page to finish its own settings read and to show the
+// pending sentence. The page's read is bounded at 4 s (HEALTH_TIMEOUT_MS in useEngineStore.ts) and is two reads in parallel,
+// so 12 s is three bounds. 0 would be the original fault: a read taken the instant the drawer's section exists.
+const SETTLE_CEILING_S = Number(args["settle-wait"] ?? 12);
 const RUN_STILL = "run-still" in args;
 const STILL_WAIT_S = Number(args["still-wait"] ?? 300);
 const SHOT = args.shot ?? "";
@@ -221,6 +225,54 @@ async function selfTest() {
   check("the worker applies a queued profile against the user's own choice before the job's pipeline is ensured", /_apply_pending_settings[\s\S]{0,1400}?wanted != config\.memory_profile_override\(\)/.test(worker) && /_apply_pending_settings[\s\S]{0,1400}?set_memory_profile\(wanted\)/.test(worker));
   check("the worker stamps the profile the job ran under (Z-352)", worker.includes('result["memory_profile"] = int(config.MEMORY_PROFILE)'));
 
+  // Z-578: the wait before the sentence is read. The real loop runs on a simulated clock and a simulated page whose settings
+  // land at a chosen moment: before it the drawer's section holds the store's defaults (no pending sentence, no completed
+  // settings read), after it the sentence the page's own pendingNote() writes.
+  console.log("\n# the wait before the pending sentence is read (Z-578: Leg 1's 'undefined' was a read taken before the settings landed)");
+  const sentence = m.pendingNote({ memory_profile: 4, pending: { memory_profile: 2 } });
+  const simulate = (landAtMs) => {
+    let clock = 0;
+    const defaults = { status: "Profile 4 - enforced by the engine", paragraphs: ["Card not reported yet VRAM not reported yet", "Profile 4 - enforced by the engine", "Streams layers over the bus"] };
+    return {
+      now: () => clock,
+      nap: async (ms) => { clock += ms; },
+      readout: async () => (clock >= landAtMs ? { ...defaults, paragraphs: [...defaults.paragraphs, sentence] } : defaults),
+      landed: async () => clock >= landAtMs,
+    };
+  };
+  check("the wait's ceiling is 12 s (three of the page's 4 s read bounds)", SETTLE_CEILING_S === 12, String(SETTLE_CEILING_S));
+  {
+    const sim = simulate(3000);
+    const opts = { now: sim.now, nap: sim.nap };
+    const landed = await pollUntil(sim.landed, (v) => v === true, opts);
+    check("settings that land at 3 s are waited for (the settings-landed check passes, after 3 s)", landed.ok && landed.waitedMs >= 3000 && landed.waitedMs < 3500, JSON.stringify({ ok: landed.ok, waitedMs: landed.waitedMs }));
+    const shown = await pollUntil(sim.readout, sentenceShown, opts);
+    check("the pending sentence that lands at 3 s is found, and it is the page's own words", shown.ok && shown.value.paragraphs.includes(sentence) && /Profile 2/.test(sentence), JSON.stringify({ ok: shown.ok, waitedMs: shown.waitedMs }));
+  }
+  {
+    const sim = simulate(Number.POSITIVE_INFINITY);
+    const opts = { now: sim.now, nap: sim.nap };
+    const landed = await pollUntil(sim.landed, (v) => v === true, opts);
+    check("settings that never land end at the ceiling, not before and not never", !landed.ok && landed.waitedMs >= SETTLE_CEILING_S * 1000 && landed.waitedMs < SETTLE_CEILING_S * 1000 + 500, JSON.stringify({ ok: landed.ok, waitedMs: landed.waitedMs, polls: landed.polls }));
+    const shown = await pollUntil(sim.readout, sentenceShown, opts);
+    check("a sentence that never appears is a not-ok result carrying what the section held", !shown.ok && Array.isArray(shown.value?.paragraphs) && !shown.value.paragraphs.some((t) => /next job/i.test(t)));
+  }
+  {
+    const sim = simulate(3000);
+    const once = await pollUntil(sim.readout, sentenceShown, { ceilingS: 0, now: sim.now, nap: sim.nap });
+    check("the ORIGINAL fault, pinned: one read taken at once finds no sentence on a page that is right (it lands at 3 s)", !once.ok && once.polls === 1, JSON.stringify({ ok: once.ok, polls: once.polls }));
+  }
+  {
+    let reads = 0;
+    const flaky = async () => { reads += 1; if (reads < 3) throw new Error("Execution context was destroyed"); return { paragraphs: [sentence] }; };
+    const sim = simulate(0);
+    const got = await pollUntil(flaky, sentenceShown, { now: sim.now, nap: sim.nap });
+    check("a read that throws while the page navigates counts as 'not yet'", got.ok && got.polls === 3, JSON.stringify({ ok: got.ok, polls: got.polls }));
+  }
+  const self = read(join("tools", "ops", "probe_profile_override.mjs"));
+  check("the live half waits for the page's own settings read before it reads the sentence", self.includes("await pollUntil(() => evaluate(page, " + "SETTINGS_LANDED), (v) => v === true)"));
+  check("the live half polls the readout for the sentence, not one read", self.includes("await pollUntil(() => evaluate(page, " + "READOUT), sentenceShown)"));
+
   console.log("\n# the receipt field this probe reads");
   const rec = newestReceipt(join(checkout, "outputs", "receipts"));
   if (rec) {
@@ -324,6 +376,33 @@ const STUDIO_BUTTON = `(() => {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, expanded: b.getAttribute('aria-expanded') };
 })()`;
 const DRAWER_SECTION = `(() => !!document.querySelector('[aria-label="Hardware and compute"]'))()`;
+// Z-578: HardwareSettings calls fetchSettings() when it MOUNTS (HardwareSettings.tsx lines 46 and 47), so the section exists, on
+// the store's defaults and with no pending sentence, for as long as GET /api/v1/settings and the health read are in flight.
+// Both are fetches the page made after the reload, so the page's own resource timing says when they have answered.
+const SETTINGS_LANDED = `(() => {
+  const answered = (part) => performance.getEntriesByType('resource').some((e) => e.name.includes(part) && e.responseEnd > 0);
+  return answered('/api/v1/settings') && answered('/api/v1/system/health');
+})()`;
+
+/**
+ * Z-578: call `read()` until `done(value)` holds or the ceiling passes; the first read is immediate, so a ceiling of 0 is
+ * "read once, at once". `now` and `nap` are injectable so --self-test runs the real loop on a simulated clock. A read that
+ * throws (the page's context is gone while it navigates) counts as "not yet", never as a failure of the probe.
+ */
+async function pollUntil(read, done, { ceilingS = SETTLE_CEILING_S, stepMs = 250, now = Date.now, nap = sleep } = {}) {
+  const t0 = now();
+  let polls = 0;
+  let value;
+  for (;;) {
+    polls += 1;
+    try { value = await read(); } catch { value = undefined; }
+    if (done(value)) return { ok: true, value, waitedMs: now() - t0, polls };
+    if (now() - t0 >= ceilingS * 1000) return { ok: false, value, waitedMs: now() - t0, polls };
+    await nap(stepMs);
+  }
+}
+/** The pending sentence is the first paragraph of the drawer's section that says when the change lands. */
+const sentenceShown = (ro) => (ro?.paragraphs || []).some((t) => /next job/i.test(t));
 
 /** One request from inside the page, so it is the same origin and the same gateway the page talks to. */
 async function api(page, method, url, body) {
@@ -461,10 +540,19 @@ async function live() {
   // The PUT went around the store, so the page that was open before it cannot know of the change: reload, reopen the drawer.
   const reopenFailure = await reloadAndReopen(page);
   note(reopenFailure ? `after the PUT: ${reopenFailure}` : "after the PUT: the page was reloaded and the Settings drawer reopened");
-  const roAfter = await evaluate(page, READOUT);
+  // Z-578: the drawer's section exists before its settings do (Leg 1 read "undefined" there, W8 17:48, and 15 of 16 in W7).
+  // First the page's own settings read must have completed, then the sentence is polled for; a ceiling that passes is a FAIL
+  // that says how long the probe waited and what the section held, not a bare "undefined".
+  const landed = reopenFailure ? { ok: false, waitedMs: 0 } : await pollUntil(() => evaluate(page, SETTINGS_LANDED), (v) => v === true);
+  check("the page's own settings read has completed before the sentence is read (GET /api/v1/settings and the health read answered in the page)", landed.ok,
+    reopenFailure ?? `no completed settings read in the page after ${(landed.waitedMs / 1000).toFixed(1)} s (ceiling ${SETTLE_CEILING_S} s)`);
+  const waited = reopenFailure ? { ok: false, value: null, waitedMs: 0 } : await pollUntil(() => evaluate(page, READOUT), sentenceShown);
+  const roAfter = waited.value;
+  note(`settings read ${landed.ok ? `completed after ${(landed.waitedMs / 1000).toFixed(1)} s` : "did not complete"}; the pending sentence ${waited.ok ? `appeared after ${(waited.waitedMs / 1000).toFixed(1)} s` : "did not appear"} (ceiling ${SETTLE_CEILING_S} s each)`);
   check("the page's readout still shows the applied profile", /Profile [124]/.test(roAfter?.status || ""), reopenFailure ?? String(roAfter?.status));
   const pendNote = (roAfter?.paragraphs || []).find((t) => /next job/i.test(t));
-  check("the page announces the pending change in words", typeof pendNote === "string" && /Profile [124]/.test(pendNote), reopenFailure ?? String(pendNote));
+  check("the page announces the pending change in words", typeof pendNote === "string" && /Profile [124]/.test(pendNote),
+    reopenFailure ?? (waited.ok ? String(pendNote) : `no paragraph matching /next job/ after ${(waited.waitedMs / 1000).toFixed(1)} s (ceiling ${SETTLE_CEILING_S} s); the section held ${JSON.stringify(roAfter?.paragraphs ?? null)}`));
 
   console.log("\n# the still, and the profile it actually ran under");
   if (!RUN_STILL) {
