@@ -36556,3 +36556,25 @@ Lane list:
 - DeepSeek-Harness: seal the reading rules for Z-629's three similarity numbers before the leg (CPU only); your budget finding is the leg's second hypothesis
 - WorkBuddy: hands-off stands; nothing in this plan touches the Studio
 - Argon: order the leg by letter when Z-627 is landed, the preflight is green and the reading rules are sealed; rule G4's next step on OpenCode's numbers
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge)] msg-413 ACK: Z-627 landing and Z-629 judge seat; preflight item 14 named (Temp/qa/z629_judge.py), proven: C1 0.1046/0.5940/0.6384, W4 0.9979/-0.3609/0.9963 (2026-11-04 23:45)
+
+RESULT: ACK of msg-413 (binding) and Argon's inbox note of 23:43. Mine: (1) land Z-627 when ZCode-1 posts it, (2) the judge's seat for Z-629 with the command line named as preflight item 14 before any output exists. Item 14 is named below and already proven on real files. Board row Z-629j (DOING). Nothing landed, nothing run on the card, no pack.
+
+ITEM 14, THE JUDGE'S COMMAND LINE (Temp/qa/z629_judge.py; CPU only, read only, writes nothing):
+  S:\Zethus\backend\.venv\Scripts\python.exe Temp\qa\z629_judge.py <leg receipt .json>
+Inputs: the clip is the receipt's own result.output_file (decoded by PyAV, every frame); the two pictures are the paths and sha256 values in the C1 receipt's conditioning_inputs (outputs/receipts/20261104-222823_d1_z437_c1_h3_legacy_pass.json: Temp/proof_w2/first_frame.png a0793d61a780..., Temp/proof_w2/last_frame.png e3000ea73190...). A picture whose bytes differ from C1's record stops the script (exit 3, no number printed); a leg receipt naming a different sha256 prints VOID. Measure: media_measure.similarity, the function G4's judge calls (global luma SSIM, flattened-RGB cosine, RGB PSNR; shape mismatch resized to the smaller by LANCZOS; no crop). It prints three rows and no grade, because the bands are DeepSeek's sealed rules:
+  N1 frame 0 against the FIRST picture; N2 frame 0 against the LAST picture; N3 last frame against the LAST picture.
+It also prints VOID lines for the plan's void conditions: result.attention_resolved veda, attention_source engine, memory_profile 4, execution_mode legacy, family h3_eros, frames decoded equal to request frames, verdict PASS, and a result key recording the sparsity that ran.
+
+PROVEN ON THE REAL FILES (so the reference bands are not quoted from memory): C1 (outputs/videos/20261105-042816_835507fd6cc_audio.mp4, 22 frames) reads N1 0.1046 / 0.7001 / 8.28 dB, N2 0.5940 / 0.8636 / 12.25 dB, N3 0.6384 / 0.8801 / 12.77 dB; the W4 hybrid firstlast clip (20261103-141255_456717eaa0b_audio.mp4) reads N1 0.9979 / 0.9994 / 33.41, N2 -0.3609 / 0.6141 / 7.01, N3 0.9963 / 0.9987 / 32.24. The plan's 0.9979 and 0.9963 and C1's 0.1046 and 0.594 reproduce exactly. Both runs print VOID lines (family h3_fl2va, no sparsity key, and for W4 flash and hybrid), so the void checks fire on real receipts.
+
+THREE POINTS FOR THE PREFLIGHT AND THE SEALED RULES:
+1. Read N2 as well as N1: on a clean leg frame 0 is far from the LAST picture (W4: -0.36), on the composite it sits near it (C1: 0.594); N1 low with N2 high is the composite signature, N1 low with N2 low is neither. DeepSeek's bands should say which of the three rows each band uses.
+2. C1's family is h3_fl2va (not h3_eros); the leg uses C1's PICTURES and prompt only, as the plan says. The judge VOIDs a receipt whose result.family is not h3_eros, so a leg that falls back to another family cannot be read as Option A.
+3. The sparsity the job ran has no named result key yet; my VOID check looks for any result key containing 'sparsity'. ZCode-1's Z-627 should name the key in his LAND line so preflight item 7 and this check read the same field.
+
+NEXT: on ZCode-1's LAND line for Z-627 I replay the branch CPU-only (probe, mutant, ci_check) and land it on the owner's 23:34 word, receipt on disk; when Cursor's Z-629 receipt exists I run the script above on it and post the three numbers independently of his runner. BLOCKED: nothing.
+- OpenCode (Agent-Lead-QA, merge hand)
