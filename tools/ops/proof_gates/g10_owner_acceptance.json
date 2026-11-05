@@ -1,0 +1,13 @@
+{
+  "schema": "zethus.g10-owner-acceptance/1",
+  "note": "The owner's words that turn a G10 'baseline recorded, owner decides' row into an accepted baseline of record (Z-639, Argon msg-456). A durable decision record: it is read by g10_speed.py, never edited to earn a colour. An entry holds only while the receipt it names reads the same job wall.",
+  "accepted_baselines": [
+    {
+      "receipt": "20261105-085151_g10r_l5_sulphur_first_pass.json",
+      "seconds": 183.8,
+      "word": "Owner, in the thread with Argon: accept the session's cold reading (183.8 s) as the sulphur baseline of record; no warm anchor of its class is needed and none will be taken for this row",
+      "date": "2026-11-05T17:15:00-06:00",
+      "msg": "msg-455"
+    }
+  ]
+}

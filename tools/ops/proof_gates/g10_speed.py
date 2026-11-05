@@ -53,6 +53,49 @@ PRIORITY = "P1"
 AB_PAIR_SCHEMA = "zethus.ab-pair/1"
 LOWEST_OF_CLEAN = ("ltx25_uncensored",)          # B8 item 2: the bound is the lower of the clean measurements
 
+# Z-639 (Argon msg-456): the owner's acceptance of a recorded baseline. A leg with no anchor of its served shape and class is "baseline
+# recorded, owner decides", NO RECEIPT, never a pass (Z-483). The owner's word is the only thing that turns such a row into an accepted
+# baseline, and a word is a durable decision record, so it lives in a TRACKED file beside this judge, not in a session file:
+#   tools/ops/proof_gates/g10_owner_acceptance.json  {"schema": "zethus.g10-owner-acceptance/1", "accepted_baselines": [
+#       {"receipt": <file name>, "seconds": <job wall from job_started, 0.1 s>, "word": <the owner's word>, "date": <when>, "msg": <letter>}]}
+# A row changes reading only when an entry names ITS receipt file, carries a word, a date and a letter, and (when it names seconds) the
+# receipt's job wall still reads those seconds to 0.1 s; anything else keeps the row NO RECEIPT. A receipt-shaped item named
+# g10_owner_acceptance.json wins over the file (fixtures), the way freeze.json does.
+ACCEPTANCE_FILE = "g10_owner_acceptance.json"
+ACCEPTANCE_SCHEMA = "zethus.g10-owner-acceptance/1"
+
+
+def _acceptance_entries(ctx) -> list[dict]:
+    import json as _json
+    from pathlib import Path as _Path
+    data = None
+    for r in ctx.receipts:
+        if r.filename == ACCEPTANCE_FILE and isinstance(r.data, dict):
+            data = r.data
+            break
+    if data is None:
+        try:
+            data = _json.loads((_Path(__file__).resolve().parent / ACCEPTANCE_FILE).read_text(encoding="utf-8"))
+        except Exception:
+            return []
+    if not isinstance(data, dict) or data.get("schema") != ACCEPTANCE_SCHEMA or not isinstance(data.get("accepted_baselines"), list):
+        return []
+    return [e for e in data["accepted_baselines"] if isinstance(e, dict)]
+
+
+def _accepted(ctx, filename: str, job_wall_s: float):
+    """The acceptance entry that holds for this receipt file, or None."""
+    for e in _acceptance_entries(ctx):
+        if e.get("receipt") != filename:
+            continue
+        if not all(isinstance(e.get(k), str) and e.get(k).strip() for k in ("word", "date", "msg")):
+            continue
+        secs = e.get("seconds")
+        if secs is not None and (not isinstance(secs, (int, float)) or isinstance(secs, bool) or round(float(secs), 1) != round(float(job_wall_s), 1)):
+            continue
+        return e
+    return None
+
 
 def _mode(d: dict) -> str:
     return str(rget(d, "result.execution_mode") or d.get("execution_mode") or "unknown")
@@ -151,6 +194,7 @@ def judge(ctx):
     # --- receipt anchors -------------------------------------------------------------------------------------------
     unreadable: list[str] = []
     baselines_recorded: list[tuple] = []
+    baselines_accepted: list[tuple] = []
     for r in sorted(pool, key=lambda x: x.timestamp):
         if r.filename in covered:
             continue
@@ -186,6 +230,17 @@ def judge(ctx):
             if BASELINE_ALL_FIRSTS or (s_curr and s_curr.rsplit('x', 1)[0] != str((d.get('request') or {}).get('resolution'))):
                 shape_desc = f"served shape {s_curr}" if s_curr else f"shape {req_shape}"
                 why = f"no earlier receipt of {shape_desc}" if not earlier else f"the {len(earlier)} earlier receipt(s) of {shape_desc} are all of the other class"
+                acc = _accepted(ctx, r.filename, w)
+                if acc is not None:
+                    # Z-639: the owner accepted this reading as the baseline of record. Still no ratio against anything: the row says what was read
+                    # and quotes the record, so the acceptance is visible in the table and can be checked against the file.
+                    quote = f"{acc['word'].strip()} ({acc['msg'].strip()}, {acc['date'].strip()})"
+                    criteria.append(crit(f"{label}: job wall", f"an earlier receipt of {shape_desc}, route, conditioning{' and warmth class' if klass else ''} to hold it to a ratio, or the owner's acceptance of the recorded baseline",
+                                         f"baseline accepted by the owner: {w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); requested {req_shape}, served {s_curr or 'not reported'}; {cls_txt}",
+                                         True, r.filename, detail=f"accepted baseline of record, not a ratio: {quote}"))
+                    baselines_accepted.append((fam, mode, req_shape, s_curr or "n/a", w, of.strip() or "n/a", r.filename, quote))
+                    table.append(_line(fam, shape, mode, _wall_cell(d), "n/a" if step is None else f"{step:.2f} s", f"baseline accepted{of}", "n/a", cls_txt))
+                    continue
                 criteria.append(crit(f"{label}: job wall", f"an earlier receipt of {shape_desc}, route, conditioning{' and warmth class' if klass else ''} to hold it to a ratio",
                                      f"baseline recorded, owner decides: {w:.1f} s from job_started, end-to-end {wall_s(d):.1f} s ({why}); requested {req_shape}, served {s_curr or 'not reported'}; {cls_txt}",
                                      None, r.filename, detail="baseline recorded, owner decides; this leg is not a pass"))
@@ -292,6 +347,10 @@ def judge(ctx):
         head += "\nBASELINES RECORDED, OWNER DECIDES (no anchor of the served shape; none of these is a pass):"
         for fam_, mode_, req_, srv_, w_, cls_, fn_ in baselines_recorded:
             head += f"\n  {fam_} {mode_} requested {req_} served {srv_} {cls_}: {w_:.1f} s job wall ({fn_})"
+    if baselines_accepted:
+        head += "\nBASELINES ACCEPTED BY THE OWNER (recorded as the baseline of record, tracked in g10_owner_acceptance.json; no ratio is read against them):"
+        for fam_, mode_, req_, srv_, w_, cls_, fn_, quote_ in baselines_accepted:
+            head += f"\n  {fam_} {mode_} requested {req_} served {srv_} {cls_}: {w_:.1f} s job wall ({fn_}); {quote_}"
     if table:
         head += "\n" + _line("family", "shape", "route", "wall", "per-step", "anchor", "ratio", "class (first denoise step)") + "\n" + "\n".join(table)
     return result(GATE, NAME, PRIORITY, criteria or [missing("G10", "receipts", "no counted PASS receipt to put in the table")], head)
@@ -504,6 +563,44 @@ def _build():
                                    stamp="2026-11-03T10:42:16Z", name="20261103-104216_unc_second_pass.json", clips=c,
                                    result__width=832, result__height=512)
 
+    _LATE_512 = "20261103-104216_unc_second_pass.json"
+
+    def _acceptance(entries, schema=ACCEPTANCE_SCHEMA):
+        return {"filename": ACCEPTANCE_FILE, "created": "2026-11-03T11:00:00Z", "schema": schema, "accepted_baselines": entries}
+
+    def _entry(**over):
+        e = {"receipt": _LATE_512, "seconds": 96.0, "word": "owner: accept this reading as the baseline of record", "date": "2026-11-03T11:00:00-06:00", "msg": "msg-455"}
+        e.update(over)
+        return {k: v for k, v in e.items() if v is not None}
+
+    def z639_accepted(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry()])
+
+    def z639_accepted_no_seconds(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry(seconds=None)])
+
+    def z639_other_receipt(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry(receipt="20261103-093302_unc_first_pass.json")])
+
+    def z639_wrong_seconds(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry(seconds=50.0)])
+
+    def z639_no_word(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry(word="  ")])
+
+    def z639_no_msg(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry(msg=None)])
+
+    def z639_wrong_schema(rc, c):
+        z483_served_shape_differs(rc, c)
+        rc["acc"] = _acceptance([_entry()], schema="zethus.g10-owner-acceptance/0")
+
     def failed(rc, c):
         d = rc["h3"]["data"]
         d["outcome"], d["verdict"], d["error"] = "job_failed", "FAIL", "x"
@@ -579,6 +676,25 @@ def _build():
         base(name="no_receipt_served_shape_differs_baseline_recorded", receipts=_world(clips, z483_served_shape_differs),
              expected_verdict="NO RECEIPT", expected_text=["baseline recorded, owner decides: ", "BASELINES RECORDED, OWNER DECIDES"],
              description="Z-483: 832x480 request served 832x512 at 95.98 s is not held against earlier 72.27 s served at 832x480; baseline recorded for the owner, NO RECEIPT, never a pass"),
+        base(name="green_z639_owner_accepted_baseline_reads_accepted_and_quotes_the_record", receipts=_world(clips, z639_accepted), expected_verdict="GREEN",
+             expected_text=["baseline accepted by the owner: ", "BASELINES ACCEPTED BY THE OWNER", "owner: accept this reading as the baseline of record (msg-455, 2026-11-03T11:00:00-06:00)"],
+             forbidden_text=["baseline recorded, owner decides: ", "BASELINES RECORDED, OWNER DECIDES"],
+             description="Z-639: the Z-483 world (832x480 request served 832x512 at 95.98 s) with the owner's acceptance naming that receipt and its 96.0 s: the row reads an accepted baseline whose detail quotes the word, the letter and the date; the world is otherwise unchanged and reads GREEN"),
+        base(name="green_z639_acceptance_without_seconds_holds_by_receipt_name", receipts=_world(clips, z639_accepted_no_seconds), expected_verdict="GREEN",
+             expected_text=["baseline accepted by the owner: "],
+             description="Z-639: seconds is optional; an entry naming the receipt file with a word, a date and a letter is enough"),
+        base(name="no_receipt_z639_acceptance_names_another_receipt", receipts=_world(clips, z639_other_receipt), expected_verdict="NO RECEIPT",
+             expected_text=["baseline recorded, owner decides: "], forbidden_text=["baseline accepted by the owner"],
+             description="Z-639: the record names the earlier 832x480 receipt, not the 832x512 leg: the leg stays a baseline for the owner to decide"),
+        base(name="no_receipt_z639_acceptance_whose_seconds_no_longer_match", receipts=_world(clips, z639_wrong_seconds), expected_verdict="NO RECEIPT",
+             expected_text=["baseline recorded, owner decides: "], forbidden_text=["baseline accepted by the owner"],
+             description="Z-639: the entry names 50.0 s and the receipt reads 96.0 s: an acceptance bound to other bytes holds nothing"),
+        base(name="no_receipt_z639_acceptance_without_a_word", receipts=_world(clips, z639_no_word), expected_verdict="NO RECEIPT",
+             forbidden_text=["baseline accepted by the owner"], description="Z-639: an entry with a blank word is not an owner's word"),
+        base(name="no_receipt_z639_acceptance_without_a_letter", receipts=_world(clips, z639_no_msg), expected_verdict="NO RECEIPT",
+             forbidden_text=["baseline accepted by the owner"], description="Z-639: an entry that names no letter has no record to point at"),
+        base(name="no_receipt_z639_acceptance_with_another_schema", receipts=_world(clips, z639_wrong_schema), expected_verdict="NO RECEIPT",
+             forbidden_text=["baseline accepted by the owner"], description="Z-639: a record that is not zethus.g10-owner-acceptance/1 is not read"),
         base(name="green_a_diag_tagged_slow_leg_is_never_counted", receipts=_world(clips, diag_slow), expected_verdict="GREEN",
              forbidden_text=["diag_qwen_probe"],
              description="Z-604 (held): a 40 s qwen leg under a diag_ tag chosen before the run is a diagnostic leg (Z-486 A): not measured, not an anchor, not in the table - the world reads as if it never ran"),
@@ -633,6 +749,18 @@ def mutant_z483_ignore_served_shape(ctx: GateContext) -> dict:
         return judge(ctx)
     finally:
         earlier_measurements = orig
+
+
+def mutant_z639_ignore_acceptance(ctx: GateContext) -> dict:
+    """Mutant for Z-639: the judge as it was before the acceptance record existed. Every baseline-recorded row stays NO RECEIPT whatever the
+    record says, so the accepted-baseline fixtures cannot pass under it (they expect GREEN and the quoted word)."""
+    global _acceptance_entries
+    orig = _acceptance_entries
+    _acceptance_entries = lambda c: []
+    try:
+        return judge(ctx)
+    finally:
+        _acceptance_entries = orig
 
 
 try:
