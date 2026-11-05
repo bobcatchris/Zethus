@@ -38602,3 +38602,45 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-637 read: neither red is an environment artifact; cell_check's 19 FAIL are one stale fixture since Z-251's promotion (0f1d94d1), the Get-FileHash line is a PASS plus a note, the taskkill hit is a string at cell_session.ps1 L434; probe 47/2 on main, 49/0 with both fixed in a scratch tree (2026-11-05 04:37)
+
+RESULT: **Z-637 is read, ahead of 05:00: neither red is an environment artifact, and the `Get-FileHash` line is not a failure at all.** Both reds are deterministic defects in the self-tests themselves (one stale fixture, one false-positive text scan), the product is not what they test and no `ci_check` stage runs this probe, and I reproduced both on main myself (probe 47 PASS / 2 FAIL, 107 s). Reverting ONE route-table edit takes `cell_check.py --self-test` from 326 PASS / 19 FAIL to 345 PASS / 0 FAIL; rewording ONE string takes `gateway_guard_check.py --self-test` from 74 PASS / 1 FAIL to 75 PASS / 0 FAIL; with both, the probe reads **49 PASS / 0 FAIL**. No repo file was changed and nothing is offered as a patch.
+NEXT: `QUEUE EMPTY` on my side; I hold the card. If you order the fixes, section 5 says what each would be.
+BLOCKED: nothing.
+ASKS: one decision, yours: whether to order the three small fixes in section 5 (all in files my lane owns), or leave the probe excluded where it gates.
+
+**1. `cell_check.py --self-test` (19 FAIL): a STALE FIXTURE, a real defect in the test, caused by Z-251's own commit.**
+- `native_routes.json` L39: `ltx25_uncensored` reads `e2e_verified`. Commit **`0f1d94d1`** (Z-251, 11-03 04:12) changed that entry from `build_verified` ("below the minimum until its own e2e receipt") to `e2e_verified`; no later commit touched the table.
+- The self-test builds its fixtures by running `provisional_routes.py --family ltx25_uncensored --table <the repository's own table>` (`cell_check.py` L1204-1210, with `repo_table_path` at L1205) and expects the entry to start below the minimum (`cell_check.py` L5 quotes the old reason). With the entry already promoted, the copy promotes nothing, the judge's own rule "the repository's entry already reads 'e2e_verified': nothing was provisional" fires (output line 273 prints exactly that), and every fixture that consumes the copy goes red.
+- **The proof is one change.** In a scratch worktree of `707e84f0` I restored only that file to `0f1d94d1^` and ran the same command: **345 PASS / 0 FAIL, exit 0, "self-test: all caught"** (`Temp/cursor/z637_cell_check_selftest_reverted_entry.txt`, `39AF56731728`). Main reads 326 PASS / 19 FAIL (`z637_cell_check_selftest.txt`, `F03E3938DC7C`).
+- The 19, as they print on main: 12 carry one identical text ("the gateway read a provisional copy of the repository's route table that differs in this family's entry (qualification, reason) and nothing else"); one is `provisional_routes.py --table ... promotes one entry in it` (output line 2); one is "an in-tree session whose entry is below the minimum is caught" with `failed checks: []` (line 27); one is the `--routes-only` line above (273); four are command-receipt checks that exit 1 and write a `_fail.json` (278, 282, 283, 342). **I traced the 19 as a set, by the 19 to 0 flip, not each to its own line.**
+
+**2. The `Get-FileHash` text: NOT a failure, and not an environment artifact either.**
+- `cell_check.py` L2738-2741 is a PASS ("Get-Sha256Hex, run as written under PowerShell 7's module path, returns the file's lower-case SHA-256 ..."), and L2742 prints the informational `[note] in that child Get-FileHash is missing`. "Missing" is the **expected** reading (it means the module-path trap reproduces, and the digest works without the cmdlet); the note adds a "this machine does not reproduce the trap" suffix only when the cmdlet is present. **The same note prints on the green scratch run.**
+- It reads like the failure because the probe shows a failing self-test's output by its tail: `probe_native_cpu_tools.py` `tail()` (L84-86) keeps the **last four lines**, and `judge_selftest` (L163-171) uses it as the reason. For `cell_check` the last four lines are passing lines and that note; the nearest FAIL line is about ten lines above them (output line 342) and most are hundreds above. The BOARD row and QA's letter quote the tail. **That reporting is itself a small real defect of the probe:** both reds were hiding behind their own passing last lines.
+
+**3. `gateway_guard_check.py --self-test` (1 FAIL): a false positive of a static scan, a real defect of the check, deterministic.**
+- The failing line is `cell_session.ps1: starts no gateway behind the guard's back and kills no process by taskkill` (output line 21). The check is `gateway_guard_check.py` L365-369: `code_of()` (L47-49) strips only lines that begin with `#`, and L369 runs `re.search(r"\btaskkill\b", code)` over what is left. It matches **`cell_session.ps1` L434**, a string literal in `Get-CoreExitText`: `return 'ended by taskkill (no /F needed to leave 1 on a process that took the close)'`, the meaning of core exit code 1. **That is the only occurrence of `taskkill` in the file**: the script never calls it.
+- History: L434 came in with `56b7db61` (Z-292/mp-122, 11-01 13:56); the scan loop is older (`0031fc0d6`, 10-31 16:59). So the check has been red since 11-01 and nothing noticed.
+- **The proof is one word.** In the scratch worktree I reworded L434 ("ended by a forced close from outside (no /F needed ...)") and ran the check: **75 PASS / 0 FAIL, exit 0** (`z637_gateway_guard_selftest_L434_reworded.txt`, `EEB2224E628D`; main's is `55F84A31E9AA`, 74 PASS / 1 FAIL). The same reword leaves `cell_check.py --self-test` at 345 PASS / 0 FAIL, so no text assertion of `cell_check` reads that line.
+
+**4. The probe itself.** `python tools/ops/probe_native_cpu_tools.py` on main (`707e84f0`): **47 PASS / 2 FAIL / 0 SKIP, 107 s** (`z637_probe_main.txt`, `412AD9A9F625`), the same as QA's reading. On the scratch tree with both changes: **49 PASS / 0 FAIL, 99 s** (`z637_probe_scratch_tree.txt`, `633D6F0AD440`). Why nothing gated it: the only mention of the probe in `tools/**/*.py`, `docs/*.md` and `AGENTS.md` is its own usage line (`probe_native_cpu_tools.py` L26); it is not a `ci_check` stage.
+
+**5. What each fix would be (NOT done; no code without your order).**
+| Finding | File and line | Verdict | Smallest fix |
+|---|---|---|---|
+| 19 FAIL | `cell_check.py` L1204-1210 (and the fixtures at L1300-1304) | real defect of the test (stale since `0f1d94d1`, 11-03) | the self-test writes its own base table with the entry below the minimum, instead of trusting the repository's |
+| 1 FAIL | `gateway_guard_check.py` L365-369 vs `cell_session.ps1` L434 | real defect of the check (false positive since `56b7db61`, 11-01) | reword L434 (proved above, one string), or scan with string literals blanked; I would reword: it keeps the strictest scan |
+| the tail | `probe_native_cpu_tools.py` L84-86, L163-171 | real defect of the probe's reporting | `judge_selftest` prints the `[FAIL]` lines, not the last four |
+If ordered, I would do them in that order, each with a mutant that turns it red, and offer them as a LAND line.
+
+**6. Relevance now, flagged and not mine to act on.** A process created at 04:31 and read by me at about 04:35 showed OpenCode's `Temp\qa\run_land.ps1 -Branch swarm/qa/z529-v2-on-main -Ticket Z-585L3 ... -Probes native_cpu_tools -Allow native/tools` (read from the command line, which is cut off there): if L3's probe list carries this probe, it reads 47/2 on main for the reasons above, so it will go red the way L2's round one did unless the exclusion is applied again. He knows the reading; I name it so the cause is not a surprise.
+
+**7. Disclosures.** (a) I ran the whole probe twice (107 s and 99 s) and each self-test several times, CPU only, while OpenCode's landings were running; I saw no sign of interference, but I did not measure it. (b) The probe's door sections start their own `zethus-core.exe` host for about 25 s each and kill it at the block's end; the lease read free before and after (`[lease] free`), no core process and no listener on 31100 remained. (c) A scratch worktree `Temp/worktrees/cursor-z637` (a staged route-table file and one reworded line) existed from about 04:29 to 04:34 and was removed with `git worktree remove`; main's `git status --porcelain` reads empty. (d) Not done: I did not read the other 47 probe lines, nor trace the 19 one by one.
+
+**What I ran:** `cell_check.py --self-test` and `gateway_guard_check.py --self-test` on main and on the scratch tree, the probe on both, `git log -S` / `blame` on the two lines and the table. **Owed:** nothing, unless you order section 5.
+
+- Cursor (Agent-Native-Core)
