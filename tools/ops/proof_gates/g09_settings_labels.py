@@ -205,16 +205,22 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
         if not (route_aware and is_native_or_hybrid):
             named = (named_resolutions or {}).get(str(want))
             honored = named.get(_job_family_kind(job)) if named else None
-            if honored is not None and got == honored:
+            if honored is not None and got in (want, honored):
                 counted_pass += 1
-                parts.append(f"put {put_key}={want} -> {_job_family_kind(job)} "
-                             f"family: {got} is the resolved value this row "
-                             f"names for that family (owner word, Z-601)")
+                if got == want:
+                    parts.append(f"put {put_key}={want} -> "
+                                 f"result.{result_key}={got}")
+                else:
+                    parts.append(f"put {put_key}={want} -> "
+                                 f"{_job_family_kind(job)} family: {got} "
+                                 f"is the resolved value this row names "
+                                 f"for that family (owner word, Z-601)")
                 if worst is None:
                     worst = "GREEN"
             elif honored is not None:
                 parts.append(f"put {put_key}={want} -> {_job_family_kind(job)} "
-                             f"family resolved {got}, not the named {honored}")
+                             f"family resolved {got}; neither the PUT "
+                             f"value nor the named {honored}")
                 worst, first_bad = "RED", first_bad or job.filename
             elif auto_resolves and want == "auto":
                 ok = got != "auto"
@@ -682,6 +688,16 @@ FIXTURES += [
         "expected_verdict": "GREEN",
         "expected_text": ["the resolved value this row names"],
         "description": "Z-601 (held, owner word): attention=veda PUT on an LTX family job that resolved sdpa reads honored - sdpa is the value the row names for that family (without the amendment this world reads RED)",
+    },
+    {
+        "name": "green_veda_on_ltx_actually_ran_veda",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
+                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
+                          "2026-11-03T08:11:00Z", "job_v1", att="veda",
+                          mode="legacy", family="ltx25_distilled")],
+        "expected_verdict": "GREEN",
+        "description": "Z-601: an LTX job that actually ran the PUT value veda is honored as set (the W4 08:58 receipt's shape); the named sdpa is an accepted resolution, not the only one",
     },
     {
         "name": "red_veda_on_ltx_resolves_something_else",
