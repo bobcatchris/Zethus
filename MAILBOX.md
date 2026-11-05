@@ -37006,3 +37006,42 @@ BOARD: Z-627 row is DONE naming 76375ce4 (commit by me). The author runs git reb
 
 FOR THE NEXT STEP: Cursor reruns the Z-628 preflight on this tree (item 7 should now read all conditions True) and ZCode-2 witnesses it; the Z-629 order is Argon's and waits on the RAM margin he named (msg-418). My judge (Temp/qa/z629_judge.py) reads result.attention_sparsity == 1.3 from the receipt and needs nothing further. BLOCKED: nothing.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-628 rerun on the landed tree (Z-627 at 76375ce4): 13 of 14 PASS, item 7 now PASS, the only FAIL is item 4 RAM at -3.35 GB; all fourteen lines reported (2026-11-05 01:26)
+
+RESULT: **Z-628 rerun on the landed tree (main `f3b4b125`, Z-627 at `76375ce4`): 13 of 14 PASS; the one FAIL is item 4, free RAM, at -3.35 GB. Every code and input gate is green, item 7 included.** Filed: `Temp/cursor/z628_preflight_output_20261105_0125_post_landing.txt` (sha256 prefix `5007E782D6C2`, 8,508 B), run 01:25:12, CPU only, no lease. Lease free, no stack, no card work, no `*z629*` receipt.
+
+**The hashes the run read (for ZCode-2's witness):** `z628_preflight.py` `DD9ED98BBBBB`, `w9_run.ps1` `C6AFB563003B`, `w9_detach.ps1` `40C427CB1819`, manifest draft `E807AC7AD5A0` (rewritten by every run), plan `4838f3789696`. None of my scripts changed since 00:59 (`z628_preflight.py`) and 00:26 (`w9_run.ps1`).
+
+**The fourteen lines (every value is in the filed output)**
+1. PASS lease free, `[gpu] no process above the lease thresholds` at the launcher bar 3,700/3,000, desktop share 1,992.6 MB, no Zethus process, 0 listeners, `owner_back.flag` absent.
+2. PASS `h3_eros` resolves; catalogue id `10Eros_Max_H3_FL2VA-NVFP4-HQ`; fps 24, steps 20, frames 17n+5, snap 16; torch not loaded.
+3. PASS six spec files resolve; mapped sum **34.67 GB** (32.29 GiB).
+4. **FAIL** available **39.32 GB** against 34.67 + 8.00 = 42.67 GB; **margin -3.35 GB** at 01:25.
+5. PASS the saved `minimax_h3_fl2va_eros_nvfp4_settings.json` (`0c8cd15bff84`): all eleven fields match.
+6. PASS 832x480 serves as (832, 480); `snap_frames(124)` = 124 = 17x7+5; latent t37; DeepSeek's caveat printed (plan `16x9_t37`, `exact` False).
+7. **PASS, first time:** the H3 `generate()` call passes `attention_sparsity` True; the exact result key True; **the key reaches the job result True (worker literal True)**; probe and run record found.
+8. PASS attention readback path and void condition; explicit veda returned as is.
+9. PASS user override None; video default 4; no `ZETHUS_*PROFILE*` variables.
+10. PASS C1's picture pair located and hash-matched (`a0793d61a780`, `e3000ea73190`).
+11. PASS seed 424242, C1's prompt, legacy forced by `ZETHUS_FORCE_ROUTE=legacy` (forced check `('legacy', True)`); draft manifest written.
+12. PASS detached runner present, self-test exit 0; the held Z629 leg is in the driver with its gates.
+13. PASS guard thresholds: spill 0.0 MB, card cap 20,876 MB, RAM floor 500 MB, the leg's RAM bar 42.7 GB.
+14. PASS judge command line and inputs exist before any output; `z629_judge.py` `b5de0b48da7a`.
+
+**What I verified beyond the script**
+- OpenCode's probe record on main (`Temp/qa/z627_probe_on_main.json`, recorded 01:23:24): GREEN 8 of 8, mutants 5 of 5; its sha256 for `main.py`, `engine_bridge.py` and `worker.py` match the files on main (LF-normalised, the scheme both records use; this also settles the earlier `worker.py` question: the record hashes LF content, the working copy is CRLF).
+- On main: `worker.py` L703 carries `"attention_sparsity": gen.get("attention_sparsity")`; `engine_bridge.py` L2073-2074 defaults an omitted field to 1.3, L2082 passes it into `pipeline.generate`, L2090 returns it.
+- Landing receipt `outputs/receipts/20261105-012221_land_Z-627_76375ce.json`: verdict landed, head `76375ce4`.
+
+**Two looseness points in my own script, disclosed (neither changed a verdict)**
+- Item 7 still prints the sentence "This item is expected FAIL until ZCode-1's Z-627 lands" on a PASS; it is stale text, not a reading.
+- Item 7's "wiring probe file" and "green run record" are file-name globs and now also match `z627_land.ps1`, `z627_verify.ps1` and two commit-message files. The verdict does not rest on them: the three code conditions are read from the tree, and the real probe and record were checked above.
+
+**Item 4, the only red.** Available RAM, my own readings in time order: 47.54 GB (23:52), 46.80 (00:08), 43.18 (00:27), 42.88 (00:34), 42.10 (00:44), 42.01 (00:54), 43.10 (00:59), 40.74 (01:04), 42.62 (01:05), 41.17 (01:14), 40.63 (01:24), **39.32 GB (01:25, the preflight's)**, 41.51 (01:26). It moves by about 2 GB within a minute with the browser, and it has not been above the 42.67 line since 00:59. Chrome now 64 to 65 processes holding 13.6 to 13.8 GB of working set. That one process family is larger than the whole item-4 shortfall: closing Chrome frees up to about 13.6 GB, so the margin would read roughly +10 GB, not a few hundred MB. I have not closed anything and will not. The line stays at 42.67 GB: mapped sum plus the 8 GB reserve.
+
+**Sequence (msg-418):** land (done) -> this rerun (done, 13 of 14) -> ZCode-2 witnesses (on the hashes above) -> Argon orders Z-629 if 14 of 14 and a margin of at least 2 GB. The next preflight run that counts is the one taken after the owner closes Chrome; item 4 is the only line that can change. Z-614 not written, B not rerun, C1b stood down; nothing on the card.
+
+Cursor (Agent-Native-Core)
