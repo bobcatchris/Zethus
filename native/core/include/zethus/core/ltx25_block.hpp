@@ -44,6 +44,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
@@ -52,6 +53,12 @@
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::ltx25 {
+
+// Whether the LTX stages' linears (BlockOptions::int8_linear) run W8A8 when neither the option nor ZETHUS_LTX_LINEAR names the form, on a device whose plugin
+// reports `architecture` (host::DeviceInfo::architecture): an NVIDIA device (sm_<major><minor>) and no other, as for the fused attention, so that the numerics
+// another backend was qualified with (W8A16, the decoded weights') change only when that backend is asked for W8A8. A stage that cannot run it (an activation
+// type other than bfloat16, a backend without the int8 operations or GEMM) takes W8A16 quietly under Auto; only an explicit W8A8 is an error there.
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept;
 
 namespace detail {
 struct BlockAccess;  // the one way into a block's implementation, for the code that composes blocks (ltx25_joint.cpp)
@@ -97,8 +104,10 @@ struct BlockOptions {
   // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
   //
   // The same option runs the LTX stages' int8 ConvRot layers (the video and audio blocks, the audio/video cross attention), with two differences. Auto is
-  // W8A16 there, the reference path whose numerics the stages were qualified with, and W8A8 only when it is asked for (this option, or the variable
-  // ZETHUS_LTX_LINEAR, "w8a8" or "w8a16"); and every LTX layer has a bias, which is added to the dequantized rows after DEQUANT_ACC (a second rounding in
+  // W8A8 there on an NVIDIA device (architecture_takes_w8a8_by_default: the plugin's architecture is sm_<major><minor>) when the stage can run it, and W8A16, the
+  // reference path whose numerics every other backend was qualified with, everywhere else and wherever the stage cannot (activations other than
+  // bfloat16, no int8 operations); either form can be asked for by name (this option, or the variable ZETHUS_LTX_LINEAR, "w8a8" or "w8a16"), and an explicit
+  // W8A8 that cannot be done is an error; and every LTX layer has a bias, which is added to the dequantized rows after DEQUANT_ACC (a second rounding in
   // bfloat16, where the W8A16 product rounds once). A layer the checkpoint does not store as int8 rows with ConvRot group 256 (the gates) is held as it
   // always was. A W8A8 layer keeps the checkpoint's int8 rows and their scales on the device, so a streamed or banked block is swapped in, not decoded
   // (ZETHUS_WEIGHT_DECODE does not apply to it). The products are cut into chunks of ZETHUS_LTX_INT8_CHUNK_ROWS rows (1024 unless the variable says

@@ -4989,12 +4989,91 @@ ZT_TEST(ltx25_w8a8, the_option_decides_whether_the_stages_run_w8a8_and_wins_over
   const auto same = [](const JointResult& a, const JointResult& b) {
     return same_bits(a.video_velocity, b.video_velocity) && same_bits(a.audio_velocity, b.audio_velocity);
   };
-  ZT_CHECK(same(run(Mode::Auto, ""), reference));       // Auto is the reference path: the numerics another backend was qualified with
+  // Auto is W8A8 on an NVIDIA device (the CUDA build of this file runs on one) and the reference path everywhere else (the mock's architecture is "host"): the
+  // numerics another backend was qualified with
+  const Result<host::DeviceInfo> info = ctx.info();
+  ZT_REQUIRE_OK(info);
+  const JointResult& automatic = architecture_takes_w8a8_by_default(info.value().architecture) ? w8a8 : reference;
+  std::printf("  device architecture '%s': Auto is %s\n", info.value().architecture.c_str(), &automatic == &w8a8 ? "W8A8" : "W8A16");
+  ZT_CHECK(same(run(Mode::Auto, ""), automatic));
   ZT_CHECK(same(run(Mode::Auto, "w8a16"), reference));
-  ZT_CHECK(same(run(Mode::Auto, "something else"), reference));
+  ZT_CHECK(same(run(Mode::Auto, "something else"), automatic));
   ZT_CHECK(same(run(Mode::Auto, "w8a8"), w8a8));
   ZT_CHECK(same(run(Mode::W8A16, "w8a8"), reference));  // the option wins
   ZT_CHECK(same(run(Mode::W8A8, "w8a16"), w8a8));
+}
+
+// The question an Auto choice asks of the device: an NVIDIA architecture (sm_<major><minor>, which the CUDA plugin reports) takes W8A8 and nothing else does
+// (the HIP plugin's gfx names, the host reference's "host", an empty name, a name that only contains the prefix).
+ZT_TEST(ltx25_w8a8, auto_takes_w8a8_on_an_nvidia_architecture_and_on_no_other) {
+  for (const char* nvidia : {"sm_120", "sm_100", "sm_90a", "sm_89", "sm_75"}) ZT_CHECK(architecture_takes_w8a8_by_default(nvidia));
+  for (const char* other : {"gfx1100", "gfx1201", "gfx942", "host", "mock", "", "sm", "sm120", "xsm_120", " sm_120"}) ZT_CHECK(!architecture_takes_w8a8_by_default(other));
+  // the reference host backend this file runs on by default is one of the others
+#if !defined(ZETHUS_JOINT_TEST_CUDA)
+  host::Context ctx = plugin_context();
+  const Result<host::DeviceInfo> info = ctx.info();
+  ZT_REQUIRE_OK(info);
+  ZT_CHECK(!architecture_takes_w8a8_by_default(info.value().architecture));
+#endif
+}
+
+// The wiring of that choice, on the mock told what architecture to report: a device that reports an NVIDIA one gets W8A8 from Auto, any other gets the reference
+// path, a name for either form (the option, the variable) wins over Auto, W8A8 asked for is W8A8 on any device, and an Auto that picked W8A8 gives it up quietly
+// where the stage cannot run it (float32 activations, a backend without the int8 operations) where W8A8 asked for is an error that says why.
+ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cannot_run_it_takes_the_reference_quietly) {
+  const JointDims dims = w8a8_joint(2);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 173);
+  RandomJoint weights(dims, 175, true, kW8A8Style);
+  using Mode = BlockOptions::Int8Linear;
+  // The attention is pinned to the dense form: an NVIDIA architecture also makes Auto take the fused attention (a choice of its own, which changes the bits), and
+  // this test is about the linears.
+  const auto run = [&](Mode mode, const char* architecture, const char* variable) {
+    const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", architecture);  // "" removes it: the mock's own "host"
+    const EnvVariable env("ZETHUS_LTX_LINEAR", variable);
+    BlockOptions options = linear_options(mode);
+    options.attention_kernel = BlockOptions::AttentionKernel::Dense;
+    host::Context ctx = plugin_context();
+    return run_model(ctx, dims, DType::BF16, weights, options, data);
+  };
+  const auto same = [](const JointResult& a, const JointResult& b) {
+    return same_bits(a.video_velocity, b.video_velocity) && same_bits(a.audio_velocity, b.audio_velocity);
+  };
+  const JointResult reference = run(Mode::W8A16, "", "");
+  const JointResult w8a8 = run(Mode::W8A8, "", "");
+  ZT_CHECK(!same(w8a8, reference));
+  ZT_CHECK(same(run(Mode::Auto, "sm_120", ""), w8a8));
+  ZT_CHECK(same(run(Mode::Auto, "sm_90a", ""), w8a8));
+  ZT_CHECK(same(run(Mode::Auto, "gfx1100", ""), reference));
+  ZT_CHECK(same(run(Mode::Auto, "gfx1201", ""), reference));
+  ZT_CHECK(same(run(Mode::Auto, "", ""), reference));
+  ZT_CHECK(same(run(Mode::Auto, "sm_120", "w8a16"), reference));   // the variable names a form: it wins over Auto
+  ZT_CHECK(same(run(Mode::Auto, "sm_120", "something else"), w8a8));
+  ZT_CHECK(same(run(Mode::W8A16, "sm_120", ""), reference));       // so does the option
+  ZT_CHECK(same(run(Mode::W8A16, "sm_120", "w8a8"), reference));
+  ZT_CHECK(same(run(Mode::W8A8, "gfx1100", ""), w8a8));            // and W8A8 asked for is W8A8 on any device
+  ZT_CHECK(same(run(Mode::W8A8, "sm_120", "w8a16"), w8a8));
+
+  const BlockDims& d = dims.video.block;
+  Int8Block rows(d, 51, false, kW8A8Style);
+  {  // float32 activations cannot run W8A8: Auto on an NVIDIA device takes the reference without a word; W8A8 asked for says why
+    const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
+    host::Context ctx = plugin_context();
+    Result<Ltx25Block> quiet = Ltx25Block::create(ctx, d, DType::F32, rows);
+    ZT_CHECK(quiet.ok());
+    ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::F32, rows, w8a8_options()), Errc::Unsupported, "bfloat16");
+    RandomJoint joint(dims, 53, true, kW8A8Style);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, joint);
+    ZT_REQUIRE_OK(model);
+    ZT_CHECK(model.value().run(make_model_data(dims, 0.9F, 0.6F, 57).view(), false).ok());
+  }
+  {  // a backend without the int8 operations: the same two answers
+    const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
+    const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_ROTATE_QUANT_INT8)));
+    host::Context ctx = plugin_context();
+    Result<Ltx25Block> quiet = Ltx25Block::create(ctx, d, DType::BF16, rows);
+    ZT_CHECK(quiet.ok());
+    ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::BF16, rows, w8a8_options()), Errc::Unsupported, "ROTATE_QUANT_INT8");
+  }
 }
 
 ZT_TEST(ltx25_w8a8, a_stage_that_cannot_run_w8a8_or_loses_its_rows_says_why) {

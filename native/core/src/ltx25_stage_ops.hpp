@@ -408,8 +408,9 @@ class StageOps {
   // The LTX stages (the video and audio blocks, the audio/video cross attention) and W8A8. Whether the stage runs the layers its checkpoint stores as int8
   // ConvRot rows W8A8, with a bias added after DEQUANT_ACC (the LTX layers have biases; `int8_bias_allowed` is set), instead of decoding them to the
   // activation type and rotating by GEMM (W8A16, the reference path): the option (BlockOptions::int8_linear), else the diagnostic environment variable
-  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else W8A16: for these stages Auto is the reference path, where the H3 block's is W8A8, so that the numerics
-  // another backend was qualified with change only when W8A8 is asked for. Decided once, when the stage is made, because the two keep different bytes on
+  // ZETHUS_LTX_LINEAR ("w8a8" or "w8a16"), else Auto: W8A8 on an NVIDIA device when the stage can run it (architecture_takes_w8a8_by_default, bfloat16
+  // activations, the int8 operations and GEMM), W8A16 everywhere else, so that the numerics another backend was qualified with change only when W8A8 is
+  // asked for. Decided once, when the stage is made, because the two keep different bytes on
   // the device: the weights of a W8A8 layer are the checkpoint's int8 rows (half of bfloat16's bytes), a layer the checkpoint does not store as int8
   // ConvRot rows (the gates) is held as it always was, and W8A8 asked for where it cannot be done (activations that are not bfloat16, a backend without
   // the operations or an int8 GEMM) is an error that says so. Also reads ZETHUS_LTX_INT8_CHUNK_ROWS (a diagnostic) into `int8_chunk_rows`.
@@ -505,6 +506,9 @@ class StageOps {
   // until probe_auto_device has asked the device.
   FlashSupport flash_auto_device{FlashSupport::Unknown};
   bool auto_takes_flash();
+  // The same question for an Auto choice of the stages' linears (architecture_takes_w8a8_by_default), asked of the device once.
+  FlashSupport w8a8_auto_device{FlashSupport::Unknown};
+  bool auto_takes_w8a8();
   // Whether an attention that captures its stages (`capture`) or not runs the fused form: false for Dense, for a capture and for an Auto choice the
   // device or the backend cannot honour; an error for a Flash choice that cannot be honoured (the message says why).
   Result<bool> use_flash(bool capture);

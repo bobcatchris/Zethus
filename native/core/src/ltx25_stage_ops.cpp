@@ -1270,13 +1270,21 @@ Result<bool> StageOps::decide_ltx_int8_layers() {
       if (named == "w8a16") mode = Mode::W8A16;
     }
   }
-  // Auto is the reference path (W8A16) here: the LTX stages' qualified numerics are the decoded weight's, and W8A8 is for whoever asks for it.
+  // Auto is W8A8 on an NVIDIA device and the reference path (W8A16, the decoded weight's numerics the other backends were qualified with) everywhere else.
+  // What Auto picks it quietly gives up where the stage cannot do it; what was asked for by name is an error there.
+  bool from_auto = false;
+  if (mode == Mode::Auto && auto_takes_w8a8()) {
+    mode = Mode::W8A8;
+    from_auto = true;
+  }
   if (mode != Mode::W8A8) return false;
   if (act != DType::BF16) {
+    if (from_auto) return false;
     return make_error(Errc::Unsupported, strf("%s: W8A8 layers need bfloat16 activations, not %s", label, dtype_name(act)));
   }
   if (Status s = probe_int8(); !s.ok()) return std::move(s).take_error();
   if (int8_support != Int8Support::Yes) {
+    if (from_auto) return false;
     return make_error(Errc::Unsupported, strf("%s: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM "
                                               "for this device", label));
   }
@@ -1705,6 +1713,15 @@ bool StageOps::auto_takes_flash() {
   return flash_auto_device == FlashSupport::Yes;
 }
 
+bool StageOps::auto_takes_w8a8() {
+  if (w8a8_auto_device == FlashSupport::Unknown) {
+    w8a8_auto_device = FlashSupport::No;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (info && architecture_takes_w8a8_by_default(info->architecture)) w8a8_auto_device = FlashSupport::Yes;
+  }
+  return w8a8_auto_device == FlashSupport::Yes;
+}
+
 Result<bool> StageOps::use_flash(bool capture) {
   const BlockOptions::AttentionKernel choice = attention_kernel_choice();
   if (choice == BlockOptions::AttentionKernel::Dense) return false;
@@ -1889,3 +1906,9 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
 #undef ZB_TRY
 
 }  // namespace zethus::ltx25::detail
+
+namespace zethus::ltx25 {
+
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture.starts_with("sm_"); }
+
+}  // namespace zethus::ltx25

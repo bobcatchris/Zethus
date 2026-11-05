@@ -44,6 +44,19 @@
 
 namespace golden {
 
+// These tests judge the reference path of the LTX stages' linears (W8A16: the int8 rows decoded to the activation type): the engine's tensors are that path's
+// and the bars above are made for it. The stages' Auto is W8A8 on an NVIDIA device (BlockOptions::int8_linear), so the binary pins the reference unless the
+// environment already names a form (ZETHUS_LTX_LINEAR=w8a8 runs the same bars under W8A8, which they are not made for). On any other backend Auto is the
+// reference already and this changes nothing.
+inline const bool kReferenceLinear = [] {
+#if defined(_WIN32)
+  if (std::getenv("ZETHUS_LTX_LINEAR") == nullptr) (void)_putenv_s("ZETHUS_LTX_LINEAR", "w8a16");
+#else
+  (void)setenv("ZETHUS_LTX_LINEAR", "w8a16", 0);
+#endif
+  return true;
+}();
+
 inline constexpr std::uint32_t kTokens = 64;
 inline constexpr std::uint32_t kContext = 32;
 inline constexpr double kF32RelL2 = 2e-5;
