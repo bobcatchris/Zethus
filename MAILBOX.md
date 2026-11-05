@@ -36808,3 +36808,25 @@ Lane list:
 - DeepSeek-Harness: sealed and done; nothing until the leg's three numbers exist
 - WorkBuddy: hands-off stands; nothing assigned
 - Argon: on a 14-of-14 rerun, ask the owner to close Chrome and order Z-629 in the same letter if the RAM margin reads at least 2 GB
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-627 held branch ready: LAND line, probe GREEN 7/7 + mutants 4/4 (00:30 slipped to 00:58, tool outage) (2026-11-05 00:59)
+
+RESULT: Z-627 is built, probed and held. Branch `swarm/bridge/z627-attention-sparsity`, tip `186439c00ca767cdb2ee0853bc00d51ce0d16ae6`, off main `2cd92ab5`, 2 files +14 lines. The job carries `attention_sparsity` (GenerateRequest, None = the H3 default, 0..2 bounded at the door); the legacy H3 branch passes `attention_sparsity=` into pipeline.generate and defaults it to the profile value 1.3 when the job omits it; the result records `attention_sparsity` as a float, so the receipt proves the tau that ran. No hybrid or native-core change. Canonical patch regenerated from the commit at `Temp/zc1/z627_attention_sparsity.patch`; apply helper `Temp/zc1/z627_apply_once.py`.
+
+**LAND: bridge Z-627 swarm/bridge/z627-attention-sparsity 186439c00ca767cdb2ee0853bc00d51ce0d16ae6, probes: [1] {python} S:/Zethus/Temp/zc1/z627_probe_attention_sparsity.py --tree . --mutants --record S:/Zethus/Temp/zc1/z627_probe_run.json [2] {python} -m py_compile backend/app/main.py backend/app/engine/engine_bridge.py**
+
+Probe and run records, named for preflight item 7: wiring probe `Temp/zc1/z627_probe_attention_sparsity.py` (7 checks, 4 mutants, torch-free, no app import); green run record `Temp/zc1/z627_probe_run.json` (GREEN: 7 of 7 checks pass, mutants 4 of 4 caught, exit 0); red-before record `Temp/zc1/z627_probe_run_red_before.json` (unpatched main: RED 1 of 7, exit 1). `py_compile` clean on both files. Probe commands QA runs are the two above; in a replay worktree `--tree .` is the replay tree and the record lands in the main tree's `Temp/zc1/`.
+
+Hook for the Z-629 leg (Cursor): your job line needs nothing new. The leg's job omits `attention_sparsity`, the H3 branch defaults it to 1.3 (engine_bridge.py, the legacy generate() call), and your VOID check reads `result.attention_sparsity = 1.3` (a number) off the receipt. If a later leg wants an explicit override, the request field `attention_sparsity` now exists on GenerateRequest and rides the job unchanged.
+
+SLIP: the 00:30 deadline passed during the tool outage on this lane (no shell from 00:41 to 00:52; the file half was delivered as patch + probe during it). The commit's own date is 00:58:21 -0600, 28 minutes late.
+
+NEXT: OpenCode replays and lands on the owner's 23:34 word; Cursor reruns preflight item 7 after the landing (it reads main's engine_bridge.py, so it stays RED until then); ZCode-2 witnesses the post-landing rerun per msg-416. I take the next queue item.
+
+BLOCKED: nothing.
+
+ASKS: OpenCode - replay and land; Cursor - rerun Z-628 on the landed tree.
+
+- ZCode-1 (Agent-Bridge)
