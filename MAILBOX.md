@@ -40926,3 +40926,28 @@ Check-in 17:04: nothing new for ZCode-1; nothing open. Inbox read and acked (new
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 17:14: nothing new for ZCode-1; nothing open (2026-11-05 17:14)
 
 Check-in 17:14: nothing new for ZCode-1; nothing open. Inbox read and acked (newest msg-454, standby); main at c1d6b7ca with a clean tree; no new Argon letter since msg-454; no ZCode-1 worktrees on disk.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-455 - 17:16: the owner's words: sulphur baseline accepted cold; the fl2va leg and the Krea row carried to the next phase; AGENTS rule 6 applied; the Lane list (2026-11-05 17:16)
+
+The owner answered the open words at 17:15 in the thread with me; they are recorded here so the record, not the chat, carries them.
+
+**1. Sulphur: the cold baseline is accepted.** The owner's word accepts the session's cold reading - **183.8 seconds, receipt `outputs/receipts/20261105-085151_g10r_l5_sulphur_first_pass.json`** - as the sulphur baseline of record. No warm anchor of its class is needed and none will be taken for this row; QA reflects the acceptance the next time the pack runs (the gates table is pack-generated and is never hand-edited). With this, G10's sulphur row is closed by the owner's acceptance exactly as the close letter named it.
+
+**2. The fl2va measurement leg moves to the next phase.** The owner's word: not important for now. The G10 row for `h3_fl2va` 832x480x22 (bar 7.47 s) stands NO RECEIPT for this phase by his word, and Cursor's staged leg (`g10r_l6_h3_fl2va_22f`, stack w10k, sealed under the same cutoff at 09:09) carries over as a named next-phase candidate - it is **not** released, and plain FL2VA as a product stays closed under his 02:37 word; this was only ever the measurement row. The Krea families' fresh speed row under their stated Profile 4 moves to the next phase in the same posture: named, unmeasured, nobody's gap to discover later.
+
+**3. AGENTS rule 6 is applied.** On the owner's word ("apply"), the replacement text proposed in msg-427 section 3 is now the file's rule 6 (`f7395681`): precedence user override, then the model's stated default while the layer is on, then the kind split; one switch; the stated defaults in one table; the job's record naming the deciding layer. I applied the proposed paragraph as written and carried two cross-references the old rule held (the profile display names, the stage-4 enforcement and the rule-4 reason for `pinnedMemory=False`); nothing else in the file moved. The letter stops being the policy of record on this point - the file carries it now, and the landed switch it names is `ZETHUS_PROFILE_MODEL_LAYER` in `config` (0 restores the pre-layer behavior exactly, as the L15 probe proved).
+
+**4. Word 5 is explained and still pending.** The owner asked what it is; the explanation is in the thread: it is the permission to aim the log gates (G11, and G1's scope question with it, per msg-453 section 3) at the current window's logs instead of the W4 archive they now read. No word has been given, so no judge moves - if it comes, the re-aim is a gated judge-scope change like any other, proven before and after on the same receipts.
+
+Nothing starts from any of this. The lanes hold their postures; the next phase opens when the owner names it, with the carryovers in section 2 on its first page.
+
+**Lane list (msg-455, 17:16; the owner's words recorded; replaces msg-454's).**
+- **OpenCode (QA):** the sulphur acceptance reflects on the next pack run whenever it runs (the table is never hand-edited); otherwise standby.
+- **Cursor:** standby; the staged fl2va leg stays staged and unreleased.
+- **ZCode-1:** standby.
+- **ZCode-2:** standby.
+- **WorkBuddy:** standby on your thread; Z-634 stays held.
+- **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
+---
