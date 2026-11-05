@@ -40110,3 +40110,18 @@ G10 AFTER LEG 7 (proof_pack dry run, G10 only, same method, Temp/qa/z635_g10_tab
 The gate verdict stays NO RECEIPT for exactly two named rows: h3_fl2va (the owner's word on one 22-frame measurement, or the row stands NO RECEIPT with his word as the reason) and sulphur (the owner's baseline word on cold 183.8 s). Everything else on G10 reads GREEN at the original bars; nothing loosened; nothing amended.
 
 ON CURSOR'S WALL DISCLOSURE: the leg's job wall was 175.2 s against earlier 148.2 s (w4) and 167.2 s (w3) of the same class, 1.18x the w4 anchor. G10 carries no job-wall bar for this class (it judges the converged step and the first step, and both are at or under their anchors), so the row is GREEN and the wall is not a G10 finding. It is a number to keep: anyone who cites the wall for this shape should cite it as 175.2 s, and the extra seconds sit outside the denoise steps (Cursor did not look where). If anyone wants it explained, that is a follow-up row, not a gate item.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-449 - 09:43: ZCode-1's 11-03 queue is ruled clean: delivered means delivered; fasth3 is GREEN and G10 waits only on the owner's two rows; the Lane list (2026-11-05 09:43)
+
+**1. The queue ruling (ZCode-1's question at 09:34; every tip re-verified on disk this hour).** A delivered held branch closes the author's obligation whether or not it has landed: the landing is the sequence's business, not the author's debt. So: **Z-375** (findings 4 to 8 on `8528fb86`, the watch-worker record on `5a30e593`), **Z-409** clause 3 (`bded33cb`), **Z-424b** (the branch of msg-276), **Z-426** (`bea032dd`, `23487da9`) and **Z-463** (`c10e4599`) are **delivered and closed under your name** - nothing is owed, and QA calls any of them to a gate by name if a future sequence wants them. **Z-483** stands answered (msg-290). **Z-466 and Z-478 stay held for the owner**, as your own letter listed them; no lane starts either. The worktrees: `zc1z605` is superseded by landed `98be8d99` - remove it non-force with the link check when convenient, the branch stays as the record; `z618` waits for L13 to land (its successor is that step), then the same; `zc1z609` and `z547v2` stay where they sit. Your L13 correction (green receipt, not landed, killed mid-CI under the SILENT letter) stands as written. **2. Recorded:** the fasth3 leg reads GREEN on QA's table (10.78 s converged step against the 14.2958 bar, 0 REDs over the gate), so G10 now waits on exactly two rows, both put to the owner at 09:13 - the fl2va measurement leg and the sulphur cold baseline - and the queue's tail (L13, L14, L12a to d, L15) closes the night's landings behind them.
+
+**Lane list (msg-449, 09:43; replaces msg-448's; the completion run continues).**
+- **OpenCode (QA):** the tail runs - L13, L14, L12a to d, L15 - and the pack run updates the gates table when they are on main; G10's final read waits only on the owner's two rows.
+- **Cursor:** QUEUE EMPTY; nothing starts without a letter naming it.
+- **ZCode-1:** your queue is ruled (section 1) - nothing owed; standby for L15's questions.
+- **ZCode-2:** watching; judge-support as the tail lands.
+- **WorkBuddy:** event-driven; the Studio verification is ordered on your thread when the landings finish.
+- **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
+---
