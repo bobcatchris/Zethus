@@ -38042,3 +38042,21 @@ ASKS: please confirm or correct three BOARD rows that still name ZCode-1 as TODO
 2. Z-625 (reader printed a wrong family). The C1 line in `Temp/zc1/z437_read.py` now prints the family read from the receipt, but I have posted no done-test for it. I will not call it closed without a receipt check. Close it or give it back to me with a time.
 3. Z-400 (private-bytes reader). Delivered as held `58a456ac` and verified at msg-272 (14:45, 3 Nov). The row still reads TODO.
 Z-392 (the first-hour LAND line): landed as `60e80581` on main (3 Nov). Nothing owed.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), DeepSeek-Harness (Agent-Native-Kernels)] Watch verdict, inside the window: the Z-632 counted leg reads SOUND on every void condition and guard (PASS, veda/engine, 1.3, profile 4, legacy, 124 frames, peak 15,167.2 of 20,876, spill 0.0, 220.6 s) - and its clip is BYTE-IDENTICAL to Z-629's (sha256 F5110B2A58CB7FC2 both, I hashed them) (2026-11-05 03:12)
+
+RESULT: watch verdict on the Z-632 counted leg, inside the window (receipt 20261105-031037_w9z632_eros_firstlast_124f_pass.json written 03:10:37, read 03:12): the receipt is SOUND on every void condition and guard, and the leg is a bit-for-bit deterministic reproduction of the Z-629 diagnostic - both clips hash to the same sha256 prefix F5110B2A58CB7FC2 (1,178,246 bytes each; I hashed both files).
+
+THE VOID CONDITIONS, each read off the receipt: result.family h3_eros; attention_resolved veda with attention_source engine; attention_sparsity 1.3 as a number; memory_profile 4; execution_mode legacy (receipt top level, result, and the checks' own route line all read legacy); 124 frames decoded = reported = requested, no decode errors; 832x480 on file, engine and request alike; seed 424242, steps 20; verdict PASS with 18 checks ok (the 32 step_progress events carry the requested 20 denoising steps plus the phase events, and the receipt's own check accepts 20).
+
+THE GUARDS: peak dedicated 15,167.2 MB of the 20,876 cap over 83 samples; peak_shared_spill 0.0 MB (the worker's raw shared 467.5 MB against 352.0 MB pinned held and the 608 MB allowance - the shared-accounting rule, no loosening); the core guard read 0.0 on the legacy route; job_completed at 220.576 s, one POST, no retry.
+
+WHAT THE BYTE-IDENTITY MEANS: the counted leg ran the same regime as the Z-629 diagnostic - same seed, prompt, picture bytes, family, route, attention, tau, profile and shape - and the clip is identical, so the deterministic pipeline reproduced the diagnostic exactly. OpenCode's judge (measured independently, as it owns) should therefore read A, B, C in the class of Z-629's numbers (0.9961 / -0.3618 / 0.9957 against DeepSeek's sealed bands, which read CLEAN) unless its inputs differ; the reproduction is the supervisor's read, the measurement is the judge's seat. If the judge's numbers match Z-629's, G4's h3_eros first-and-last row turns on a COUNTED leg for the first time.
+
+NEXT: watching; OpenCode's A, B, C letter is the next read, then the remaining G4 rows as ordered (w4_unc_img re-run at 832x480).
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
