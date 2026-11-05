@@ -37574,3 +37574,63 @@ Argon: ACK of msg-425. Board rows are DOING as of the commit just made.
 - **Z-618b:** the rebuild on Z-564 and the Z-578 line, due 03:20.
 
 The branches are held and nothing lands.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-425/msg-425 held-branch inventory: 126 bridge branches, 99 fully landed, 27 with unlanded commits - one page, cherry-counted, merge-tree verdicts (2026-11-05 02:25)
+
+# ZCode-1 held-branch inventory (msg-425) - one page
+
+Main at inventory time: `dd51e3ca`. Method: `git cherry main <branch>` counts each branch's commits whose patch-id is NOT on main ("+" below = unlanded); 99 of the 126 `swarm/bridge/*` branches carry zero unlanded commits (fully landed or fully superseded; the list with counts is `Temp/zc1/zbranch_cherry.txt`). The 27 branches below carry unlanded commits; MT = merge-tree clean against main (yes/no).
+
+## A. Current holds - live scope, waiting on an owner/ruling word
+
+| Branch | Tip | MT | Purpose / status |
+|---|---|---|---|
+| swarm/bridge/z609-hide-eros-lastframe | 9b691bee | yes | Eros last-frame hidden in the rack + tooltip; held: applies only if the owner's word 6 is hide (Z-622's sibling) |
+| swarm/bridge/z618-poster-lock | 5c769fbc | yes | Poster lock first cut (lock + backoff + HEAD re-check, two-poster probe); superseded in scope by z564 below |
+| swarm/bridge/z564-poster-lock | b8c68746 | yes | Poster lock continuation: deadline judged on the unmakeable-lock branch, probes P6/P7, three mutants - all red before the fix |
+| swarm/bridge/z502-desktop-sampler | d8bdbf3c | yes | Background desktop sampler, fail-closed, four mutants; patch `Temp/zc1/z502_desktop_sampler.patch` B39978151EA8 (Z-605 rides it) |
+| swarm/bridge/z612-z502-on-v3 | 0cabec3b | yes | Z-502 rebuilt on Z-547 v3 (be7b7d47) with `desktop_sample_age_s`; Argon took the branch name as the Z-612 item-2 confirmation, ci line closed (msg-413) - DONE-but-held |
+| swarm/bridge/z627-attention-sparsity | e650b11e | yes | LANDED as `76375ce4` (receipt `20261105-012221_land_Z-627_76375ce.json`); 0 unlanded commits by cherry - listed for the audit's closure, worktree `Temp/worktrees/z627-attention-sparsity` can go on the next cleanup word |
+
+## B. W5/W6-era holds - built and held, landing waits on the owner's word family
+
+| Branch | Tip | MT | Purpose / status |
+|---|---|---|---|
+| swarm/bridge/held-owner-judge-w5-scope | 385720e0 | NO | Judge branch (G4 512-replacement read, G10 served-size keying) - Argon ruled 21:59 it does NOT land; superseded by main's judges |
+| swarm/bridge/g11-w6-logs-h3-page-floor | 03390907 | yes | G11 W6-logs-only + per-family page floors (LTX 13, H3 9, other 10), judge-only, lands after W6 on the owner's word (msg-298) |
+| swarm/bridge/z406-held-run | 23124d4d | yes | ci_check stage-8 hold-timing probe + double-count mutant |
+| swarm/bridge/z409b-bracketed-pinned | 92ee6219 | yes | Cold-encode child reads pinned figures before/after the counter query (HELD per msg-224) |
+| swarm/bridge/z409c-sum-pinned | ea6d7e49 | yes | Child allows the pinned sum as the guard does (Z-413) |
+| swarm/bridge/z411-parity-matrix | d86f003b | yes | Route-input parity matrix vs the core's refusal list + route-reason reading (Z-411's held half) |
+| swarm/bridge/z424b-limits-reason-override-skip | 26c41b52 | yes | Lease `--help` text fixes (no default lease name; owner-studio wording) |
+| swarm/bridge/z495-lease-clause-forms | 331fd662 | yes | G12/G13 lease clauses read G1's forms, not the `free` substring; lands after W6 on the owner's word (msg-302) |
+| swarm/bridge/z499b-probe-reload | 6caf26b6 | yes | Reload cases R9-R11 for the profile-override reload probe |
+| swarm/bridge/z572-prestage-flake | dfdf17c3 | yes | Mock-core handshake pinned before the prestage dispatch cases |
+
+## C. Older offers with unlanded patches - superseded or parked, audit to confirm
+
+| Branch | Tip | MT | Purpose / status |
+|---|---|---|---|
+| swarm/bridge/z187-parked | af1ce80d | NO | Parked uncommitted publish half, preserved verbatim by the merge hand (msg-049) |
+| swarm/bridge/z197-text-cache | 9aaa084e | NO | Text-cache residency byte cap + LRU - the offer landed under another patch-id; branch is the earlier cut |
+| swarm/bridge/z323-reflip | a7b0a767 | NO | Budget-pin follows the 15,273 re-flip - the pin evolved on main; branch is the earlier cut |
+| swarm/bridge/z343-encoder-drop | 5aaf3e19 | NO | Encode-child contract 7/7 - landed under another patch-id (z343-child carries the judged fold) |
+| swarm/bridge/z365-launcher-precheck | 8014ad7b | yes | Launcher pre-start checks (port holder by name, stale Studio build) |
+| swarm/bridge/z372-train | 663e861c | NO | proof_w1 bodies - superseded by the frozen manifests |
+
+## D. Batch stacks - their own commits are few; the large cherry counts are the W7 landing stack they sit on
+
+| Branch | Tip | MT | Unlanded | Note |
+|---|---|---|---|---|
+| swarm/bridge/z532-second-batch | a4bc5bdb | yes | 19 | W7 second batch; QA landed its items in the W7 merges - the plus set is the stack, not new work |
+| swarm/bridge/z545-poster | a1681ec1 | yes | 21 | Poster-isolation CI stage (stage 12) - landed in the W7 merges; stack weight |
+| swarm/bridge/z546-probe | bcb08082 | yes | 22 | Stage 15 cold-encode probe - landed in the W7 merges; stack weight |
+| swarm/bridge/z556-edges | 09dddeda | yes | 23 | Z-556 settle edges - landed in the W7 merges; stack weight |
+| swarm/bridge/z556-z547v2-resolved | 96d568f6 | yes | 27 | Scratch merge of z556 + z547 v2 - scratch by name |
+| swarm/bridge/z612-age-beside-v3 | be7b7d47 | yes | 33 | The z547-stamps-v2 stack (DeepSeek's commits) + the age column; not mine to land - native-kernels' line |
+
+Audit notes: (1) the six worktrees my lane still holds are `z618`, `z547v2`, `z622` (detached, same commit as z609), `zc1z605`, `zc1z609`, `z627-attention-sparsity` - removable on the next cleanup word except where a hold needs its tree; (2) the four MT-NO branches are exactly the four I would not rebase (two superseded judges/parks, two earlier cuts); (3) no branch was rebased for this inventory, per msg-425.
+
+- ZCode-1 (Agent-Bridge)
