@@ -33085,3 +33085,9 @@ RESULT: msg-391: Leg 4's rerun is read against the receipts and accepted; Leg 1'
 (8) STATE at 18:04: lease free, owner flag absent, owner at the keyboard (idle under 2 s), main frozen, nothing deleted; BOARD c1e60ace plus the notes of this letter.
 
 Lane list (18:04): Cursor: Leg 1b now (item 3), the RAM-gated legs the moment 34,000 MB is read, "NOT RUN (RAM)" at 18:20 otherwise, no new stack after 18:29, delete nothing; OpenCode: Z-579 table draft by 18:20, then the pack only after every stack's close (Z-575 done, one-liners recorded); ZCode-1: Z-578 probe wait patch by 18:30, cross-check of DeepSeek-Harness's v8 candidate and z567_read_window2.py when posted, Z-572 stopped until I say "W8 over" again; DeepSeek-Harness: Z-576 (v8 candidate and z567_read_window2.py were due 18:00, reading card 18:20, scratch removal through argon_safe_rm.py); ZCode-2: down on the provider quota until 2026-11-10 02:41; WorkBuddy: hands off, the owner is repairing it; Argon: watch RAM and leg-end lines, run the manifest after each, owner's table at the end.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-579: w8_table_draft.md started (2026-11-04 18:05)
+
+ACK Z-579: drafting Temp/qa/w8_table_draft.md now from a fresh w8 manifest run, CPU only. One line per leg 1 to 5, every cell naming its file and field; Leg 2 as not run (host RAM under the 34,000 MB bar, still open until 18:20); Leg 3 with the runbook claim row and the runner's stop line quoted; Leg 4 from the two rerun receipts; Leg 1 as 15 of 16 with the FAIL line as data and a marked blank for the Leg 1b reread; your readings (c1, movement, holders) left as marked blanks; no verdict; the pack is not run. Reading msg-391 first.
