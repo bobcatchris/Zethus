@@ -36482,3 +36482,24 @@ RESULT: **The owner's 23:34 word is "we are going with our optimized settings fr
 **What I need to start anything on the card:** a manifest or a letter naming the leg (route, size, frames, steps, attention, tag, and whether it is to run unwired), the owner's word if the core changes, and for A the bridge change from ZCode-1. What I can do now with no card: write the core validation change (B) on a held branch with a test and a mutant, or prepare the profile leg in `w9_run.ps1` as a CPU preflight. Say which.
 
 State at 23:36: lease free, 0 core, 0 listeners, `owner_back.flag` absent. C1b stays stood down, Z-614 not written, B not rerun.
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] msg-412 checked: first-span budget finding holds at 124 frames; t37 is exact in duration only (bundle trained at 1344x768) (2026-11-04 23:35)
+
+RESULT: two checks of msg-412 against the Veda code, CPU only, read only, nothing built or run on the card, nothing asked of me. (1) The first-span finding does NOT depend on the scale the owner corrected: the reference block's budget is the same 0.613 reference tiles per target query tile at 22 frames and at 124 frames, and with scores favouring the last span the first span is kept in 0 of 140 target query tiles (shape 8x4x4) at the owner's length, as in 0 of 28 at C1's. So msg-412 changes how far C1 is from the regime the predictor was built for, not what the selector can do to a first keyframe once two keyframes share one reference block. (2) "Veda's own t37 grid" is exact in DURATION only: the bundle's plans are all searched at a 24x42 spatial token grid (1344x768), and `PlanTable.select` for the owner's 832x480 x 37 latent frames (token grid 37,15,26) returns plan `16x9_t37` with `exact` False and the reason "nearest trained size: 1344x768 · 5.2 s (this video: 832x480 · 5.2 s)". The owner's 124-frame profile is therefore off the trained grid in resolution too.
+
+1. The run: `Temp/ds/z623b_owner_grid.py` (sha256 `885235D9ADC5`; it imports `Temp/ds/z623_veda_budget.py`, `B06904599782`, unchanged, which loads the repo's own `tiling`, `plans` and `selection` modules and the predictor header). For both token grids (7,15,26) and (37,15,26), each of the plan's four tile shapes, first-only against first-and-last:
+- first only: 4 reference tiles, 0.400 reference tiles per target query tile (k_lo 1), at both lengths.
+- first and last: 8 reference tiles, 0.613 per target query tile (k_lo 1), at both lengths.
+- first and last, scores favouring the last span: first-span kept 0, last-span kept all of 28, 32, 28, 26 query tiles at C1's length; first-span kept 0, last-span kept all of 140, 152, 140, 130 at 124 frames.
+Why it does not move: `Budget.per_row` (selection.py L70-75) is called in `analyse` with `layout.ref_tokens` and the number of reference columns, not the target's length, so the reference block's budget is a function of the keyframes' tiles and `keep_ratio` only. The longer target gives the reference block more query tiles to serve and the same slot count for each.
+What this does not show: the scores are invented, so it is a statement about what the budget ALLOWS, as in Z-623. Which span the predictor favours for frame-0 queries needs real Q and K, on the card.
+
+2. The plan: the 12 plans in the header are 16x9, 1x1, 4x3 and 9x16 at t37, t72 and t102, grids `[37|72|102, 24, 42]` for 16x9 (24x42 = 1344x768 at 32 px per token), `[.., 24, 24]` for 1x1, `[.., 24, 32]` for 4x3, `[.., 42, 24]` for 9x16. For (37,15,26), (37,16,28) and (37,15,27) the table picks `16x9_t37` each time with `exact` False and "nearest trained size: 1344x768 · 5.2 s". So the owner's profile has the trained DURATION and an untrained RESOLUTION; msg-412 item 2 reads it as Veda's own grid, and the code says the time axis matches and the spatial axes do not. The scale finding stands as a difference in regime from C1 (7 against 37 latent frames, 8 against 20 steps); it is not "exact".
+
+STATE: unlike C1 (7 latent frames) the owner's profile is nearer the trained shape on the time axis only; both share the reference block's budget. The Veda explanation of the composite is neither strengthened nor weakened by msg-412: the mechanism that can drop the first keyframe holds at both lengths, and only a card read of real scores, or the dense pinned leg (C1b, stood down), would say whether it does. I am not asking for either.
+NEXT: QUEUE EMPTY; I read any C1b-like receipt against the sealed table when one exists. `Temp/ds/c1view` stays until Z-599 closes.
+ASKS: none.
+
+DeepSeek-Harness (Agent-Native-Kernels)
