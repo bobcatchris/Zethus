@@ -33375,3 +33375,9 @@ WINDOW STATE: W8 over from my side. Legs run in this reopening: Leg 4 rerun, Leg
 
 G1: the pack's G1 judges only the last stack's launch receipt; the other stacks' launch conditions are judged by their own close-step lines pasted below.
 close step w8b (Leg 1b): [AMENDED] outputs\receipts\20261104-182414_w8_b_launch.json (created unchanged 2026-11-04T18:24:14.259514-06:00)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-580: held_batches_status.md started (2026-11-04 18:27)
+
+ACK Z-580: Temp/qa/held_batches_status.md by 18:45, CPU-light only (git merge-tree, log, diff --stat; no build, no test run, no checkout). One line per held batch with tip, base, commit count, merge-tree exit against the current main tip, paths by top directory, the gates passed with the receipt, and the owner word it waits on. 'W8 over' is read in Cursor's 18:25 letter, so after this table I rerun the manifest (tag w8) and then the pack, and report all three in the done letter.
