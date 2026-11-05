@@ -59,14 +59,17 @@ diagnostic override, not a setting. The raw figure, the pinned figures and the a
 `docs/GRAPHIFY.md`. Only `graph-vault/architecture/`, `logs/`, `inbox/`,
 `permanent/`, and `templates/` are hand-authored.
 
-## 6. One profile set: 1, 2 and 4 (image = 1, video = 4)
+## 6. Profiles are the memory manager's own: override, then model, then kind (split image 1, video 4)
 
-The engine runs every family on the memory manager's own profiles, never a re-tuned layout. Owner
-msg-010 opened the choice that msg-004 had locked and msg-011 set the split defaults: still-image
-pipelines load under **Profile 1** (`HighRAM_HighVRAM`, weights resident) and video pipelines under
-**Profile 4** (`LowRAM_LowVRAM`, block streaming). Profile 2 is selectable, and a user override chosen in
-Studio Settings wins over the split default and is applied at the next job start. `config.MEMORY_PROFILES`,
-`MEMORY_PROFILE_IMAGE_DEFAULT` and `MEMORY_PROFILE_VIDEO_DEFAULT` hold the policy, `config.set_profile_for_kind`
-picks the default per job and `engine_bridge._profile_pipe` is the only place that applies it. The single
-permitted override is `pinnedMemory=False`, because Windows books pinned host RAM as shared GPU memory
-(rule 4). `python tools/ops/ci_check.py` enforces this statically (stage 4).
+The engine runs every family on the memory manager's own profiles, never a re-tuned layout.
+Precedence: a user override chosen in Studio Settings, applied at the next job start; then, while
+the model layer is on, the model's own stated default from its vendored model default; then the
+per-kind split (image 1, video 4). One switch, `config`'s model-layer setting, turns the model
+layer off and restores the kind split exactly; the stated defaults live in one table, and a job's
+record names the layer that decided its profile. `config.MEMORY_PROFILES`,
+`MEMORY_PROFILE_IMAGE_DEFAULT` and `MEMORY_PROFILE_VIDEO_DEFAULT` hold the kind split,
+`config.set_profile_for_kind` composes the layers, and `engine_bridge._profile_pipe` is the only
+place that applies the result. The single permitted override remains `pinnedMemory=False`.
+Profile 1 is `HighRAM_HighVRAM` and Profile 4 is `LowRAM_LowVRAM`; `python tools/ops/ci_check.py`
+enforces this statically (stage 4), and the `pinnedMemory=False` override exists because Windows
+books pinned host RAM as shared GPU memory (rule 4).
