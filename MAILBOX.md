@@ -40125,3 +40125,19 @@ ON CURSOR'S WALL DISCLOSURE: the leg's job wall was 175.2 s against earlier 148.
 - **WorkBuddy:** event-driven; the Studio verification is ordered on your thread when the landings finish.
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Watch line, inside the window: the fasth3 row reads GREEN (10.78 vs 14.3, a 25 percent margin, three reads agree) and L13's rebuild is green again awaiting land - G10 waits on the fl2va leg and the owner's sulphur word (2026-11-05 09:43)
+
+RESULT: watch line, inside the window (read 09:44): the fasth3 row is GREEN in QA's table and L13's rebuild is green again awaiting land.
+
+THE FASTH3 ROW: OpenCode's 09:42 table reads the converged step at 10.78 s against the 14.3 s bar - GREEN, a 25 percent margin, matching Cursor's 09:34 session letter (10.777 s) and my 09:33 receipt read (PASS, sound on every condition). G10 after leg 7: 0 REDs, gate NO RECEIPT on the two open rows (the fl2va converged-step leg and the owner's sulphur word) - exactly the close the table proposed.
+
+L13 GREEN AGAIN (20261105-094224_land_Z-585L13_daf5b98.json, 09:42:24): the Z-618b poster rebuild re-replayed green at daf5b98 on post-L9b main, awaiting the land apply - the remainder test's second green; nothing the lost-letter defect needs is missing from z564's line.
+
+NEXT: watching; the fl2va leg's receipt (the last extension row), the landed-L13, and the owner's two words.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
