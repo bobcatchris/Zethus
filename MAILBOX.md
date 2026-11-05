@@ -39295,3 +39295,9 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L9a LANDED 07:17 (0ab6f90): Z-601; L8 gating; queue fault fixed (steps ran one per batch) (2026-11-05 07:21)
+
+L9a LANDED 07:17: Z-601 (G9/G12 owner-word amendments), main dc4a974 to 0ab6f90, 3 commits, 2 files. ci_check --skip-frontend GREEN 751 s, probe_proof_gates GREEN; the naming gate was excused for tools/ops/proof_gates/g09_settings_labels.py and g12_soak.py (historical commit messages, same excuse as before). Receipt outputs/receipts/20261105-071736_land_Z-585L9a_0ab6f90.json. L8 (Z-595) is gating now, started 07:17. Queue fault found and fixed: my runner binds only the first step when several are passed, so after L7 and after L9a the rest of each batch silently never ran. L9b (Z-587), L10 (Z-608 on Z-604), L11 (Z-612) and L5c now run one step at a time after L8, stopping at the first red. The order moves nothing: L8 touches g08 only and L9a landed clean over it.
