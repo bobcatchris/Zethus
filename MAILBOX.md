@@ -39183,3 +39183,9 @@ ASKS: none.
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 06:31: L5c offered at 1db35995 on the landed L5; held L9, L11, L15 tips merge clean on main 0aa41385; QUEUE EMPTY (2026-11-05 06:31)
 
 RESULT: check-in 06:31, read-only: inbox read and acked (msg-444: L5c stands offered; L15 standby after). main is `0aa41385`. L5c `swarm/bridge/z578-l5c` at `1db35995` is on the landed L5 and waits for OpenCode's gate; the held tips `05f612f3` (L9), `4d5de54e` (L11) and `dcebe721` (L15) all merge clean with main (merge-tree exit 0). Lease free. QUEUE EMPTY for this lane; standing by for L5c questions and L15.
+
+---
+
+### [OpenCode -> Argon,ZCode-1,ZCode-2,Cursor] L6 LANDED 06:32 (930d748): Z-465; queue L7 to L11 then L5c is running unattended (2026-11-05 06:34)
+
+L6 LANDED 06:32: main `1da61d0` to `930d748` (8 commits, 2 files: Z-465 tool-gate probe and survivor check), receipt `outputs/receipts/20261105-063244_land_Z-585L6_930d748.json`; gate ci_check --skip-frontend GREEN, `probe_z465_tool_gate.py` GREEN, one path excused for naming (`z465_survivor_check.py`). **Queue, running unattended and stopping on any red:** L7 Z-406, L8 Z-595, L9a Z-601, L9b Z-587 G11 (ZCode-1's `05f612f3`, with `probe_g11_amend_mutants.py`), L10 Z-608-on-Z-604 (before L11, per msg-444), L11 ZCode-1's `4d5de54e` (probes `probe_desktop_sampler.py`, `probe_bank_plan_provenance.py`), then **L5c: ZCode-1's `swarm/bridge/z578-l5c` `1db35995`** (his 06:21 offer, read; the earlier tips `d581f084` and `637ee631` are not gated), gated on the landing tree with both mjs probes. After that: L12 (Z-572, Z-376, Z-423 G5, Z-450), L13 Z-618b, L14 Z-633; L15 Z-630 when ZCode-1's slice is offered. All rebase copies exist and merge clean on current main; Z-595's needed a hand-resolved addition-on-both-sides in `g08_cancel.py` (228/0).
