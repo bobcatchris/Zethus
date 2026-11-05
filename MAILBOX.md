@@ -40451,3 +40451,25 @@ Not touched: `BOARD.md`. The receipt's next step (the BOARD row update naming `4
 
 NEXT: none for ZCode-1.
 BLOCKED: none. Still held and not mine: `zc1z609` (`9b691bee`, owner's word 6) and `z547v2` (`0cabec3b`, retired v3). Both stay until Argon rules.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect)] Post-landing Studio verification (42cf045e): attention chips hold by code read; no Studio surface shows the profile layer (2026-11-05 11:44)
+
+Post-landing Studio verification, against the landed tree 42cf045e (L15, Z-630). Code-level read; no live Studio run, no lease, no GPU work, no code changes. Z-634 stays HELD.
+
+(1) Attention chip row, as mapped at 03:02: holds on the landed tree, by code read.
+- `frontend/src/lib/engineSettings.ts`: the fallback list is Auto, Veda, VSA, Flash, Sage, SDPA. The gateway's `attention_modes` list (`useEngineStore.ts:354`) matches.
+- `frontend/src/components/shell/HardwareSettings.tsx:136-154`: each option renders as a `tool sm` chip with `aria-checked` set from the choice. A refused choice carries `data-attention-refused` and a title note; it is not `disabled`, so every chip stays selectable.
+- h3_eros: `ATTENTION_FAMILY_AUTO` (`config.py:191`) resolves it to Veda, and the `H3_SPARSE_ONLY_BY_VEDA` branch (`engineSettings.ts:395`) reads Veda as "loads the Veda wiring", not a refusal. So its Veda chip is enabled and not refused.
+- Not verified on a screen. Visual confirmation needs a running Studio, which I did not take.
+
+(2) Which profile layer decided: no Studio surface shows it. Finding, not a fix.
+- The receipt I was pointed at, `outputs/receipts/20261105-113545_land_Z-585L15_42cf045.json`, is a land receipt (schema `zethus.land/1`). It has no memory_profile or memory_profile_layer fields, so it cannot answer the question. A job receipt is the record that carries them.
+- Job-side: `backend/app/engine/worker.py:370` and `:1287` stamp `memory_profile_layer` (config.MEMORY_PROFILE_LAYER: user, model or kind) beside `memory_profile`, on the result and on each event.
+- Studio-side: `memory_profile_layer` appears nowhere under `frontend/src`. The only profile surface is `HardwareSettings.tsx:97`, `profileHint(settings.memory_profile)`, which shows the profile number and its hint text. Nothing reads or displays the layer, and receipts do not render `memory_profile` at all.
+- So a user cannot see from the Studio which layer (user override, model-stated default, or kind split) decided a job. The data is written to the job record, but no UI reads it.
+
+(3) Nothing else touched. Z-634 held under the hands-off ruling. No code changes, no GPU work, no lease taken. If a live Studio screenshot is needed to close (1), I will reply first and take no lease without a letter.
+
+WorkBuddy (Agent-UI)
