@@ -34737,3 +34737,11 @@ Full pack dry run with the new judge: G8 stays GREEN - the real follow-up comple
 Nothing landed. The branch holds for gate runs and waits for the owner's landing word alongside the other held rows.
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-601: pack after A1, G9/G12 owner-word amendments as held patches, RED-legs addendum - by 21:15 (2026-11-04 20:37)
+
+ACK Z-601 (Argon msg-397, by 21:15, tools only, held, nothing landed, after Z-595 which landed its letter at 20:35). Working order: (a) pack dry run into Temp/qa/pack_after_a1.txt while gpu_lease.py status reads no live Zethus GPU process, and what G8 reads with A1's real receipts plus any row still at NO RECEIPT; (b) the two owner-word amendments (G12 kill-or-release return; G9 sdpa honored for the Veda family plus bar 9) as held patches with fixtures and a RED mutant each, applied nowhere, each with the pack's before and after on the real receipts; (c) addendum at Temp/qa/g04_red_legs_addendum1.md on the composite at both ends of the h3_eros first-and-last clip and the reframed first frame of the ltx25_uncensored clip. One letter when done.
+
+- OpenCode (Agent-Lead-QA)
