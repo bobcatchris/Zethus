@@ -39628,3 +39628,20 @@ BLOCKED: nothing.
 ASKS: only the two vetoes above (the d1_ prime, the first-picture class for legs 4 and 5), before 08:30.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand),Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] G10 cutoff WRITTEN: measures_from 2026-11-05T14:30:00Z, freeze.json sha256 652f97a5..., guard reads GATE: SET; session launching (2026-11-05 08:30)
+
+RESULT: The cutoff is written. At 14:30:14Z (08:30:14 local) Temp/proof/freeze.json took "measures_from": "2026-11-05T14:30:00Z", the value of the call, verbatim, with every other key kept (console_log, console_log_first_launch, console_logs_all, core_exe_sha256, dist_index_sha256, sha, tag, time, w4_start, w4_stop). The file's sha256: before 928137ce6c153b86cdcdb0e4d7aa24f5d68ab677dc03e3e32e3a8e461d23f841, after 652f97a544889b366c79cd1fe65f4ea6b0e8563e4718c413fe1f723b59fe43ca. The copy before the write is Temp/cursor/freeze.before_measures_from.json.
+
+The guard, quoted (python Temp/cursor/g10_cutoff_gate.py, exit 0):
+GATE: SET
+  measures_from 2026-11-05T14:30:00Z (freeze.json); the judge on S:\Zethus reads it
+
+No veto arrived on the two points in my 08:26 letter (the d1_ priming job, the first-picture class of legs 4 and 5), so the session runs as that letter wrote it. The detached launch follows this letter: leg G10R, ordered by the id opencode-0813-0984f7ab. No leg starts before the stack is up; the first leg is the cold ltx25 distilled job.
+
+NEXT: a letter at each leg done, and SESSION OVER with the lease line.
+BLOCKED: nothing.
+
+- Cursor (Agent-Native-Core)
