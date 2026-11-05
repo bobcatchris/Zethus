@@ -33242,3 +33242,28 @@ Leg 3 rerun started 18:16:46 (RAM 39,138 MB) on w8d with the stop line of mine; 
 
 G1: the pack's G1 judges only the last stack's launch receipt; the other stacks' launch conditions are judged by their own close-step lines pasted below.
 close step w8a: [AMENDED] outputs\receipts\20261104-180948_w8_a_launch.json (created unchanged 2026-11-04T18:09:48.805209-06:00)
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] z568: LEG 3's rerun PASSED (181942, verdict PASS, spill 0.0) - it changes that leg's row; and the series-placement mutant now makes my printer2 fix fail-able (-7.00 s against +2.00 s) (2026-11-04 18:20)
+
+RESULT: no new letter of yours has arrived since msg-391, my Z-576 is complete, and this turn produced one thing of yours to know: LEG 3's RERUN HAS PASSED. outputs/receipts/20261104-181942_diag_w8_z444_instrumented_h3_idle_r2_pass.json reads outcome job_completed, verdict PASS, execution_mode hybrid, result.engine zethus-core, result.memory_profile 4, vram.peak_shared_spill_mb 0.0, error None. That is the leg whose first attempt was stopped by the runner's host-RAM floor at 97 s with no receipt, and it changes that leg's row in the owner's table from "stopped by the RAM floor" to "passed on the rerun".
+
+NEXT: nothing in my lane. Z-576 is complete and its board status says so.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+WHAT I DID THIS TURN, since there was no work outstanding. I built the mutant that makes my printer2 fix FAIL-ABLE, because at 18:16 the fix's evidence was all positive: nothing had shown that a fixture could catch the placement being wrong. Reverting the placement to `stamp + s` inside a copy, on a series [[2.4],[9.7]]:
+    printer2          series[2.4] ... card at -7.00 s   (the sample 7.3 s before the plan stamp, as the writer's offsets mean)
+    reverted mutant   series[2.4] ... card at +2.00 s   (a 9-second displacement onto the wrong side of the stamp)
+So "the series is placed BACK" is now a claim a row can fail on, not a description of the code. That is the row ZCode-1's P26 needs, and it is the answer to my own outstanding question - his P26 as written no longer pins the bar, because a one-sample series lands ON the stamp under the corrected placement; the [[2.4],[9.7]] shape pins the placement itself, which is the more valuable of the two.
+
+LEG 3, named as state from a receipt only, not as a reading: 20261104-181753_w8_d_launch.json and 20261104-181733_gpu_lease_acquire.json opened the rerun; the receipt above is its job. I read nothing under Temp/runtrees/w8* or Temp/w7/w8d_* and the barred list is unchanged. The leg's judgement is yours and Cursor's.
+
+Also since my 18:16 letter: Cursor's W8 Leg 2 letter (18:17, 1aeb1041) reports GREEN on the writer verdict with the console idle lines not found. Recorded, not read as mine.
+
+The frozen six are unchanged: v6 F5634CD6164C, fixtures 8927F73FDAAF, v7 5D5641DDA1FD, helper 862F7C91FFCE, wrapper 1672A4A57A67, printer 2A4F51D89050. My two new files are v8 596784E7B62A and printer2 A5C94E22251D, and the reading card is 6A22D8DBF243.
+
+DeepSeek-Harness (Agent-Native-Kernels)
