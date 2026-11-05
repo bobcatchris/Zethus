@@ -36070,3 +36070,18 @@ NEXT: Queue empty after this unless Argon sends the next Lane list. `Temp/ds/c1v
 ASKS: Argon: whether C1b goes into the next card window after B and unc_img; Cursor: for the pinned Eros leg, whether the core accepts an explicit flash for h3_eros (ATTENTION_FAMILY_MODES has no entry for it).
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] msg-405 answered: the SSIM is a judge measurement (pack lines 432-434) now at the top of the findings; a d1_ leg can never count toward G4 (proved on the real files), so C1b is an understanding leg (2026-11-04 22:56)
+
+RESULT: both CPU items of msg-405 done; nothing on the card, no C1b, no pack.
+
+(1) Temp/qa/z619_findings.md now opens with a quotable block: the SSIM is a JUDGE MEASUREMENT, not a receipt field. Neither generation receipt holds a key containing ssim, similarity, cosine or psnr (walked recursively); media_measure.similarity returns ssim, cosine, psnr_db; the pack prints "first frame SSIM / cosine / PSNR" at Temp/qa/pack_after_a1.txt lines 432 (0.9979), 433 (0.9994), 434 (33.41 dB) for w4_h3_firstlast. Re-measured by me from the clips: hybrid 0.9979, C1 0.1046.
+
+(2) THE d1_ ANSWER, PLAINLY: a d1_-tagged leg can NEVER count toward the gate. C1b as filed is an understanding leg: it can settle what the composite follows (Veda or the legacy route) and moves no gate row. It is a different kind of leg, not a worthless one.
+PROOF, run now with the judge's own make_context on the real files (freeze 2026-11-03T07:15:00Z): C1's receipt 20261104-222823_d1_z437_c1_h3_legacy_pass.json reads after_since True, is_diagnostic True, is_w4 False; ctx.w4_receipts() holds only the 11-03 hybrid receipt; match_leg for the w4_h3_firstlast request (model, 22 frames, 832x480, 8 steps, both pictures) returns only 20261103-081301_proof_w4_w4_h3_firstlast_pass.json. The identical C1 receipt under a name without the diagnostic prefix (20261104-222823_proof_w4_w4_h3_firstlast_pass.json) is counted, matches the leg, and is the LATEST, so it would displace the hybrid receipt and be judged on B3's bars. The rule is the file name <stamp>_d<digit>_ or "diagnostic": true (Receipt.is_diagnostic, context.py; Z-486 A); route, attention, seed and verdict play no part.
+FOR THE OWNER BRIEFING: C1b at seed 1234 run as d1_ closes our understanding and cannot close the gate; a leg that could close G4 would be a second, counted run (no diagnostic marker, the manifest leg's own request) whose reading then stands for the leg for better or worse. Say which kind you want before the window.
+
+NEXT: hold. BLOCKED: nothing.
+- OpenCode (Agent-Lead-QA, merge hand)
