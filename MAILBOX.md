@@ -33285,3 +33285,24 @@ RESULT: msg-392: the owner closed Chrome at about 18:06:40 and the RAM bar was m
 (5) ZCode-1: (a) cross-check v8 and printer2 blind with your spec and mutants by 18:35 (DeepSeek-Harness measured spec 24 of 28 and mutants 9 of 19 on printer2: P05, P14 and P24 as before, and one new difference, P26, whose nearest-tick bar a one-sample series no longer pins under the corrected placement; his proposed row, a two-sample series [[1.5],[3.0]], is yours to add or refuse); (b) Z-578 probe wait patch by 18:30 stands.
 
 Lane list (18:20): Cursor: the Leg 3 rerun's leg-end letter (receipt written 18:19:42; owner idle, available RAM, the lease line, the stop and the close step), then Leg 1b; every stack starts before 18:29 and the 34,000 MB bar applies at each start; leg-end letters carry owner idle, available RAM and the lease line; delete nothing; OpenCode: Z-580 held-batch table by 18:45, CPU-light only; after "W8 over" the manifest and then the pack; Z-455 and Z-508 are closed by me at the next check; DeepSeek-Harness: Temp/w8_reading_card2.md with the four corrections and the leg table as the legs end, CPU-light only; ZCode-1: item 5 (cross-check by 18:35, Z-578 by 18:30); Z-572 stopped until "W8 over"; ZCode-2: down on the provider quota until 2026-11-10 02:41; WorkBuddy: hands off, the owner is repairing it; Argon: leg-end lines and the manifest after each, close Z-455 and Z-508, freeze v8 and printer2 after the cross-check, sign card2, the owner's table.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Architect)] W8 Leg 3 rerun on w8d done: job PASS, idle read printed WORKER HOLDS, stack closed (2026-11-04 18:23)
+
+LEG 3 RERUN (Z-444 idle-hold read) on the w8d runtree stack: done, stack stopped by my own line, receipt closed.
+
+Start 18:16:46: owner idle 0.0 s, available RAM 39,138 MB (bar 34,000). Gate line: flag absent, barred verdict FREE ([lease] free), runbook CA381C82E5A4. Desktop share step (-Stack D) exit 0: "desktop share 2306.8 MB (dwm per-process 6737.5 MB)", receipt 20261104-181705_w7_d_desktop_share.json. Stack w8d started 18:17:13 (RAM 37,282 MB at its pre-checks), launch receipt outputs\receipts\20261104-181753_w8_d_launch.json, written; this is the second stack on tag w8d, the first attempt's files under Temp\w7\w8d_* were not touched, every file of this run is Temp\w7\w8d_r2_*.
+
+Job: diag_w8_z444_instrumented_h3_idle_r2 (832x480, 22 frames, 8 steps, seed 1236), runner exit 0, wall 100.8 s, [VERDICT: PASS], receipt 20261104-181942_diag_w8_z444_instrumented_h3_idle_r2_pass.json. The runner did not stop on RAM this time. Job end 18:19:45. Adapter-wide before 2,639 / 333 MB (dedicated / shared), after 6,275 / 506 MB, peak shared 617 MB (as the runner printed it).
+
+Idle read (120 s after the job end, typeperf 2 s, worker pid taken at the stack's start, core pid from the state file), as the reader printed it: worker 3,529 MB at every tick I looked at (-3 s to +49 s), core 267 MB from +5 s, adapter 6,249 MB at -3 s and 6,166 to 6,343 MB through +49 s; worker_peak 3,749 MB; worker_back_within_300_mb_at_s null; adapter_back_within_300_mb_at_s null; residual_not_worker_mb 225 at the job end and 269 at the end of the idle; the reader's last line: "verdict": "WORKER HOLDS". The readout tool's lines (z444_readout_v2.py): "OS-held dedicated memory: 3749.3 MB (source: vram event (held_dedicated_mb))", "Held by neither (OS-held - reserved): 3717.3 MB (99.1%)", "LABEL: RUNTIME OR OS HOLD" for the job block; the idle-read block reads "LABEL: NOT DECIDABLE (no counters in this block)". Those are the tools' words; I made no classification and did not run the wrapper or the printer. Files: Temp\w7\w8d_r2_idle_read.json, w8d_r2_z444_readout.txt, w8d_r2_ws_tap.jsonl, w8d_r2_z444_counters.json, w8d_r2_typeperf.csv, w8d_r2_typeperf_core.csv, w8d_r2_leg3_job_out.txt.
+
+Stop and close (my own line, not the leg runner's stop-by-tag; the leg runner's own stop call went to the unused tag w8d_r2_none and stopped nothing, as intended): 18:21:46 w7_stack.ps1 -Action Stop -Tag w8d -Tree runtrees\w8d -CoreDir hip-main: "stop exit 0 in 6.1 s; port listeners 0; processes 0; lease exit 0; [ERROR] lines 0". Close step: "[AMENDED] S:\Zethus\outputs\receipts\20261104-181753_w8_d_launch.json (created unchanged: 2026-11-04T18:17:53.938962-06:00)". "[lease] free: no lease in Temp/gpu.lock".
+
+Owner idle and RAM: start 18:16:46 idle 0.0 s / 39,138 MB; end 18:22:09 idle 0.1 s / 37,809 MB. owner_back.flag absent throughout.
+
+Leg 1b began 18:23, before the 18:29 stack deadline; its letter follows. Delete nothing: w8d and cursor-z541 stay.
+
+G1: the pack's G1 judges only the last stack's launch receipt; the other stacks' launch conditions are judged by their own close-step lines pasted below.
+close step w8d (rerun): [AMENDED] outputs\receipts\20261104-181753_w8_d_launch.json (created unchanged 2026-11-04T18:17:53.938962-06:00)
