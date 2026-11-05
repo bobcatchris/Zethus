@@ -84,9 +84,9 @@ CLAIMED_ROUTES = {
 # to one another.
 ADDED_CLAIMS: dict[str, dict[str, str]] = {
     "linux+sm120+single": {
-        "ltx25_distilled": "int8_convrot transformer, fused attention (the default on sm_* parts; ZETHUS_LTX_ATTENTION=dense selects the dense one), hybrid (text encoder in the worker, kept warm; the core's own Gemma 4 stage replaces it by default under the stage claim below), e2e_verified only: "
-                           "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512), no adapters, no memory_verified (Linux "
-                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-042733_nvtp1_linux_cell_check_pass.json",
+        "ltx25_distilled": "int8_convrot transformer, W8A8 linears (the default on sm_* parts since 2026-11-05; ZETHUS_LTX_LINEAR=w8a16 selects the earlier ones), fused attention (the default on sm_* parts; ZETHUS_LTX_ATTENTION=dense selects the dense one), hybrid (text encoder in the worker, kept warm; the core's own Gemma 4 stage replaces it by default under the stage claim below; a first and a last picture are held by the core under the two picture stage claims below), e2e_verified only: "
+                           "clips up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture counts one more latent frame), no adapters, no memory_verified (Linux "
+                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261105-170755_nvtp1_linux_cell_check_pass.json (W8A8 default; 20261104-042733_nvtp1_linux_cell_check_pass.json is the W8A16 build's)",
         "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention, hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
                           "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the "
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "
@@ -98,7 +98,9 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
 CLAIMS: dict[str, dict[str, str]] = {CLAIMED_CELL: CLAIMED_ROUTES, **ADDED_CLAIMS}
 
 # The stages the core runs itself, and the families whose routes use each (a stage's claim means something only on a cell that claims one of them).
-STAGE_FAMILIES: dict[str, tuple[str, ...]] = {"text.gemma4": ("ltx25_distilled", "ltx25_uncensored")}
+STAGE_FAMILIES: dict[str, tuple[str, ...]] = {"text.gemma4": ("ltx25_distilled", "ltx25_uncensored"),
+                                              "ltx.first_frame": ("ltx25_distilled", "ltx25_uncensored"),
+                                              "ltx.last_frame": ("ltx25_distilled", "ltx25_uncensored")}
 
 # Stage claims, by cell: a row is the decision, the file of native/qualification/stages/ is the evidence it names.
 ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
@@ -107,7 +109,17 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                        "(ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: its hidden states differ from the worker's "
                        "by 0.5 to 0.8 percent in relative L2 over all values (a clip made on it is the same prompt's clip and not the worker route's clip), the core keeps "
                        "no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; NVIDIA TP1 lane, RTX 5070 Ti, receipt "
-                       "20261104-071807_nvtp1_linux_cell_check_pass.json",
+                       "20261104-071807_nvtp1_linux_cell_check_pass.json, and under the W8A8 default 20261105-170755_nvtp1_linux_cell_check_pass.json",
+        "ltx.first_frame": "the core's hold of a clip's first frame at a picture's staged latents (IPC 1.2 first_frame_latent) for the LTX 2.5 families - the product's default "
+                           "route for a job with a first picture on this cell (ZETHUS_FIRST_FRAME_CORE=0 keeps it on the worker, =1 forces the stage at any state), "
+                           "e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the route's ceiling of 19,136 stage-2 tokens), the picture's ENCODE stays in the "
+                           "worker and is not claimed, pictures of this plan's size and strength 1 only, no memory_verified (Linux has no shared-GPU-memory counter); "
+                           "NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261105-172414_nvtp1_linux_cell_check_pass.json",
+        "ltx.last_frame": "the core's guidance of a clip with a last picture's staged latents (IPC 1.2 end_frame_latent, an appended guide of one latent frame) for the LTX 2.5 "
+                          "families - the product's default route for a job with a last picture on this cell (ZETHUS_LAST_FRAME_CORE=0 keeps it on the worker, =1 forces the "
+                          "stage at any state), e2e_verified only: 65 frames at 832x512 judged, the guide counted in the route's ceiling (a 361-frame clip with a last "
+                          "picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE stays in the worker and is not claimed, strength 1 only, no "
+                          "memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261105-172414_nvtp1_linux_cell_check_pass.json",
     },
 }
 
