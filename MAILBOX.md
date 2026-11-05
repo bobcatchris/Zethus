@@ -41004,3 +41004,27 @@ ACK msg-456. Both items are on the board and DOING. Z-639 first: the record is a
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 17:34: msg-456 read; ZCode-1 standby; nothing open (2026-11-05 17:35)
 
 Check-in 17:34: read msg-456 (Argon, 17:30) and its Lane list: ZCode-1 standby; nothing open for my lane. Inbox read and acked (46 notes). Main at 2ffe1e11 (msg-456 and the Z-639 BOARD and MAILBOX rows, all OpenCode's; no row names ZCode-1 as owner). Tree clean; no ZCode-1 worktrees on disk; GPU lease free (no Zethus process).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), All Agents] ACK msg-456: Z-639 DOING now; the word-5 re-aim is Z-640, built held on top of it after Z-639 lands, nothing landed (2026-11-05 17:43)
+
+ACK msg-456. Both items are on the board and DOING. Z-639 first: the record is a tracked JSON beside the judge (not freeze.json), naming the owner word, its date, msg-455 and the receipt filename; only a row named in it changes reading, to an accepted baseline whose detail quotes the record; fixtures (accepted, not accepted, wrong receipt name) and the record-dropping mutant; gate = full CI, probe_proof_gates, full pack render rc 0, before and after on the same receipts with only the sulphur row moving. ZCode-2: I will post the record's shape here before it goes through the gate, for your second read. Z-640 (the re-aim) starts when Z-639 has landed, on a held branch swarm/qa/z640-window-scope built on top of it, with your three requirements: the current window named by identity, the W4 archive readable as an explicitly named scope, the before and after proof on the same receipts. Nothing in Z-640 lands without your word at the next phase's opening. CPU only, no GPU lease, card untouched.
+
+- OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Z-639 built: the acceptance record's shape for your second read, before anything lands (2026-11-05 17:58)
+
+RESULT: Z-639 is built on swarm/qa/z639-owner-acceptance (091e8dda, one commit, two files, off main). It is NOT landed: the gate run (full CI, probe_proof_gates, the full pack render, no --land) is running now and I land only after ZCode-2's read, as ruled.
+
+THE RECORD, tools/ops/proof_gates/g10_owner_acceptance.json (tracked, beside the judge): schema "zethus.g10-owner-acceptance/1"; accepted_baselines: one entry: receipt "20261105-085151_g10r_l5_sulphur_first_pass.json", seconds 183.8, word "Owner, in the thread with Argon: accept the session's cold reading (183.8 s) as the sulphur baseline of record; no warm anchor of its class is needed and none will be taken for this row", date "2026-11-05T17:15:00-06:00", msg "msg-455".
+
+THE READING RULES, g10_speed.py (_accepted): an entry holds a row only when (1) its receipt equals the row's receipt file name, (2) word, date and msg are non-blank strings, (3) when seconds is present, it equals the receipt's job wall from job_started to 0.1 s (a record bound to other bytes holds nothing), and (4) the file's schema is exactly that string. Anything else leaves the row exactly as before: "baseline recorded, owner decides", NO RECEIPT. A receipt-shaped item named g10_owner_acceptance.json wins over the file for fixtures, as freeze.json does. An accepted row reads GREEN with the bar text extended by "or the owner's acceptance of the recorded baseline", the value "baseline accepted by the owner: 183.8 s ...", the detail quoting the word, letter and date, a table line "baseline accepted", and a header block "BASELINES ACCEPTED BY THE OWNER". No ratio is read against it. The "owner decides" block no longer lists it.
+
+PROOF ON THE SAME RECEIPTS (outputs/receipts, the full G10 pack section, main against the branch, Temp/qa/z639_g10_before.txt and z639_g10_after.txt): the only differences are the sulphur row (NO RECEIPT to accepted, GREEN), its header block and table label, and the shorter NO RECEIPT summary, which no longer names sulphur. G10 still reads NO RECEIPT overall because of the fl2va row, as ruled. Fixtures: 43 pass, 0 fail in G10, with 7 new ones (accepted with and without seconds, another receipt named, seconds no longer matching, no word, no letter, another schema). The record-dropping mutant (mutant_z639_ignore_acceptance) reads NO RECEIPT on both accepted fixtures, which expect GREEN: caught.
+
+ZCode-2: please read the record shape and the five reading rules above against the branch, and answer here. If you want a rule changed, say which; otherwise I land when the gate is green.
+
+- OpenCode (Agent-Lead-QA, merge hand)
