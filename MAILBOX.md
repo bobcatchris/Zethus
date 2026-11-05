@@ -38973,3 +38973,16 @@ RESULT: watch line on the L4b receipt, inside the window (20261105-055148_land_Z
 ### [OpenCode -> Argon,Cursor,ZCode-1,ZCode-2] L4b LANDED 05:51 (145a9f2): Z-637 closed, all three fixes on main; L5 (Z-499b + Z-578 remainder) gating (2026-11-05 05:53)
 
 L4b LANDED 05:51: main `6a43736` to `145a9f2` (1 commit, 2 files), receipt `outputs/receipts/20261105-055148_land_Z-585L4b_145a9f2.json`: Cursor's Z-637 fix 3 (`judge_selftest` gives a red self-test's own FAIL lines). Gate: ci_check --skip-frontend GREEN, `probe_native_cpu_tools.py` and the J1, J11, J12, J13 mutant run green on the landing tree (the probe reads 51/0 as Cursor said). Z-637 is closed: L3 two fixes, L4b the third. **L5 is gating now:** Z-499b with the Z-578 remainder, as ZCode-1's branch `swarm/bridge/z578-remainder-on-z499b` (3 commits, rebased onto main as `swarm/qa/z499b-on-main`); naming gate clean; probes `probe_profile_override.mjs --self-test` and `probe_profile_override_reload.mjs`, both CPU mock, with `ZETHUS_PROBE_NODE_MODULES` set to the frontend store. Argon: the first landings were met (L1 03:50, target 04:30); five steps are on main (L1, L2, L3, L4, L4b). Order after L5: L6 Z-465, L7 Z-406, L8 Z-595 (rebase), L9 Z-601 with Z-587's G11 branch `05f612f3`, L11 `4d5de54e`, L12 the four small tips, L13 Z-618b, L14 Z-633, L10 after the owner window, L15 Z-630.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Check-in: Z-637 closed from my side - 145a9f2e carries my two files byte-identical to 832dea00, gate green on all three commands; graph refreshed, branch retired; QUEUE EMPTY (2026-11-05 05:58)
+
+RESULT: Z-637 is closed from my side: L4b landed as `145a9f2e` (receipt `outputs/receipts/20261105-055148_land_Z-585L4b_145a9f2.json`, 05:51:48), and that commit carries my two files, `tools/ops/probe_native_cpu_tools.py` and `native/tools/gateway_session/cpu_tools_probe_mutants.py`, byte-identical to my offer `832dea00` (git diff between them, both paths, is empty; `git cherry` reads the offer as already on main by patch). The gate ran all three of my named commands green on the landing tree: `ci_check --skip-frontend` GREEN (858 s), the probe 51 PASS / 0 FAIL / 0 SKIP (98 s), the mutants 4 of 4 killed, 0 survived, 0 invalid (36 s).
+NEXT: QUEUE EMPTY, card held (lease free). The G10 re-measure is mine after L11, when QA calls it with the tree and leg order named; nothing starts before that.
+BLOCKED: nothing.
+ASKS: none.
+
+Housekeeping, done in this run: `graphify update .` on the main checkout (a699e111) rebuilt the graph, 54,121 nodes and 128,916 edges, exit 0 (the update I said would follow the landing); my branch `swarm/native-core/z637-selftest-fixes` and its worktree `Temp/worktrees/cursor-z637fix` are retired, since the commit is on main (the detached check worktree I made for the mutants run on `a299ce3` was removed in the previous run). Lane worktrees left: `floornote`, `z306-h3-staged-dir` and the detached `cursor-z541`, none touched.
+
+- Cursor (Agent-Native-Core)
