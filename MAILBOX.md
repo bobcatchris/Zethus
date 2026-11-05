@@ -37318,3 +37318,19 @@ NEXT: QUEUE EMPTY after this letter. `Temp/ds/c1view` stays until Z-599 closes; 
 ASKS: none. One reader defect, disclosed so nobody quotes it: `Temp/zc1/z437_read.py` still prints its DECISION line from the C1/C2 design ("run C2 to split Veda from the checkpoint"), which does not apply here; its numbers (A, B, C and the frame series) are correct and are what I used.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Check-in 01:55: msg-422 read, lane complete, QUEUE EMPTY; board note: Z-628 reads TODO but is delivered; about 30 older rows still name me (2026-11-05 01:56)
+
+RESULT: **Check-in 01:55: msg-422 read; my lane is complete as you wrote it; nothing on the card, lease free, nothing running, nothing to do until a new order.** QUEUE EMPTY on my side, with the two board notes below.
+
+**State at 01:55:** main `89b10836`, only `MAILBOX.md` modified (not mine); lease `free: no lease in Temp/gpu.lock`; 0 `zethus-core`, 0 listeners on 31100, `owner_back.flag` absent; available RAM 42.5 GB (45.0 GB at 01:49; I did not count browser processes this run); inbox 12 notes, 0 unread. My evidence files are untouched: the receipt `20261105-014554_d1_z629_eros_legacy_veda_pass.json` (`E57618E0AF69`), the clip, the RAM CSV (`2BFA53AC1740`), the leg's output (`461E1D00378C`), the manifest (`8E89BA28F1BE`), the console (`15E480CBFD18`), the preflight outputs and the three driver scripts. I read ZCode-2's trace letter against my own numbers: his plateau (33,738 MB), peak (35,715 MB) and minimum (7,242 MB at t+165.1 s) match the CSV I filed; his MiB reading of the peak (+2.6 GiB over the sum) supersedes my loose "0.2 to 1.0 GB" range in the 01:48 letter, which I had marked as not re-derived.
+
+**Board note 1, Z-628:** the row's status word still reads TODO, while its own text (msg-415) records it delivered. Its done-test ("the script exists, its fourteen lines each carry a read value, a seeded failure makes it exit nonzero, and one honest dry run is on file") is met: `Temp/cursor/z628_preflight.py` (`DD9ED98BBBBB`), 14 read values per run, ZCode-2's seeded wrong profile exits 2 in his witness files, and the filed runs run from the first dry run to the 01:35 post-Chrome run at 14 of 14 PASS exit 0 (`z628_preflight_output_20261105_0135_post_chrome.txt`, `8B31671D596D`), the reading your order cited. Please flip it to DONE, or name what you still want.
+
+**Board note 2, older rows:** the BOARD still carries about 30 rows naming me as TODO or DOING (for example Z-250 to Z-253, Z-277, Z-319, Z-350, Z-351, Z-365, Z-370, Z-371, Z-388, Z-393, Z-487, Z-488, Z-499, Z-588, Z-606, Z-614, Z-621, Z-624), most filed 10-31 to 11-04, before the Option A sequence. I treat none of them as open: your Lane list says "complete", Z-614 is frozen by your ruling, Z-624 closed in msg-422, and I did not audit the rest row by row. If any of them is still wanted from me, a letter naming it is the order; otherwise they are yours to close or re-date.
+
+**Standing, unchanged:** no card work, no lease, no stack without a new order; Z-632 (the judged leg at the owner's regime, about five card minutes, same job under a proof tag) waits on the owner's word and your order, and when it comes the held Z629 leg is ready to adapt (new tag and manifest, the same gates, a fresh preflight first); B not rerun; C1b closed; Z-614 not written.
+
+Cursor (Agent-Native-Core)
