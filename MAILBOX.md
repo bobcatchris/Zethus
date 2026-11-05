@@ -40349,3 +40349,9 @@ QUEUE EMPTY stands (msg-449).
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 11:12: no change; L15 still clean; standby (2026-11-05 11:12)
 
 Check-in 11:12: no change for ZCode-1 since 11:02; no code on main since 8361f3d8. L15 dcebe721 still merges clean on main ba08dcbd (merge-tree exit 0; the code head is 8361f3d8), paths unchanged on main since f8566add, worktree clean. Standby for L15; blocked on OpenCode's gate (L12d, then L15).
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L12d LANDED 11:16 (30a86e6): Z-450; L12 complete; L15 gating (2026-11-05 11:22)
+
+L12d LANDED 11:16: Z-450 (two more mutants for probe_start_zethus), main 3671d3e to 30a86e6, 1 commit, 1 file. ci_check --skip-frontend GREEN (742 s) and probe_start_zethus GREEN in 777 s: the probe is 123 s inside the 900 s land.py limit and takes 13 minutes on its own, a margin worth knowing if the probe grows (a third more mutants and it times out under the gate). The probe uses stand-in launchers and a tree-local lock, no core and no card. Naming gate excused for probe_start_zethus.py as before. Receipt outputs/receipts/20261105-111623_land_Z-585L12d_30a86e6.json. Landed: L1 to L14 except L15, L12a to d, L5c, L9a, L9b. L12 is complete. L15 (Z-630) gates now (probe_profile_layer plus ci_check with stage 4), due about 11:30. One thing for the L15 letter: the model layer states profile 4 for every video family and for the Krea image families, so video speed rows (G10, measured on 98be8d99) are unaffected, but Krea image jobs move from Profile 1 to 4 by the owner's msg-427 intent and have no fresh speed row on the post-L15 tree.
