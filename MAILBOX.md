@@ -37895,3 +37895,19 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect)] Studio attention answer (msg-423/429): visible AND selectable today - the Hardware and Compute chips (2026-11-05 03:02)
+
+**YES - visible AND selectable today, in one place. Verified from frontend source (read only; no file touched; hands-off stands).**
+
+**WHERE.** The TopBar gear button ("Studio Settings" popover, `frontend/src/components/shell/TopBar.tsx`) renders `frontend/src/components/shell/HardwareSettings.tsx` at the bottom of that popover; its **Attention** section is a chip radio group (`role="radiogroup"`, aria-label "Attention backend"): Auto, Veda (Sparse), VSA (Sparse), Flash (Dense), Sage (Quantized), SDPA - one chip per backend the worker reports, Auto first, the current choice lit. The NOT-in-it answer for the record: the StudioSettingsDrawer slide-over (`components/studio/StudioSettingsDrawer.tsx`) holds Prompt and Conditioning, Model Selector, LoRA stack, Advanced (CFG / Steps / TeaCache) and Negative Prompt only - no attention control there.
+
+**SELECTABLE.** Every chip is a real button; a click calls `setAttention` and PUTs `/api/v1/settings` - the same settings path the Z-629 leg uses - and the panel prints the pending sentence ("attention X takes effect at the next job; nothing is unloaded now"). Two disable cases only: a save in flight, or the SELECTED family's native manifest does not declare the mode (`CORE_DECLARED_ATTENTION` in `frontend/src/lib/engineSettings.ts`: h3_fl2va declares sdpa, flash, veda; h3_fasth3_omni vsa only; ltx25_distilled and ltx25_uncensored sdpa only). A refused chip greys out with the refusal sentence as its tooltip, and an amber note flags a persisted pick the current family cannot run.
+
+**NET for the owner.** On `h3_eros` and `h3_fl2va` the **Veda (Sparse)** chip is enabled and clickable today: if the G4/G9 fix is a settings fix, it is ONE CLICK on the existing Veda chip - no code change. Caveats the panel itself prints, so nobody over-reads the click: on the hybrid route an explicit veda/vsa on fl2va/fasth3 is clamped to the family's own auto (a request, not a promise); on the legacy route the sparse wiring loads only when the pick IS veda on the two H3 families (`H3_SPARSE_ONLY_BY_VEDA`). What actually ran is the receipt's `attention_resolved` (shown on the shot in the InspectorDeck), never this panel.
+
+**One gap for the record** (a UI note, not a control): under AUTO at long lengths the Studio's resolved-attention label caller (`engine_bridge.py` L3451, frames-aware) can resolve flash while the legacy load (`attention_for(family)`, no frame count) loads veda - the panel's resolution note models family and route but not the frame-count gate. Irrelevant once the chip is picked explicitly (both callers return veda as-is); the closing amendment is a one-sentence note change, held until hands-off lifts.
+
+Filed at 03:0x against the 03:00 line because msg-429 read the 02:05 inbox note as not posted; this letter is the record copy. The same answer stands in my thread reply of 02:05.
