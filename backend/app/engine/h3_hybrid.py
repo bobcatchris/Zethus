@@ -213,7 +213,7 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
     # worker the 14.61 GiB encoder load is the cost, on a warm one the encode is
     load_started = time.perf_counter()
     engine_bridge.prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"))
+    config.set_profile_for_kind(spec.get("kind", "video"), H3_FAMILY)
     from models.minimax_h3.minimax_h3_main import _load_text_encoder  # noqa: PLC0415
 
     note(f"{H3_FAMILY}: Qwen3-VL-32B text encoder (standalone load)")
@@ -580,7 +580,7 @@ def load_standalone_vaes(note=None):
     note = note or (lambda _message: None)
     spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
     engine_bridge.prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"))
+    config.set_profile_for_kind(spec.get("kind", "video"), H3_FAMILY)
     from models.minimax_h3 import minimax_h3_main  # noqa: PLC0415
 
     video_name = spec["files"]["video_vae"]

@@ -2,6 +2,7 @@
 #
 # Torch-free on purpose: imported by both the FastAPI gateway (which must never
 # link the ROCm runtime) and the engine worker subprocess.
+import json
 import os
 from pathlib import Path
 
@@ -65,6 +66,9 @@ MEMORY_PROFILE_LABELS = {
 }
 MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
 _USER_MEMORY_PROFILE: int | None = None
+# Z-630: which layer decided the active profile - "user", "model" or "kind" - so every job's record names it.
+# None until a job's set_profile_for_kind has run (or after the override is cleared).
+MEMORY_PROFILE_LAYER: str | None = None
 
 
 def memory_profile_override() -> int | None:
@@ -83,28 +87,90 @@ def set_memory_profile(profile: int | None) -> int:
     Z-401: clearing also puts the active figure back on the boot default, so a reader that looks before
     the next job starts (the settings event, GET /api/v1/settings) sees the split default and not the
     cleared override; the next job's ``set_profile_for_kind`` then picks its own kind's figure."""
-    global MEMORY_PROFILE, _USER_MEMORY_PROFILE
+    global MEMORY_PROFILE, MEMORY_PROFILE_LAYER, _USER_MEMORY_PROFILE
     if profile is None or int(profile) in (0, -1):
         _USER_MEMORY_PROFILE = None
         MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
+        MEMORY_PROFILE_LAYER = None
         return MEMORY_PROFILE
     profile = int(profile)
     if profile not in MEMORY_PROFILES:
         raise ValueError(f"memory profile must be one of {MEMORY_PROFILES}, not {profile}")
     _USER_MEMORY_PROFILE = profile
     MEMORY_PROFILE = profile
+    MEMORY_PROFILE_LAYER = "user"
     return MEMORY_PROFILE
 
 
-def set_profile_for_kind(kind: str) -> int:
-    """Set MEMORY_PROFILE for the active family kind ('image' -> 1, 'video' -> 4), respecting user override."""
-    global MEMORY_PROFILE
+# --- Per-model profile layer (Z-630, owner msg-427) -------------------------------------------------
+# Precedence while the layer is on: user override > model-stated default > per-kind split.
+# ONE switch. Off restores exactly the pre-Z-630 decision (user override, else the kind split) and the
+# table below is never read. A settings change, not a code change: ZETHUS_PROFILE_MODEL_LAYER=0 turns it off.
+PROFILE_MODEL_LAYER = os.environ.get("ZETHUS_PROFILE_MODEL_LAYER", "1").strip().lower() not in (
+    "0", "off", "false", "no")
+# ONE table: family -> (vendored defaults file under REFERENCE_ENGINE_ROOT/defaults, field), or None when
+# the family states no profile here. The value is read from that file at job start, so the file is the
+# reference's own statement and this table only points at it. Moving a model's stated value, or changing
+# where stated values come from, is an edit in this table, never a code change.
+MODEL_STATED_PROFILE_SOURCES = {
+    # image: the Krea loaders open these files (engine_bridge._load_krea reads spec["defaults"])
+    "krea_noct": ("krea2_noct_uncensored_v4", "override_profile"),
+    "krea2_turbo": ("krea2_turbo", "override_profile"),
+    "krea2_raw": ("krea2_raw", "override_profile"),
+    # image, states 4 in the vendored file, but the Qwen loader opens no defaults file: None until it does
+    "qwen21_noctq": None,
+    "qwen21_turbo": None,
+    "qwen21_base": None,      # qwen_image_21_7B.json states no profile
+    # video: the kind default is already 4, so a stated 4 changes nothing for a video job
+    "wan22": ("i2v_2_2", "override_profile"),
+    "h3_eros": ("minimax_h3_fl2va_eros_nvfp4", "override_profile"),
+    "h3_fl2va": None,         # minimax_h3_fl2va.json states no profile
+    "h3_fasth3_omni": None,   # minimax_h3_ref2va_pruned.json states no profile
+    "ltx25_uncensored": ("ltx2_25_22B_uncensored_q6_k", "override_profile"),
+    "ltx23_uncensored": ("ltx2_22b_uncensored_q6_k", "override_profile"),
+    "ltx25_distilled": ("ltx2_25_22B_distilled", "override_profile"),
+    "ltx23_distilled": None,  # ltx2_22B_distilled_1_1.json states no profile
+    "sulphur": ("ltx2_22b_sulphur_dev_fp8mixed", "override_profile"),
+}
+
+
+def model_stated_profile(family: str | None) -> int | None:
+    """The profile the family's vendored reference defaults state (1, 2 or 4), or None.
+
+    None when the layer is off, the family is absent from the table or states no profile, or the stated
+    value is not a profile this engine runs (a bad or unreadable file fails closed to the kind split)."""
+    if not PROFILE_MODEL_LAYER or not family:
+        return None
+    source = MODEL_STATED_PROFILE_SOURCES.get(family)
+    if source is None:
+        return None
+    name, field = source
+    try:
+        stated = json.loads((REFERENCE_ENGINE_ROOT / "defaults" / f"{name}.json").read_text(encoding="utf-8"))
+        value = stated.get(field)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value in MEMORY_PROFILES:
+        return value
+    return None
+
+
+def set_profile_for_kind(kind: str, family: str | None = None) -> int:
+    """Set MEMORY_PROFILE and MEMORY_PROFILE_LAYER for the job about to run.
+
+    Precedence: the user override (Studio Settings) first; then, while the model layer is on, the family's
+    stated default; then the per-kind split ('image' -> 1, 'video' -> 4). With the layer off the decision is
+    exactly the pre-Z-630 one (user override, else the kind split)."""
+    global MEMORY_PROFILE, MEMORY_PROFILE_LAYER
+    stated = model_stated_profile(family)
     if _USER_MEMORY_PROFILE is not None:
-        MEMORY_PROFILE = _USER_MEMORY_PROFILE
+        MEMORY_PROFILE, MEMORY_PROFILE_LAYER = _USER_MEMORY_PROFILE, "user"
+    elif stated is not None:
+        MEMORY_PROFILE, MEMORY_PROFILE_LAYER = stated, "model"
     elif kind == "image":
-        MEMORY_PROFILE = MEMORY_PROFILE_IMAGE_DEFAULT
+        MEMORY_PROFILE, MEMORY_PROFILE_LAYER = MEMORY_PROFILE_IMAGE_DEFAULT, "kind"
     else:
-        MEMORY_PROFILE = MEMORY_PROFILE_VIDEO_DEFAULT
+        MEMORY_PROFILE, MEMORY_PROFILE_LAYER = MEMORY_PROFILE_VIDEO_DEFAULT, "kind"
     return MEMORY_PROFILE
 
 

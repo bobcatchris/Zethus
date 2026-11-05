@@ -1437,7 +1437,7 @@ class PipelineCache:
         torch.set_default_device(None)          # the reference loads weights with CPU default
         try:
             kind = FAMILY_SPECS.get(family, {}).get("kind", "video")
-            config.set_profile_for_kind(kind)
+            config.set_profile_for_kind(kind, family)
             # the load-time adapter set: the job's own when given, else the pending context
             # dispatch_generate recorded (which is how the legacy path receives them)
             adapters = loras if loras is not None else _pending_loras
@@ -2988,7 +2988,7 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
     # worker the load is the cost, on a warm one the encode is
     load_started = time.perf_counter()
     prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"))
+    config.set_profile_for_kind(spec.get("kind", "video"), family)
     from models.ltx2.ltx_core.text_encoders.gemma.encoders.base_encoder import build_gemma_text_encoder  # noqa: PLC0415
 
     note(f"{family}: gemma text encoder (text-only load)")

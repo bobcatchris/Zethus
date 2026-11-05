@@ -367,6 +367,7 @@ class EngineWorker:
         # reads only - emit() is on the per-step path and must stay free of I/O.
         event.setdefault("attention", config.attention_mode())
         event.setdefault("memory_profile", config.MEMORY_PROFILE)
+        event.setdefault("memory_profile_layer", config.MEMORY_PROFILE_LAYER)
         try:
             from . import rocm_pacing
             event.setdefault("vram_dedicated_os_mb", round(rocm_pacing.last_process_dedicated_mb, 1))
@@ -1251,7 +1252,7 @@ class EngineWorker:
                     # left behind, and the field stamped below was right for the clips by luck rather
                     # than by construction.
                     config.set_profile_for_kind(
-                        engine_bridge.FAMILY_SPECS[family].get("kind", "video"))
+                        engine_bridge.FAMILY_SPECS[family].get("kind", "video"), family)
                     # native bridge (Z-060): the qualification manifest and the core's
                     # handshake capabilities decide the route before any allocation.
                     # A native result comes back finished; None means the supervised
@@ -1282,6 +1283,8 @@ class EngineWorker:
                     # not in the legacy result builder, because a native or hybrid job's result comes
                     # back from the core and never sees that builder.
                     result["memory_profile"] = int(config.MEMORY_PROFILE)
+                    # Z-630: the layer that decided that profile ("user", "model" or "kind"), beside it
+                    result["memory_profile_layer"] = config.MEMORY_PROFILE_LAYER
                 else:
                     torch = self.torch()
                     scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
