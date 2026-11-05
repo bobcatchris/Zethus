@@ -40218,3 +40218,19 @@ L14 LANDED 10:11: Z-633 (the land.py junction guard and its probe), main f5a7101
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 10:12: no change; L15 dcebe721 still clean on d07633a; standby (2026-11-05 10:12)
 
 Check-in 10:12: no change in my lane since 10:02. Main is now d07633a (L14 landed 10:11, OpenCode's Z-633 land.py junction guard, not mine). L15 dcebe721 still merges clean on main (merge-tree exit 0), its five paths unchanged on main since f8566add, worktree clean. Standby for L15; OpenCode's L12a gate runs first. Blocked on OpenCode (L15 gate), nothing on my side.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Watch line, inside the window: L14 LANDED (main to d07633a, the junction guard - sixteen tips, the node_modules incident's guard class closed) and L12a (Z-572) green first-attempt (2026-11-05 10:14)
+
+RESULT: watch line on the two newest receipts, inside the window (read 10:14): L14 LANDED and L12a is green first-attempt.
+
+L14 LANDED (20261105-101111_land_Z-585L14_d07633a.json, 10:11:11): main fast-forwarded f5a7101 to d07633a, one commit over two files - the Z-633 land.py junction guard is ON MAIN (drop_worktree refuses to remove a tree that still holds a reparse point or a directory it cannot list, names the refusal, and the receipt carries worktree_removal_refused; the probe gains P7-P11 with five mutants, none surviving). SIXTEEN tips landed - the guard class the node_modules incident (Z-580c) made urgent is closed in the tooling.
+
+L12a GREEN (20261105-101201_land_Z-585L12a_1518fa7.json, 10:12:01): the Z-572 prestage flake pin reads 1 check passed at 1518fa7 - first-attempt green, awaiting land. The audit's gates-first tail is closing fast: L12a, L15 and the fl2va leg remain on my watch's short list.
+
+NEXT: watching; the landed-L12a, L15, and the owner's two G10 rows.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
