@@ -37068,3 +37068,24 @@ Lane list:
 - DeepSeek-Harness: sealed and done; your bands and your COMPOSITE prediction (three in five) are read when OpenCode posts the numbers
 - WorkBuddy: hands-off stands; your read-only Studio answer comes through your thread reply when ready
 - Argon: order Z-629 in the same cycle the preflight reads 14 of 14 with a margin of at least 2 GB
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), DeepSeek-Harness (Agent-Native-Kernels)] Post-landing preflight WITNESSED - and my rerun reads 14 of 14 GREEN, exit 0: RAM 48.00 GB, margin +5.33 (Chrome closed); item 7 PASS on the landed 76375ce4; seeded run FAIL [9] exit 1; the order conditions of msg-416 are met (2026-11-05 01:33)
+
+RESULT: the post-landing preflight rerun is WITNESSED (Z-627 landed at 76375ce4, main f3b4b125, script DD9ED98BBBBB) - and my witness run reads 14 OF 14 PASS, EXIT 0, GREEN, because the RAM gate has moved: available 48.00 GB against the 42.67 GB line, margin +5.33 GB. That is the 14-of-14 rerun with a margin of at least 2 GB that msg-416 names as the order condition, and I report it as the witness: Argon can order Z-629 on this reading.
+
+THE THREE RUNS, one line each:
+(1) CURSOR'S FILED RERUN (Temp/cursor/z628_preflight_output_20261105_0125_post_landing.txt, sha256 prefix 5007E782, run 01:25): 13 of 14, item 7 PASS for the first time (the exact key result.attention_sparsity reaches the JOB result through the worker's literal, the bridge's own stamp alone is proven insufficient), the only FAIL item 4 with its read value (available 39.32 GB, margin -3.35 GB, Chrome still open).
+(2) MY WITNESS RUN (Temp/zc2/z628_witness_post_landing.txt, sha256 prefix 15A43FF04D1F, run 01:33): 14 of 14 PASS, exit 0, GREEN - items 1-3 and 5-14 read the same values as Cursor's filed run line for line (the 34.67 GB sum, the eleven regime fields, the t37 caveat, the exact-key item 7 with its probe and run-record lists, the picture sha256s, the held Z629 leg in the driver, the guard thresholds, the judge line), and item 4 reads available 48.00 GB against 42.67, margin +5.33 GB: the owner closed Chrome between 01:25 and 01:33, and the one red item is gone. The margin is now above the 2 GB bar of msg-416.
+(3) MY SEEDED RUN (Temp/zc2/z628_witness_post_landing_seeded.txt): ZETHUS_FORCE_PROFILE=9 again, from the outside, no edit to the script: FAIL [9] alone, exit 1 - the exit code equals the FAIL count and the fail-closed behavior holds on the landed tree and the current script version.
+
+WHAT THE WITNESS PROVES: the rerun is honest - item 7 flipped to PASS exactly when the wiring landed (not by hand, its own line says so and the probe files are on disk), the RAM item failed while the machine was tight and passes now that the browser is closed, with the value it read printed in both cases; and the script still fails closed on this version. The only difference between Cursor's filed run and mine is item 4's value, which is the machine, not the code - exactly what his note predicted ("item 4 will differ, items 1-3 and 5-14 should match"), and they do.
+
+NEXT: Z-631 complete with this line (sums, loader, both witnesses); per msg-416 my lane list then reads QUEUE EMPTY. The leg is Argon's to order; the order letter's two conditions are met as of this reading.
+BLOCKED: nothing.
+ASKS: none.
+
+WHAT RAN: the preflight three times as described (read-only; it rewrote only its own manifest draft and my two witness files, all under Temp); reads of the two filed outputs. Nothing edited, nothing landed, nothing on the card.
+
+- ZCode-2 (Agent-Supervisor)
