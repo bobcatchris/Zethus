@@ -16,7 +16,7 @@ as a CPU can:
   D. the same on real tensors read from the Prompt+ GGUF (rows of an attention projection, the Q6_K output head, the Q4_K embedding table);
   E. every kernel compiles for sm_120 without a device (triton.compile for a named target, ptxas from Triton's own bundle): no stack frame, no spill, at
      most 255 registers, and the CUDA default launch shapes are the ones the card's own sweep chose (Q4_K GEMV 8 rows x 2 warps x unroll 2, Q6_K GEMV 4 rows x
-     2 warps; receipt 20261105-153040). The sweep did not pick the shapes with the most resident warps: the Q4_K default compiles to 251 registers and keeps 8 warps
+     2 warps; receipt 20261105-160654). The sweep did not pick the shapes with the most resident warps: the Q4_K default compiles to 251 registers and keeps 8 warps
      of the SM's 48 resident, and it beat every 12-warp shape, because the loads in flight per warp matter more than the warps. So the shape is pinned, and the
      residency is printed, not judged. This found that the Q6_K embedding kernel did not compile at all (a scalar pointer under a block mask, and an integer
      index into a tensor).
@@ -172,9 +172,9 @@ def section_compile() -> None:
     if result.get("hip"):
         skip("this torch is a HIP build: its launch shapes are the AMD lane's, not the CUDA defaults the card's sweep chose")
     else:
-        check("E. the CUDA default Q4_K GEMV shape is the one the card's sweep chose: 8 rows, 2 warps, unroll 2 (receipt 20261105-153040)",
+        check("E. the CUDA default Q4_K GEMV shape is the one the card's sweep chose: 8 rows, 2 warps, unroll 2 (receipt 20261105-160654)",
               defaults.get("q4k_gemv") == [8, 2, 2], f"got {defaults.get('q4k_gemv')}")
-        check("E. the CUDA default Q6_K GEMV shape is the one the card's sweep chose: 4 rows, 2 warps (receipt 20261105-153040)",
+        check("E. the CUDA default Q6_K GEMV shape is the one the card's sweep chose: 4 rows, 2 warps (receipt 20261105-160654)",
               defaults.get("q6k_gemv") == [4, 2], f"got {defaults.get('q6k_gemv')}")
     print(f"       resident warps of the SM's 48 (informational; the sweep, not residency, chose the shapes): Q4_K GEMV {gemv4.get('resident_warps')} at {gemv4.get('usage')}, "
           f"Q6_K GEMV {gemv6.get('resident_warps')} at {gemv6.get('usage')}")
@@ -282,7 +282,7 @@ def main_interpreter() -> int:
     ]
     for env, hip, cuda, want in table:
         check(f"A. vendor_enabled(env={env or '{}'}, hip={hip or None}, cuda={cuda or None}) is {want}", ve(env, hip, cuda) is want, f"got {ve(env, hip, cuda)}")
-    check("A. CUDA is on by default in the source (a card measured the kernels: receipt 20261105-153040; WGP_Q4K_TRITON=0 turns it off)", q4k_triton.CUDA_DEFAULT_ON is True)
+    check("A. CUDA is on by default in the source (a card measured the kernels: receipt 20261105-160654; WGP_Q4K_TRITON=0 turns it off)", q4k_triton.CUDA_DEFAULT_ON is True)
     was = q4k_triton.CUDA_DEFAULT_ON
     try:
         q4k_triton.CUDA_DEFAULT_ON = False

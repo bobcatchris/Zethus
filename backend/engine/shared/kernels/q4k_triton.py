@@ -123,8 +123,8 @@ if triton is not None:
 
 
 # Whether these kernels serve a CUDA build by default. They are plain Triton (no ROCm intrinsics) and compile for sm_120. They were opt-in on
-# CUDA (WGP_Q4K_TRITON=1) until a card measured them; the RTX 5070 Ti did on 2026-11-05 (tools/ops/bench_gguf_triton_cuda.py, receipts
-# outputs/receipts/20261105-153040_nvtp1_gguf_triton_cuda_bench.json and 20261105-153426_...): 33 of 33 checks pass (the dequantised weights equal the
+# CUDA (WGP_Q4K_TRITON=1) until a card measured them; the RTX 5070 Ti did on 2026-11-05 (tools/ops/bench_gguf_triton_cuda.py, receipt
+# outputs/receipts/20261105-160654_nvtp1_gguf_triton_cuda_bench.json, run from the committed tree): 35 of 35 checks pass (the dequantised weights equal the
 # engine's dense dequantiser exactly, the decode GEMV lands within one bf16 ulp of the exact product, the embedding rows equal the dense rows) and
 # Prompt+ through the Studio's own endpoint takes 4.8 s for a text prompt instead of 39.3 s and 8.9 s with a picture instead of 70.8 s, and the
 # whole card (desktop included) peaks at 6,346 MiB instead of 9,307 MiB. So a CUDA build now runs them unless WGP_Q4K_TRITON=0 says otherwise. On CUDA only the modules the prompt
@@ -169,8 +169,8 @@ def _gemv_rows(n_rows):
 
 
 # CUDA launch shape (rows per program, warps, super-blocks per iteration), MEASURED on the RTX 5070 Ti (sm_120) by tools/ops/bench_gguf_triton_cuda.py
-# (receipt outputs/receipts/20261105-153040_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the decode GEMV's
-# device time is 25.8 us for 8 x 2 x 2, 26.1 for 8 x 2 x 1, 26.6 for 4 x 1 x 1, 30.8 for 8 x 4 x 1, 31.0 for 4 x 2 x 2 and 40.2 for 4 x 4 x 2. The first
+# (receipt outputs/receipts/20261105-160654_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the decode GEMV's
+# device time is 25.7 us for 8 x 2 x 2, 26.1 for 8 x 2 x 1, 26.6 for 4 x 1 x 1, 30.7 for 8 x 4 x 1, 31.0 for 4 x 2 x 2 and 40.2 for 4 x 4 x 2. The first
 # choice here was 4 x 2 x 2 because ptxas builds 8 x 2 x 2 for sm_120 with 251 registers per thread (4 blocks, 8 warps resident per SM) against 64
 # registers (32 warps) for 4 x 2 x 2; the card says the loads in flight per warp matter more than the resident warps, so the RDNA3 shape (which equals
 # the HIP default above) is also the CUDA one. Kept as its own row so a later sweep can move it without touching the HIP choice.

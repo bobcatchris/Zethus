@@ -233,8 +233,8 @@ def disable(reason):
 
 
 # CUDA launch shape of the decode GEMV (rows per program, warps), MEASURED on the RTX 5070 Ti (sm_120) by tools/ops/bench_gguf_triton_cuda.py (receipt
-# outputs/receipts/20261105-153040_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the device time is 26.4 us for
-# 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4 (the shape this module had on CUDA before the sweep) and 35.6 for 4 x 4.
+# outputs/receipts/20261105-160654_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the device time is 26.5 us for
+# 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4 (the shape this module had on CUDA before the sweep) and 35.8 for 4 x 4.
 _GEMV_CUDA = (4, 2)
 
 
