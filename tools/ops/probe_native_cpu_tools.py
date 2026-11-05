@@ -86,6 +86,16 @@ def tail(text: str, n: int = 4) -> str:
     return " | ".join(line[:200] for line in lines[-n:])
 
 
+def failed_lines(text: str, n: int = 6) -> str:
+    """Z-637: why a self-test is red. Its own [FAIL] lines (the first n, each cut to 200 characters), because the last lines of a long output are whatever it printed last
+    and are mostly passing lines (the real reds of two self-tests sat above a passing line and an informational note); output with no [FAIL] line (a crash) falls back to the tail."""
+    fails = [line.strip() for line in text.splitlines() if line.strip().startswith("[FAIL]")]
+    if not fails:
+        return tail(text)
+    more = f" | ... and {len(fails) - n} more [FAIL] line(s)" if len(fails) > n else ""
+    return " | ".join(line[:200] for line in fails[:n]) + more
+
+
 # -- the runner: a command with a time cap that takes its process tree with it, a host core that is dead when its block ends -------------
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -165,7 +175,7 @@ def judge_selftest(code: int | None, out: str) -> tuple[bool, str]:
     if code is None:
         return False, tail(out)
     if code != 0:
-        return False, f"exit {code}: {tail(out)}"
+        return False, f"exit {code}: {failed_lines(out)}"
     if not out.strip():
         return False, "exit 0 and not one line of output (a self-test that says nothing has not run)"
     return True, ""
@@ -224,6 +234,11 @@ def section_a() -> None:
                            (None, "TIMEOUT after 5s", "a self-test past its time")):
         ok, reason = judge_selftest(code, out)
         check(not ok and bool(reason), f"{why} is red, with a reason")
+    long_red = "\n".join(["[FAIL] the one that went red: its own reason"] + [f"[PASS] a passing line {i}" for i in range(12)] + ["[note] an informational line"])
+    ok, reason = judge_selftest(1, long_red)
+    check(not ok and "the one that went red" in reason and "[PASS]" not in reason, "a self-test that exits 1 is red with its own [FAIL] line, not the lines it printed last", reason)
+    ok, reason = judge_selftest(1, "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: y")
+    check(not ok and "ValueError: y" in reason, "a self-test that crashed (no [FAIL] line) is red with the tail of its output", reason)
     for code, out, why in ((0, ADMIT, "the LTX door's admission"), (0, "DOOR: ADMITTED", "the H3 door's admission"),
                            (0, "DOOR: ADMITTED (then cancelled by this check)", "an admission the check cancelled")):
         ok, _ = judge_door(code, out, "admit")

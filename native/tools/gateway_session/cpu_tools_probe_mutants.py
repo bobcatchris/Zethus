@@ -51,7 +51,7 @@ SCENARIOS = {
 # (id, what it weakens, the text in the probe, its replacement, the scenario that shows it)
 MUTANTS = [
     ("J1", "a self-test that exits non-zero is accepted",
-     '    if code != 0:\n        return False, f"exit {code}: {tail(out)}"', '    if code == 99:\n        return False, f"exit {code}: {tail(out)}"', "ab"),
+     '    if code != 0:\n        return False, f"exit {code}: {failed_lines(out)}"', '    if code == 99:\n        return False, f"exit {code}: {failed_lines(out)}"', "ab"),
     ("J2", "a self-test that prints nothing is accepted",
      '    if not out.strip():\n        return False, "exit 0 and not one line', '    if False:\n        return False, "exit 0 and not one line', "ab"),
     ("J3", "a self-test past its time is accepted",
@@ -71,6 +71,12 @@ MUTANTS = [
     ("J9", "a refusal is accepted without a DOOR: REFUSED line (a crash passes)", '    if not refusals:\n', '    if False:\n', "ab"),
     ("J10", "a refusal is accepted without naming its field",
      '    if field and not any(field in line for line in refusals):', '    if False:', "ab"),
+    ("J11", "a red self-test's reason is the last lines of its output, not its [FAIL] lines (Z-637: two reds hid behind a passing line and a note)",
+     'return False, f"exit {code}: {failed_lines(out)}"', 'return False, f"exit {code}: {tail(out)}"', "ab"),
+    ("J12", "the [FAIL] filter takes every line, so the reason carries the passing ones",
+     'if line.strip().startswith("[FAIL]")]', 'if line.strip()]', "ab"),
+    ("J13", "a self-test that crashed (no [FAIL] line) is red with no reason from its output",
+     '    if not fails:\n        return tail(text)', '    if not fails:\n        return ""', "ab"),
     ("R1", "run() leaves a command past its cap running",
      '    except subprocess.TimeoutExpired:\n        kill_tree(proc)\n        try:', '    except subprocess.TimeoutExpired:\n        try:', "ab"),
     ("R2", "kill_tree takes the process and leaves what it started",
