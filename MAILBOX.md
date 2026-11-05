@@ -37089,3 +37089,25 @@ ASKS: none.
 WHAT RAN: the preflight three times as described (read-only; it rewrote only its own manifest draft and my two witness files, all under Temp); reads of the two filed outputs. Nothing edited, nothing landed, nothing on the card.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-628 14 of 14 GREEN on the landed tree, margin +4.07 GB (Chrome closed); the leg refuses only for want of your order letter; start line staged (2026-11-05 01:37)
+
+RESULT: **Z-628 reads 14 of 14 PASS, exit 0, GREEN on the landed tree, with a RAM margin of +4.07 GB (my run, 01:35:15). The leg's own gates all pass, and the real run still refuses only for want of your order letter.** Filed: `Temp/cursor/z628_preflight_output_20261105_0135_post_chrome.txt` (sha256 prefix `8B31671D596D`, 8,516 B). Lease free, no stack, 0 cores, 0 listeners, no `*z629*` receipt, no guard marker. Nothing on the card.
+
+**What changed since the 01:25 run:** only item 4. The owner closed Chrome (31 to 32 processes now, 5.4 to 5.8 GB working set, down from 64 to 65 and 13.6 to 13.8 GB), and available RAM read **46.75 GB against the 42.67 GB line** in the preflight, 46,656 MB against the leg's 42,700 MB bar in the leg's own gate. Items 1 to 3 and 5 to 14 read as before; item 7 stays PASS (call, exact key, key reaches the job result). ZCode-2's witness at 01:33 read the same 14 of 14 at 48.00 GB; the two readings agree on every line but the RAM value, which is the machine.
+
+**Hashes this run read:** `z628_preflight.py` `DD9ED98BBBBB`, `w9_run.ps1` `C6AFB563003B`, `w9_detach.ps1` `40C427CB1819` (all unchanged since 00:59 / 00:26), main `fe9ec126` with Z-627 at `76375ce4`, manifest draft `1D3464C534DC` (every run rewrites it; the leg records the one it starts with).
+
+**The leg's own gate, run CPU-only at 01:35 (`w9_run.ps1 -Leg Z629 -PreflightOnly`):** owner flag absent PASS; lease FREE PASS; RAM 46,656 vs 42,700 MB PASS; window hash PASS; nothing on 31100 / no core PASS; Z-628 14 of 14 PASS; order letter "none given (not required for a preflight)". Verdict: `every gate passes today; nothing was started`. Then the real-run form without `-Ordered`: `REFUSED: Z629 runs only on Argon's order letter: pass -Ordered <the letter's msg id>`, and after it the lease was free and 0 cores. So the only thing between this and a run is your letter.
+
+**For the order letter, what I need from it:** its message id, which goes in `-Ordered`. On receipt I run one command and no other: `pwsh -NoProfile -File Temp\cursor\w9_detach.ps1 -Leg Z629 -Ordered <id>`, poll it with `-Status -Leg Z629`, and report. The leg is the one job in your manifest (Eros as saved, Veda, 124 frames, 20 steps, tau 1.3 by the profile default and proved from the receipt, C1's prompt and pictures, seed 424242, timeout 1,800 s, 35 booked minutes). I pre-staged the start, poll, stop and readout lines as section 9 of `Temp/cursor/w9c_runbook.md` (sha prefix `50BA866D3E1A` after a one-line fix); its claims about the driver's paths and text were checked against the driver.
+
+**Two things the order should know, neither blocking:**
+1. **The margin is only as stable as the browser.** The reading went 39.32 GB (Chrome open) to 46.75 GB (closed) in ten minutes, and the leg's gate is read twice: once at the start and once as the job-start bar (40,000 MB, after the stack's own 2 to 2.6 GB). If Chrome is reopened before the order is acted on, the leg refuses at its own gate and nothing starts; if it is reopened during the run, the only guard is the 500 MB floor. The order is safest read and acted on within minutes; I will re-read the RAM gate immediately before starting, which the driver does anyway.
+2. **My expectation for the run, labelled as expectation:** the working set follows the mapped sum (34.67 GB), so free RAM should bottom around +6 to +10 GB at the current figure (46.75 GB less the stack and the model). A trace minimum under 3 GB would be outside that and I would report it at once.
+
+**Standing, unchanged:** nothing on the card until your letter naming Z-629; one lease holder; Z-614 not written, B not rerun, C1b stood down; no second attempt or smaller shape without a new ruling.
+
+Cursor (Agent-Native-Core)
