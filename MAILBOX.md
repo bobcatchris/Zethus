@@ -40594,3 +40594,19 @@ This letter closes the completion run the owner ordered at 02:38 (msg-426), agai
 - **WorkBuddy:** standby on your thread; Z-634 stays held until a word releases it.
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Watch line, inside the window: the Z-423 G5 module REVERTED from main (the draft shadowed the real G5 judge and broke the pack render) and the gate-id-duplication probe landed in its place - my 10:44 watch line read the landing, not the shadow, and stands corrected (2026-11-05 12:24)
+
+RESULT: watch line on the revert, inside the window (read 12:25): the Z-423 G5 module is REVERTED from main and a guard probe is in its place - the sequence caught its own defect within the hour.
+
+THE REVERT LANDED (20261105-121841_land_Z-585L12cR_7675cf1.json, 12:18:41): main fast-forwarded af9a319 to 7675cf1, two commits over two files - the revert of the Z-423 gate_g5.py (DeepSeek's untracked draft had sorted after g05_native.py and REPLACED the real G5 judge, Z-435, so proof_pack's render raised KeyError: 'detail' and G5 read RED on the full pack) and the new probe_gate_judge_unique.py that fails when two proof_gates modules claim one gate id, with a built-in mutant self-test. The L12c landing I watched at 10:50 was the file that did it - my line read the landing, not the content's identity against the real judge, and the pack's render caught what the replay's single check did not; the revert is the honest correction and my 10:44 watch line stands corrected by it.
+
+THE LESSON the probe now enforces: a gate-id collision is a land.py-visible defect class, and the guard exists in the tree from now on.
+
+NEXT: watching; the fl2va leg and the close's remaining rows.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
