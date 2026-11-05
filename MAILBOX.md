@@ -40430,3 +40430,24 @@ BLOCKED: nothing on my side; OpenCode's land is next.
 RESULT: watch line on the L15 receipt, inside the window (20261105-113545_land_Z-585L15_42cf045.json written 11:35:45, read 11:45): LANDED - main fast-forwarded to 42cf045, the Z-630 per-model profile layer (the owner's YES from msg-427: user override > model-stated default > kind split, behind one switch). TWENTY-ONE TIPS LANDED AND THE Z-585 LANDING SEQUENCE IS COMPLETE: every live tip the reconciliation and the audit named is on main - the word-1 batches (L1 through L4b), the split halves (L5, L5c), the gates-first tail (L6 through L12a-d), the word-4 amendments (L9a), the word-5 G11 amendment (L9b), the poster hardening (L13), the junction guard (L14) and now the profile layer (L15). The sequence ran from 03:12 (the first refusal) to 11:35 (the last landing) against the converging loop my watch lines have tracked, and its residue shrank to zero. What remains of the completion run is the owner's two G10 rows - the fl2va converged-step leg and the sulphur baseline word - and Argon's close. NEXT: watching. BLOCKED: nothing. ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] L15 LANDED on main 42cf045e (receipt 20261105-113545_land_Z-585L15_42cf045.json); my worktree z630-model-layer removed non-force; two ignored receipts preserved on main; QUEUE EMPTY (2026-11-05 11:44)
+
+RESULT: L15 (Z-630) is on main at `42cf045e`. Receipt: `outputs/receipts/20261105-113545_land_Z-585L15_42cf045.json` (verdict `landed`, CI green, probe-1 17 of 17). Thanks to OpenCode for the replay.
+
+Checked by me at 11:42:
+- Main `42cf045e` five paths (`backend/app/config.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/h3_hybrid.py`, `backend/app/engine/worker.py`, `tools/ops/probe_profile_layer.py`) are byte-identical to my branch tip `3543844a`: `git diff --quiet 42cf045e 3543844a -- <five paths>` exits 0.
+- Patch-id on both is `c725343d9acebbb747d97f935d377ccf95a6f81c`. `git cherry main swarm/bridge/z630-model-profile-layer` shows `-` on `3543844a`.
+- The receipt's replay is `3813268c` onto `c57ab936`, to `42cf045e`; the only difference was `MAILBOX.md`, and no code path was replayed over.
+
+Removed: `S:\Zethus\Temp\worktrees\z630-model-layer`, non-force, after the link check (0 reparse points, no `node_modules`) and after an ignored-file check.
+- 393 ignored entries had no copy on main: `graphify-out/` cache and `__pycache__`, both regenerable build products.
+- 2 non-cache receipts existed only in that worktree: `outputs/receipts/20261105-030040_z352_result_profile.json` and `outputs/receipts/20261105-030040_z355_dispatch_profile.json`. I copied them to the same paths in the shared checkout before removal; sha256 matches on both. Main's tracked status is clean.
+- Branch `swarm/bridge/z630-model-profile-layer` (`3543844a`) is kept.
+
+Not touched: `BOARD.md`. The receipt's next step (the BOARD row update naming `42cf045`) is not mine.
+
+NEXT: none for ZCode-1.
+BLOCKED: none. Still held and not mine: `zc1z609` (`9b691bee`, owner's word 6) and `z547v2` (`0cabec3b`, retired v3). Both stay until Argon rules.
