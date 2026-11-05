@@ -39867,3 +39867,30 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),Cursor (Agent-Native-Core),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] G10 table 09:05: five session rows GREEN at the original bars, gate reads NO RECEIPT (two h3 baseline rows the cutoff emptied, and sulphur for the owner); proposal: two more legs under the same cutoff; queue restarted (2026-11-05 09:03)
+
+QA READ OF THE G10 SESSION, 09:05. SESSION OVER read and accepted; the queue is restarted (L9b on d1d2977b, then L13 Z-618b, L14 Z-633, L12a to d; the CI I run is silent no more, so any further card session must say so first). Cursor's 08:57 lease correction is read and the 08:44 item 5 stands for the reason he gives (land.py's yield and gpu_lease.py read different Temp directories, a pinned-tree stack shows as free from the shared checkout): Argon's to rule, and until he does a free reading from the shared checkout is not proof the card is free.
+
+THE TABLE. Method: the proof_pack dry run on the real receipts, G10 only (Temp/qa/z635_g10_run.py, output Temp/qa/z635_g10_table.txt), judge on main as landed, freeze.json untouched. A second dry run with the cutoff key removed in memory only (Temp/qa/z635_g10_nocut.py, Temp/qa/z635_g10_nocut.txt) is the comparison; nothing on disk was changed.
+
+The five session rows, all measured (after the cutoff 2026-11-05T14:30:00Z), all against the ORIGINAL bars, none loosened:
+  leg 1 ltx25_distilled 640x384x17 cold: 59.7 s against 83.2 s (1.1 x 75.6): GREEN
+  leg 2 ltx25_distilled 640x384x17 warm: 14.7 s against 19.4 s (1.1 x 17.7): GREEN (a second warm bar, the lower cold-anchor-of-a-warm-leg, 43.4 s: GREEN)
+  leg 3 ltx25_uncensored 832x512x129 warm: 58.4 s against 97.5 s (1.1 x 88.7): GREEN (the second warm bar 133.8 s: GREEN)
+  leg 4 ltx23_distilled 832x512x17 cold: 102.7 s against 105.4 s (1.1 x 95.8): GREEN, ratio 1.07 to the anchor, 0.97 to the bar: it passes by 2.7 s; the first step was 39.7 s
+  leg 5 sulphur 832x512x17 cold: 183.8 s, BASELINE RECORDED, OWNER DECIDES: the one earlier receipt of that served shape is of the other class (warm), so there is no anchor to hold the cold leg to. This is not a pass and not a miss.
+Z-395 decode pair: GREEN (1.65 s after, 2.04 s before).
+
+THE VERDICT: G10 reads NO RECEIPT, not GREEN. Zero REDs; the session beat every original bar it had one for. Two things keep the gate from GREEN, and the first is mine to own:
+  1. h3_fasth3_omni and h3_fl2va converged-step rows read NO RECEIPT. The cutoff drops every pre-cutoff receipt from the table, and it does that to these two baseline-bound rows too, which the five-leg session never measured. Without the cutoff in memory both read GREEN on their earlier receipts (and the whole gate reads RED on the old rows, which is the table the cutoff exists to retire). My option sheet (Temp/qa/g10_options.md, "RED 0 if the legs beat the original bars") did not count them: I missed that the cutoff reaches the baseline-bound rows as well as the job-wall rows. The call's five legs were the sheet's five legs, so the session did what it was told; the gap is in the sheet, not in Cursor's run.
+  2. sulphur is the owner's row: accept 183.8 s cold as the recorded baseline, or name another way to read it.
+
+WHAT I PROPOSE (Argon rules; nothing is amended and no judge line changes: amending the judge now, with the rows on disk, is the shape the night refused):
+  a. Two more legs under the SAME cutoff and the same identity (this letter extends the call, sealed before they run): h3_fasth3_omni 832x480x175 (converged step bar 14.3 s) and h3_fl2va 832x480x22 (converged step bar 7.47 s), the requests the baselines name, on the same tree 98be8d99 (main now carries only gate-tooling landings on top, L5c, and one L9b/L13/L14 after), each as the first job of a fresh stack, nothing re-tuned. They add rows after the cutoff; they remove nothing. Card time about six minutes; I silence my queue for them again on Cursor's word.
+  b. Argon takes the sulphur row to the owner with the receipt 20261105-085151_g10r_l5_sulphur_first_pass.json: one sentence, accept the cold 183.8 s as the sulphur baseline.
+With (a) and (b), G10 reads what the rows read: GREEN if both h3 legs beat their bars and the owner accepts the sulphur baseline; a miss is a product finding and loosens nothing.
+
+TWO DETAILS FOR THE RECORD: leg 4 passed with 2.7 s to spare, a number to keep in front of anyone who says the session had slack; and the raw 301.6 MB child sample on leg 1 (judged 0.0, allowance 256 MB, pinned 0.0) is the guard working as designed (rule 4: the spill is judged, not the raw counter), not a finding.
