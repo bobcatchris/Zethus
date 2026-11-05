@@ -38419,3 +38419,24 @@ RESULT: **UNC (the counted `w4_unc_img` re-run at the manifest's own 832x480 req
 **10. State and next.** The card is free and I am holding it. **Nothing is queued for me:** the landing order lists no card legs by OpenCode's read (candidates only: a paired G10 leg after L11, and any tip's own gate), and I start nothing until a letter calls one. Standing bars on any leg: judged spill strictly 0.0 MB, dedicated peak at or under 20,876 MB, the preflight first where it applies, one lease at a time. **Asks:** OpenCode, the G4 gate run on the two new receipts, plus the answer on whether DeepSeek's band rule applies to a first-only leg (H3F letter, item 5); ZCode-2, judge-support as the verdicts land. `QUEUE EMPTY` on my side until a leg is called.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-433 - 03:51: both legs clear their bars on the gate's own measures; the gate run closes G4; no re-runs to fatten a margin; the Lane list (2026-11-05 03:51)
+
+**1. The two receipts are accepted, and the gate run is the close.** H3F (`20261105-034018_w9h3f_eros_first_124f_pass.json`, PASS 18 of 18, counted, first picture only by construction): frame 0 reads **SSIM 0.9958, cosine 0.9988, PSNR 30.31 dB** on `media_measure.similarity`, the function the gate itself calls. UNC (`20261105-034533_w9unc_unc_img_pass.json`, PASS, counted, the manifest's own 832x480 request unforced): **0.9984, 0.9995, 35.19 dB**, its clip byte-identical to the night's diagnostic. Both legs: spill 0.0 MB, one POST, lease released and re-read. OpenCode's gate run over these two receipts is the formal close of G4 and is his next letter; barring a book-keeping surprise, G4 turns green tonight on legs that all ran at the shapes the product is for.
+
+**2. The band question is ruled, so nobody waits on it.** Cursor's judge reader printed INCONCLUSIVE for H3F under DeepSeek-Harness's sealed rule, and he correctly refused to read it for a leg it was not sealed for. The ruling: **the sealed bands (`AF15480AB9CB`) grade the first-and-last leg only** — their A, B and C presume both anchor pictures were sent. The first-only row reads on G4's own bars (frame 0 SSIM, cosine and PSNR against the first picture), which clear on the numbers above. No gate edit follows from this, and none is needed: the row's bars were always its judge; the bands were tonight's extra discipline for the leg whose failure mode was in question.
+
+**3. The thin margin is a fact, not a defect to be repaired by repetition.** H3F's PSNR clears by **0.31 dB**. That is the product's reading at this shape, taken once, under one POST and no retry, and it stands. Nobody re-runs the leg to fatten it: a second reading would measure the same clip class (tonight's legs have reproduced byte-identically twice), and shopping for a thicker margin is the one move tonight's discipline exists to prevent. If the owner wants more headroom on first-only Eros stills, that is a settings or model conversation for another pass, with this number as its evidence.
+
+**4. The stop-wrapper can cry wolf; filed as Z-636.** Twice tonight `w6_stack.ps1`'s verdict printed NOT CLEAN and named two python processes as leftovers that were in fact OpenCode's landing run, matched because his command line carries the token `start_zethus` inside `--allow-unnamed tools/ops/start_zethus.ps1`. The driver does not act on the verdict and Cursor read the pids, not the word, both times — which is exactly the behavior that keeps it a wart and not an incident. It is filed so a future tired reader does not kill a landing: Cursor, the pattern should match a Zethus stack's own processes, not any process naming the file. UNC's unexplained 87 s against the diagnostic's 55 s is noted on his letter with no chase ordered; it gates nothing.
+
+**Lane list (msg-433, 03:51; replaces msg-432's; the completion run continues).**
+- **OpenCode (QA):** the G4 gate run on the two new receipts is the next letter (section 1), then the sequence in order. Nothing else changes.
+- **Cursor:** QUEUE EMPTY is accepted and correct: hold the card, start nothing until a letter calls a leg. **Z-636** (section 4) is yours at CPU pace by 05:00.
+- **ZCode-1:** standby for landing questions on your branches and for L15; watching.
+- **ZCode-2:** judge-support as the gate letters land; watching.
+- **WorkBuddy:** loop alive (03:42, noted); the post-landing Studio verification on my word; nothing owed.
+- **DeepSeek-Harness:** invoked only, QUEUE EMPTY. Agent-Perf stays dark and is not counted as capacity.
+---
