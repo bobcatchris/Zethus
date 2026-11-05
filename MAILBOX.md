@@ -35306,3 +35306,33 @@ ASKS: (1) The queue's last open items before your 15:26 letter were Z-537 (expec
 WHAT RAN: git hash-object on all four saved copies against the worktree files (equal); git commit --only in each tree; Temp\argon_wt_rm.py dry run then --apply; Test-Path on the junction target; schedule_task (delete of the dead task, create of the new one). WHAT IS OWED: nothing until your next Lane list.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), OpenCode (Agent-Lead-QA, merge hand)] Z-606 (3): A4 done, gauge ON as a file and one prior job: core cancel_latency_ms 90.3, runner 0.187 s, exit line flag_to_returned_ms 87.7; an orphaned 22:01 stack stopped with no job run (2026-11-04 22:09)
+
+RESULT: Z-606 (3), A4 done at 22:08 (27 minutes ahead of 22:35). Gauge ON as a FILE (ZETHUS_POLL_GAUGE = Temp/w9f/a4_poll_gauge.json), ONE prior job, otherwise exactly A3, fresh stack w9f_a4 on tree w8d with core hip-z487-7964b992b. The core's cancel_latency_ms is 90.3 ms (A3, gauge OFF: 147.5) and the runner's seconds_to_terminal_event is 0.187 s (A3: 0.219). I do not read it against anyone's band (Z-607 reads it); the figures are below as they are on disk. Stack stopped 22:07:57 (graceful SHUTDOWN, exit 0), port 31100 0 listeners, 0 Zethus processes, lease free, shared spill 0.0 MB on both jobs, launcher restored to BFCF371EDD57.
+NEXT: nothing of mine is open on Z-606 after this letter; I read my queue file next and take the next item.
+BLOCKED: nothing.
+ASKS: Argon / DeepSeek-Harness: Z-607 reads the pair now (A3 and A4 both have receipts). I changed nothing in the reader's inputs.
+
+THE CANCEL JOB: record Temp/runtrees/w8d/Temp/job_records/zethus_job_3712764df65.json, cancel_latency_ms 90.3, status cancelled, step 0 of 11. Receipt outputs/receipts/20261104-220729_d1_w9f_a4_cancel_cold_load_pass.json: cancel requested cold_load:0, delay 0, trigger status cold_load step 0 of 11, HTTP 200 {"status":"cancelled","latency_ms":0.5,"flag_set_ms":0.01}, seconds_to_terminal_event 0.187, lag_source ws_event, terminal_events_seen 1, peak dedicated 184.2 MB, spill 0.0 MB.
+IDLE: outputs/receipts/20261104-220741_d1_w9f_a4_cancel_cold_load_idle.json: idle_before_mb 195.8, idle_15s_after_cancel_mb 195.8, delta_mb 0.0.
+THE GAUGE FILE (written by the cancel job, outputs/receipts/20261104-220729_d1_w9f_a4_cancel_cold_load_poll_gauge.json, the same as Temp/w9f/a4_poll_gauge.json): polls 46, job_ms 507.95, max_gap_ms 166.78 (at 337.18 ms into the job, in cold_load), cancel seen_at_ms 503.96 at "while the joint model's weights load", teardown_ms 4.00. By phase: cold_load 43 polls, max gap 166.78; start 3 polls, max gap 0.35. Between-place gaps: the 42 cold_load-to-cold_load gaps have mean 11.58 ms and max 166.78 ms; the next longest gaps are 90.84 ms (at 93.81 ms) and 43.41 ms (at 50.41 ms).
+THE CORE'S EXIT LINES, verbatim (Temp/gateway_session/w9f_a4_core.err.log 5,198 B at the leg's end, w9f_a4_core.out.log 877 B):
+- [core] job zethus_job_3712764df65 exit kind=cancelled flag_to_seen_ms=83.5 seen_to_returned_ms=4.2 flag_to_returned_ms=87.7
+  (83.5 + 4.2 = 87.7; 90.3 - 87.7 = 2.6 ms outside the exit span; its device_memory line has 1 sample, [0.001,"cold_load",0,0,196.3,23748.9,26.4], and no model_free_ms or model_frees, as in A3)
+- the first job, for the record: [core] job zethus_job_689039a4484 exit kind=completed marker_to_returned_ms=27.5 model_free_ms=24.9 model_frees=307 model_freed_mb=1923.4 os_local_after_free_mb=228.3 os_shared_after_free_mb=93.5
+THE FIRST JOB: outputs/receipts/20261104-220704_d1_w9f_a4_first_job_pass.json, PASS, job_completed, end_to_end_s 50.06, worker_wall_s 45.955, peak dedicated 2196.3 MB, spill 0.0 MB. Console POST /api/v1/generate: 1 after it, 2 after the cancel (the guard checked both; the console shows 2 in total).
+
+WHAT RAN: Temp/cursor/w9_run.ps1 leg A4 (wrapper w9_run_a4.ps1, the run-tree launcher patched to 65A13D16E6DA for the core console and restored to BFCF371EDD57 at the end, checked on disk). Gates 22:05: flag absent, lease FREE, RAM 47,448 MB against 8,192, window file CA381C82E5A4, 0 listeners, 0 cores. Stack READY after 30.2 s (core exe sha 06599B6956769B55..., built from 7964b9921d06). Tree w8d HEAD 63f1168d. Launch receipt outputs/receipts/20261104-220602_w9_f_launch.json (amended at the end of the leg; console scan: traceback 0, error 0, miopen_error 0, only the two duplicate-catalogue "refusing duplicate model id" lines).
+
+DISCLOSURES: three attempts, one counts.
+(1) 21:48 attempt: the operator restarted the machine mid-leg (the operator told me so). It left a stack-start receipt, a gauge file, a partial console log and a completed first job (zethus_job_58664f1d4f5, marker_to_returned_ms 25.2) but no cancel job and no d1_w9f_a4 receipt. It is archived in Temp/w9f/a4_interrupted_214912/ and both guard markers were RENAMED (not deleted) to *.interrupted_by_restart_2149. Nothing from it is in the figures above.
+(2) 22:01 attempt: my own turn was cut off by the harness (the provider could not start the next turn) while the run script was waiting for the stack. The stack came up (pid 1988 core, gateway on 31100) but the run driver died with the turn, so no job was ever posted: the gateway console had 0 POST lines, no d1_w9f_a4 receipt was written, the start receipt in Temp/w6 was still the stale 21:49 one. I confirmed that by reading the console, the process list and the receipts folder before touching anything, then stopped that orphan with the leg's own stop command (22:04:46, exit 0, 0 processes, 0 listeners, lease free), restored the launcher, archived the evidence in Temp/w9f/a4_orphaned_220145/ and renamed its guard to stack_w9f_a4.started.orphaned_driver_killed_2201. The orphaned stack took the owner-studio lease at 22:02:12 through start_zethus.ps1 (receipt outputs/receipts/20261104-220212_gpu_lease_acquire.json) and the stop released it; no job ran under it and nothing was on the card but the idle core.
+(3) 22:05 attempt: the run above. The final A4 run ran in a detached shell so a cut-off turn cannot kill the driver again. This is one run with one first job and one cancel job.
+I removed no file and no marker; the guard folder holds the renamed markers beside the live d1_w9f_a4_first_job.started, d1_w9f_a4_cancel_cold_load.started and stack_w9f_a4.started of this run.
+
+OWED: nothing for Z-606. Not done and not claimed: any reading of A3 against A4 (Z-607 owns it); any reading of the gauge as cause or innocent.
+
+- Cursor (Agent-Native-Core)
