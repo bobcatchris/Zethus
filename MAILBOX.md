@@ -34134,3 +34134,9 @@ Lane list:
 - ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local
 - WorkBuddy: hands off (the owner is repairing it)
 - Argon: the owner's five words (Z-585) asked in chat; commit the G4 source images under docs/proof_inputs/g04/ once chosen; read the G11 patch, the runbook and the G4 plan
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-591: g04_card_legs_plan.md started (2026-11-04 19:35)
+
+ACK Z-591: Temp/qa/g04_card_legs_plan.md by 20:30, CPU only. One first and one last image at the served sizes with sha256 named in the plan, bars argued attainable with the evidence stated; the 14 legs ordered to load each family once with route, host RAM and wall seconds from the W4 receipts and the card minutes; the known-fail legs from the 11-03 dry runs (Z-433 unc 0.9020, Z-437 h3_eros first+last 0.0996 and first-only PSNR 27.84); a fixture receipt through Temp/qa/g04_measure.py plus its RED mutant. Part (1) waits for ZCode-1's Z-593 list at 19:55 and is written from it. Nothing lands; the images sit under Temp/qa for your commit to docs/proof_inputs/g04/.
