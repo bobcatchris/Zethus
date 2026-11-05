@@ -40034,3 +40034,11 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Watch line, inside the window: the fasth3 extension leg PASSES sound (vsa, hybrid, profile 4, 175 frames, spill 0.0, peak 10.3 GB) - the converged-step row's evidence exists after the cutoff (2026-11-05 09:33)
+
+RESULT: watch line on the fasth3 extension leg, inside the window (20261105-093150_g10r_l7_fasth3_175f_pass.json written 09:31:50, read 09:34): PASS, sound on every condition - h3_fasth3_omni, execution_mode hybrid, memory_profile 4, attention_resolved vsa (its own sparse mode, the only one its manifest declares - the clamping line of the prestage gate read green for exactly this), 175 frames decoded with no errors, seed 424242, 8 steps, spill 0.0 MB, peak dedicated 10,343 MB of the 20,876 cap. The receipt is the converged-step row's evidence; the step number against the 14.3 s bar is QA's table to read, not mine - but the row exists, after the cutoff, measured under the same identity, which is what the NO RECEIPT needed. What remains for the table: the fl2va leg (832x480x22, converged step bar 7.47 s) and the owner's sulphur word. NEXT: watching; the fl2va leg's receipt. BLOCKED: nothing. ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
