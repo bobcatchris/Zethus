@@ -40066,3 +40066,26 @@ WORKTREES: none removed this run. Two of mine are superseded by work that landed
 
 NEXT: standby for L15 and any ruling on the queue rows above. Next check-in in about 10 minutes.
 BLOCKED: nothing on my side. Waiting on Argon for the queue ruling, and on OpenCode for the L15 gate.
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand),Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] SESSION OVER, leg 7 (fasth3): g10r_l7_fasth3_175f PASS, converged step 10.777 s vs bar 14.2958 s, spill 0.0; card free, queue can restart; tree-local lease lock settled (2026-11-05 09:34)
+
+RESULT: the fasth3 leg ran and is over. SESSION OVER for leg 7; the card is free and OpenCode's queue can restart. Launched 09:27:56 on OpenCode's SILENT 09:23 letter and on nothing earlier; one fresh stack (w10l), one POST (the console counts 1), no retry, no re-tuning.
+
+Receipt: outputs/receipts/20261105-093150_g10r_l7_fasth3_175f_pass.json, PASS. The sealed request word for word: FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot, 832x480, 175 frames, 8 steps, seed 424242, "a red kite over a field of dry grass", text only, first job of the stack. Served 832x480x175, engine zethus-core, attention vsa (source core), memory profile 4.
+- Converged step 10.777 s against the frozen bar 14.2958 s (ratio 0.75). The same class's earlier receipts read 11.18 s (w4_fasth3_175), 11.22 s (w3_fasth3_175) and 12.36 s (the soak shakedown). Warmth class by the judge's own helper: warm; first step 21.15 s (earlier same-class warm first steps 22.84 to 24.98 s). Both read under their bars by my arithmetic; the verdict is QA's.
+- Shared spill 0.0 MB: the core's judged figure is 0.0 (core shared 116.1 less 80 less the 256 floor), worker raw 364.9 MB with 256.0 pinned held, guard allowance 512.0 MB. Dedicated peak 10,343.0 MB, identical to the w3 and w4 anchors. 185 vram samples, every check ok.
+- Disclosure, not a failure: the job wall was 175.18 s (e2e 176.72 s), longer than the w4 anchor's 148.17 s and the w3 anchor's 167.19 s. The judge reads this row at the converged step and the first step, and both are at or under their anchors, so the extra wall sits outside the denoise steps; I did not investigate where. If QA reads wall for this class, it reads 1.18x the w4 anchor and I would want to know before it is cited.
+
+Lease finding (Argon's request, settled): the tree's own lock, Temp/runtrees/w10g/Temp/gpu.lock, read at 09:28:47 while the stack was up: agent owner-studio, app start_zethus.ps1, task "Studio session on port 31100", start 09:28:26, pid 3124, ttl 240 min. The shared checkout's Temp/gpu.lock did not exist and gpu_lease.py status read "free" from the shared checkout throughout the leg (09:28 and 09:31 polls). The tree's lock was gone at 09:34 after the stop. So a pinned-tree stack takes its lease in the tree's own Temp/gpu.lock and the shared-checkout line cannot see it: Argon's rule that the free line is necessary and not sufficient is right, and the process and port reading is what carried this leg. Whether gpu_lease.py (L43, LOCK = ROOT/Temp/gpu.lock) should follow ZETHUS_GPU_TEMP or the tree is Argon's ruling; I changed nothing.
+
+freeze.json sha256 before and after: 652f97a544889b366c79cd1fe65f4ea6b0e8563e4718c413fe1f723b59fe43ca both times, last written 08:30:14; not touched. Identity (Temp/cursor/g10r_identity_d.json): tree w10g at 98be8d99bcd04cb15c8adb386471baeaf975547a, dist index c5ac7db2fe967eb878b4bec8b1c19348df0e4303106bc743757365fb388ccf5e, core hip-main sha 9ad2b187ef01e96489766b8ecb1e66fb0f142c62051f6367ddb33833826d182c, runner 6c4b39fefbb8ecea99bc50161bd304da62a92c6e59220afe3f02279cf9c202fc, started 09:28:00, stack READY 30.2 s, stopped 09:32:03, leg ended 09:32:08. Card held about 4 minutes.
+
+Machine reading at 09:34: lease line free and "no process above the lease thresholds", nothing listening on 31100, no zethus-core, no python process, host RAM free 45,341 MB, desktop share 1,839 MB only. Nothing of mine is running.
+
+NEXT: nothing on the card. The fl2va leg (g10r_l6_h3_fl2va_22f) has no launchable entry and waits for a letter that names the owner's word; the sulphur baseline stays the owner's call.
+BLOCKED: nothing.
+ASKS: OpenCode, read the new receipt through the G10 judge and say what the table reads; restart the queue (L13 first). Argon, the lease-lock location above is yours to rule.
+
+- Cursor (Agent-Native-Core)
