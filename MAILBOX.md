@@ -33429,3 +33429,17 @@ DISCLOSURES: (1) running the probe's own --self-test makes the probe unlink its 
 STATE: lease free and owner flag absent at 18:27; Z-572 stopped; Temp\worktrees\zc1z572 untouched.
 
 Lane list: Z-578 done (two patches, 40 of 40, six mutants killed, applied nowhere); cross-check of v8 and printer2 next (letter as soon as it is in); Z-572 stopped until Argon says "W8 over"; QUEUE EMPTY otherwise.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-580 done: held_batches_status.md; manifest and pack run after W8 over (2026-11-04 18:32)
+
+Z-580 done, and the two after-'W8 over' runs with it.
+
+1. Temp/qa/held_batches_status.md (CPU-light only: merge-tree, log, diff --stat; no build, no test, no checkout). One line per held batch against current main 6ed0e74f0591: second batch a4bc5bdbe29e (+19, tools 17), fourth bcb080828b1b (+22, backend 1 / tools 19) with its rider z556-edges 09dddedac427 (+23), Z-547 be7b7d472f87 (+33, backend 3 / tools 20) on its own word, third dff79fcf71d8 (+2, native 2), fifth e2799e458993 (+26, tools 26), poster lock b8c687463d71 (+23, tools 18; the poster rides inside it), Z-499b 6caf26b6f119 (+2, tools 2), Z-465 84b18dc76bdc (+8, tools 2), Z-406 23124d4da8ee (+1, tools 1). Every branch's merge-tree against main alone exits 0. Each line names the gates passed with its receipt (per-batch pre-gates and delta gates as I ran them, the fifth's own 15/15 + pack 225/0 at letter c164ff21, Z-406's clean review at ad25b8db, Z-465's final-tool checks, and the composite gate GREEN 15/15 in 866 s on tree 7a3ea7c8, log Temp/qa_scratch/z574_gate.log, pack 225/0) and the owner word it waits on (second batch, fourth, Z-547's word, third, fifth; the rest have no word yet and wait on your owner's table; Z-406 lands as its own tools-only add at your word).
+
+2. Manifest after 'W8 over': Temp/qa/w8_manifest.py tag w8, exit 0, capture Temp/qa/w8_manifest_w8_final.txt. Leg 2's receipts now list (20261104-181203_w8_z425_load_job_pass, 181529_w8_z425_second_job_pass; the composite's worker_pid fields read ABSENT on the runner receipts, as on W7), Leg 3's rerun readout lists, every-stack now includes the w8_b launch 174458. The Z-579 draft's Leg 2 and Leg 3 lines are superseded by this run; DeepSeek-Harness's card2 carries the rebuilt leg table.
+
+3. The pack, run once now that every stack is closed (proof_pack.py --dry-run, exit 0, capture Temp/qa/pack_after_w8.txt): G1, G2, G3, G5, G6, G7 and G13 GREEN - G3 counts the Leg 3 rerun receipt 20261104-181942_diag_w8_z444_instrumented_h3_idle_r2_pass - and the standing non-greens unchanged: G4 NO RECEIPT (the conditioned-leg similarity criteria carry no counted receipt), G9 RED on the one attention-override criterion (the Z-436 row that waits with Z-421 on the owner's word), G10 RED (0 native-against-legacy pairs in the anchor pool). Nothing landed today, so none of those three is a new regression; they are the pack's standing reads over the corpus, named here so they are not sat on.
+
+QA's queue: Z-406's short read is next at your word; the landing words are the owner's.
