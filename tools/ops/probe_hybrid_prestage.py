@@ -1418,6 +1418,7 @@ def section_z241_staging_release() -> None:
         real_h3 = (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
                    engine_bridge._flush_worker_vram)
         real_root = config.WORKSPACE_ROOT
+        real_caps_ttl = routing.CORE_CAPS_TTL_S
         keep_before = os.environ.get("ZETHUS_KEEP_H3_STAGING")
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
         os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
@@ -1441,6 +1442,22 @@ def section_z241_staging_release() -> None:
                               "model.h3_fl2va": "e2e_verified"}, steps=2, step_seconds=0.02)
             mock.start()
             time.sleep(0.2)
+            # Z-572: pin the core-capabilities answer for the whole section. routing caches the handshake for
+            # CORE_CAPS_TTL_S (5 s) and a cache older than that is re-read through ZethusCoreClient.connect,
+            # which case (c) replaces with a refusal: on a busy host the dispatches before (c) take longer than
+            # the TTL, the re-read goes through the refusal, "no core" is cached, and every later dispatch
+            # returns None (the legacy route) instead of raising - four "did not raise" and then an
+            # AttributeError on None at the janitor case. The handshake is also asked here with a generous
+            # timeout (the default 0.5 s misses under load and caches that miss for 5 s the same way).
+            routing.CORE_CAPS_TTL_S = 3600.0
+            caps_seen = None
+            for _attempt in range(40):
+                caps_seen = routing.connected_core_capabilities(timeout_s=3.0, refresh=True)
+                if caps_seen:
+                    break
+                time.sleep(0.25)
+            check("the mock core answers its handshake before the dispatch cases, and the answer is pinned",
+                  bool(caps_seen) and caps_seen.get("model.ltx25_distilled") == "e2e_verified", str(caps_seen))
             try:
                 def ltx_job(name: str, prompt: str) -> dict:
                     return {"job_id": f"{token}_{name}", "model_id": ltx_model, "prompt": prompt,
@@ -1600,6 +1617,8 @@ def section_z241_staging_release() -> None:
             (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
              engine_bridge._flush_worker_vram) = real_h3
             config.WORKSPACE_ROOT = real_root
+            routing.CORE_CAPS_TTL_S = real_caps_ttl
+            routing.reset_core_caps_cache()
             os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
             os.environ["ZETHUS_TEXT_CACHE"] = "off"            # the module default for later sections
             if keep_before is None:
