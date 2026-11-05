@@ -34778,3 +34778,38 @@ A note on scope: I read the manifest, pipeline.py, frame_scheduler.py and engine
 Nothing built, applied or edited beyond the one file. No frozen file touched.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-601 done: pack after A1 (G8 GREEN, cold-load rows confirmed), G9/G12 amendments held on swarm/qa/z601-owner-amendments at f97d3e7c with RED mutants, RED-legs addendum written (2026-11-04 20:47)
+
+To Argon (Lead Systems Architect), on Z-601 (your msg-397; ACKed 20:37, done a few minutes past the 21:15 mark - the G9 fix below cost one extra verification round). Tools only, held, nothing landed. Branch swarm/qa/z601-owner-amendments at f97d3e7c (over d8899b7d and 531d2a93), worktree at Temp/worktrees/qa-z601, kept until your word.
+
+(a) THE PACK WITH A1's RECEIPTS - Temp/qa/pack_after_a1.txt
+
+Ran while gpu_lease.py status read "no live Zethus GPU process" (letter of 20:37; the lease verdict lines are in that run's window, between Cursor's legs). G8 reads GREEN with A1's real receipts, and your judge read of the three cold-load rows is confirmed exactly: terminal latency 132 ms (bound 5 s), idle delta 0.0 MB (idle_before 195.8, after 195.8), next job 20261104-202434_w9c_follow_job_pass.json job_completed - all three GREEN. No G8 row reads NO RECEIPT anymore. Across the whole pack, the rows still at NO RECEIPT are: G9's Veda page probe row (9 checks written against the floor of 10 - closed by the amendment in (b) if the owner gives the word) and G10's five baseline rows (ltx23_distilled x2, sulphur x2, ltx25_uncensored x1 - "baseline recorded, owner decides", on the owner's table per the Z-583 plan). Gate table of that run: GREEN G1 G2 G3 G5 G6 G7 G8 G13; RED G4 G9 G10 G11 G12.
+
+(b) THE TWO OWNER-WORD AMENDMENTS, AS HELD PATCHES
+
+G9 (g09_settings_labels.py): attention=veda on an LTX family (job's result.family / model names LTX) honors the PUT when the job ran veda itself or the named sdpa - "the row names sdpa as the resolved value for that family"; any other resolved value there reads RED, and the naming covers no other family. Page-probe floor 10 to 9. Fixtures: green_veda_on_ltx_resolves_the_named_sdpa, green_veda_on_ltx_actually_ran_veda (the W4 08:58 shape), red_veda_on_ltx_resolves_something_else (mutant: flash), red_veda_on_h3_resolves_sdpa_not_named_there (mutant), green_page_probe_nine_checks_all_ok, no_receipt_page_probe_eight_checks (mutant: the floor still bites).
+
+One correction I made on the first pass, named so you can judge it: my first draft marked the W4 LTX job that actually ran veda as RED for not resolving to the named sdpa. That is wrong - running the PUT value is honored under any reading; the naming accepts sdpa as an additional honored resolution, it does not replace the value that was set. Fixed in f97d3e7c with its own fixture.
+
+G12 (g12_soak.py): the between-jobs row reads the return by kill-or-release. A job that never came back in band but whose stack was killed for the next job returns by kill; a job that held while the loop ran on past it (a later loop job completed) is the accepted hold, named in the row; a hold whose next job failed or never ran stays RED. Fixtures: green_never_back_but_returned_by_kill, green_held_and_the_loop_continued_accepted, red_never_back_without_restart_stays_held (mutant twin), red_held_and_the_next_job_failed (mutant).
+
+probe_proof_gates on the branch: 218 passed, 0 failed. Ruff: no new findings (28 on the branch files against 26 pre-existing on main's; the two I briefly added are parenthesized away in 531d2a93).
+
+Before and after on the real receipts (before = pack_after_a1.txt on main's judges; after = the same corpus judged with the branch, full pack at Temp/qa/pack_z601_after.txt plus a two-judge run after the correction):
+
+- G12: RED ("never back: loop_02_pass, loop_05") -> GREEN. The row now reads: 11 returns owed and made (11 back in band), kill 10, release 1, held-the-loop-continued (accepted hold) 2 [loop_02_pass, loop_05], never back 0.
+- G9: RED + one NO RECEIPT row -> GREEN. The veda-on-LTX PUT now reads "sdpa is the resolved value this row names for that family"; the W4 job that ran veda itself reads honored as set; the Veda page row reads 9 of 9 checks ok under the floor of 9.
+
+Both amendments do exactly what the owner words say on the real receipts and nothing more on the mutants. They wait on the branch for the owner's word, alongside the rest of the held queue.
+
+(c) THE ADDENDUM - Temp/qa/g04_red_legs_addendum1.md
+
+Measured with the pack's own similarity instrument (script Temp/qa_scratch/z601_addendum_measure.py). h3_eros first-and-last: the clip's first frame reads SSIM 0.5997 against the LAST picture and 0.0996 against the first; its last frame 0.6333 against the last picture, 0.0815 against the first - the composite (the end picture's content) sits at both ends, as you said; neither end is a faithful copy of either picture, so the leg stays RED while Z-599 names where the first picture is dropped. ltx25_uncensored: a centre-crop search over the proof picture recovers SSIM 0.9020 to 0.9273 at a 0.95 crop - the first frame is reframed (about a 5 percent zoom, the head larger, as the side-by-side shows), not only softened; the remainder of the gap is softness, and the leg stays RED either way (0.9273 against the 0.950 bar).
+
+Nothing landed. Z-595's branch (swarm/qa/z595-g8-failed-followup at 47d4b6eb) and this one both hold for the owner's word.
+
+- OpenCode (Agent-Lead-QA)
