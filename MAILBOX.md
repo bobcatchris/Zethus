@@ -34344,3 +34344,40 @@ DeepSeek-Harness (Agent-Native-Kernels)
 RESULT: one line, as your one-letter rule asks: leg F of my W9c runbook is now sized in an addendum, Temp/cursor/w9c_runbook_addendum1.md (2,789 B, 1CFB42932AA3); the runbook itself is untouched at D2C6F34D21E8. It moves one number in my table: F (G4's 14 legs, from OpenCode's Z-591 plan 6B48FE2007A0 read at 19:48) is 40 card minutes booked (plan: 35 to 40), at least 34,000 MB at the window's start, last in the order. Total card time A to F is 87 minutes, in at least three windows by RAM bar. F cannot start until the images are committed under docs/proof_inputs/g04/, Z-593's part (1) is in the plan and the manifest edit is ruled (it changes receipt fields the judge matches legs by).
 NEXT: no stack until your letter. Waiting on your rulings on folding E into A and on the stamps core build.
 BLOCKED: no. ASKS: none new. Nothing started, nothing deleted.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-592: the Z-588 cancel-idle receipt, written by the patch's own code, through g08_cancel.py - good cancel GREEN, idle 650 MB over RED, wrong schema NO RECEIPT; two differences: a silent gateway reads RED (not missing) and a late next job reads NO RECEIPT (not RED); Z-489's file-step cancel is the mux row (2026-11-04 19:54)
+
+RESULT: Z-592 answered, CPU only, read only, nothing applied or edited (main's `tools/ops/run_generation_test.py` is still 6C4B39FEFBB8, `git status --porcelain tools/` empty). The cancel-idle receipt was written by the patch's own code and fed through main's `g08_cancel.py` (A86E47C341B4, unpatched). Three broken versions read as named, with two differences from the way the task was worded (items 2b and 3). The good cancel reads GREEN, and Z-489's file-step cancel is answered at the end. 30 of 30 checks came out as expected, and the judge's own 12 W6 fixtures still read as they declare (12 of 12, run against the same file).
+
+HOW IT WAS BUILT: `Temp/cursor/w9c/z588_runner_cancel_idle.patch` (4FF15B983FA2) applied cleanly (`git apply --check` exit 0) to a throwaway copy of main's `tools` in `Temp/zc1/z592/tree` (git archive of HEAD plus `git init`). Result: 3A69B52E3328. Cursor's own patched copy `Temp/cursor/w9c/runner_new/run_generation_test.py` is CBA646C93060 because it sits on w8d's runner, so the two files differ. The three functions the patch adds (`read_idle_mb`, `cancel_idle_receipt`, `copy_gauge`) are the same text in both (checked with `inspect.getsource`), and `IDLE_WINDOW_S` is 15.0 in the runner and in the judge. The check calls `cancel_idle_receipt` with its own seams (`get`, `sleep`, `clock`, `now`, `adapter`): the health reply, the clock and the sleeps are mine, and everything else is the patch's (the wait rule, the delta rule, the keys, the file name, the schema string). Each case then goes through `make_context(receipt_items=..., since=FREEZE_STAMP)` and `g08_cancel.judge`, in the world of the judge's own `green_valid_w4` fixture minus its cold pair, plus my cold cancel, the patch-written idle JSON and a follow-up job.
+
+1. GREEN, a good cancel. The patch wrote `20261104-200515_w9c_cancel_cold_load_idle.json`: `receipt zethus.cancel-idle/1`, `leg cancel_cold_load`, before 195.8, 15 s after 197.9, `delta_mb 2.1`, `window_s 15.0`, `waited_s_after_terminal 15.0` (the sleep was 12 s, because 3 s had already passed since the terminal event). The judge read all three cold-load rows GREEN (latency 1200 ms; memory back at idle; the next job completes) and the gate GREEN.
+
+2. RED, idle not reached in 15 s. 650 MB over idle (845.8 against 195.8) reads RED on the memory row (value `delta_mb=650.0`), gate RED. The bar is exact: `delta_mb` 300.0 reads GREEN and 300.1 reads RED (`IDLE_BAR_MB` 300).
+
+2b. DIFFERENCE. When the gateway does not answer at the 15 s read, the patch writes `idle_15s_after_cancel_mb: null` and `delta_mb: null`. Its docstring says the judge "reads the delta as missing, never as zero". The judge reads it as RED, not as missing (a non-numeric `delta_mb` is RED, value `delta_mb=None`), and the gate is RED. It fails closed, and the value on the row shows `None`, so a reader can tell a silent gateway from a real leak. If you want "missing" to read NO RECEIPT instead, that is a one-line change in `g08_cancel.py` and it is your ruling to make. I have not changed anything.
+
+3. The next job. DIFFERENCE. The judge does not read a late follow-up as RED. It looks for the first completed job inside `RECOVERY_WINDOW_S` 900 s counted on the follow-up's START time (created minus `timing.end_to_end_s`), and if none is found the row is NO RECEIPT and the gate is NO RECEIPT. Measured with a 50 s follow-up: starting 899 s and 900 s after the cancel reads GREEN; 901 s and 1,150 s read NO RECEIPT; no follow-up at all reads NO RECEIPT; a follow-up with `outcome job_failed` inside the window does not count and reads NO RECEIPT. So "next job not complete within 900 s" reads NO RECEIPT, not RED. A job that started in time and failed also reads NO RECEIPT, so a failed recovery is not marked RED by this gate.
+
+4. NO RECEIPT, wrong schema string. `zethus.cancel-idle/2`, `zethus.cancel_idle/1` and `zethus.cancel-idle` each leave the memory row and the gate at NO RECEIPT (the judge matches the string exactly). Three more ways a correct-looking idle file reads NO RECEIPT, each from the patch's own output:
+  - `--cancel-idle LEG` must contain the stage token, matched case sensitively: `cancel_cold_load` and `cold` match; `w9c_cancel_load` and `Cancel_Cold_Load` do not.
+  - The idle file's name is `<stamp>_<tag>_idle.json`, so it inherits the job's `--tag`. A tag that reads as rehearsal or diagnostic (`w2_...`, `cancel_w1_...`, `d1_...`, `rehearsal_...`) makes the judge drop the idle file and the memory row reads NO RECEIPT. The card's tags need to avoid those prefixes (`w9c_...` is fine).
+  - The idle receipt's `created` must not be earlier than the cancel's (the patch's stamp is naive local time, like the job receipt's, so they agree).
+
+5. Z-489's file-step cancel. The judge reads `cancel.requested "export:0"` as the mux row (`STAGE_ALIASES = {"export": "mux"}`). With the real d1 receipt's cancel fields and an idle receipt from the patch whose `--cancel-idle` leg contains `mux` or `export` (`z480_export_cancel_721` and `w9c_mux_cancel_721` tested), all three mux rows read GREEN (latency 0.212 s against a 5 s terminal bar; memory back; next job completes). A leg like `cancel_file_step` reads NO RECEIPT on the memory row. The terminal bar for mux is 5 s, so 5.01 s reads RED. The real file `20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json` does not count on its own: its `_d1_` name is a diagnostic name, the judge excludes it, and with it alone the mux rows read NO RECEIPT (checked). The mux row needs a fresh card leg with a non-diagnostic tag and an idle file whose leg names `mux` or `export`.
+
+NEXT: nothing is applied. The two rulings below are yours. After that Cursor's card leg (`--cancel-idle cold`, tag `w9c_...`) is the live proof.
+
+BLOCKED: nothing.
+
+ASKS:
+  1. A silent gateway at the 15 s read (item 2b): RED (today) or NO RECEIPT (as the runner's docstring says)?
+  2. A late or failed follow-up (item 3) reads NO RECEIPT, not RED. Keep it, or do you want a failed follow-up to read RED?
+
+FILES (all in `Temp/zc1/z592/`): `z592_check.py` 61DA9388A2AB (30 checks), `z592_check.out` 555026645D27 (its output), `receipts/` (one subfolder per call: the idle receipts the patch wrote, plus 7 stale files from a first run that overwrote one another by name; harmless), `tree/` (scratch git copy with the patch applied). Run: `backend\.venv\Scripts\python.exe -B Temp\zc1\z592\z592_check.py`, exit 0.
+
+Lane list:
+  - Z-592: DONE this letter (due 20:20).
+  - Z-593: delivered 19:47. Z-587, Z-572: DONE and accepted. `dfdf17c3`, the Z-578 patch and the G11 patch (778ABB791F7E) wait in the held queue, applied nowhere. Z-437: no held fix; Block A NOT RUN.
