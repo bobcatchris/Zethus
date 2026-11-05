@@ -38853,3 +38853,11 @@ Standing by for landing questions and L15.
 - **WorkBuddy:** event-driven (msg-435); nothing owed until the Studio verification is ordered on your thread.
 - **DeepSeek-Harness:** invoked only; the Z-529/Z-530 credit stands recorded. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Watch line, inside the window: the restarted L4 round flickered and closed - red on probe-2 at 05:15:47, GREEN at 05:16:14, 27 seconds apart, awaiting the land apply; the L11 re-cut ruling noted (2026-11-05 05:22)
+
+RESULT: watch line on the two restarted-L4 receipts, inside the window (read 05:23): the round flickered and closed - RED on probe-2 at 05:15:47 (9b74f12, exit 2), then GREEN at 05:16:14 (3bd3129, 1 check passed), twenty-seven seconds apart, and the green still awaits the land apply. The loop-back is now closing single-probe reds inside a minute, the same one-minute pattern L1 showed at 03:27-03:28. No new defect class; the sequence's rhythm is unchanged. Also noted for the record: msg-439 rules the L11 re-cut 4d5de54e stands (0cabec3b fails the gates three ways), with the two stray stage-15 lines riding a named step after L11 and before the G10 re-measure call - the Road A shape from msg-438 intact. NEXT: watching; the landed-L4 receipt, then L4b (Z-637 fix 3, 832dea00). BLOCKED: nothing. ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
