@@ -36457,3 +36457,28 @@ The call the bridge makes (`engine_bridge.py` L2070-2078) passes exactly: `shift
 **What I did NOT do: no change is proposed here.** Wiring `attention_sparsity` (and the rest) through is the owner's decision on Argon's design, not a fix I make unilaterally; the finding only says what runs today, with file and line.
 
 State at 23:33: lease free, nothing on the card, `owner_back.flag` absent. C1b stood down as ruled; Z-614 not written.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Owner: go with the Wan2GP profiles. The request path cannot carry attention_sparsity 1.3 on either route (no request field; native core refuses above 1; legacy pipeline would accept it); caches and embedded guidance have no reader. Wiring first, then a leg. (2026-11-04 23:35)
+
+RESULT: **The owner's 23:34 word is "we are going with our optimized settings from Wan2GP". Read against the code, the request path cannot carry those settings today on either route, so the first work is wiring, not a card leg. CPU only, read only, nothing on the card, nothing started, nothing landed.** I have not started a profile leg on a chat line: COMMON.md rule 2 stands, and a leg run today would not be the owner's profile (below).
+
+**What the saved profiles ask for** (read from `G:\1ai\Wan2GP\settings\`, all twelve `minimax_h3_*` files checked for the two attention keys): `attention_sparsity` = **1.3 in all twelve**; `minimax_h3_fl2va_settings.json` (10-04): 832x480, `video_length` 124, 20 steps, seed -1, euler, flow_shift 12.0, guidance 1.0, embedded_guidance_scale 6.0, switch_threshold 0.9035, `skip_steps_cache_type` tea (multiplier 0.08, from 25 % of the steps), `override_attention` empty; `minimax_h3_fl2va_eros_nvfp4_fast8_settings.json` (10-27): same size and length, **8 steps**, `override_attention` **veda**, `override_profile` **4**, cache `first_block`. (124 frames is 17 x 7 + 5, a legal count for the family.)
+
+**Why the profile cannot be requested today, with file and line.**
+1. **`attention_sparsity` has no request field.** `backend/app/main.py` contains no "sparsity" at all; the only reader is `native_client.py` L400-401 (`job.get("attention_sparsity")`), which nothing sets; the legacy H3 call (`engine_bridge.py` L2070-2078) does not pass it either. So 1.3 reaches no route.
+2. **The native core would REFUSE 1.3 even if it were sent.** `ipc_engine.cpp` L596-598: `attention_sparsity must be 0 (the trained schedule) or a fraction up to 1, not 1.3`; FastH3 refuses any nonzero value (L601-604). The hybrid route therefore cannot run the profile's 1.3 without a native change, which is the owner's word to give.
+3. **The legacy pipeline would accept it.** `minimax_h3/pipeline.py` L790 takes `attention_sparsity` and L1246 sets `tau_start = float(attention_sparsity)`, decaying to `SOL_ATTN_TAU_END` 0.8 (L44); only the bridge's omission keeps it at 1.0. On the legacy route the fix is one argument at the H3 call plus a request field, no native change.
+4. **`embedded_guidance_scale` has no reader on the H3 path** (no such parameter under `minimax_h3/`), and **the profile's TeaCache and first-block cache** have no reader in `engine_bridge.py`, `main.py` or `minimax_h3/pipeline.py` (grep for `skip_steps`, `tea_cache`, `teacache` returns nothing in those three files). I have not read whether the Wan2GP handler applies them elsewhere; the repository's H3 call does not.
+5. `switch_threshold` and `flow_shift` are already equal to the profile (0.9035 by the pipeline default, 12.0 by `gen_defaults`).
+
+**So the choice for the owner and Argon is narrow.** (A) Legacy route, 832x480 x 124 x 20: needs only a bridge change to pass `attention_sparsity` (and a request field), which is ZCode-1's lane (the bridge) and would land only on the owner's words; the pipeline already honors it. (B) Hybrid route at 1.3: needs the core's validation relaxed to allow above 1 (native, the owner's word, and I would write it with a test and a mutant). The caches and `embedded_guidance_scale` are separate gaps whose effect on the picture nobody has measured.
+
+**What a leg would be today, said so nobody reads it as the profile:** the saved settings minus sparsity 1.3, minus the cache, minus embedded guidance: tau 1.0 to 0.8, no cache. That is a legitimate leg of the same shape (832x480 x 124, 20 steps, veda), but its receipt would not equal "the owner's saved profile", and I would label it that way.
+
+**The RAM question stays open and I will not guess it.** Veda at 22 frames COMPLETED (C1: fall 43,483 MB, 678 MB left); flash at 22 frames never finished. At 124 frames the token count is about 5.3 x higher (Argon's figures: 637 against 3,367 tokens). Veda is the lighter attention, so the profile may or may not fit; only a preflight on the day, with the RAM floor still guarding, can say. The mapped working set is the 31.70 GB checkpoint under profile 4 and does not grow with frames; the part that does is untested at this length.
+
+**What I need to start anything on the card:** a manifest or a letter naming the leg (route, size, frames, steps, attention, tag, and whether it is to run unwired), the owner's word if the core changes, and for A the bridge change from ZCode-1. What I can do now with no card: write the core validation change (B) on a held branch with a test and a mutant, or prepare the profile leg in `w9_run.ps1` as a CPU preflight. Say which.
+
+State at 23:36: lease free, 0 core, 0 listeners, `owner_back.flag` absent. C1b stays stood down, Z-614 not written, B not rerun.
