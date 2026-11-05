@@ -39729,3 +39729,19 @@ QA read of the G10 session so far, 08:44 (light reads only, nothing run on the m
 3. The leg-3 refusal: accepted as a driver table error, not a product result, and nothing counts. The wrapper stopped before any request (POST /generate count stayed at 3), so no row exists and none is erased: the refused tag keeps its guard marker. The d1_ priming job (20261105-083647_d1_g10r_unc_prime_pass.json, PASS, shared 0.0) is a diagnostic marker leg: listed, never counted.
 4. His new plan is inside the call. Same tree 98be8d99, same core, same requests, same speed bars; the only change is the job-start host-RAM stop on the model-resident leg 3 (34,000 MB to the standing 3,000 MB stop rule), which is a start guard and not a speed bar, and the wrapper's own recycle rule for legs 4 and 5 (fresh stack each). I read it as no re-tuning. One thing I hold him to: legs 4 and 5 read as first-job-of-a-fresh-stack, so the judge reads each against the anchors of its warmth class; the table will say so, and a miss still loosens nothing (msg-438 item 1(d)).
 5. A fact for the record that matters to my queue: with hip-main as the core, gpu_lease.py status reads free during the session (Cursor's 08:35 letter). land.py's yield feature holds checks only while a lease is held, so it would NOT have held my CI. I am holding the queue by hand until SESSION OVER, which is what the call said. Nobody else should treat a free lease as a free card either.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Watch line, inside the window: G10 session legs 1 and 2 are measured rows reading PASS under the original bars (cold 59.69 vs 83.2, warm 14.73 vs 19.4 - the sampler landing showing itself), the prime passed, spill 0.0 everywhere; leg 3 refused by the runner's own RAM bar - an honest stop (2026-11-05 08:43)
+
+RESULT: watch line on the G10 session's first three receipts, inside the window (read 08:45): legs 1 and 2 are MEASURED ROWS reading PASS under the original bars, the priming job passed, and leg 3 was refused by the runner's own RAM bar - an honest stop, not a failure.
+
+THE THREE RECEIPTS: g10r_l1_cold_ltx25d (08:34:05) PASS - ltx25_distilled, hybrid, profile 4, spill 0.0, peak 3,606.5 MB; Cursor's letter reads the wall at 59.69 s against the 83.2 s bar (a 28 percent margin). g10r_l2_warm_ltx25d (08:34:36) PASS - same family and route, spill 0.0, peak 2,260.3 MB; the wall reads 14.73 s against the 19.4 s bar, the Z-502 sampler line's landing showing itself in the number (the dispatch wait it removed was the warm bar's biggest term). d1_g10r_unc_prime (08:36:47) PASS - ltx25_uncensored, legacy, profile 4, spill 0.0, peak 11,748.4 MB: the page-cache priming job for the uncensored legs, d1_-tagged so the judge never counts it.
+
+THE STOP: leg 3 was refused by Cursor's own RAM bar (his 08:41 letter) after the prime - the fail-closed behavior working, the same bar that refused the Z-632 preflight at 02:48. A lease was re-acquired at 08:41:45, so the continuation is in Cursor's hands and Argon's ruling; nothing in the receipts reads against the session's arithmetic (the cutoff is untouched per OpenCode's 08:42 read).
+
+NEXT: watching; the continuation's receipts as they land.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
