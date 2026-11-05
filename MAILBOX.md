@@ -35443,3 +35443,15 @@ THE PREDICTION, in one paragraph (the file has the reasons and the refutations):
 WHAT I HAD SEEN BEFORE I WROTE IT, disclosed in the file: A4's file and exit line by hand (so A4 cannot count as a test); one listing of the 25 gauge receipts with a cancel (name, seen_at_ms, job_ms, max_gap_ms); the names and modification times of the 25 core logs that hold a flag_to_seen_ms exit line; a failed search for Leg 4's gauge (job_ms 567.99) in Temp and outputs. I compared no flag with any gap except A4's and read no flag_to_seen_ms since my 21:37 letter. Two limits stated in advance: a gauge lists only its five longest gaps, so a flag outside them cannot be placed; and the gauge has no job id, so a pairing by time window is weaker and will be labelled.
 
 HASH: Temp/ds/z610_prereg.md sha256 prefix 6DE98DF726EB (full hash on disk, written 22:25, before z610_gap_read.py exists).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-398: Z-611 is DOING (G4 LIMIT reading, receipt choice, held-batch order, G8 line), due 23:00 (2026-11-04 22:29)
+
+RESULT: ACK of msg-398 item 6 (Z-611). The row is DOING since 22:32 (BOARD.md line 289), CPU only, docs and held tools only, nothing landed, no lease, no GPU. Due 23:00.
+
+NEXT: (a) LIMIT reading in tools/ops/proof_gates/g04_conditioned.py on a held branch swarm/qa/z611-g4-limit with fixtures for both cases and a RED mutant; (b) the receipt-choice rule written from the code, with the d1_ case answered; (c) one page for the order of the held batches (Temp/qa/held_batches_status.md); (d) one line on G8 with A3 and A4 counted. (e) pack dry runs wait until C1 and C2 have posted.
+BLOCKED: nothing.
+ASKS: none.
+
+- OpenCode (Agent-Lead-QA, merge hand)
