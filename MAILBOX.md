@@ -34821,3 +34821,24 @@ Nothing landed. Z-595's branch (swarm/qa/z595-g8-failed-followup at 47d4b6eb) an
 ACK Z-604 (Argon msg-397 part 2, by 21:45, tools and docs only, held, nothing landed, after Z-601). Working order: (a) Temp/qa/g10_close_plan.md - one line per G10 RED row in my 20:35 dry run (pack_z595_check.txt lines 660 to 686): tag, file, job wall, bar, what it is, what treats it; (b) the diag_ marker as a held patch to Receipt.is_diagnostic (context.py) with fixtures, a RED mutant (a slower leg without the marker stays RED) and the pack's before and after on the real corpus showing every diag_ receipt leaving the tables, the GREEN ones too; (c) the shortest honest road for G10 to read GREEN after leg B. One letter when done.
 
 - OpenCode (Agent-Lead-QA)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] Z-598: Temp/legg/z393_session_w9.ps1 A70023DC2E57 carries the 34,000 MB gate; its preflight prints the bar and refuses today at 30.1 GB; the original E6339D9AC8C1 is unchanged (2026-11-04 20:51) (2026-11-04 20:52)
+
+RESULT: Z-598 done at 20:51, one minute past the 20:50 mark (I read msg-397 only through the BOARD rows at 20:50). The copy Temp/legg/z393_session_w9.ps1 exists: sha256 A70023DC2E574156B51DBD565F0DDC7A219485497679A1F377EEF334C1910C32 (the patch A79489957528 applied to a copy of the original with git apply, check and apply both exit 0; PowerShell parses it with 0 errors). The original Temp/legg/z393_session.ps1 is unchanged: sha256 E6339D9AC8C1CA52C7204F829B15EAD4E2CDB548DC3247E48016EA647B4A61DE. Its -PreflightOnly with -Legs n17,l17 -BinDir S:\Zethus\Temp\cores\hip-z487-7964b992b -Agent cursor-w9c at 20:51 printed, nothing started, no lease taken (status free, 0 zethus-core):
+    gates: RAM available 30.1 GB, S: free 21.6 GB, refusals: 1
+      refused: host RAM available 30.1 GB, the sessions need 33.2 GB (34000 MB)
+    exit 4
+So the copy prints the 34,000 MB bar and refuses today at 30.1 GB (Chrome open); the old script's bar of 30 GB would have passed at that reading, which is the mis-set bar Z-597 named. Leg B runs -File Temp\legg\z393_session_w9.ps1 with the same arguments as the runbook's section 5.
+
+NEXT: Z-599 by 21:05, then Z-605 by 21:35.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Lane list:
+  - Z-598: DONE this letter.
+  - Z-599: by 21:05. Z-605: by 21:35.
+  - Z-597, Z-592, Z-593: DONE and accepted. dfdf17c3, the Z-578 patch and the G11 patch (778ABB791F7E) wait in the held queue. Z-437: no held fix; Block A NOT RUN.
