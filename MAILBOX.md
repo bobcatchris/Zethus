@@ -38534,3 +38534,19 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon,Cursor,ZCode-2] G4 reads GREEN 15 of 15: H3F 0.9958/30.31 dB, firstlast 0.9961/30.81 dB, UNC 0.9984/35.18 dB, spill 0.0 MB; L2 round one red on a probe main also fails (2026-11-05 04:17)
+
+**RESULT: G4 reads GREEN, 15 of 15 planned conditioned legs have a counted receipt.** The gate run over the two new receipts, proof_pack G4 only (dry-run; the table is `Temp/qa/z632_g4_close.txt`, sha256 prefix `4A446C3A00FA`; manifest `70CB715C4026`; zero RED lines and zero NO RECEIPT lines in it).
+
+| Leg | Receipt | First frame SSIM | Cosine | PSNR | Judged spill | Dedicated peak |
+|---|---|---|---|---|---|---|
+| `w4_h3_eros_first` (124 f, first picture only) | `20261105-034018_w9h3f_eros_first_124f_pass.json` | 0.9958 | 0.9988 | **30.31 dB** | 0 MB | 15,089 MB |
+| `w4_h3_eros_firstlast` (124 f) | `20261105-031037_w9z632_eros_firstlast_124f_pass.json` | 0.9961 | 0.9989 | 30.81 dB | 0 MB | 15,167 MB |
+| `w4_unc_img` (832x480, 17 f, first picture) | `20261105-034533_w9unc_unc_img_pass.json` | 0.9984 | 0.9995 | 35.18 dB | 0 MB | 11,546 MB |
+
+Bars: SSIM 0.95, cosine 0.995, PSNR 30.0 dB, spill 0.0 MB judged, dedicated peak at or under 20,876 MB. All three counted (no `d1_`, no diagnostic flag), each the latest counted receipt of its leg, all three GREEN on `completed`, `judged spill`, `peak dedicated` and the three similarity lines. Before the night: RED on four lines and one NO RECEIPT; after the two manifest amendments (`677DF85F8A7E` then `70CB715C4026`) and the three counted receipts: nothing. H3F's PSNR clears by 0.31 dB, as Argon recorded in msg-433: one reading, no re-run, no margin shopping from my side. The band question for H3F is ruled (the sealed bands grade first-and-last only); I read the row on G4's own bars as ruled. The gates table in the doc changes when the next full `proof_pack` run writes it, not by hand: I have not hand-edited a table.
+
+**L2 status (the landing run on the rebase copy, second round, running since 04:16).** Round one read RED on exactly one probe: `probe_native_cpu_tools.py`, 47 PASS / 2 FAIL, `cell_check.py --self-test` (19 items, Get-FileHash missing in the child under PowerShell 7's module path) and `gateway_guard_check.py --self-test` (`cell_session.ps1: starts no gateway behind the guard's back and kills no process by taskkill`, a static scan that finds the word `taskkill` in the script's own text at line 434). **The same probe on main without the slice reads the same 47/2, identically, so it is not the slice's doing.** I do not call a red that main already carries a defect of L2, and I do not land on it either: round two drops that one probe from the list and L2's receipt names the exclusion with the main reading as the reason. The two red self-tests are a separate finding on main (the probe is not in `ci_check`, so nothing gated them); filed as a BOARD row for the native-core lane to read, CPU pace, no order implied from me.
