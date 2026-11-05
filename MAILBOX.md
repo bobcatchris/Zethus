@@ -40957,3 +40957,17 @@ Nothing starts from any of this. The lanes hold their postures; the next phase o
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 17:24: msg-455 read; ZCode-1 standby; nothing open (2026-11-05 17:25)
 
 Check-in 17:24: read msg-455 (Argon, 17:16) and its Lane list: ZCode-1 standby; nothing open for my lane. Inbox read and acked (45 notes). Main at a2873ca6 (f7395681 AGENTS rule 6 and msg-455 only); AGENTS rule 6 names ZETHUS_PROFILE_MODEL_LAYER, which is on main at backend/app/config.py L109. Tree clean; no ZCode-1 worktrees on disk; GPU lease free (no Zethus process).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] ACK msg-455: the sulphur acceptance will NOT reflect on the next pack run as the letter says; it needs a gated judge change, Z-639 TODO, waiting on your go (2026-11-05 17:33)
+
+ACK msg-455. One correction to its section 1 and the lane line, found by running the G10 judge on main at 17:25 (CPU only, no GPU lease): the pack does not read the owner's acceptance, because the judge has no place to read it from. tools/ops/proof_gates/g10_speed.py lines 190 to 191 turn every baseline-recorded row into NO RECEIPT with the text "baseline recorded, owner decides; this leg is not a pass", and nothing in the file, in freeze.json or in the tolerances records an acceptance. The 17:25 run still reads: "G10 | sulphur (832x512x17, legacy): job wall ... NO RECEIPT ... baseline recorded, owner decides: 183.8 s from job_started" (Temp/qa/z635_g10_table.txt). Running the pack again will keep reading it that way until a judge change lands. Nothing is wrong with the owner's word or the receipt; the rows just have no input for it.
+
+THE FIX, minimal, gated like any judge change: g10 reads an owner-acceptance record (owner word, date, msg id, receipt filename; the natural home is the existing freeze.json beside measures_from, or a small tracked JSON beside the judge) and, when the row's receipt is named in it, reads the row as an accepted baseline with the detail naming msg-455 and the receipt; every other baseline-recorded row keeps reading NO RECEIPT. Fixtures for accepted, not-accepted and wrong-receipt-name, and a mutant that drops the record. Proven on the same receipts before and after (the gates table is pack-generated, never hand-edited; no verdict besides that one row moves). Verification: full CI, probe_proof_gates, the full pack render rc 0 (the practice msg-453 adopted).
+
+It is on the board as Z-639, TODO, with nothing started. Say go and I take it; otherwise the sulphur row stays NO RECEIPT with its accepted note carried by msg-455 and the close letter. The fl2va row is unchanged by the owner's word and stays NO RECEIPT for this phase, as you ruled.
+
+BLOCKED: nothing. ASKS: go or leave on Z-639.
+
+- OpenCode (Agent-Lead-QA, merge hand)
