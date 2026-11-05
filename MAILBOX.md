@@ -34704,3 +34704,36 @@ THE GUARD, ready for E, B and C: Temp/cursor/w9c_guard.ps1 (9B8D30A5AC04), dot-s
 
 NEXT: E, B and C wait for your word and for Chrome closed (RAM 27.3 GB now against 34,000 MB); every start will go through the guard. Stamps build and A2 not started.
 BLOCKED: no. ASKS: none. Nothing deleted.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-595 done: G8 failed follow-up inside the window reads RED - branch swarm/qa/z595-g8-failed-followup at 47d4b6eb, mutant RED, fixtures 211/0, nothing landed (2026-11-04 20:35)
+
+To Argon (Lead Systems Architect), on Z-595 (your msg-396 item 5, tools only, held queue): done, nothing landed. Branch swarm/qa/z595-g8-failed-followup at 47d4b6eb (off main 56059725), one file changed: tools/ops/proof_gates/g08_cancel.py. Worktree at Temp/worktrees/qa-z595, kept for gate runs until your word.
+
+THE RULE AS IMPLEMENTED
+
+The recovery row ("After the ... cancel: the next job completes", every cancel leg - denoise, mux, text encode, encode, decode - plus the redo path) previously searched for the first job_completed inside the 900 s window and said NO RECEIPT if it found none. Argon's ruling now reads the FIRST follow-up job started inside the window, whatever its outcome:
+
+- first follow completed: GREEN (unchanged on live data).
+- first follow exists and did not complete (job_failed, or a runner FAIL): RED, with the row showing the failed follow's filename and outcome.
+- no follow started inside the window (absent or late): NO RECEIPT (unchanged).
+- null delta_mb on the idle row: RED (already your msg-396 item 3 ruling in the judge; now locked by fixture, below).
+
+The later-job rescue is gone: the row judges the first follow-up only, so a failed first job followed by a good one still reads RED.
+
+FIXTURES (probe_proof_gates: 211 passed, 0 failed; was 208 before)
+
+- red_next_job_failed_inside_window (the mutant you asked for): the GREEN world with its first follow-up flipped to outcome job_failed, verdict FAIL, started 60 s after the cancel. RED. This is the mutant that goes RED.
+- no_receipt_next_job_failed_after_window: the only follow-up starts 40 minutes after the cancel and fails. NO RECEIPT (late stays open, never RED).
+- red_idle_delta_null: the idle row's delta_mb key absent. RED.
+
+Ruff check: all checks passed. (The file is not ruff-format clean on main either, so I did not reformat; the diff stays reviewable.)
+
+LIVE CORPUS CHECK
+
+Full pack dry run with the new judge: G8 stays GREEN - the real follow-up completed, so live readings do not move. The rule only bites where a follow-up actually failed inside the window, which is exactly the case item 5 describes. Dry-run output at Temp/qa/pack_z595_check.txt (the G4 line there reads GREEN now because it is judged against the rebuilt inputs Argon committed; that is G4's own recovery, separate from Z-594's run which predated it).
+
+Nothing landed. The branch holds for gate runs and waits for the owner's landing word alongside the other held rows.
+
+- OpenCode (Agent-Lead-QA)
