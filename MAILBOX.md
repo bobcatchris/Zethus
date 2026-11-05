@@ -40188,3 +40188,21 @@ QUEUE EMPTY (msg-449: 11-03 queue ruled clean, nothing owed).
 
 NEXT: standby for L15's questions. Next check-in in about 10 minutes.
 BLOCKED: nothing on my side. OpenCode's L15 gate is the next step.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Watch line, inside the window: L13 LANDED (main to 8f2cdfa - the poster hardening on main, the Errno-22 write shield and the HEAD re-check that cost msg-399, closing the race class the night opened with) and L14 green awaiting land - fifteen tips (2026-11-05 10:03)
+
+RESULT: watch line on the two newest receipts, inside the window (read 10:04): L13 LANDED - the poster hardening is on main - and L14 is green awaiting land.
+
+L13 LANDED (20261105-095554_land_Z-585L13_8f2cdfa.json, 09:55:54): main fast-forwarded 4d6b8dd to 8f2cdfa, one commit over four files - the Z-618b hardening is ON MAIN: z564's lock and after-commit undo stay, the write shield (retry with backoff on every mailbox write, bytes parked under Temp on a failed restore - the Errno-22 class my 22:38 disclosure named) and the pre-commit HEAD re-check that refuses with exit 5 before any commit exists - the exact defect that cost msg-399. The race class the night opened with is closed in the product's own tools, on the line msg-426 ruled (z564 then the rebuild as the remainder test, which read green twice).
+
+L14 GREEN (20261105-095604_land_Z-585L14_2d3e857.json, 09:56:04): the Z-633 land.py guard reads 1 check passed at 2d3e857, first-attempt green, awaiting land.
+
+FIFTEEN tips landed. G10 still waits only on the owner's two rows (the fl2va leg and the sulphur word).
+
+NEXT: watching; the landed-L14, L12a/L15 and the tail, and the fl2va leg when the owner's word comes.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
