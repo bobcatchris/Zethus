@@ -213,6 +213,9 @@ for name, script, is_mutant in results:
     if is_mutant:
         # invert the defect-only signals so a mutant reads as a pass when the defect appears
         defect_shown = ("non_ascii_intact=False" in detail) or ("foreign_in_commit=True" in detail) or ("foreign_still_in_tree=False" in detail) or ("tree_exact=False" in detail)
+        # Z-618b: a mutant whose blob is built from bytes that are not HEAD's (the codec mutants) is now refused by the pre-commit
+        # HEAD re-check before it can commit: the defect is caught earlier, and the refusal names it
+        defect_shown = defect_shown or ("HEAD moved while this post was being built" in detail) or detail.startswith("the mutant crashed")
         passed = defect_shown
     print("[%s] %-*s  -- %s" % ("PASS" if passed else "FAIL", width, name, detail))
     fails += 0 if passed else 1
@@ -249,8 +252,17 @@ WAIT_ANCHOR = "POST_LOCK_WAIT_S = 30.0"
 LATE_ANCHOR = "    if not ours:\n"
 
 
-def shaped(script_text, slow_s=0.0, wait_s=None, late_s=0.0, gate=False):
-    """A copy of the poster with the read-to-commit window widened and/or the lock wait shortened; the anchors must match exactly once."""
+PRECHECK_ANCHOR = "    if recheck.returncode != 0 or recheck.stdout != head_bytes:\n"
+
+
+def shaped(script_text, slow_s=0.0, wait_s=None, late_s=0.0, gate=False, no_precheck=False):
+    """A copy of the poster with the read-to-commit window widened and/or the lock wait shortened; the anchors must match exactly once.
+    `no_precheck` (Z-618b) switches the pre-commit HEAD re-check off in the copy, so a scenario can reach the check AFTER the commit
+    (P5b, P6): with the re-check on, a hand commit made while the post is built is refused before the commit and never gets that far."""
+    if no_precheck:
+        if script_text.count(PRECHECK_ANCHOR) != 1:
+            return None
+        script_text = script_text.replace(PRECHECK_ANCHOR, "    if False:\n")
     if slow_s:
         if script_text.count(SLOW_ANCHOR) != 1:
             return None
@@ -367,7 +379,7 @@ def case_moved(script):
     """P4: someone who is not a poster commits to the mailbox while a post is being built. The post must refuse (exit 5), HEAD must still
     hold the hand letter, the tree must equal HEAD, an uncommitted edit to an unrelated tracked file must survive byte for byte
     (a `reset --hard` undo would throw it away), and the next post must land."""
-    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True)
+    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True, no_precheck=True)   # Z-618b: the pre-commit re-check is off here, so the undo after the commit is what is judged (probe_poster_recheck.py judges the re-check)
     if text is None:
         return False, "the anchors did not match (the script text changed)"
     root = poster_repo(text)
@@ -436,7 +448,7 @@ def case_late_lost(script):
     """P5b: our commit lost a letter (a hand commit landed while the post was being built) AND HEAD has moved again since `ours` was
     recorded: the post must exit 6, name our commit, and reset nothing (the later commit stays HEAD). Undoing without asking whether
     HEAD is still ours would take the later commit off instead."""
-    text = shaped(script, slow_s=3.0, late_s=3.0, wait_s=12.0, gate=True)
+    text = shaped(script, slow_s=3.0, late_s=3.0, wait_s=12.0, gate=True, no_precheck=True)
     if text is None:
         return False, "the anchors did not match (the script text changed)"
     root = poster_repo(text)
@@ -466,7 +478,7 @@ def case_undo_tail(script):
     """P6: an undo (exit 5) carries another lane's uncommitted line through, and leaves nothing staged. The hand commit is made from the
     index alone, so the foreign line stays in the working file; after the undo the file must be HEAD plus that line, and `git diff --cached`
     must be empty (a undo that leaves MAILBOX.md staged with the rejected commit's text is a trap for the next `git commit`)."""
-    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True)
+    text = shaped(script, slow_s=3.0, wait_s=8.0, gate=True, no_precheck=True)
     if text is None:
         return False, "the anchors did not match (the script text changed)"
     root = poster_repo(text)
@@ -536,7 +548,7 @@ l_hdrs = mutate(fixed, "if h not in have]", "if False]")
 l_hard = mutate(fixed, '"reset", "-q", "--soft", "HEAD~1"', '"reset", "-q", "--hard", "HEAD~1"')
 l_head = mutate(mutate(fixed, 'f"{ours}:MAILBOX.md"', '"HEAD:MAILBOX.md"') or "", 'f"{ours}^:MAILBOX.md"', '"HEAD~1:MAILBOX.md"')
 l_noours = mutate(fixed, "        if now != ours:\n", "        if False:\n")
-l_tail = mutate(fixed, "            MAILBOX.write_bytes(moved.stdout + foreign_tail)\n", "            MAILBOX.write_bytes(moved.stdout)\n")
+l_tail = mutate(fixed, "            _restore(MAILBOX, moved.stdout + foreign_tail)\n", "            _restore(MAILBOX, moved.stdout)\n")
 l_unstage = mutate(fixed, '        subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "HEAD", "--", "MAILBOX.md"], capture_output=True)\n', "")
 l_loop = mutate(fixed, '                if time.monotonic() >= deadline:\n                    raise PostLockTimeout(f"cannot create', '                if False:\n                    raise PostLockTimeout(f"cannot create')
 l_leak = mutate(fixed, "    finally:\n        try:\n            os.unlink(str(path))\n", "    finally:\n        try:\n            pass\n")

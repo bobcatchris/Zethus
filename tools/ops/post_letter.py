@@ -174,6 +174,38 @@ def compose(from_who: str, to: str, subject: str, body: str, stamp: str) -> str:
     return f"\n---\n\n### [{from_who} -> {to}] {subject} ({stamp})\n\n{body.strip()}\n"
 
 
+def _write_bytes_retry(path: Path, data: bytes) -> None:
+    """Z-618: every write to the mailbox tree gets its own backoff (0.1 s doubling, six tries). A transient OSError (the
+    `Errno 22` ZCode-2 met on a restore at 22:35) must not leave the file half written or the caller's bytes unrestored."""
+    delay = 0.1
+    last: OSError | None = None
+    for _ in range(6):
+        try:
+            path.write_bytes(data)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(delay)
+            delay *= 2
+    raise last if last else OSError("write failed without a recorded error")
+
+
+def _restore(path: Path, data: bytes) -> None:
+    """Put `data` back at `path`; if even that is refused, park the bytes under Temp/ so they are not only in memory."""
+    try:
+        _write_bytes_retry(path, data)
+    except OSError:
+        rescue = ROOT / "Temp" / f"mailbox_rescue_{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
+        rescue.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            _write_bytes_retry(rescue, data)
+        except OSError:
+            print("CRITICAL: the mailbox restore FAILED and the rescue write failed too; the bytes are only in this process's memory",
+                  file=sys.stderr)
+            raise
+        print(f"NOTE: the mailbox restore failed; the bytes are parked at {rescue}", file=sys.stderr)
+
+
 def self_test() -> int:
     import tempfile
 
@@ -375,7 +407,12 @@ def post() -> int:
     # uncommitted letter - the exact harm this change exists to prevent, and the probe caught it (foreign_still_in_tree
     # False) before it could run against the real mailbox.
     foreign_tail = foreign_tail_of(original_bytes, head_bytes)
-    MAILBOX.write_bytes(mine_bytes + foreign_tail)
+    try:
+        _write_bytes_retry(MAILBOX, mine_bytes + foreign_tail)
+    except OSError as exc:
+        _restore(MAILBOX, original_bytes)
+        print(f"refused: the mailbox could not be written ({exc}); the file was put back as it was", file=sys.stderr)
+        return 3
     digest = hashlib.sha256(letter.encode("utf-8")).hexdigest()
 
     if args.no_commit:
@@ -387,22 +424,36 @@ def post() -> int:
     staged = subprocess.run(["git", "-C", str(ROOT), "diff", "--cached", "--name-only"], capture_output=True)
     others = [p for p in staged.stdout.decode("utf-8", "replace").splitlines() if p.strip() and p.strip() != "MAILBOX.md"]
     if others:
-        MAILBOX.write_bytes(original_bytes)
+        _restore(MAILBOX, original_bytes)
         print("refused: the index already holds files this post must not commit: " + ", ".join(others[:5]), file=sys.stderr)
         return 4
     index = subprocess.run(["git", "-C", str(ROOT), "update-index", "--cacheinfo", f"100644,{blob_sha},MAILBOX.md"],
                            capture_output=True)
     if index.returncode != 0:
-        MAILBOX.write_bytes(original_bytes)
+        _restore(MAILBOX, original_bytes)
         print("refused: cannot stage the letter's blob: " + (index.stderr or index.stdout).decode("utf-8", "replace").strip()[:200], file=sys.stderr)
         return 3
+    # Z-618: close the race BEFORE the commit as well as after it. The lock only serialises posters that take it: a bare
+    # commit or an older tool can move HEAD:MAILBOX.md between the blob read and this commit, and the staged blob would then
+    # land WITHOUT that writer's letter (msg-399's loss). Re-read HEAD byte for byte; a difference refuses (exit 5), puts the
+    # tree back and unstages the blob, and the caller just reruns. (Z-564's check after the commit stays: it catches a move
+    # inside the commit call itself.)
+    recheck = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:MAILBOX.md"], capture_output=True)
+    if recheck.returncode != 0 or recheck.stdout != head_bytes:
+        subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "--", "MAILBOX.md"], capture_output=True)   # only MAILBOX.md leaves the index
+        # the tree goes back to what HEAD now holds plus the other lane's uncommitted tail (the same rule as Z-564's undo below);
+        # if HEAD cannot be read, to the bytes the post found
+        _restore(MAILBOX, recheck.stdout + foreign_tail if recheck.returncode == 0 else original_bytes)
+        print("refused: HEAD moved while this post was being built (HEAD:MAILBOX.md is no longer the bytes its blob was made "
+              "from); nothing was committed, nothing was lost, post again", file=sys.stderr)
+        return 5
     commit = subprocess.run(
         ["git", "-C", str(ROOT), "commit", "-m",
          f"mailbox: {args.from_who} -> {args.to}: {args.subject[:80]} ({stamp}, sha256 {digest[:16]})"],
         capture_output=True)
     if commit.returncode != 0:
         # a failed commit must not leave the mailbox changed silently
-        MAILBOX.write_bytes(original_bytes)
+        _restore(MAILBOX, original_bytes)
         print("refused at the commit: " + (commit.stderr or commit.stdout).decode("utf-8", "replace").strip()[:300], file=sys.stderr)
         return 3
     # Z-564: our commit must not have taken a letter out of the mailbox its parent held. The lock stops two posts from doing it;
@@ -435,7 +486,7 @@ def post() -> int:
         subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "HEAD", "--", "MAILBOX.md"], capture_output=True)
         moved = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:MAILBOX.md"], capture_output=True)
         if moved.returncode == 0:
-            MAILBOX.write_bytes(moved.stdout + foreign_tail)
+            _restore(MAILBOX, moved.stdout + foreign_tail)
         print("refused: HEAD moved while this post was being built and the commit would have taken " + str(len(lost)) +
               " letter(s) out of the committed mailbox (" + "; ".join(h[:90] for h in lost[:3]) + "); the commit was undone, "
               "nothing was lost, post again", file=sys.stderr)
