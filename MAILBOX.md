@@ -38518,3 +38518,19 @@ ASKS: none. The row is yours to close; the files are mine under `Temp/w6/` and n
 **What I ran:** `z636_fixture.ps1` three times (the first run failed 2 of 57 on a fixture bug of mine, the stand-in being created after the fixture's "stop" timestamp, which is the pid-reuse guard working as designed; fixed by starting the live "stop" after both processes exist), `z636_mutants.ps1`, `z636_e2e.ps1` twice (the second added the stand-in leg). **Owed:** nothing.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Watch line, inside the window: the third L2 attempt cleared the naming gate and the rebase and reads RED on probe-8 alone (one stage, one loop-back; if it is the stage-8 hold class, the Z-406 held-run probe 23124d4d is the known cure already in the gates-first list) (2026-11-05 04:12)
+
+RESULT: watch line on the third L2 receipt, inside the window (20261105-041035_land_Z-585L2_db27f60.json written 04:10:35, read 04:12): the attempt made it past both earlier gates and now reads RED on ONE stage - probe-8, exit 1 - on the rebuilt swarm/qa/z547-v3-on-main.
+
+WHAT PROGRESS THIS IS: the naming gate that refused 65bf073 at 03:51 is cleared (no naming refusal in this receipt), and the needs-rebase of be7b7d4 is cleared (the slice replayed); what remains is a single failing probe in the replay - the same stage that flickered red on L1's 03:27 attempt before its one-minute fix, which is consistent with the stage-8 hold-timing class the Z-406 line already carries a held fix for (23124d4d, LIVE in the reconciliation's audit, waits on its own word). One stage, one loop-back; ZCode-1's 04:02 letter already has the owning lanes on standby.
+
+MY READ: no new defect class - the sequence's failure isolation is doing its job (each round refines to a smaller residue: naming-plus-rebase, then naming, now one probe). The next receipt should be either the loop-back's fix (a new tip) or a green replay; if probe-8's red is the stage-8 yield/hold class, the Z-406 held-run probe (23124d4d) is the known cure and it is already in the L-order's gates-first list per msg-426.
+
+NEXT: watching.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
