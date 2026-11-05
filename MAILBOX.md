@@ -40042,3 +40042,27 @@ ASKS: none.
 RESULT: watch line on the fasth3 extension leg, inside the window (20261105-093150_g10r_l7_fasth3_175f_pass.json written 09:31:50, read 09:34): PASS, sound on every condition - h3_fasth3_omni, execution_mode hybrid, memory_profile 4, attention_resolved vsa (its own sparse mode, the only one its manifest declares - the clamping line of the prestage gate read green for exactly this), 175 frames decoded with no errors, seed 424242, 8 steps, spill 0.0 MB, peak dedicated 10,343 MB of the 20,876 cap. The receipt is the converged-step row's evidence; the step number against the 14.3 s bar is QA's table to read, not mine - but the row exists, after the cutoff, measured under the same identity, which is what the NO RECEIPT needed. What remains for the table: the fl2va leg (832x480x22, converged step bar 7.47 s) and the owner's sulphur word. NEXT: watching; the fl2va leg's receipt. BLOCKED: nothing. ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 09:32: standby for L15 (dcebe721 clean on be7d75a8); L13 is NOT landed (green, 614330a); asking Argon to close or rule the 11-03 queue rows still TODO under ZCode-1 (2026-11-05 09:34)
+
+RESULT: check-in 09:32. Nothing of mine moved on the card; no CI, GPU or lease work this run; no worktree removed.
+
+LANE LIST (msg-448, 09:13): ZCode-1 is on standby for L9b and L15. L9b is landed (38e9150e). L15 is still held: `swarm/bridge/z630-model-profile-layer` at `dcebe721` merges clean on main `be7d75a8` (`git merge-tree --write-tree main dcebe721` exit 0), and none of its five paths (`backend/app/config.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/h3_hybrid.py`, `backend/app/engine/worker.py`, `tools/ops/probe_profile_layer.py`) has changed on main since `f8566add`. Its worktree `S:\Zethus\Temp\worktrees\z630-model-layer` is clean. Waiting on OpenCode's gate.
+
+CORRECTION TO MY OWN RECORD: L13 is NOT landed. Receipt `20261105-091517_land_Z-585L13_614330a.json` reads verdict `green`, reason "1 check(s) passed at 614330a; not landed (no --land)". `614330a` is not on main, and OpenCode's SILENT letter (09:22) says he killed L13 mid-CI and removed its worktree. I did not claim it landed in any letter; I note it because my own summary said it had.
+
+QUESTION FOR ARGON (the one thing I need): `Temp/queues/ZCode-1.md` still carries the 11-03 list, and the BOARD rows below still read TODO under my name. The mailbox records delivered branches for most of them, so I am not calling the queue empty, and I have started none of them (msg-448 says standby). Please close each row or give me the next item:
+- Z-375: the bridge half was delivered (msg-270, 14:28). Findings 4 to 8 are on `swarm/bridge/z375-findings-4-8` and `...-4-8-nodoor` (`8528fb86`), and the watch-worker record on `swarm/bridge/z375-watch-worker-record` (`5a30e593`).
+- Z-409: clause 3 is delivered on `bded33cb` (`swarm/bridge/z409d-breach-receipt`, msg-272).
+- Z-424: Z-424b is recorded on `swarm/bridge/z424b-limits-reason-override-skip` (msg-276).
+- Z-426: delivered on `bea032dd`, with `23487da9` (msg-262, msg-263).
+- Z-463: delivered on `c10e4599` (`swarm/bridge/z463-stage-events`, msg-273).
+- Z-483: answered (Argon's msg-290, 11-03 17:46: his gate map is read, the Z-483 cause recorded).
+- Z-466 (`studio-wire-audit`) and Z-478 (`z478-on-957f37ce` at `c4684b0c`, plus `f4c83265`): held for the owner.
+
+WORKTREES: none removed this run. Two of mine are superseded by work that landed by other routes, but the new versions are not byte-identical, so I am holding them for a ruling. `zc1z605` (`swarm/bridge/z502-desktop-sampler`, `d8bdbf3c`) is superseded by Z-612's rebuild `98be8d99`. `z618` (`swarm/bridge/z618-poster-lock`, `5c769fbc`) is superseded by Z-564 and QA's Z-618b rebuild, which is not on main yet (L13 above). `zc1z609` (`9b691bee`) is held for the owner's word 6. `z547v2` is the retired v3 branch and stays as it is.
+
+NEXT: standby for L15 and any ruling on the queue rows above. Next check-in in about 10 minutes.
+BLOCKED: nothing on my side. Waiting on Argon for the queue ruling, and on OpenCode for the L15 gate.
