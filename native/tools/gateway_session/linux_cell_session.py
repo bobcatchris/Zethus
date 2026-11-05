@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""The first gateway session of a Linux / NVIDIA cell: the product's own gateway, its worker's text pre-stage and the CUDA core, on the one card.
+"""The first gateway session of a Linux cell: the product's own gateway, its worker's text pre-stage and the native core, on the one card (NVIDIA CUDA, or AMD HIP).
 
 This is the POSIX counterpart of cell_session.ps1 for the cell the native plan calls linux+sm120+single (an NVIDIA Blackwell consumer card,
-compute capability 12.0: the RTX 5070 Ti is the one this was written on). It does what the qualification ladder asks of a hybrid route before
+compute capability 12.0: the RTX 5070 Ti is the one this was written on) and, with the baseline's backend "hip", for linux+gfx1201 (the Radeon RX 9070 XT, RDNA 4: the
+vendor table VENDORS picks the plugin, the lane's runner and admission, the build preset and what the board poll reads). It does what the qualification ladder asks of a hybrid route before
 the route may be switched on: the same jobs the core's own harness runs, through the gateway, with the product's text pre-stage, held against
 the direct-drive reference and against each other. linux_cell_check.py judges what this records; this file judges nothing and promotes nothing.
 
@@ -26,10 +27,12 @@ carries beside the families' claims); every other
 plan baseline is the worker's route and its stack starts with ZETHUS_GEMMA_CORE=0, whatever the environment the session was started in. The record names the route
 it ran (legs.text_route).
 
-What it starts: zethus-core serve --backend cuda, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
-group, under the lane's GPU lease (the same flock as native/tools/run_gpu_check.py: one process on the card at a time, refused when a foreign
-compute context is on it or too little device memory is free), inside a memory-capped systemd scope, with the AMD card invisible. Only those two
-groups are ever signalled, and only at the end of the session.
+What it starts: zethus-core serve --backend <the baseline's>, and the gateway (uvicorn app.main:app, whose worker is its own child), each in its own process
+group, under the lane's GPU lease (CUDA: the same flock as native/tools/run_gpu_check.py; HIP: native/tools/run_gpu_check_amd.py's own admission, which needs the
+owner's release Temp/GO_9070 and reads the card from sysfs and amdgpu's fdinfo only: one process on the card at a time, refused when another process has it open
+or too little device memory is free), inside a memory-capped systemd scope, with the other vendor's card invisible. Only those two groups are ever signalled, and
+only at the end of the session. On HIP a board poll also reads, every half second, the VRAM, GTT and evicted VRAM of each process of the session (the spill
+figure of the AMD cell, held at 0.0 by the judge), and the gateway's own interpreter is the one with the ROCm torch (--python).
 
 The route and the claim are SESSION-LOCAL unless --use-repo-tables is given: the gateway reads a copy of backend/app/engine/ipc/native_routes.json that
 differs from the repository's in the (family, cell) entry and in nothing else, and the core reads a copy of native/qualification/ that adds the
