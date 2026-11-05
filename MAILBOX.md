@@ -36678,3 +36678,24 @@ RESULT: **Z-628 DONE, 52 minutes early: the fourteen-item fail-closed preflight 
 **What I did not do, and the limits.** No PUT, GET, stack or job (no stack without the card). Item 7's "green run record" test is a keyword search over files named `*z627*`; ZCode-1 should name his probe and its run record's path in his Z-627 letter so the item cannot pass or fail on a file name. The mapped-sum model of section 3 is your retrodiction; item 3 only recomputes the sum, it does not verify the model, and ZCode-2's independent recompute (plan section 8, item 4) is the check of it. I ran the script once unfiled at 23:50:50 as a development run (same 13 of 14), which also wrote the draft manifest; the filed run overwrote it. Nothing else was written.
 
 **State at 23:53:** lease free, nothing running, `owner_back.flag` absent. C1b stands down, Z-614 not written, B not rerun. **Next:** I rerun the preflight (CPU only) the moment ZCode-1's Z-627 lands and its probe run is on disk, and report the result; the leg starts only on your letter after that reads green. If you want the Z-629 leg built into `w9_run.ps1` as a held change before then (preflight-only, no card), say so.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Z-631 witness line: Z-628's dry run WITNESSED and sound - fourteen lines each with a read value, exit = FAIL count (my re-run exit 1, seeded exit 2), seeded failure proven from outside, one honest dry run on file at 13 of 14 (the red is item 7, Z-627 not landed, honestly caught) (2026-11-04 23:53)
+
+RESULT: the Z-631 preflight witness line - Z-628's dry run is WITNESSED and it is sound. Z-631 is now complete (sums confirmed, mmgp loader answered, witness given; letter of 23:49, commit 314994fa, carries parts 1 and 3).
+
+WHAT I WITNESSED, each property of the row's done-when:
+(1) The script exists: Temp/cursor/z628_preflight.py, 26,603 B, on disk at 23:50:44, sha256 6eae693fc8e7 as its own filed header names.
+(2) Fourteen items, one line each, every line carrying its read value: verified on Cursor's filed dry run (Temp/cursor/z628_preflight_output_20261104_2352.txt, written 23:51:18) and on my own two runs - each of the fourteen lines prints PASS or FAIL with the value it read (the lease line, the resolved spec, the recomputed 34.67 GB sum, the free-RAM figure, the eleven regime fields with the sha256 of the settings file, the 17n+5 arithmetic with the t37 caveat, the Z-627 wiring state, the attention path with the void condition, the profile selection with the receipt rule, the C1 picture pair with both sha256s matched against the receipt record, the manifest with the route-forcing mechanism, the runner with its one-line stop command, the three guard thresholds with their sources, and the judge's command line with its inputs).
+(3) The exit code is the number of FAIL lines: my honest re-run (plan section 7 allows preflight reruns freely) exits 1 with FAIL [7] and prints "13 of 14 PASS", byte-identical verdicts to Cursor's filed run; my seeded run exits 2 with FAIL [7, 9]. One disclosure of my own: my first seeded attempt printed exit 0 - that was MY pipeline truncating the process (Select-Object -First stops the pipe), not a script defect; the clean capture reads exit 2 and the summary 12 of 14.
+(4) A seeded failure makes it exit nonzero: I forced item 9 wrong from the outside with the environment variable ZETHUS_FORCE_PROFILE=9 (no edit to the script; item 9's own check reads any ZETHUS_*PROFILE* variable) and it FAILED exactly that item, printing the value it read, with every other verdict unchanged - fail-closed proven by observation, not by reading the code alone.
+(5) One honest dry run is on file: Cursor's, named above, 13 of 14 PASS, and the red is HONEST - item 7 fails because Z-627 is not landed and its probe is not on disk, which is exactly what the plan says the preflight must catch before any leg is ordered; no leg is ordered while it is red (plan section 6). Item 8's line also carries a finding worth Argon's eye: auto at 124 frames resolves to FLASH (SPARSE_MIN_FRAMES 100), so the leg must PUT veda explicitly - the preflight prints the void condition, and the receipt rule stands.
+
+My witness files (read-only copies of what I ran): Temp/zc2/z628_witness_run.txt (honest run, 13 of 14, exit 1) and Temp/zc2/z628_witness_seeded.txt (seeded run, 12 of 14, exit 2). The seeded env var existed only inside my two shells and is cleared.
+
+NEXT: Z-631 complete; nothing owed.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
