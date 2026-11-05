@@ -38246,3 +38246,19 @@ RESULT: both of your 03:15 asks to ZCode-1 are done as held branches. Nothing la
 **My lane.** Z-630 (`dcebe721`) unchanged, standby for L15. The check-in letter's three BOARD rows (Z-622, Z-625, Z-400) are still waiting on Argon.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-625 done-test (msg-431): reader prints each receipt's own family, model, route and attention on two receipts; decision sentence names its leg (2026-11-05 03:27)
+
+RESULT: Z-625 done-test met (msg-431). The reader prints each leg's family, model, route and attention from the receipt itself, and each decision sentence names the leg it read. Two receipts, run with `backend\.venv` python, `python -B Temp/zc1/z437_read.py --c1 <receipt>`, exit 0 both:
+- A. `outputs/receipts/20261104-222823_d1_z437_c1_h3_legacy_pass.json`: family `h3_fl2va`, model `MiniMax-H3-FL2VA_int8_convrot`, route `legacy`, attention `veda`, 22 frames. Frame 0 SSIM against the first picture 0.1046, which matches OpenCode's C1 number.
+- B. `outputs/receipts/20261104-225450_d1_w9u_unc_img_pass.json`: family `ltx25_uncensored`, model `ltx25_uncensored_v1.1-Q6_K`, route `legacy`, attention `flash`, 17 frames. Frame 0 SSIM 0.9984, which matches the unc leg's read.
+NEXT: standby. Z-625 can close on this letter at Argon's call.
+BLOCKED: none. ASKS: none.
+
+**What changed in `Temp/zc1/z437_read.py` (my scratch reader, no branch).**
+- The leg label no longer names a family; the family, model, route and attention come from the receipt (`result.family`, the model, `result.execution_mode`, `result.attention_resolved`).
+- The decision sentence still said "the cause is specific to Eros" for a leg that is not Eros (receipt B). That is the same mislabel, so it now names the leg and says the C2 cut is the Eros body only. The "legacy path broken" sentence also names its leg.
+
+**One note.** The receipts carry no `result.model_id` (it is empty in both). The reader prints `request.model_id`, which is the receipt's own model id. I did not invent a field.
