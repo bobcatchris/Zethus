@@ -358,13 +358,19 @@ def _is_junction(path: Path) -> bool:
         return False
 
 
-def _junctions_under(root: Path) -> list[tuple[Path, str]]:
+def _junctions_under(root: Path, unlisted: list[str] | None = None) -> list[tuple[Path, str]]:
     """Every reparse point under `root`, with the target it points at. `git worktree remove` FOLLOWS a junction
     inside the worktree and deletes what it points at (Git for Windows 2.50.1, incident of 2026-11-01) - a shared
     `Temp\\build` or `node_modules` dies that way - so nothing removes a worktree before its links are unlinked.
-    A link is never descended into; the listing that sizes a tree does not see it either."""
+    A link is never descended into; the listing that sizes a tree does not see it either. A directory that cannot be
+    listed hides whatever link it holds, so its path goes into `unlisted` when the caller passes one (Z-633)."""
     found: list[tuple[Path, str]] = []
-    for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+
+    def _unlisted(exc: OSError) -> None:
+        if unlisted is not None:
+            unlisted.append(str(getattr(exc, "filename", None) or root))
+
+    for dirpath, dirnames, _files in os.walk(root, followlinks=False, onerror=_unlisted):
         base = Path(dirpath)
         for name in list(dirnames):
             path = base / name
@@ -400,17 +406,43 @@ def make_worktree(repo: Path, work_root: Path, name: str, sha: str) -> Path:
     work_root.mkdir(parents=True, exist_ok=True)
     path = work_root / name
     if path.exists():
-        drop_worktree(repo, path)
+        refused = drop_worktree(repo, path)
+        if refused:
+            raise RuntimeError(refused)
     git(repo, "worktree", "add", "--detach", "--force", str(path), sha, check=True)
     return path
 
 
-def drop_worktree(repo: Path, path: Path) -> None:
+def link_refusal(path: Path, remaining: list[tuple[Path, str]], unlisted: list[str]) -> str:
+    """The sentence a refused removal prints (Z-633, Z-580c: the 01:11 incident was a removal that ran while the
+    worktree's `frontend\\node_modules` link was still there)."""
+    parts = []
+    if remaining:
+        parts.append("it still holds " + ", ".join(f"{p} -> {t or '?'}" for p, t in remaining[:4])
+                     + (f" and {len(remaining) - 4} more" if len(remaining) > 4 else ""))
+    if unlisted:
+        parts.append("a directory in it could not be listed, so a link inside it could not be ruled out: "
+                     + ", ".join(unlisted[:3]))
+    return (f"refusing to remove the worktree {path}: {'; and '.join(parts)}. `git worktree remove` follows a link and "
+            "deletes the link's target (the shared frontend\\node_modules, 2026-11-05 01:11). Nothing was removed. Unlink "
+            "each link itself with `cmd /c rmdir <link>` (never `rmdir /s`, never Remove-Item -Recurse), or use "
+            "`python tools/ops/worktree_rm.py <name>`, then remove the worktree")
+
+
+def drop_worktree(repo: Path, path: Path) -> str | None:
+    """Remove a worktree, links first. Returns None when it is gone, or the refusal sentence when a reparse point
+    survived the unlink (or a directory could not be listed): then neither `git worktree remove` nor the rmtree
+    fallback runs, because either one would walk through the link into its target (Z-633)."""
     unlink_junctions(path)   # `git worktree remove` follows junctions and empties their targets: unlink first
+    unlisted: list[str] = []
+    remaining = _junctions_under(path, unlisted)
+    if remaining or unlisted:
+        return link_refusal(path, remaining, unlisted)
     git(repo, "worktree", "remove", "--force", str(path))
     if path.exists():
         shutil.rmtree(path, onerror=_force_remove)
     git(repo, "worktree", "prune")
+    return None
 
 
 # ------------------------------------------------------------------------------------------------- replaying a slice
@@ -454,7 +486,9 @@ def replay_onto(repo: Path, work_root: Path, tag: str, head: str, base: str, ont
         new = git(path, "rev-parse", "HEAD").stdout.strip()
         return (new, "") if new else (None, "the replayed head could not be read")
     finally:
-        drop_worktree(repo, path)
+        refused = drop_worktree(repo, path)
+        if refused:
+            print(f"[warn] {refused}", file=sys.stderr)
 
 
 # ------------------------------------------------------------------------------------------------- the interpreter (Z-233)
@@ -857,8 +891,11 @@ def land(args: argparse.Namespace) -> int:
                     break
         finally:
             if not args.keep:
-                drop_worktree(repo, worktree)
+                refused = drop_worktree(repo, worktree)
                 receipt["worktree_removed"] = not worktree.exists()
+                if refused:
+                    receipt["worktree_removal_refused"] = refused
+                    print(f"[warn] {refused}", file=sys.stderr)
 
         stuck = next((c for c in receipt["checks"] if c.get("yield_expired")), None)
         if stuck is not None:                            # Z-228: held for --yield-max-wait and stopped; nothing was judged, so nothing is red
