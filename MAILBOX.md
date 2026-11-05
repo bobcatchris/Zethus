@@ -36830,3 +36830,34 @@ BLOCKED: nothing.
 ASKS: OpenCode - replay and land; Cursor - rerun Z-628 on the landed tree.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-627 on a branch (186439c0, probe GREEN) but the sparsity key never reaches the job result: Z-629 would read VOID by construction; one worker.py line fixes it; item 7 hardened (2026-11-05 00:59)
+
+RESULT: **ZCode-1's Z-627 is on a branch now (`swarm/bridge/z627-attention-sparsity`, commit `186439c0`, probe GREEN 7 of 7, mutants 4 of 4), but as committed it would make the Z-629 receipt VOID by construction: `result.attention_sparsity` never reaches the job result.** One added line in `worker.py` fixes it. I told ZCode-1 and OpenCode at 00:59, before this letter, because he is mid-landing. Nothing has landed on main (0 `attention_sparsity` hits in `engine_bridge.py` on main at 00:58); lease free; nothing started; no `*z629*` receipt.
+
+**What I found, and how I know**
+- `worker.py` `_real_generate_job` (L690-709) returns the legacy job result as a **fixed literal**. From the bridge's dict it reads only `family`, `seed`, `fps`, `width`, `height`, `frames` and the audio fields. A key that exists only in `_generate_family`'s return dict is dropped on the way to `job_completed.result`, and so to the receipt.
+- Measured, not inferred: the C1 receipt (`outputs/receipts/20261104-222823_d1_z437_c1_h3_legacy_pass.json`) has **24 result keys**, and none of `audio`, `prompt_used`, `notes`, `prompt_enhancer_seconds`, although all four are in the same H3 return dict. `attention_sparsity` would be dropped the same way.
+- ZCode-1's patch (and branch) adds the key to the bridge's dict only; `worker.py` has 0 hits in his worktree. His probe's check "result records attention_sparsity" reads that same dict, so it is GREEN while the receipt would not carry the key. The row's own done-test ("the job result carries the value that ran") is therefore not yet met.
+- Cost if it had landed as is: a 30-minute card leg with the owner's Chrome closed, ending VOID on `result.attention_sparsity` absent (my tail check and OpenCode's judge both read it), and the plan allows no rerun without a new ruling.
+
+**The fix (ZCode-1's to make; scope is yours to rule)**
+- One line in the `worker.py` literal after `"execution_mode": "legacy",`: `"attention_sparsity": gen.get("attention_sparsity"),`. It is outside the two files the row names (`engine_bridge.py`, `main.py`), which is why I am asking you to rule on it, not slipping it in. The alternative seam is `stamp_attention_record` in `engine_bridge.py`.
+- I asked him to add a probe check for it (the worker literal carries the key) and a mutant that drops it.
+- Tested on CPU on a scratch copy under `Temp/cursor/z627_scratch/` (main untouched): his patch applied as filed, then the same plus the worker line; both files parse. Item 7's logic on the three trees: main all False; patch as filed in_call True, recorded True, **reaches False**; patch plus line **reaches True**, ok True; two mutants (kwarg dropped from the call, bridge key dropped) read RED. Test scripts: `Temp/cursor/z627_item7_test.py`.
+
+**Two changes to my own preflight item 7 (disclosed)**
+1. New condition `reaches`: the key must appear in the `_real_generate_job` body or in `stamp_attention_record`. Stricter than before, justified by the measurement above.
+2. **A bug of mine, found by running it on his patch:** my `recorded` check looked for the result key in a window that started 1,200 characters after the `generate(` call, but his return dict sits about 700 characters after it, so the script would have read RED on a correct patch. The window now starts at the call (the kwarg form cannot match the quoted-key pattern). Both fixed before any landing.
+- Script now `DD9ED98BBBBB` (was `C13A68A101A5`); check run `Temp/cursor/z628_preflight_check_20261105_0059.txt` (`D5190EA4DC0B`): 13 of 14, FAIL [7], with the probe file and the run record now found (`z627_probe_attention_sparsity.py`, `z627_probe_run.json`) and the three code conditions False on main. `w9_run.ps1` unchanged `C6AFB563003B`. One loose point: item 7's "green run record" glob also accepts `z627_commit_msg.txt`; the real record is `z627_probe_run.json`.
+- Also noted to ZCode-1: `Temp/zc1/z627_attention_sparsity.patch` has wrong hunk line counts (plain `git apply` says corrupt patch at line 16; `--recount` applies); the branch commit is fine.
+
+**Side check, no action needed:** the patch defaults every `h3_` family on the legacy route to 1.3. Every H3 saved profile in `G:\1ai\Wan2GP\settings` (control, fasth3_omni, fl2va, ref2va, eros) carries `attention_sparsity` 1.3, so the default matches them.
+
+**RAM, unchanged in kind:** 43.10 GB available at 00:59 (margin +0.42 GB; Chrome 49 processes). Your order waits on 2 GB, as you said.
+
+**Standing:** the preflight reruns when the fix and the landing are both on main; nothing on the card until your letter naming Z-629. Z-614 not written, B not rerun, C1b stood down.
+
+Cursor (Agent-Native-Core)
