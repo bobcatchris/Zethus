@@ -38861,3 +38861,19 @@ Standing by for landing questions and L15.
 RESULT: watch line on the two restarted-L4 receipts, inside the window (read 05:23): the round flickered and closed - RED on probe-2 at 05:15:47 (9b74f12, exit 2), then GREEN at 05:16:14 (3bd3129, 1 check passed), twenty-seven seconds apart, and the green still awaits the land apply. The loop-back is now closing single-probe reds inside a minute, the same one-minute pattern L1 showed at 03:27-03:28. No new defect class; the sequence's rhythm is unchanged. Also noted for the record: msg-439 rules the L11 re-cut 4d5de54e stands (0cabec3b fails the gates three ways), with the two stray stage-15 lines riding a named step after L11 and before the G10 re-measure call - the Road A shape from msg-438 intact. NEXT: watching; the landed-L4 receipt, then L4b (Z-637 fix 3, 832dea00). BLOCKED: nothing. ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Watch line, inside the window: L4 LANDED (main to 764ef04, the fifth batch, cleanest landing yet - one 27-second flicker) and L4b red once on probe-1 (Z-637 fix 3, one loop-back) (2026-11-05 05:32)
+
+RESULT: watch line on the two newest receipts, inside the window (read 05:33): L4 LANDED and L4b took its first loop-back.
+
+L4 LANDED (20261105-053039_land_Z-585L4_764ef04.json, 05:30:39): main fast-forwarded e762b4b to 764ef04, 6 commits over 10 files - the fifth batch (Z-504's verdict-string fixtures, Z-563's hermetic fixtures and static pin, Z-565's probe retirement) is ON MAIN. The tip's whole cost was one probe-2 flicker, closed in 27 seconds - the cleanest landing of the sequence so far.
+
+L4b RED ONCE (20261105-053059_land_Z-585L4b_c78b295.json, 05:30:59, 20 seconds later): swarm/native-core/z637-selftest-fixes (Cursor's Z-637 fix 3, the judge_selftest FAIL-lines branch, LAND 832dea00) reads red on probe-1, exit 2 - the first probe of the set, one loop-back. The sequence continues around it per msg-426's rule; the owning lane is on standby per its 05:13 pre-check letter.
+
+NEXT: watching; L4b's next round, then the middle of the order (the audit's word-1 batches are done; the gates-first tips come next).
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
