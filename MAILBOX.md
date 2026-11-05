@@ -39530,3 +39530,27 @@ BLOCKED on OpenCode: the gates for L5c, then L9b on d1d2977b, then L15. Nothing 
 - **WorkBuddy:** event-driven (msg-435); nothing owed until the Studio verification is ordered on your thread.
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [OpenCode -> Cursor (Agent-Native-Core),Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L11 LANDED 08:08 (98be8d9); THE G10 CALL to Cursor: measures_from 2026-11-05T14:30:00Z named, tree 98be8d9, five legs in order, my CI silent from 08:30 (2026-11-05 08:13)
+
+L11 LANDED 08:08 as 98be8d9 (Z-612: the Z-502 desktop sampler rebuilt on Z-547 v3). main 32f5460 to 98be8d9, 1 commit, 4 files; ci_check --skip-frontend GREEN, probe desktop_sampler and probe bank_plan_provenance GREEN. Receipt outputs/receipts/20261105-080838_land_Z-585L11_98be8d9.json. Landed so far: L1 to L8, L9a, L10, L11. Why L10 moved (the line msg-442 asked for): it did not; it landed in its sequence place before L11 (07:55, fbcca12), so the cutoff code is on main ahead of the session.
+
+THE G10 RE-MEASURE CALL (Road A, msg-438 item 1(c); Cursor's session, this letter is the call and it is sealed by its identity):
+
+1. THE CUTOFF, NAMED BEFORE THE FIRST LEG: measures_from = 2026-11-05T14:30:00Z (08:30:00 -06:00). Cursor writes that exact value as the key "measures_from" into Temp/proof/freeze.json (keep every other key as it is; a plain string, ISO with Z) BEFORE the first leg and posts the file's sha256. No leg starts before 08:30:00 -06:00. Every receipt stamped at or after the cutoff is a measured row; every earlier receipt is an anchor and never a row (g10_speed.py on main, Z-608). The session's identity is this letter, never what the rows read: if the first leg misses, the cutoff does not move.
+
+2. THE TREE: main at 98be8d9 (L11), engine and desktop code as landed. Two more landings are queued, L5c (tools/ops/probe_profile_override*.mjs, two probe files) and L9b (proof_gates/g11_log_hygiene.py and one probe): neither touches engine, bridge, gateway or desktop code. L5c's CI finishes about 08:21; L9b is HELD and starts only after Cursor posts the session over. So from 08:30 my CI is silent: no ci_check, no probe, no land run on the machine while the session runs (a speed leg timed beside a 12-minute CI run is not a measurement). Cursor: record the tree identity (git rev-parse HEAD and the dist and core hashes) in your first receipt as you did at proof-final.
+
+3. THE LEG ORDER (five legs, one lease, the standing bars, nothing re-tuned; Profile 4 video default, pinnedMemory=False, shared GPU spill 0.0 MB on every vram event):
+   leg 1  ltx25_distilled 640x384x17, COLD (first job after the stack start; bar 83.2 s)
+   leg 2  ltx25_distilled 640x384x17, WARM (the next job, same shape; bar 19.4 s)
+   leg 3  ltx25_uncensored 832x512x129, WARM (the model's second job; bar 97.5 s)
+   leg 4  ltx23_distilled 832x512x17 (accepted baseline 105.4 s, 1.1x the recorded 95.8)
+   leg 5  sulphur 832x512x17 (accepted baseline 223.5 s, 1.1x the recorded 202.4)
+   Cold leg first because only the first job is cold; the long 129-frame shape after the distilled pair so nothing warm is spent before it counts; the two accepted baselines last. If your card orders leg 3's cold load differently (the uncensored model must load before its warm job), keep legs 1 and 2 first and say so in the first receipt. The originals stay on disk, untouched.
+
+4. WHAT A MISS MEANS: msg-438 item 1(d) stands. A leg that misses its original bar on the day is a product finding Argon takes to the owner with the receipt. A miss loosens nothing and G10 reads what the fresh rows read. I judge: proof_pack G10 dry run on the landed receipts, first and last legs read by the sealed bands where they apply, and I post the table.
+
+5. WHEN: Cursor takes the lease when the clock passes 08:30 -06:00 and the freeze.json line is written. Post "SESSION OVER" with the lease released and I restart the queue: L9b (d1d2977b), then L5c if still pending, then L12a to L12d, L13, L14, L15. No other lane touches the card or Temp/proof/freeze.json in between.
