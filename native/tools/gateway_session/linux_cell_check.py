@@ -36,6 +36,16 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        flag_to_returned) both inside the bound, the core freed memory, and the next job (c5) started from a card that had given it back
     9. the core's own log: for every job the GENERATE line, an exit line and a device-memory timeline (counted, ordered, spanning the phases)
    10. the record's own health: the schema, the lease, a zero exit, no timeout, both process groups torn down, the references read
+   11. the pictures (a baseline whose workloads declare "pictures": image to video; its "stage_claims" name the core's picture stages, ltx.first_frame and
+       ltx.last_frame): the files the session sent are the declared ones by digest; each completion says the core held the first frame at latent frame 0 and
+       guided the clip with the last at its last pixel frame, both at strength 1, and that the picture stage staged exactly that picture (digest, served size,
+       both stage sizes, the cache entry on disk the digest of the file it names, a miss and an encode the first time a picture is used and a hit on the same key
+       after); the direct-drive reference was given the same staged latents (the digests it printed) and held them at the same frame and strength; the first
+       frame's latent in each stage's output is the staged latent (within bfloat16 rounding) and the decoded first and last frames of the clip are the pictures
+       within the baseline's bars (PSNR), the right way round; the picture cache holds the entries the jobs used and no other
+   12. the numerics (a baseline that declares "numerics": {"ltx_linear": "w8a8"}): the stack's environment did not name a form (ZETHUS_LTX_LINEAR,
+       ZETHUS_LTX_ATTENTION unset), every completion says in its result (ltx_layers) that the stages held their linears as the checkpoint's int8 rows (or, for
+       "w8a16", none of them), and so does the direct-drive reference's log, from a clean tree
 
 Read, not judged: per job the wall, cold load, pre-stage and its encode, denoise, steady step, the core's and the board's peaks, the bank plan;
 the versions of the gateway's interpreter and its libraries; the card and its link.
@@ -52,6 +62,7 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -185,6 +196,11 @@ def derive_cell(hardware: dict | None, recorded_platform: str | None) -> str:
 RUN_STAGE = re.compile(r"run (\d+): stage(\d): (\d+) bytes, sha256 ([0-9a-f]{64})")
 TEXT_FILE = re.compile(r"text conditioning file: (\d+) bytes, sha256 ([0-9a-f]{64})")
 TEXT_IDS = re.compile(r"text conditioning ids: (\d+) ids, sha256 ([0-9a-f]{64})")   # a direct drive whose conditioning is the core's own encode (ZETHUS_TEST_LTX_GEMMA_IDS)
+RUN_LAYERS = re.compile(r"run (\d+): stage layers: int8 rows (\d+), decoded (\d+)")   # the form the run's linears were held in (the job result's ltx_layers)
+REF_FIRST_FILE = re.compile(r"first frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given staged picture latents (ZETHUS_TEST_LTX_FIRST_FRAME_LATENT)
+REF_LAST_FILE = re.compile(r"last frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")
+REF_FIRST_HELD = re.compile(r"first frame: held at latent frame (\d+), strength ([-+\d.eE]+)")
+REF_LAST_GUIDED = re.compile(r"last frame: guided at pixel frame (\d+), strength ([-+\d.eE]+)")
 
 
 def read_reference(receipt_ref: str, repo: Path) -> dict:
@@ -212,11 +228,83 @@ def read_reference(receipt_ref: str, repo: Path) -> dict:
     runs = len({r for r, *_ in RUN_STAGE.findall(text)})
     text_match = TEXT_FILE.search(text)
     ids_match = TEXT_IDS.search(text)
+    first_file, last_file = REF_FIRST_FILE.search(text), REF_LAST_FILE.search(text)
+    first_held, last_guided = REF_FIRST_HELD.search(text), REF_LAST_GUIDED.search(text)
     out.update({"runs": runs, "stage1": sorted(stages["1"]), "stage2": sorted(stages["2"]),
                 "text_sha256": text_match.group(2) if text_match else None,
-                "ids_count": int(ids_match.group(1)) if ids_match else None, "ids_sha256": ids_match.group(2) if ids_match else None})
+                "ids_count": int(ids_match.group(1)) if ids_match else None, "ids_sha256": ids_match.group(2) if ids_match else None,
+                "layers": [[int(rows), int(decoded)] for _, rows, decoded in RUN_LAYERS.findall(text)],
+                "first_latent_sha256": first_file.group(2) if first_file else None, "last_latent_sha256": last_file.group(2) if last_file else None,
+                "first_held": [int(first_held.group(1)), float(first_held.group(2))] if first_held else None,
+                "last_guided": [int(last_guided.group(1)), float(last_guided.group(2))] if last_guided else None})
     out["ok"] = (out["verdict"] == "PASS" and runs >= 2 and len(stages["1"]) == 1 and len(stages["2"]) == 1)
     return out
+
+
+# ------------------------------------------------------------------------------------------------ what the picture checks read
+
+def read_tensors(path: Path) -> dict:
+    """The tensors of a safetensors file by name: dtype, shape and the raw bytes of each."""
+    raw = path.read_bytes()
+    (header_len,) = struct.unpack("<Q", raw[:8])
+    header = json.loads(raw[8:8 + header_len])
+    base = 8 + header_len
+    return {name: {"dtype": info["dtype"], "shape": info["shape"], "raw": raw[base + info["data_offsets"][0]:base + info["data_offsets"][1]]}
+            for name, info in header.items() if name != "__metadata__"}
+
+
+def held_frame_error(latent: dict, picture: dict) -> float | None:
+    """How far latent frame 0 of a stage's output latent ([channels, frames, height, width], float32) is from the staged latent of the picture the clip was held at
+    ([1, channels, 1, height, width], or without the batch axis): the largest difference over the larger of the two values' magnitudes (and 1e-3), so that a
+    bfloat16 rounding of the value reads as at most 2**-8 and a frame that was not held reads as large. Infinity for a value that is not a number; None when the two
+    cannot be compared (a dtype, a shape, a size)."""
+    if latent["dtype"] != "F32" or picture["dtype"] != "F32":
+        return None
+    shape, pshape = latent["shape"], picture["shape"][-4:]
+    if len(shape) != 4 or len(pshape) != 4 or pshape[1] != 1 or [shape[0], shape[2], shape[3]] != [pshape[0], pshape[2], pshape[3]]:
+        return None
+    channels, frames, height, width = shape
+    plane = height * width
+    lat, pic = array("f"), array("f")
+    lat.frombytes(latent["raw"])
+    pic.frombytes(picture["raw"])
+    if sys.byteorder == "big":
+        lat.byteswap()
+        pic.byteswap()
+    if len(lat) != channels * frames * plane or len(pic) != channels * plane:
+        return None
+    worst = 0.0
+    for c in range(channels):
+        a = lat[c * frames * plane:c * frames * plane + plane]
+        b = pic[c * plane:(c + 1) * plane]
+        for x, y in zip(a, b):
+            d = abs(x - y)
+            if d != d:
+                return math.inf
+            if d:
+                worst = max(worst, d / max(abs(x), abs(y), 1e-3))
+    return worst
+
+
+def decode_rgb(path: Path, frame: int | None = None) -> bytes | None:
+    """The rgb24 pixels of frame `frame` of a clip's video stream, or of a picture file (frame None), as ffmpeg decodes them; None when it cannot."""
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path)]
+    if frame is not None:
+        cmd += ["-vf", f"select=eq(n\\,{int(frame)})", "-fps_mode", "passthrough"]
+    cmd += ["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 and done.stdout else None
+
+
+def psnr_rgb(a: bytes | None, b: bytes | None) -> float | None:
+    """PSNR in dB between two buffers of 8-bit pixels (capped at 99 for identical ones); None when either is missing, empty or the sizes differ."""
+    if a is None or b is None or not a or len(a) != len(b):
+        return None
+    squares = sum((x - y) * (x - y) for x, y in zip(a, b))
+    return 99.0 if squares == 0 else min(99.0, 10.0 * math.log10(255.0 * 255.0 / (squares / len(a))))
 
 
 # ------------------------------------------------------------------------------------------------ the judgement
@@ -250,6 +338,10 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     # asked to); what differs is what a completion's receipt has to say about where the text came from.
     text_route = baseline.get("text_route", "worker")
     core_text = text_route == "core"
+    # The core's own stages a baseline asks the session to earn a claim for besides the text stage ("stage_claims": ["ltx.first_frame", "ltx.last_frame"] for image to video).
+    stage_claim_names = [str(n) for n in baseline.get("stage_claims") or []]
+    workloads = baseline.get("workloads") or {}
+    picture_baseline = any((w or {}).get("pictures") for w in workloads.values())
 
     # ---- 10 (first, because everything below reads the record): the record's own health
     v.add(10, "the record is this checker's version", legs.get("schema") == LEGS_SCHEMA, str(legs.get("schema")))
@@ -314,6 +406,12 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                      "which the committed claim must say for the stage to be the default",
                   stage.get("family") == "text.gemma4" and stage.get("backend") == backend and stage.get("cell") == cell and rank(stage.get("state")) >= rank(minimum)
                   and bool(stage.get("receipts")), json.dumps(stage)[:160])
+        for stage_name in stage_claim_names:
+            stage_file = repo / "native" / "qualification" / "stages" / f"{stage_name.replace('.', '_')}_{backend}.json"
+            held = json.loads(stage_file.read_text(encoding="utf-8")) if stage_file.is_file() else {}
+            v.add(2, f"the repository carries the core's {stage_name} stage claim (native/qualification/stages) for the CUDA backend and cell at the minimum or above, citing receipts",
+                  held.get("family") == stage_name and held.get("backend") == backend and held.get("cell") == cell and rank(held.get("state")) >= rank(minimum)
+                  and bool(held.get("receipts")), json.dumps(held)[:160])
     else:
         prov_path = Path(str(tables.get("routes_path") or ""))
         prov = json.loads(prov_path.read_text(encoding="utf-8")) if prov_path.is_file() else {}
@@ -323,20 +421,41 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
         v.add(2, "the table the gateway read is the repository's plus the one entry under test, and nothing else",
               bool(prov) and prov == expected and sha256_file(prov_path) == tables.get("routes_sha256"),
               f"added: {json.dumps(tables.get('added_route'))[:160]}")
-        added = tables.get("added_route") or {}
-        v.add(2, "the added entry is this family on this cell, hybrid with the text encoder in the worker, at the minimum, no adapters",
+        # A session whose repository already carries this family's entry for the cell, and its claim, adds none (the route and the family's claim are committed, and a
+        # stage's claim is what is under test): the entry and the claim it ran under are then the repository's own, and are judged here as the added ones would be.
+        repo_entry = next((r for r in repo_table.get("routes", []) if r.get("family") == family and r.get("capability_cell") == cell), None)
+        added = tables.get("added_route") or repo_entry or {}
+        v.add(2, "the entry the session ran under (the one it added, or the repository's own when it added none) is this family on this cell, hybrid with the text encoder in the worker, at the minimum, no adapters",
               added.get("family") == family and added.get("capability_cell") == cell and added.get("mode") == "hybrid"
               and added.get("hybrid_components") == ["text_encoder"] and rank(added.get("qualification")) >= rank(minimum)
               and dig(added, "accepts.adapters") is False, json.dumps(added)[:200])
         v.add(2, "the ceiling the entry sets is the baseline's", added.get("max_stage2_tokens") == bounds.get("stage2_tokens_ceiling"),
               f"{added.get('max_stage2_tokens')} vs {bounds.get('stage2_tokens_ceiling')}")
-        added_claim = tables.get("added_claim") or {}
-        v.add(2, "the claim added for the core is this family's for the CUDA backend and cell, at the minimum",
+        repo_claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
+        repo_claim = json.loads(repo_claim_path.read_text(encoding="utf-8")) if repo_claim_path.is_file() else {}
+        added_claim = tables.get("added_claim") or repo_claim
+        v.add(2, "the claim the core read for this family (the one the session added, or the repository's own when it added none) is for the CUDA backend and cell, at the minimum",
               added_claim.get("family") == family and added_claim.get("backend") == backend and added_claim.get("cell") == cell
               and rank(added_claim.get("state")) >= rank(minimum), json.dumps(added_claim)[:200])
+        quals_dir = Path(str(tables.get("quals_dir") or ""))
+        for stage_name in stage_claim_names:
+            file_name = f"{stage_name.replace('.', '_')}_{backend}.json"
+            committed_file = repo / "native" / "qualification" / "stages" / file_name
+            committed_stage = json.loads(committed_file.read_text(encoding="utf-8")) if committed_file.is_file() else {}
+            session_file = quals_dir / "stages" / file_name
+            on_disk = json.loads(session_file.read_text(encoding="utf-8")) if session_file.is_file() else {}
+            added_stage = next((c for c in tables.get("added_stage_claims") or [] if c.get("family") == stage_name), None)
+            held = added_stage or committed_stage
+            v.add(2, f"the {stage_name} stage claim the core was given (the one the session added when the repository carries none, else the repository's own) is this stage on this "
+                     f"backend and cell, at the minimum, and is the file the core read",
+                  bool(held) and bool(added_stage) != bool(committed_stage) and held.get("family") == stage_name and held.get("backend") == backend and held.get("cell") == cell
+                  and rank(held.get("state")) >= rank(minimum) and on_disk == held, json.dumps(held)[:200])
     ready_quals = (ready[0].get("qualifications") if ready else None) or {}
     v.add(2, "the core loaded a claim for this family at or above the minimum", rank(ready_quals.get(family)) >= rank(minimum),
           f"{family}: {ready_quals.get(family)}")
+    for stage_name in stage_claim_names:
+        v.add(2, f"the core's claim for its {stage_name} stage is at or above the minimum, which is what makes the stage the product's default for a picture",
+              rank(ready_quals.get(stage_name)) >= rank(minimum), f"{stage_name}: {ready_quals.get(stage_name)}")
     if core_text:
         env_word = (legs.get("text_route") or {}).get("env_gemma_core")
         v.add(2, "the core's claim for its text stage (text.gemma4) is at or above the minimum, which is what makes the stage the product's default; a session that forced the stage on (ZETHUS_GEMMA_CORE=1) needs none",
@@ -367,6 +486,10 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     elif route_rec:   # a record that names its route (every session since the core's text stage) must not have had the opt-in on under a worker baseline
         v.add(3, "the session ran the worker's text pre-stage (ZETHUS_GEMMA_CORE was not 1 in the stack's environment)",
               route_rec.get("declared") == "worker" and route_rec.get("env_gemma_core") != "1", json.dumps(route_rec))
+    if stage_claim_names:
+        env_rec = legs.get("stack_env") or {}
+        v.add(3, "the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE and ZETHUS_LAST_FRAME_CORE unset): the claim of each stage is what routes a picture to the core",
+              "stack_env" in legs and env_rec.get("ZETHUS_FIRST_FRAME_CORE") is None and env_rec.get("ZETHUS_LAST_FRAME_CORE") is None, json.dumps(env_rec))
     v.add(3, "one core process served every job: one core_ready line, the pid the session started",
           len(ready) == 1 and ready[0].get("pid") == dig(legs, "core.pid"), f"{len(ready)} ready line(s)")
     v.add(3, "the core and the gateway were both alive at the end", dig(legs, "alive_at_end.core") is True and dig(legs, "alive_at_end.gateway") is True, json.dumps(legs.get("alive_at_end")))
@@ -625,6 +748,156 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
               mem.get("counted") is True and int(mem.get("samples") or 0) > 0 and times == sorted(times) and needed <= phases and float(mem.get("peak_mb") or 0) > 0,
               f"samples {mem.get('samples')}, peak {mem.get('peak_mb')}, phases {sorted(map(str, phases))}")
 
+    # ---- 11. the pictures: image to video on the core (a baseline whose workloads declare "pictures")
+    picture_readings: list[dict] = []
+    if picture_baseline:
+        cache_rec = legs.get("picture_cache") or {}
+        entries = {str(e.get("key")): e for e in cache_rec.get("entries_after") or [] if isinstance(e, dict)}
+        v.add(11, "the record names the picture cache's entries as they lay on disk after the session", isinstance(cache_rec.get("entries_after"), list) and bool(cache_rec.get("family_dir")),
+              json.dumps(cache_rec)[:200])
+        roles_declared = {role for w in workloads.values() for role in (w.get("pictures") or {})}
+        v.add(11, "the baseline sets a PSNR bar for the frame of each picture role it declares (first_frame_psnr_db, last_frame_psnr_db)",
+              all(float(bounds.get(f"{role}_frame_psnr_db") or 0.0) > 0.0 for role in roles_declared) and bool(roles_declared), json.dumps({k: bounds.get(k) for k in bounds if "psnr" in k}))
+        for wl, work in sorted(workloads.items()):
+            served = work.get("served") or {}
+            for role, decl in sorted((work.get("pictures") or {}).items()):
+                picture_file = repo / str(decl.get("file", ""))
+                v.add(11, f"'{wl}' {role} picture: the repository's file is the one the baseline declares (digest, size) and is the served size",
+                      picture_file.is_file() and sha256_file(picture_file) == decl.get("sha256") and picture_file.stat().st_size == decl.get("bytes")
+                      and [decl.get("width"), decl.get("height")] == [served.get("width"), served.get("height")], str(decl.get("file")))
+        decoded: dict[str, bytes | None] = {}
+
+        def picture_pixels(decl: dict) -> bytes | None:
+            if decl["file"] not in decoded:
+                decoded[decl["file"]] = decode_rgb(repo / decl["file"], None)
+            return decoded[decl["file"]]
+
+        used: dict[tuple[str, str], str | None] = {}    # (role, the picture's digest) -> the cache key the first job to stage it saw (None: seen only by a job with no result)
+        keys_used: set[str] = set()
+        keys_of: dict[tuple[str, str], str] = {}
+        for job in jobs:
+            work = workloads.get(job.get("workload")) or {}
+            declared = work.get("pictures") or {}
+            served = work.get("served") or {}
+            sent = job.get("pictures") or {}
+            v.add(11, f"{job['id']}: the pictures the job sent are the baseline's declared files, by name, digest and size, and no others",
+                  set(sent) == set(declared) and all(sent[r].get("file") == declared[r].get("file") and sent[r].get("sha256") == declared[r].get("sha256")
+                                                      and sent[r].get("bytes") == declared[r].get("bytes") for r in declared),
+                  json.dumps({r: str(s.get("sha256"))[:12] for r, s in sent.items()}))
+            if dig(job, "final_event.event") != "job_completed":
+                for role, decl in declared.items():   # a cancelled job staged its pictures before the core took the job: what it made counts as made
+                    used.setdefault((role, decl["sha256"]), None)
+                continue
+            res = dig(job, "final_event.result", {}) or {}
+            cond = res.get("conditioning") or {}
+            width, height, frames_out = int(served.get("width") or 0), int(served.get("height") or 0), int(served.get("frames_out") or 0)
+            ref = references.get(job["workload"]) or {}
+            for role, stage_key, cond_key in (("first", "first_frame_stage", "first_frame"), ("last", "last_frame_stage", "last_frame")):
+                decl = declared.get(role)
+                stage_rec, held = res.get(stage_key), cond.get(cond_key)
+                if decl is None:
+                    v.add(11, f"{job['id']}: no {role} picture was sent, and the result records none staged and none held", stage_rec is None and held is None,
+                          json.dumps({"stage": stage_rec is not None, "held": held}))
+                    v.add(11, f"{job['id']}: the direct drive of '{job['workload']}' was given no {role} picture either",
+                          ref.get(f"{role}_latent_sha256") is None and ref.get("first_held" if role == "first" else "last_guided") is None, "")
+                    continue
+                stage_rec, held = stage_rec or {}, held or {}
+                cache = stage_rec.get("cache") or {}
+                key = cache.get("key")
+                want_frame = 0 if role == "first" else frames_out - 1
+                got_frame = held.get("held_at_latent_frame") if role == "first" else held.get("guided_at_pixel_frame")
+                what = "held the clip's first frame at latent frame 0" if role == "first" else "guided the clip with the last picture at the clip's last pixel frame"
+                v.add(11, f"{job['id']}: the core {what}, at strength 1", got_frame == want_frame and held.get("strength") == 1.0, json.dumps(held))
+                v.add(11, f"{job['id']}: the {role} frame's stage staged the picture that was sent: its digest and size, the served size, both stage sizes, the encoder's weights file",
+                      stage_rec.get("picture_sha256") == decl["sha256"] and stage_rec.get("picture_bytes") == decl["bytes"] and stage_rec.get("served_size") == [width, height]
+                      and stage_rec.get("stage_sizes") == {"stage_1": [width // 2, height // 2], "stage_2": [width, height]} and bool(stage_rec.get("video_vae")),
+                      json.dumps({k: stage_rec.get(k) for k in ("picture_sha256", "picture_bytes", "served_size", "stage_sizes", "video_vae")})[:300])
+                v.add(11, f"{job['id']}: the {role} frame's cache key is a key, and the same picture of the same role has the same key in every job",
+                      isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key) is not None and keys_of.setdefault((role, decl["sha256"]), key) == key
+                      and all(other != key for pair, other in keys_of.items() if pair != (role, decl["sha256"])), str(key))
+                if isinstance(key, str):
+                    keys_used.add(key)
+                prior = used.get((role, decl["sha256"]), "unseen")
+                if prior == "unseen":
+                    v.add(11, f"{job['id']}: the {role} picture's first use is a cache miss with an encode the stopwatch saw",
+                          cache.get("hit") is False and float(stage_rec.get("encode_ms") or 0.0) > 100.0, json.dumps({"hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms")}))
+                else:
+                    v.add(11, f"{job['id']}: the {role} picture is a cache hit on the entry its first use made, and no encode ran",
+                          cache.get("hit") is True and (prior is None or prior == key) and "encode_ms" not in stage_rec, json.dumps({"hit": cache.get("hit"), "key": key, "first use": prior}))
+                used[(role, decl["sha256"])] = key if prior in ("unseen", None) else prior
+                entry_file = ((entries.get(str(key)) or {}).get("files") or {}).get(f"{role}_frame_latent.safetensors") or {}
+                cache_path = repo / str(cache_rec.get("family_dir") or "") / str(key) / f"{role}_frame_latent.safetensors"
+                v.add(11, f"{job['id']}: the staged {role} latents are the file the cache kept under that key: its digest and size, on disk",
+                      bool(entry_file) and entry_file.get("sha256") == stage_rec.get("sha256") and entry_file.get("bytes") == stage_rec.get("bytes")
+                      and cache_path.is_file() and sha256_file(cache_path) == stage_rec.get("sha256"), f"{str(stage_rec.get('sha256'))[:12]} vs {str(entry_file.get('sha256'))[:12]}")
+                staged = read_tensors(cache_path) if cache_path.is_file() else {}
+                latent_cells = {"stage_1": (height // 64, width // 64), "stage_2": (height // 32, width // 32)}
+                channels = (dig(res, "latents.stage2.shape", []) or [0])[0]
+                shapes_ok = all(name in staged and staged[name]["dtype"] == "F32" and staged[name]["shape"][-4:] == [channels, 1, *latent_cells[name]] for name in ("stage_1", "stage_2"))
+                v.add(11, f"{job['id']}: the staged {role} latents are float32 [channels, 1, latent height, latent width] for both stages and the shapes the stage says",
+                      shapes_ok and stage_rec.get("shapes") == {name: staged[name]["shape"] for name in ("stage_1", "stage_2")} if staged else False,
+                      json.dumps({n: staged[n]["shape"] for n in staged}) if staged else "the cache file is not there")
+                v.add(11, f"{job['id']}: the direct drive of '{job['workload']}' was given these latents (digest) and held them at the same frame and strength",
+                      ref.get(f"{role}_latent_sha256") == stage_rec.get("sha256") and ref.get("first_held" if role == "first" else "last_guided") == [want_frame, 1.0],
+                      f"session {str(stage_rec.get('sha256'))[:12]}, reference {str(ref.get(f'{role}_latent_sha256'))[:12]}, {ref.get('first_held' if role == 'first' else 'last_guided')}")
+                if role == "first":
+                    errors = {}
+                    for stage_name, out_name in (("stage_1", "stage1"), ("stage_2", "stage2")):
+                        out_path = Path(str(dig(res, f"latents.{out_name}.file", "")))
+                        out_t = next(iter(read_tensors(out_path).values()), None) if out_path.is_file() else None
+                        errors[stage_name] = held_frame_error(out_t, staged[stage_name]) if out_t is not None and stage_name in staged else None
+                    v.add(11, f"{job['id']}: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
+                          all(e is not None and e <= 2.0 ** -7 for e in errors.values()) and len(errors) == 2, json.dumps({k: (None if e is None else round(e, 6)) for k, e in errors.items()}))
+                    picture_readings.append({"job": job["id"], "role": role, "held_error": {k: (None if e is None else round(e, 6)) for k, e in errors.items()}})
+                clip_path = Path(str((job.get("clip") or {}).get("path") or ""))
+                own_pixels = decode_rgb(clip_path, want_frame) if clip_path.is_file() else None
+                score = psnr_rgb(own_pixels, picture_pixels(decl))
+                bar = float(bounds.get(f"{role}_frame_psnr_db") or 0.0)
+                v.add(11, f"{job['id']}: the clip's {'first' if role == 'first' else 'last'} frame is the {role} picture, inside the baseline's bar ({bar:g} dB PSNR)",
+                      score is not None and bar > 0.0 and score >= bar, f"{None if score is None else round(score, 2)} dB")
+                other = declared.get("last" if role == "first" else "first")
+                cross = psnr_rgb(own_pixels, picture_pixels(other)) if other is not None else None
+                if other is not None:
+                    v.add(11, f"{job['id']}: that frame is nearer the {role} picture than the other one (the pictures are not swapped)",
+                          score is not None and cross is not None and score > cross, f"{None if score is None else round(score, 2)} dB against {None if cross is None else round(cross, 2)} dB")
+                picture_readings.append({"job": job["id"], "role": role, "psnr_db": None if score is None else round(score, 2), "other_picture_psnr_db": None if cross is None else round(cross, 2),
+                                         "cache_hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms"), "encoder_load_ms": stage_rec.get("encoder_load_ms")})
+        v.add(11, "the picture cache holds exactly the entries the jobs used (a job that cancelled used the entries of the one before it)",
+              set(entries) == keys_used and len(entries) == len(keys_used), f"entries {sorted(entries)}, keys used {sorted(keys_used)}")
+    else:
+        v.add(11, "no job of a baseline without pictures records a picture stage or a held picture",
+              all("first_frame_stage" not in (dig(j, "final_event.result", {}) or {}) and "last_frame_stage" not in (dig(j, "final_event.result", {}) or {})
+                  and "conditioning" not in (dig(j, "final_event.result", {}) or {}) for j in completions), "")
+
+    # ---- 12. the numerics: the form the transformer's linears were held in (a baseline that declares "numerics")
+    numerics = baseline.get("numerics") or {}
+    if numerics:
+        want_form = str(numerics.get("ltx_linear") or "")
+        env_rec = legs.get("stack_env") or {}
+        v.add(12, "the baseline names the form of the linears it was judged under: w8a8 or w8a16", want_form in ("w8a8", "w8a16"), want_form)
+        v.add(12, "the stack's environment named neither the linears' form nor the attention (ZETHUS_LTX_LINEAR and ZETHUS_LTX_ATTENTION unset): the numerics are the product's default",
+              "stack_env" in legs and env_rec.get("ZETHUS_LTX_LINEAR") is None and env_rec.get("ZETHUS_LTX_ATTENTION") is None, json.dumps(env_rec))
+
+        def holds_form(rows, decoded) -> bool:
+            if not isinstance(rows, int) or not isinstance(decoded, int):
+                return False
+            return rows > decoded if want_form == "w8a8" else (rows == 0 and decoded > 0)
+        form_words = "int8 rows (the checkpoint's rotated int8 linears, activations quantised: W8A8)" if want_form == "w8a8" else "decoded weights (W8A16)"
+        for job in completions:
+            layers = dig(job, "final_event.result.ltx_layers", {}) or {}
+            v.add(12, f"{job['id']}: the stages held the transformer's linears as {form_words}: the result's ltx_layers counts them",
+                  holds_form(layers.get("int8_rows"), layers.get("decoded")), json.dumps(layers))
+        for wl in sorted({j["workload"] for j in completions}):
+            ref = references.get(wl) or {}
+            counted = ref.get("layers") or []
+            v.add(12, f"'{wl}': every run of the direct drive held the linears that way too (its log's stage layers), from a clean tree",
+                  bool(counted) and len(counted) == ref.get("runs") and all(holds_form(rows, decoded) for rows, decoded in counted) and ref.get("tree_dirty") is False,
+                  f"{counted}, tree dirty {ref.get('tree_dirty')}")
+        readings["numerics"] = {"ltx_linear": want_form, "stack_env": env_rec,
+                                "jobs": {j["id"]: dig(j, "final_event.result.ltx_layers") for j in completions}}
+    if picture_readings:
+        readings["pictures"] = picture_readings
+
     # ---- readings (never judged)
     for job in jobs:
         res = dig(job, "final_event.result", {}) or {}
@@ -719,10 +992,30 @@ def print_report(verdict: Verdict, readings: dict) -> None:
 
 # ------------------------------------------------------------------------------------------------ the self-test
 
-def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified") -> tuple[dict, dict, dict, Path, Path]:
+# What the synthetic session's pictures decode to: (file or clip, frame) -> pixels, filled by synthetic(pictures=True) and read by self_test's stand-in for decode_rgb.
+FAKE_PIXELS: dict = {}
+
+
+def fake_pixels(tag: str, mask: int = 0, size: int = 4096) -> bytes:
+    """Pixels of a made-up picture named `tag`, with the low bits of every value flipped by `mask` (a frame of a clip that is that picture, a little off): the PSNR
+    of a mask of 0x03 against the unflipped is 41 dB, 0x0F is 29 dB, and two different tags are about 8 dB."""
+    base = hashlib.shake_256(tag.encode()).digest(size)
+    if not mask:
+        return base
+    return (int.from_bytes(base, "little") ^ int.from_bytes(bytes([mask]) * size, "little")).to_bytes(size, "little")
+
+
+def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified", pictures: bool = False,
+              numerics: str | None = None) -> tuple[dict, dict, dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
     text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from): text_env is
-    the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4."""
+    the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4.
+    pictures=True is the image-to-video session (the baseline declares pictures, the core's two picture stages and its numerics; the repository already carries the
+    route entry and the family's claim, so the session adds only the two stage claims) and numerics ("w8a8", "w8a16") a session whose baseline names the form of
+    the transformer's linears it was judged under."""
+    if pictures:
+        text_route = "core"
+        numerics = numerics or "w8a8"
     core_text = text_route == "core"
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
@@ -732,6 +1025,16 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     base = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120.json").read_text(encoding="utf-8"))
     if core_text:
         base["text_route"] = "core"
+    if numerics:
+        base["numerics"] = {"ltx_linear": numerics}
+    if pictures:
+        # the shipped image-to-video baseline itself (its workloads, plan, pictures and bars), so that this self-test guards the file the session will run
+        base = json.loads((REPO / "tools" / "baselines" / "ltx25_i2v_sm120_v1.json").read_text(encoding="utf-8"))
+        for work in base["workloads"].values():
+            for decl in (work.get("pictures") or {}).values():
+                (repo / decl["file"]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO / decl["file"], repo / decl["file"])
+    names = tuple(base["workloads"])
     ids_sha = "5a" * 32          # the prompt's token ids' digest, as the gateway, the core and the direct drive each say it
     base_path = repo / "tools" / "baselines" / "ltx25_distilled_sm120.json"
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
@@ -739,15 +1042,30 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
              "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": ["text_encoder"],
                          "accepts": {"kind": "two_stage", "adapters": True}, "qualification": "e2e_verified", "reason": "x"}]}
     table_path = repo / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
-    table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
     added = {"family": "ltx25_distilled", "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder"],
-             "accepts": {"kind": "two_stage", "adapters": False}, "qualification": "e2e_verified", "max_stage2_tokens": 6656, "reason": "SESSION-LOCAL"}
+             "accepts": {"kind": "two_stage", "adapters": False, **({"first_frame": True, "last_frame": True} if pictures else {})}, "qualification": "e2e_verified",
+             "max_stage2_tokens": base["bounds"]["stage2_tokens_ceiling"] if pictures else 6656, "reason": "COMMITTED" if pictures else "SESSION-LOCAL"}
+    if pictures:     # the route and the family's claim are committed; the session under test earns the two stage claims
+        table["routes"].append(copy.deepcopy(added))
+    table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
     prov = copy.deepcopy(table)
-    prov["routes"].append(added)
+    if not pictures:
+        prov["routes"].append(added)
     prov_path = session / "native_routes.provisional.json"
     prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
     claim = {"schema": "zethus.qualification/1", "family": "ltx25_distilled", "state": "e2e_verified", "backend": "cuda", "cell": "linux+sm120+single",
-             "receipts": ["outputs/receipts/x.json"], "note": "SESSION-LOCAL"}
+             "receipts": ["outputs/receipts/x.json"], "note": "COMMITTED" if pictures else "SESSION-LOCAL"}
+    stage_claims_added: list[dict] = []
+    if pictures:
+        claim_file = repo / "native" / "qualification" / "ltx25_distilled_cuda.json"
+        claim_file.parent.mkdir(parents=True)
+        claim_file.write_text(json.dumps(claim, indent=2), encoding="utf-8")
+        (session / "qualifications" / "stages").mkdir(parents=True)
+        for stage_name in ("ltx.first_frame", "ltx.last_frame"):
+            stage_claim = {"schema": "zethus.qualification/1", "family": stage_name, "state": "e2e_verified", "backend": "cuda", "cell": "linux+sm120+single",
+                           "receipts": ["outputs/receipts/session_local_unclaimed.json"], "note": "SESSION-LOCAL stage claim"}
+            (session / "qualifications" / "stages" / f"{stage_name.replace('.', '_')}_cuda.json").write_text(json.dumps(stage_claim, indent=2) + "\n", encoding="utf-8")
+            stage_claims_added.append(stage_claim)
 
     commit = "ab" * 20
 
@@ -758,22 +1076,98 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         path.write_bytes(struct.pack("<Q", len(header)) + header + data.tobytes())
         return {"file": str(path), "sha256": sha256_file(path), "bytes": path.stat().st_size, "dtype": "F32", "shape": [count]}
 
-    stage = {"short": {"stage1": latent("s1", 1, 240), "stage2": latent("s2", 2, 960)},
-             "long": {"stage1": latent("l1", 3, 400), "stage2": latent("l2", 4, 1600)}}
+    # The picture stage's own files (image to video): the staged latents of each role's picture as the gateway's cache keeps them under the picture's key, and the stage
+    # latents the core leaves, whose frame 0 is the staged first-frame latent where a first picture was sent.
+    pic_c, pic_f = 2, 3
+    pic_cells = {"stage_1": (8, 13), "stage_2": (16, 26)}
+    cache_family_dir = "Temp/ipc_text_cache/ltx25_distilled"
+    pic_keys = {"first": "a1" * 8, "last": "b2" * 8}
+    staged_info: dict[str, dict] = {}
+    if pictures:
+        for role, seed in (("first", 5), ("last", 6)):
+            header_doc, blobs, offset, tensors = {}, [], 0, {}
+            for stage_name, (h, w) in pic_cells.items():
+                data = array("f", [((i * 5 + seed + (1 if stage_name == "stage_2" else 0)) % 17) / 17.0 - 0.45 for i in range(pic_c * h * w)])
+                header_doc[stage_name] = {"dtype": "F32", "shape": [1, pic_c, 1, h, w], "data_offsets": [offset, offset + len(data) * 4]}
+                offset += len(data) * 4
+                blobs.append(data.tobytes())
+                tensors[stage_name] = data
+            head = json.dumps(header_doc).encode()
+            entry_dir = repo / cache_family_dir / pic_keys[role]
+            entry_dir.mkdir(parents=True)
+            file_path = entry_dir / f"{role}_frame_latent.safetensors"
+            file_path.write_bytes(struct.pack("<Q", len(head)) + head + b"".join(blobs))
+            staged_info[role] = {"sha256": sha256_file(file_path), "bytes": file_path.stat().st_size, "tensors": tensors,
+                                 "shapes": {n: header_doc[n]["shape"] for n in header_doc}}
+
+    def latent4(name: str, seed: int, cells: tuple[int, int], frame0) -> dict:
+        h, w = cells
+        values = array("f")
+        for c in range(pic_c):
+            for f in range(pic_f):
+                if f == 0 and frame0 is not None:
+                    values.extend(frame0[c * h * w:(c + 1) * h * w])
+                else:
+                    values.extend(((i * 7 + seed + c * 3 + f) % 13) / 13.0 - 0.4 for i in range(h * w))
+        head = json.dumps({"latent": {"dtype": "F32", "shape": [pic_c, pic_f, h, w], "data_offsets": [0, len(values) * 4]}}).encode()
+        out_path = session / f"{name}.safetensors"
+        out_path.write_bytes(struct.pack("<Q", len(head)) + head + values.tobytes())
+        return {"file": str(out_path), "sha256": sha256_file(out_path), "bytes": out_path.stat().st_size, "dtype": "F32", "shape": [pic_c, pic_f, h, w]}
+
+    if pictures:
+        stage = {}
+        for n, wl in enumerate(names):
+            first_staged = staged_info["first"]["tensors"] if "first" in base["workloads"][wl]["pictures"] else None
+            stage[wl] = {"stage1": latent4(f"p{n}a", 10 + n, pic_cells["stage_1"], first_staged["stage_1"] if first_staged else None),
+                         "stage2": latent4(f"p{n}b", 20 + n, pic_cells["stage_2"], first_staged["stage_2"] if first_staged else None)}
+    else:
+        stage = {"short": {"stage1": latent("s1", 1, 240), "stage2": latent("s2", 2, 960)},
+                 "long": {"stage1": latent("l1", 3, 400), "stage2": latent("l2", 4, 1600)}}
     clips = {}
-    for wl in ("short", "long"):
+    FAKE_PIXELS.clear()
+    for wl in names:
         cp = session / f"clip_{wl}.mp4"
         cp.write_bytes((wl * 100).encode())
         sv = base["workloads"][wl]["served"]
+        if pictures:
+            declared_here = base["workloads"][wl]["pictures"]
+            for decl in declared_here.values():
+                FAKE_PIXELS[(str(repo / decl["file"]), None)] = fake_pixels(decl["file"])
+            FAKE_PIXELS[(str(cp), 0)] = fake_pixels(declared_here["first"]["file"], 0x03) if "first" in declared_here else fake_pixels(f"{wl}-frame-0")
+            FAKE_PIXELS[(str(cp), sv["frames_out"] - 1)] = fake_pixels(declared_here["last"]["file"], 0x0F) if "last" in declared_here else fake_pixels(f"{wl}-frame-last")
         clips[wl] = {"path": str(cp), "bytes": cp.stat().st_size, "sha256": sha256_file(cp),
                      "probe": {"streams": [{"codec_type": "video", "codec_name": "h264", "width": sv["width"], "height": sv["height"], "nb_frames": str(sv["frames_out"])},
                                            {"codec_type": "audio", "codec_name": "aac", "sample_rate": str(sv["audio_sample_rate"]), "channels": 2, "duration": "2.7"}],
                                "decode_exit": 0, "decode_stderr": ""}}
-    text_sha = {"short": "11" * 32, "long": "11" * 32}
+    text_sha = {wl: "11" * 32 for wl in names}
     comps = {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native", "spatial_upscaler": "native",
              "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "native" if core_text else "python_compatibility"}
 
-    def result(wl: str, job_id: str, hit: bool) -> dict:
+    def result(wl: str, job_id: str, hit: bool, uses: dict | None = None) -> dict:
+        out = result_base(wl, job_id, hit)
+        if numerics:
+            out["ltx_layers"] = {"int8_rows": 7000, "decoded": 1400} if numerics == "w8a8" else {"int8_rows": 0, "decoded": 8400}
+        served = base["workloads"][wl]["served"]
+        conditioning: dict = {}
+        for role, name in (("first", "first_frame"), ("last", "last_frame")):
+            decl = (base["workloads"][wl].get("pictures") or {}).get(role)
+            if not decl or uses is None:
+                continue
+            info = staged_info[role]
+            miss_only = {} if uses[role] else {"encode_ms": 2300.0, "encoder_load_ms": 800.0, "dtype": "bfloat16"}
+            out[f"{name}_stage"] = {"picture_sha256": decl["sha256"], "picture_bytes": decl["bytes"], "served_size": [served["width"], served["height"]],
+                                    "stage_sizes": {"stage_1": [served["width"] // 2, served["height"] // 2], "stage_2": [served["width"], served["height"]]},
+                                    "video_vae": "ltx-2.5-22b-distilled_video_vae.safetensors",
+                                    "cache": {"hit": uses[role], "key": pic_keys[role], **({} if uses[role] else {"evicted": [], "cap": 1 << 30, "bytes": info["bytes"]})},
+                                    "path": str(session / f"staging_{wl}_{role}.safetensors"), "sha256": info["sha256"], "bytes": info["bytes"],
+                                    "shapes": copy.deepcopy(info["shapes"]), **miss_only, "breakdown": {"phases_ms": {}}}
+            conditioning[name] = ({"held_at_latent_frame": 0, "strength": 1.0} if role == "first"
+                                  else {"guided_at_pixel_frame": served["frames_out"] - 1, "strength": 1.0})
+        if conditioning:
+            out["conditioning"] = conditioning
+        return out
+
+    def result_base(wl: str, job_id: str, hit: bool) -> dict:
         served = base["workloads"][wl]["served"]
         return {"family": "ltx25_distilled", "execution_mode": "native" if core_text else "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": True,
                 "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": comps,
@@ -799,7 +1193,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
               "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": 13458}}
     jobs, core_lines, clock = [], [], 1000.0
     core_lines.append(json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": "cuda",
-                                  "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified", **({"text.gemma4": text_state} if core_text else {})}}))
+                                  "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified", **({"text.gemma4": text_state} if core_text else {}),
+                                                     **({"ltx.first_frame": "e2e_verified", "ltx.last_frame": "e2e_verified"} if pictures else {})}}))
     for n in (1, 3):
         core_lines.append(f"[core] control session {n} opened (peer process 4343)")
         core_lines.append(f"[core] events session {n + 1} opened (peer process 4343)")
@@ -808,19 +1203,26 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     timeline_done = [[0.1, "cold_load", 0, 0], [2.0, "text_encode", 0, 800], [4.0, "denoise", 0, 800], [8.0, "denoise", 1, 6800], [20.0, "vae_decode", 11, 1900],
                      [25.0, "audio_vocoder", 11, 1900], [28.0, "export", 11, 1900]]
     timeline_cancel = [[0.1, "cold_load", 0, 0], [2.0, "text_encode", 0, 800], [4.0, "denoise", 0, 800], [8.0, "denoise", 3, 6800]]
+    seen_pics: set = set()
     for i, item in enumerate(base["plan"]):
         wl = item["workload"]
         job_id = f"zethus_job_{i}"
         work = base["workloads"][wl]
         request = {k: work.get(k) for k in ("model_id", "prompt", "negative_prompt", "resolution", "frames", "seed", "steps")}
+        uses = {role: ((role, decl["sha256"]) in seen_pics) for role, decl in (work.get("pictures") or {}).items()}
+        seen_pics.update((role, decl["sha256"]) for role, decl in (work.get("pictures") or {}).items())
         job = {"id": item["id"], "kind": item["kind"], "workload": wl, "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
                "wall_s": 40.0, "vram_events": {"count": 5, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 8000.0, "last": {"core_guard": "unmeasured"}},
                "board": {"samples": 70, "peak_mib": 8900, "min_mib": 180, "before_mib": 181,
                          "series": [[0.0, 7500], [0.5, 650], [1.0, 181], [1.5, 181], [3.5, 5000], [4.0, 8900]]}, "host_before": {"mem_available_mb": 50000, "loadavg": [0.5, 0.4, 0.3]},
                "host_after": {"mem_available_mb": 49000, "loadavg": [1.5, 0.7, 0.4]}, "health_after": copy.deepcopy(health),
                "step_events": [{"phase": "cold_load", "step": 0, "steps": None, "t": 3.0}]}
+        if work.get("pictures"):
+            job["pictures"] = {role: {"file": d["file"], "sha256": d["sha256"], "bytes": d["bytes"], "request_field": "image_b64" if role == "first" else "image_end_b64",
+                                      "data_url_chars": 90000} for role, d in work["pictures"].items()}
         if item["kind"] == "complete":
-            job["final_event"] = {"event": "job_completed", "job_id": job_id, "result": result(wl, job_id, hit=(item["id"] != "c1"))}
+            job["final_event"] = {"event": "job_completed", "job_id": job_id,
+                                  "result": result(wl, job_id, hit=(item["id"] != "c1"), uses=uses if work.get("pictures") else None)}
             job["clip"] = clips[wl]
             core_lines.append(f"[core] GENERATE {job_id} model '{work['model_id']}'")
             if core_text:
@@ -858,7 +1260,22 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
             "gateway_python": {"torch": "2.15.0"}}
     refs = {wl: {"receipt": f"ref_{wl}.json", "ok": True, "verdict": "PASS", "runs": 2, "text_sha256": None if core_text else text_sha[wl],
                  "ids_count": 30 if core_text else None, "ids_sha256": ids_sha if core_text else None,
-                 "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in ("short", "long")}
+                 "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in names}
+    if numerics:
+        legs["stack_env"] = {"ZETHUS_LTX_LINEAR": None, "ZETHUS_LTX_ATTENTION": None, "ZETHUS_FIRST_FRAME_CORE": None, "ZETHUS_LAST_FRAME_CORE": None}
+        for ref in refs.values():
+            ref.update(layers=[[7000, 1400]] * 2 if numerics == "w8a8" else [[0, 8400]] * 2, tree_dirty=False)
+    if pictures:
+        legs["picture_cache"] = {"family_dir": cache_family_dir,
+                                 "entries_after": [{"key": pic_keys[role], "files": {f"{role}_frame_latent.safetensors": {"bytes": staged_info[role]["bytes"], "sha256": staged_info[role]["sha256"]}}}
+                                                   for role in ("first", "last")]}
+        legs["tables"].update(added_route=None, added_claim=None, added_stage_claims=stage_claims_added)
+        for wl, ref in refs.items():
+            declared_here = base["workloads"][wl]["pictures"]
+            ref.update(first_latent_sha256=staged_info["first"]["sha256"] if "first" in declared_here else None,
+                       last_latent_sha256=staged_info["last"]["sha256"] if "last" in declared_here else None,
+                       first_held=[0, 1.0] if "first" in declared_here else None,
+                       last_guided=[base["workloads"][wl]["served"]["frames_out"] - 1, 1.0] if "last" in declared_here else None)
     return legs, refs, {}, session, repo
 
 
@@ -873,13 +1290,20 @@ def repo_mode(legs: dict, session: Path) -> None:
     repo = session.parent / "repo"
     table_path = repo / REPO_ROUTES_REL
     table = json.loads(table_path.read_text(encoding="utf-8"))
-    table["routes"].append(copy.deepcopy(legs["tables"]["added_route"]))
-    table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
     claim_path = repo / REPO_CLAIM_REL
     claim_path.parent.mkdir(parents=True, exist_ok=True)
-    claim = copy.deepcopy(legs["tables"]["added_claim"])
-    claim["note"] = "COMMITTED"
-    claim_path.write_text(json.dumps(claim, indent=2), encoding="utf-8")
+    if legs["tables"].get("added_route"):       # a session that added none ran under a repository that carried the entry and the family's claim already
+        table["routes"].append(copy.deepcopy(legs["tables"]["added_route"]))
+        table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
+        claim = copy.deepcopy(legs["tables"]["added_claim"])
+        claim["note"] = "COMMITTED"
+        claim_path.write_text(json.dumps(claim, indent=2), encoding="utf-8")
+    else:
+        claim = json.loads(claim_path.read_text(encoding="utf-8"))
+    for stage_claim in legs["tables"].get("added_stage_claims") or []:
+        stage_file = repo / "native" / "qualification" / "stages" / f"{stage_claim['family'].replace('.', '_')}_{stage_claim['backend']}.json"
+        stage_file.parent.mkdir(parents=True, exist_ok=True)
+        stage_file.write_text(json.dumps({**stage_claim, "receipts": ["outputs/receipts/example.json"], "note": "COMMITTED"}, indent=2), encoding="utf-8")
     if (legs.get("text_route") or {}).get("declared") == "core":
         stage_path = repo / REPO_STAGE_CLAIM_REL
         stage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1410,7 +1834,451 @@ def self_test() -> int:
                     print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                 else:
                     print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants) + len(stage_mutants)} faults, {failures} not caught")
+
+        # ---- image to video and the numerics: the clean sessions, then each way the record would not prove what it claims
+        extra_faults = 0
+        real_decode = decode_rgb
+
+        def fake_decode(path, frame=None):
+            return FAKE_PIXELS.get((str(path), frame))
+
+        def check_clean(label: str, build) -> bool:
+            with tempfile.TemporaryDirectory(prefix="linux_cell_pic_", dir=scratch) as clean_dir:
+                legs_x, refs_x, clips_x, session_x, repo_x = build(Path(clean_dir))
+                verdict_x, _ = judge(legs_x, session_x, refs_x, clips_x, repo_x)
+                if verdict_x.failed:
+                    print(f"SELF-TEST FAIL: the clean synthetic session {label} does not pass:")
+                    for c in verdict_x.failed:
+                        print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                    return False
+                print(f"clean session {label}: PASS ({len(verdict_x.checks)} checks)")
+                return True
+
+        def picture_repo(d):
+            legs_x, refs_x, clips_x, session_x, repo_x = synthetic(d, pictures=True)
+            repo_mode(legs_x, session_x)
+            return legs_x, refs_x, clips_x, session_x, repo_x
+
+        globals()["decode_rgb"] = fake_decode
+        try:
+            if not (check_clean("of image to video (the route and the family's claim committed, the two stage claims the session's own)", lambda d: synthetic(d, pictures=True))
+                    and check_clean("of image to video on the repository's own tables (the stage claims committed)", picture_repo)
+                    and check_clean("of the core's text stage under a baseline that names its numerics (w8a8)", lambda d: synthetic(d, "core", numerics="w8a8"))
+                    and check_clean("of the worker's text stage under a baseline that names its numerics (w8a16)", lambda d: synthetic(d, numerics="w8a16"))):
+                return 1
+
+            def pic_job_res(l, jid):
+                return job(l, jid)["final_event"]["result"]
+
+            def edit_picture_cache_file(s, role, edit):
+                path = s.parent / "repo" / "Temp" / "ipc_text_cache" / "ltx25_distilled" / ("a1" * 8 if role == "first" else "b2" * 8) / f"{role}_frame_latent.safetensors"
+                path.write_bytes(edit(path.read_bytes()))
+
+            def mut_pic_sent_other(l, r, s):
+                job(l, "c1")["pictures"]["first"]["sha256"] = "00" * 32
+
+            def mut_pic_sent_extra(l, r, s):
+                job(l, "c1")["pictures"]["last"] = dict(job(l, "c3")["pictures"]["last"])
+
+            def mut_pic_sent_none(l, r, s):
+                del job(l, "c3")["pictures"]
+
+            def mut_pic_file_altered(l, r, s):
+                (s.parent / "repo" / "tools" / "baselines" / "pictures" / "i2v_bicycle_first_832x512.jpg").write_bytes(b"not the picture")
+
+            def mut_pic_held_at_one(l, r, s):
+                pic_job_res(l, "c1")["conditioning"]["first_frame"]["held_at_latent_frame"] = 1
+
+            def mut_pic_held_half(l, r, s):
+                pic_job_res(l, "c1")["conditioning"]["first_frame"]["strength"] = 0.5
+
+            def mut_pic_nothing_held(l, r, s):
+                del pic_job_res(l, "c2")["conditioning"]
+
+            def mut_pic_guided_elsewhere(l, r, s):
+                pic_job_res(l, "c3")["conditioning"]["last_frame"]["guided_at_pixel_frame"] = 63
+
+            def mut_pic_guided_half(l, r, s):
+                pic_job_res(l, "c6")["conditioning"]["last_frame"]["strength"] = 0.25
+
+            def mut_pic_stage_other_picture(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["picture_sha256"] = "00" * 32
+
+            def mut_pic_stage_sizes(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["stage_sizes"]["stage_1"] = [832, 512]
+
+            def mut_pic_stage_served_size(l, r, s):
+                pic_job_res(l, "c3")["last_frame_stage"]["served_size"] = [832, 480]
+
+            def mut_pic_stage_no_vae(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["video_vae"] = ""
+
+            def mut_pic_key_moves(l, r, s):
+                pic_job_res(l, "c2")["first_frame_stage"]["cache"]["key"] = "c3" * 8
+
+            def mut_pic_key_shared(l, r, s):
+                pic_job_res(l, "c3")["last_frame_stage"]["cache"]["key"] = "a1" * 8
+
+            def mut_pic_first_use_hit(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["cache"]["hit"] = True
+
+            def mut_pic_first_use_no_encode(l, r, s):
+                pic_job_res(l, "c3")["last_frame_stage"]["encode_ms"] = 5.0
+
+            def mut_pic_second_use_miss(l, r, s):
+                pic_job_res(l, "c2")["first_frame_stage"]["cache"]["hit"] = False
+
+            def mut_pic_hit_with_encode(l, r, s):
+                pic_job_res(l, "c5")["first_frame_stage"]["encode_ms"] = 900.0
+
+            def mut_pic_cache_digest(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["sha256"] = "00" * 32
+
+            def mut_pic_cache_file_changed(l, r, s):
+                edit_picture_cache_file(s, "last", lambda raw: raw + b"\0\0\0\0")
+
+            def mut_pic_cache_file_gone(l, r, s):
+                (s.parent / "repo" / "Temp" / "ipc_text_cache" / "ltx25_distilled" / ("a1" * 8) / "first_frame_latent.safetensors").unlink()
+
+            def mut_pic_shapes_say(l, r, s):
+                pic_job_res(l, "c1")["first_frame_stage"]["shapes"]["stage_2"] = [1, 2, 1, 16, 27]
+
+            def mut_pic_reference_other_latents(l, r, s):
+                r["first"]["first_latent_sha256"] = "00" * 32
+
+            def mut_pic_reference_held_elsewhere(l, r, s):
+                r["first"]["first_held"] = [1, 1.0]
+
+            def mut_pic_reference_guided_elsewhere(l, r, s):
+                r["last"]["last_guided"] = [63, 1.0]
+
+            def mut_pic_reference_extra_picture(l, r, s):
+                r["first"]["last_latent_sha256"] = "11" * 32
+
+            def mut_pic_reference_no_picture(l, r, s):
+                r["first_last"]["first_latent_sha256"] = None
+
+            def mut_pic_frame_not_held(l, r, s):
+                # frame 0 of the first workload's stage-2 latent is not the staged picture: the file is rewritten and every digest that names it follows
+                info = pic_job_res(l, "c1")["latents"]["stage2"]
+                path = Path(info["file"])
+                raw = bytearray(path.read_bytes())
+                (header_len,) = struct.unpack("<Q", bytes(raw[:8]))
+                origin = 8 + header_len
+                value = struct.unpack("<f", bytes(raw[origin:origin + 4]))[0]
+                raw[origin:origin + 4] = struct.pack("<f", value + 1.0)
+                path.write_bytes(bytes(raw))
+                digest = sha256_file(path)
+                for jid in ("c1", "c2", "c5"):
+                    pic_job_res(l, jid)["latents"]["stage2"]["sha256"] = digest
+                r["first"]["stage2"] = [digest]
+
+            def mut_pic_psnr_low(l, r, s):
+                FAKE_PIXELS[(job(l, "c1")["clip"]["path"], 0)] = fake_pixels("an unrelated frame")
+
+            def mut_pic_psnr_last_low(l, r, s):
+                FAKE_PIXELS[(job(l, "c6")["clip"]["path"], 64)] = fake_pixels("an unrelated last frame")
+
+            def mut_pic_swapped(l, r, s):
+                clip_path = job(l, "c3")["clip"]["path"]
+                FAKE_PIXELS[(clip_path, 0)] = fake_pixels("tools/baselines/pictures/i2v_bicycle_last_832x512.jpg", 0x03)
+
+            def mut_pic_extra_entry(l, r, s):
+                l["picture_cache"]["entries_after"].append({"key": "ee" * 8, "files": {}})
+
+            def mut_pic_entry_missing(l, r, s):
+                l["picture_cache"]["entries_after"].pop()
+
+            def mut_pic_entries_unrecorded(l, r, s):
+                del l["picture_cache"]
+
+            def mut_pic_stage_where_none_sent(l, r, s):
+                pic_job_res(l, "c1")["last_frame_stage"] = copy.deepcopy(pic_job_res(l, "c3")["last_frame_stage"])
+
+            def mut_pic_held_where_none_sent(l, r, s):
+                pic_job_res(l, "c6")["conditioning"]["first_frame"] = {"held_at_latent_frame": 0, "strength": 1.0}
+
+            def mut_pic_stage_claim_gone(l, r, s):
+                (s / "qualifications" / "stages" / "ltx_last_frame_cuda.json").unlink()
+
+            def mut_pic_stage_claim_low(l, r, s):
+                path = s / "qualifications" / "stages" / "ltx_first_frame_cuda.json"
+                doc = json.loads(path.read_text())
+                doc["state"] = "build_verified"
+                path.write_text(json.dumps(doc, indent=2))
+
+            def mut_pic_stage_claim_not_added(l, r, s):
+                l["tables"]["added_stage_claims"] = l["tables"]["added_stage_claims"][1:]
+
+            def mut_pic_ready_unsaid(l, r, s):
+                edit_core_log(s, lambda line: line.replace(', "ltx.first_frame": "e2e_verified"', ""))
+
+            def mut_pic_ready_below(l, r, s):
+                edit_core_log(s, lambda line: line.replace('"ltx.last_frame": "e2e_verified"', '"ltx.last_frame": "build_verified"'))
+
+            def mut_pic_env_forced(l, r, s):
+                l["stack_env"]["ZETHUS_FIRST_FRAME_CORE"] = "1"
+
+            def mut_pic_env_off(l, r, s):
+                l["stack_env"]["ZETHUS_LAST_FRAME_CORE"] = "0"
+
+            def mut_pic_env_unrecorded(l, r, s):
+                del l["stack_env"]
+
+            def mut_pic_route_entry_gone(l, r, s):
+                path = s.parent / "repo" / REPO_ROUTES_REL
+                doc = json.loads(path.read_text())
+                doc["routes"] = [e for e in doc["routes"] if e.get("capability_cell") != "linux+sm120+single"]
+                path.write_text(json.dumps(doc, indent=2))
+                l["tables"]["repo_routes_sha256"] = l["code"]["routes_sha256_after"] = sha256_file(path)
+
+            def mut_num_rows_none(l, r, s):
+                pic_job_res(l, "c1")["ltx_layers"] = {"int8_rows": 0, "decoded": 8400}
+
+            def mut_num_layers_unsaid(l, r, s):
+                del pic_job_res(l, "c3")["ltx_layers"]
+
+            def mut_num_env_linear(l, r, s):
+                l["stack_env"]["ZETHUS_LTX_LINEAR"] = "w8a16"
+
+            def mut_num_env_attention(l, r, s):
+                l["stack_env"]["ZETHUS_LTX_ATTENTION"] = "dense"
+
+            def mut_num_env_unrecorded(l, r, s):
+                del l["stack_env"]
+
+            def mut_num_ref_decoded(l, r, s):
+                r["first"]["layers"] = [[0, 8400], [0, 8400]]
+
+            def mut_num_ref_dirty(l, r, s):
+                r["first"]["tree_dirty"] = True
+
+            def mut_num_ref_one_run(l, r, s):
+                r["first"]["layers"] = [[7000, 1400]]
+
+            def mut_num_ref_unsaid(l, r, s):
+                r["first"]["layers"] = []
+
+            picture_mutants = [
+                ("a job that sent another picture than the baseline's", mut_pic_sent_other, "pictures the job sent"),
+                ("a job that sent a last picture it did not declare", mut_pic_sent_extra, "pictures the job sent"),
+                ("a job that records no picture it declared", mut_pic_sent_none, "pictures the job sent"),
+                ("a repository picture that is not the declared file", mut_pic_file_altered, "repository's file is the one the baseline declares"),
+                ("a first frame held at latent frame 1", mut_pic_held_at_one, "held the clip's first frame at latent frame 0"),
+                ("a first frame held at half strength", mut_pic_held_half, "held the clip's first frame at latent frame 0"),
+                ("a job that records no conditioning", mut_pic_nothing_held, "held the clip's first frame at latent frame 0"),
+                ("a last frame guided at pixel frame 63", mut_pic_guided_elsewhere, "guided the clip with the last picture"),
+                ("a last frame guided at quarter strength", mut_pic_guided_half, "guided the clip with the last picture"),
+                ("a stage that staged another picture's bytes", mut_pic_stage_other_picture, "staged the picture that was sent"),
+                ("a stage with the wrong stage-1 size", mut_pic_stage_sizes, "staged the picture that was sent"),
+                ("a stage that served the picture at 832x480", mut_pic_stage_served_size, "staged the picture that was sent"),
+                ("a stage that names no encoder weights", mut_pic_stage_no_vae, "staged the picture that was sent"),
+                ("a first picture whose key changes between jobs", mut_pic_key_moves, "same key"),
+                ("a last picture under the first picture's key", mut_pic_key_shared, "same key"),
+                ("a first use that was a cache hit", mut_pic_first_use_hit, "first use is a cache miss"),
+                ("a first use with no encode the stopwatch saw", mut_pic_first_use_no_encode, "first use is a cache miss"),
+                ("a second use that missed the cache", mut_pic_second_use_miss, "is a cache hit on the entry its first use made"),
+                ("a cache hit that also encoded", mut_pic_hit_with_encode, "is a cache hit on the entry its first use made"),
+                ("a staged digest that is not the cache entry's", mut_pic_cache_digest, "file the cache kept under that key"),
+                ("a cache entry rewritten after the session", mut_pic_cache_file_changed, "file the cache kept under that key"),
+                ("a cache entry's file that is gone", mut_pic_cache_file_gone, "file the cache kept under that key"),
+                ("staged shapes that are not the stage's", mut_pic_shapes_say, "latents are float32"),
+                ("a direct drive given other first-frame latents", mut_pic_reference_other_latents, "was given these latents"),
+                ("a direct drive that held the first frame at latent frame 1", mut_pic_reference_held_elsewhere, "was given these latents"),
+                ("a direct drive that guided the last frame at pixel frame 63", mut_pic_reference_guided_elsewhere, "was given these latents"),
+                ("a direct drive given a last picture the job had none of", mut_pic_reference_extra_picture, "was given no last picture"),
+                ("a direct drive given no first picture where the job had one", mut_pic_reference_no_picture, "was given these latents"),
+                ("a stage-2 latent whose frame 0 is not the staged first frame", mut_pic_frame_not_held, "frame 0 of each stage's output latent"),
+                ("a clip whose first frame is not the picture", mut_pic_psnr_low, "inside the baseline's bar"),
+                ("a clip whose last frame is not the picture", mut_pic_psnr_last_low, "inside the baseline's bar"),
+                ("a clip whose first frame is the last picture (the pictures swapped)", mut_pic_swapped, "nearer the first picture"),
+                ("an entry in the picture cache no job used", mut_pic_extra_entry, "holds exactly the entries the jobs used"),
+                ("an entry a job used that the cache does not hold", mut_pic_entry_missing, "holds exactly the entries the jobs used"),
+                ("a record that does not say what the cache held", mut_pic_entries_unrecorded, "names the picture cache's entries"),
+                ("a last-frame stage on a job that sent no last picture", mut_pic_stage_where_none_sent, "no last picture was sent"),
+                ("a held first frame on a job that sent no first picture", mut_pic_held_where_none_sent, "no first picture was sent"),
+                ("a session whose last-frame stage claim file is gone", mut_pic_stage_claim_gone, "stage claim the core was given"),
+                ("a session whose first-frame stage claim is below the minimum", mut_pic_stage_claim_low, "stage claim the core was given"),
+                ("a session that says it added only one of the two stage claims", mut_pic_stage_claim_not_added, "stage claim the core was given"),
+                ("a core whose ready line says nothing of ltx.first_frame", mut_pic_ready_unsaid, "ltx.first_frame stage is at or above"),
+                ("a core whose ltx.last_frame claim is below the minimum", mut_pic_ready_below, "ltx.last_frame stage is at or above"),
+                ("a stack that forced the first-frame stage on", mut_pic_env_forced, "named neither picture stage"),
+                ("a stack that forced the last-frame stage off", mut_pic_env_off, "named neither picture stage"),
+                ("a record that does not say the stack's environment", mut_pic_env_unrecorded, "named neither picture stage"),
+                ("a repository with no route entry for the cell", mut_pic_route_entry_gone, "entry the session ran under"),
+                ("a job whose linears were not held as int8 rows", mut_num_rows_none, "held the transformer's linears as int8 rows"),
+                ("a job that does not say how its linears were held", mut_num_layers_unsaid, "held the transformer's linears as int8 rows"),
+                ("a stack that forced the linears' form (ZETHUS_LTX_LINEAR=w8a16)", mut_num_env_linear, "named neither the linears' form"),
+                ("a stack that forced the attention (ZETHUS_LTX_ATTENTION)", mut_num_env_attention, "named neither the linears' form"),
+                ("a record that does not say the stack's environment (numerics)", mut_num_env_unrecorded, "named neither the linears' form"),
+                ("a direct drive whose runs held decoded linears", mut_num_ref_decoded, "every run of the direct drive held the linears that way"),
+                ("a direct drive from a dirty tree", mut_num_ref_dirty, "every run of the direct drive held the linears that way"),
+                ("a direct drive whose log counts fewer runs than it made", mut_num_ref_one_run, "every run of the direct drive held the linears that way"),
+                ("a direct drive whose log does not say how it held the linears", mut_num_ref_unsaid, "every run of the direct drive held the linears that way"),
+            ]
+            for name, mutate, needle in picture_mutants:
+                with tempfile.TemporaryDirectory(prefix="linux_cell_picmut_", dir=scratch) as mut_tmp:
+                    legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), pictures=True)
+                    mutate(legs2, refs2, session2)
+                    verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                    hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                    extra_faults += 1
+                    if not verdict2.failed or not hit:
+                        failures += 1
+                        print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                    else:
+                        print(f"  caught: {name}")
+
+            def edit_picture_stage_claim(s, name, edit):
+                path = s.parent / "repo" / "native" / "qualification" / "stages" / f"{name}_cuda.json"
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                edit(doc)
+                path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+            def mut_pic_repo_claim_low(l, r, s):
+                edit_picture_stage_claim(s, "ltx_first_frame", lambda d: d.__setitem__("state", "build_verified"))
+
+            def mut_pic_repo_claim_other_cell(l, r, s):
+                edit_picture_stage_claim(s, "ltx_last_frame", lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+            def mut_pic_repo_claim_no_receipts(l, r, s):
+                edit_picture_stage_claim(s, "ltx_first_frame", lambda d: d.__setitem__("receipts", []))
+
+            def mut_pic_repo_claim_gone(l, r, s):
+                (s.parent / "repo" / "native" / "qualification" / "stages" / "ltx_last_frame_cuda.json").unlink()
+
+            picture_repo_mutants = [
+                ("a repository first-frame stage claim below the minimum", mut_pic_repo_claim_low, "carries the core's ltx.first_frame stage claim"),
+                ("a repository last-frame stage claim for another cell", mut_pic_repo_claim_other_cell, "carries the core's ltx.last_frame stage claim"),
+                ("a repository first-frame stage claim that cites no receipt", mut_pic_repo_claim_no_receipts, "carries the core's ltx.first_frame stage claim"),
+                ("no repository last-frame stage claim file", mut_pic_repo_claim_gone, "carries the core's ltx.last_frame stage claim"),
+            ]
+            for name, mutate, needle in picture_repo_mutants:
+                with tempfile.TemporaryDirectory(prefix="linux_cell_picrepomut_", dir=scratch) as mut_tmp:
+                    legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), pictures=True)
+                    repo_mode(legs2, session2)
+                    mutate(legs2, refs2, session2)
+                    verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                    hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                    extra_faults += 1
+                    if not verdict2.failed or not hit:
+                        failures += 1
+                        print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                    else:
+                        print(f"  caught: {name}")
+
+            def mut_text_num_rows(l, r, s):
+                res_of(l, "c1")["ltx_layers"] = {"int8_rows": 0, "decoded": 8400}
+
+            def mut_text_num_env(l, r, s):
+                l["stack_env"]["ZETHUS_LTX_LINEAR"] = "w8a8"
+
+            def mut_text_num_ref(l, r, s):
+                r["long"]["tree_dirty"] = True
+
+            def mut_w16_rows(l, r, s):
+                job(l, "c3")["final_event"]["result"]["ltx_layers"] = {"int8_rows": 7000, "decoded": 1400}
+
+            def mut_w16_ref_rows(l, r, s):
+                r["short"]["layers"] = [[7000, 1400], [7000, 1400]]
+
+            numerics_mutants = [
+                ("a core-text job whose linears were decoded under a w8a8 baseline", {"text_route": "core", "numerics": "w8a8"}, mut_text_num_rows, "held the transformer's linears as int8 rows"),
+                ("a core-text stack that named the linears' form under a w8a8 baseline", {"text_route": "core", "numerics": "w8a8"}, mut_text_num_env, "named neither the linears' form"),
+                ("a core-text reference from a dirty tree under a w8a8 baseline", {"text_route": "core", "numerics": "w8a8"}, mut_text_num_ref, "every run of the direct drive held the linears that way"),
+                ("a job that held int8 rows under a w8a16 baseline", {"numerics": "w8a16"}, mut_w16_rows, "held the transformer's linears as decoded weights"),
+                ("a direct drive that held int8 rows under a w8a16 baseline", {"numerics": "w8a16"}, mut_w16_ref_rows, "every run of the direct drive held the linears that way"),
+            ]
+            for name, kwargs, mutate, needle in numerics_mutants:
+                with tempfile.TemporaryDirectory(prefix="linux_cell_nummut_", dir=scratch) as mut_tmp:
+                    legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), **kwargs)
+                    mutate(legs2, refs2, session2)
+                    verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                    hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                    extra_faults += 1
+                    if not verdict2.failed or not hit:
+                        failures += 1
+                        print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                    else:
+                        print(f"  caught: {name}")
+        finally:
+            globals()["decode_rgb"] = real_decode
+
+        # ---- the helpers the picture checks stand on, against the real thing (ffmpeg's decode, a real safetensors file)
+        def helper_fail(what: str) -> None:
+            nonlocal failures
+            failures += 1
+            print(f"  HELPER FAIL: {what}")
+
+        extra_faults += 1
+
+        def to_bf16(value: float) -> float:
+            bits = struct.unpack("<I", struct.pack("<f", value))[0]
+            return struct.unpack("<f", struct.pack("<I", (bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF0000))[0]
+
+        all_values = array("f", [0.3 + 0.1237 * i for i in range(24)])       # a latent of 2 channels, 3 frames, 2 x 2
+        exact = {"dtype": "F32", "shape": [2, 3, 2, 2], "raw": all_values.tobytes()}
+        frame0 = array("f")
+        for c in range(2):
+            frame0.extend(all_values[c * 12:c * 12 + 4])
+
+        def staged_of(values) -> dict:
+            return {"dtype": "F32", "shape": [1, 2, 1, 2, 2], "raw": array("f", values).tobytes()}
+
+        same = held_frame_error(exact, staged_of(frame0))
+        rounded = held_frame_error(exact, staged_of([to_bf16(v) for v in frame0]))
+        off = array("f", frame0)
+        off[3] += 1.0
+        far = held_frame_error(exact, staged_of(off))
+        shape_bad = held_frame_error(exact, {"dtype": "F32", "shape": [1, 2, 1, 2, 3], "raw": array("f", [0.0] * 12).tobytes()})
+        nan = array("f", frame0)
+        nan[0] = float("nan")
+        nan_err = held_frame_error(exact, staged_of(nan))
+        if (same != 0.0 or rounded is None or not 0.0 < rounded <= 2.0 ** -8 * 1.001 or far is None or far <= 2.0 ** -7 or shape_bad is not None or nan_err != math.inf):
+            helper_fail(f"held_frame_error: identical {same}, rounded to bfloat16 {rounded}, one value off by 1.0 {far}, a shape that does not fit {shape_bad}, NaN {nan_err}")
+        else:
+            print(f"  helper ok: held_frame_error reads identical frames as 0, a bfloat16 rounding as {rounded:.5f} (at most 2^-8), a frame that was not held as {far:.3f}, "
+                  "a shape that does not fit as None, NaN as infinite")
+        extra_faults += 1
+        if shutil.which("ffmpeg") is None:
+            print("  helper skipped: no ffmpeg on this machine (the decode helpers are not exercised)")
+        else:
+            with tempfile.TemporaryDirectory(prefix="linux_cell_decode_", dir=scratch) as dec_tmp:
+                clip = Path(dec_tmp) / "clip.mp4"
+                still = Path(dec_tmp) / "still.png"
+                made = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=1", "-pix_fmt", "yuv420p", str(clip)],
+                                      capture_output=True, timeout=60)
+                cut = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(clip), "-vf", r"select=eq(n\,3)", "-fps_mode", "passthrough", "-frames:v", "1", str(still)],
+                                     capture_output=True, timeout=60)
+                if made.returncode != 0 or cut.returncode != 0:
+                    helper_fail(f"ffmpeg could not make the test clip: {made.stderr[:120]!r} {cut.stderr[:120]!r}")
+                else:
+                    picture_px, at3, at0, at4 = decode_rgb(still, None), decode_rgb(clip, 3), decode_rgb(clip, 0), decode_rgb(clip, 4)
+                    same3, other0, other4 = psnr_rgb(at3, picture_px), psnr_rgb(at0, picture_px), psnr_rgb(at4, picture_px)
+                    ok = (picture_px is not None and len(picture_px) == 64 * 48 * 3 and same3 is not None and same3 >= 60.0
+                          and other0 is not None and other0 < 40.0 and other4 is not None and other4 < 40.0 and decode_rgb(clip, 99) is None)
+                    if not ok:
+                        helper_fail(f"decode_rgb / psnr_rgb: frame 3 against the still cut from frame 3: {same3}, frame 0: {other0}, frame 4: {other4}, a frame past the end: {decode_rgb(clip, 99)!r:.20}")
+                    else:
+                        print(f"  helper ok: decode_rgb takes frame N of a clip (frame 3 against a still cut from it {same3:.1f} dB, frames 0 and 4 {other0:.1f} / {other4:.1f} dB, none past the end)")
+        # PSNR's own arithmetic
+        extra_faults += 1
+        if psnr_rgb(bytes([0] * 8), bytes([0] * 8)) != 99.0 or abs(psnr_rgb(bytes([0] * 4), bytes([255] * 4)) - 0.0) > 1e-9 or psnr_rgb(b"", b"") is not None or psnr_rgb(b"ab", b"abc") is not None:
+            helper_fail("psnr_rgb: identical buffers, opposite buffers, empty buffers, buffers of different sizes")
+        else:
+            print("  helper ok: psnr_rgb is 99 for identical buffers, 0 dB for opposite ones, None for empty or unequal ones")
+        # the text baseline of version 4 is version 3 with its numerics named, and nothing else changed (the plan, the workloads, the bounds, the route)
+        extra_faults += 1
+        v3_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v3_coretext.json").read_text(encoding="utf-8"))
+        v4_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v4_w8a8.json").read_text(encoding="utf-8"))
+
+        def body(doc: dict) -> dict:
+            return {k: val for k, val in doc.items() if k not in ("version", "what", "reference", "numerics")}
+        if body(v3_doc) != body(v4_doc) or v4_doc.get("numerics") != {"ltx_linear": "w8a8"} or v4_doc.get("version") != 4 or "numerics" in v3_doc:
+            helper_fail("baseline version 4 is not version 3 with its numerics named: it changed the plan, the workloads, the bounds or the route, or names another form")
+        else:
+            print("  helper ok: the text baseline of version 4 is version 3's plan, workloads, bounds and route with its numerics named (w8a8)")
+    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants) + len(core_mutants) + len(stage_mutants) + extra_faults} faults, {failures} not caught")
     return 0 if failures == 0 else 1
 
 
