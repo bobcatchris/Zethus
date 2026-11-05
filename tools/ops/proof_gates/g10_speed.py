@@ -338,6 +338,21 @@ def _build():
     def slow_vs_earlier(rc, c):
         rc["qwen"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 40.0, 2.0, mode="legacy", clips=c)
 
+    def diag_slow(rc, c):
+        # Z-604: the same slow leg under a diag_ tag the lane chose before the run
+        rc["diag"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 40.0, 2.0, mode="legacy",
+                          stamp="2026-11-03T08:13:00Z", name="20261103-081300_diag_qwen_probe.json", clips=c)
+
+    def slow_no_marker(rc, c):
+        # Z-604 mutant: the identical slow leg without the marker
+        rc["diag"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 40.0, 2.0, mode="legacy",
+                          stamp="2026-11-03T08:13:00Z", name="20261103-081300_w6_slow_qwen.json", clips=c)
+
+    def diag_fast_early(rc, c):
+        # Z-604: a fast diag_ leg early enough to anchor if it were counted (10 s against qwen's 31)
+        rc["diagfast"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 10.0, 2.0, mode="legacy",
+                              stamp="2026-11-03T06:00:00Z", name="20261103-060000_diag_qwen_fast.json", clips=c)
+
     def first_measurement(rc, c):
         rc["qwen_old"] = rc["qwen_dev"] = rc["session"] = None
 
@@ -534,6 +549,14 @@ def _build():
         base(name="no_receipt_served_shape_differs_baseline_recorded", receipts=_world(clips, z483_served_shape_differs),
              expected_verdict="NO RECEIPT", expected_text=["baseline recorded, owner decides: ", "BASELINES RECORDED, OWNER DECIDES"],
              description="Z-483: 832x480 request served 832x512 at 95.98 s is not held against earlier 72.27 s served at 832x480; baseline recorded for the owner, NO RECEIPT, never a pass"),
+        base(name="green_a_diag_tagged_slow_leg_is_never_counted", receipts=_world(clips, diag_slow), expected_verdict="GREEN",
+             forbidden_text=["diag_qwen_probe"],
+             description="Z-604 (held): a 40 s qwen leg under a diag_ tag chosen before the run is a diagnostic leg (Z-486 A): not measured, not an anchor, not in the table - the world reads as if it never ran"),
+        base(name="red_the_same_slow_leg_without_the_marker", receipts=_world(clips, slow_no_marker), expected_verdict="RED",
+             description="Z-604 mutant: the identical 40 s qwen leg with an ordinary tag stays a counted measurement and reads RED against its 30 s anchor"),
+        base(name="green_a_fast_diag_leg_is_no_anchor_either", receipts=_world(clips, diag_fast_early), expected_verdict="GREEN",
+             forbidden_text=["diag_qwen_fast"],
+             description="Z-604 (held): a fast 10 s diag_ leg leaves the tables too - qwen's 31 s still judges against its counted 30 s anchor, not against the diagnostic's 10 s; the GREEN ones leave with the RED ones"),
     ]
 
 

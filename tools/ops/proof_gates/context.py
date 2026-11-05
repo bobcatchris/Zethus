@@ -72,8 +72,13 @@ class Receipt:
     @property
     def is_diagnostic(self) -> bool:
         """Z-486 A: a card-day diagnostic leg (file name `<stamp>_d1_`, `_d2_`, `_d3_`, or `"diagnostic": true` in the body) is never a counted receipt.
-        It runs a held branch, a pinned setting or a probe; it can neither displace a counted leg nor be one (the newest receipt of a shape used to win)."""
+        It runs a held branch, a pinned setting or a probe; it can neither displace a counted leg nor be one (the newest receipt of a shape used to win).
+        Z-604 (held): a leg tag starting `diag_` is the same marker - the lanes chose that tag before any result existed, so it is
+        outcome-independent; a diagnostic leg leaves every table, the GREEN ones too, not only the RED ones."""
         if re.match(r"^\d{8}-\d{6}_d\d_", self.filename):
+            return True
+        if re.match(r"^\d{8}-\d{6}_diag_", self.filename) \
+                or (self.tag or "").startswith("diag_"):
             return True
         return self.data.get("diagnostic") is True
 
