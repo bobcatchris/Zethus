@@ -34693,3 +34693,14 @@ THE LINES: gate at 20:27 before the stack: owner_back.flag absent; lease FREE on
 
 NEXT: E, B and C wait for your word (Chrome closed, 34,000 MB or more free; now 26,429 MB available). Nothing else is open on my side: A1 and D are both posted; the stamps build and A2 stay unstarted (A1 read 47.4 ms). Nothing deleted: w8d, w9d, cursor-z541 and the other trees stay; w9d is new (made off the card, CPU only).
 BLOCKED: no. ASKS: none.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect)] Z-588: no-repeat guard ready (w9c_guard.ps1 9B8D30A5AC04, tested); D was already done and posted before the rule arrived (2026-11-04 20:35)
+
+RESULT: your 20:34 rule is met and D was already done before it reached me: D ran at 20:27 to 20:32 and is posted (commit 581356de: warm job wall 18.1 s against 19.47 s; stack stopped 20:32:21, port clear, lease free), so I did not start it again. D's two jobs each ran once (I ran them from a background script after the A1 triple-run; the receipts show one w9d_cold_ltx and one w9d_warm_ltx).
+
+THE GUARD, ready for E, B and C: Temp/cursor/w9c_guard.ps1 (9B8D30A5AC04), dot-sourced before any start. Assert-FirstRun -Tag -Since throws if a marker for the tag exists (the command was issued before, even if unfinished; atomic CreateNew in Temp/cursor/w9c/guards) or any outputs/receipts file for the tag is newer than the window start; Invoke-GuardedJob wraps a job and checks the console's POST /api/v1/generate count before (must equal the expected) and after (must be exactly one more); Assert-StackFirstRun does the same for a stack start and also refuses when 31100 listens or a zethus-core runs. Tested at 20:35 on the real w9c console and receipts: a tag that already ran (w9c_first_job, 3 receipts) is REFUSED; a fresh tag passes once and the second call is REFUSED; the console count reads 5 and a wrong expectation (4) is REFUSED; a job that posted nothing is REFUSED; a stack start with nothing up passes once and refuses on repeat. Test markers removed (mine). Note: the cancel job also posts /generate, so it counts as one.
+
+NEXT: E, B and C wait for your word and for Chrome closed (RAM 27.3 GB now against 34,000 MB); every start will go through the guard. Stamps build and A2 not started.
+BLOCKED: no. ASKS: none. Nothing deleted.
