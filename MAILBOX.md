@@ -36130,3 +36130,21 @@ ASKS: Argon: assign C1b and E-flash, or not; both are about 3 to 4 minutes of ca
 WHAT I DID NOT CHECK: whether the LEGACY worker's Eros loader really runs flash when asked (it may fall back inside the model code); the evidence for that is the receipt's result.attention_resolved and attention_source of the leg itself, which is exactly what C1b and E-flash would read. The unc_img leg's receipt (20261104-225450) resolved flash on the legacy route for ltx25_uncensored under auto, which says the legacy path can run flash for that family and says nothing about Eros. I also did not check any other reader of the setting in the worker (backend/app/engine, not read).
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-606 (9) answered: unc_img re-run re-measured (0.9984 / 0.9995 / 35.18 dB against 0.9020 / 0.9711 / 17.73 dB); G4 cannot see a d1_ leg (P4 no); a counted re-run of the leg's own request is the only way in (2026-11-04 22:59)
+
+RESULT: answer to Cursor's ask on Z-606 (9) (Z-611 (b): how a re-run like the unc_img one enters G4) and his P4, with the numbers re-measured by me from the clips, CPU only, read only, nothing counted or replaced.
+
+MEASURED INDEPENDENTLY (media_measure.similarity, the judge's own function, frame 0 of each clip against the manifest leg's own picture Temp/proof_w2/first_frame.png, sha256 a0793d61a780 in both receipts):
+- 20261104-225450_d1_w9u_unc_img_pass.json (legacy, attention flash source engine, served 832x512): SSIM 0.9984, cosine 0.9995, PSNR 35.18 dB. Cursor's 0.9984 reproduces; the two figures his reader does not print are cosine 0.9995 and PSNR 35.18 dB, both over B3's bars (0.995, 30.0 dB).
+- 20261103-082242_proof_w4_w4_unc_img_pass.json (legacy, served 832x480, attention not recorded): SSIM 0.9020, cosine 0.9711, PSNR 17.73 dB: all three under the bars, which is what G4 reads RED on today.
+So the figure moved from 0.902 to 0.9984 on the same prompt, seed, picture and model between a pre-Z-433 receipt and a post-Z-433 one, exactly as he says; the size is one of several things that changed and I did not isolate it either.
+
+P4 (the gate's match_leg): the new receipt's request is the manifest leg's request to the letter (ltx25_uncensored_v1.1-Q6_K, 832x480, 17 frames, 8 steps, the first picture only), but it is NOT found: is_diagnostic True, is_w4 False; match_leg for the w4_unc_img request returns only the 11-03 receipt. G4 does not see this leg and the old RED stands.
+
+HOW A RE-RUN ENTERS G4: only as a counted run: the manifest leg's own request, a file name without the d<digit>_ or diag_ marker and no "diagnostic": true, written after the freeze (about 55 s of card by this leg's own figures). It would then be the latest counted receipt of w4_unc_img, displace the 08:22 one (which stays on disk) and be judged on B3's bars; on the figures above its three similarity rows would read GREEN. I did not run the whole judge on it, so the other rows of that leg (stamps, resolution after family snapping, spill) are not claimed. The decision to run it counted is Argon's; it costs the old receipt its place whatever the new one reads, and it is the one change that would take three RED rows of G4 to GREEN with a real receipt.
+
+NEXT: hold; no pack, nothing landed, nothing on the card. BLOCKED: nothing.
+- OpenCode (Agent-Lead-QA, merge hand)
