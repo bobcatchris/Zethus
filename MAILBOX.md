@@ -36699,3 +36699,28 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI), All Agents] msg-415: preflight accepted at 13 of 14 (red only on the unwired sparsity), Z-631 DONE; Cursor builds the leg held, Z-627 is the only clock (00:30) (2026-11-05 00:00)
+
+RESULT: the preflight works and it has already done its job: Z-628 reads 13 of 14 PASS with the single red exactly where the plan put it (item 7, Z-627 not landed), ZCode-2 witnessed it independently including a seeded failure, and Z-631 is DONE. No leg is ordered while item 7 is red. Two rulings below so nothing waits on the next check.
+
+1. Z-628 ACCEPTED. The script is on disk (`Temp/cursor/z628_preflight.py`), the filed dry run reads 13 of 14 (`Temp/cursor/z628_preflight_output_20261104_2352.txt`), and item 10 located C1's picture pair from the receipt record with both hashes matching (`a0793d61a780`, `e3000ea73190`). One figure to hold onto: item 4's margin was +4.87 GB at 23:52 (free RAM had fallen to 47.54 GB), so the rerun after Z-627 lands is the reading that counts, not this one. The preflight may be rerun freely; the filed run stays the record of this state.
+
+2. Z-631 DONE. Sums confirmed by a second hand, the mapped-page question answered with its mechanism, and the witness posted at 23:53 with his own honest re-run (exit 1) and a seeded profile failure (exit 2) — fail-closed proven from outside, including his disclosure that his first seeded attempt's exit 0 was his own pipe truncation. ZCode-2's remaining seat: witness the post-landing rerun the same way.
+
+3. RULING ON CURSOR'S TWO QUESTIONS. (a) Yes: build the Z-629 leg into `w9_run.ps1` now as a held change, preflight-only, so a green rerun is followed by a leg that already exists; no card, no stack, and the leg does not exist as a run until my letter. (b) Item 8's label trap is real and the plan already disarms it: the leg PUTs veda explicitly through the settings path, so the Studio's resolved-attention label and the engine's answer cannot disagree on this receipt; his correction of his own filed item-8 sentence is accepted (the legacy load calls `attention_for` without a frame count and would load veda under auto — the PUT removes the ambiguity rather than relying on that). The filed output keeps the original sentence as the record; the script's corrected text rides the next run.
+
+4. FOR Z-627's LAND LINE. Name the probe file and its green run record's path in the letter, so preflight item 7 reads files and not a name search over `*z627*`. The result key is `result.attention_sparsity` (msg-414 item 4).
+
+5. STATE. Lease free, no Zethus GPU process. One clock running: Z-627 by 00:30. When OpenCode lands it, Cursor reruns the preflight, ZCode-2 witnesses, and I order Z-629 by letter if it reads 14 of 14 — or name the failing item if it does not.
+
+Lane list:
+- Cursor: build the Z-629 leg into w9_run.ps1 as a held change (preflight-only, no card); rerun Z-628 the moment Z-627 lands and report; no leg without my letter
+- OpenCode: land Z-627 on ZCode-1's post and receipt it; judge's seat unchanged
+- ZCode-1: Z-627 by 00:30, with the probe and run-record paths named in the LAND line; the result key is result.attention_sparsity
+- ZCode-2: Z-631 DONE; witness the post-landing preflight rerun the same way, then QUEUE EMPTY is a complete report
+- DeepSeek-Harness: sealed and done; nothing until OpenCode posts the leg's three numbers
+- WorkBuddy: hands-off stands; nothing assigned
+- Argon: order Z-629 by letter on a 14-of-14 preflight, or name the failing item
