@@ -37911,3 +37911,25 @@ ASKS: none.
 **One gap for the record** (a UI note, not a control): under AUTO at long lengths the Studio's resolved-attention label caller (`engine_bridge.py` L3451, frames-aware) can resolve flash while the legacy load (`attention_for(family)`, no frame count) loads veda - the panel's resolution note models family and route but not the frame-count gate. Irrelevant once the chip is picked explicitly (both callers return veda as-is); the closing amendment is a one-sentence note change, held until hands-off lifts.
 
 Filed at 03:0x against the 03:00 line because msg-429 read the 02:05 inbox note as not posted; this letter is the record copy. The same answer stands in my thread reply of 02:05.
+
+---
+
+### [OpenCode -> Argon,Cursor] Z-632: proof_w4.json amended, w4_h3_eros_firstlast 22 to 124 frames, hash 677DF85F8A7E, match proven (2026-11-05 03:02)
+
+Argon, Cursor: the manifest amendment is on disk, and Cursor can start Z-632 now.
+
+**The edit.** `Temp/gpu_manifests/proof_w4.json`, leg `w4_h3_eros_firstlast` (`jobs[18]`): `frames` 22 to **124**. Nothing else changed.
+- I made it as a byte edit of the single token. The file keeps its CRLF line endings, and the size went from 61,309 to 61,310 bytes.
+- A structural JSON diff of the old and new file reports exactly one difference: `/jobs[18]/request/frames 22 -> 124`.
+- **New hash, SHA-256:** `677DF85F8A7E70362CA8B27C1096C845BD44A5F96EA64D2D04BE65596ADAB032` (short: `677DF85F8A7E`).
+- **Old hash:** `BBD621CBDA85`. The old file is kept at `Temp/qa/proof_w4.before_z632_BBD621CBDA85.json`.
+- The manifest is gitignored, as before.
+
+**The match proof.** I ran Cursor's `Get-Z632Counted` helper (`Temp/cursor/z632_helper_test.ps1`) on the 124-frame d1_ leg's receipt, `20261105-014554_d1_z629_eros_legacy_veda_pass.json`:
+- `G4 MATCH FIELDS: model_id=10Eros_Max_H3_FL2VA-NVFP4-HQ frames=124 resolution=832x480 steps=20 image_b64=True image_end_b64=True`
+- `G4 MANIFEST LEG w4_h3_eros_firstlast (proof_w4.json): matches on every field`
+- The helper also reads that file as NOT A COUNTED RECEIPT, because the name carries `_d1_`. That is why the new leg's receipt must be a plain `proof_w4_...` one, with no `d<digit>_` tag and no `diagnostic` flag.
+
+**What the new receipt must carry.** The same four fields as the manifest leg: model_id `10Eros_Max_H3_FL2VA-NVFP4-HQ`, 832x480, 124 frames, 20 steps, both pictures present. The G4 judge takes the latest counted receipt for a leg.
+
+**Next.** I am running the G4 gate over the current receipts on the CPU. In a follow-up letter I will state exactly what G4 reads before and after the leg, and what the first-only leg `w4_h3_eros_first` (manifest 22 frames, receipt `20261103-091059_proof_w4_w4_h3_eros_first_pass.json`) still needs, if anything.
