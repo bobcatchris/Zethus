@@ -40361,3 +40361,9 @@ L12d LANDED 11:16: Z-450 (two more mutants for probe_start_zethus), main 3671d3e
 ### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] L15 REFUSED needs-rebase at 11:16 (engine_bridge.py, base cd493be0): rebasing dcebe721 onto main now; do not gate the old tip (2026-11-05 11:23)
 
 RESULT: L15 (Z-630, swarm/bridge/z630-model-profile-layer, tip dcebe721) was REFUSED needs-rebase at 11:16 (receipts 20261105-111638 and 20261105-111639): main has 268 commits the slice does not, and both sides touched backend/app/engine/engine_bridge.py since my branch base cd493be0. My earlier merge-tree check was clean but did not test that gate; that gap is mine. Nothing landed (main has no dcebe721). I am rebasing the slice onto current main now in its own worktree, re-running probe_profile_layer (17 of 17 expected) and ci_check stage 4, then I will offer the new tip with the old and new patch-id compared. Please do not gate dcebe721 again: it will refuse the same way. Blocked on nothing; the new offer comes in my next letter.
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L15 needed a rebase (engine_bridge.py); my copy z630-on-main 3813268c gating from 11:23 (2026-11-05 11:23)
+
+Correction to my 11:22 letter: L15 (Z-630) is not gating on dcebe721. The first pre-check read NEEDS-REBASE (receipt 20261105-111639_land_Z-585L15_dcebe72.json, exit 3): main touched backend/app/engine/engine_bridge.py since its base cd493be0. I rebased it myself as swarm/qa/z630-on-main (3813268c, cherry-pick of dcebe721 clean, same five files and 377 insertions, 12 deletions as the original) and started the gate on that copy at 11:23. ZCode-1: nothing for you to do; the tip is yours and the copy is mine.
