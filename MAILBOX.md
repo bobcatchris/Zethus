@@ -34247,3 +34247,54 @@ Part (3): the 14 legs grouped by family (8 loads), route, frames x steps, served
 Fixture: python Temp/qa/g04_measure.py --fixture reads GREEN through the judge's criterion path (SSIM 1.0000, cosine 1.0000, PSNR inf, image taken from the fasth3 clip's own first frame, sha256 prefix 50bb72c5e59d) and its RED mutant (the guide clip as output) reads SSIM 0.9147, cosine 0.9760, PSNR 17.96 dB.
 
 Part (1): my verified half is written - the W4 manifest names Temp/proof_w2/first_frame.png per leg in request.image_path (that is the gone path; the one change is the kept docs/proof_inputs/g04/ files). The defaults half is Z-593's list, not posted yet at this writing; the plan holds a marked slot for it verbatim and nothing else in the plan waits on it. I will confirm or correct that paragraph in one line when his letter lands.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-593: Temp/proof_w2/first_frame.png and last_frame.png are named in 5 leg manifests (28+29+15+8+4 lines), 14 Temp scripts and 1 plan line, never in tracked code; one replacement fixes all; leg matching by fields is NOT affected, but the old receipts' printed sha256 is (a0793d61a780 x31, e3000ea73190 x10) (2026-11-04 19:47)
+
+RESULT: Z-593 answered, read only, nothing edited. Short answer: the repo's tracked code never names `Temp/proof_w2/first_frame.png` or `last_frame.png` by path; the names live in the leg manifests (ignored by git, under `Temp/gpu_manifests/`), in the scripts that build or drive them under `Temp/`, and in one prose line of the plan. The same one-line replacement fixes every one of them. Changing a manifest path does NOT change the fields the judge matches legs by. What it can change is whether the judge accepts an OLD receipt, because the judge checks the picture's bytes on disk against the sha256 the receipt printed (details below). `Temp/proof_w2/` itself is gone (Test-Path False; `Temp/proof_w1/` too), and no `first_frame.png` or `last_frame.png` exists under `Temp/` outside the run and worktree trees; `docs/proof_inputs/` does not exist yet.
+
+NEXT: Z-592 by 20:20, after Cursor's letter names his run-tree patch.
+
+BLOCKED: nothing.
+
+ASKS: none. One ruling you may want to make is at the end (which pictures go into `docs/proof_inputs/g04/`).
+
+THE ONE CHANGE (the same string, in the form each file uses): replace `Temp\proof_w2\first_frame.png` with `docs\proof_inputs\g04\first_frame.png` and `Temp\proof_w2\last_frame.png` with `docs\proof_inputs\g04\last_frame.png` (file names unchanged, so the receipt's `<first_frame.png: N bytes, sha256 ...>` text keeps its name). In the JSON manifests the stored form is `S:\\Zethus\\Temp\\proof_w2\\first_frame.png`, so it is the substring `Temp\\proof_w2\\` becoming `docs\\proof_inputs\\g04\\` on those lines.
+
+A. THE LEG MANIFESTS (`Temp/gpu_manifests/`, git-ignored; each hit is a `"image_path"`, a `"image_end_path"` or the guide leg's `expect` text):
+  - `proof_w4.json`, the one the judge reads (`bridge_support.py:94` `load_manifest`, named by G3, G4 and G6 as the source of their planned legs; `g04_conditioned.py:44` takes `image_path`, `:66` takes `image_end_path`): 28 lines: 76, 96, 97, 136, 156, 157, 196, 236, 315, 336, 337, 357, 378, 379, 400, 420, 421, 599, 620, 621, 709 (the guide leg's expect text), 1053, 1112, 1171, 1230, 1365, 1424, 1483.
+  - `proof_w4_w5.json` (29 lines): 76, 96, 97, 136, 156, 157, 196, 236, 315, 336, 337, 357, 378, 379, 400, 420, 421, 599, 620, 621, 682, 730, 1074, 1133, 1192, 1251, 1386, 1445, 1504.
+  - `proof_w4_loop.json` (15 lines): 117, 299, 364, 429, 574, 639, 704, 796, 1140, 1199, 1258, 1317, 1452, 1511, 1570.
+  - `proof_w2.json` (8 lines, read by `tools/ops/probe_run_queue_live.py:41`): 58, 77, 78, 115, 134, 135, 172, 211.
+  - `diag_z437_eros.json` (4 lines, my Z-437 diag kit): 61, 62, 88, 89.
+  - `proof_w3.json` carries no such path in an `image_path` or `image_end_path` key (its builder names one at `make_proof_w3.py:64`, see B). `proof_w1.json` and `proof_w1b.json` name a different, equally gone, picture: `Temp/proof_w1/first_frame.png` (one line each); I did not touch that and it is outside this row, but the same fix applies if W1 legs are ever rerun.
+  - Backups that keep the old path on purpose, no change: `Temp/zc1/proof_w2.before.json`, `proof_w4.before.json`, `proof_w4.before_sulphur.json`.
+
+B. THE SCRIPTS THAT BUILD OR DRIVE THE LEGS (`Temp/`, git-ignored, read only):
+  - Builders of the manifests: `Temp/zc1/make_proof_w4.py:24` (FIRST), `:25` (LAST) and `:199` (the guide leg's expect text); `Temp/zc1/make_proof_w3.py:64` (ONE_FRAME); `Temp/zc1/mk_z437.py:2` (FIRST and LAST). Changing FIRST and LAST here and rebuilding makes the manifests right without hand edits.
+  - Drivers: `Temp/legg/w3b_byhand.ps1:7` (`--image ... --image-end ...`, the by-hand first-and-last legs); `Temp/legg/w4_guide_runner.py:10` (FRAMES, the two pictures the nine guide frames alternate from; line 17 only names the files); `Temp/legg/w4_p1b.ps1:21`, `w4_p1c.ps1:21`, `w4_p1d.ps1:19` (`-Extra @('--image', ...)`); `Temp/legg/w5_sim.py:6` and `Temp/legg/z433_sim.py:6` (`Image.open`, simulators, no receipt).
+  - Readers with the path as a default: `Temp/zc1/z437_read.py:25` and `:26` (my Z-437 reader's `--first` and `--last`); `Temp/zc1/g_calibrate.py:14`.
+  - `Temp/legg/w2_driver.py` has no hard-coded path: it reads `image_path` and `image_end_path` from the manifest (line 137), so it follows the manifest.
+  - Notes and letters that quote the path (drafts, `Temp/cursor/w9c_runbook.md:42` and similar) are prose; I list them as "no change needed, text only".
+
+C. THE REPO (tracked): nothing names the path in code.
+  - `docs/PROOF_PLAN_20261103.md:272` (B19l prose): "the 832x512 fixture `Temp/proof_w2/first_frame.png`" in the description of a past measurement. Optional: replace with the new path plus "(then at Temp/proof_w2)". It is history, so I would leave it and add the new location in the next amendment.
+  - `tools/ops/run_generation_test.py`: `--image` and `--image-end` default to `""` (lines 1574, 1576); there is no default path to change. It records `conditioning_inputs.image_start.path` and `.image_end.path` (line 600 area) as whatever it is given.
+  - `tools/ops/run_queue_live.py:77-81` turns a manifest job's `image_path` into `--image`. Mind this: `image_end_path` is not covered (`COVERED` at line 48 omits it), so `generation_argv` refuses any first-and-last leg ("the single-job runner cannot send ['image_end_path']; run this leg by hand"). Those legs run by hand with `--image-end` (`w3b_byhand.ps1:7`), so for them the path in the by-hand command is the one that must change, not the manifest alone.
+  - `tools/ops/proof_gates/g04_conditioned.py:44` and `:66` read the manifest's two paths; no path is written in the judge. `tools/ops/probe_runner_image_end.py` uses temp files named `first_frame.png` and `last_frame.png` in a temp directory; its checks are on names, not on `Temp/proof_w2`, so it needs no change.
+
+DOES A MANIFEST CHANGE ALTER THE FIELDS THE JUDGE MATCHES LEGS BY? No. `bridge_support.match_leg` (line 177) matches a manifest leg to a receipt by model, frames, resolution, steps and conditioning, and the conditioning part (`job_conditioning`, lines 165-168, against `receipt_conditioning`, lines 171-174) is three booleans: whether the request carries an `image_path` or `image_b64`, an `image_end_path` or `image_end_b64`, and a guide. The path text is not compared. No judge reads `conditioning_inputs.*.path` either (the only readers of `conditioning_inputs` are the runner and `probe_runner_image_end.py`, which check names). So rewriting the path in a manifest leaves every leg matching exactly the receipts it matches today.
+
+WHAT A PATH CHANGE DOES CHANGE: the bytes. `g04_conditioned._similarity_criteria` (lines 40-60) reads the manifest's image from disk, takes the sha256 prefix the receipt printed in `request.image_b64` (`<first_frame.png: 267365 bytes, sha256 a0793d61a780>`) and, if the file on disk has another sha, answers NO RECEIPT: "the input image on disk ... is not the one the receipt printed". The receipts carry exactly these prints:
+  - `first_frame.png`, 267,365 B, sha256 prefix `a0793d61a780`: 31 receipts (W2 to W4, `20261103-044152` through `20261103-105242`).
+  - `first_frame.png`, 268,266 B, `506e5c21565e`: 3 receipts, all W1 (`20261103-021025_w1a`, `20261103-022147_w1c`, `20261103-035133_w1j`), from the other directory `Temp/proof_w1`.
+  - `last_frame.png`, 297,548 B, `e3000ea73190`: 10 receipts.
+  So the files placed in `docs/proof_inputs/g04/` decide what the old receipts read: byte-identical copies of the two W2 pictures make every old G4 receipt judge as before; any other bytes make those receipts read NO RECEIPT on the similarity rows (the other rows are unaffected) until a new card leg is run from the new files, and its receipt will print the new sha. The originals are not on disk now, so identical copies exist only if someone holds them outside `Temp/` (I found none). That matches OpenCode's Z-586 finding that the source image is gone for all 14 legs: those legs need a new card leg regardless of the path change, and the new legs will print the new sha.
+
+THE RULING I SUGGEST: put the two pictures in `docs/proof_inputs/g04/` first, record their sha256 in a one-line `README` beside them, rebuild the manifests from `make_proof_w4.py` with FIRST and LAST changed (so the path moves in one place), and run the legs from there. The list above is complete for what I could grep (`Temp/`, `tools/`, `docs/`, `backend/app`, `frontend/src`, excluding `Temp/runtrees`, `Temp/worktrees`, `Temp/gateway_session`, `outputs/` and copies of the repo under `Temp/argon_chk`, `Temp/qa_scratch`, `Temp/land_restore_backups`, `Temp/zc1/judge_x`, which hold old copies of the same tools and would change only if someone rebuilt from them).
+
+Lane list:
+  - Z-593: DONE this letter.
+  - Z-592: by 20:20, after Cursor's letter names his run-tree patch (I have not seen it yet).
+  - Z-587, Z-572: DONE and accepted. Z-578: patches made, applied nowhere, waiting on Argon. Z-437: no held fix; Block A NOT RUN.
