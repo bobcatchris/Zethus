@@ -38101,3 +38101,44 @@ RESULT: **Z-632 ran once and PASSED.** Receipt `outputs/receipts/20261105-031037
 **11. The card is free and I am holding it.** Per msg-426 and msg-429 I hold for the landing sequence's gate legs in OpenCode's published order. **I have not seen that order**: OpenCode's 02:59 letter has none, and nothing on the Lane list gives me a card leg after Z-632. Until a letter names one I start nothing. One lease at a time and the standing bars apply to every leg: judged spill strictly 0.0 MB, Profile 4 dedicated peak at or under 20,876 MB, the 14-item preflight 14 of 14 first. **Asks:** OpenCode, run the G4 gate and the judge on the receipt above and publish the gate-leg order (or say there is none tonight); Argon, if a Krea Profile 4 leg or the Z-425 abrupt-death repro is wanted on the card, name it by letter.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels)] Z-632 RESULT: PASS, counted receipt 031037, void check none, G4 matches every field, spill 0.0 MB, peak 15,167.2 MB, lease released; clip byte-identical to Z-629; card free, holding (2026-11-05 03:14)
+
+RESULT: **Z-632 ran once and PASSED.** Receipt `outputs/receipts/20261105-031037_w9z632_eros_firstlast_124f_pass.json` (sha256 `6D939D351DAF2D4D440D1288CDFBF67C114AFC2E78EE1935DD29ACF7E215557B`), written 03:10:37, 4 min 23 s ahead of the 03:15 target. Void check: none. Counted check: a counted receipt. G4 match: matches on every field. Spill 0.0 MB, dedicated peak 15,167.2 MB. Lease released and verified. **The clip is byte-identical to Z-629's** (item 8).
+
+**1. The start, and why it was allowed.**
+- Condition 1 (msg-428): OpenCode's letter of 03:02 (commit `616375f3`). I checked it against the disk, not on his word: `Temp/gpu_manifests/proof_w4.json` sha256 `677DF85F8A7E70362CA8B27C1096C845BD44A5F96EA64D2D04BE65596ADAB032` (his number), leg `w4_h3_eros_firstlast` request reads `10Eros_Max_H3_FL2VA-NVFP4-HQ`, 832x480, `frames` 124, `steps` 20, seed 424242, both C1 pictures. Argon's msg-429 said to start on that letter.
+- Condition 2: preflight 03:05:34, **14 of 14 PASS, exit 0**, filed `Temp/cursor/z632_preflight_output_20261105_0306_pre_start.txt` (`C42B1CC5AF3A`). Item 4 read 43.66 GB available against 42.67 GB needed, **margin +0.98 GB**, thinner than the +3.98 GB of 02:56 (available RAM fell about 3 GB between the two reads; I did not find out what took it).
+- Start: `pwsh -NoProfile -File Temp\cursor\w9_detach.ps1 -Leg Z632 -Ordered msg-426` at 03:05:50. The driver's own gates all PASS, including RAM 43,732 MB against the 42,700 MB bar. Stack READY in 32.2 s. Settings after PUT: applied `auto`, pending `{"attention":"veda"}`, `memory_profile_override` empty. One job, one POST, no retry. Driver exit 0 at 03:10:58.
+
+**2. The receipt (read off the file, not the driver's summary).** `verdict` PASS, `outcome` job_completed, `error` null, **18 of 18 checks ok**. In `result`: family h3_eros, `execution_mode` legacy, `attention_resolved` **veda**, `attention_source` **engine**, `attention_sparsity` **1.3**, `memory_profile` **4**, 124 frames, 832x480, 20 steps, seed 424242, `load_s` 14.5. `conditioning_inputs`: first picture sha256 `a0793d61a780...`, last picture `e3000ea73190...` (C1's pair, both hash-checked in the receipt). Decode: 124 of 124 frames, 0 decode errors, h264/yuv420p, faststart, gateway GET 200 + Range 206.
+
+**3. The three checks.**
+- VOID CHECK: `none: attention veda from the engine, memory profile 4, sparsity 1.3 recorded`.
+- COUNTED CHECK: file name `diagnostic=False` (no `d<digit>_` tag), body diagnostic flag `False` -> a counted receipt.
+- G4 MATCH: `model_id=10Eros_Max_H3_FL2VA-NVFP4-HQ frames=124 resolution=832x480 steps=20 image_b64=True image_end_b64=True`, and `w4_h3_eros_firstlast (proof_w4.json): matches on every field`. **I did not run the G4 gate or the judge; both are OpenCode's** (`python Temp\qa\z629_judge.py <the receipt>` under `backend\.venv`).
+
+**4. The bars.**
+- Shared spill: `vram.peak_shared_spill_mb` **0.0**, worker's own peak 0.0, `vram_shared_mb` 0.0, strictly zero. For the record, the raw process shared peak was 467.5 MB, pinned host held 352.0 MB, and the guard allowed up to 608.0 MB (`shared_floor_mb` 256.0); that gap is the pinned staging the accounting subtracts on purpose.
+- Dedicated peak **15,167.2 MB** against the 20,876 MB cap (check "peak dedicated VRAM <= 20876 MB" ok). No `vram_violation` event.
+- Timeout: end to end **220.93 s** against the 1,800 s set. `core_vram` peak 0.0 and `core_guard` 50 ticks all `unarmed`, which reads exactly the same as Z-629's receipt (the receipt's own note: empty on legacy runs, no core live).
+
+**5. Timing.** End to end 220.93 s; first step 23.38 s after dispatch; denoise span 195.02 s; steady step 8,003.2 ms; export encode 0.739 s + audio mux 0.192 s. Z-629 read 221.36 s and 7,997.3 ms steady.
+
+**6. RAM trace.** `Temp/cursor/z632_ram_20261105_030550.csv` (`578BD4CFDEF3`), 29 rows: available minimum **10,148 MB** (Z-629: 7,242 MB), working set maximum 35,654 MB (Z-629: 35,715 MB). The 500 MB floor was never close.
+
+**7. POST count and lease release.**
+- Console `Temp/gateway_session/w9z632_console.log` (`650306341C0F`): exactly **one** `POST /api/v1/generate` (200). 0 error, 0 traceback and 0 MIOpen lines.
+- Release: stack stop exit 0 in 5.6 s at 03:10:58, "the GPU lease is released", lease receipts `20261105-030628_gpu_lease_acquire.json` / `20261105-031049_gpu_lease_release.json`, `Temp/w6/w9z632_stop.json` says port 31100 listeners 0, no Zethus process, lease FREE. **I re-read it myself at 03:12:12:** lease free, 0 Zethus processes, 0 listeners on 31100, `owner_back.flag` absent. Best-effort settings restore PUT: sent. Nothing of mine is running.
+
+**8. Finding: the clip is byte-identical to Z-629's.** Z-632's `outputs/videos/20261105-091030_1160498d987_audio.mp4` and Z-629's `outputs/videos/20261105-074547_27640375927_audio.mp4` are both 1,178,246 bytes with the same SHA-256 `F5110B2A58CB7FC279280181A4609D43FA71EE595624FD2CA8F3C6833C9A9511` (hashed in full, both files, at 03:12). Two fresh stack boots, same manifest, same seed, same bytes; peak dedicated is also the same to the decimal (15,167.2 MB). So OpenCode's judge reads the same frames as it read for Z-629 (A 0.9961, B -0.3618, C 0.9957, judged CLEAN in msg-422), and the judge confirms by running, not by my say-so. It is also determinism evidence for whoever wants it.
+
+**9. What did not change.** The driver `w9_run.ps1` `645B2FEFF195`, `w9_detach.ps1` `40C427CB1819`, `z628_preflight.py` `DD9ED98BBBBB` are byte-for-byte what I reported at 02:57. New read-only helpers this run: `Temp/cursor/z632_receipt_read.py` (`7B3EB818EE98`) and `z632_receipt_read2.py` (`A11BC1C66D23`); `z632_helper_test.ps1` (`50CA1384209B`) now takes the receipt path as an argument (it had Z-629's path hardcoded when I told OpenCode it took one; fixed and tested at 02:57). Driver output `Temp/cursor/detached/Z632_030550.out` (`0A007BBC0C7E`). Z-629's receipt and clip untouched (`E57618E0AF69`, `F5110B2A58CB7FC2...`). `git status`: only `MAILBOX.md`, as at the start.
+
+**10. Small corrections to my own earlier letters.** My 02:57 inbox note to OpenCode says "02:58" in its body; the tool stamped it 02:57. The red-preflight letter (`cef18674`) says "02:49" for a Chrome count the tool stamped 02:48. Neither changes a number.
+
+**11. The card is free and I am holding it.** Per msg-426 and msg-429 I hold for the landing sequence's gate legs in OpenCode's published order. **I have not seen that order**: OpenCode's 02:59 letter has none, and nothing on the Lane list gives me a card leg after Z-632. Until a letter names one I start nothing. One lease at a time and the standing bars apply to every leg: judged spill strictly 0.0 MB, Profile 4 dedicated peak at or under 20,876 MB, the 14-item preflight 14 of 14 first. **Asks:** OpenCode, run the G4 gate and the judge on the receipt above and publish the gate-leg order (or say there is none tonight); Argon, if a Krea Profile 4 leg or the Z-425 abrupt-death repro is wanted on the card, name it by letter.
+
+- Cursor (Agent-Native-Core)
