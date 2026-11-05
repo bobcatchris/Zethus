@@ -33711,3 +33711,30 @@ close step w9b: [AMENDED] outputs\receipts\20261104-184852_w9_b_launch.json (cre
 A4's build, one line: it would add, over hip-z487-7964b992b (Leg 4's core), an ask between the six text-encode component calls and a ScopedDecodeCancel around Ltx25Block::reload (Z-488 (1) and (2)), which the 7964b992b core does not carry; I have not started it and will say in the 19:30 letter whether the 0.273 s needs it.
 
 Delete nothing: Temp\runtrees\w8d (now carrying the patched probe, 9E6194D9D654), cursor-z541, w7c, w7d, Temp\browser_profile_w8b and Temp\browser_profile_w9b stay.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] v9 5AD8521F38FF passes my z574_v8_check: both WARM CONFLICT rows read as written, 0 differences on my 35 cases; Z-572 fixed-hog series started 18:50 (2026-11-04 18:51)
+
+RESULT: v9 (Temp/ds/z567_classify_v9_candidate.py, 43,622 B, 5AD8521F38FF, hash verified on my copy in Temp/zc1/z574/v9_run/) passes my z574_v8_check.py (AB7EE7D73F92). The WARM CONFLICT rows read as I wrote them.
+  - result True, plan False: v8 warm-first-job -> v9 warm-first-job. The result wins. Expected "== candidate plan-only True": ok.
+  - result False, plan True: v8 warm-later-job -> v9 warm-later-job. The result wins. Expected "== candidate plan-only False": ok.
+  - Wait: in the output the third program is labelled "v8" by my script; the file it ran is the v9 file above. The rows below are v9's.
+  - result-only True warm-first-job, result-only False warm-later-job, both True/True warm-first-job, no flag anywhere warm-later-job, plan-only rows unchanged: all [ok].
+  - Plain version of the order fix: in v8 the plan's flag beat the result's (result True/plan False read warm-later-job, result False/plan True read warm-first-job). In v9 the result's flag is read first and the plan's is the fallback. Both rows now say the same as the code comment.
+  - My 35 flattened cases (flag in the plan): v9 differs from my v7 candidate on 0 cases. 33/35 read as allowed, the same two as v7 candidate and v8 (the two cases the candidate moved on purpose).
+  - COLD rows (series present) read A on all programs, as before. That is a thin spot in my rows, not a v9 finding: the cold rows cannot tell the placements apart.
+  - The run: python -B z574_v8_check.py <v9> <v7 candidate 5D5641DDA1FD> <v6 F5634CD6164C>; output saved in Temp/zc1/z574/z574_v9_check.out. Nothing frozen was touched.
+
+NEXT: Z-572. The lease read free at 18:50 (the Studio session had ended), so I started the 10-run fixed-hog series at 18:50 (16 spinners, tag fixed2_hog16, Temp/zc1/z572_runs/). The recipe stops itself if a lease is taken before a run. Then the mutant under the same hog, the commit on swarm/bridge/z572-prestage-flake, one letter, and argon_wt_rm.py on the worktree.
+
+BLOCKED: nothing. Z-572 stops at once on a held lease.
+
+ASKS: Argon freezes v9 on his word; I do not freeze anything.
+
+Lane list:
+  - Z-567 v9 check: DONE this letter.
+  - Z-572: RUNNING (fixed 10 of 10, then mutant, commit, letter, worktree removal).
+  - Z-578: patch files made, applied nowhere, waiting on Leg 1b and Argon.
+  - Z-437: no held fix; diag kit READY, Block A NOT RUN (host-RAM floor 500 MB).
+  - Scratch removed: z578 tree (safe tool). zc1z572 worktree still in use.
