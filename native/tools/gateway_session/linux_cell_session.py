@@ -74,10 +74,22 @@ SESSIONS = REPO / "Temp" / "linux_cell"
 FINAL_EVENTS = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
 
 
-def load_runner():
-    """native/tools/run_gpu_check.py as a module: the lease, the card checks, the memory cap and the sampler are that script's, not copies."""
-    spec = importlib.util.spec_from_file_location("run_gpu_check", REPO / "native" / "tools" / "run_gpu_check.py")
+# What differs between the two backends this driver runs, keyed by the baseline's "backend": the plugin file, the key the record hashes it under, the build
+# preset, the lane's runner (whose lease, card checks, memory cap and sampler this driver borrows) and the defaults of the lane. Everything else is shared.
+VENDORS = {
+    "cuda": {"name": "cuda", "label": "CUDA", "plugin": "libzethus_backend_cuda.so", "plugin_key": "cuda_plugin_sha256", "preset": "linux-gcc-cuda-release",
+             "runner": "run_gpu_check.py", "agent": "Agent-Nvidia-TP1", "allow_proc": ["moonlight"]},
+    "hip": {"name": "hip", "label": "HIP", "plugin": "libzethus_backend_hip.so", "plugin_key": "hip_plugin_sha256", "preset": "linux-gcc-hip-release",
+            "runner": "run_gpu_check_amd.py", "agent": "Agent-Amd-TP1", "allow_proc": ["gnome-shell", "cursor"]},
+}
+
+
+def load_runner(runner_file: str = "run_gpu_check.py"):
+    """The lane's runner (native/tools/run_gpu_check.py, or run_gpu_check_amd.py for the 9070 XT) as a module: the lease, the card checks, the memory cap and
+    the sampler are that script's, not copies."""
+    spec = importlib.util.spec_from_file_location(Path(runner_file).stem, REPO / "native" / "tools" / runner_file)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module      # the AMD runner's dataclasses look their own module up
     spec.loader.exec_module(module)
     return module
 
@@ -196,6 +208,12 @@ HOST_MEMORY_FORBIDDEN = ("cudaMallocManaged", "cuMemAllocManaged", "cudaMemAdvis
                          "cudaHostRegister", "cuMemHostRegister", "cudaHostGetDevicePointer", "cuMemHostGetDevicePointer", "cudaHostAllocMapped",
                          "CU_MEMHOSTALLOC_DEVICEMAP", "cudaMallocHost", "cuMemHostAlloc", "cuMemAllocHost", "cudaHostAllocWriteCombined")
 HOST_MEMORY_SCOPE = ("native/backends/cuda", "backend/app/kernels/src")
+# the HIP plugin's own: the same promise (no device buffer can sit in host memory) in HIP's names; its one host allocation is the pinned staging ring of the copy path
+# (hip_context.cpp, hipHostMalloc with hipHostMallocDefault)
+HIP_MEMORY_FORBIDDEN = ("hipMallocManaged", "hipMemAdvise", "hipMemPrefetchAsync", "hipHostRegister", "hipHostGetDevicePointer", "hipHostMallocMapped",
+                        "hipHostMallocWriteCombined", "hipHostMallocCoherent", "hipHostMallocNonCoherent", "hipMallocHost", "hipMemAllocHost",
+                        "hipExtMallocWithFlags")
+HIP_MEMORY_SCOPE = ("native/backends/hip", "backend/app/kernels/src")
 
 
 def call_arguments(text: str, start: int) -> list[str]:
@@ -217,28 +235,31 @@ def call_arguments(text: str, start: int) -> list[str]:
     return args
 
 
-def scan_host_memory_use() -> dict:
-    """Every call site of the plugin's host allocation (the vendor table's host_alloc, which resolves to cudaHostAlloc) with its flags argument,
-    and every use of an API in HOST_MEMORY_FORBIDDEN. Same files and filters as run_gpu_check.scan_host_paged_calls, whose cruder list stays
-    in the record as a reading."""
+def scan_host_memory_use(backend: str = "cuda") -> dict:
+    """Every call site of the plugin's host allocation (the vendor table's host_alloc, which resolves to cudaHostAlloc; the HIP plugin's host_malloc, which
+    resolves to hipHostMalloc) with its flags argument, and every use of an API in HOST_MEMORY_FORBIDDEN (HIP_MEMORY_FORBIDDEN for the HIP plugin). Same files
+    and filters as run_gpu_check.scan_host_paged_calls, whose cruder list stays in the record as a reading."""
+    hip = backend == "hip"
+    scope_list, forbidden_list = (HIP_MEMORY_SCOPE, HIP_MEMORY_FORBIDDEN) if hip else (HOST_MEMORY_SCOPE, HOST_MEMORY_FORBIDDEN)
+    call_pattern = r"\bhost_malloc\s*\(" if hip else r"\bhost_alloc\s*\("
     forbidden, sites = [], []
-    for rel in HOST_MEMORY_SCOPE:
+    for rel in scope_list:
         base = REPO / rel
         files = [base] if base.is_file() else sorted(base.rglob("*")) if base.exists() else []
         for path in files:
-            if not path.is_file() or path.suffix not in {".cpp", ".cu", ".cuh", ".hpp", ".h", ".c"}:
+            if not path.is_file() or path.suffix not in ({".cpp", ".cu", ".cuh", ".hpp", ".h", ".c"} | ({".hip"} if hip else set())):
                 continue
-            if "stub" in path.parts or "hip" in path.name.lower() or "rocblas" in path.name.lower():
+            if "stub" in path.parts or (not hip and ("hip" in path.name.lower() or "rocblas" in path.name.lower())):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
             where = path.relative_to(REPO).as_posix()
-            for token in HOST_MEMORY_FORBIDDEN:
+            for token in forbidden_list:
                 for hit in re.finditer(rf"\b{token}\b", text):
                     forbidden.append(f"{where}:{text.count(chr(10), 0, hit.start()) + 1}: {token}")
-            for hit in re.finditer(r"\bhost_alloc\s*\(", text):
+            for hit in re.finditer(call_pattern, text):
                 args = call_arguments(text, hit.end())
                 sites.append({"file": where, "line": text.count("\n", 0, hit.start()) + 1, "flags": args[2] if len(args) > 2 else None})
-    return {"scope": list(HOST_MEMORY_SCOPE), "forbidden_tokens": list(HOST_MEMORY_FORBIDDEN), "forbidden_found": forbidden,
+    return {"scope": list(scope_list), "forbidden_tokens": list(forbidden_list), "forbidden_found": forbidden,
             "host_allocation_sites": sites}
 
 
@@ -337,6 +358,86 @@ class BoardPoll:
         return {"samples": len(inside), "peak_mib": max(inside) if inside else None, "min_mib": min(inside) if inside else None,
                 "before_mib": before[-1] if before else None,
                 "series": [[round(t - t0, 2), used] for t, used in self.samples if t0 <= t <= t1]}   # seconds after the job's POST
+
+
+def descendants_of(root: int, proc_root: str = "/proc") -> list[int]:
+    """The pids below `root` in the process tree (children, grandchildren, ...), from the parent field of /proc/<pid>/stat."""
+    children: dict[int, list[int]] = {}
+    for entry in os.listdir(proc_root):
+        if not entry.isdigit():
+            continue
+        try:
+            text = Path(proc_root, entry, "stat").read_text()
+            fields = text[text.rindex(")") + 2:].split()      # "pid (comm) state ppid ...": comm may hold spaces and parentheses
+            children.setdefault(int(fields[1]), []).append(int(entry))
+        except (OSError, ValueError, IndexError):
+            continue
+    found, stack = [], [root]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+class AmdBoardPoll(BoardPoll):
+    """BoardPoll for the 9070 XT: the board's used VRAM every half second from amdgpu's own counters (sysfs files, no subprocess), and, for every process of this
+    session that has the card open (the core, and the worker the gateway starts), what it holds by amdgpu's fdinfo: VRAM, GTT, and the VRAM the kernel has evicted
+    to host memory. That last figure is the spill the AMD cell's memory bar judges (rule amd-evicted-vram): it must read 0.0."""
+
+    def __init__(self, R, pdev: str, root_pid: int, interval_s: float = 0.5):
+        super().__init__("0", interval_s)
+        self.R, self.pdev, self.root_pid = R, pdev, root_pid
+        self.gtt_samples: list[tuple[float, int]] = []
+        self.procs: dict[int, dict] = {}        # pid -> {"name": comm, "samples": [(t, vram MiB, gtt MiB, evicted MiB or None)]}
+
+    def _run(self) -> None:
+        # amd_fdinfo is standard library only: no torch, no ROCm runtime
+        if str(REPO / "backend") not in sys.path:
+            sys.path.insert(0, str(REPO / "backend"))
+        from app.engine import amd_fdinfo
+        tick, watched = 0, {self.root_pid}
+        while not self._stop.is_set():
+            now = time.time()
+            reading = self.R.board_memory(Path("/sys"), self.pdev)
+            if reading is not None:
+                self.samples.append((now, int(reading[0])))
+                self.gtt_samples.append((now, int(reading[2])))
+            if tick % 10 == 0:                   # the tree is read again every five seconds: the worker comes and goes
+                watched = {self.root_pid, *descendants_of(self.root_pid)}
+            for pid in sorted(watched):
+                try:
+                    mem = amd_fdinfo.process_memory(pid, "/proc", self.pdev)
+                except OSError:
+                    continue
+                if not mem.present:
+                    continue
+                entry = self.procs.setdefault(pid, {"name": amd_fdinfo.process_name(pid), "samples": []})
+                entry["samples"].append((now, round(mem.vram_mb, 1), round(mem.gtt_mb, 1), None if mem.evicted_vram_mb is None else round(mem.evicted_vram_mb, 1)))
+            tick += 1
+            self._stop.wait(self.interval_s)
+
+    @staticmethod
+    def _figures(rows: list) -> dict:
+        evicted = [row[3] for row in rows if row[3] is not None]
+        return {"samples": len(rows), "vram_peak_mib": max(r[1] for r in rows), "gtt_peak_mib": max(r[2] for r in rows),
+                "evicted_peak_mib": max(evicted) if evicted else None, "evicted_reported": bool(evicted)}
+
+    def window(self, t0: float, t1: float) -> dict:
+        out = super().window(t0, t1)
+        procs = {}
+        for pid, entry in self.procs.items():
+            inside = [row for row in entry["samples"] if t0 <= row[0] <= t1]
+            if inside:
+                procs[str(pid)] = {"name": entry["name"], **self._figures(inside)}
+        out["processes"] = procs
+        gtt = [g for t, g in self.gtt_samples if t0 <= t <= t1]
+        out["gtt_peak_mib"] = max(gtt) if gtt else None
+        return out
+
+    def whole(self) -> dict:
+        """Every process the session had on the card, over the whole session (the judge's evicted-VRAM check reads the per-job windows; this is the record's own total)."""
+        return {str(pid): {"name": entry["name"], **self._figures(entry["samples"])} for pid, entry in self.procs.items() if entry["samples"]}
 
 
 # ------------------------------------------------------------------------------------------------ the route and the claim of this session
@@ -543,7 +644,7 @@ def inner(args: argparse.Namespace) -> int:
         "tracked_dirty_before": git("status", "--porcelain", "--untracked-files=no", "--", "backend", "native", "tools").splitlines(),
         "untracked_before": git("ls-files", "--others", "--exclude-standard", "--", "backend", "native", "tools").splitlines(),
         "core_version": version_text.strip().splitlines()[0] if version_text.strip() else None,
-        "core_sha256": sha256_file(core_exe), "cuda_plugin_sha256": sha256_file(bin_dir / "libzethus_backend_cuda.so")}
+        "core_sha256": sha256_file(core_exe), VENDORS[args.backend]["plugin_key"]: sha256_file(bin_dir / VENDORS[args.backend]["plugin"])}
     code, versions = run_text([args.python, "-c",
                                "import importlib.metadata as m, json, sys\n"
                                "names = ('torch', 'transformers', 'triton', 'websockets', 'fastapi', 'uvicorn')\n"
@@ -607,10 +708,23 @@ def inner(args: argparse.Namespace) -> int:
         # leave 16 MB behind per job.
         env["ZETHUS_KEEP_H3_STAGING"] = "1"
 
+    # The ROCm the HIP plugin was built against rides in ZETHUS_ROCM_ROOT from the outer half; it is handed to the core alone (the runner's own env for a device
+    # test: ROCM_PATH and HIP_PATH), never to the gateway and the worker under it, whose torch carries its own runtime.
+    rocm_root = env.pop("ZETHUS_ROCM_ROOT", "") if args.backend == "hip" else ""
+    core_env = dict(env)
+    if rocm_root:
+        core_env["ROCM_PATH"] = core_env["HIP_PATH"] = rocm_root
+    if args.backend == "hip":
+        legs["core_environment"] = {"ROCM_PATH": core_env.get("ROCM_PATH"), "HIP_PATH": core_env.get("HIP_PATH")}
+
     core = gateway = None
-    board = BoardPoll()
-    if not args.serve:                           # a server that runs for hours does not ask nvidia-smi twice a second
-        board.start()
+    if args.backend == "hip":
+        board = AmdBoardPoll(load_runner(VENDORS["hip"]["runner"]), args.pdev, os.getpid())
+        board.start()                            # sysfs and procfs reads only: cheap enough to keep while serving too
+    else:
+        board = BoardPoll()
+        if not args.serve:                       # a server that runs for hours does not ask nvidia-smi twice a second
+            board.start()
 
     def on_term(signum, frame):  # noqa: ARG001 - the outer asks politely first; the finally below stops the two groups this session started
         raise KeyboardInterrupt(f"signal {signum}")
@@ -621,7 +735,7 @@ def inner(args: argparse.Namespace) -> int:
         core = subprocess.Popen(
             [str(core_exe), "serve", "--backend", baseline["backend"], "--plugin-dir", str(bin_dir), "--manifests", str(REPO / "native" / "manifests"),
              "--qualifications", quals_dir, "--ckpts", args.ckpts, "--outputs", str(REPO / "outputs")],
-            env=env, cwd=str(REPO), stdout=core_log, stderr=subprocess.STDOUT, start_new_session=True)
+            env=core_env, cwd=str(REPO), stdout=core_log, stderr=subprocess.STDOUT, start_new_session=True)
         control = sock_dir / f"{args.pipe_base}-control.sock"
         began = time.time()
         while not control.exists():
@@ -658,7 +772,8 @@ def inner(args: argparse.Namespace) -> int:
         health_wait = time.time()
         while time.time() - health_wait < 90:
             status, health = http("GET", base + "/api/v1/system/health", timeout=10)
-            if status == 200 and isinstance(health, dict) and health.get("hardware") and health.get("worker_pid"):
+            if (status == 200 and isinstance(health, dict) and health.get("hardware") and health.get("worker_pid")
+                    and health.get("gpu") not in (None, "", "unknown")):      # the hardware block holds placeholders until the worker has said what it found
                 break
             time.sleep(2.0)
         legs["health_before"] = health
@@ -703,6 +818,8 @@ def inner(args: argparse.Namespace) -> int:
     finally:
         legs["teardown"] = [stop_group(gateway, "gateway"), stop_group(core, "core")]
         board.stop()
+        if isinstance(board, AmdBoardPoll):
+            legs["amd_process_memory"] = board.whole()    # per process of the session, over the whole session (VRAM, GTT, evicted VRAM)
         time.sleep(1.0)
         _, listing = run_text(["ps", "-eo", "pid,args"], timeout=20)
         needles = (str(session_dir), f"--port {args.port}", f"{args.pipe_base}-control.sock")
@@ -719,19 +836,13 @@ def inner(args: argparse.Namespace) -> int:
     return 0 if not legs["errors"] else 2
 
 
-def outer(args: argparse.Namespace) -> int:
-    R = load_runner()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    session_dir = SESSIONS / stamp
-    session_dir.mkdir(parents=True, exist_ok=True)
-    bin_dir = REPO / "Temp" / "build" / args.preset / "bin"
-    if not (bin_dir / "zethus-core").is_file() or not (bin_dir / "libzethus_backend_cuda.so").is_file():
-        R.say(f"SETUP: {bin_dir} lacks zethus-core or libzethus_backend_cuda.so (cmake --build --preset {args.preset} --target zethus-core zethus_backend_cuda)")
-        return R.EXIT_SETUP
+def admit_cuda(args: argparse.Namespace, R) -> dict:
+    """The NVIDIA lane's admission: the card's own checks (nvidia-smi), the lane lock, the memory cap. A refusal is {"exit": code}; an admission is the lock the
+    session holds, the cap's command prefix, the environment of the card, and `record()`, which reads the card again and returns what the record states about it."""
     card = next((g for g in R.query_gpus() if g["index"] == "0"), None)
     if card is None:
         R.say("SETUP: no card with index 0")
-        return R.EXIT_SETUP
+        return {"exit": R.EXIT_SETUP}
     apps = R.query_compute_apps("0")
     foreign = [a for a in apps if R.basename_of(a["name"]) not in set(args.allow_proc)]
     free_mib = int(card["memory.free"])
@@ -740,42 +851,95 @@ def outer(args: argparse.Namespace) -> int:
     if foreign or free_mib < args.min_free_mib:
         R.say("REFUSED, nothing ran: " + ("a foreign compute process holds a context; " if foreign else "")
               + (f"{free_mib} MiB free is below the {args.min_free_mib} MiB required" if free_mib < args.min_free_mib else ""))
-        return R.EXIT_NOT_FREE
+        return {"exit": R.EXIT_NOT_FREE}
     lock, holder = R.take_lock(args.agent, args.task)
     if lock is None:
         R.say(f"REFUSED, nothing ran: the lane lock is held: {holder}")
-        return R.EXIT_NOT_FREE
+        return {"exit": R.EXIT_NOT_FREE}
     try:
         prefix = R.memory_cap_prefix(args.mem_cap, False)
     except RuntimeError as exc:
         R.say(f"SETUP: {exc}")
-        return R.EXIT_SETUP
+        return {"exit": R.EXIT_SETUP}
 
     env = dict(os.environ)
     env.update({"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1",
                 "ZETHUS_GPU_LEASE_HELD": "1"})
-    cmd = prefix + [sys.executable, str(Path(__file__).resolve()), "--inner", "--session-dir", str(session_dir), "--baseline", str(args.baseline),
-                    "--bin-dir", str(bin_dir), "--python", args.python or sys.executable, "--port", str(args.port), "--pipe-base", args.pipe_base,
-                    "--ckpts", args.ckpts, "--deadline-min", str(args.deadline_min)]
-    if args.plan:
-        cmd += ["--plan", args.plan]
-    if args.use_repo_tables:
-        cmd.append("--use-repo-tables")
-    if args.keep_text_cache:
-        cmd.append("--keep-text-cache")
-    if args.serve:
-        cmd.append("--serve")
-    if args.provisional:
-        cmd.append("--provisional")
-    if args.studio:
-        cmd.append("--studio")
-    if args.routes:
-        cmd += ["--routes", str(args.routes)]
-    for cite in args.cite or []:
-        cmd += ["--cite", cite]
-    what = "serving (until stopped)" if args.serve else "running the plan"
-    limit_text = f"timeout {args.timeout_min:g} min" if args.timeout_min > 0 else "no timeout"
-    R.say(f"session {stamp}: {what} under the lease (cap {args.mem_cap}, {limit_text}); record in {session_dir.relative_to(REPO)}")
+
+    def record() -> dict:
+        after_apps = R.query_compute_apps("0")
+        after_card = next((g for g in R.query_gpus() if g["index"] == "0"), card)
+        return {"name": card["name"], "uuid": card["uuid"], "compute_capability": card["compute_cap"], "driver": card["driver_version"],
+                "memory_total_mib": int(card["memory.total"]), "used_before_mib": int(card["memory.used"]),
+                "used_after_mib": int(after_card["memory.used"]), "contexts_before": apps, "contexts_after": after_apps,
+                "pcie": f"gen{card['pcie.link.gen.current']} x{card['pcie.link.width.current']}"}
+
+    return {"lock": lock, "prefix": prefix, "env": env, "record": record}
+
+
+def admit_hip(args: argparse.Namespace, R) -> dict:
+    """The AMD lane's admission, the runner's own (native/tools/run_gpu_check_amd.py): the owner's release token (Temp/GO_9070), the card's checks from sysfs and
+    amdgpu's fdinfo (nobody else has it open, enough VRAM free, nothing unattributed, no wedged earlier child), the lane lock Temp/gpu_amd.lock and the memory cap.
+    Same shape of answer as admit_cuda. The ROCm the plugin was built against is named in ZETHUS_ROCM_ROOT for the inner half, which hands it to the core alone
+    (the worker's torch carries its own runtime and must not be pointed at the SDK's)."""
+    go_file = REPO / "Temp" / "GO_9070"
+    if R.read_go(go_file) is None:
+        R.say(f"SETUP: no release. {go_file} must exist and its first line start 'go 9070' (the owner's word, copied in by the agent that read it); nothing has read the card")
+        return {"exit": R.EXIT_SETUP}
+    sysfs = Path("/sys")
+    card = R.read_card(sysfs, args.pdev)
+    if card is None:
+        R.say(f"SETUP: no PCI device {args.pdev}")
+        return {"exit": R.EXIT_SETUP}
+    scan = R.holders_of("/proc", args.pdev, (os.getpid(),))
+    held = ", ".join(f"{h.pid} {h.name} {h.memory.vram_mb:.0f} MiB" for h in scan.holders) or "none"
+    R.say(f"card {card.pdev} ({card.gfx or 'no KFD node'}, vendor {card.vendor} device {card.device}, runtime pm {card.runtime_status}, link {card.link}): "
+          f"{card.vram_used_mib} of {card.vram_total_mib} MiB VRAM used, {card.vram_free_mib} free; ROCR index {card.hip_index}; processes with it open: {held} "
+          f"({scan.unreadable} unreadable); allowed: {', '.join(args.allow_proc) or 'none'}")
+    problems = R.not_free_reasons(card, scan, list(args.allow_proc), [], False, args.min_free_mib, 1024)
+    wedged = R.wedged_reason(REPO / "Temp" / "gpu_amd.wedged", "/proc")
+    if wedged:
+        problems.insert(0, wedged)
+    if card.hip_index is None:
+        problems.append("the KFD topology has no GPU node at this address, so no ROCm device index can be chosen")
+    if problems:
+        R.say("REFUSED, nothing ran: " + "; ".join(problems))
+        return {"exit": R.EXIT_NOT_FREE}
+    lock, holder = R.take_lock(REPO / "Temp" / "gpu_amd.lock", args.agent, args.task)
+    if lock is None:
+        R.say(f"REFUSED, nothing ran: the lane lock is held: {holder}")
+        return {"exit": R.EXIT_NOT_FREE}
+    try:
+        prefix = R.memory_cap_prefix(args.mem_cap, False)
+    except RuntimeError as exc:
+        R.say(f"SETUP: {exc}")
+        return {"exit": R.EXIT_SETUP}
+    rocm = R.rocm_root_of(REPO / "Temp" / "build" / args.preset, args.rocm_root)
+    env = dict(os.environ)
+    env.update({"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": str(card.hip_index), "ZETHUS_GPU_LEASE_HELD": "1"})
+    removed = sorted(name for name in ("ZETHUS_BACKEND_DLL_DIRS", "ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS", "HSA_OVERRIDE_GFX_VERSION") if env.pop(name, None) is not None)
+    env["ZETHUS_ROCM_ROOT"] = rocm or ""
+
+    def holders(found) -> list[dict]:
+        return [{"pid": h.pid, "name": h.name, "vram_mib": round(h.memory.vram_mb, 1)} for h in found.holders]
+
+    def record() -> dict:
+        after = R.read_card(sysfs, args.pdev)
+        after_scan = R.holders_of("/proc", args.pdev, (os.getpid(),))
+        return {"vendor": "AMD", "pdev": card.pdev, "pci_vendor": card.vendor, "pci_device": card.device, "gfx": card.gfx, "rocr_index": card.hip_index,
+                "unique_id": card.unique_id, "memory_total_mib": card.vram_total_mib, "used_before_mib": card.vram_used_mib,
+                "used_after_mib": None if after is None else after.vram_used_mib, "gtt_before_mib": card.gtt_used_mib,
+                "gtt_after_mib": None if after is None else after.gtt_used_mib, "contexts_before": holders(scan), "contexts_after": holders(after_scan),
+                "unreadable_processes": scan.unreadable, "link": card.link, "runtime_pm_before": card.runtime_status,
+                "rocm_root": rocm or None, "rocm_version": R.read_file(Path(rocm) / ".info" / "version") if rocm else None,
+                "removed_from_environment": removed}
+
+    return {"lock": lock, "prefix": prefix, "env": env, "record": record}
+
+
+def supervise(cmd: list[str], env: dict, session_dir: Path, args: argparse.Namespace, R) -> tuple[int, bool, dict, float]:
+    """Runs the session's inner half (`cmd`) in a process group of its own and waits for it. Returns (exit code, timed out, {"signal": the signal that asked it to
+    stop, or None}, seconds)."""
     started = time.monotonic()
     timed_out = False
     child = subprocess.Popen(cmd, env=env, cwd=str(REPO), start_new_session=True)
@@ -820,9 +984,48 @@ def outer(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in old_handlers.items():
             signal.signal(sig, handler)
-    duration = time.monotonic() - started
-    after_apps = R.query_compute_apps("0")
-    after_card = next((g for g in R.query_gpus() if g["index"] == "0"), card)
+    return exit_code, timed_out, stop, time.monotonic() - started
+
+
+def outer(args: argparse.Namespace) -> int:
+    vendor = VENDORS[args.backend]
+    R = load_runner(vendor["runner"])
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    session_dir = SESSIONS / stamp
+    session_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir = REPO / "Temp" / "build" / args.preset / "bin"
+    if not (bin_dir / "zethus-core").is_file() or not (bin_dir / vendor["plugin"]).is_file():
+        R.say(f"SETUP: {bin_dir} lacks zethus-core or {vendor['plugin']} (cmake --build --preset {args.preset} --target zethus-core zethus_backend_{vendor['name']})")
+        return R.EXIT_SETUP
+    admitted = admit_hip(args, R) if vendor["name"] == "hip" else admit_cuda(args, R)
+    if "exit" in admitted:
+        return admitted["exit"]
+    lock, prefix, env, card_record = admitted["lock"], admitted["prefix"], admitted["env"], admitted["record"]
+
+    cmd = prefix + [sys.executable, str(Path(__file__).resolve()), "--inner", "--session-dir", str(session_dir), "--baseline", str(args.baseline),
+                    "--bin-dir", str(bin_dir), "--python", args.python or sys.executable, "--port", str(args.port), "--pipe-base", args.pipe_base,
+                    "--ckpts", args.ckpts, "--deadline-min", str(args.deadline_min), "--pdev", args.pdev]
+    if args.plan:
+        cmd += ["--plan", args.plan]
+    if args.use_repo_tables:
+        cmd.append("--use-repo-tables")
+    if args.keep_text_cache:
+        cmd.append("--keep-text-cache")
+    if args.serve:
+        cmd.append("--serve")
+    if args.provisional:
+        cmd.append("--provisional")
+    if args.studio:
+        cmd.append("--studio")
+    if args.routes:
+        cmd += ["--routes", str(args.routes)]
+    for cite in args.cite or []:
+        cmd += ["--cite", cite]
+    what = "serving (until stopped)" if args.serve else "running the plan"
+    limit_text = f"timeout {args.timeout_min:g} min" if args.timeout_min > 0 else "no timeout"
+    R.say(f"session {stamp}: {what} under the lease (cap {args.mem_cap}, {limit_text}); record in {session_dir.relative_to(REPO)}")
+    exit_code, timed_out, stop, duration = supervise(cmd, env, session_dir, args, R)
+    card_after = card_record()
     fcntl_unlock(lock)
     R.say(f"session ended (exit {exit_code}{', TIMEOUT' if timed_out else ''}) after {duration:.1f} s")
 
@@ -834,12 +1037,9 @@ def outer(args: argparse.Namespace) -> int:
     legs["lease"] = {"agent": args.agent, "task": args.task, "memory_cap": args.mem_cap, "timeout_min": args.timeout_min, "timed_out": timed_out,
                      "stopped_by_signal": stop["signal"], "session_exit_code": exit_code, "duration_s": round(duration, 1),
                      "allowed_processes": list(args.allow_proc)}
-    legs["card"] = {"name": card["name"], "uuid": card["uuid"], "compute_capability": card["compute_cap"], "driver": card["driver_version"],
-                    "memory_total_mib": int(card["memory.total"]), "used_before_mib": int(card["memory.used"]),
-                    "used_after_mib": int(after_card["memory.used"]), "contexts_before": apps, "contexts_after": after_apps,
-                    "pcie": f"gen{card['pcie.link.gen.current']} x{card['pcie.link.width.current']}"}
+    legs["card"] = card_after
     legs["host_paged_allocation_scan"] = R.scan_host_paged_calls()
-    legs["host_memory_use"] = scan_host_memory_use()
+    legs["host_memory_use"] = scan_host_memory_use(vendor["name"])
     legs["references"] = dict(item.split("=", 1) for item in (args.reference or []))
     legs_path.write_text(json.dumps(legs, indent=2, default=str) + "\n", encoding="utf-8")
     if args.no_judge:
@@ -874,19 +1074,22 @@ def fcntl_unlock(handle) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--baseline", default=str(DEFAULT_BASELINE))
-    ap.add_argument("--preset", default="linux-gcc-cuda-release")
+    ap.add_argument("--preset", default=None, help="the build preset (default: the baseline's backend's: linux-gcc-cuda-release, or linux-gcc-hip-release for hip)")
     ap.add_argument("--plan", default="", help="comma-separated plan ids to run (default: the baseline's whole plan)")
     ap.add_argument("--python", default="", help="the gateway's interpreter (default: this one)")
     ap.add_argument("--port", type=int, default=31199)
     ap.add_argument("--pipe-base", default="zethus-core-linux-cell")
     ap.add_argument("--ckpts", default=os.environ.get("ZETHUS_CKPTS_DIR", str(Path.home() / "zethus-ckpts")))
-    ap.add_argument("--agent", default="Agent-Nvidia-TP1")
+    ap.add_argument("--agent", default=None, help="the lane's agent name in the lease and the record (default: the backend's lane)")
     ap.add_argument("--task", default="linux-cell-session")
     ap.add_argument("--mem-cap", default="36G", help="host memory cap of the whole session (gateway, worker and core), systemd MemoryMax")
     ap.add_argument("--min-free-mib", type=int, default=12000)
     ap.add_argument("--timeout-min", type=float, default=None, help="stop the session after this long (default 45 min; 0 = none, which is the default with --serve)")
     ap.add_argument("--deadline-min", type=float, default=40.0)
-    ap.add_argument("--allow-proc", action="append", default=["moonlight"])
+    ap.add_argument("--allow-proc", action="append", default=None,
+                    help="a program allowed to have the card open, repeatable; the backend's own list always applies (cuda: moonlight; hip: gnome-shell, cursor)")
+    ap.add_argument("--pdev", default="0000:03:00.0", help="hip: the PCI address of the card (the RX 9070 XT's)")
+    ap.add_argument("--rocm-root", default="", help="hip: the ROCm the core's plugin is pointed at (default: the SDK the build was configured with)")
     ap.add_argument("--use-repo-tables", action="store_true", help="read the committed route table and claims (the post-promotion proof)")
     ap.add_argument("--cite", action="append", help="a receipt the session-local claim cites (outputs/receipts/<name>.json), repeatable")
     ap.add_argument("--reference", action="append", help="WORKLOAD=RECEIPT: the direct-drive run receipt whose digests the jobs of that workload are held to")
@@ -907,6 +1110,16 @@ def main() -> int:
     ap.add_argument("--bin-dir", default="", help=argparse.SUPPRESS)
     args = ap.parse_args()
     args.baseline = str(Path(args.baseline).resolve())    # the record names it relative to the repository, so it must be a path under it
+    try:
+        args.backend = json.loads(Path(args.baseline).read_text(encoding="utf-8")).get("backend", "cuda")
+    except (OSError, ValueError):
+        ap.error(f"cannot read the baseline {args.baseline}")
+    if args.backend not in VENDORS:
+        ap.error(f"the baseline's backend is {args.backend!r}: this driver runs {sorted(VENDORS)}")
+    vendor = VENDORS[args.backend]
+    args.preset = args.preset or vendor["preset"]
+    args.agent = args.agent or vendor["agent"]
+    args.allow_proc = list(vendor["allow_proc"]) + list(args.allow_proc or [])
     if args.provisional and not args.serve:
         ap.error("--provisional only means something with --serve")
     if args.serve:
