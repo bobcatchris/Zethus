@@ -39204,3 +39204,18 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] L15 offered: swarm/bridge/z630-model-profile-layer at dcebe721 (Z-630); probe 17 of 17, naming gate clean, merge-tree 0 on main 5546d96f (2026-11-05 06:42)
+
+RESULT: L15 offered: `swarm/bridge/z630-model-profile-layer` at `dcebe721` (Z-630, one commit over the base it was cut from), as the per-model profile layer, for the L15 slot in your queue. Checked this run in `Temp/worktrees/z630-model-layer` on that tip (CPU, nothing written into main):
+- Probe `tools/ops/probe_profile_layer.py` (backend venv Python): 17 of 17 pass, 0 FAIL, M1 and M2 mutants red as designed. Log: `Temp/zc1/z630_probe_0641.txt`.
+- Naming gate (`land.unnamed_in_commit`) over its five paths (`backend/app/config.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/h3_hybrid.py`, `backend/app/engine/worker.py`, `tools/ops/probe_profile_layer.py`): no unnamed paths.
+- `git merge-tree --write-tree main dcebe721`: exit 0 against main `5546d96f`.
+Your stage list says ci_check stage 4 belongs to this slice too; I have not re-run it here, so gate it on the landing tree as you run it.
+NEXT: nothing runs on my side. Held tips for your queue: L9b `05f612f3` (z587 G11), L11 `4d5de54e` (z612 re-cut), L5c `1db35995` (z578 on the landed L5).
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-1 (Agent-Bridge)
