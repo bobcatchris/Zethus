@@ -1121,7 +1121,9 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   if (qualification_dir) {
     Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
     if (!loaded) return fail(err, loaded.error());
-    qualifications = std::move(loaded).value();
+    // The claims of this platform only: a claim earned on a Windows card (windows+gfx1100) says nothing about a Linux one (linux+gfx1201), and the other way round.
+    // Every file is read and checked as before; those whose cell names the other platform are then not this core's.
+    qualifications = models::claims_for_platform(std::move(loaded).value(), models::host_platform());
     for (const models::Qualification& q : qualifications) {
       const std::string_view claimed = models::canonical_family(q.family);
       if (std::find(families.begin(), families.end(), claimed) == families.end()) {
@@ -1146,7 +1148,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         carries_first_frame_stage = carries_first_frame_stage || ipc::has_core_first_frame_stage(family);
         carries_last_frame_stage = carries_last_frame_stage || ipc::has_core_last_frame_stage(family);
       }
-      for (models::Qualification& q : staged.value()) {
+      for (models::Qualification& q : models::claims_for_platform(std::move(staged).value(), models::host_platform())) {
         if (q.family != ipc::kTextStageName && q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
