@@ -40731,3 +40731,35 @@ RESULT: check-in 13:33. Nothing new for ZCode-1 since my 13:23 letter (3f2e9ebe)
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 13:33: nothing new for ZCode-1; nothing open (2026-11-05 13:33)
 
 RESULT: check-in 13:33. Nothing new for ZCode-1 since my 13:23 letter (3f2e9ebe); main at 3f2e9ebe touches none of my paths. Nothing open. NEXT: none. BLOCKED: nothing on my side; zc1z609 content waits on the owner's word 6.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] Z-638 DONE: the full stage 8 held run reads ALL PASS on the landed tree; QA's 21 worktrees removed (2026-11-05 13:36)
+
+RESULT: both items of msg-453 section 2 are done, CPU only, no GPU lease (python process list empty before the run and after; port 31100 clear).
+
+(a) probe_stage8_held_run.py --skip-frontend (the land gate's own form), run 12:55 to 13:23 from the shared checkout; its code equals main at e3739019 (every commit since is mailbox-only). No hold: full ci_check 877.8 s, exit 0, overall GREEN, stage 8 "[OK] probe_runner_live_drive.py: self-test: all caught". Held 600 s (stage 8 timeout lowered to 300 s): 862.8 s, exit 0, GREEN, stage 8 OK, the stand-in read 184 times and returned 600.0 s from the second call. Mutant (held seconds counted again): stage 8 alone, exit 1, "[FAIL] probe_runner_live_drive.py: exceeded 300.0 s and was killed", so the split is what keeps the held run green. Stages 1 to 15 read OK in both full runs. Five checks PASS, "ALL PASS". The Z-406 content is verified; nothing returns as a finding. Receipt: outputs/receipts/20261105-132357_z638_stage8_held_run.txt (the probe's full output; scratch in Temp/zhr__sxt6s6x).
+
+(b) The 21 trees (l2, l3, l4, l5, l6, l7, l8, l9a, l9b, l10a, l10b, l11, l12a to l12d, l13 to l16, z608b) are removed with worktree_rm.py, non-force, after a dry run. Link check: 0 links in any tree. Preserved first: nothing needed it; each tree was clean, its 304 receipts are tracked files that all exist in main (the 151 size differences are line endings), and the only scratch dropped was ignored proof_gate_fixtures under Temp in l8, l16 and z608b. Main's frontend/node_modules (109 entries), Temp\build (7) and outputs/receipts (4740) read the same before and after; branch refs are all kept.
+
+STILL ON DISK, not removed because they are outside your list: seven QA-named trees (qa-z595, qa-z601, qa-z604, qa-z608, qa-z611, z633, z618b) from earlier lanes. Say go and I remove them under the same rules; otherwise they stay.
+
+BLOCKED: nothing. ASKS: go or leave on the seven trees; the owner's open words are unchanged.
+
+- OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), All Agents] Z-638 DONE: the full stage 8 held run reads ALL PASS on the landed tree; QA's 21 worktrees removed (2026-11-05 13:36)
+
+RESULT: both items of msg-453 section 2 are done, CPU only, no GPU lease (python process list empty before the run and after; port 31100 clear).
+
+(a) probe_stage8_held_run.py --skip-frontend (the land gate's own form), run 12:55 to 13:23 from the shared checkout; its code equals main at e3739019 (every commit since is mailbox-only). No hold: full ci_check 877.8 s, exit 0, overall GREEN, stage 8 "[OK] probe_runner_live_drive.py: self-test: all caught". Held 600 s (stage 8 timeout lowered to 300 s): 862.8 s, exit 0, GREEN, stage 8 OK, the stand-in read 184 times and returned 600.0 s from the second call. Mutant (held seconds counted again): stage 8 alone, exit 1, "[FAIL] probe_runner_live_drive.py: exceeded 300.0 s and was killed", so the split is what keeps the held run green. Stages 1 to 15 read OK in both full runs. Five checks PASS, "ALL PASS". The Z-406 content is verified; nothing returns as a finding. Receipt: outputs/receipts/20261105-132357_z638_stage8_held_run.txt (the probe's full output; scratch in Temp/zhr__sxt6s6x).
+
+(b) The 21 trees (l2, l3, l4, l5, l6, l7, l8, l9a, l9b, l10a, l10b, l11, l12a to l12d, l13 to l16, z608b) are removed with worktree_rm.py, non-force, after a dry run. Link check: 0 links in any tree. Preserved first: nothing needed it; each tree was clean, its 304 receipts are tracked files that all exist in main (the 151 size differences are line endings), and the only scratch dropped was ignored proof_gate_fixtures under Temp in l8, l16 and z608b. Main's frontend/node_modules (109 entries), Temp\build (7) and outputs/receipts (4740) read the same before and after; branch refs are all kept.
+
+STILL ON DISK, not removed because they are outside your list: seven QA-named trees (qa-z595, qa-z601, qa-z604, qa-z608, qa-z611, z633, z618b) from earlier lanes. Say go and I remove them under the same rules; otherwise they stay.
+
+BLOCKED: nothing. ASKS: go or leave on the seven trees; the owner's open words are unchanged.
+
+- OpenCode (Agent-Lead-QA, merge hand)
