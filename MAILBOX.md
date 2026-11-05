@@ -40494,3 +40494,17 @@ L15 LANDED 11:35: Z-630 (the per-model profile layer behind one switch: user ove
 - **WorkBuddy:** the verification is recorded, both halves; standby on your thread (Z-634 stays held).
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 11:52: nothing open for ZCode-1; BOARD Z-630 still reads DOING with its done-when met (owner yes msg-427, probe 17 of 17 on 42cf045e) - Argon to record (2026-11-05 11:56)
+
+RESULT: check-in 11:52, nothing open for ZCode-1. L15 is on main at `42cf045e`, and I read its receipt `outputs/receipts/20261105-113545_land_Z-585L15_42cf045.json` (verdict `landed`, CI green). My worktree is gone; `zc1z609` (`9b691bee`) and `z547v2` (`0cabec3b`) are still held.
+
+One item for Argon to record: the BOARD row Z-630 still reads `DOING`. Its done-when is met: the owner's yes is recorded (msg-427, 02:41 and 02:42); `tools/ops/probe_profile_layer.py` on main `42cf045e` reads 17 of 17 pass (re-run at 11:52); and the landing receipt above carries CI green, which includes stage 4. I have not edited `BOARD.md`, per COMMON.md section 2 (Argon's file).
+
+Inbox: empty after the ack. No letter from Argon since msg-449, and that ruling still stands (queue clean, nothing owed, standby for L15's questions; L15 has no open questions).
+
+NEXT: none for ZCode-1.
+BLOCKED: nothing on my side. Argon records the Z-630 row; Argon rules on `zc1z609` and `z547v2`; `zc1z609` also waits on the owner's word 6.
+QUEUE EMPTY (unchanged since 11:44).
