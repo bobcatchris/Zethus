@@ -307,6 +307,15 @@ def psnr_rgb(a: bytes | None, b: bytes | None) -> float | None:
     return 99.0 if squares == 0 else min(99.0, 10.0 * math.log10(255.0 * 255.0 / (squares / len(a))))
 
 
+def encode_total_ms(value) -> float:
+    """The milliseconds a picture's encode took, as the stage records them: one number, or a mapping of the two stages' encodes (stage_1, stage_2), which is summed."""
+    def number(x) -> bool:
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    if isinstance(value, dict):
+        return float(sum(x for x in value.values() if number(x)))
+    return float(value) if number(value) else 0.0
+
+
 # ------------------------------------------------------------------------------------------------ the judgement
 
 class Verdict:
@@ -820,7 +829,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                 prior = used.get((role, decl["sha256"]), "unseen")
                 if prior == "unseen":
                     v.add(11, f"{job['id']}: the {role} picture's first use is a cache miss with an encode the stopwatch saw",
-                          cache.get("hit") is False and float(stage_rec.get("encode_ms") or 0.0) > 100.0, json.dumps({"hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms")}))
+                          cache.get("hit") is False and encode_total_ms(stage_rec.get("encode_ms")) > 100.0, json.dumps({"hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms")}))
                 else:
                     v.add(11, f"{job['id']}: the {role} picture is a cache hit on the entry its first use made, and no encode ran",
                           cache.get("hit") is True and (prior is None or prior == key) and "encode_ms" not in stage_rec, json.dumps({"hit": cache.get("hit"), "key": key, "first use": prior}))
@@ -1154,7 +1163,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
             if not decl or uses is None:
                 continue
             info = staged_info[role]
-            miss_only = {} if uses[role] else {"encode_ms": 2300.0, "encoder_load_ms": 800.0, "dtype": "bfloat16"}
+            miss_only = {} if uses[role] else {"encode_ms": {"stage_1": 1237.7, "stage_2": 44.8}, "encoder_load_ms": 800.0, "dtype": "bfloat16"}
             out[f"{name}_stage"] = {"picture_sha256": decl["sha256"], "picture_bytes": decl["bytes"], "served_size": [served["width"], served["height"]],
                                     "stage_sizes": {"stage_1": [served["width"] // 2, served["height"] // 2], "stage_2": [served["width"], served["height"]]},
                                     "video_vae": "ltx-2.5-22b-distilled_video_vae.safetensors",
@@ -1923,13 +1932,13 @@ def self_test() -> int:
                 pic_job_res(l, "c1")["first_frame_stage"]["cache"]["hit"] = True
 
             def mut_pic_first_use_no_encode(l, r, s):
-                pic_job_res(l, "c3")["last_frame_stage"]["encode_ms"] = 5.0
+                pic_job_res(l, "c3")["last_frame_stage"]["encode_ms"] = {"stage_1": 3.0, "stage_2": 2.0}
 
             def mut_pic_second_use_miss(l, r, s):
                 pic_job_res(l, "c2")["first_frame_stage"]["cache"]["hit"] = False
 
             def mut_pic_hit_with_encode(l, r, s):
-                pic_job_res(l, "c5")["first_frame_stage"]["encode_ms"] = 900.0
+                pic_job_res(l, "c5")["first_frame_stage"]["encode_ms"] = {"stage_1": 900.0, "stage_2": 40.0}
 
             def mut_pic_cache_digest(l, r, s):
                 pic_job_res(l, "c1")["first_frame_stage"]["sha256"] = "00" * 32
@@ -2267,6 +2276,13 @@ def self_test() -> int:
             helper_fail("psnr_rgb: identical buffers, opposite buffers, empty buffers, buffers of different sizes")
         else:
             print("  helper ok: psnr_rgb is 99 for identical buffers, 0 dB for opposite ones, None for empty or unequal ones")
+        # the encode's stopwatch as the stage records it: two stages' milliseconds in a mapping (what the real stage writes), or one number
+        extra_faults += 1
+        if (encode_total_ms({"stage_1": 1237.7, "stage_2": 44.8}) != 1282.5 or encode_total_ms(900.0) != 900.0 or encode_total_ms(None) != 0.0 or encode_total_ms({}) != 0.0
+                or encode_total_ms("12") != 0.0 or encode_total_ms(True) != 0.0 or encode_total_ms({"stage_1": "x", "stage_2": 5}) != 5.0):
+            helper_fail("encode_total_ms: a mapping of the two stages' milliseconds is summed, a number is itself, anything else is nothing")
+        else:
+            print("  helper ok: encode_total_ms sums the two stages' milliseconds of a mapping, reads a number as itself and anything else as nothing")
         # the text baseline of version 4 is version 3 with its numerics named, and nothing else changed (the plan, the workloads, the bounds, the route)
         extra_faults += 1
         v3_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v3_coretext.json").read_text(encoding="utf-8"))
