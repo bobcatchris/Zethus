@@ -708,6 +708,20 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The distilled LTX 2.5 route end to end on the AMD card: cuda_ltx25_distilled_run_test's source, built a second time for the HIP plugin (it defines
+  # the plugin's name, the label and the suite). The real int8 checkpoints, synthetic staged text unless ZETHUS_TEST_LTX_TEXT / _GEMMA_IDS name a real
+  # prompt's, the transformer streamed block by block through the copy stream; a bring-up run and the determinism gate (a second run gives byte-identical
+  # latents), not a quality claim. The size is ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES; skipped without the checkpoints under ZETHUS_CKPTS_DIR.
+  zethus_add_test(hip_ltx25_distilled_run_test
+      SOURCES core/cuda_ltx25_distilled_run_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+  target_compile_definitions(hip_ltx25_distilled_run_test PRIVATE ZETHUS_RUN_BACKEND="hip" ZETHUS_RUN_LABEL="HIP" ZETHUS_RUN_SUITE=hip_ltx25_distilled)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)

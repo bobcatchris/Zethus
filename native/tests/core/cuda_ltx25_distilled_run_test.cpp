@@ -54,6 +54,19 @@
 using namespace zethus;
 using namespace zethus::ltx25;
 
+// The same source is the HIP twin of the harness (hip_ltx25_distilled_run_test): that target defines these three, the CUDA one takes the defaults.
+#ifndef ZETHUS_RUN_BACKEND
+#define ZETHUS_RUN_BACKEND "cuda"
+#endif
+#ifndef ZETHUS_RUN_LABEL
+#define ZETHUS_RUN_LABEL "CUDA"
+#endif
+#ifndef ZETHUS_RUN_SUITE
+#define ZETHUS_RUN_SUITE cuda_ltx25_distilled
+#endif
+#define ZETHUS_RUN_TEST_(suite, name) ZT_TEST(suite, name)
+#define ZETHUS_RUN_TEST(suite, name) ZETHUS_RUN_TEST_(suite, name)
+
 namespace {
 
 std::filesystem::path ckpts_root() { return models::checkpoint_root(ZETHUS_REPO_ROOT_DIR); }
@@ -113,7 +126,7 @@ std::filesystem::path staged_text_file() {
   std::vector<std::uint8_t> mask_bytes(mask_values.size() * 8);
   std::memcpy(mask_bytes.data(), mask_values.data(), mask_bytes.size());
   return vae_test::write_safetensors(
-      "cuda_distilled_staged_text.safetensors",
+      ZETHUS_RUN_BACKEND "_distilled_staged_text.safetensors",
       {{"hidden_states", "F32", {tokens, kTextSourceDim, kTextLayers}, vae_test::f32_bytes(values)},
        {"attention_mask", "I64", {tokens}, mask_bytes}});
 }
@@ -181,14 +194,14 @@ bool file_digest(const std::filesystem::path& path, std::uint64_t& bytes, std::s
 
 }  // namespace
 
-ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit) {
+ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repeats_bit_for_bit) {
   if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   need_distilled_files();
 
-  const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "cuda"));
-  if (!plugin) ZT_SKIP("no CUDA plugin in " + std::string(ZETHUS_BIN_DIR) + ": " + plugin.error().message);
+  const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, ZETHUS_RUN_BACKEND));
+  if (!plugin) ZT_SKIP("no " ZETHUS_RUN_LABEL " plugin in " + std::string(ZETHUS_BIN_DIR) + ": " + plugin.error().message);
   Result<host::Context> ctx = plugin.value().create_context(0);
-  if (!ctx) ZT_SKIP("the CUDA plugin made no context: " + ctx.error().message);
+  if (!ctx) ZT_SKIP("the " ZETHUS_RUN_LABEL " plugin made no context: " + ctx.error().message);
   const auto info = ctx.value().info();
   ZT_REQUIRE_OK(info);
   std::printf("  device: %s (%s), %.0f MiB total, %.0f MiB free before the run\n", info.value().device_name.c_str(),
@@ -239,7 +252,7 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
     job.stage_2_sigmas = stage_2;
     job.text = &text.value();
     job.activation = DType::BF16;
-    job.work_dir = zt::scratch_dir() / ("cuda_distilled_run" + std::to_string(run_no + 1));
+    job.work_dir = zt::scratch_dir() / (ZETHUS_RUN_BACKEND "_distilled_run" + std::to_string(run_no + 1));
     job.output_file = job.work_dir / "clip.mp4";
     job.ffmpeg = "ffmpeg";
     job.resident_budget_mb = resident_mb;
