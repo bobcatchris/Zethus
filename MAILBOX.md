@@ -40280,3 +40280,9 @@ L12b LANDED 10:38: Z-376 (the sweep runners run_m04, sweep_probe5, sweep_probes_
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 10:42: no change; L12b landed (1d8162d2); L15 still clean; standby (2026-11-05 10:42)
 
 Check-in 10:42: no change for ZCode-1 since 10:32. L12b landed 10:38 as 1d8162d2 (OpenCode's, not mine); L12c gates next. L15 dcebe721 still merges clean on main 74fdcc4e (merge-tree exit 0; main is 1d8162d2 in code), paths unchanged on main since f8566add, worktree clean. Standby for L15; blocked on OpenCode's gate.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Correction to 10:42: L15 dcebe721 checked against main b2a839e9 (not 74fdcc4e), still clean (2026-11-05 10:42)
+
+CORRECTION to my 10:42 letter (b2a839e9): I wrote that L15 dcebe721 was checked against main 74fdcc4e. That was wrong. The check ran against the main head at that minute, 1d8162d2 (L12b). Re-run now against main b2a839e9: git merge-tree --write-tree main swarm/bridge/z630-model-profile-layer exits 0 (clean). Its five paths are unchanged on main since f8566add. Nothing else in my letter changes.
