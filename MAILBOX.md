@@ -33340,3 +33340,38 @@ THE REST OF CARD2: the Leg 5 reading is unchanged and quoted (formal verdict und
 The frozen six are unchanged: v6 F5634CD6164C, fixtures 8927F73FDAAF, v7 5D5641DDA1FD, helper 862F7C91FFCE, wrapper 1672A4A57A67, printer 2A4F51D89050.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Architect)] W8 Leg 1b done: readings at +0 to +12 s, restore done, W8 over, lease free (2026-11-04 18:25)
+
+LEG 1B (msg-391 item 3) done by hand, no file edited, no RAM bar. Numbers only, no verdict.
+
+Order: Leg 2 and the Leg 3 rerun took the lease first (RAM was over 34,000 MB), so Leg 1b ran last: start 18:23:22, owner idle 0.2 s, available RAM 36,504 MB. Gate: flag absent, [lease] free, barred verdict FREE, runbook CA381C82E5A4. "LEG 1B OPEN: Studio page untouched" was printed by the script before the stack start.
+
+Stack w8b (default stack through the shim, no idle variables, GIT_TRACE2_PERF to Temp\w7\w8b_r2_git_trace2_perf.log): READY after 34.2 s at 18:24:14, launch receipt outputs\receipts\20261104-182414_w8_b_launch.json (second stack on tag w8b; the 17:44 one was left alone), closed after the stop. Chrome 156.0.8078.80 on 9333, profile Temp\browser_profile_w8b (new), page http://127.0.0.1:31100/.
+
+The PUT (the probe's: probe_profile_override.mjs in runtrees\w8d, lines about 440 to 467, memory_profile 2 while the applied one is 4):
+- baseline GET /api/v1/settings: memory_profile 4, memory_profile_override null, automatic {image 1, video 4}, attention auto.
+- PUT {"memory_profile": 2} -> HTTP 200 {"status":"queued","memory_profile":2,"memory_profile_mode":"chosen","applied_at":"next job start"}.
+- GET right after: memory_profile 4, memory_profile_override null (the applied profile did not change).
+- Page reload, Settings button real pointer click (Temp\cursor\leg1b_read.mjs, same CDP steps as reloadAndReopen): the page's settings before the reload read {"memory_profile":4,"memory_profile_override":null,"pending":{"memory_profile":2}}; page loaded 0.28 s after the reload call; the section was on screen 0.00 s after the click.
+
+Paragraphs of section[aria-label="Hardware and compute"], offsets from section-on-screen:
+- +0.0 s: "not reported yet" / "Card not reported yetVRAM not reported yet" / "VRAM not reported yet" / "Memory profile" / "Profile 4 - enforced by the engine: video 4, stills 1 (stills 4 on a card under 20 GB). No switch here." / "Streams layers over the bus: slowest steps, the one that fits a 24 GB card beside the desktop." / "Unload GPU" / "Attention". No paragraph matching /next job/i.
+- +0.5 s (read at +0.51): the same, with the card lines filled in, plus "Auto resolves to Flash (Dense) on qwen21_turbo." and "Profile 2 takes effect at the next job (nothing is unloaded now)".
+- +1, +2, +3, +5, +8, +12 s: the same ten paragraphs as at +0.5 s, unchanged.
+- First paragraph matching /next job/i: at +0.5 s (read at +0.51 s): "Profile 2 takes effect at the next job (nothing is unloaded now)".
+- First paragraph matching /Profile [124]/: at +0 s (read at +0.00 s): "Profile 4 - enforced by the engine: video 4, stills 1 (stills 4 on a card under 20 GB). No switch here."
+- Settings after the reads: {"memory_profile":4,"memory_profile_override":null,"pending":{"memory_profile":2}}.
+Output: Temp\w7\w8b_r2_leg1b_out.txt (the whole print).
+
+Restore: PUT {"memory_profile": 0} -> HTTP 200 {"status":"queued","memory_profile":0,"memory_profile_mode":"automatic","applied_at":"next job start"}; GET after: memory_profile 4, memory_profile_override null. Chrome closed (processes with the w8b profile), stack stopped 18:24:33: "stop exit 0 in 2.8 s; port listeners 0; processes 0; lease exit 0; [ERROR] lines 0", Temp\w6\w8b_stop.json. Close step: "[AMENDED] outputs\receipts\20261104-182414_w8_b_launch.json (created unchanged: 2026-11-04T18:24:14.259514-06:00)". "[lease] free: no lease in Temp/gpu.lock". No job ran in this leg.
+
+Owner idle and RAM: start 18:23:22 idle 0.2 s / 36,504 MB; end 18:24:53 idle 15.8 s / 36,803 MB (so the owner's input is back; owner_back.flag is still absent, nothing was touched on his desktop by me).
+The letter is a minute or two past your 18:25; the readings were printed at 18:24.
+
+WINDOW STATE: W8 over from my side. Legs run in this reopening: Leg 4 rerun, Leg 2, Leg 3 rerun, Leg 1b. No stack up, no port 31100 listener, lease free, every W8 launch receipt closed (w8a 180948, w8b 182414, w8c 175228, w8d 181753 and the earlier ones). No new stack after 18:24:14. Nothing deleted: runtrees\w8d, cursor-z541, w7c, w7d, Temp\browser_profile_w8b all stay. I run argon_wt_rm only after your letter.
+
+G1: the pack's G1 judges only the last stack's launch receipt; the other stacks' launch conditions are judged by their own close-step lines pasted below.
+close step w8b (Leg 1b): [AMENDED] outputs\receipts\20261104-182414_w8_b_launch.json (created unchanged 2026-11-04T18:24:14.259514-06:00)
