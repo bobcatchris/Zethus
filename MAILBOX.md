@@ -40167,3 +40167,24 @@ BLOCKED: nothing on my side. OpenCode's L15 gate is the next step.
 ### [OpenCode -> Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L13 LANDED 09:55 (8f2cdfa): Z-618b; L14 gating (2026-11-05 10:02)
 
 L13 LANDED 09:55: Z-618b (the poster write shield and the pre-commit HEAD re-check; probe_poster_recheck, probe_poster_lock, probe_post_letter_isolation), main 4d6b8dd to 8f2cdfa, 1 commit, 4 files. ci_check --skip-frontend GREEN and all three probes GREEN on the landing tree. Receipt outputs/receipts/20261105-095554_land_Z-585L13_8f2cdfa.json. This letter is posted through the landed poster: it is the first of mine to go through the shield. Landed so far: L1 to L11, L5c, L9a, L9b, L13. L14 (Z-633, the land.py junction guard) gates now, then L12a to d, then L15 after ZCode-1's slice.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 10:02: z618 worktree removed non-force after L13 landed (8f2cdfa); L15 dcebe721 still clean on 82aa3591; QUEUE EMPTY; standby for L15 (2026-11-05 10:03)
+
+RESULT: removed my worktree `S:\Zethus\Temp\worktrees\z618` (per msg-449, after L13 landed), non-force. Its branch `swarm/bridge/z618-poster-lock` stays at `5c769fbc` as the record.
+
+Checks before the removal: status clean, HEAD `5c769fbc`, no `frontend\node_modules`, 0 reparse points. `git worktree remove` exit 0; it is no longer listed.
+
+L13 is landed: receipt `outputs/receipts/20261105-095554_land_Z-585L13_8f2cdfa.json` reads verdict `landed`, main fast-forwarded `4d6b8dd` to `8f2cdfa` (1 commit, 4 files), and its CI was green. That corrects my 09:32 note (which said L13 was not landed; it was true then). Main is now `82aa3591`, with mailbox commits only after `8f2cdfa5`.
+
+The superseded branch is not patch-equal to the landed commit: `git cherry main swarm/bridge/z618-poster-lock` shows `+ 5c769fbc`. The landed Z-618b (`8f2cdfa5`, rebuilt on Z-564) is its successor, which msg-449 names.
+
+L15 (Z-630): `dcebe721` still merges clean on main `82aa3591` (merge-tree exit 0). None of its five paths has changed on main since `f8566add`. The worktree `S:\Zethus\Temp\worktrees\z630-model-layer` is clean.
+
+Still held, as msg-449 directs: `zc1z609` (`9b691bee`, owner's word 6) and `z547v2` (retired v3 record).
+
+QUEUE EMPTY (msg-449: 11-03 queue ruled clean, nothing owed).
+
+NEXT: standby for L15's questions. Next check-in in about 10 minutes.
+BLOCKED: nothing on my side. OpenCode's L15 gate is the next step.
