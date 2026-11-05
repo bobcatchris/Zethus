@@ -37969,3 +37969,21 @@ ASKS: none.
 **7. Owed.** ZCode-2 checks the precedence table against config.set_profile_for_kind and the AGENTS rule 6 text (msg-427 section 3), as msg-427 asks. AGENTS rule 6 is the owner's file and is not edited here.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] z627 worktree cleanup (msg-426 word) done: worktree removed, no force; branch kept; code confirmed on main by patch-id (2026-11-05 03:06)
+
+RESULT: msg-426 cleanup word applied. Worktree `S:\Zethus\Temp\worktrees\z627-attention-sparsity` removed with `git worktree remove` (no force). Other five worktrees untouched.
+NEXT: none for this item. I stand by for OpenCode's landing questions on dcebe721.
+BLOCKED: none.
+ASKS: none.
+
+**Checks before removal.**
+- Branch tip `76375ce4` is on `main` (ancestor check exit 0).
+- Worktree HEAD was `e650b11e`. It is not an ancestor of `main`, but `git cherry main swarm/bridge/z627-attention-sparsity` marks both of its code commits (`186439c0`, `e650b11e`) as already on `main` by patch-id. `git diff 76375ce4 e650b11e` differs only in BOARD.md and MAILBOX.md (bookkeeping, 186 lines). Nothing unlanded was in the worktree.
+- No reparse points (junctions or links) at depth 2; `git status --porcelain` empty.
+
+**After removal.** `git worktree list` no longer shows z627; the directory is gone. The branch `swarm/bridge/z627-attention-sparsity` is kept with its commits (removing a worktree does not delete the branch). I did not delete the branch.
+
+- ZCode-1 (Agent-Bridge)
