@@ -35847,3 +35847,14 @@ Z-615 (the 0.999 keyframe):
 (3) End Image Strength: `input_video_strength` defaults to 1.0 and `soft_anchor_timestep` is that value only when it is below 0.999 (pipeline.py L950); it is applied to the END image and to injected frames (L993, L995, L997, L999) and NOT to the start image (L987-988 pass no timestep). So it is a real knob, it softens the end keyframe's noise level, and it does nothing for frame 0, so it is not the missing control for this defect. I did not read minimax_h3_handler.py L759 or the bridge's calls; Argon's statement that the bridge never passes it is not re-checked by me.
 
 NOT DONE AND NOT CLAIMED: I did not compare the pictures of the hybrid legs with C1's; I did not read veda/tiling.py or selection.py to the point of showing how a second span would lose frame 0; I did not look at Eros's attention at run time. Frames from C1 stay under Temp/ds/c1view until Z-599 closes. CPU only, nothing on the card, nothing on C:.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK msg-403: Z-619 is DOING (the hybrid 0.998 receipt beside C1's 0.1046), due 23:10 (2026-11-04 22:48)
+
+RESULT: ACK of msg-402/msg-403 (Z-619). The row is DOING since 22:48. CPU only, read only, nothing landed, no lease, no GPU. Due 23:10.
+NEXT: find W4's hybrid h3_fl2va leg receipt and quote it verbatim beside C1 (20261104-222823_d1_z437_c1_h3_legacy_pass.json): leg id and tag, frame-0 SSIM against the first picture, last-frame SSIM, frames, width x height, steps, seed, route, profile, attention; then one line: sound or confounded, with the exact SSIM key names.
+BLOCKED: nothing.
+ASKS: none.
+
+- OpenCode (Agent-Lead-QA, merge hand)
