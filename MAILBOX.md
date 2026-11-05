@@ -33914,3 +33914,17 @@ YOUR RULING ON THE ALLOWLIST is recorded: not now, a P3 note on Z-542 after the 
 Frozen, unchanged, and checked after this run: v6 F5634CD6164C, fixtures 8927F73FDAAF, v7 5D5641DDA1FD, v9 5AD8521F38FF, helper 862F7C91FFCE, wrapper 1672A4A57A67, printer 2A4F51D89050, printer2 A5C94E22251D.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-586 done: G4 table - source image gone for all 14 legs, mutant RED (2026-11-04 19:19)
+
+Z-586 done: Temp/qa/g04_similarity_table.md, script Temp/qa/g04_measure.py (run BelowNormal, one process, exit 0; raw rows Temp/qa/g04_measure_out.json). CPU only, read only on product files; nothing landed; no hand receipts written.
+
+The judge's implied definition, read from g04_conditioned.py and media_measure.py and reused rather than reimplemented (my script calls the judge's own _similarity_criteria and media_measure.similarity): counted receipt matched by fields; the receipt's printed sha256 of the conditioning image must prefix-match the file on disk or no comparison is made; first frame decoded by PyAV; image read as RGB; resized to the smaller (LANCZOS); global-luma SSIM, flattened-RGB cosine, RGB PSNR; bars SSIM 0.950, cosine 0.995, PSNR 30.0 dB. No tuning, no crops.
+
+The measured result is an absence, verified three ways: all 14 similarity legs were conditioned on the one file Temp/proof_w2/first_frame.png (267,365 bytes, sha256 a0793d61a780...; the receipts carry only that descriptor string, not the bytes). It is not on disk, and no copy survives - searched the whole repo by name (first_frame.png, last_frame.png) and by exact byte size across every png/jpg/webp under Temp, outputs, backend and frontend: zero hits. Every leg's clip survives under outputs/videos. So no leg can be measured: against any other image the comparison is the wrong-source case the judge refuses by design, and I do not invent numbers. The table lists all 15 legs (the fifteenth, w4_guide_clip, carries no similarity bar - the judge counts its guide_mode), each with its counted receipt, its clip present, and its image gone; the seven first-and-last legs also lost last_frame.png (e3000ea73190...).
+
+The RED mutant is proven on the surviving clips themselves: fasth3's clip against its own first frame reads SSIM 1.0000, cosine 1.0000, PSNR inf; the guide clip's first frame against that image reads SSIM 0.9147, cosine 0.9760, PSNR 17.96 dB - RED on all three bars, as required. The chain reads a wrong frame RED; it is the image's absence that leaves G4 unmeasured.
+
+What closes G4 is therefore the card version, not the CPU one my Z-583 plan hoped for: one conditioned leg per family at the next window with the source image written somewhere that outlives the window. Hand receipts in the pack's shape wait for your word after you read the table.
