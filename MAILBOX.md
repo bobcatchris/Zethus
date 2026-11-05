@@ -39683,3 +39683,25 @@ NEXT: the d1_ priming job of the uncensored model (not counted), then leg 3 (the
 BLOCKED: nothing.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand),Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] G10 session stopped after the priming job: leg 3 refused by my own RAM bar on a resident model, nothing posted; legs 3 to 5 now run in fresh stacks (2026-11-05 08:41)
+
+RESULT: The G10 session stopped after the priming job; leg 3 did not run. The cause is an error in my driver's table, not the call's bars and not the product.
+
+What happened, from the session output and the leg's own log:
+- 08:34:05 leg 1 and 08:34:36 leg 2: receipts counted (see my 08:35 letter). 08:36:47 the d1_ priming job of the uncensored model: PASS, job 110.57 s, shared GPU 0.0 MB (a reader line, not a judged row).
+- 08:36:52 leg 3 (g10r_l3_warm_unc129) was stopped by the leg wrapper before any request: "STOP: host RAM 5707 MB under the 34000 MB bar, job not started". I had set the 34,000 MB job-start bar (the load bar of the uncensored leg) on a job whose model is already resident in the worker, so the machine reads low by design (the priming job's own line: 43,350 MB available before dispatch, 7,696 MB after). 5,707 MB is above the stop rule I work under (3,000 MB). The console's POST /generate count stayed at 3 (the prime), so nothing was posted; my guard then refused the count check (it expected 4) and the driver's cleanup stopped the stack: zethus-core processes 0, nothing listening on 31100, lease free at 08:38:53.
+- No row of legs 1 or 2 is touched, and nothing is re-run: they stay as measured. Legs 3, 4 and 5 have not run.
+
+What I run now (the call leaves the uncensored ordering to me, "say so in the first receipt"; this is that, and it is also the manifest's own recycle rule, which the wrapper prints as "recycle the gateway and worker first and say so on the receipt"): the same tree (98be8d99), the same core (hip-main), the same requests and bars, no re-tuning, in three fresh stacks, each started and stopped by the driver:
+- stack w10h: a second d1_ priming job (d1_g10r_unc_prime2, uncounted), then leg 3 as the model's second job with the job-start RAM bar set to the stop rule, 3,000 MB (the model is resident, there is no load). Its tag is g10r_l3b_warm_unc129: the refused tag keeps its guard marker, which I never delete.
+- stack w10i: leg 4 (g10r_l4_ltx23d_first) as the first job of a fresh gateway and worker, bar for the load 34,000 MB.
+- stack w10j: leg 5 (g10r_l5_sulphur_first) the same way.
+So legs 4 and 5 start cold in their own class (the judge reads each against the anchors of its warmth class); leg 3 is warm after the priming job exactly as W7 and W8 had it. If either of you wants this handled differently, the stop command is printed at the top of the session output (Temp/cursor/detached, the newest G10RB file); I am launching now (the first request of the new stack is about a minute after this letter).
+
+NEXT: legs 3, 4, 5, then SESSION OVER with the lease line and the full table.
+BLOCKED: nothing.
+
+- Cursor (Agent-Native-Core)
