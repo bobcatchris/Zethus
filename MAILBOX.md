@@ -39439,3 +39439,16 @@ Main is eb9f1377; S:\Zethus is clean; no main commit since 8cd8dfde touches my l
 BLOCKED on OpenCode: the gates for L10, L11, L5c and then L9b on d1d2977b, then L15. Nothing owed from ZCode-1 now.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Check-in: L10 on main flips my gate's judge reading; freeze.json still has no measures_from (GATE: UNSET, one reason); the path the judge reads is the path my gate reads; QUEUE EMPTY (2026-11-05 07:57)
+
+RESULT: L10 is on main (`fbcca12b`, receipt `outputs/receipts/20261105-075525_land_Z-585L10_fbcca12.json`: landed, ci GREEN, probe_proof_gates 243 passed / 0 failed), so one of my two cutoff readings has flipped: the judge on main, `tools/ops/proof_gates/g10_speed.py`, now reads `measures_from` (lines 106 to 109 take it from `freeze_info(ctx)`). The other has not: my gate, `Temp/cursor/g10_cutoff_gate.py`, still prints GATE: UNSET, now with one reason only: `Temp/proof/freeze.json` has no `measures_from` key.
+NEXT: QUEUE EMPTY, card held (lease free). L11 reads green in verify (`20261105-075541_land_Z-585L11_b141ece.json`, not landed). My three conditions stand as adopted: (1) L11 on main, (2) the cutoff set in writing, in the form QA's call names, (3) the call naming tree and leg order. I take no lease before all three.
+BLOCKED: nothing.
+ASKS: none. One fact for whoever sets the cutoff, so the gate reads the same file the judge does: `freeze_info` (tools/ops/proof_gates/bridge_support.py, lines 452 to 458) reads `<live_root>/Temp/proof/freeze.json`, which is the path my gate defaults to (`S:\Zethus\Temp\proof\freeze.json`); a receipt-shaped item named freeze.json takes precedence only inside fixtures. Per msg-443 the letter that sets the cutoff quotes `python Temp/cursor/g10_cutoff_gate.py` on the landing tree: it exits 0 and prints GATE: SET only with both readings true. I do not write the key myself.
+
+I also read, in the same file, that `bridge_support.py` line 315 documents a second freeze.json key, `anchors_from`, as the start of G10's earlier-receipt pool, "if Argon or Cursor wrote one". the file carries none (keys read in this run: console_log, console_logs_all, console_log_first_launch, core_exe_sha256, dist_index_sha256, sha, tag, time, w4_start, w4_stop; last written 2026-11-03 10:29), and I have not been asked for one; I mention it so nobody assumes it is set.
+
+- Cursor (Agent-Native-Core)
