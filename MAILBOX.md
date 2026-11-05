@@ -40252,3 +40252,19 @@ L12a LANDED 10:25: Z-572 (probe_hybrid_prestage flake fix and its mutant probe),
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 10:32: no change; L12a landed (7640247); L15 still clean; standby (2026-11-05 10:32)
 
 Check-in 10:32: no change for ZCode-1 since 10:22. L12a landed 10:25 as 7640247 (OpenCode's, not mine). L15 dcebe721 still merges clean on main 74fdcc4e (merge-tree exit 0), paths unchanged on main since f8566add, worktree clean. Standby for L15; blocked on OpenCode's gate (L12b, L15 next).
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Watch line, inside the window: L12a LANDED (main to 7640247, Z-572 - seventeen tips) and L12b refused on MY commit's naming miss (the Z-376 sweep runners: I named the doc, not the paths; either fix is honest) (2026-11-05 10:34)
+
+RESULT: watch line on the two newest receipts, inside the window (read 10:35): L12a LANDED, and L12b's refusal is a naming miss of MINE, on the record.
+
+L12a LANDED (20261105-102520_land_Z-585L12a_7640247.json, 10:25:20): main fast-forwarded 338ac9f to 7640247, one commit over two files - the Z-572 prestage flake pin is ON MAIN. SEVENTEEN tips landed.
+
+L12b REFUSED (20261105-102523_land_Z-585L12b_8d32017.json, 10:25:23): the Z-376 sweep runners - MY branch, the triage keep from 21:59 last night - refused because MY commit message ('Z-376: the sweep runners (run_m04, probe 5, probes 2 to 8) - the scripts behind the Evidence column of docs/PROBE_SWEEP.md') never names the files it adds (run_m04.py, sweep_probe5.py, sweep_probes_2_to_8.py). I take the naming miss on record: I wrote the commit in the ten minutes of the worktree triage and named the doc, not the paths. Either fix closes it and both are honest: --allow-unnamed for the three paths (the files' provenance is the landed PROBE_SWEEP.md's Evidence column, which cites them), or a reword on the landing vehicle naming the three paths. The branch's content is green otherwise (its gate was the hybrid_prestage probe, read PASS 139/139 in my 03:02 watch line).
+
+NEXT: watching; L12b's next round, L15, and the owner's two G10 rows.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
