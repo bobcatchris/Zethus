@@ -310,7 +310,10 @@ What each change is, and what it costs somewhere else:
   8,887 MB against 8,932 MB, repeats byte-identical). The mock backend reports an architecture on request (`ZETHUS_MOCK_ARCHITECTURE`), so the CPU suite holds the choice: `ltx25_w8a8` (8 tests) has Auto on `sm_120`
   and `sm_90a` equal to W8A8 bit for bit, on `gfx1100`, `gfx1201` and the mock's own `host` equal to W8A16, the variable and the option winning over Auto, and the two quiet fallbacks; four mutants of the decision (Auto never
   W8A8, the quiet fallback for float32 lost, for a backend without the operations lost, the `sm` prefix loosened) each fail it. The real-weight golden tests keep judging the reference form
-  (`golden::kReferenceLinear` sets `ZETHUS_LTX_LINEAR=w8a16` unless the environment names a form), since their bars are the engine's W8A16 tensors'. Withdraw: `ZETHUS_LTX_LINEAR=w8a16` (no rebuild).
+  (`golden::kReferenceLinear` sets `ZETHUS_LTX_LINEAR=w8a16` unless the environment names a form), since their bars are the engine's W8A16 tensors'. The form a job ran in is in its result:
+  `ltx_layers` is the stages' own count of the linears they put on the device while the job ran, `int8_rows` (held as the checkpoint's rotated int8 rows, what W8A8 runs on) and `decoded` (to the
+  activations' type: every layer of a W8A16 stage, and the two per block that the checkpoint stores as floats whatever the stage does), and the direct-drive harness prints the same per run
+  ("stage layers: int8 rows N, decoded M"), so a receipt names its numerics by what the job did and not by what the environment said. Withdraw: `ZETHUS_LTX_LINEAR=w8a16` (no rebuild).
   **The receipts and claims of §1 describe the W8A16 numerics until the session of a build with this default is judged** (the references made again, the six jobs, then the claim and the route's reason updated: the
   fused attention's precedent below); that session is the next GPU window of the lane.
 - **Fused attention** (`df096229`). The stages' attention was a GEMM, a softmax and a second GEMM per piece of query rows, with a float32 score matrix in device memory;

@@ -1,6 +1,7 @@
 #include "ltx25_stage_ops.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -14,6 +15,12 @@
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25::detail {
+
+namespace {
+// The layers put on the device by upload_stage_layer, by the form they were held in (stage_layer_counts, the public reading of them). A record, never an input.
+std::atomic<std::uint64_t> g_stage_layers_int8_rows{0};
+std::atomic<std::uint64_t> g_stage_layers_decoded{0};
+}  // namespace
 
 #define ZB_TRY(stage, expr)                                                         \
   do {                                                                              \
@@ -1304,7 +1311,10 @@ Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool 
     Result<QuantizedLinear> rows = quantized();
     if (rows) {
       Result<LinearDevice> made = upload_int8_layer(what, rows.value(), want_out, want_in);
-      if (made) return made;
+      if (made) {
+        g_stage_layers_int8_rows.fetch_add(1, std::memory_order_relaxed);
+        return made;
+      }
       Error why = std::move(made).take_error();  // upload_int8_layer names the layer
       if (why.code != Errc::Unsupported) return why;
     } else if (rows.error().code != Errc::Unsupported) {
@@ -1319,7 +1329,9 @@ Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool 
     e.message = what + ": " + e.message;
     return e;
   }
-  return upload_encoded_layer(what, layer.value(), want_out, want_in);
+  Result<LinearDevice> held = upload_encoded_layer(what, layer.value(), want_out, want_in);
+  if (held) g_stage_layers_decoded.fetch_add(1, std::memory_order_relaxed);
+  return held;
 }
 
 Status StageOps::ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols) {
@@ -1910,5 +1922,12 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
 namespace zethus::ltx25 {
 
 bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture.starts_with("sm_"); }
+
+StageLayerCounts stage_layer_counts() noexcept {
+  StageLayerCounts counts;
+  counts.int8_rows = detail::g_stage_layers_int8_rows.load(std::memory_order_relaxed);
+  counts.decoded = detail::g_stage_layers_decoded.load(std::memory_order_relaxed);
+  return counts;
+}
 
 }  // namespace zethus::ltx25

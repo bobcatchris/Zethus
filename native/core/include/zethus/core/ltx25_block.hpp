@@ -60,6 +60,16 @@ namespace zethus::ltx25 {
 // type other than bfloat16, a backend without the int8 operations or GEMM) takes W8A16 quietly under Auto; only an explicit W8A8 is an error there.
 bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept;
 
+// The linears of the LTX stages that this process has put on the device so far, by the form they were first held in: as the checkpoint's own int8 rows (what W8A8 runs
+// on), or decoded to the activation type (W8A16, and any layer of a W8A8 stage whose source or backend could not take it as rows). The job engine reads the difference
+// across a job and says it in the job's result, so that a receipt names the form its clip was made in (and a W8A8 session can be told from a W8A16 one by what the
+// job did, not by what the environment says); the direct-drive harness prints the same. A count is a record, nothing reads it to decide anything.
+struct StageLayerCounts {
+  std::uint64_t int8_rows{0};
+  std::uint64_t decoded{0};
+};
+StageLayerCounts stage_layer_counts() noexcept;
+
 namespace detail {
 struct BlockAccess;  // the one way into a block's implementation, for the code that composes blocks (ltx25_joint.cpp)
 }

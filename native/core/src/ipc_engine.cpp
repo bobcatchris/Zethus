@@ -1453,7 +1453,9 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   }
   pjob.text = &text.value();
 
+  const ltx25::StageLayerCounts layers_before = ltx25::stage_layer_counts();
   Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
+  const ltx25::StageLayerCounts layers_after = ltx25::stage_layer_counts();
   {
     // Before anything else is done with the outcome: run() has returned, so the transformer is already freed and the clock below is the exit's.
     const Clock::time_point returned = Clock::now();
@@ -1544,6 +1546,12 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("device").value(description_.device);
   w.end_object();
   w.key("kernel_ids").begin_array().value(config_.backend + ".gemm").value(config_.backend + ".ops").end_array();
+  // The form the transformer's linears were held in for this job: the checkpoint's int8 rows (W8A8) or decoded to the activations' type (W8A16). A record of what the
+  // job did, from the stages' own count of the layers they put on the device while it ran, not of what the environment said.
+  w.key("ltx_layers").begin_object();
+  w.key("int8_rows").value(layers_after.int8_rows - layers_before.int8_rows);
+  w.key("decoded").value(layers_after.decoded - layers_before.decoded);
+  w.end_object();
   w.key("component_routes").begin_object();
   const std::array<const char*, 8> routed{"transformer", "text_embedding_projection", "video_connector",
                                           "audio_connector", "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};

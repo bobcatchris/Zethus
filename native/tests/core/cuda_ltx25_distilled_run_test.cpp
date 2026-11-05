@@ -303,7 +303,9 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
       counted_peak = std::max(counted_peak, sample.peak_mb);
     };
 
+    const StageLayerCounts layers_before = stage_layer_counts();
     Result<PipelineResult> result = runner.value().run(job, callbacks);
+    const StageLayerCounts layers_after = stage_layer_counts();
     const double wall_s = since();
     if (!result) zt::fatal(__FILE__, __LINE__, "run " + std::to_string(run_no + 1) + " failed: " + result.error().message);
 
@@ -322,6 +324,10 @@ ZT_TEST(cuda_ltx25_distilled, the_distilled_route_runs_on_the_card_and_repeats_b
                 static_cast<unsigned long long>(result->file_size_bytes), result->audio_samples, wall_s, result->timings.cold_load_ms / 1000.0,
                 result->timings.text_encode_ms / 1000.0, result->timings.denoise_ms / 1000.0, result->timings.vae_decode_ms / 1000.0,
                 result->timings.audio_vocoder_ms / 1000.0, result->timings.export_ms / 1000.0);
+    // The form the transformer's linears were held in, as the job result of the same job on the core says it (result.ltx_layers): a session's receipt and this log
+    // then name the same numerics.
+    std::printf("  run %u: stage layers: int8 rows %llu, decoded %llu\n", run_no + 1, static_cast<unsigned long long>(layers_after.int8_rows - layers_before.int8_rows),
+                static_cast<unsigned long long>(layers_after.decoded - layers_before.decoded));
     if (!step_seconds.empty()) {
       const double total = std::accumulate(step_seconds.begin(), step_seconds.end(), 0.0);
       std::printf("  run %u: %zu steps, %.2f s each on average (min %.2f, max %.2f); resident blocks %u (%.0f MB)\n", run_no + 1, step_seconds.size(),

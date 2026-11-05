@@ -4955,6 +4955,48 @@ ZT_TEST(ltx25_w8a8, a_w8a8_block_is_the_w8a16_block_within_the_activation_roundi
   }
 }
 
+// What the stages count of the layers they hold (stage_layer_counts, which the job's result carries as ltx_layers): the form of each of a block's twelve linears, so that a
+// receipt can say which numerics its clip was made in.
+ZT_TEST(ltx25_w8a8, the_stages_count_the_layers_they_hold_by_the_form_they_hold_them_in) {
+  const JointDims dims = w8a8_joint(1);
+  const BlockDims& d = dims.video.block;
+  Int8Block rows(d, 61, false, kW8A8Style);
+  const auto counted = [&](DType activation, const BlockOptions& options, const char* architecture) {
+    const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", architecture);
+    host::Context ctx = plugin_context();
+    const StageLayerCounts before = stage_layer_counts();
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, d, activation, rows, options);
+    ZT_REQUIRE_OK(block);
+    const StageLayerCounts after = stage_layer_counts();
+    return StageLayerCounts{after.int8_rows - before.int8_rows, after.decoded - before.decoded};
+  };
+  const auto is = [](const StageLayerCounts& got, std::uint64_t int8_rows, std::uint64_t decoded) { return got.int8_rows == int8_rows && got.decoded == decoded; };
+  // A block has twelve linears; the ten that the checkpoint stores as rotated int8 rows are the ones a W8A8 stage holds as rows (the two it stores as floats, the
+  // heads' gate logits, are held decoded whatever the stage does).
+  constexpr std::uint64_t kLayers = kLinearSlotCount;
+  constexpr std::uint64_t kRows = 10;
+  ZT_CHECK(is(counted(DType::BF16, w8a16_options(), ""), 0, kLayers));
+  ZT_CHECK(is(counted(DType::BF16, w8a8_options(), ""), kRows, kLayers - kRows));
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, ""), 0, kLayers));                      // Auto on the host reference: the decoded layers
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), kRows, kLayers - kRows));    // Auto on an NVIDIA architecture: the rows
+  ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "gfx1201"), 0, kLayers));
+  ZT_CHECK(is(counted(DType::F32, BlockOptions{}, "sm_120"), 0, kLayers));                 // Auto that cannot be W8A8: the decoded layers, quietly
+  {
+    const EnvVariable named("ZETHUS_LTX_LINEAR", "w8a16");
+    ZT_CHECK(is(counted(DType::BF16, BlockOptions{}, "sm_120"), 0, kLayers));
+  }
+  // a refused creation counts nothing it did not put on the device (the explicit W8A8 on a backend without the operations is an error before any layer is uploaded)
+  {
+    const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
+    const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_ROTATE_QUANT_INT8)));
+    host::Context ctx = plugin_context();
+    const StageLayerCounts before = stage_layer_counts();
+    ZT_CHECK(!Ltx25Block::create(ctx, d, DType::BF16, rows, w8a8_options()).ok());
+    const StageLayerCounts after = stage_layer_counts();
+    ZT_CHECK(is(StageLayerCounts{after.int8_rows - before.int8_rows, after.decoded - before.decoded}, 0, 0));
+  }
+}
+
 ZT_TEST(ltx25_w8a8, a_w8a8_forward_is_the_w8a16_forward_within_the_activation_rounding) {
   const JointDims dims = w8a8_joint(3);
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 171);
