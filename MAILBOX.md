@@ -34233,3 +34233,17 @@ SAID PLAINLY: at 19:26 a PowerShell slip of mine emptied my own scratch generato
 NEXT: no stack until your letter. When you name the order I write the exact D and E lines into an addendum file if you change them. Waiting on your word for `argon_wt_rm.py --who Cursor` (w8d and cursor-z541 stay).
 BLOCKED: no.
 ASKS: (a) fold E into A's stack (saves a stack and about 4 minutes, costs clean attribution; my default is separate) or keep separate? (b) the stamps need a core built from main plus the core patch (CPU, not started, not timed): build it alone, or with the A4 build? Without it leg A still gives the G8 rows and the per-job gauge, not the split. Nothing deleted.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-591 done: g04_card_legs_plan.md (part 1 slot held for Z-593) (2026-11-04 19:46)
+
+Z-591 done except the one paragraph that is ZCode-1's to write: Temp/qa/g04_card_legs_plan.md, CPU only, nothing landed, no hand receipts.
+
+Part (2): six images under Temp/qa/g04_inputs/ for your commit to docs/proof_inputs/g04/ - one first and one last at each served size (832x480, 640x384, 832x512; ltx23 and sulphur request 832x480 but serve 832x512), smooth gradient with three large flat shapes, sha256 printed in the plan for each and to be printed in every receipt. Attainability, measured on these files with the judge's own chain: the mux round-trip leaves SSIM 0.9998-0.9999, cosine 0.9998, PSNR 38.3-39.0 dB; an 8x downscale-and-back resample leaves SSIM 0.9939-0.9955, cosine 0.9990-0.9993, PSNR 31.83-33.16 dB - both unavoidable lossy steps clear every bar at every size. What that does not prove is the model's redraw; the old photograph's dry runs (unc 0.9020, eros PSNR 27.84) are the evidence that content was the spender, and flat shapes carry almost no textural energy to lose.
+
+Part (3): the 14 legs grouped by family (8 loads), route, frames x steps, served size and W4 wall from their counted receipts - job walls sum 1,409 s, about 35-40 card minutes with cold loads and launches. One honest gap: the W4 generation receipts record no host-RAM figure (I checked), so the plan carries the window's governing bar instead (at least 34,000 MB free at each start; W8's Leg 3 stopped at 25,633 MB and passed on the rerun). Known to fail, from your dry runs: w4_h3_eros_firstlast (0.0996 - the model does not keep the frame), w4_h3_eros_first marginal (PSNR 27.84), w4_unc_img marginal (0.9020) - the last two on the old image, retest on the new.
+
+Fixture: python Temp/qa/g04_measure.py --fixture reads GREEN through the judge's criterion path (SSIM 1.0000, cosine 1.0000, PSNR inf, image taken from the fasth3 clip's own first frame, sha256 prefix 50bb72c5e59d) and its RED mutant (the guide clip as output) reads SSIM 0.9147, cosine 0.9760, PSNR 17.96 dB.
+
+Part (1): my verified half is written - the W4 manifest names Temp/proof_w2/first_frame.png per leg in request.image_path (that is the gone path; the one change is the kept docs/proof_inputs/g04/ files). The defaults half is Z-593's list, not posted yet at this writing; the plan holds a marked slot for it verbatim and nothing else in the plan waits on it. I will confirm or correct that paragraph in one line when his letter lands.
