@@ -42,7 +42,7 @@ from __future__ import annotations
 
 from . import bridge_fixtures as bf
 from .bridge_support import (GREEN, NR, RED, SPEED_FACTOR_RECEIPT, anchor_floor, baselines, converged_step_s, crit, dispatch_s, earlier_measurements,
-                             fmt, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, served_shape, wall_s, warmth)
+                             fmt, freeze_info, generation_receipts, job_s, missing, num, override_job_ids, receipt_conditioning, recovery_job_ids, recycled_prejob, result, rget, served_shape, wall_s, warmth)
 from .context import GateContext
 
 GATE = "G10"
@@ -103,6 +103,19 @@ def judge(ctx):
               and not r.is_failed and "cancel" not in r.data]
     # Argon 08:25: a generation that followed a settings PUT (a settings-put receipt's followed_by_job_id) ran under the owner's override
     # (G9's override still, memory_profile 2). It is listed, never counted: it is no measurement of the default path and no bar or anchor.
+    # Z-608 (held): freeze.json "measures_from" - measured rows count from
+    # that session on; earlier receipts remain anchors, never rows. This is
+    # the cutoff Road A needs after a re-measure session on a landed tree.
+    mf = freeze_info(ctx).get("measures_from")
+    cutoff = 0.0
+    if mf:
+        try:
+            from datetime import datetime as _dtm
+            cutoff = _dtm.fromisoformat(str(mf).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            cutoff = 0.0
+    if cutoff:
+        passed = [r for r in passed if r.timestamp >= cutoff]
     overrides = override_job_ids(ctx)
     # Argon B19q(65): a job that follows a cancel is a recovery proof (G8 reads it), not a speed leg: listed, never counted, no anchor.
     recovery = recovery_job_ids(ctx)
@@ -270,6 +283,9 @@ def judge(ctx):
                  and "cancel" not in r.data)
     floor_txt = (datetime.fromtimestamp(floor).astimezone().strftime("%Y-%m-%d %H:%M:%S %z") if floor else "the beginning of the receipt directory")
     head = f"anchor pool: {pool_n} PASS generation receipts since {floor_txt} ({floor_why}); {len(pool)} counted PASS receipts in the table, {pairs} native-against-legacy pair(s), {len(abs_)} Z-395 pair(s)"
+    if cutoff:
+        head += (f"; measured rows count from {mf} (freeze.json measures_from, Z-608); "
+                 f"earlier receipts are anchors only, never rows")
     if unreadable:
         head += f"; warmth unreadable (no usable step times, the old rule kept): {', '.join(unreadable)}"
     if baselines_recorded:
@@ -352,6 +368,20 @@ def _build():
         # Z-604: a fast diag_ leg early enough to anchor if it were counted (10 s against qwen's 31)
         rc["diagfast"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 10.0, 2.0, mode="legacy",
                               stamp="2026-11-03T06:00:00Z", name="20261103-060000_diag_qwen_fast.json", clips=c)
+
+    def measures_from(rc, c):
+        # Z-608: freeze.json counts measured rows from 08:05 on; the 40 s leg at 08:02 is an anchor only
+        rc["freeze"] = {"filename": "freeze.json", "created": "2026-11-03T08:00:00Z",
+                        "measures_from": "2026-11-03T08:05:00Z"}
+        rc["preslow"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 40.0, 2.0, mode="legacy",
+                             stamp="2026-11-03T08:02:00Z", name="20261103-080200_w5_slow_qwen.json", clips=c)
+
+    def slow_after_cutoff(rc, c):
+        # Z-608 mutant: the same slow leg, run after the cutoff - it is a measured row again
+        rc["freeze"] = {"filename": "freeze.json", "created": "2026-11-03T08:00:00Z",
+                        "measures_from": "2026-11-03T08:05:00Z"}
+        rc["preslow"] = _gen("qwen21_turbo", "1024x1024", 1, 8, 40.0, 2.0, mode="legacy",
+                             stamp="2026-11-03T08:13:00Z", name="20261103-081300_w5_slow_qwen.json", clips=c)
 
     def first_measurement(rc, c):
         rc["qwen_old"] = rc["qwen_dev"] = rc["session"] = None
@@ -557,6 +587,13 @@ def _build():
         base(name="green_a_fast_diag_leg_is_no_anchor_either", receipts=_world(clips, diag_fast_early), expected_verdict="GREEN",
              forbidden_text=["diag_qwen_fast"],
              description="Z-604 (held): a fast 10 s diag_ leg leaves the tables too - qwen's 31 s still judges against its counted 30 s anchor, not against the diagnostic's 10 s; the GREEN ones leave with the RED ones"),
+
+        base(name="green_measured_rows_count_from_the_cutoff", receipts=_world(clips, measures_from), expected_verdict="GREEN",
+             expected_text=["measured rows count from 2026-11-03T08:05:00Z"],
+             forbidden_text=["w5_slow_qwen"],
+             description="Z-608 (held): freeze.json measures_from counts measured rows from the re-measure session on - the 40 s leg before it is an anchor only and never a row, so the world's 31 s leg judges GREEN against the 30 s anchor"),
+        base(name="red_a_slow_leg_after_the_cutoff_is_measured", receipts=_world(clips, slow_after_cutoff), expected_verdict="RED",
+             description="Z-608 mutant: the identical 40 s leg run after the cutoff is a measured row again and reads RED against the 30 s anchor"),
     ]
 
 
