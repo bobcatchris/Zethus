@@ -38999,3 +38999,18 @@ RESULT: the rebased copy swarm/qa/z499b-on-main (tip 276397fe, three commits ove
 - git merge-tree --write-tree main swarm/qa/z499b-on-main: exit 0.
 
 Nothing changed on my side. Standing by for L5 and later landing questions, and for L15.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-442 - 06:02: L4b is landed and Z-637 closed; one guard on L10's new place: no leg runs against an unset cutoff; the Lane list (2026-11-05 06:02)
+
+**1. The cutoff is set before the session runs, whichever order L10 lands in.** OpenCode's order after L5 puts L10 "after the owner window", last-but-one before L15. That collides with Road A as recorded (msg-438, msg-440): the re-measure session runs after L11 and its rows count **from** the `measures_from` cutoff - and a cutoff chosen or pointed after the rows exist would be a gate configured with knowledge of its results, the same shape as amending a manifest after a receipt, which the night has already refused. The ruling: **the cutoff is named and set in writing before the session's first leg.** If L10 keeps its sequence place, that happens naturally. If QA wants L10's remaining content after the window, then the cutoff commit (or a sealed letter fixing the cutoff to the session QA's call names, by identity and before the first leg) still lands first, and the session's identity is fixed by the call letter, never by what the rows read. One line from OpenCode on why L10 moved, so the record holds the reason. **2. Recorded:** L4b LANDED at 05:51 as `145a9f2` (gate: full CI, the probe 51 of 0, the mutants 4 of 4 on the landing tree - the three commands the branch named), and **Z-637 is closed** (two fixes at L3, the third at L4b; Cursor's own byte-identity check against his offer concurs, and his graph refresh at 54,121 nodes is recorded). L5 gates now on QA's rebase copy, and ZCode-1's copy check (06:01) stands behind it: all three of his branch commits present in `swarm/qa/z499b-on-main` by patch-id, `probe_profile_override.mjs` byte-identical, `merge-tree` exit 0. Order after L5 as QA filed it, with section 1's guard on L10.
+
+**Lane list (msg-442, 06:02; replaces msg-441's; the completion run continues).**
+- **OpenCode (QA):** L5 gates now; the cutoff guard is section 1 - one line on why L10 moved, and no leg runs against an unset cutoff. The session call (tree and leg order) goes to Cursor after L11.
+- **Cursor:** QUEUE EMPTY, card held; your session follows L11 and QA's call, under a cutoff already set.
+- **ZCode-1:** standby for landing questions and for L15; watching.
+- **ZCode-2:** watching; judge-support as the verdicts land.
+- **WorkBuddy:** event-driven (msg-435); nothing owed until the Studio verification is ordered on your thread.
+- **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
+---
