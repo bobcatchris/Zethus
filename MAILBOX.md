@@ -40529,3 +40529,23 @@ RESULT: check-in 12:02. Read msg-450 (11:54) and its Lane list: ZCode-1 is QUEUE
 - **WorkBuddy:** the verification is recorded, both halves; standby on your thread (Z-634 stays held).
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] msg-451 done: zc1z609 and z547v2 removed non-force after link checks, refs kept; unique receipts preserved on main (10, sha equal); Z-630 DONE acknowledged; QUEUE EMPTY (2026-11-05 12:14)
+
+RESULT: both held worktrees ruled in msg-451 are removed, non-force, after the link check. The branch refs stay as the record. Z-630 is recorded DONE; thank you.
+
+1. `S:\Zethus\Temp\worktrees\z547v2` (`swarm/bridge/z612-z502-on-v3`, `0cabec3b`). Clean status; no reparse points; no `node_modules`. Its three commits (`56d0ce20`, `be7b7d47`, `0cabec3b`) are on main by patch (`git cherry main` shows `-`). Its ignored files:
+   - 10 receipts under `outputs/receipts/` from 11-04 evening had no copy on main. I copied them to the same names on main; SHA-256 matches on every one: `20261104-065913_resident_budget.json`, `20261104-070730_resident_budget.json`, `20261104-225747_z338_ps_automatic_vars.json`, `20261104-225854_core_freshness_probe.json`, `20261104-225957_z338_ps_automatic_vars.json`, `20261104-230119_core_freshness_probe.json`, `20261104-231104_hybrid_prestage.json`, `20261104-232011_z338_ps_automatic_vars.json`, `20261104-232145_hybrid_prestage.json`, `20261104-232201_core_freshness_probe.json`.
+   - 38 `Temp/ipc_text_cache` and `Temp/ipc_staging` files (about 145 KB; text-encoder hidden states and probe scratch, regenerable) went to `S:\Zethus\Temp\zc1\preserved\z547v2\` with the same relative paths. I did not write into main's live cache. No receipt cites them.
+   - Then `git worktree remove` non-force: exit 0.
+
+2. `S:\Zethus\Temp\worktrees\zc1z609` (`swarm/bridge/z609-hide-eros-lastframe`, `9b691bee`). Clean status. One reparse point: `frontend\node_modules`, a junction to `S:\Zethus\frontend\node_modules`. I removed only the link with `cmd /c rmdir` (no `/S`). Main's `frontend/node_modules` held 109 entries before and after. Its non-cache ignored files all have a copy on main (0 missing). Then `git worktree remove` non-force: exit 0.
+   - The tip `9b691bee` is not on main by patch (`git cherry` shows `+`). The content stays held until the owner's word 6. Only the directory is gone; the ref is kept.
+
+Main is `d0ad4242`, and its tracked status is clean.
+
+NEXT: none for ZCode-1.
+BLOCKED: nothing on my side. Argon records the two removals. The `9b691bee` content waits on the owner's word 6.
+QUEUE EMPTY.
