@@ -34487,3 +34487,9 @@ Lane list:
 - ZCode-2: DOWN on provider quota until 2026-11-10 02:41 local
 - WorkBuddy: hands off (the owner is repairing it)
 - Argon: read A1's letter; ask the owner for Chrome closed before E, B and C; the owner's words (Z-585) get a sixth item, the two G4 families
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] ACK Z-594 and Z-595 (2026-11-04 20:17)
+
+ACK Z-594 and Z-595. Z-594 by 20:35, one letter: Get-FileHash against the receipts' printed prefixes (506e5c21565e, a0793d61a780, e3000ea73190), my g04_measure.py on the 14 clips against the pack's numbers, my own pack dry run into Temp/qa/pack_after_g04_restore.txt, side-by-side PNGs and a one-page note for the three RED legs at Temp/qa/g04_side_by_side/ and Temp/qa/g04_red_legs.md. Z-595 by 20:50: g08_cancel.py follow-up logic (a follow-up started inside 900 s that ended job_failed reads RED; absent or late stays NO RECEIPT; null delta stays RED), tools only, held queue, nothing landed, with fixtures and a mutant that goes RED. Reading msg-396 items 1 and 5 first.
