@@ -1169,8 +1169,8 @@ def _q4k_triton_weight(weight_tensor, device_tensor, flagged=False):
 
 
 def _q4k_triton_linear(weight_tensor, input_tensor, bias, flagged=False):
-    """Triton path for a Q4_K/Q6_K weight (every weight on HIP; on CUDA the modules the prompt enhancer flagged `_q4k_fast`, when
-    `WGP_Q4K_TRITON=1`): decode-size inputs run a Triton GEMV straight on the packed blocks, with every weight rounded to the layer dtype
+    """Triton path for a Q4_K/Q6_K weight (every weight on HIP; on CUDA the modules the prompt enhancer flagged `_q4k_fast`, unless
+    `WGP_Q4K_TRITON=0`): decode-size inputs run a Triton GEMV straight on the packed blocks, with every weight rounded to the layer dtype
     exactly like the dense copy it replaces; larger inputs dequantise transiently and use the regular GEMM. No dense copy of the model is
     kept resident. None -> caller uses the standard path."""
     found = _q4k_triton_weight(weight_tensor, input_tensor, flagged)

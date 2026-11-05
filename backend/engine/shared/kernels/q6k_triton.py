@@ -1,5 +1,6 @@
 """Q6_K (GGUF) kernels for ROCm / RDNA3 in Triton: decode GEMV, dequantisation, embedding rows. No dense copy of the weights ever exists.
-Plain Triton, so a CUDA build can run them too (opt-in, `q4k_triton.vendor_enabled`); the launch shapes below were chosen on RDNA3.
+Plain Triton, so a CUDA build runs them too (on by default since an RTX 5070 Ti measured them, `q4k_triton.vendor_enabled`); the HIP launch shapes below were
+chosen on RDNA3, the CUDA one (`_GEMV_CUDA`) on that card.
 
 Why: In GGUF Q4_K_M, sensitive layers (LM Head, FFN down projections, attention projections) are quantized as Q6_K.
 Without a Q6_K Triton kernel, HIP execution fell back to PyTorch dense weight materialization (`_materialized_weight`),
@@ -231,10 +232,22 @@ def disable(reason):
         print(f"[Q6_K] Triton kernels disabled for this process ({reason}); the dense-weight fallback is used.")
 
 
+# CUDA launch shape of the decode GEMV (rows per program, warps), MEASURED on the RTX 5070 Ti (sm_120) by tools/ops/bench_gguf_triton_cuda.py (receipt
+# outputs/receipts/20261105-153040_nvtp1_gguf_triton_cuda_bench.json): the geometric mean over the model's real shapes of the device time is 26.4 us for
+# 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4 (the shape this module had on CUDA before the sweep) and 35.6 for 4 x 4.
+_GEMV_CUDA = (4, 2)
+
+
 def _gemv_rows(n_rows):
-    """Rows per program of the decode GEMV. 16 for a wide output (the LM head) is the RDNA3 choice; on sm_120 it builds with 120 registers (16 warps resident
-    per SM) against 64 (32 warps) for 8, so a CUDA build keeps 8."""
-    return 16 if n_rows >= 65536 and torch.version.hip is not None else 8
+    """Rows per program of the decode GEMV. A HIP build: 16 for a wide output (the LM head, the RDNA3 choice), else 8. A CUDA build: the measured row above."""
+    if torch.version.hip is None:
+        return _GEMV_CUDA[0]
+    return 16 if n_rows >= 65536 else 8
+
+
+def _gemv_warps():
+    """Warps per program of the decode GEMV: 4 on a HIP build (as always), the measured row's on a CUDA build."""
+    return _GEMV_CUDA[1] if torch.version.hip is None else 4
 
 
 def gemv(x, raw, n_rows, bias=None, out_dtype=None, weight_dtype=None, bn=None, num_warps=None, num_stages=1):
@@ -242,7 +255,7 @@ def gemv(x, raw, n_rows, bias=None, out_dtype=None, weight_dtype=None, bn=None, 
     kb = k // QK_K
     out = torch.empty((m, n_rows), device=x.device, dtype=out_dtype or x.dtype)
     bn = bn or _gemv_rows(n_rows)
-    nw = num_warps or 4
+    nw = num_warps or _gemv_warps()
     grid = (triton.cdiv(n_rows, bn), m)
     _gemv_q6k_kernel[grid](
         x, raw, bias if bias is not None else out, out,

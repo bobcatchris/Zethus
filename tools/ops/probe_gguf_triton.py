@@ -5,8 +5,9 @@ The kernels are plain Triton. Until now only a HIP build ran them (``torch.versi
 dequantising a dense copy per call (3.4 tokens per second for the 9B Prompt+ model). This probe holds the change that lets a CUDA build run them, as far
 as a CPU can:
 
-  A. the vendor decision, ``q4k_triton.vendor_enabled``: HIP on unless WGP_Q4K_TRITON=0 (as before), CUDA on only with WGP_Q4K_TRITON=1 (or
-     CUDA_DEFAULT_ON), neither build never;
+  A. the vendor decision, ``q4k_triton.vendor_enabled``: HIP on unless WGP_Q4K_TRITON=0 (as before), CUDA on unless WGP_Q4K_TRITON=0 as well
+     (``CUDA_DEFAULT_ON`` is True since the card measured the kernels; WGP_Q4K_TRITON=1 still forces it on when the default is turned off), neither
+     build never;
   B. the dispatch (``gguf._q4k_triton_weight/linear/embedding``) under simulated builds: a CUDA build serves only the modules the enhancer flagged
      (``_q4k_fast``), a HIP build serves every Q4_K/Q6_K weight as it always did, the kill switches work, a kernel failure falls back and disables;
   C. the kernels' values under the Triton interpreter (TRITON_INTERPRET=1, numpy on the CPU) against the engine's own dense dequantiser: dequantised
@@ -14,8 +15,11 @@ as a CPU can:
      (the interpreter converts float32 to bfloat16 by truncation, the card rounds to nearest even; the references truncate too, see interp_round);
   D. the same on real tensors read from the Prompt+ GGUF (rows of an attention projection, the Q6_K output head, the Q4_K embedding table);
   E. every kernel compiles for sm_120 without a device (triton.compile for a named target, ptxas from Triton's own bundle): no stack frame, no spill, at
-     most 255 registers, and the CUDA default launch shapes keep at least half of the SM's warps resident (the HIP shape would keep 8 of 48). This found that the
-     Q6_K embedding kernel did not compile at all (a scalar pointer under a block mask, and an integer index into a tensor).
+     most 255 registers, and the CUDA default launch shapes are the ones the card's own sweep chose (Q4_K GEMV 8 rows x 2 warps x unroll 2, Q6_K GEMV 4 rows x
+     2 warps; receipt 20261105-153040). The sweep did not pick the shapes with the most resident warps: the Q4_K default compiles to 251 registers and keeps 8 warps
+     of the SM's 48 resident, and it beat every 12-warp shape, because the loads in flight per warp matter more than the warps. So the shape is pinned, and the
+     residency is printed, not judged. This found that the Q6_K embedding kernel did not compile at all (a scalar pointer under a block mask, and an integer
+     index into a tensor).
 
 What this does not show: a number from a card. Speed, the card's own numerics (fused multiply-add), VRAM and the shared-memory guard need the card:
 tools/ops/bench_gguf_triton_cuda.py is the script for it. The interpreter is not a compiler; section E is the compile and section C is the arithmetic.
@@ -103,6 +107,7 @@ def compile_child() -> int:
     emb4_sig = {"ids": "*i64", "raw": "*u8", "out": "*bf16", "num_rows": "i32", "KB": "i32", "BN": "constexpr"}
     bn, warps, unroll = q4k_triton._gemv_defaults(4096)
     q6_bn = q6k_triton._gemv_rows(248320)            # the LM head's width: the widest output a GEMV serves
+    q6_warps = q6k_triton._gemv_warps()
     cases = {
         "q4k_gemv_bf16_round": (q4k_triton._gemv_kernel, {**gemv_sig, "BN": "constexpr", "HAS_BIAS": "constexpr", "ROUND": "constexpr", "WDT": "constexpr", "UNROLL": "constexpr"},
                                 {"BN": bn, "HAS_BIAS": False, "ROUND": True, "WDT": tl.bfloat16, "UNROLL": unroll}, warps),
@@ -110,12 +115,13 @@ def compile_child() -> int:
                                {"BN": bn, "HAS_BIAS": True, "ROUND": True, "WDT": tl.float16, "UNROLL": unroll}, warps),
         "q4k_dequant": (q4k_triton._dequant_kernel, deq_sig, {"BN": 8}, 4),
         "q4k_embed": (q4k_triton._embed_kernel, emb4_sig, {"BN": 2}, 1),
-        "q6k_gemv_bf16": (q6k_triton._gemv_q6k_kernel, {**gemv_sig, "BN": "constexpr", "HAS_BIAS": "constexpr"}, {"BN": q6_bn, "HAS_BIAS": False}, 4),
-        "q6k_gemv_fp16_bias": (q6k_triton._gemv_q6k_kernel, {**gemv_sig, "x": "*fp16", "bias": "*fp16", "y": "*fp16", "BN": "constexpr", "HAS_BIAS": "constexpr"}, {"BN": q6_bn, "HAS_BIAS": True}, 4),
+        "q6k_gemv_bf16": (q6k_triton._gemv_q6k_kernel, {**gemv_sig, "BN": "constexpr", "HAS_BIAS": "constexpr"}, {"BN": q6_bn, "HAS_BIAS": False}, q6_warps),
+        "q6k_gemv_fp16_bias": (q6k_triton._gemv_q6k_kernel, {**gemv_sig, "x": "*fp16", "bias": "*fp16", "y": "*fp16", "BN": "constexpr", "HAS_BIAS": "constexpr"}, {"BN": q6_bn, "HAS_BIAS": True}, q6_warps),
         "q6k_dequant": (q6k_triton._dequant_q6k_kernel, deq_sig, {"BN": 8}, 4),
         "q6k_embed": (q6k_triton._embed_q6k_kernel, emb4_sig, {"BN": 2}, 2),
     }
-    result = {"defaults": {"q4k_gemv": [bn, warps, unroll], "q6k_gemv_rows": q6_bn}, "kernels": {}}
+    import torch
+    result = {"hip": bool(torch.version.hip), "defaults": {"q4k_gemv": [bn, warps, unroll], "q6k_gemv": [q6_bn, q6_warps]}, "kernels": {}}
     for name, (fn, signature, constants, nw) in cases.items():
         try:
             compiled = triton.compile(ASTSource(fn=fn, signature=signature, constexprs=constants), target=target, options={"num_warps": nw, "num_stages": 1})
@@ -162,10 +168,16 @@ def section_compile() -> None:
             skip(f"this Triton has no AMD backend: the Q6_K embedding kernel was not compiled for {arch}")
     gemv4 = result["kernels"].get("q4k_gemv_bf16_round", {})
     gemv6 = result["kernels"].get("q6k_gemv_bf16", {})
-    check("E. the CUDA default Q4_K GEMV shape keeps at least half of the SM's 48 warps resident (the HIP shape keeps 8)",
-          (gemv4.get("resident_warps") or 0) >= 24, f"{gemv4.get('resident_warps')} warps at {gemv4.get('usage')}")
-    check("E. the CUDA default Q6_K GEMV shape (at the LM head's width) keeps at least half of the SM's warps resident (16 rows per program keeps 16)",
-          (gemv6.get("resident_warps") or 0) >= 24, f"{gemv6.get('resident_warps')} warps at {gemv6.get('usage')}")
+    defaults = result.get("defaults", {})
+    if result.get("hip"):
+        skip("this torch is a HIP build: its launch shapes are the AMD lane's, not the CUDA defaults the card's sweep chose")
+    else:
+        check("E. the CUDA default Q4_K GEMV shape is the one the card's sweep chose: 8 rows, 2 warps, unroll 2 (receipt 20261105-153040)",
+              defaults.get("q4k_gemv") == [8, 2, 2], f"got {defaults.get('q4k_gemv')}")
+        check("E. the CUDA default Q6_K GEMV shape is the one the card's sweep chose: 4 rows, 2 warps (receipt 20261105-153040)",
+              defaults.get("q6k_gemv") == [4, 2], f"got {defaults.get('q6k_gemv')}")
+    print(f"       resident warps of the SM's 48 (informational; the sweep, not residency, chose the shapes): Q4_K GEMV {gemv4.get('resident_warps')} at {gemv4.get('usage')}, "
+          f"Q6_K GEMV {gemv6.get('resident_warps')} at {gemv6.get('usage')}")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------
@@ -264,21 +276,35 @@ def main_interpreter() -> int:
     table = [
         # (env, hip, cuda) -> enabled
         ({}, "6.4", "", True), ({"WGP_Q4K_TRITON": "0"}, "6.4", "", False), ({"WGP_Q4K_TRITON": "1"}, "6.4", "", True),
-        ({}, "", "13.2", False), ({"WGP_Q4K_TRITON": "1"}, "", "13.2", True), ({"WGP_Q4K_TRITON": "0"}, "", "13.2", False),
-        ({"WGP_Q4K_TRITON": "true"}, "", "13.2", False), ({"WGP_Q4K_TRITON": ""}, "", "13.2", False),
+        ({}, "", "13.2", True), ({"WGP_Q4K_TRITON": "1"}, "", "13.2", True), ({"WGP_Q4K_TRITON": "0"}, "", "13.2", False),
+        ({"WGP_Q4K_TRITON": "true"}, "", "13.2", True), ({"WGP_Q4K_TRITON": ""}, "", "13.2", True),      # only the exact string "0" turns it off
         ({}, "", "", False), ({"WGP_Q4K_TRITON": "1"}, "", "", False), ({"WGP_Q4K_TRITON": "0"}, "", "", False),
     ]
     for env, hip, cuda, want in table:
         check(f"A. vendor_enabled(env={env or '{}'}, hip={hip or None}, cuda={cuda or None}) is {want}", ve(env, hip, cuda) is want, f"got {ve(env, hip, cuda)}")
-    check("A. CUDA is off by default in the source (nothing has measured the kernels on a card)", q4k_triton.CUDA_DEFAULT_ON is False)
+    check("A. CUDA is on by default in the source (a card measured the kernels: receipt 20261105-153040; WGP_Q4K_TRITON=0 turns it off)", q4k_triton.CUDA_DEFAULT_ON is True)
     was = q4k_triton.CUDA_DEFAULT_ON
     try:
-        q4k_triton.CUDA_DEFAULT_ON = True
-        check("A. flipping CUDA_DEFAULT_ON turns a CUDA build on and WGP_Q4K_TRITON=0 still turns it off",
-              ve({}, "", "13.2") is True and ve({"WGP_Q4K_TRITON": "0"}, "", "13.2") is False)
-        check("A. a build with neither HIP nor CUDA stays off even then", ve({}, "", "") is False)
+        q4k_triton.CUDA_DEFAULT_ON = False
+        check("A. with the default turned off a CUDA build is off until WGP_Q4K_TRITON=1 asks for it, and WGP_Q4K_TRITON=0 is still off",
+              ve({}, "", "13.2") is False and ve({"WGP_Q4K_TRITON": "1"}, "", "13.2") is True and ve({"WGP_Q4K_TRITON": "0"}, "", "13.2") is False)
+        check("A. a HIP build does not depend on the CUDA default", ve({}, "6.4", "") is True and ve({"WGP_Q4K_TRITON": "0"}, "6.4", "") is False)
     finally:
         q4k_triton.CUDA_DEFAULT_ON = was
+    check("A. a build with neither HIP nor CUDA stays off whatever the default", ve({}, "", "") is False and ve({"WGP_Q4K_TRITON": "1"}, "", "") is False)
+    # the launch shapes are shared with the AMD lane: the card's sweep moved the CUDA rows and nothing a HIP build runs
+    hip_was = torch.version.hip
+    try:
+        torch.version.hip = "6.4"
+        hip_shapes = (tuple(q4k_triton._gemv_defaults(4096)), q6k_triton._gemv_rows(248320), q6k_triton._gemv_rows(4096), q6k_triton._gemv_warps())
+        check("A. a HIP build keeps the RDNA3 launch shapes: Q4_K GEMV 8 rows x 2 warps x unroll 2, Q6_K GEMV 16 rows for the LM head's width and 8 otherwise, 4 warps",
+              hip_shapes == ((8, 2, 2), 16, 8, 4), f"got {hip_shapes}")
+        torch.version.hip = None
+        cuda_shapes = (tuple(q4k_triton._gemv_defaults(4096)), q6k_triton._gemv_rows(248320), q6k_triton._gemv_rows(4096), q6k_triton._gemv_warps())
+        check("A. a CUDA build runs the rows the card's sweep chose, whatever the output width: Q4_K GEMV (8, 2, 2), Q6_K GEMV 4 rows x 2 warps",
+              cuda_shapes == ((8, 2, 2), 4, 4, 2), f"got {cuda_shapes}")
+    finally:
+        torch.version.hip = hip_was
 
     # ---- C. kernel values on synthetic blocks --------------------------------------------------------------------------------------
     bf16, fp16, fp32 = torch.bfloat16, torch.float16, torch.float32
@@ -404,8 +430,11 @@ def main_interpreter() -> int:
             return torch.equal(out, table_dense[ids.as_subclass(torch.Tensor)])
 
         build(None, "13.2")
-        check("B. CUDA build, WGP_Q4K_TRITON unset: a flagged Q4_K and Q6_K linear is not served (the dense path stays the default)", lin(w4, True) is None and lin(w6, True) is None)
-        check("B. CUDA build, WGP_Q4K_TRITON unset: a flagged embedding is not served", emb(w4, True) is None and emb(w6, True) is None)
+        check("B. CUDA build, WGP_Q4K_TRITON unset: a flagged Q4_K and Q6_K linear is served and right (the default since the card measured it)",
+              good_linear(lin(w4, True), w4, Q4, raw4) and good_linear(lin(w6, True), w6, Q6, raw6))
+        check("B. CUDA build, WGP_Q4K_TRITON unset: a flagged embedding is served and right", good_embedding(emb(w4, True), Q4, raw4) and good_embedding(emb(w6, True), Q6, raw6))
+        check("B. CUDA build, WGP_Q4K_TRITON unset: a weight nobody flagged is not served (no other GGUF consumer changes)",
+              lin(w4, False) is None and lin(w6, False) is None and emb(w4, False) is None and emb(w6, False) is None)
         build(None, "13.2", q4k="1")
         check("B. CUDA build, WGP_Q4K_TRITON=1: a weight nobody flagged is not served (no other GGUF consumer changes)", lin(w4, False) is None and lin(w6, False) is None
               and emb(w4, False) is None and emb(w6, False) is None)
@@ -494,7 +523,13 @@ def main_interpreter() -> int:
             check("B. QEmbedding.forward, an unflagged embedding: the dense rows, no kernel call", n == 0 and torch.equal(out, dense_emb4), f"kernel calls {n}")
             build(None, "13.2")
             out, n = forward_linear(rw4, True)
-            check("B. QLinearGGUF.forward, CUDA with nothing set: a flagged module still takes the dense path (default off)", n == 0 and torch.equal(out, dense_out4), f"kernel calls {n}")
+            check("B. QLinearGGUF.forward, CUDA with nothing set: a flagged module is served by the kernel (the default since the card measured it)",
+                  n == 1 and good_linear(out, w4, Q4, raw4), f"kernel calls {n}")
+            build(None, "13.2", q4k="0")
+            out, n = forward_linear(rw4, True)
+            check("B. QLinearGGUF.forward, CUDA + WGP_Q4K_TRITON=0: a flagged module takes the dense path (no kernel call, the dense result)",
+                  n == 0 and torch.equal(out, dense_out4), f"kernel calls {n}")
+            build(None, "13.2")
             build("6.4", None)
             out, n = forward_linear(rw4, False)
             check("B. QLinearGGUF.forward, HIP: a module nobody flagged is still served by the kernel (the weight's own linear() asks, as it always did)",
@@ -534,7 +569,7 @@ def main_interpreter() -> int:
     text_src = (ROOT / "backend/engine/shared/prompt_enhancer/qwen35_text.py").read_text(encoding="utf-8")
     q4_src = (ROOT / "backend/engine/shared/kernels/q4k_triton.py").read_text(encoding="utf-8")
     q6_src = (ROOT / "backend/engine/shared/kernels/q6k_triton.py").read_text(encoding="utf-8")
-    check("B. the enhancer flags its modules from vendor_enabled (HIP behaviour unchanged, CUDA opt-in)",
+    check("B. the enhancer flags its modules from vendor_enabled (HIP behaviour unchanged, CUDA on by default, WGP_Q4K_TRITON=0 off)",
           "q4k_fast = not prism and q4k_triton.vendor_enabled()" in text_src and 'torch.version.hip is not None and not prism and os.environ.get("WGP_Q4K_TRITON"' not in text_src)
     check("B. the module forward (linear and embedding) asks for the flagged path", "_q4k_triton_linear(qweight, input, self.bias, flagged=True)" in gguf_src
           and "_q4k_triton_embedding(qweight, input, target_dtype, flagged=True)" in gguf_src)

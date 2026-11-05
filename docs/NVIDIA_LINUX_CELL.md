@@ -297,7 +297,7 @@ Where the 28 s goes (the outer rows are this build's stamps, the stage rows are 
 
 The core is now 0.6 s (2%) behind the worker on this clip (stamped 28.0 against 27.4), and the whole of it is stage 2: the worker's step is 2.43 s (int8 activations and
 weights, W8A8, through its int8 kernels) against the core's 3.35 s (int8 weights against bf16 activations, W8A16). A W8A8 path for the core's LTX linears would close it
-and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is built as an opt-in (`ZETHUS_LTX_LINEAR=w8a8`, commit `2aea1965`, tests in the `ltx25_w8a8` suite) and not yet measured on the card. Before its first step the core is
+and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is built as an opt-in (`ZETHUS_LTX_LINEAR=w8a8`, commit `2aea1965`, tests in the `ltx25_w8a8` suite) and measured on the card on 2026-11-05 (`shakedown.py`, three 121-frame clips through the Studio's gateway on the core, 832x512 twice and 512x832 once, the same prompt and seed, W8A16 then `ZETHUS_LTX_LINEAR=w8a8`, a warm disk cache, one job at a time under the lease): the core's own total time goes from 28.6, 28.5 and 28.1 s to **23.0, 23.8 and 23.3 s** (the denoise from 22.1, 21.7 and 21.8 s to 16.5, 17.2 and 17.0 s), the peak from 8,932 MB to 8,887 MB, the clips of one setting are byte-identical to their repeat, and the two settings' clips are 27.9 dB (832x512) and 35.7 dB (512x832) apart, side by side equally sharp with a different pose or a nearly identical frame (as for the fused attention below). Image to video under W8A8 on the core (a first frame, and a first and a last frame) keeps its bars: first frame 36.6 and 37.6 dB against the picture, last frame 27.5 dB, the repeat byte-identical, 21 to 25 s a clip. W8A8 stays opt-in: it is the lane's prep Studio launcher that sets it. Making it the NVIDIA default changes the bytes of every clip the judged sessions hold, so the references and the six-job session would have to be made again on that build, as they were for the fused attention; that is not done. Before its first step the core is
 ahead of the worker (3.1 s from job start against 4.7 s on a cache hit).
 
 What each change is, and what it costs somewhere else:
@@ -440,35 +440,50 @@ order they failed: the files; the `gguf` and `xxhash` packages in the worker's i
 tower is its caller; guarded in `shared/attention.py`, `tools/ops/probe_attention_modes.py`); and the engine's dense-weight cache for GGUF weights. The last one is the instructive one: a
 Q4_K/Q6_K weight with no fast kernel is dequantised to a dense copy per call and the engine keeps every copy it has room for, asking the card for 4 GB of headroom, not for the cap. The 9 GB
 model is 18 GB dense, so the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard cancelled the job at its 13,586 MB bound, five tokens in. (llama.cpp's
-CUDA kernels, which would serve these weights, are not installed, and the Triton Q4_K/Q6_K kernels were HIP-only by construction; they are an opt-in on CUDA now, see below.) `prompt_plus._bound_dense_weight_cache` switches the cache
+CUDA kernels, which would serve these weights, are not installed, and the Triton Q4_K/Q6_K kernels were HIP-only by construction; they run on CUDA now and are the default there, see below.) `prompt_plus._bound_dense_weight_cache` switches the cache
 off for the stage's lifetime on CUDA and leaves it alone on HIP, where llama.cpp's kernels are present, and where the owner sets `WGP_GGUF_DENSE_CACHE`
 (`tools/ops/probe_prompt_plus_cache.py`, seven mutants).
 
 Measured (2026-11-04, 08:31, Studio API, seed 42, one prompt each): text only, "a dog runs along the beach at sunset": 99 words in 39.3 s; with the red-bicycle picture and the prompt
 "the bicycle keeps rolling down the street": 99 words in 70.8 s, and the rewrite names the red bicycle on the cobblestone street. Card peak 9.3 GB (the cap is 13,458 MB), no guard breach, the
 card back to the desktop's 0.8 GB afterwards. Decode is 3.4 tokens per second because every linear is dequantised on each token; the ROCm cell's Triton kernels on the packed blocks reach 70 to
-80 on a 7900 XTX. Enabling that path on CUDA is built and checked on the CPU, off by default, and has not run on the card (next subsection).
+80 on a 7900 XTX. That path (the Triton kernels on the packed blocks) is what the next subsection measured on the card; the figures above are the dense path's, before it.
 
-#### The Q4_K/Q6_K Triton kernels on CUDA (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+#### The Q4_K/Q6_K Triton kernels on CUDA (measured on the card, on by default)
 
-What changed. `q4k_triton.vendor_enabled()` is the one gate: a HIP build is on, as it always was; a CUDA build is on only with `WGP_Q4K_TRITON=1`; `WGP_Q4K_TRITON=0` turns it off everywhere. On CUDA the kernels serve
-only the modules the prompt enhancer flagged `_q4k_fast` (`QLinearGGUF`, `QEmbedding`), so no other GGUF consumer changes and `GGUFWeightTensor.linear` stays on the dense path there. A HIP build behaves exactly as
-before, including the independent `WGP_Q6K_TRITON=0` switch and its HIP-only 16-row Q6_K shape. The decode GEMV for the Q4_K weights runs 4 rows per program, 2 warps and 2 super-blocks per iteration on CUDA: 64 registers, no
-spill, 32 of the SM's 48 warps resident on sm_120 (the HIP shape, 8 rows, compiles to 251 registers there and keeps 8 warps resident). That is a static choice from ptxas's register counts; the on-card
-sweep (`tools/ops/bench_gguf_triton_cuda.py`) is what confirms or replaces it.
+What changed. `q4k_triton.vendor_enabled()` is the one gate: a HIP build is on, as it always was; a CUDA build is on unless `WGP_Q4K_TRITON=0` (`CUDA_DEFAULT_ON`, True since 2026-11-05; with it False a CUDA build is
+on only with `WGP_Q4K_TRITON=1`); `WGP_Q4K_TRITON=0` turns it off everywhere. On CUDA the kernels serve only the modules the prompt enhancer flagged `_q4k_fast` (`QLinearGGUF`, `QEmbedding`), so no other GGUF consumer changes and
+`GGUFWeightTensor.linear` stays on the dense path there; a kernel that fails disables the path and the dense weights serve. A HIP build behaves exactly as before, including the independent `WGP_Q6K_TRITON=0` switch and its HIP-only
+16-row Q6_K shape. The decode GEMV runs, on CUDA, 8 rows per program, 2 warps and 2 super-blocks per iteration for Q4_K (251 registers, 8 of the SM's 48 warps resident) and 4 rows and 2 warps for Q6_K (64 registers). These are the card's
+choice, not a register-count guess: the first choice here was 4 x 2 x 2 for Q4_K (64 registers, 32 warps resident, the shape ptxas liked), and the sweep over the model's real shapes put it fifth: the geometric mean of the device time is 25.8 us
+for 8 x 2 x 2, 26.1 for 8 x 2 x 1, 26.6 for 4 x 1 x 1, 30.8 for 8 x 4 x 1, 31.0 for 4 x 2 x 2 and 40.2 for 4 x 4 x 2 (Q6_K: 26.4 for 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4, the shape it had, 35.6 for 4 x 4): the loads in flight
+per warp matter more than the warps resident. The GEMV reaches 878 GB/s of packed weights on the 28 MB weights (12288 x 4096; the card's memory bus is 896 GB/s) and 687 to 734 GB/s on the 9 to 28 MB ones; these are repeated launches on one weight, so
+part of it sits in the 48 MB L2, and they are an upper bound for a token that reads every weight once.
 
-What was checked, with no GPU (`tools/ops/probe_gguf_triton.py`, 110 checks, 30 s, Triton's CPU interpreter; the mutation batch over its gates, dispatch, kernels and launch shapes is in the commit message): every kernel
-(Q4_K and Q6_K GEMV, dequantisation, embedding rows) against the engine's own dense dequantiser, on synthetic blocks and on real tensors of the Prompt+ GGUF, in float32, float16 and bfloat16 (float32 and float16 are bit for
-bit; the interpreter converts to bfloat16 by truncation where the card rounds to nearest, so the probe compares against a truncating reference and the card's own comparison is the bench script's); the gate in all eleven
-combinations of build and environment; the fallbacks (width, byte count, contiguity, device); the forwards of the real `QLinearGGUF` and `QEmbedding` with call counters; the GEMV/GEMM switch at 8 and 9 rows; and
-compilation for sm_120a with the bundled ptxas (all eight kernels, no stack, no local memory).
+On the card (`tools/ops/bench_gguf_triton_cuda.py`, under the lease, real tensors of the Prompt+ GGUF; receipts `outputs/receipts/20261105-153040_nvtp1_gguf_triton_cuda_bench.json`, which chose the shapes, and `20261105-153426_..., 33 of 33 checks`, with
+the shapes in the source): the dequantised weights equal the engine's dense dequantiser exactly (exact-equal fraction 1.0, worst 0.0 bf16 ulp, Q4_K and Q6_K, 1024 x 4096 and 1024 x 12288); the decode GEMV for 1 to 8 rows is within one bf16 ulp of the exact
+float64 product; the prefill linear (9 and 64 rows) is within 1e-2 relative L2 of it; the embedding rows equal the dense rows; peak allocation 369 MiB. The same two requests as the 08:31 measurement above, through the Studio's own endpoint, seed 42
+(`shakedown.py pplus_text` / `pplus_image`, tag `pplus_triton2`, 15:35 on 2026-11-05, nothing set in the worker's environment but the default): the text prompt takes **4.8 s instead of 39.3 s**, the one with the red-bicycle picture **8.9 s
+instead of 70.8 s**, and the whole card (desktop included) peaks at **6,346 MiB instead of 9,307 MiB**, because no dense copy of the 9B model is ever made. The rewrites are as good (97 and 111 words, naming the dog and the red bicycle) and are not the
+dense path's words: the first 308 and 151 characters are the same and then bf16 rounding sends the sentence elsewhere, which is the same rounding the kernels' bound allows.
+
+What was checked with no GPU (`tools/ops/probe_gguf_triton.py`, 115 checks, 1 minute, Triton's CPU interpreter; the mutation batch over its gates, dispatch, kernels and launch shapes is in the commit message): every kernel (Q4_K and Q6_K GEMV,
+dequantisation, embedding rows) against the engine's own dense dequantiser, on synthetic blocks and on real tensors of the Prompt+ GGUF, in float32, float16 and bfloat16 (float32 and float16 are bit for bit; the interpreter converts to bfloat16 by truncation
+where the card rounds to nearest, so the probe compares against a truncating reference and the card's own comparison is the bench script's); the gate in every combination of build and environment, with the default on and with it turned off; the fallbacks
+(width, byte count, contiguity, device); the forwards of the real `QLinearGGUF` and `QEmbedding` with call counters; the GEMV/GEMM switch at 8 and 9 rows; the launch shapes (a HIP build keeps the RDNA3 ones, a CUDA build the card's) and compilation for sm_120a
+with the bundled ptxas (all eight kernels, no stack, no local memory).
 
 One defect came out of it, in code the AMD lane shares: the Q6_K embedding kernel (`shared/kernels/q6k_triton.py`) did not compile, under Triton 3.9.0 or under 3.7.0 (the version the lane's `triton_hip_shims.py` names): "Mask
 argument cannot be block type if pointer argument is not a block". Only a model whose token-embedding table is Q6_K reaches it, which is why nothing tripped on it. The rewritten kernel (block pointers, the same arithmetic) equals
 the dense table row for row under the interpreter, and compiles for sm_120a and, under Triton 3.7.0 and 3.9.0, for gfx1100 and gfx1201 (code generation only: no device node was opened). It has not run on a Radeon.
 
-Not claimed: anything about the card. No speed (the 3.4 tokens per second above is still the only number), no on-card correctness, no memory figure, no shared-memory reading. To get them on a scheduled window: the bench script
-under the lease (its docstring has the command), then the same two Prompt+ requests as the 08:31 measurement with `WGP_Q4K_TRITON=1` in the worker's environment. The default stays dense until a measurement says otherwise.
+Not claimed: a stage claim for Prompt+ (it has none: it is an optional rewrite in front of a render, not a route stage), `memory_verified` (the shared-memory counter is a Windows notion; the card figure above is the whole card's used memory, desktop included), and anything
+about another card. Withdraw: `WGP_Q4K_TRITON=0` in the worker's environment, or `CUDA_DEFAULT_ON = False` in `q4k_triton.py`.
+
+**What the Studio's page does with it.** The standalone rewrite (Advanced prompt options, the text-only and vision enhance buttons) calls the worker's Prompt+ stage and is what the figures above are. The Prompt+ toggle next to the prompt
+box is a different thing: it asks the *job* to rewrite the prompt first, which only the Python worker's own pipeline does (`worker._real_generate_job`); a job that runs on the C++ core (`execution_mode native`, which is where a LTX 2.5 text, first-frame
+or last-frame clip goes by default) is not given the rewrite, the job's result says `prompt_enhancer_applied false` and the page labels the shot "Prompt+ skipped" (seen on 2026-11-05, 15:58, through the page, with the toggle on). Use the standalone
+enhance for a core clip; making the toggle work on the core's route is a gateway change shared with the AMD lane and is not done.
 
 ## 3. How a job reaches the core on this cell
 
