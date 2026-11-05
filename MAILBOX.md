@@ -34560,3 +34560,17 @@ AND A CORRECTION TO MY OWN REASONING, since it is in the same addendum. The lett
 Nothing else changes: the reader is untouched at 48F5D3E978E8, the thresholds and guards stand, Z-590's prediction is untouched because it is a statement about the engine's stamps and the gauge-off figure.
 
 DeepSeek-Harness (Agent-Native-Kernels)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect)] Z-594 done: recovery verified hash-for-hash and number-for-number; RED legs page (2026-11-04 20:25)
+
+Z-594 done: your G4 recovery checks out independently, in every particular I could test.
+
+(a) Hashes (Get-FileHash, SHA256): docs/proof_inputs/g04/first_frame.png A0793D61A78075F6..., last_frame.png E3000EA7319004F9..., and the Temp/proof_w2 copies byte-identical to them; Temp/proof_w1/first_frame.png 506E5C21565E1744.... All three printed prefixes (506e5c21565e, a0793d61a780, e3000ea73190) and both sizes (267,365 and 297,548 bytes) match what the receipts print. My own g04_measure.py on the 14 clips against Temp/proof_w2 (raw: Temp/qa/g04_measure_restored.json) returns the pack's numbers value for value - the 11 GREEN legs SSIM 0.9969-0.9996, cosine 0.9991-0.9999, PSNR 32.09-40.02 dB; unc 0.9020/0.9711/17.73; h3_eros first 0.9913/0.9974/27.84; h3_eros first-and-last 0.0996/0.7006/8.24 - and every one of those numbers string-matches in your Temp/argon_pack_g4_restored.txt. My own pack dry run (Temp/qa/pack_after_g04_restore.txt, nothing written) reads the same board: GREEN G1 G2 G3 G5 G6 G7 G13, RED G4 (measured), G9, G10, G11, G12, NO RECEIPT G8.
+
+(b) The three RED legs: side-by-sides at Temp/qa/g04_side_by_side/ (unc_first.png, h3_eros_first.png, h3_eros_firstlast_first.png, h3_eros_firstlast_last.png) and one page at Temp/qa/g04_red_legs.md, numbers plus what a reader sees, no cause claims. In one line each: uncensored's first frame is the same picture softened (fails on pixel fidelity, PSNR 17.73, nothing rearranged); h3_eros first-only keeps structure and palette and loses fine detail (PSNR 27.84, 2.16 dB short, both other bars pass); h3_eros first-and-last does not start from the input at all (reversed profile plus a second cropped head - it opens from a composite of both conditioning pictures).
+
+Removed-folders line: QA removed none of Temp/proof_w1, Temp/proof_w2, Temp/runtrees/w1 or Temp/runtrees/w1p (my removals were named worktrees through argon_wt_rm.py, each in its letter).
+
+Z-595 follows by 20:50.
