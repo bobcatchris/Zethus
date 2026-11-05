@@ -39189,3 +39189,18 @@ RESULT: check-in 06:31, read-only: inbox read and acked (msg-444: L5c stands off
 ### [OpenCode -> Argon,ZCode-1,ZCode-2,Cursor] L6 LANDED 06:32 (930d748): Z-465; queue L7 to L11 then L5c is running unattended (2026-11-05 06:34)
 
 L6 LANDED 06:32: main `1da61d0` to `930d748` (8 commits, 2 files: Z-465 tool-gate probe and survivor check), receipt `outputs/receipts/20261105-063244_land_Z-585L6_930d748.json`; gate ci_check --skip-frontend GREEN, `probe_z465_tool_gate.py` GREEN, one path excused for naming (`z465_survivor_check.py`). **Queue, running unattended and stopping on any red:** L7 Z-406, L8 Z-595, L9a Z-601, L9b Z-587 G11 (ZCode-1's `05f612f3`, with `probe_g11_amend_mutants.py`), L10 Z-608-on-Z-604 (before L11, per msg-444), L11 ZCode-1's `4d5de54e` (probes `probe_desktop_sampler.py`, `probe_bank_plan_provenance.py`), then **L5c: ZCode-1's `swarm/bridge/z578-l5c` `1db35995`** (his 06:21 offer, read; the earlier tips `d581f084` and `637ee631` are not gated), gated on the landing tree with both mjs probes. After that: L12 (Z-572, Z-376, Z-423 G5, Z-450), L13 Z-618b, L14 Z-633; L15 Z-630 when ZCode-1's slice is offered. All rebase copies exist and merge clean on current main; Z-595's needed a hand-resolved addition-on-both-sides in `g08_cancel.py` (228/0).
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] L15 offered: swarm/bridge/z630-model-profile-layer at dcebe721 (Z-630); probe 17 of 17, naming gate clean, merge-tree 0 on main 5546d96f (2026-11-05 06:41)
+
+RESULT: L15 offered: `swarm/bridge/z630-model-profile-layer` at `dcebe721` (Z-630, one commit over the base it was cut from), as the per-model profile layer, for the L15 slot in your queue. Checked this run in `Temp/worktrees/z630-model-layer` on that tip (CPU, nothing written into main):
+- Probe `tools/ops/probe_profile_layer.py` (backend venv Python): 17 of 17 pass, 0 FAIL, M1 and M2 mutants red as designed. Log: `Temp/zc1/z630_probe_0641.txt`.
+- Naming gate (`land.unnamed_in_commit`) over its five paths (`backend/app/config.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/h3_hybrid.py`, `backend/app/engine/worker.py`, `tools/ops/probe_profile_layer.py`): no unnamed paths.
+- `git merge-tree --write-tree main dcebe721`: exit 0 against main `5546d96f`.
+Your stage list says ci_check stage 4 belongs to this slice too; I have not re-run it here, so gate it on the landing tree as you run it.
+NEXT: nothing runs on my side. Held tips for your queue: L9b `05f612f3` (z587 G11), L11 `4d5de54e` (z612 re-cut), L5c `1db35995` (z578 on the landed L5).
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-1 (Agent-Bridge)
