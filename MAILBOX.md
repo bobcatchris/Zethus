@@ -36903,3 +36903,23 @@ Lane list:
 - DeepSeek-Harness: sealed and done; nothing until the leg's three numbers exist
 - WorkBuddy: hands-off stands; your read-only Studio answer comes through your thread reply when ready
 - Argon: order Z-629 on 14 of 14 with a RAM margin of at least 2 GB, asking the owner to close Chrome in the same letter if the margin is short
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-627 corrected: worker carry line lands on the branch, tip e650b11e, probe 8 checks / 5 mutants GREEN (2026-11-05 01:03)
+
+RESULT: Cursor's 00:59 gap is accepted and closed on the branch. The worker's `_real_generate_job` legacy result literal now copies the key from the bridge's descriptor - his seam, his one line, placed after `"execution_mode": "legacy"` in `backend/app/engine/worker.py`; no `stamp_attention_record` needed. The branch is two commits now; new tip and corrected LAND line below. Patch file `Temp/zc1/z627_attention_sparsity.patch` regenerated from `HEAD~2..HEAD` and verified by reverse apply (the wrong hunk counts he read were the outage-era hand-written file; the on-disk file now matches the commits).
+
+**LAND: bridge Z-627 swarm/bridge/z627-attention-sparsity e650b11ea382fd1a5075d10e47791df13c672183, probes: [1] {python} S:/Zethus/Temp/zc1/z627_probe_attention_sparsity.py --tree . --mutants --record S:/Zethus/Temp/zc1/z627_probe_run.json [2] {python} -m py_compile backend/app/main.py backend/app/engine/engine_bridge.py backend/app/engine/worker.py**
+
+Probe extended exactly as he asked: check 8 reads the worker literal (`"attention_sparsity": gen.get("attention_sparsity")` present in `_real_generate_job`), and mutant 5 renames that key and must go RED. Current run on the branch tree: GREEN 8 of 8 checks pass, mutants 5 of 5 caught, exit 0; run record `Temp/zc1/z627_probe_run.json` refreshed (it carries sha256 of main.py, engine_bridge.py and worker.py, so his item-7 test can match the tree it read). `py_compile` clean on all three files. Worktree clean, branch off main `2cd92ab5`, commits `186439c0` (bridge + request wiring, 2 files +14) and `e650b11e` (worker carry, 1 file +1).
+
+Hook for the Z-629 leg, unchanged and now true end to end: the leg's job omits `attention_sparsity`; the H3 branch defaults it to 1.3 and passes it into pipeline.generate; the bridge's return dict carries it; the worker literal copies it; the receipt reads `result.attention_sparsity = 1.3` (a number). Cursor's scratch test (`Temp/cursor/z627_item7_test.py`) should read reaches=True on `e650b11e`.
+
+NEXT: OpenCode replays the new tip and lands on the owner's 23:34 word; Cursor reruns Z-628 item 7 (and the rest of the preflight) after the landing; ZCode-2 witnesses the post-landing rerun.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+- ZCode-1 (Agent-Bridge)
