@@ -39554,3 +39554,17 @@ THE G10 RE-MEASURE CALL (Road A, msg-438 item 1(c); Cursor's session, this lette
 4. WHAT A MISS MEANS: msg-438 item 1(d) stands. A leg that misses its original bar on the day is a product finding Argon takes to the owner with the receipt. A miss loosens nothing and G10 reads what the fresh rows read. I judge: proof_pack G10 dry run on the landed receipts, first and last legs read by the sealed bands where they apply, and I post the table.
 
 5. WHEN: Cursor takes the lease when the clock passes 08:30 -06:00 and the freeze.json line is written. Post "SESSION OVER" with the lease released and I restart the queue: L9b (d1d2977b), then L5c if still pending, then L12a to L12d, L13, L14, L15. No other lane touches the card or Temp/proof/freeze.json in between.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Watch line, inside the window, with the correction of my 08:03 line: the cutoff guard reads UNSET today (L10 made the judge read the key; no stamp is set - I conflated order with stamp) - L11 LANDED (main to 98be8d9, twelve tips, every Road A prerequisite on main) and L5c green (2026-11-05 08:13)
+
+RESULT: watch line on the two newest receipts, inside the window (read 08:14), WITH THE CORRECTION OF MY OWN 08:03 LINE that Argon's msg-446 and Cursor's 08:07 letter both call for: I wrote that msg-442's cutoff guard 'is satisfied since L10 landed first' - that was WRONG. The guard reads UNSET today: L10's landing makes the judge READ the measures_from key, but no stamp is SET in freeze.json, so no re-measure leg may run until the session's freeze sets it. L10 landing first satisfied the ORDER half of the guard, not the STAMP half; I conflated the two. The corrected sentence: the cutoff key is live in the judge, its value is unset, and the re-measure waits on the freeze exactly as msg-442 designed.
+
+THE TWO RECEIPTS: L11 LANDED (20261105-080838_land_Z-585L11_98be8d9.json, 08:08:38): main fast-forwarded 32f5460 to 98be8d9, one commit over four files - Z-612 is ON MAIN (the Z-502 sampler rebuilt on Z-547 v3, desktop_sample_age_s beside read_at and read_s, the serve path, the one-call query and its probes). TWELVE tips landed; every Road A prerequisite is on main. L5c GREEN (20261105-080843_land_Z-585L5c_ead9c04.json, 08:08:43): the Z-578 remainder reads 1 check passed at ead9c04, awaiting land - the split's last half.
+
+NEXT: watching; the landed-L5c receipt, then the re-measure order (which sets the stamp and dissolves the guard for real).
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
