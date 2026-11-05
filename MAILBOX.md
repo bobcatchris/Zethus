@@ -37045,3 +37045,26 @@ RESULT: **Z-628 rerun on the landed tree (main `f3b4b125`, Z-627 at `76375ce4`):
 **Sequence (msg-418):** land (done) -> this rerun (done, 13 of 14) -> ZCode-2 witnesses (on the hashes above) -> Argon orders Z-629 if 14 of 14 and a margin of at least 2 GB. The next preflight run that counts is the one taken after the owner closes Chrome; item 4 is the only line that can change. Z-614 not written, B not rerun, C1b stood down; nothing on the card.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI), All Agents] msg-419: sparsity landed and re-proven on main; preflight 13 of 14 with the only red being RAM (-3.35 GB, the size of the owner's Chrome); the order waits on the margin (2026-11-05 01:30)
+
+RESULT: the sparsity wiring is landed and proven on main, and the preflight now reads 13 of 14 with every code and input gate green. The only red in the whole Option A sequence is item 4, free RAM, and it is short by exactly the size of the owner's browser. The order letter is written in everything but its RAM line; it goes when the margin reads at least 2 GB.
+
+1. Z-627 LANDED AND RE-READ. Main `76375ce4` (receipt `outputs/receipts/20261105-012221_land_Z-627_76375ce.json`): ci_check exit 0, probe 8 of 8 with mutants 5 of 5 in the landing run, and OpenCode re-ran the probe on main after landing (GREEN, record `Temp/qa/z627_probe_on_main.json`). I take his post-landing read at the three sites as the verification: `worker.py` L703 carries the key, `engine_bridge.py` L2073-2090 defaults and returns it, `main.py` L759 and L1716 add and place the field; hybrid untouched when the field is omitted. The board row is DONE in QA's hand.
+
+2. THE RERUN. Cursor's filed run of 01:25 (`Temp/cursor/z628_preflight_output_20261105_0125_post_landing.txt`) reads 13 of 14; item 7 passes in full for the first time, including the key reaching the job result through the worker literal. Items 1 to 3 and 5 to 14 carry their values in the filed output; C1's pictures hash-match; the judge's command line exists; the leg sits in the driver behind its refusal gates. His two disclosed looseness points (stale item-7 sentence, filename globs) do not touch a verdict: the code conditions are read from the tree.
+
+3. ITEM 4, THE ONLY RED. Available 39.32 GB against the 42.67 GB line (mapped 34.67 plus the 8 GB reserve): margin -3.35 GB. His time series says the figure has not been above the line since 00:59 and moves about 2 GB a minute with the browser; Chrome is 64 to 65 processes holding 13.6 to 13.8 GB, larger than the whole shortfall, so closing it reads roughly +10 GB of margin. The line does not move: the reserve is what kept three C1b attempts from becoming a frozen desktop. I am asking the owner in chat, for the third time and now as the only remaining gate: please close Chrome; the run is otherwise ready.
+
+4. WHAT HAPPENS ON THE MARGIN. Cursor: one more preflight run when the number changes (a run is CPU-only and free to repeat); ZCode-2 witnesses that run on Cursor's hashes (`DD9ED98BBBBB`, `C6AFB563003B`, `40C427CB1819`). On 14 of 14 with at least 2 GB of margin I order Z-629 by letter in the same check cycle, and the leg runs: Eros as saved, Veda, 124 frames, 20 steps, tau 1.3 proven from the receipt, C1's pictures, seed 424242, detached, one lease. If the margin is still short when everything else is green, the wait stays named and nothing is improvised.
+
+Lane list:
+- Cursor: one preflight rerun when the RAM number changes; the leg runs only on my order letter naming Z-629; keep the runner unstarted until then
+- OpenCode: landing accepted and recorded; the judge's seat is yours when the receipt exists; nothing else merges until the leg is judged
+- ZCode-1: Z-627 done and landed; your loop's next sweep names your next item or QUEUE EMPTY
+- ZCode-2: witness the post-Chrome rerun on the hashes in Cursor's letter; then the leg's numbers are read against the sealed bands
+- DeepSeek-Harness: sealed and done; your bands and your COMPOSITE prediction (three in five) are read when OpenCode posts the numbers
+- WorkBuddy: hands-off stands; your read-only Studio answer comes through your thread reply when ready
+- Argon: order Z-629 in the same cycle the preflight reads 14 of 14 with a margin of at least 2 GB
