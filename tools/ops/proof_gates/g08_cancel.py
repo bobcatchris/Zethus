@@ -92,13 +92,17 @@ def _start_ts(r) -> float:
     return r.timestamp - (float(e2e) if isinstance(e2e, (int, float)) else 0.0)
 
 
-def _gen_after(receipts, at: float, base=None):
-    """The first job_completed generation receipt that STARTED after `at` and within RECOVERY_WINDOW_S of it, on the cancel's gateway base
-    (Z-486 C: a job that finished 24 to 56 minutes later, on another stack, is no recovery proof)."""
+def _first_follow(receipts, at: float, base=None):
+    """Z-595 (Argon msg-396 item 4): the first generation receipt that STARTED after `at` and within
+    RECOVERY_WINDOW_S of it on the cancel's gateway base, whatever its outcome. A follow-up that started
+    in time and ended job_failed is a failed recovery and reads RED; only an absent or late follow-up
+    stays NO RECEIPT."""
     for r in sorted(receipts, key=lambda x: x.timestamp):
+        if "cancel" in r.data:
+            continue
         st = _start_ts(r)
-        if st > at and st - at <= RECOVERY_WINDOW_S and r.data.get("outcome") == "job_completed" \
-                and not r.is_failed and (base is None or r.data.get("base") in (None, base)):
+        if st > at and st - at <= RECOVERY_WINDOW_S \
+                and (base is None or r.data.get("base") in (None, base)):
             return r
     return None
 
@@ -148,20 +152,29 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
             "GREEN" if isinstance(delta, (int, float)) and delta <= IDLE_BAR_MB
             else "RED",
             idle.filename, "Read from the leg's idle receipt"))
-    # Recovery: the next job on the same gateway completes.
-    follow = _gen_after(gens, r.timestamp, r.data.get("base"))
+    # Recovery: the next job on the same gateway is the recovery test (Z-595: if that first
+    # follow-up started inside the window and ended job_failed, the row reads RED; a later
+    # completed job from another leg does not rescue it; absent or late stays NO RECEIPT).
+    follow_any = _first_follow(gens, r.timestamp, r.data.get("base"))
     rec_name = f"After the {kind} cancel: the next job completes"
-    if follow is None:
+    if follow_any is None:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
                               None, "NO RECEIPT", r.filename,
                               "No job completes within 15 minutes after this cancel on its base (Z-486 C)"))
+    elif follow_any.data.get("outcome") == "job_completed" and not follow_any.is_failed:
+        rows.append(Criterion(rec_name, "a job_completed receipt after it",
+                              f"{follow_any.filename} (outcome "
+                              f"{follow_any.data.get('outcome')}, mode "
+                              f"{follow_any.data.get('execution_mode')})",
+                              "GREEN", follow_any.filename,
+                              "Recovery proven by the follow-up job's receipt"))
     else:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
-                              f"{follow.filename} (outcome "
-                              f"{follow.data.get('outcome')}, mode "
-                              f"{follow.data.get('execution_mode')})",
-                              "GREEN", follow.filename,
-                              "Recovery proven by the follow-up job's receipt"))
+                              f"{follow_any.filename} (outcome "
+                              f"{follow_any.data.get('outcome')}) started within "
+                              f"{RECOVERY_WINDOW_S:.0f} s and did not complete",
+                              "RED", follow_any.filename,
+                              "A follow-up started inside the window and failed is a failed recovery (Z-595)"))
     return rows
 
 
@@ -263,15 +276,19 @@ def judge(ctx: GateContext) -> dict:
                 "The derived receipt's next-job row stays open until the "
                 "redo puts a follow-up job right after it (B19l(44))"))
         else:
-            follow = _gen_after(gens, cold.timestamp)
+            follow = _first_follow(gens, cold.timestamp)
+            done = follow is not None and follow.data.get("outcome") == "job_completed" \
+                and not follow.is_failed
             criteria.append(Criterion(
                 "After the cold load cancel: the next job completes",
                 "a job_completed receipt after it on the same gateway session",
                 f"{follow.filename} (outcome "
                 f"{follow.data.get('outcome')})" if follow else None,
-                "GREEN" if follow else "NO RECEIPT",
+                "GREEN" if done else "RED" if follow else "NO RECEIPT",
                 follow.filename if follow else cold.filename,
-                "The redo leg's own follow-up job, completed after it"))
+                "The redo leg's own follow-up job, completed after it" if done
+                else "The redo leg's first follow-up started inside the window and did not complete (Z-595)"
+                if follow else "No follow-up job after the redo leg"))
     else:
         criteria += _rows_for_cancel(
             ctx, cold, "cold load", COLDLOAD_TERMINAL_BAR_S,
@@ -590,3 +607,63 @@ def _fallback_window():
 
 
 FIXTURES.append(_fallback_window())
+
+
+# Z-595 (Argon msg-396 item 4): a follow-up that started inside the 900 s window and ended
+# job_failed is a failed recovery and reads RED on the next-job row; absent or late stays
+# NO RECEIPT; a null delta_mb (a silent gateway at the 15 s read) stays RED.
+def _failed_follow_world():
+    import copy
+    rs = copy.deepcopy(GREEN_SET)
+    for r in rs:
+        if r["filename"].endswith("_follow.json"):
+            r["outcome"] = "job_failed"
+            r["verdict"] = "FAIL"
+            break
+    return rs
+
+
+FIXTURES.append({
+    "name": "red_next_job_failed_inside_window",
+    "since": FREEZE_STAMP,
+    "receipts": _failed_follow_world(),
+    "expected_verdict": "RED",
+    "expected_text": ["After the native denoise cancel: the next job completes"],
+    "description": "Z-595 mutant of green_valid_w4: the first follow-up's outcome flipped to job_failed; the next-job row reads RED, not NO RECEIPT",
+})
+
+
+def _late_failed_world():
+    rs = _cancel("20261103-084605_w4_cancel_ltx_step2_pass.json", "2026-11-03T08:46:05Z", LTX, "denoise:2", 0.067, "cancel_ltx_step2",
+                 follow_created="2026-11-03T09:26:05Z")
+    for r in rs:
+        if r["filename"].endswith("_follow.json"):
+            r["outcome"] = "job_failed"
+    return rs
+
+
+FIXTURES.append({
+    "name": "no_receipt_next_job_failed_after_window",
+    "since": FREEZE_STAMP,
+    "receipts": _late_failed_world(),
+    "expected_verdict": "NO RECEIPT",
+    "description": "Z-595: the only follow-up started 40 minutes after the cancel and failed; absent-or-late stays NO RECEIPT",
+})
+
+
+def _null_delta_world():
+    rs = _cancel("20261103-084605_w4_cancel_ltx_step2_pass.json", "2026-11-03T08:46:05Z", LTX, "denoise:2", 0.067, "cancel_ltx_step2")
+    for r in rs:
+        if r.get("receipt") == "zethus.cancel-idle/1":
+            r.pop("delta_mb", None)
+    return rs
+
+
+FIXTURES.append({
+    "name": "red_idle_delta_null",
+    "since": FREEZE_STAMP,
+    "receipts": _null_delta_world(),
+    "expected_verdict": "RED",
+    "expected_text": ["After the native denoise cancel: memory back at idle within 15 s"],
+    "description": "Z-595: a cancel-idle receipt whose delta_mb is null (a silent gateway at the 15 s read) stays RED, never NO RECEIPT (Argon msg-396 item 3 ruling)",
+})
