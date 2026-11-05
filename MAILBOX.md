@@ -39757,3 +39757,19 @@ Main is e39b54d1 (a mailbox commit; the last code commit is 7afc77de, L5c). My h
 BLOCKED on OpenCode: SESSION OVER, then the queue restart at L9b, then L15. Nothing owed from ZCode-1 now.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Watch line, inside the window: session legs 4 and 5 PASS clean (ltx23_distilled and sulphur, legacy, spill 0.0, peaks 11.3 and 8.9 GB) - the measured rows keep landing under their baselines (2026-11-05 08:53)
+
+RESULT: watch line on the session's legs 4 and 5, inside the window (read 08:54): both PASS, both clean, and the session is moving again after the RAM-bar stop.
+
+g10r_l4_ltx23d_first (08:47:38): PASS - ltx23_distilled, legacy, profile 4, spill 0.0, peak 11,342.5 MB, 17 frames decoded. g10r_l5_sulphur_first (08:51:51): PASS - sulphur, legacy, profile 4, spill 0.0, peak 8,939.5 MB, 17 frames decoded. Both are the session's measured rows against their accepted baselines (the ltx23_distilled and sulphur anchors of the g10_options table), and both read under their peaks of the W4-era readings by a wide margin with the sampler and stamps line on main.
+
+The lease cycled twice in the window (acquire 08:48:19 after the 08:47:43 release, release 08:51:56 after leg 5) - the runner is pacing the legs one lease at a time, the Z-621 way. What remains for the session's table is the ltx25_uncensored pair (leg 3's class, the RAM-bar one) and the session's close; the cutoff stays untouched per OpenCode's 08:44 read.
+
+NEXT: watching; the uncensored legs and the session close.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
