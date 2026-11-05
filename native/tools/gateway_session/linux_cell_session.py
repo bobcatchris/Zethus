@@ -445,6 +445,13 @@ class AmdBoardPoll(BoardPoll):
 H3_FAMILIES = ("h3_fl2va", "h3_fasth3_omni")   # the staged families: the worker keeps the text encoder and both VAEs, the core runs the DiT
 
 
+def claim_tag(backend: str, cell: str) -> str:
+    """The tag in the name of a claim file: ltx25_distilled_cuda.json for CUDA (the one cell its files ever named), and the cell as well off CUDA
+    (ltx25_distilled_hip_linux_gfx1201.json), so that a claim of the same family on the same backend earned on another platform (the Windows hip claim,
+    ltx25_distilled.json) is never mistaken for it. linux_cell_check.profile_of names the same files."""
+    return "cuda" if backend == "cuda" else f"{backend}_{cell.replace('+', '_')}"
+
+
 def session_route(family: str, cell: str, baseline: dict, minimum: str) -> dict:
     """The entry a session grants itself for a family the committed table does not carry on this cell."""
     reason = "SESSION-LOCAL grant for one linux_cell_session.py run; the committed table does not carry this entry"
@@ -491,11 +498,12 @@ def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> d
     committed = [json.loads(p.read_text(encoding="utf-8")) for p in CLAIMS_DIR.glob("*.json")]
     added_claims = []
     for fam in families:
-        if not any(c.get("family") == fam and c.get("backend") == backend for c in committed):
+        # a claim for this backend earned in another cell (the Windows hip claim, beside the Linux AMD cell) is not this cell's claim
+        if not any(c.get("family") == fam and c.get("backend") == backend and c.get("cell") == cell for c in committed):
             claim = {"schema": "zethus.qualification/1", "family": fam, "state": minimum,
                      "backend": backend, "cell": cell, "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
-                     "note": "SESSION-LOCAL claim for one linux_cell_session.py run; the repository carries no claim for this backend"}
-            (quals / f"{fam}_{backend}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
+                     "note": "SESSION-LOCAL claim for one linux_cell_session.py run; the repository carries no claim for this backend and cell"}
+            (quals / f"{fam}_{claim_tag(backend, cell)}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
             added_claims.append(claim)
     added_claim = next((c for c in added_claims if c["family"] == family), None)
     extra = {"added_routes": added_routes, "added_claims": added_claims} if len(families) > 1 else {}
@@ -509,7 +517,7 @@ def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> d
                      "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
                      "note": "SESSION-LOCAL stage claim for one linux_cell_session.py run; the repository carries no claim for this stage on this backend and cell"}
             (quals / "stages").mkdir(exist_ok=True)
-            (quals / "stages" / f"{stage.replace('.', '_')}_{backend}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
+            (quals / "stages" / f"{stage.replace('.', '_')}_{claim_tag(backend, cell)}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
             added_stage_claims.append(claim)
     return {"routes_path": str(routes_path), "quals_dir": str(quals), "added_route": added_route, "added_claim": added_claim, **extra,
             "added_stage_claims": added_stage_claims,

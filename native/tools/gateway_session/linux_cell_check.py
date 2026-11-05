@@ -64,6 +64,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib.util
 import json
 import math
 import re
@@ -375,7 +376,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     # asked to); what differs is what a completion's receipt has to say about where the text came from.
     text_route = baseline.get("text_route", "worker")
     core_text = text_route == "core"
-    # The core's own stages a baseline asks the session to earn a claim for besides the text stage ("stage_claims": ["ltx.first_frame", "ltx.last_frame"] for image to video).
+    # The core's own stages a baseline asks the session to earn a claim for ("stage_claims": ["ltx.first_frame", "ltx.last_frame"] for image to video; ["text.gemma4"] on a
+    # cell whose text stage the repository does not claim yet: the session grants itself that claim, and the repository's own file takes its place after the receipt).
     stage_claim_names = [str(n) for n in baseline.get("stage_claims") or []]
     workloads = baseline.get("workloads") or {}
     picture_baseline = any((w or {}).get("pictures") for w in workloads.values())
@@ -492,7 +494,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     v.add(2, "the core loaded a claim for this family at or above the minimum", rank(ready_quals.get(family)) >= rank(minimum),
           f"{family}: {ready_quals.get(family)}")
     for stage_name in stage_claim_names:
-        v.add(2, f"the core's claim for its {stage_name} stage is at or above the minimum, which is what makes the stage the product's default for a picture",
+        v.add(2, f"the core's claim for its {stage_name} stage is at or above the minimum, which is what makes the stage the product's default{' for a picture' if picture_baseline else ''}",
               rank(ready_quals.get(stage_name)) >= rank(minimum), f"{stage_name}: {ready_quals.get(stage_name)}")
     if core_text:
         env_word = (legs.get("text_route") or {}).get("env_gemma_core")
@@ -526,7 +528,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
               route_rec.get("declared") == "worker" and route_rec.get("env_gemma_core") != "1", json.dumps(route_rec))
     if stage_claim_names:
         env_rec = legs.get("stack_env") or {}
-        v.add(3, "the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE and ZETHUS_LAST_FRAME_CORE unset): the claim of each stage is what routes a picture to the core",
+        v.add(3, f"the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE and ZETHUS_LAST_FRAME_CORE unset): the claim of each stage is what routes {'a picture' if picture_baseline else 'the work'} to the core",
               "stack_env" in legs and env_rec.get("ZETHUS_FIRST_FRAME_CORE") is None and env_rec.get("ZETHUS_LAST_FRAME_CORE") is None, json.dumps(env_rec))
     v.add(3, "one core process served every job: one core_ready line, the pid the session started",
           len(ready) == 1 and ready[0].get("pid") == dig(legs, "core.pid"), f"{len(ready)} ready line(s)")
@@ -1059,14 +1061,16 @@ def fake_pixels(tag: str, mask: int = 0, size: int = 4096) -> bytes:
 
 
 def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified", pictures: bool = False,
-              numerics: str | None = None, backend: str = "cuda") -> tuple[dict, dict, dict, Path, Path]:
+              numerics: str | None = None, backend: str = "cuda", text_stage_claim: bool = False) -> tuple[dict, dict, dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
     text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from): text_env is
     the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4.
     pictures=True is the image-to-video session (the baseline declares pictures, the core's two picture stages and its numerics; the repository already carries the
     route entry and the family's claim, so the session adds only the two stage claims) and numerics ("w8a8", "w8a16") a session whose baseline names the form of
     the transformer's linears it was judged under. backend "hip" is the same session on the AMD cell (linux+gfx1201): the baseline, the claims, the core's result, the
-    worker's report, the card record and the amdgpu per-process figures are the AMD lane's, everything else is the one session."""
+    worker's report, the card record and the amdgpu per-process figures are the AMD lane's, everything else is the one session. text_stage_claim: the baseline asks
+    the session to earn the claim for the core's text stage ("stage_claims": ["text.gemma4"]): the session grants itself that claim, as on a cell whose text stage the
+    repository does not claim yet."""
     if pictures:
         text_route = "core"
         numerics = numerics or "w8a8"
@@ -1084,6 +1088,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         base["text_route"] = "core"
     if numerics:
         base["numerics"] = {"ltx_linear": numerics}
+    if text_stage_claim:
+        base["stage_claims"] = ["text.gemma4"]
     if pictures:
         # the shipped image-to-video baseline itself (its workloads, plan, pictures and bars), so that this self-test guards the file the session will run
         base = json.loads((REPO / "tools" / "baselines" / "ltx25_i2v_sm120_v1.json").read_text(encoding="utf-8"))
@@ -1125,6 +1131,12 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                            "receipts": ["outputs/receipts/session_local_unclaimed.json"], "note": "SESSION-LOCAL stage claim"}
             (session / "qualifications" / "stages" / f"{stage_name.replace('.', '_')}_{P['claim_tag']}.json").write_text(json.dumps(stage_claim, indent=2) + "\n", encoding="utf-8")
             stage_claims_added.append(stage_claim)
+    elif text_stage_claim:
+        (session / "qualifications" / "stages").mkdir(parents=True)
+        stage_claim = {"schema": "zethus.qualification/1", "family": "text.gemma4", "state": "e2e_verified", "backend": base["backend"], "cell": base["cell"],
+                       "receipts": ["outputs/receipts/session_local_unclaimed.json"], "note": "SESSION-LOCAL stage claim"}
+        (session / "qualifications" / "stages" / f"text_gemma4_{P['claim_tag']}.json").write_text(json.dumps(stage_claim, indent=2) + "\n", encoding="utf-8")
+        stage_claims_added.append(stage_claim)
 
     commit = "ab" * 20
 
@@ -1347,6 +1359,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                        last_latent_sha256=staged_info["last"]["sha256"] if "last" in declared_here else None,
                        first_held=[0, 1.0] if "first" in declared_here else None,
                        last_guided=[base["workloads"][wl]["served"]["frames_out"] - 1, 1.0] if "last" in declared_here else None)
+    elif text_stage_claim:
+        legs["tables"].update(added_stage_claims=stage_claims_added)
     return legs, refs, {}, session, repo
 
 
@@ -2374,8 +2388,8 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
     claim_rel = Path("native") / "qualification" / "ltx25_distilled_hip_linux_gfx1201.json"
     stage_rel = Path("native") / "qualification" / "stages" / "text_gemma4_hip_linux_gfx1201.json"
 
-    def build(prefix: str, tmp_dir: str, on_repo_tables: bool):
-        legs, refs, clips, session, repo = synthetic(Path(tmp_dir), "core", numerics="w8a16", backend="hip")
+    def build(prefix: str, tmp_dir: str, on_repo_tables: bool, text_stage_claim: bool = False):
+        legs, refs, clips, session, repo = synthetic(Path(tmp_dir), "core", numerics="w8a16", backend="hip", text_stage_claim=text_stage_claim)
         if on_repo_tables:
             repo_mode(legs, session)
         return legs, refs, clips, session, repo
@@ -2391,6 +2405,20 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
                     print(f"  [{c['group']}] {c['name']}: {c['detail']}")
             else:
                 print(f"clean AMD session (hip, linux+gfx1201, core text, W8A16) {label}: PASS ({len(verdict.checks)} checks)")
+
+    # The first session of the cell, the one that earns the claim for the core's text stage: the repository has none yet, the session grants itself one (and the
+    # judge holds that it is the file the core read), then the same session on the repository's tables once the claim is committed.
+    for label, on_repo in (("granting itself the text stage's claim", False), ("on the committed claims of both", True)):
+        with tempfile.TemporaryDirectory(prefix="linux_cell_amdtext_", dir=scratch) as tmp:
+            legs, refs, clips, session, repo = build("amdtext", tmp, on_repo, text_stage_claim=True)
+            verdict, _ = judge(legs, session, refs, clips, repo)
+            if verdict.failed:
+                missed += 1
+                print(f"SELF-TEST FAIL: the clean AMD session {label} does not pass:")
+                for c in verdict.failed:
+                    print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+            else:
+                print(f"clean AMD session whose baseline earns the text stage's claim, {label}: PASS ({len(verdict.checks)} checks)")
 
     def job_of(legs_, jid):
         return next(j for j in legs_["jobs"] if j["id"] == jid)
@@ -2472,6 +2500,34 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
     def mut_stage_windows_cell(l, r, s):
         edit_claim(s, stage_rel, lambda d: d.__setitem__("cell", "windows+gfx1100"))
 
+    def mut_text_claim_gone(l, r, s):
+        (s / "qualifications" / "stages" / "text_gemma4_hip_linux_gfx1201.json").unlink()
+
+    def mut_text_claim_other_cell(l, r, s):
+        l["tables"]["added_stage_claims"][0]["cell"] = "windows+gfx1100"
+
+    def mut_text_claim_unread(l, r, s):
+        log = s / "core_stderr.log"
+        log.write_text(log.read_text(encoding="utf-8").replace('"text.gemma4": "e2e_verified"', '"text.gemma4": "build_verified"'), encoding="utf-8")
+
+    text_faults = [
+        ("a session-granted text stage claim that is not the file the core read", mut_text_claim_gone, "text.gemma4 stage claim the core was given"),
+        ("a session-granted text stage claim for the Windows cell", mut_text_claim_other_cell, "text.gemma4 stage claim the core was given"),
+        ("a core that did not load the session's text stage claim", mut_text_claim_unread, "claim for its text.gemma4 stage"),
+    ]
+    for name, mutate, needle in text_faults:
+        tried += 1
+        with tempfile.TemporaryDirectory(prefix="linux_cell_amdtmut_", dir=scratch) as tmp:
+            legs, refs, clips, session, repo = build("amdtmut", tmp, False, text_stage_claim=True)
+            mutate(legs, refs, session)
+            verdict, _ = judge(legs, session, refs, clips, repo)
+            hit = [c for c in verdict.failed if needle.lower() in c["name"].lower()]
+            if not verdict.failed or not hit:
+                missed += 1
+                print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict.failed][:4]})")
+            else:
+                print(f"  caught: {name}")
+
     faults = [
         ("a core process whose evicted VRAM read above zero", mut_core_evicted, "evicted VRAM read 0.0", False),
         ("a last job whose core process had VRAM evicted", mut_last_job_evicted, "evicted VRAM read 0.0", False),
@@ -2508,6 +2564,32 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
                 print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict.failed][:4]})")
             else:
                 print(f"  caught: {name}")
+    # The AMD cell's baseline is the NVIDIA cell's version 4 on this card: the plan, the workloads, the bounds and the route are the same file's, so the two cells' sessions
+    # are comparable job for job; the backend, the cell, the numerics (this card's own default) and the stage claim it earns are its own.
+    tried += 1
+    v4_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_sm120_v4_w8a8.json").read_text(encoding="utf-8"))
+    amd_doc = json.loads((REPO / "tools" / "baselines" / "ltx25_distilled_gfx1201_v1.json").read_text(encoding="utf-8"))
+
+    def shared(doc: dict) -> dict:
+        return {k: val for k, val in doc.items() if k not in ("version", "what", "reference", "numerics", "cell", "backend", "stage_claims")}
+    if (shared(v4_doc) != shared(amd_doc) or amd_doc.get("numerics") != {"ltx_linear": "w8a16"} or amd_doc.get("cell") != "linux+gfx1201"
+            or amd_doc.get("backend") != "hip" or amd_doc.get("stage_claims") != ["text.gemma4"] or amd_doc.get("version") != 1):
+        missed += 1
+        print("  NOT CAUGHT: the AMD baseline is not the NVIDIA version 4's plan, workloads, bounds and route with this cell's own backend, numerics and stage claim")
+    else:
+        print("  helper ok: the AMD baseline is the NVIDIA version 4's plan, workloads, bounds and route, with the hip backend, the linux+gfx1201 cell, W8A16 and the text stage's claim")
+    # The names of the claim files are one rule in two places: the session writes the session-local ones, the judge reads the committed ones.
+    tried += 1
+    spec = importlib.util.spec_from_file_location("linux_cell_session_for_tags", Path(__file__).with_name("linux_cell_session.py"))
+    session_module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = session_module
+    spec.loader.exec_module(session_module)
+    tags = {(b, c): (session_module.claim_tag(b, c), profile_of(b, c)["claim_tag"]) for b, c in (("cuda", "linux+sm120+single"), ("hip", "linux+gfx1201"), ("hip", "windows+gfx1100"))}
+    if any(a != b for a, b in tags.values()) or tags[("cuda", "linux+sm120+single")][0] != "cuda" or tags[("hip", "linux+gfx1201")][0] != "hip_linux_gfx1201":
+        missed += 1
+        print(f"  NOT CAUGHT: the session driver and the judge name the claim files differently: {tags}")
+    else:
+        print("  helper ok: the session driver and the judge name the claim files alike (cuda, hip_linux_gfx1201)")
     return tried, missed
 
 
