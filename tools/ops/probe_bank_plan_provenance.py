@@ -362,6 +362,73 @@ def section_d(results_check) -> None:
                           f"failed read_at {_failed.get('read_at')!r} read_s {_failed.get('read_s')!r}; "
                           f"copied {('bank_plan[\"desktop_read_at\"]' in _src)}")
 
+            # Z-612 J1..J4: the Z-502 sampler serve path, rebuilt on v3. Every plan field is checked the way the
+            # reader will meet it: on the REAL plan (J1) and on desktop_reading() driven with no round trip at all
+            # (J2, served) and exactly one (J3, fresh). The sampler state is set and restored here, so no other
+            # section inherits a fresh sample that could serve instead of a stubbed or real query.
+            _age_val = plan.get("desktop_sample_age_s")
+            results_check("J1. the real plan stamps desktop_sample_age_s beside read_at and read_s (a fresh read reads about 0.0)",
+                          isinstance(_age_val, (int, float)) and 0.0 <= _age_val <= 1.0
+                          and 'bank_plan["desktop_sample_age_s"]' in _src,
+                          f"age {_age_val!r}, field in source {('bank_plan[\"desktop_sample_age_s\"]' in _src)}")
+            _sampler_keys = ("last_desktop_mb", "last_desktop_adapter_mb", "last_desktop_own_mb",
+                             "last_desktop_own_pids", "last_desktop_taken_at", "last_desktop_read_at",
+                             "last_desktop_read_s", "_LAST_READING", "DESKTOP_SAMPLE_MAX_AGE_S",
+                             "last_served_taken_at")
+            _sampler_saved = {k: getattr(rocm_pacing, k) for k in _sampler_keys}
+
+            class _JBoom(Exception):
+                pass
+
+            def _j2_query(*a, **k):
+                raise _JBoom("a round trip was made")
+
+            try:
+                rocm_pacing.DESKTOP_SAMPLE_MAX_AGE_S = 10.0
+                _j2_now = _t.monotonic()
+                rocm_pacing.record_desktop_sample(base_bytes, own_bytes, taken_at=_j2_now - 4.0,
+                                                  read_at="2026-11-04T22:00:00.000+00:00", read_s=1.4,
+                                                  own_pids=[111, 222])
+                _sub.run = _j2_query
+                _served = rocm_pacing.desktop_reading()
+                _j2_served_ok = (_served.get("mb") == round((base_bytes - own_bytes) / 1048576.0, 1)
+                                 and _served.get("holders") == [] and _served.get("rows_over_adapter") == []
+                                 and _served.get("read_at") == "2026-11-04T22:00:00.000+00:00"
+                                 and _served.get("read_s") == 1.4
+                                 and isinstance(_served.get("sample_age_s"), (int, float))
+                                 and 3.5 <= _served["sample_age_s"] <= 5.0)
+                results_check("J2. a sampler reading 4 s old is SERVED with no round trip: the sampler's own adapter and own rows, no holder rows, the sample's wall stamp and duration, and its age",
+                              _j2_served_ok and isinstance(rocm_pacing.last_desktop_reading(), dict)
+                              and abs(rocm_pacing.last_desktop_reading()["sample_age_s"] - _served["sample_age_s"]) <= 0.5,
+                              f"mb {_served.get('mb')} read_at {_served.get('read_at')!r} read_s {_served.get('read_s')} "
+                              f"age {_served.get('sample_age_s')} stashed {rocm_pacing.last_desktop_reading() is _served}")
+
+                # J3: the same reading 25 s old is past the bound and a fresh query runs exactly once; that fresh
+                # read's snapshot is its own.
+                rocm_pacing.record_desktop_sample(base_bytes, own_bytes, taken_at=_t.monotonic() - 25.0,
+                                                  read_at="2026-11-04T22:00:00.000+00:00", read_s=1.4)
+                _j_calls = [0]
+                _o_ref = out
+
+                def _j3_query(*a, **k):
+                    _j_calls[0] += 1
+                    return _o_ref
+
+                _sub.run = _j3_query
+                _fresh = rocm_pacing.desktop_reading()
+                _j3_ok = (_j_calls[0] == 1
+                          and bool(_fresh.get("holders"))
+                          and isinstance(_fresh.get("snap_at"), (int, float))
+                          and 0.0 <= _t.monotonic() - _fresh["snap_at"] <= 5.0)
+                results_check("J3. a sampler reading past the bound is not served: one fresh query runs and its snapshot is the fresh one",
+                              _j3_ok,
+                              f"calls {_j_calls[0]}, holders {bool(_fresh.get('holders'))}, "
+                              f"snap age {_t.monotonic() - ( _fresh.get('snap_at') or _t.monotonic() )}")
+            finally:
+                _sub.run = lambda *a, **k: out               # the section's stub, not the real run: it stands
+                for _k, _v in _sampler_saved.items():
+                    setattr(rocm_pacing, _k, _v)
+
             res2 = real_dispatch({**job, "job_id": job["job_id"] + "-2"}, emit=lambda e: None, hardware=hardware)
             results_check("D4. a second dispatch of the same warm worker reports the flag False",
                           (res2 or {}).get("job_is_first_since_worker_start") is False,
@@ -712,6 +779,52 @@ def main() -> int:
 
     mutant("M7. holders returned beside no figure turns F8 red", rocm_pacing, "desktop_reading", holders_no_figure,
            lambda: (rocm_pacing.desktop_reading()["holders"] == [], "no figure means no holders"), "holders with no figure")
+
+    # M8 the Z-612 sampler's bound lifted: a 25 s old sample must not serve. This is the probe alone (no stub, no
+    # other state): record a fresh-state 25 s old sample, count the round trips, and require the fresh query to run
+    # and answer with holder rows. With the bound lifted to 1e12 the serve path answers instead: no call, no rows.
+    def m8_probe() -> tuple[bool, str]:
+        import subprocess
+        import time as time3
+
+        class _O:
+            stdout = "2615097754 104857600 6130212864:6130212864,8765:654311424"
+            stderr = ""
+            returncode = 0
+
+        real_run2 = subprocess.run
+        stash_saved = rocm_pacing._LAST_READING
+        bound_saved = rocm_pacing.DESKTOP_SAMPLE_MAX_AGE_S
+        calls = [0]
+
+        def q(*a, **k):
+            calls[0] += 1
+            return _O()
+
+        try:
+            rocm_pacing.record_desktop_sample(2615097754, 104857600, taken_at=time3.monotonic() - 25.0,
+                                              read_at="2026-11-04T22:00:00.000+00:00", read_s=1.4)
+            subprocess.run = q
+            got = rocm_pacing.desktop_reading()
+        finally:
+            subprocess.run = real_run2
+            rocm_pacing._LAST_READING = stash_saved
+            rocm_pacing.DESKTOP_SAMPLE_MAX_AGE_S = bound_saved
+            rocm_pacing.last_desktop_mb = None
+            rocm_pacing.last_desktop_adapter_mb = None
+            rocm_pacing.last_desktop_own_mb = None
+            rocm_pacing.last_desktop_own_pids = []
+            rocm_pacing.last_desktop_taken_at = 0.0
+            rocm_pacing.last_desktop_read_at = None
+            rocm_pacing.last_desktop_read_s = None
+            rocm_pacing.last_served_taken_at = None
+        return (calls[0] >= 1 and bool(got.get("holders")), f"calls {calls[0]}, holders {got.get('holders')}")
+
+    mutant("M8. a bound that is ignored (1e12) serves a 25 s old sample and makes no fresh call, turning J3 red",
+           rocm_pacing, "DESKTOP_SAMPLE_MAX_AGE_S", 1e12, m8_probe, "stale sampled served")
+    _j_spot_ok, _j_spot_detail = m8_probe()
+    check("J5. the same probe with the real bound runs the fresh query and answers its own holder rows (the mutant must not pass by accident)",
+          _j_spot_ok, _j_spot_detail)
 
     # section W (Z-547 d): ci_check.py runs this probe in stage 15, and a missing, red, silent or hung probe fails it
     ci_source = (HERE / "ci_check.py").read_text(encoding="utf-8", errors="replace")

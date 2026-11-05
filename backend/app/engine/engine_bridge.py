@@ -3703,6 +3703,17 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # from. A failed read leaves both None, never 0: no query ran, so there is no stamp and no duration to report.
     bank_plan["desktop_read_at"] = _reading.get("read_at") if _reading else None
     bank_plan["desktop_read_s"] = _reading.get("read_s") if _reading else None
+    # Z-612: seconds between the counter snapshot the reading was taken at (its query's return) and the moment
+    # this plan is made (monotonic, two decimals). About 0.0 when the read was made for this job; positive when
+    # served from the sampler's stash (the pre-job gate's sample, up to ZETHUS_DESKTOP_SAMPLE_MAX_AGE_S old).
+    # Beside read_at and read_s so a reader can tell how old the reading was when the plan was made.
+    if _reading is None:
+        bank_plan["desktop_sample_age_s"] = None
+    else:
+        _snap = _reading.get("snap_at")
+        if not isinstance(_snap, (int, float)):
+            _snap = (_reading.get("at") or 0.0) + (_reading.get("read_s") or 0.0)
+        bank_plan["desktop_sample_age_s"] = round(max(0.0, time.monotonic() - _snap), 2)
     bank_plan["desktop_holders"] = [dict(h) for h in (_reading.get("holders") or [])] if _reading else []
     # rows larger than the adapter row (dwm): they are not in its sum, so they are named apart and never counted as
     # holders of the figure.

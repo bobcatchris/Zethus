@@ -280,15 +280,23 @@ _shared_probe_failures = 0
 # with VariableNotWritable, `$pid` stays an Int32, `-like ($pid + '_*')` throws a cast error on every sample, and the sums
 # coerce to 0 - so this query answered 0 for every process from Z-089 until 2 November, and a guard that armed and counted
 # correctly judged nothing (CoreGuard saw 0.0 MB while a core held 1.9 GB). Named after the variable, not the process.
+# Z-612 rebuild: ONE Get-Counter call (Z-502's shape, carried over v3). Each call blocks for its one-second sample
+# interval (measured: a bare `powershell -NoProfile` 0.10 s, one Get-Counter call 1.38 s, three 3.40 s), so the three
+# calls this query used to make cost 3.4 s a round trip, paid inside POST-to-job_started by the Z-412 pre-job gate on
+# every native job. The five paths now come from one call and are told apart by their path text. The first three
+# figures are what they always were (this pid's dedicated, this pid's shared, the adapter's shared); the fourth is
+# the adapter's dedicated total and the fifth the core's (`__CORE__`, a pid_ label or the word none), so one sample
+# is also the planner's desktop reading (adapter - this process - core, Z-478) under `record_desktop_sample`.
 _SHARED_QUERY = (
-    r"$proc = '__PID__'; "
-    r"$d = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Where-Object { $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
-    r"$p = (Get-Counter '\GPU Process Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Where-Object { $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
-    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
-    r"Measure-Object -Property CookedValue -Sum; "
-    r"'{0} {1} {2}' -f ($d.Sum + 0), ($p.Sum + 0), ($a.Sum + 0)"
+    r"$proc = '__PID__'; $core = '__CORE__'; "
+    r"$s = (Get-Counter -Counter '\GPU Process Memory(*)\Dedicated Usage','\GPU Process Memory(*)\Shared Usage',"
+    r"'\GPU Adapter Memory(*)\Shared Usage','\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+    r"$d = $s | Where-Object { $_.Path -like '*gpu process memory(*)\dedicated usage' -and $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"$p = $s | Where-Object { $_.Path -like '*gpu process memory(*)\shared usage' -and $_.InstanceName -like ($proc + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"$a = $s | Where-Object { $_.Path -like '*gpu adapter memory(*)\shared usage' } | Measure-Object -Property CookedValue -Sum; "
+    r"$ad = $s | Where-Object { $_.Path -like '*gpu adapter memory(*)\dedicated usage' } | Measure-Object -Property CookedValue -Sum; "
+    r"$c = $s | Where-Object { $_.Path -like '*gpu process memory(*)\dedicated usage' -and $_.InstanceName -like ($core + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"'{0} {1} {2} {3} {4}' -f ($d.Sum + 0), ($p.Sum + 0), ($a.Sum + 0), ($ad.Sum + 0), ($c.Sum + 0)"
 )
 
 
@@ -308,14 +316,22 @@ def _gpu_memory_counters():
         return 0.0, 0.0, 0.0
     try:
         import subprocess
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", "pid_" + str(os.getpid()))],
-            capture_output=True, text=True, timeout=10)
-        dedicated_bytes, process_bytes, system_bytes = (float(token) for token in out.stdout.split()[:3])
+        core = core_pid()
+        query = (_SHARED_QUERY.replace("__PID__", "pid_" + str(os.getpid()))
+                               .replace("__CORE__", "none" if core is None else "pid_" + str(core)))
+        read_at = datetime.now().astimezone().isoformat(timespec="milliseconds")   # Z-612: the sample's wall clock
+        _q0 = time.monotonic()
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", query],
+                             capture_output=True, text=True, timeout=10)
+        read_s = round(time.monotonic() - _q0, 2)                                  # Z-612: the sample's query duration
+        tokens = [float(token) for token in out.stdout.split()]
+        dedicated_bytes, process_bytes, system_bytes = tokens[:3]
         last_process_dedicated_mb = dedicated_bytes / (1024 * 1024)
         dedicated_sampled = True
         last_process_shared_mb = process_bytes / (1024 * 1024)
         last_system_shared_mb = system_bytes / (1024 * 1024)
+        if len(tokens) >= 5:                                    # Z-612: the same sample is the planner's desktop reading
+            record_desktop_sample(tokens[3], dedicated_bytes + tokens[4], read_at=read_at, read_s=read_s)
     except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job
         _shared_probe_failures += 1
         _note("shared_probe", f"GPU memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last readings "
@@ -359,10 +375,13 @@ _HOLDER_KEEP = 3        # Z-547 (b): how many of them a plan carries, after the 
 # separator is ever the PowerShell side's to choose. `-f` prints a decimal comma under a comma locale, which made the
 # extra tokens able to destroy the plan's figure; `[math]::Round` is gone with them and the MiB are computed in Python.
 _DESKTOP_QUERY = (
-    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; "
-    r"$p = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
-    r"$o = $p | Where-Object { $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
-    r"$t = $p | Sort-Object -Property CookedValue -Descending | Select-Object -First __TOP__ | "
+    # Z-612 rebuild: one Get-Counter call samples BOTH counters (Z-502's shape; two calls cost 2.4 s, one 1.4 s).
+    # The adapters' dedicated row is the first figure, our own rows' sum the second, exactly the two-token prefix
+    # v3's fresh parse reads; the holders ride in the third token after them and cannot reach the figure.
+    r"$s = (Get-Counter -Counter '\GPU Adapter Memory(*)\Dedicated Usage','\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples; "
+    r"$a = $s | Where-Object { $_.Path -like '*gpu adapter memory(*)\dedicated usage' } | Measure-Object -Property CookedValue -Sum; "
+    r"$o = $s | Where-Object { $_.Path -like '*gpu process memory(*)\dedicated usage' -and $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
+    r"$t = $s | Where-Object { $_.Path -like '*gpu process memory(*)\dedicated usage' } | Sort-Object -Property CookedValue -Descending | Select-Object -First __TOP__ | "
     r"ForEach-Object { '{0}:{1}' -f ($_.InstanceName -replace '^pid_(\d+)_.*$', '$1'), [long]$_.CookedValue }; "
     r"'{0} {1} {2}' -f [long]($a.Sum + 0), [long]($o.Sum + 0), ($t -join ',')"
 )
@@ -380,6 +399,58 @@ def desktop_dedicated_mb():
 
 
 _LAST_READING: dict | None = None       # Z-547: the last `desktop_reading()`, a NEW dict per read, never mutated
+
+
+# Z-612 (the Z-502 sampler, rebuilt on v3): every worker counter query (the pre-job gate's, the in-job monitor's,
+# the idle sample's) is ALSO a desktop reading - adapter - this process - core, the very figure the fresh query
+# computes - so `desktop_reading` serves the newest one no older than DESKTOP_SAMPLE_MAX_AGE_S and only reads fresh
+# when there is none. The served figure is bit for bit the plan's (the samplers feed it through fail-closed too), and
+# the reading carries how old it was at the moment it was handed out (sample_age_s), so a reader can tell a query
+# made for this job from one borrowed from the gate.
+DESKTOP_SAMPLE_MAX_AGE_S = float(os.environ.get("ZETHUS_DESKTOP_SAMPLE_MAX_AGE_S", "10"))
+last_desktop_mb = None            # MiB, from the newest counter query that carried the adapter total; None = never
+last_desktop_adapter_mb = None    # the same sample's adapter row, MiB (None = never)
+last_desktop_own_mb = None        # the same sample's this-process-plus-core rows, MiB (None = never)
+last_desktop_own_pids: list[int] = []   # the pids that sample subtracted
+last_desktop_taken_at = 0.0       # time.monotonic() of that query's return (the snapshot's age anchor)
+last_desktop_read_at = None       # the sample's wall clock, ISO 8601 with offset
+last_desktop_read_s = None        # the sample's query duration, two decimals
+last_served_taken_at = None       # time.monotonic() of the query behind the reading last handed out
+
+
+def _set_served(taken_at):
+    """Record the monotonic moment of the counter query behind the reading `desktop_reading` is handing out
+    (a fresh read: when the query returned; a served sample: when its query returned). `desktop_sample_age_s`
+    reads this."""
+    global last_served_taken_at
+    last_served_taken_at = taken_at
+
+
+def desktop_sample_age_s():
+    """Z-612: seconds since the counter query behind the reading last handed out was taken (a served sample, or the
+    fresh read this function's caller just made), or None before the first hand-out. A receipt stamp taken when the
+    plan is made can carry this beside it so the stamp is not read as the moment the counter was."""
+    if last_served_taken_at is None:
+        return None
+    return round(max(0.0, time.monotonic() - last_served_taken_at), 2)
+
+
+def record_desktop_sample(adapter_bytes, own_bytes, taken_at=None, read_at=None, read_s=None, own_pids=None):
+    """Z-612: keep one counter query's desktop reading (adapter dedicated - this process - core, bytes in, MiB out),
+    unless the adapter counter answered nothing (that is no reading, as in `desktop_reading` of a failed query; the
+    sampler never overwrites a good reading with a bad one). The worker's counter query calls it; so can a probe
+    with a mocked sampler."""
+    global last_desktop_mb, last_desktop_adapter_mb, last_desktop_own_mb, last_desktop_own_pids
+    global last_desktop_taken_at, last_desktop_read_at, last_desktop_read_s
+    if adapter_bytes is None or adapter_bytes <= 0:
+        return
+    last_desktop_mb = round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1)
+    last_desktop_adapter_mb = round(adapter_bytes / 1048576, 1)
+    last_desktop_own_mb = round(own_bytes / 1048576, 1)
+    last_desktop_own_pids = list(own_pids or [])
+    last_desktop_taken_at = time.monotonic() if taken_at is None else taken_at
+    last_desktop_read_at = read_at
+    last_desktop_read_s = read_s
 
 
 def desktop_reading() -> dict:
@@ -409,7 +480,29 @@ def desktop_reading() -> dict:
     """
     if os.name != "nt":
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": time.monotonic(), "read_at": None, "read_s": None}
+                "rows_over_adapter": [], "at": time.monotonic(), "snap_at": time.monotonic(),
+                "read_at": None, "read_s": None}
+    global _LAST_READING
+    # Z-612 (the Z-502 serve path, on v3): the freshest sampler reading less than DESKTOP_SAMPLE_MAX_AGE_S old is
+    # handed out without any round trip - the same shape a fresh read returns, stamped with how old the snapshot
+    # was. It is stashed like a fresh read, so `last_desktop_reading(since=plan_started_at)` finds it for the plan.
+    if last_desktop_mb is not None:
+        _age = time.monotonic() - last_desktop_taken_at
+        if 0.0 <= _age <= DESKTOP_SAMPLE_MAX_AGE_S:
+            served = {"mb": last_desktop_mb,
+                      "adapter_mb": last_desktop_adapter_mb,
+                      "own_mb": last_desktop_own_mb,
+                      "own_pids": list(last_desktop_own_pids),
+                      "holders": [],                       # the sampler's shared query names no process rows
+                      "rows_over_adapter": [],
+                      "read_at": last_desktop_read_at,     # the sample's own wall clock, not this call's
+                      "read_s": last_desktop_read_s,       # the sample's own query duration
+                      "sample_age_s": round(max(0.0, _age), 2),
+                      "at": time.monotonic(),              # handed out now: the plan's since-filter passes it
+                      "snap_at": last_desktop_taken_at}    # the snapshot is last_desktop_taken_at old
+            _LAST_READING = served                         # a NEW dict per serve: no aliasing of the module state
+            _set_served(last_desktop_taken_at)
+            return served
     pids = [os.getpid()]
     core = core_pid()
     if core is not None:
@@ -435,12 +528,12 @@ def desktop_reading() -> dict:
     except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
         _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": at, "read_at": None, "read_s": None}
+                "rows_over_adapter": [], "at": at, "snap_at": None, "read_at": None, "read_s": None}
     if adapter_bytes <= 0:
         # the adapter counter answered nothing: no reading, and NO holders - a receipt with holders beside no
         # figure is the silent-zero failure Z-333 names.
         return {"mb": None, "adapter_mb": None, "own_mb": None, "own_pids": [], "holders": [],
-                "rows_over_adapter": [], "at": at, "read_at": None, "read_s": None}
+                "rows_over_adapter": [], "at": at, "snap_at": None, "read_at": None, "read_s": None}
     mb = round(max(0.0, adapter_bytes - own_bytes) / 1048576, 1)
     # the extras, and only the extras, are at risk from here. There is no separate adapter-MiB token: the adapter
     # row IS adapter_bytes, so the MiB are computed here and no separator can cross the boundary. tokens[2] is the
@@ -467,9 +560,13 @@ def desktop_reading() -> dict:
                "rows_over_adapter": over,
                "read_at": read_at,                              # Z-547 (g): client wall clock, ISO 8601 with offset
                "read_s": read_s,                                # Z-547 (g): seconds the query took, two decimals
+               # Z-612: snap_at is the moment the counter snapshot was taken (the query's return); the plan's age
+               # stamp reads how far behind hand-out the snapshot was, so a fresh read reads about 0.0 and a served
+               # sample its true age.
+               "snap_at": at + read_s,
                "at": at}
-    global _LAST_READING
     _LAST_READING = reading                                     # a NEW dict per read: nothing aliases a previous one
+    _set_served(at + read_s)                                    # Z-612: the hand-out's age anchor (the query's return)
     return reading
 
 
