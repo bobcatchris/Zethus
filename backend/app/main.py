@@ -752,6 +752,12 @@ class GenerateRequest(BaseModel):
     seed: int | None = 42
     cfg: float | None = Field(None, ge=0.0, le=100.0,
                               description="None/0 = the family's own guidance scale; 0.1-100 is a real override")
+    # Z-627: the H3 families' sparse-attention tau (the saved profile value is 1.3). None omits
+    # the field: the legacy route then runs the H3 default 1.3 and the receipt carries what ran
+    # (result.attention_sparsity). The hybrid core refuses a sparsity above 1, so a value above
+    # 1 is by construction a legacy-route request.
+    attention_sparsity: float | None = Field(None, ge=0.0, le=2.0,
+                                             description="None = the H3 profile default (1.3); a real value is the override")
     denoising_strength: float = Field(1.0, ge=0.0, le=1.0)
     teacache: bool = False
     scratch_mb: int = Field(512, ge=0, le=8192)   # step-0 scratchpad size, MB (0 = engine default)
@@ -1707,6 +1713,7 @@ async def generate(req: GenerateRequest):
                "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
                "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
                "denoising_strength": req.denoising_strength,
+               "attention_sparsity": req.attention_sparsity,
                "teacache": req.teacache, "scratch_mb": req.scratch_mb,
                "frames": req.frames, "format": req.format,
                "image_b64": req.image_b64, "image_path": req.image_path,

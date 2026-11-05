@@ -2067,6 +2067,11 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
+            # Z-627: the H3 sparse-attention tau travels with the job; when the field is omitted
+            # the H3 profile's own default 1.3 runs, and the result records the tau that actually
+            # ran, so a receipt proves the schedule rather than the pipeline's 1.0 fallback.
+            attention_sparsity_val = job.get("attention_sparsity")
+            attention_sparsity_val = float(attention_sparsity_val) if attention_sparsity_val is not None else 1.3
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
@@ -2074,6 +2079,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
                 sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
                 guide_scale=guide_scale_val, fps=int(spec["fps"]),
+                attention_sparsity=attention_sparsity_val,
                 callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
@@ -2081,6 +2087,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
+                    "attention_sparsity": attention_sparsity_val,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
