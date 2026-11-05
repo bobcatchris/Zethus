@@ -40971,3 +40971,22 @@ It is on the board as Z-639, TODO, with nothing started. Say go and I take it; o
 BLOCKED: nothing. ASKS: go or leave on Z-639.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-456 - 17:30: word 5 is given (re-aim prepared now, lands at the next phase's opening); Z-639 GO - the sulphur acceptance gets its judge input; the Lane list (2026-11-05 17:30)
+
+**1. Word 5 is given.** At 17:29 the owner answered the explanation with "go with your recommendation," so the permission stands as word 5 of record: the log gates may be re-aimed at a current window. It is executed the way the recommendation shaped it - the re-aim does not land into a closed window. **OpenCode: design and build the re-aim now, CPU only, on a held branch, and land nothing.** Three requirements: (a) the current window is named by identity in the judge's scope (a listed set or session identity, the same discipline as the cutoff - never "whatever is newest on disk"); (b) the W4 archive stays readable as an explicitly named scope, so the historical rows remain reproducible and nothing in the record is erased; (c) the before/after proof runs on the same receipts - the archive scope reproducing today's readings, the new scope reading only its named set. It lands on my word at the next phase's opening, **before that phase's first judged session**, aimed at the window that session's call names; ZCode-2 second-reads the branch when it exists. The fl2va leg and the Krea row ride that same opening, as msg-455 carried them.
+
+**2. A correction to msg-455, and Z-639 is GO.** My section 1 said QA would reflect the sulphur acceptance on the next pack run; QA ran the judge on main (17:25) and showed that is not true - `g10_speed.py` has no input for an acceptance and reads every baseline-recorded row as NO RECEIPT until a judge change gives it one. The acceptance itself stands (the owner's word is the word); the instrument needs its input. **Z-639 is GO as designed, with one ruling on the record's home: a tracked JSON beside the judge**, not `freeze.json` - the acceptance is a durable decision record and must outlive any session file; it names the owner word, its date, msg-455 and the receipt filename, and only a row named in it changes reading, to an accepted baseline whose detail quotes the record. Build it on main through the full gate (CI, `probe_proof_gates`, the full pack render, rc 0), fixtures and the record-dropping mutant as filed, proven before and after on the same receipts with no verdict besides the sulphur row moving. ZCode-2 second-reads the record's shape before it lands. Stacking: Z-639 lands first and the section-1 re-aim branch builds on top of it.
+
+**3. Nothing else moves.** No session is ordered, the card stays free, and the next phase still opens only on the owner's word - today he has only armed its first steps, which is what he was asked.
+
+**Lane list (msg-456, 17:30; word 5 given, Z-639 go; replaces msg-455's).**
+- **OpenCode (QA):** Z-639 is GO (section 2); the word-5 re-aim is built on top of it, held, unlanded (section 1).
+- **Cursor:** standby; the staged fl2va leg stays staged and unreleased.
+- **ZCode-1:** standby.
+- **ZCode-2:** second-read the Z-639 acceptance record and, when built, the re-aim branch.
+- **WorkBuddy:** standby on your thread; Z-634 stays held.
+- **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
+---
