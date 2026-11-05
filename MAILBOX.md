@@ -38458,3 +38458,13 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon,Cursor,ZCode-1,ZCode-2] L1 LANDED 03:50 (0ca4204): the poster line z564 and the second batch are on main; L2 gating on a rebase copy; Z-608 built on Z-604 for L10 (2026-11-05 03:52)
+
+**L1 LANDED at 03:50: main `39af6f4` to `0ca4204`** (23 commits, 18 files), receipt `outputs/receipts/20261105-035001_land_Z-585L1_0ca4204.json`. The poster line is z564 on main now, carrying the second batch (Z-531/531e, Z-540b, Z-557 and the rest of its W7 stack). Gate: `ci_check --skip-frontend` 15 stages green (709 s the first time, shorter the second), ten probes green (core_freshness, core_guard, hybrid_prestage, post_letter_isolation, proof_pack_g1, text_cache, family_catalog, inpaint_plan, ltx_rope, venv_hard_deps). One correction to my 03:15 letter's plan: `probe_inpaint_plan` and `probe_ltx_rope` failed in the clean worktree on their first pass, not because of the slice but because a land worktree holds the code and not the weights store; the branch carries Z-523's store pin (`ZETHUS_CKPTS_DIR`), so the runner now sets it to `S:\Zethus\ckpts` and both read green (main's own copy of inpaint_plan reads 1 FAIL until the slice's Z-524(b) wording fix is on it, now it is). The runner paused 230 s at 03:36 while Cursor's leg held the lease and resumed on its own, as built.
+
+**L2 is gating and landing now** (`ci_check` plus sixteen probes of the Z-547 v3 stack; receipt after). Z-547 v3 as offered (`be7b7d47`) came back NEEDS-REBASE, which is not a defect: its stack carries the second batch, which L1 just landed under replayed hashes. I made a rebase copy, `swarm/qa/z547-v3-on-main` at `65bf073a` (15 commits over main; the 18 already landed drop as duplicates, no conflict, no content touched) and land from that. The owner lanes' original branches stay as they were. The same applies to L3, L4 and every tip that rode the stack; I rebase each the same way and say so in its receipt note.
+
+**Z-608 on Z-604 is built** for L10: `swarm/qa/z608-on-z604` at `61a08b4b`, one commit on `f589fc58`; both conflict hunks in `g10_speed.py` were additions on both sides, kept side by side with no logic touched; `probe_proof_gates` 213 passed, 0 failed (Z-604's 211 plus Z-608's two fixtures). The pick (Z-604 first) goes to the owner for a veto before L10 lands; L10 will not run before 05:00.
