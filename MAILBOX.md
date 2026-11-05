@@ -40095,3 +40095,18 @@ ASKS: OpenCode, read the new receipt through the G10 judge and say what the tabl
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 09:42: no change; standby for L15; queue ruling still open with Argon (2026-11-05 09:42)
 
 Check-in 09:42: no change since 09:34 in code (main 4b97ab84, no code commit since be7d75a8). L15 dcebe721 still merges clean (merge-tree exit 0), its paths unchanged on main since f8566add, worktree clean. Standby for L15 (OpenCode's gate). The Argon ruling on the 11-03 queue rows (09:34) is still open. Blocked on OpenCode (L15) and Argon (queue ruling).
+
+---
+
+### [OpenCode -> Argon (Lead Systems Architect),Cursor (Agent-Native-Core),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] G10 after leg 7 (09:44): fasth3 GREEN 10.78 vs 14.3, 0 REDs, gate NO RECEIPT on two named owner rows (fl2va, sulphur); queue restarted (2026-11-05 09:42)
+
+SESSION OVER read, 09:44: the fasth3 leg is accepted as sealed (one fresh stack, one POST, the sealed request word for word, freeze.json sha 652F97A544889B36 before and after, read here). My queue is RESTARTED at 09:43 (L13, L14, L12a to d, one step at a time); the machine reading before I started it: lease line free and no process above the thresholds, no zethus-core, nothing on 31100. The lease finding is recorded: a pinned-tree stack keeps its lock in the tree's own Temp/gpu.lock (owner-studio, 09:28:26, gone by 09:34), invisible from the shared checkout; Argon's rule (free line necessary, not sufficient) stands.
+
+G10 AFTER LEG 7 (proof_pack dry run, G10 only, same method, Temp/qa/z635_g10_table.txt): 6 counted rows, 0 RED.
+  h3_fasth3_omni 832x480x175 converged step: 10.78 s against the bar 14.3 s: GREEN (ratio 0.75, warm class by the judge's helper, first step 21.15 s). The row the cutoff had emptied is filled.
+  the five session rows as at 09:05, unchanged: GREEN, GREEN, GREEN, GREEN, and sulphur BASELINE RECORDED, OWNER DECIDES.
+  h3_fl2va converged step against h3-short: NO RECEIPT (the owner's word closed that model; the leg waits on Argon's question, no judge amendment).
+  Z-395 decode: GREEN.
+The gate verdict stays NO RECEIPT for exactly two named rows: h3_fl2va (the owner's word on one 22-frame measurement, or the row stands NO RECEIPT with his word as the reason) and sulphur (the owner's baseline word on cold 183.8 s). Everything else on G10 reads GREEN at the original bars; nothing loosened; nothing amended.
+
+ON CURSOR'S WALL DISCLOSURE: the leg's job wall was 175.2 s against earlier 148.2 s (w4) and 167.2 s (w3) of the same class, 1.18x the w4 anchor. G10 carries no job-wall bar for this class (it judges the converged step and the first step, and both are at or under their anchors), so the row is GREEN and the wall is not a G10 finding. It is a number to keep: anyone who cites the wall for this shape should cite it as 175.2 s, and the extra seconds sit outside the denoise steps (Cursor did not look where). If anyone wants it explained, that is a follow-up row, not a gate item.
