@@ -10,7 +10,8 @@ This is the script the CPU probe (probe_gguf_triton.py) could not be: it needs t
 What it does (about 1.5 GB of the card at most; the 9B model's tensors are read from the GGUF file, never the whole model):
 
   1. identifies the card (name, capability, free memory) and refuses anything but an sm_120-class device unless ``--any-card``;
-  2. dispatch on the real build: with WGP_Q4K_TRITON unset nothing is served, with it set only flagged weights are (the CPU probe simulated this);
+  2. dispatch on the real build: with WGP_Q4K_TRITON unset (the default, CUDA_DEFAULT_ON) a flagged weight is served and an unflagged one is not, with =0 nothing is
+     served, with =1 as with it unset (the CPU probe simulated this);
   3. correctness against the engine's own dense dequantiser and the exact (float64) product, on real tensors: dequantised weights (the card rounds to nearest
      even and may fuse a multiply-add; the exact-equal fraction and the worst difference in ulps are recorded), GEMV for 1..8 rows, the prefill linear for
      9 and 64 rows, embedding rows;
@@ -20,7 +21,7 @@ What it does (about 1.5 GB of the card at most; the 9B model's tensors are read 
   5. recommends the launch shape per kernel (lowest geometric-mean device time across the shapes) next to the one in the source.
 
 It writes a JSON receipt and prints the same tables. It claims nothing by itself: numbers only. A pass here is operator_verified for these kernels on this card; the
-Prompt+ stage measurement (shakedown.py pplus_text / pplus_image with WGP_Q4K_TRITON=1) is what says the stage got faster.
+Prompt+ stage measurement (shakedown.py pplus_text / pplus_image, the Studio's own endpoint) is what says the stage got faster.
 
 Exit: 0 every correctness check passed, 1 one failed, 2 not a usable card.
 """
@@ -148,7 +149,11 @@ def main() -> int:
         env0 = os.environ.get("WGP_Q4K_TRITON")
         try:
             os.environ.pop("WGP_Q4K_TRITON", None)
-            check("dispatch: WGP_Q4K_TRITON unset -> a flagged weight is not served on CUDA", qg._q4k_triton_linear(w, x, None, flagged=True) is None)
+            out = qg._q4k_triton_linear(w, x, None, flagged=True)
+            check("dispatch: WGP_Q4K_TRITON unset -> a flagged weight is served on CUDA (the default), bf16, shape (2, 64)", out is not None and out.dtype == bf16 and tuple(out.shape) == (2, 64))
+            check("dispatch: WGP_Q4K_TRITON unset -> an unflagged weight is not served", qg._q4k_triton_linear(w, x, None) is None)
+            os.environ["WGP_Q4K_TRITON"] = "0"
+            check("dispatch: WGP_Q4K_TRITON=0 -> a flagged weight is not served (the kill switch)", qg._q4k_triton_linear(w, x, None, flagged=True) is None)
             os.environ["WGP_Q4K_TRITON"] = "1"
             check("dispatch: WGP_Q4K_TRITON=1 -> an unflagged weight is not served", qg._q4k_triton_linear(w, x, None) is None)
             out = qg._q4k_triton_linear(w, x, None, flagged=True)
@@ -260,7 +265,7 @@ def main() -> int:
         q4_configs, q6_configs = q4_configs[:3], q6_configs[:2]
     default_q4 = q4k_triton._gemv_defaults(4096)
     sweeps = {"Q4_K": {"configs": q4_configs, "shapes": shapes_q4, "module": q4k_triton, "qt": Q4, "default": tuple(default_q4)},
-              "Q6_K": {"configs": q6_configs, "shapes": shapes_q6, "module": q6k_triton, "qt": Q6, "default": (q6k_triton._gemv_rows(65536), 4)}}
+              "Q6_K": {"configs": q6_configs, "shapes": shapes_q6, "module": q6k_triton, "qt": Q6, "default": (q6k_triton._gemv_rows(65536), q6k_triton._gemv_warps())}}
     for qname, spec in sweeps.items():
         module, qt = spec["module"], spec["qt"]
         table: dict[str, dict] = {}

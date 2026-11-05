@@ -13,7 +13,8 @@ cited ones are committed with `git add -f`). Nothing here is a claim the receipt
 | Cell | `linux+sm120+single`: Linux, NVIDIA compute capability 12.0, one card, no tensor parallel |
 | State | `e2e_verified` (plan §2.3). Nothing above it |
 | Ceiling | 19,136 stage-2 tokens = 361 frames (15 s) at 832x512, proved by the session of §2. A bigger clip runs on the Python worker (`max_stage2_tokens` in the route entry) |
-| Inputs | text to video only, cfg 1.0, mp4 (h264). A job with a LoRA, an image, a guide or a mask, another cfg, a camera move or another export format is refused by the entry and runs on the worker |
+| Inputs | text to video, or with a first and/or a last picture (§1.3); cfg 1.0, mp4 (h264). A job with a LoRA, a mask or a guide frame, another cfg, a camera move or another export format is refused by the entry and runs on the worker; so is a last picture on a clip over 353 frames (the guide is counted as a latent frame, §1.3) |
+| Numerics | **W8A8 linears** (the checkpoint's rotated int8 rows with int8 activations) and fused attention, the defaults on an NVIDIA part since 2026-11-05 (§2.5). The same prompt and seed is 27.9 dB (832x512) and 35.7 dB (512x832) from its W8A16 clip at 121 frames, equally sharp; the whole job is about a fifth faster on the core. `ZETHUS_LTX_LINEAR=w8a16` restores the earlier numerics; the receipts of 2026-11-03 and 2026-11-04 are that build's and stay as history. Judged under W8A8: `20261105-170755` |
 | Ran on | RTX 5070 Ti (GB203), 16,303 MiB, driver 595.99.02, CUDA 13.2.86, GCC 13.3, PCIe gen5 x4 |
 | Lives in | the entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_cuda.json`, the pin `ADDED_CLAIMS` in `tools/ops/probe_release_cells.py` |
 | Withdraw | revert the promotion commit, or set the claim's `state` to `build_verified` (the core then stops advertising the family and the gateway routes to the worker) |
@@ -50,6 +51,21 @@ Not claimed, and why:
 | Lives in | `native/qualification/stages/text_gemma4_cuda.json`, the pin `ADDED_STAGE_CLAIMS` in `tools/ops/probe_release_cells.py`, the capability and the ready line in `native/core/src/ipc_engine.cpp` and `cli.cpp`, the default in `backend/app/engine/engine_bridge.py` (`core_text_wanted`) |
 | Not claimed | `memory_verified` (same reason as above), `performance_qualified`, another family's text encoder (H3's Qwen3-VL stays in the worker), the worker route's own claim (it keeps its plan, v2), and any card but this one: a claim holds by backend, so a core on another 5000-series card would advertise this state, and the note says it was earned on this one |
 | Withdraw | set the claim's `state` to `build_verified` (the gateway then keeps the worker's encoder unless `ZETHUS_GEMMA_CORE=1`) or delete the file |
+
+### 1.3 The fourth and fifth claims: the core's picture stages (`ltx.first_frame`, `ltx.last_frame`)
+
+| | |
+|---|---|
+| What | an image-to-video job on this cell runs on the core. The gateway's pre-stage encodes each picture in a short child of the worker (the video VAE's encoder, bfloat16) into staged latents at both stage sizes and caches them, and the core conditions the clip on them. **The first frame is held**: latent frame 0 of the clip IS the staged latent through both stages (strength 1; frame 0 of each stage's output latent equals it exactly in every judged job) and the clip's first frame reads 33.0 to 33.2 dB PSNR against the picture file (the picture has been through the video VAE's encoder and the core's decoder: a round trip, not a copy). **The last frame is a guide**: one latent frame's tokens appended to the stream after the clip's own, at the clip's last pixel frame, cut away before the upsampler and the decode; it pulls the last frame toward the picture (26.5 dB alone, 23.4 dB with a first picture too) and does not pin it. A frame set against the other picture reads 12.9 to 13.0 dB |
+| What is NOT on the core | **the picture's encode**. It stays in the worker and is not claimed. It costs about 7 s the first time a picture is used (3.8 to 4.3 s of it loading the encoder, 0.5 to 1.3 s encoding the two sizes) and nothing the next time: the latents are cached under the picture's digest, the served size and the encoder's file (266 KB an entry, 2 GiB cap), and they are the same bytes every time on this card |
+| State | `e2e_verified` for both, as files of `native/qualification/stages/` beside the text stage's: `ltx_first_frame_cuda.json`, `ltx_last_frame_cuda.json` |
+| Default | the core advertises each stage at the state of its claim and the gateway keeps a job with that picture on the core when that reaches the route table's minimum. `ZETHUS_FIRST_FRAME_CORE=0` / `ZETHUS_LAST_FRAME_CORE=0` keep that picture on the worker, `=1` forces the stage at any state. A core that carries a stage and has no such claim (the AMD cell's) advertises `build_verified` and the worker keeps the job |
+| Ceiling | the route's, unchanged: 19,136 stage-2 tokens (361 frames at 832x512). **The last frame's guide is one more latent frame in the stream and the route counts it** (`routing.stage2_tokens`, `guides=1`): 361 frames with a last picture is 19,552 tokens, so a 15 s clip with a last picture runs on the worker with the ceiling in the reason; the longest with a last picture on the core is 353 frames (14.7 s). The first attempt to prove that clip through the gateway failed there (session `20261105-171940`, whose FAIL receipt is not kept in the tree: the job ran on the worker, 65.6 s, a 832x480 legacy clip), and the plan's c8 is the first picture alone at 361 frames. The 361-frame clip with both pictures ran on the direct drive with an 11,164 MB core peak (`20261105-171110`, outside the proof): raising the ceiling by one latent frame is a decision with its own proof |
+| Proof | `linux_cell_session.py --baseline tools/baselines/ltx25_i2v_sm120_v1.json` (832x512, seed 1234; c1 a first picture cold, c2 the same job from the cache, c3 both pictures, c4 both pictures cancelled at denoise step 3, c5 the first picture again after the cancel, c6 a last picture alone, c7 121 frames with a first picture, c8 361 frames with a first picture), judged by `linux_cell_check.py`'s group 11 (pictures) and group 12 (numerics): **345 checks, 0 failed** (`20261105-172414`, at `93c4aa8e`, clean tree, session-local stage claims, run before the claims existed) and, on the repository's own committed claims from the commit that carries them, **346 checks, 0 failed** (`20261105-173550`, at `086cae38`, clean tree; the same 105 digests, the same dedicated peaks to 3 MB, walls within 2 s, the cancel at step 3 in 48.5 ms on the core and 49.2 ms through the gateway). Every completion of a workload left byte-identical stage latents and a byte-identical mp4, equal to the direct-drive reference of the same job (conditioned on the same ids and on the same staged latents: their digests are compared), made at `beffc58e` on a clean tree: `20261105-165847` (first), `-165927` (both), `-170009` (last), `-170050` (121 frames), `-171300` (361 frames). |
+| What the judge holds | per job: the pictures sent are the declared files (digest, size); the stage staged exactly that picture (digest, size, served size, both stage sizes, the encoder's file); the cache's first use of a picture is a miss with an encode the stopwatch saw and every later use a hit on the same key with none; the entry on disk is the file the job says it staged, float32, the shapes the stage says; frame 0 of each stage's output latent is the staged latent (within bfloat16 rounding; a frame that was not held is far from it); the clip's first and last frames are the pictures inside PSNR bars (30 and 20 dB) and each nearer its own picture than the other; the core says it held frame 0 and guided the last pixel frame, at strength 1; the direct drive was given the same latents (digest) and held them at the same frame and strength; the picture cache holds exactly the entries the jobs used; the form the linears were held in (`ltx_layers`: 28 int8 rows, 6 decoded under W8A8). The judge's self-test plants 156 faults and catches all of them |
+| Cost | a clip with a picture costs its text-to-video clip plus the picture's first encode: 21.2 s for 65 frames from the cache (28.5 s the first time a picture is used), 25.7 s at 121 frames, 54.0 s at 361; dedicated peaks 8,617, 8,883 and 11,031 MB (8,355 MB with a last picture) against the cap of 13,458 MB; the cancel at step 3 returned in 47.2 ms on the core and 48.0 ms through the gateway |
+| Not claimed | the encode, pictures other than the plan's two (832x512, at the served size: the gateway's orientation and resize for others is checked on the CPU against the engine's source and was not exercised by a session), a strength other than 1, a last picture above 353 frames, `memory_verified` (same reason as above), `performance_qualified`, any card but this one |
+| Withdraw | set either claim's `state` to `build_verified` (that picture's job then runs on the worker) or `ZETHUS_FIRST_FRAME_CORE=0` / `ZETHUS_LAST_FRAME_CORE=0` |
 
 ## 2. Reproduce the proof
 
@@ -99,6 +115,23 @@ empty; the claim the core advertises for `text.gemma4` is at or above the minimu
 with `ZETHUS_TEST_LTX_GEMMA_IDS=<the ids>` in place of `ZETHUS_TEST_LTX_TEXT=<states>` (the ids as the gateway makes them: `backend/app/engine/gemma_tokens.py`, `prompt_token_ids(<the Gemma checkpoint>, <the prompt>)`),
 conditioned on the core's encode of them.
 
+The same plan under the W8A8 default is `tools/baselines/ltx25_distilled_sm120_v4_w8a8.json`: version 3 with its numerics named (`"numerics": {"ltx_linear": "w8a8"}`), which the judge's group 12 holds
+to the record: the stack's environment names neither `ZETHUS_LTX_LINEAR` nor `ZETHUS_LTX_ATTENTION` (so what is judged is the default), every result's `ltx_layers` holds the form (W8A8: more int8 rows than decoded
+layers; W8A16: none), and so does every reference's log ("stage layers: int8 rows N, decoded M") from a clean tree. Its references are made on the build that carries the default, with `ZETHUS_LTX_LINEAR` unset.
+
+Image to video has its own plan, `tools/baselines/ltx25_i2v_sm120_v1.json` (§1.3), with two stills kept in `tools/baselines/pictures/` by digest. A job posts its pictures as data URLs, the gateway stages them,
+and the judge's group 11 holds the picture facts of every job (what is staged, the cache, the held frame, the frames' PSNR bars, the references' latents). The direct-drive reference of a picture workload is the
+harness with `ZETHUS_TEST_LTX_GEMMA_IDS` as above and the staged latents the gateway's picture stage made: `ZETHUS_TEST_LTX_FIRST_FRAME_LATENT=<first_frame_latent.safetensors>` and
+`ZETHUS_TEST_LTX_END_FRAME_LATENT=<last_frame_latent.safetensors>` (strength 1), which after any session are `Temp/ipc_text_cache/ltx25_distilled/<key>/first_frame_latent.safetensors` and
+`last_frame_latent.safetensors` (the encode is deterministic on this card, so any session's entries are the same bytes; the session empties that cache when it starts, so copy them first). One reference per workload:
+`first`, `first_last`, `last`, `first_long` and `first_xl`.
+
+```bash
+python native/tools/gateway_session/linux_cell_session.py --baseline tools/baselines/ltx25_i2v_sm120_v1.json \
+  --reference first=outputs/receipts/<first>.json --reference first_last=<…> --reference last=<…> --reference first_long=<…> --reference first_xl=<…>
+# add --use-repo-tables to judge the claims in native/qualification/stages/ltx_{first,last}_frame_cuda.json (they are committed); without it the session makes session-local stage claims
+```
+
 What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 
 | | |
@@ -109,6 +142,8 @@ What the committed receipts say (RTX 5070 Ti, all on a clean tree):
 | Cancel | at denoise step 3: the core unwound in 39.9 ms (gateway's own figure 42.8 ms, bound 250 ms) and freed 6.7 GB; the card was back at its between-jobs level (1,050 MiB) before the job after it began to load, and that job produced the first job's exact bytes |
 | Memory | dedicated peak (the guard's figure) 8,835 MB for the session's first 65-frame job (8,535 MB for the later ones), 9,215 MB (121 frames) and 11,504 MB (361 frames), core-counted peak 8,535, 9,215 and 11,348 MB, board peak 8,566, 9,216 and 11,505 MiB, against a 13,458 MB cap; the plugin's one host allocation is a 64 MiB pinned staging ring. Between jobs the card holds the desktop (about 0.5 GB), the core's CUDA context (226 MiB) and the worker's (332 MiB, from its first warm encode) |
 | Speed | the judged session's build (§2.5: fused attention, depthwise kernels, threaded loaders, and the warm encoder, which that session ran with and which has been opt-in since the owner's call of msg-16, so a new prompt without `ZETHUS_WARM_ENCODER=1` costs the child's 8.6 to 10.3 s more): 65 frames 21.7 s wall with a warm text cache (26.3 s the first time, which includes building the warm encoder and its first encode); 121 frames 28.7 s; 361 frames 68.5 s. The session of `15bf9d8c` on the dense build took 30 s, 42 s and 136 s. A new 121-frame prompt takes about 30 s on the warm encoder (§2.5) |
+| Under the W8A8 default | the six-job plan in its fourth version on the repository's own tables, at `beffc58e`: `20261105-170755_nvtp1_linux_cell_check_pass.json` (185 checks, 0 failed); references `20261105-170139_…`, `-170219_…` and `-170308_…` (two runs each, clean tree at `beffc58e`; 65, 121 and 361 frames); clips of 841,097 (`9019973408649c89…`), 1,959,529 (`3c86ec527d1d481c…`) and 5,497,201 bytes (`1689e0b2af05d629…`), each byte-identical across the jobs that made it and to its reference; walls 21.5, 20.6, 25.6, 20.6 and 56.7 s (the core's text stage 1.2 to 1.5 s of them); dedicated peaks 8,617, 8,883 and 11,029 MB against the cap of 13,458 MB; the cancel at step 3 in 42.5 ms on the core and 43.1 ms through the gateway; the same plan again at the commit that carries the picture stages' claims, `20261105-173852_nvtp1_linux_cell_check_pass.json` (185 checks, 0 failed, the repository's own tables, at `086cae38`): the same bytes (45 digests), walls 21.6, 21.0, 25.3, 20.9 and 54.6 s, dedicated peaks 8,618, 8,884 and 11,030 MB, the cancel in 47.9 ms on the core and 48.5 ms through the gateway |
+| Image to video | the eight-job picture plan (§1.3): `20261105-172414_nvtp1_linux_cell_check_pass.json` (345 checks, 0 failed, session-local stage claims, at `93c4aa8e`) and, on the repository's own committed stage claims, `20261105-173550_nvtp1_linux_cell_check_pass.json` (346 checks, 0 failed, at `086cae38`, the same bytes); references `20261105-165847_…`, `-165927_…`, `-170009_…`, `-170050_…` and `-171300_…` (clean tree at `beffc58e`); clips of 592,735 (first picture, `b11bde6e734fa297…`), 996,699 (both, `d68b64d7ea61ace6…`), 612,128 (last, `2d594db9709dec46…`), 1,325,192 (121 frames, `abb3e196611617f6…`) and 3,584,813 bytes (361 frames, `7c7568d28dd62ccb…`). Not cited by any claim and not kept in the tree: the rehearsal (`--no-judge`, 160.6 s, the judge's first contact with real picture data: it found the encode stopwatch's shape and the last-frame bar), `20261105-171057` (304 checks on the seven-job plan, before the 361-frame job) and `20261105-171940` (FAIL: a 361-frame job with both pictures ran on the worker, §1.3) |
 
 ### 2.1 Make a clip of your own
 
@@ -297,11 +332,25 @@ Where the 28 s goes (the outer rows are this build's stamps, the stage rows are 
 
 The core is now 0.6 s (2%) behind the worker on this clip (stamped 28.0 against 27.4), and the whole of it is stage 2: the worker's step is 2.43 s (int8 activations and
 weights, W8A8, through its int8 kernels) against the core's 3.35 s (int8 weights against bf16 activations, W8A16). A W8A8 path for the core's LTX linears would close it
-and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it is built as an opt-in (`ZETHUS_LTX_LINEAR=w8a8`, commit `2aea1965`, tests in the `ltx25_w8a8` suite) and not yet measured on the card. Before its first step the core is
+and would change the numerics again (the same choice as H3's VAE `--linear w8a8|w8a16`); the owner said yes to it (msg-16 a) on the condition that the change in the numbers is stated, and it was built as an opt-in (`ZETHUS_LTX_LINEAR=w8a8`, commit `2aea1965`, tests in the `ltx25_w8a8` suite) and is now the NVIDIA default (the first bullet below); measured on the card on 2026-11-05 (`shakedown.py`, three 121-frame clips through the Studio's gateway on the core, 832x512 twice and 512x832 once, the same prompt and seed, W8A16 then `ZETHUS_LTX_LINEAR=w8a8`, a warm disk cache, one job at a time under the lease): the core's own total time goes from 28.6, 28.5 and 28.1 s to **23.0, 23.8 and 23.3 s** (the denoise from 22.1, 21.7 and 21.8 s to 16.5, 17.2 and 17.0 s), the peak from 8,932 MB to 8,887 MB, the clips of one setting are byte-identical to their repeat, and the two settings' clips are 27.9 dB (832x512) and 35.7 dB (512x832) apart, side by side equally sharp with a different pose or a nearly identical frame (as for the fused attention below). Image to video under W8A8 on the core (a first frame, and a first and a last frame) keeps its bars: first frame 36.6 and 37.6 dB against the picture, last frame 27.5 dB, the repeat byte-identical, 21 to 25 s a clip. W8A8 is the NVIDIA default since 2026-11-05 (the first bullet below) and the references and the six-job session were made again on that build, as they were for the fused attention (baseline v4, receipt `20261105-170755`: 185 checks, 0 failed). Before its first step the core is
 ahead of the worker (3.1 s from job start against 4.7 s on a cache hit).
 
 What each change is, and what it costs somewhere else:
 
+- **W8A8 linears, the NVIDIA default** (`2aea1965` built them as an opt-in; this change makes them what `Auto` picks). `BlockOptions::int8_linear` is `Auto`, `W8A16` or `W8A8`. `Auto` is W8A8 on an NVIDIA
+  device (the architecture its plugin reports starts with `sm_`: `architecture_takes_w8a8_by_default`) whose stage has bfloat16 activations and a backend with the int8 operations (ROTATE_QUANT_INT8, DEQUANT_ACC and the
+  I8 x I8 -> I32 GEMM), and the reference W8A16 anywhere else, so the HIP lane's numerics are what they were. An `Auto` that picked W8A8 gives it up quietly where the stage cannot run it (float32 activations, a
+  backend without the operations); W8A8 asked for in such a place (the option, or `ZETHUS_LTX_LINEAR=w8a8`) is an error that says why. `ZETHUS_LTX_LINEAR=w8a16|w8a8` decides an `Auto` choice. **It changes the bytes of every
+  NVIDIA LTX clip** (the numbers of the A/B above: the same prompt and seed is 27.9 and 35.7 dB from its W8A16 clip at the two sizes measured, the clips equally sharp, the core's stage 2 a fifth faster, the peak
+  8,887 MB against 8,932 MB, repeats byte-identical). The mock backend reports an architecture on request (`ZETHUS_MOCK_ARCHITECTURE`), so the CPU suite holds the choice: `ltx25_w8a8` (8 tests) has Auto on `sm_120`
+  and `sm_90a` equal to W8A8 bit for bit, on `gfx1100`, `gfx1201` and the mock's own `host` equal to W8A16, the variable and the option winning over Auto, and the two quiet fallbacks; four mutants of the decision (Auto never
+  W8A8, the quiet fallback for float32 lost, for a backend without the operations lost, the `sm` prefix loosened) each fail it. The real-weight golden tests keep judging the reference form
+  (`golden::kReferenceLinear` sets `ZETHUS_LTX_LINEAR=w8a16` unless the environment names a form), since their bars are the engine's W8A16 tensors'. The form a job ran in is in its result:
+  `ltx_layers` is the stages' own count of the linears they put on the device while the job ran, `int8_rows` (held as the checkpoint's rotated int8 rows, what W8A8 runs on) and `decoded` (to the
+  activations' type: every layer of a W8A16 stage, and the two per block that the checkpoint stores as floats whatever the stage does), and the direct-drive harness prints the same per run
+  ("stage layers: int8 rows N, decoded M"), so a receipt names its numerics by what the job did and not by what the environment said. Withdraw: `ZETHUS_LTX_LINEAR=w8a16` (no rebuild).
+  **The receipts of 2026-11-03 and 2026-11-04 describe the W8A16 numerics and stay as history**; the build with this default is judged: baseline `tools/baselines/ltx25_distilled_sm120_v4_w8a8.json` (the v3 plan with its numerics named and held by the judge's group 12),
+  references `20261105-170139`, `-170219` and `-170308` (clean tree at `beffc58e`), the session `20261105-170755` (185 checks, 0 failed, the repository's own tables, `ZETHUS_LTX_LINEAR` unset): walls 21.5 s (65 frames), 25.6 s (121) and 56.7 s (361) from 23.7, 30.7 and 72.1 s; dedicated peaks 8,617, 8,883 and 11,029 MB from 8,534, 9,214 and 11,336 MB; a cancel at step 3 in 42.5 ms on the core; and again at the commit that carries the picture stages' claims, `20261105-173852` (185/0, the same bytes).
 - **Fused attention** (`df096229`). The stages' attention was a GEMM, a softmax and a second GEMM per piece of query rows, with a float32 score matrix in device memory;
   it is now one `FLASH_ATTN` launch per attention over the head-major q, k and v. `BlockOptions::AttentionKernel` is `Auto` (fused only on an NVIDIA device, the architecture its plugin
   reports starting with `sm_`, in bfloat16, with heads of 128 channels (64 where the backend takes them) and no stage capture), `Dense` or `Flash`; `ZETHUS_LTX_ATTENTION=dense|flash`
@@ -342,13 +391,13 @@ return the tiled bytes, the loaders are bit-identical data movement, and the war
 
 | Model | A job with a first frame runs on | Measured here (2026-11-04, 08:13 to 08:36, Studio API on the current build, one picture, one seed) |
 |---|---|---|
-| `ltx-2.5-22b-distilled` | the Python worker (by default): the gateway's route decision (Z-411) sends a job that carries a frame to the worker, with the reason; the core takes a first frame and a last frame, each through a stage of its own, when that stage is judged or with `ZETHUS_FIRST_FRAME_CORE=1` / `ZETHUS_LAST_FRAME_CORE=1` (below) | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
+| `ltx-2.5-22b-distilled` | the core (by default, since 2026-11-05: the two picture stages are claimed, §1.3), up to the route's ceiling, a last picture counting one more latent frame; the Python worker above it, with the reason, or with `ZETHUS_FIRST_FRAME_CORE=0` / `ZETHUS_LAST_FRAME_CORE=0`. The figures of this row are the worker's, from before the core's stages were judged | 832x512, 65 frames: 35.1 s (the first job on a fresh stack, so the worker's pipeline load is inside it), first frame 38.1 dB PSNR against the picture scaled to the clip (a text-to-video control reads 9.9 dB). 512x832, 121 frames (the usual clip): 27.0 s with the pipeline warm, first frame 40.4 dB. First and last frame, 832x512, 65 frames: 23.0 s, first frame 38.1 dB, last frame 26.7 dB against the end picture |
 | `FastH3-Omni-8-Step` | the core (hybrid): the worker's video encoder stages the first-frame latent, the core conditions from it | 832x480, 124 frames: 76.1 s, dedicated peak 9,664 MB, first frame 35.3 dB (79 s on 11/03) |
 | `MiniMax-H3-FL2VA` | the worker (not claimed on this cell) | 832x480, 22 frames, first and last frame: 109.2 s with audio. The clip's last frame follows the end picture closely (24.4 dB); its first frame keeps the subject and the street but not the composition (17.3 dB, the bicycle sits elsewhere and a light patch sits on the pedal): this model reads the frames as references, not as pins. Text only, the same shape took 143 s on 11/03 |
 
 Warm, the worker's LTX job is as fast as the core's text-to-video job of the same size (27.0 s against 28.9 s for 512x832 and 121 frames, the core's figure from the first Studio session on
 this cell): §2.5's gap, the worker's int8 activations against the core's bf16 ones in stage 2, again. The worker route is the supervised compatibility route, a first job after a start pays
-the pipeline's load, and these are single clips and not a quality judgement; image to video is not qualified on this cell. The AMD lane's receipt for LTX distilled on the worker (G4): SSIM
+the pipeline's load, and these are single clips and not a quality judgement; image to video on the core is qualified (§1.3), on the worker it is not. The AMD lane's receipt for LTX distilled on the worker (G4): SSIM
 0.997, PSNR 32.5 dB.
 
 The page used to hide this. Z-275 switched the First frame and Last frame slots off for every family on a native or hybrid route whose core validator refuses a frame, and the run
@@ -362,9 +411,9 @@ been driven in a browser by the lane.
 
 Without the page: `bin/i2v_now.py` (outside the repository, in the lane's scratch) sends the same request to a running Studio and prints the engine that ran it and how close the
 clip's first frame is to the picture. The C++ way to do this, first-frame conditioning for LTX in the core, is built and checked without the card (next section); the rows above are the
-worker's, which is still where a first frame runs until the core's stage has been judged on the card.
+worker's, which is where a first frame runs when the core's stage is withdrawn or the clip is over the route's ceiling (the core's own figures are in §1.3).
 
-#### The first frame on the core (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+#### The first frame on the core (built and checked on the CPU, then judged on the card: §1.3)
 
 What changed: the core's two-stage validator takes `image_start` when the job also carries `first_frame_latent` (the picture's staged latents, IPC 1.2's field, the one the H3 route already
 uses; no protocol change), for the LTX 2.5 families (`has_core_first_frame_stage`: distilled and uncensored). The pipeline then holds latent frame 0 of the clip at the picture in both stages:
@@ -372,7 +421,7 @@ stage 1 at half the served size, and stage 2 at the full size after the spatial 
 `denoising_strength` asks for less: that number is the strength the picture is held at) and a timestep of 0 for them, so the sampler's per-step blend puts the picture back. The joint
 video-and-audio pass, which every LTX clip uses, had refused tokens that carry another timestep; it now takes a timestep per run of tokens in the video stream (core commits d2e23d40,
 c74b5172, a34d13bf; mock-plugin tests, the first on the card as well, and deliberately broken copies of the source: 6, then 19, all caught). The core advertises the capability `ltx.first_frame`; its qualification state is claimed through
-`native/qualification/stages/*.json` like the Gemma 4 text stage, and no claim file exists yet.
+`native/qualification/stages/*.json` like the Gemma 4 text stage (`ltx_first_frame_cuda.json`, §1.3).
 
 The picture's latents come from the worker's own video VAE encoder, in a short child process that loads that encoder and nothing else (`encode_child.py`, kind `first_frame`; the same
 memory sampler and spill rule as the cold text encode, its failure sentences name the first-frame encode). The picture is prepared as the worker's LTX route prepares it (upright by its
@@ -392,10 +441,12 @@ element at both stage sizes for a landscape, a portrait and a phone-rotated pict
 not part of `ci_check.py` because it loads weights). That second probe found, before the first card run, that the child had called the memory manager's loader with a keyword it does
 not have (`postprocess`; the engine's own call is `postprocess_sd`). The existing upscaler loader (`_load_upscale_models`) has the same wrong keyword.
 
-Not checked, so not claimed: a clip on the card (how close its first frame is to the picture: the worker's is 38 to 40 dB; the time, expected near the text-to-video time plus a few
-seconds of encode; shared memory 0.0; the same clip twice; the text-to-video baseline unchanged), a judged session and a stage claim. Until then image to video is not qualified on this cell.
+Run on the card since 2026-11-05 and judged (§1.3). The core's clip reads 33.0 to 33.2 dB against this plan's picture and frame 0 of both stages' latents is the staged latent exactly; the same job again is
+byte-identical; it takes 21.2 s at 65 frames from the picture cache (28.5 s the first time a picture is used: the worker's encoder loads in 3.8 to 4.3 s and encodes in 0.5 to 1.3 s), 25.7 s at 121 frames and 54.0 s at 361.
+The worker's rows above (38 to 40 dB) are for another picture and are not a comparison of the two routes: one picture was not put through both. Not claimed: the encode (it stays in the worker), pictures of another size,
+a strength other than 1, `memory_verified`.
 
-#### The last frame on the core (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+#### The last frame on the core (built and checked on the CPU, then judged on the card: §1.3)
 
 What changed. The engine does not put its last picture in place of a frame of the clip: it appends the picture to the video stream as a guide (`VideoConditionByKeyframeIndex`, through
 `image_conditionings_by_adding_guiding_latent`), after the clip's own tokens, one latent frame's worth (the stage's grid of tokens), in both stages, at the clip's last pixel frame, held at the
@@ -426,9 +477,9 @@ latents equal the engine's guide latents element for element at both stage sizes
 `tools/ops/probe_route_limits.mjs` (99 checks, 34 broken copies of the page's logic caught) and, for the core, the engine's own conditioning state recorded into `native/tests/data/ltx25_keyframe_golden.json`
 (positions, masks and clean latents equal it bit for bit; 24 and then 23 deliberately broken copies of the core's source caught, and two more shown to change nothing a test can see).
 
-Not checked, so not claimed: a clip on the card (how close its last frame is to the picture: the worker's is 26.7 dB against the end picture at 832x512 and 65 frames, the first frame's 38 dB; the time; shared
-memory 0.0; the same clip twice; the text-to-video baseline unchanged) and a judged session. There is no stage claim file for `ltx.last_frame`, so on a default start a job with a last picture still runs on the
-worker. Until the card's run, image to video is not qualified on this cell.
+Run on the card since 2026-11-05 and judged (§1.3): the last frame reads 26.5 dB against the end picture alone and 23.4 dB with a first picture too (832x512, 65 frames, bar 20 dB; the worker's 26.7 dB above is another
+picture), against 13.0 dB for the other picture; the job takes 22.1 s alone and 28.4 s with both pictures (the last picture's encode inside it), with a core peak of 8,355 MB. The guide counts as a latent frame in the route's
+ceiling, so a last picture goes to the worker above 353 frames and the reason says so. Not claimed: the encode, pictures of another size, a strength other than 1.
 
 #### Prompt+ on this cell (the rewrite of a short prompt, with a picture when one is attached)
 
@@ -436,39 +487,54 @@ It needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.
 (`encoders/` here), from the repo `DeepBeepMeep/Wan2.1` (6.71 GB, every large file checked against the repository's sha256). Without them the worker answers
 `PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause. Getting it to run took four things, in the
 order they failed: the files; the `gguf` and `xxhash` packages in the worker's interpreter (`pip install --no-deps`: the engine's GGUF loader and its decode cache need them, and
-`backend/requirements.txt` lists neither); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision
+`backend/requirements.txt` listed neither until `gguf>=0.10` and `xxhash>=3.0` were added to it); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision
 tower is its caller; guarded in `shared/attention.py`, `tools/ops/probe_attention_modes.py`); and the engine's dense-weight cache for GGUF weights. The last one is the instructive one: a
 Q4_K/Q6_K weight with no fast kernel is dequantised to a dense copy per call and the engine keeps every copy it has room for, asking the card for 4 GB of headroom, not for the cap. The 9 GB
 model is 18 GB dense, so the first forward pass took the card from 1.1 GB to 14.2 GB in two seconds and the VRAM guard cancelled the job at its 13,586 MB bound, five tokens in. (llama.cpp's
-CUDA kernels, which would serve these weights, are not installed, and the Triton Q4_K/Q6_K kernels were HIP-only by construction; they are an opt-in on CUDA now, see below.) `prompt_plus._bound_dense_weight_cache` switches the cache
+CUDA kernels, which would serve these weights, are not installed, and the Triton Q4_K/Q6_K kernels were HIP-only by construction; they run on CUDA now and are the default there, see below.) `prompt_plus._bound_dense_weight_cache` switches the cache
 off for the stage's lifetime on CUDA and leaves it alone on HIP, where llama.cpp's kernels are present, and where the owner sets `WGP_GGUF_DENSE_CACHE`
 (`tools/ops/probe_prompt_plus_cache.py`, seven mutants).
 
 Measured (2026-11-04, 08:31, Studio API, seed 42, one prompt each): text only, "a dog runs along the beach at sunset": 99 words in 39.3 s; with the red-bicycle picture and the prompt
 "the bicycle keeps rolling down the street": 99 words in 70.8 s, and the rewrite names the red bicycle on the cobblestone street. Card peak 9.3 GB (the cap is 13,458 MB), no guard breach, the
 card back to the desktop's 0.8 GB afterwards. Decode is 3.4 tokens per second because every linear is dequantised on each token; the ROCm cell's Triton kernels on the packed blocks reach 70 to
-80 on a 7900 XTX. Enabling that path on CUDA is built and checked on the CPU, off by default, and has not run on the card (next subsection).
+80 on a 7900 XTX. That path (the Triton kernels on the packed blocks) is what the next subsection measured on the card; the figures above are the dense path's, before it.
 
-#### The Q4_K/Q6_K Triton kernels on CUDA (built and checked on the CPU; not yet run on the card, not claimed, opt-in)
+#### The Q4_K/Q6_K Triton kernels on CUDA (measured on the card, on by default)
 
-What changed. `q4k_triton.vendor_enabled()` is the one gate: a HIP build is on, as it always was; a CUDA build is on only with `WGP_Q4K_TRITON=1`; `WGP_Q4K_TRITON=0` turns it off everywhere. On CUDA the kernels serve
-only the modules the prompt enhancer flagged `_q4k_fast` (`QLinearGGUF`, `QEmbedding`), so no other GGUF consumer changes and `GGUFWeightTensor.linear` stays on the dense path there. A HIP build behaves exactly as
-before, including the independent `WGP_Q6K_TRITON=0` switch and its HIP-only 16-row Q6_K shape. The decode GEMV for the Q4_K weights runs 4 rows per program, 2 warps and 2 super-blocks per iteration on CUDA: 64 registers, no
-spill, 32 of the SM's 48 warps resident on sm_120 (the HIP shape, 8 rows, compiles to 251 registers there and keeps 8 warps resident). That is a static choice from ptxas's register counts; the on-card
-sweep (`tools/ops/bench_gguf_triton_cuda.py`) is what confirms or replaces it.
+What changed. `q4k_triton.vendor_enabled()` is the one gate: a HIP build is on, as it always was; a CUDA build is on unless `WGP_Q4K_TRITON=0` (`CUDA_DEFAULT_ON`, True since 2026-11-05; with it False a CUDA build is
+on only with `WGP_Q4K_TRITON=1`); `WGP_Q4K_TRITON=0` turns it off everywhere. On CUDA the kernels serve only the modules the prompt enhancer flagged `_q4k_fast` (`QLinearGGUF`, `QEmbedding`), so no other GGUF consumer changes and
+`GGUFWeightTensor.linear` stays on the dense path there; a kernel that fails disables the path and the dense weights serve. A HIP build behaves exactly as before, including the independent `WGP_Q6K_TRITON=0` switch and its HIP-only
+16-row Q6_K shape. The decode GEMV runs, on CUDA, 8 rows per program, 2 warps and 2 super-blocks per iteration for Q4_K (251 registers, 8 of the SM's 48 warps resident) and 4 rows and 2 warps for Q6_K (64 registers). These are the card's
+choice, not a register-count guess: the first choice here was 4 x 2 x 2 for Q4_K (64 registers, 32 warps resident, the shape ptxas liked), and the sweep over the model's real shapes put it fifth: the geometric mean of the device time is 25.7 us
+for 8 x 2 x 2, 26.1 for 8 x 2 x 1, 26.6 for 4 x 1 x 1, 30.7 for 8 x 4 x 1, 31.0 for 4 x 2 x 2 and 40.2 for 4 x 4 x 2 (Q6_K: 26.5 for 4 x 2, 26.7 for 16 x 4, 28.4 for 8 x 2, 29.4 for 8 x 4, the shape it had, 35.8 for 4 x 4): the loads in flight
+per warp matter more than the warps resident. The GEMV reaches 878 GB/s of packed weights on the 28 MB weights (12288 x 4096; the card's memory bus is 896 GB/s) and 695 to 737 GB/s on the 9 to 28 MB ones; these are repeated launches on one weight, so
+part of it sits in the 48 MB L2, and they are an upper bound for a token that reads every weight once.
 
-What was checked, with no GPU (`tools/ops/probe_gguf_triton.py`, 110 checks, 30 s, Triton's CPU interpreter; the mutation batch over its gates, dispatch, kernels and launch shapes is in the commit message): every kernel
-(Q4_K and Q6_K GEMV, dequantisation, embedding rows) against the engine's own dense dequantiser, on synthetic blocks and on real tensors of the Prompt+ GGUF, in float32, float16 and bfloat16 (float32 and float16 are bit for
-bit; the interpreter converts to bfloat16 by truncation where the card rounds to nearest, so the probe compares against a truncating reference and the card's own comparison is the bench script's); the gate in all eleven
-combinations of build and environment; the fallbacks (width, byte count, contiguity, device); the forwards of the real `QLinearGGUF` and `QEmbedding` with call counters; the GEMV/GEMM switch at 8 and 9 rows; and
-compilation for sm_120a with the bundled ptxas (all eight kernels, no stack, no local memory).
+On the card (`tools/ops/bench_gguf_triton_cuda.py`, under the lease, real tensors of the Prompt+ GGUF; receipt `outputs/receipts/20261105-160654_nvtp1_gguf_triton_cuda_bench.json`, run from the committed tree `e3fde37c`: 35 of 35 checks, and its sweep
+recommends the shapes in the source; the first sweep at 15:30, which chose them, ran before the commit and agrees to 0.1 us in every geometric mean): the dequantised weights equal the engine's dense dequantiser exactly (exact-equal fraction 1.0, worst 0.0 bf16 ulp, Q4_K and Q6_K, 1024 x 4096 and 1024 x 12288); the decode GEMV for 1 to 8 rows is within one bf16 ulp of the exact
+float64 product; the prefill linear (9 and 64 rows) is within 1e-2 relative L2 of it; the embedding rows equal the dense rows; peak allocation 369 MiB. The same two requests as the 08:31 measurement above, through the Studio's own endpoint, seed 42
+(`shakedown.py pplus_text` / `pplus_image`, tag `pplus_triton2`, 15:35 on 2026-11-05, nothing set in the worker's environment but the default): the text prompt takes **4.8 s instead of 39.3 s**, the one with the red-bicycle picture **8.9 s
+instead of 70.8 s**, and the whole card (desktop included) peaks at **6,346 MiB instead of 9,307 MiB**, because no dense copy of the 9B model is ever made. The rewrites are as good (97 and 111 words, naming the dog and the red bicycle) and are not the
+dense path's words: the first 308 and 151 characters are the same and then bf16 rounding sends the sentence elsewhere, which is the same rounding the kernels' bound allows.
+
+What was checked with no GPU (`tools/ops/probe_gguf_triton.py`, 115 checks, 1 minute, Triton's CPU interpreter; the mutation batch over its gates, dispatch, kernels and launch shapes is in the commit message): every kernel (Q4_K and Q6_K GEMV,
+dequantisation, embedding rows) against the engine's own dense dequantiser, on synthetic blocks and on real tensors of the Prompt+ GGUF, in float32, float16 and bfloat16 (float32 and float16 are bit for bit; the interpreter converts to bfloat16 by truncation
+where the card rounds to nearest, so the probe compares against a truncating reference and the card's own comparison is the bench script's); the gate in every combination of build and environment, with the default on and with it turned off; the fallbacks
+(width, byte count, contiguity, device); the forwards of the real `QLinearGGUF` and `QEmbedding` with call counters; the GEMV/GEMM switch at 8 and 9 rows; the launch shapes (a HIP build keeps the RDNA3 ones, a CUDA build the card's) and compilation for sm_120a
+with the bundled ptxas (all eight kernels, no stack, no local memory).
 
 One defect came out of it, in code the AMD lane shares: the Q6_K embedding kernel (`shared/kernels/q6k_triton.py`) did not compile, under Triton 3.9.0 or under 3.7.0 (the version the lane's `triton_hip_shims.py` names): "Mask
 argument cannot be block type if pointer argument is not a block". Only a model whose token-embedding table is Q6_K reaches it, which is why nothing tripped on it. The rewritten kernel (block pointers, the same arithmetic) equals
 the dense table row for row under the interpreter, and compiles for sm_120a and, under Triton 3.7.0 and 3.9.0, for gfx1100 and gfx1201 (code generation only: no device node was opened). It has not run on a Radeon.
 
-Not claimed: anything about the card. No speed (the 3.4 tokens per second above is still the only number), no on-card correctness, no memory figure, no shared-memory reading. To get them on a scheduled window: the bench script
-under the lease (its docstring has the command), then the same two Prompt+ requests as the 08:31 measurement with `WGP_Q4K_TRITON=1` in the worker's environment. The default stays dense until a measurement says otherwise.
+Not claimed: a stage claim for Prompt+ (it has none: it is an optional rewrite in front of a render, not a route stage), `memory_verified` (the shared-memory counter is a Windows notion; the card figure above is the whole card's used memory, desktop included), and anything
+about another card. Withdraw: `WGP_Q4K_TRITON=0` in the worker's environment, or `CUDA_DEFAULT_ON = False` in `q4k_triton.py`.
+
+**What the Studio's page does with it.** The standalone rewrite (Advanced prompt options, the text-only and vision enhance buttons) calls the worker's Prompt+ stage and is what the figures above are. The Prompt+ toggle next to the prompt
+box is a different thing: it asks the *job* to rewrite the prompt first, which only the Python worker's own pipeline does (`worker._real_generate_job`); a job that runs on the C++ core (`execution_mode native`, which is where a LTX 2.5 text, first-frame
+or last-frame clip goes by default) is not given the rewrite, the job's result says `prompt_enhancer_applied false` and the page labels the shot "Prompt+ skipped" (seen on 2026-11-05, 15:58, through the page, with the toggle on). Use the standalone
+enhance for a core clip; making the toggle work on the core's route is a gateway change shared with the AMD lane and is not done.
 
 ## 3. How a job reaches the core on this cell
 
@@ -581,6 +647,11 @@ Where this card's own limits show: it sits in a PCIe gen5 **x4** link (the slot 
 compute-bound; the same card in an x16 slot would shorten stage 1 and leave stage 2 alone.
 
 ## 6. Open decisions and known gaps
+
+- **W8A8 as the NVIDIA default** (§2.5). The owner's yes of msg-16 (a) came on the condition that the change in the numbers is stated: it is, in §1 and §2.5, and the default was set on the lane's own call (msg-23, work
+  autonomously). To keep W8A16 as the default instead, `architecture_takes_w8a8_by_default` returns false (one line), the plans and references are made again, and `ZETHUS_LTX_LINEAR=w8a8` stays the opt-in.
+- **The picture stages' limits** (§1.3). The picture's encode is the worker's (about 7 s the first time a picture is used; a core port is later work). The ceiling leaves out a 15 s clip with a last picture (19,552 stage-2
+  tokens against 19,136): a direct-drive run of it held 11,164 MB, so a proof at that count could raise the ceiling by one latent frame. Pictures of another size than 832x512 and a strength other than 1 are not judged.
 
 - **What `memory_verified` means on Linux** (owner's call). The ladder's definition reads the shared-GPU-memory counter, which Linux does not have. On
   Linux a device allocation that does not fit fails; it is not paged, unless managed or mapped memory is used. The judge already proves the

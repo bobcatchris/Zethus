@@ -1,6 +1,7 @@
 #include "ltx25_stage_ops.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -14,6 +15,12 @@
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25::detail {
+
+namespace {
+// The layers put on the device by upload_stage_layer, by the form they were held in (stage_layer_counts, the public reading of them). A record, never an input.
+std::atomic<std::uint64_t> g_stage_layers_int8_rows{0};
+std::atomic<std::uint64_t> g_stage_layers_decoded{0};
+}  // namespace
 
 #define ZB_TRY(stage, expr)                                                         \
   do {                                                                              \
@@ -1270,13 +1277,21 @@ Result<bool> StageOps::decide_ltx_int8_layers() {
       if (named == "w8a16") mode = Mode::W8A16;
     }
   }
-  // Auto is the reference path (W8A16) here: the LTX stages' qualified numerics are the decoded weight's, and W8A8 is for whoever asks for it.
+  // Auto is W8A8 on an NVIDIA device and the reference path (W8A16, the decoded weight's numerics the other backends were qualified with) everywhere else.
+  // What Auto picks it quietly gives up where the stage cannot do it; what was asked for by name is an error there.
+  bool from_auto = false;
+  if (mode == Mode::Auto && auto_takes_w8a8()) {
+    mode = Mode::W8A8;
+    from_auto = true;
+  }
   if (mode != Mode::W8A8) return false;
   if (act != DType::BF16) {
+    if (from_auto) return false;
     return make_error(Errc::Unsupported, strf("%s: W8A8 layers need bfloat16 activations, not %s", label, dtype_name(act)));
   }
   if (Status s = probe_int8(); !s.ok()) return std::move(s).take_error();
   if (int8_support != Int8Support::Yes) {
+    if (from_auto) return false;
     return make_error(Errc::Unsupported, strf("%s: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM "
                                               "for this device", label));
   }
@@ -1296,7 +1311,10 @@ Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool 
     Result<QuantizedLinear> rows = quantized();
     if (rows) {
       Result<LinearDevice> made = upload_int8_layer(what, rows.value(), want_out, want_in);
-      if (made) return made;
+      if (made) {
+        g_stage_layers_int8_rows.fetch_add(1, std::memory_order_relaxed);
+        return made;
+      }
       Error why = std::move(made).take_error();  // upload_int8_layer names the layer
       if (why.code != Errc::Unsupported) return why;
     } else if (rows.error().code != Errc::Unsupported) {
@@ -1311,7 +1329,9 @@ Result<LinearDevice> StageOps::upload_stage_layer(const std::string& what, bool 
     e.message = what + ": " + e.message;
     return e;
   }
-  return upload_encoded_layer(what, layer.value(), want_out, want_in);
+  Result<LinearDevice> held = upload_encoded_layer(what, layer.value(), want_out, want_in);
+  if (held) g_stage_layers_decoded.fetch_add(1, std::memory_order_relaxed);
+  return held;
 }
 
 Status StageOps::ensure_int8_scratch(std::uint64_t input_elements, std::uint64_t input_rows, std::uint64_t product_rows, std::uint64_t product_cols) {
@@ -1705,6 +1725,15 @@ bool StageOps::auto_takes_flash() {
   return flash_auto_device == FlashSupport::Yes;
 }
 
+bool StageOps::auto_takes_w8a8() {
+  if (w8a8_auto_device == FlashSupport::Unknown) {
+    w8a8_auto_device = FlashSupport::No;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (info && architecture_takes_w8a8_by_default(info->architecture)) w8a8_auto_device = FlashSupport::Yes;
+  }
+  return w8a8_auto_device == FlashSupport::Yes;
+}
+
 Result<bool> StageOps::use_flash(bool capture) {
   const BlockOptions::AttentionKernel choice = attention_kernel_choice();
   if (choice == BlockOptions::AttentionKernel::Dense) return false;
@@ -1889,3 +1918,16 @@ Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vec
 #undef ZB_TRY
 
 }  // namespace zethus::ltx25::detail
+
+namespace zethus::ltx25 {
+
+bool architecture_takes_w8a8_by_default(std::string_view architecture) noexcept { return architecture.starts_with("sm_"); }
+
+StageLayerCounts stage_layer_counts() noexcept {
+  StageLayerCounts counts;
+  counts.int8_rows = detail::g_stage_layers_int8_rows.load(std::memory_order_relaxed);
+  counts.decoded = detail::g_stage_layers_decoded.load(std::memory_order_relaxed);
+  return counts;
+}
+
+}  // namespace zethus::ltx25

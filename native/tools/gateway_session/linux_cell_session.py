@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import hashlib
 import importlib.util
 import json
@@ -134,9 +135,58 @@ def purge_text_cache(family: str) -> dict:
     return {"family_dir": base.relative_to(REPO).as_posix(), "purged": removed}
 
 
+PICTURE_LATENT_FILES = ("first_frame_latent.safetensors", "last_frame_latent.safetensors")   # what the gateway's picture stage keeps in a cache entry (engine_bridge.py)
+
+
+def is_picture_entry(entry: Path) -> bool:
+    """A cache entry of the picture stage (the staged latents of a first or last frame) as against the text stage's: the picture stage keeps its entries in the text
+    cache's own family directory, each under the key of the picture's role, bytes and size, and names its file after the role."""
+    return entry.is_dir() and any((entry / name).is_file() for name in PICTURE_LATENT_FILES)
+
+
 def text_cache_keys(family: str) -> list[str]:
+    """The keys of the family's TEXT entries (the picture stage's entries share the directory and are picture_cache_entries')."""
     base = REPO / "Temp" / "ipc_text_cache" / family
-    return sorted(entry.name for entry in base.iterdir()) if base.is_dir() else []
+    return sorted(entry.name for entry in base.iterdir() if not is_picture_entry(entry)) if base.is_dir() else []
+
+
+def picture_cache_entries(family: str) -> list[dict]:
+    """The picture stage's entries as they lie on disk: the key, and each staged file's size and digest, so that a judge can hold the latents a job says it staged
+    against the file the cache kept."""
+    base = REPO / "Temp" / "ipc_text_cache" / family
+    entries = []
+    if base.is_dir():
+        for entry in sorted(base.iterdir()):
+            if is_picture_entry(entry):
+                files = {name: {"bytes": (entry / name).stat().st_size, "sha256": sha256_file(entry / name)} for name in PICTURE_LATENT_FILES if (entry / name).is_file()}
+                entries.append({"key": entry.name, "files": files})
+    return entries
+
+
+def load_pictures(work: dict) -> dict:
+    """The pictures a workload declares ("pictures": {"first": {...}, "last": {...}}, each a file of this repository and its digest): the request fields that carry
+    them (image_b64 for the first frame, image_end_b64 for the last, as data URLs) and the record of what was sent. A file that is not the declared one is an error
+    here, before anything starts."""
+    fields: dict = {}
+    record: dict = {}
+    for role, field in (("first", "image_b64"), ("last", "image_end_b64")):
+        declared = (work.get("pictures") or {}).get(role)
+        if not declared:
+            continue
+        path = REPO / declared["file"]
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != declared.get("sha256") or len(data) != declared.get("bytes"):
+            raise RuntimeError(f"the {role} picture {declared['file']} is not the one the baseline declares (sha256 {digest[:12]}, {len(data)} bytes)")
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(path.suffix.lower())
+        if mime is None:
+            raise RuntimeError(f"the {role} picture {declared['file']} is neither a png nor a jpeg")
+        fields[field] = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+        record[role] = {"file": declared["file"], "sha256": digest, "bytes": len(data), "request_field": field, "data_url_chars": len(fields[field])}
+    return {"fields": fields, "record": record}
+
+
+PRODUCT_DEFAULT_ENV = ("ZETHUS_LTX_LINEAR", "ZETHUS_LTX_ATTENTION", "ZETHUS_FIRST_FRAME_CORE", "ZETHUS_LAST_FRAME_CORE")   # the opt-ins and switches a plan session never inherits
 
 
 # What the CUDA plugin may do with host memory. On Linux a cudaMalloc that does not fit fails; nothing pages device memory into host RAM unless
@@ -348,7 +398,20 @@ def provisional_tables(baseline: dict, session_dir: Path, cites: list[str]) -> d
             added_claims.append(claim)
     added_claim = next((c for c in added_claims if c["family"] == family), None)
     extra = {"added_routes": added_routes, "added_claims": added_claims} if len(families) > 1 else {}
+    # The claims of the core's own stages that the baseline's session earns (its "stage_claims": the stage names, e.g. ltx.first_frame and ltx.last_frame): one the
+    # repository does not carry for this backend and cell is written beside the committed ones, in the session's copy only, and the record names it.
+    committed_stages = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(stages_src.glob("*.json"))] if stages_src.is_dir() else []
+    added_stage_claims = []
+    for stage in baseline.get("stage_claims", []):
+        if not any(c.get("family") == stage and c.get("backend") == backend and c.get("cell") == cell for c in committed_stages):
+            claim = {"schema": "zethus.qualification/1", "family": stage, "state": minimum, "backend": backend, "cell": cell,
+                     "receipts": cites or ["outputs/receipts/session_local_unclaimed.json"],
+                     "note": "SESSION-LOCAL stage claim for one linux_cell_session.py run; the repository carries no claim for this stage on this backend and cell"}
+            (quals / "stages").mkdir(exist_ok=True)
+            (quals / "stages" / f"{stage.replace('.', '_')}_{backend}.json").write_text(json.dumps(claim, indent=2) + "\n", encoding="utf-8")
+            added_stage_claims.append(claim)
     return {"routes_path": str(routes_path), "quals_dir": str(quals), "added_route": added_route, "added_claim": added_claim, **extra,
+            "added_stage_claims": added_stage_claims,
             "routes_sha256": sha256_file(routes_path), "repo_routes_sha256": sha256_file(ROUTES_FILE)}
 
 
@@ -376,12 +439,16 @@ async def follow_job(ws_url: str, job_id: str, deadline: float, events: list[dic
     return final
 
 
-def run_job(base: str, port: int, item: dict, request: dict, deadline: float, board: BoardPoll, session_dir: Path) -> dict:
+def run_job(base: str, port: int, item: dict, request: dict, deadline: float, board: BoardPoll, session_dir: Path, pictures: dict | None = None) -> dict:
+    """One job of the plan. `request` is the workload's frozen request and is what the record keeps; the pictures a workload declares ride in the POST body beside it
+    (a data URL is megabytes of text) and the record names them by file and digest instead."""
     record: dict = {"id": item["id"], "kind": item["kind"], "workload": item["workload"], "request": request}
+    if pictures and pictures["record"]:
+        record["pictures"] = pictures["record"]
     host_before = host_reading()
     record["host_before"] = host_before
     t_post = time.time()
-    status, reply = http("POST", base + "/api/v1/generate", request, timeout=120)
+    status, reply = http("POST", base + "/api/v1/generate", {**request, **(pictures["fields"] if pictures else {})}, timeout=120)
     record.update({"post_status": status, "post_reply": reply, "t_post": t_post})
     print(f"[session] {item['id']} ({item['kind']}, {item['workload']}): POST /generate -> {status} {json.dumps(reply)[:200]}", flush=True)
     if status != 200 or not isinstance(reply, dict) or "job_id" not in reply:
@@ -525,6 +592,12 @@ def inner(args: argparse.Namespace) -> int:
     elif declared == "core":
         env.pop("ZETHUS_GEMMA_CORE", None)
     legs["text_route"] = {"declared": declared, "env_gemma_core": env.get("ZETHUS_GEMMA_CORE")}
+    # What decides the numerics and the routes of a plan session is the product's own defaults, never an opt-in the shell it was started from happens to hold: a plan
+    # session removes these from its stack's environment (a serving session leaves them to the owner's launcher) and the record says what the stack had.
+    if not args.serve:
+        for name in PRODUCT_DEFAULT_ENV:
+            env.pop(name, None)
+    legs["stack_env"] = {name: env.get(name) for name in PRODUCT_DEFAULT_ENV}
     if args.studio:
         env["ZETHUS_SERVE_STUDIO"] = "1"         # the gateway then serves frontend/dist on its own port, registered after every API route
     legs["keep_staging"] = bool(baseline["family"] in H3_FAMILIES and not args.serve)
@@ -599,7 +672,7 @@ def inner(args: argparse.Namespace) -> int:
             work = baseline["workloads"][item["workload"]]
             request = {"model_id": work["model_id"], "prompt": work["prompt"], "negative_prompt": work.get("negative_prompt", ""),
                        "resolution": work["resolution"], "frames": work["frames"], "seed": work["seed"], "steps": work.get("steps")}
-            record = run_job(base, args.port, item, request, deadline, board, session_dir)
+            record = run_job(base, args.port, item, request, deadline, board, session_dir, load_pictures(work))
             status, health = http("GET", base + "/api/v1/system/health", timeout=10)
             record["health_after"] = health
             legs["jobs"].append(record)
@@ -636,6 +709,7 @@ def inner(args: argparse.Namespace) -> int:
         legs["leftovers"] = [line.strip()[:200] for line in listing.splitlines()[1:]
                              if any(n in line for n in needles) and "linux_cell_session.py" not in line and " ps -eo " not in line]
         legs["text_cache"]["keys_after"] = text_cache_keys(baseline["family"])
+        legs["picture_cache"] = {"family_dir": legs["text_cache"]["family_dir"], "entries_after": picture_cache_entries(baseline["family"])}
         legs["ended"] = datetime.now().astimezone().isoformat(timespec="seconds")
         legs["code"]["tracked_dirty_after"] = git("status", "--porcelain", "--untracked-files=no", "--", "backend", "native", "tools").splitlines()
         legs["code"]["commit_after"] = git("rev-parse", "HEAD")

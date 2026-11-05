@@ -26,6 +26,14 @@
 //                                               makes them): the conditioning is then the CORE's own Gemma 4 encode of them (ltx25::encode_text_from_ids, the
 //                                               call the job engine makes for a job that carries text_token_ids), before the runner is made. It wins over
 //                                               ZETHUS_TEST_LTX_TEXT. The run prints "text conditioning ids: N ids, sha256 H" where the staged file's line would be.
+//   ZETHUS_TEST_LTX_FIRST_FRAME_LATENT / _END_FRAME_LATENT
+//                                               (default: unset, a job without pictures) the staged latent of the picture the clip is held at (the first
+//                                               frame) and of the one it is guided by (the last frame): the safetensors the gateway's video encoder stages for
+//                                               a job and the core's picture cache keeps (Temp/ipc_text_cache/<family>/<key>/first_frame_latent.safetensors and
+//                                               last_frame_latent.safetensors). They are read the way the job engine reads them (ltx25::read_job_pictures) and the
+//                                               run prints "first frame latent file: N bytes, sha256 H" (and "last frame ...") so that a judge can hold the digest
+//                                               against the one the session recorded for the same picture. ZETHUS_TEST_LTX_PICTURE_STRENGTH is the strength both
+//                                               are held at (default 1: through the whole denoise, as a job that names no denoising strength).
 //   ZETHUS_TEST_LTX_SEED                        (default 1234)
 //   ZETHUS_TEST_LTX_KEEP / _NAME                (default: nothing kept) a directory, and a file stem, the clip of the last run is copied to
 // Skipped without the checkpoint files, the CUDA plugin, or the lease-gated runner.
@@ -240,6 +248,39 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
   std::printf("  job: %ux%u, %u frames, %zu + %zu steps, resident budget %u MB, %u run(s)\n", width, height, frames, stage_1.size() - 1,
               stage_2.size() - 1, resident_mb, runs);
 
+  // The pictures, read once the way the job engine reads them: the conditions' spans point into this object, which outlives every run below.
+  const auto picture_path = [](const char* name) -> std::optional<std::filesystem::path> {
+    const char* value = std::getenv(name);
+    if (value == nullptr || *value == '\0') return std::nullopt;
+    return std::filesystem::path(value);
+  };
+  const std::optional<std::filesystem::path> first_latent = picture_path("ZETHUS_TEST_LTX_FIRST_FRAME_LATENT");
+  const std::optional<std::filesystem::path> end_latent = picture_path("ZETHUS_TEST_LTX_END_FRAME_LATENT");
+  double picture_strength = 1.0;
+  if (const char* strength_text = std::getenv("ZETHUS_TEST_LTX_PICTURE_STRENGTH"); strength_text != nullptr && *strength_text != '\0') {
+    char* end = nullptr;
+    picture_strength = std::strtod(strength_text, &end);
+    if (end == strength_text || *end != '\0')
+      zt::fatal(__FILE__, __LINE__, std::string("ZETHUS_TEST_LTX_PICTURE_STRENGTH is not a number: '") + strength_text + "'");
+  }
+  const struct {
+    const char* label;
+    const std::optional<std::filesystem::path>& path;
+  } picture_files[] = {{"first frame latent file", first_latent}, {"last frame latent file", end_latent}};
+  for (const auto& file : picture_files) {
+    if (!file.path) continue;
+    std::uint64_t bytes = 0;
+    std::string sha;
+    ZT_REQUIRE(file_digest(*file.path, bytes, sha));
+    std::printf("  %s: %llu bytes, sha256 %s\n", file.label, static_cast<unsigned long long>(bytes), sha.c_str());
+  }
+  Result<JobPictures> pictures = read_job_pictures(first_latent, end_latent, width, height, frames, PipelineDims{}.joint.video.in_channels, picture_strength);
+  ZT_REQUIRE_OK(pictures);
+  if (!pictures.value().conditions.empty())
+    std::printf("  first frame: held at latent frame %u, strength %g\n", pictures.value().conditions.front().latent_frame, pictures.value().conditions.front().strength);
+  if (!pictures.value().keyframes.empty())
+    std::printf("  last frame: guided at pixel frame %u, strength %g\n", pictures.value().keyframes.front().pixel_frame, pictures.value().keyframes.front().strength);
+
   std::vector<LatentFileFacts> first_facts;
   for (std::uint32_t run_no = 0; run_no < runs; ++run_no) {
     PipelineJob job;
@@ -256,6 +297,8 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
     job.output_file = job.work_dir / "clip.mp4";
     job.ffmpeg = "ffmpeg";
     job.resident_budget_mb = resident_mb;
+    job.conditions = pictures.value().conditions;
+    job.keyframes = pictures.value().keyframes;
 
     const auto begun = std::chrono::steady_clock::now();
     const auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(); };
@@ -273,7 +316,9 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
       counted_peak = std::max(counted_peak, sample.peak_mb);
     };
 
+    const StageLayerCounts layers_before = stage_layer_counts();
     Result<PipelineResult> result = runner.value().run(job, callbacks);
+    const StageLayerCounts layers_after = stage_layer_counts();
     const double wall_s = since();
     if (!result) zt::fatal(__FILE__, __LINE__, "run " + std::to_string(run_no + 1) + " failed: " + result.error().message);
 
@@ -292,6 +337,10 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
                 static_cast<unsigned long long>(result->file_size_bytes), result->audio_samples, wall_s, result->timings.cold_load_ms / 1000.0,
                 result->timings.text_encode_ms / 1000.0, result->timings.denoise_ms / 1000.0, result->timings.vae_decode_ms / 1000.0,
                 result->timings.audio_vocoder_ms / 1000.0, result->timings.export_ms / 1000.0);
+    // The form the transformer's linears were held in, as the job result of the same job on the core says it (result.ltx_layers): a session's receipt and this log
+    // then name the same numerics.
+    std::printf("  run %u: stage layers: int8 rows %llu, decoded %llu\n", run_no + 1, static_cast<unsigned long long>(layers_after.int8_rows - layers_before.int8_rows),
+                static_cast<unsigned long long>(layers_after.decoded - layers_before.decoded));
     if (!step_seconds.empty()) {
       const double total = std::accumulate(step_seconds.begin(), step_seconds.end(), 0.0);
       std::printf("  run %u: %zu steps, %.2f s each on average (min %.2f, max %.2f); resident blocks %u (%.0f MB)\n", run_no + 1, step_seconds.size(),
