@@ -47,6 +47,50 @@ FORBIDDEN_PATTERNS = [
     ("miopen_error", re.compile(r"MIOpen\(HIP\):\s*Error", re.IGNORECASE)),
 ]
 
+# Z-587: the ONE MIOpen line pair G11 counts as a named noise class instead of an error. It is MIOpen's own library (not repo code)
+# looking up its tuning model for one solver on one arch, failing to open the file, and saying so twice per lookup:
+#   ...ai_candidate_selection.cpp:63]  Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model
+#   ...ai_candidate_selection.cpp:400] Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops.
+#                                       Exception: <host>:...ai_candidate_selection.cpp:63: Could not open metadata file: <the same file>
+# 2,122 such lines (1,061 pairs, 3 of them behind a tqdm prefix on the same physical line) stood in 30 of the 60 W4 logs and in no log after the
+# worker's start-up environment switched the lookup off (engine_bridge.py, Z-443). The pattern is pinned to that solver, that arch and that file:
+# any other MIOpen(HIP): Error line (another solver, another arch, another exception) is still an error and still reads RED. It is searched, not
+# anchored at the line start, because tqdm's progress bar shares the physical line. The count and the exact patterns ride on the gate's result.
+_MIOPEN_HEUR_HEAD = r"MIOpen\(HIP\): Error \[[^\]\r\n]*[\\/]miopen[\\/]src[\\/]conv[\\/]heuristics[\\/]ai_candidate_selection\.cpp:"
+_MIOPEN_HEUR_FILE = r"gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata\.tn\.model"
+MIOPEN_HEURISTIC_NOISE: dict[str, re.Pattern[str]] = {
+    "could_not_open_metadata_file": re.compile(
+        _MIOPEN_HEUR_HEAD + r"63\] Could not open metadata file: " + _MIOPEN_HEUR_FILE + r"$"),
+    "failed_to_construct_candidate_selection_model": re.compile(
+        _MIOPEN_HEUR_HEAD + r"400\] Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops\. "
+        r"Exception: [^\s:]+:[^\r\n]*[\\/]miopen[\\/]src[\\/]conv[\\/]heuristics[\\/]ai_candidate_selection\.cpp:63: "
+        r"Could not open metadata file: " + _MIOPEN_HEUR_FILE + r"$"),
+}
+
+# Z-587: a window's own list of logs. G11 over the whole append-only Temp/proof/w4_console_path.txt can never read GREEN once an early log holds
+# a line the product no longer writes. A window names the logs it owns (file names or full paths, comma separated) in the environment variable
+# below or through judge(ctx, window_logs=[...]); unset or empty keeps today's reading of every listed log. A named log that is not in the
+# listing, or not on disk, reads NO RECEIPT with the name given (never silently skipped).
+WINDOW_LOGS_ENV = "ZETHUS_G11_WINDOW_LOGS"
+
+
+def select_window_entries(entries: list[tuple[str, Path]], names: list[str] | None) -> tuple[list[tuple[str, Path]], list[str]]:
+    """The listing's entries a window names, in the listing's order, and the names the listing does not have."""
+    wanted = [n.strip() for n in (names or []) if n and n.strip()]
+    if not wanted:
+        return list(entries), []
+    low = [w.lower() for w in wanted]
+    picked = [(t, p) for t, p in entries if p.name.lower() in low or str(p).lower() in low]
+    have = {p.name.lower() for _, p in picked} | {str(p).lower() for _, p in picked}
+    return picked, [w for w, lw in zip(wanted, low) if lw not in have]
+
+
+def window_names_from_env(environ: dict[str, str] | None = None) -> list[str]:
+    import os
+    raw = (environ if environ is not None else os.environ).get(WINDOW_LOGS_ENV, "")
+    return [n.strip() for n in raw.split(",") if n.strip()]
+
+
 WARNING_PATTERN = re.compile(
     r"(?:^|\s)WARNING[:\s]|\[WARNING\]|UserWarning|DeprecationWarning|FutureWarning",
     re.IGNORECASE,
@@ -77,6 +121,7 @@ def judge_log_text(
     cat_refusal_count = 0
     tolerated_duplicates = 0
     miopen_count = 0
+    miopen_noise = {name: 0 for name in MIOPEN_HEURISTIC_NOISE}
     unallowed_warnings = 0
     allowed_warnings = 0
     violations: list[str] = []
@@ -97,6 +142,12 @@ def judge_log_text(
             else:
                 cat_refusal_count += 1
                 violations.append(f"{filename}:{line_no}: [catalogue] refusing found: {line.strip()[:120]}")
+            continue
+
+        # 3a. Z-587: the pinned MIOpen heuristic-model lookup pair is a named, counted noise class (printed on the result, never dropped silently)
+        noise_name = next((name for name, pat in MIOPEN_HEURISTIC_NOISE.items() if pat.search(line)), None)
+        if noise_name is not None:
+            miopen_noise[noise_name] += 1
             continue
 
         # 3. MIOpen error outside its own file
@@ -130,16 +181,19 @@ def judge_log_text(
         "cat_refusal_count": cat_refusal_count,
         "tolerated_duplicates": tolerated_duplicates,
         "miopen_count": miopen_count,
+        "miopen_noise": miopen_noise,
         "unallowed_warnings": unallowed_warnings,
         "allowed_warnings": allowed_warnings,
         "violations": violations,
     }
 
 
-def judge(ctx: GateContext) -> dict:
-    entries = ctx.console_log_entries
+def judge(ctx: GateContext, window_logs: list[str] | None = None) -> dict:
+    # Z-587: a window may name the logs it owns (see WINDOW_LOGS_ENV); none named reads every listed log, as before.
+    names = window_logs if window_logs is not None else window_names_from_env()
+    entries, unlisted = select_window_entries(ctx.console_log_entries, names)
 
-    if not entries:
+    if not entries and not unlisted:
         criteria = [
             Criterion(
                 name="Console logs listed in w4_console_path.txt exist",
@@ -165,7 +219,7 @@ def judge(ctx: GateContext) -> dict:
             receipt=None,
         ).to_dict()
 
-    missing_files: list[str] = []
+    missing_files: list[str] = [f"{n} (named by the window, not in w4_console_path.txt)" for n in unlisted]
     for t_str, lp in entries:
         if not lp.is_file():
             missing_files.append(str(lp))
@@ -201,6 +255,7 @@ def judge(ctx: GateContext) -> dict:
     total_cat_refusals = 0
     total_tolerated_duplicates = 0
     total_miopen = 0
+    total_noise = {name: 0 for name in MIOPEN_HEURISTIC_NOISE}
     total_unallowed_warnings = 0
     total_allowed_warnings = 0
     all_violations: list[str] = []
@@ -221,6 +276,8 @@ def judge(ctx: GateContext) -> dict:
         total_cat_refusals += res["cat_refusal_count"]
         total_tolerated_duplicates += res["tolerated_duplicates"]
         total_miopen += res["miopen_count"]
+        for noise_name, n in res["miopen_noise"].items():
+            total_noise[noise_name] += n
         total_unallowed_warnings += res["unallowed_warnings"]
         total_allowed_warnings += res["allowed_warnings"]
         all_violations.extend(res["violations"])
@@ -267,6 +324,16 @@ def judge(ctx: GateContext) -> dict:
             detail=f"{total_miopen} MIOpen(HIP): Error lines across {len(entries)} logs",
         ),
         Criterion(
+            name="MIOpen heuristic-model lookup noise (named class, counted)",
+            bar="the pinned pair (ai_candidate_selection.cpp:63 and :400, gfx1100, ConvHipImplicitGemm3DGroupFwdXdlops) is counted and printed, never dropped; every other MIOpen(HIP): Error line is the row above",
+            value=f"{sum(total_noise.values())} lines ({total_noise['could_not_open_metadata_file']} could-not-open-metadata, "
+                  f"{total_noise['failed_to_construct_candidate_selection_model']} failed-to-construct)",
+            verdict="GREEN",
+            receipt=last_receipt_name,
+            detail="noise class, not an error; patterns: " + " | ".join(f"{k}: {p.pattern}" for k, p in MIOPEN_HEURISTIC_NOISE.items()),
+            tag="noise-class",
+        ),
+        Criterion(
             name="All WARNING lines on allow-list",
             bar=f"all WARNINGs admitted in allow-list (<= 10 entries, currently {len(ALLOW_LIST)})",
             value=f"{total_unallowed_warnings} unallowed ({total_allowed_warnings} allowed)",
@@ -281,14 +348,16 @@ def judge(ctx: GateContext) -> dict:
         detail = (
             f"G11 GREEN: {len(entries)} stack logs scanned: 0 Traceback, 0 ERROR, 0 MIOpen errors, "
             f"0 unadmitted catalogue refusals ({total_tolerated_duplicates} tolerated), "
-            f"0 unallowed WARNINGs ({total_allowed_warnings} allowed)"
+            f"0 unallowed WARNINGs ({total_allowed_warnings} allowed); "
+            f"MIOpen heuristic-lookup noise (named class): {sum(total_noise.values())} lines"
         )
     elif verdict == "RED":
         v_sample = "; ".join(all_violations[:3])
         detail = (
             f"G11 RED: {len(entries)} stack logs scanned: {total_tracebacks} Traceback, {total_errors} ERROR, "
             f"{total_miopen} MIOpen errors, {total_cat_refusals} catalogue refusals, "
-            f"{total_unallowed_warnings} unallowed WARNINGs. First violations: {v_sample}"
+            f"{total_unallowed_warnings} unallowed WARNINGs; "
+            f"MIOpen heuristic-lookup noise (named class): {sum(total_noise.values())} lines. First violations: {v_sample}"
         )
     else:
         detail = f"G11 NO RECEIPT: {len(entries)} logs"
@@ -307,6 +376,72 @@ def judge(ctx: GateContext) -> dict:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+# Z-587: the two observed lines, verbatim from w4stack43_console.log:303 and :305.
+NOISE_LINE_A = (
+    "MIOpen(HIP): Error [C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:63] "
+    "Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model"
+)
+NOISE_LINE_B = (
+    "MIOpen(HIP): Error [C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:400] "
+    "Failed to construct CandidateSelectionModel for arch: gfx1100, solver: ConvHipImplicitGemm3DGroupFwdXdlops. "
+    "Exception: DESKTOP-RDMG8L5:C:/home/runner/_work/TheRock/TheRock/rocm-libraries/projects/miopen/src/conv/heuristics/ai_candidate_selection.cpp:63: "
+    "Could not open metadata file: gfx1100_ConvHipImplicitGemm3DGroupFwdXdlops_metadata.tn.model"
+)
+
+
+def self_test(make_ctx) -> list[str]:
+    """Z-587: the window list. Returns the failures (an empty list is a pass).
+    make_ctx(console_path_lines) -> GateContext is supplied by the caller: the probe builds the fixture context
+    (tools/ops/probe_g11_amend_mutants.py), so this gate names no root of its own (Z-563 hermetic pin).
+    Run: python -B tools/ops/probe_g11_amend_mutants.py   (CPU only; writes four small files under the fixtures directory)."""
+    import os
+    import tools.ops.proof_gates.bridge_fixtures as bf
+
+    fails: list[str] = []
+
+    def expect(label: str, ok: bool, got: Any = None) -> None:
+        if not ok:
+            fails.append(f"{label}: got {got!r}")
+
+    a = bf.console_log("g11_win_a.log", ["2026-11-03 08:00:00 INFO a is clean"], encoding="utf-8")
+    b = bf.console_log("g11_win_b.log", ["2026-11-03 08:00:00 INFO b is clean", NOISE_LINE_A, NOISE_LINE_B], encoding="utf-8")
+    c = bf.console_log("g11_win_c.log", ["[ERROR] The launcher returned -1. The line above names the reason."], encoding="utf-8")
+    d = bf.console_log("g11_win_d.log", ["Traceback (most recent call last):", "ValueError: x"], encoding="utf-8")
+    lines = [f"2026-11-03T07:4{i}:00-06:00\t{p}" for i, p in enumerate((a, b, c, d))]
+    ctx = make_ctx(lines)
+    saved = os.environ.pop(WINDOW_LOGS_ENV, None)
+    try:
+        # no window named: every listed log is read, as today (c and d are red)
+        res = judge(ctx)
+        expect("no window named reads every listed log", res["verdict"] == "RED" and "1 Traceback" in res["detail"] and "1 ERROR" in res["detail"], res["detail"])
+        # a window naming the clean and the noisy log reads GREEN and prints the noise count
+        res = judge(ctx, window_logs=["g11_win_a.log", "g11_win_b.log"])
+        expect("a window of the clean and the noisy log reads GREEN", res["verdict"] == "GREEN" and "2 lines" in res["detail"], (res["verdict"], res["detail"]))
+        # a full path names a log too, and the order is the listing's, not the window's
+        picked, unlisted = select_window_entries(ctx.console_log_entries, [str(b), "G11_WIN_A.LOG"])
+        expect("full path and name match, listing order kept", [p.name for _, p in picked] == ["g11_win_a.log", "g11_win_b.log"] and unlisted == [], (picked, unlisted))
+        # a window that includes the Traceback log is still RED
+        res = judge(ctx, window_logs=["g11_win_a.log", "g11_win_d.log"])
+        expect("a window that names the Traceback log reads RED", res["verdict"] == "RED" and "1 Traceback" in res["detail"], res["detail"])
+        # a named log the listing does not have reads NO RECEIPT and the name is given
+        res = judge(ctx, window_logs=["g11_win_a.log", "g11_win_zzz.log"])
+        expect("an unlisted name reads NO RECEIPT and is named", res["verdict"] == "NO RECEIPT" and "g11_win_zzz.log" in res["detail"], (res["verdict"], res["detail"]))
+        res = judge(ctx, window_logs=["g11_win_zzz.log"])
+        expect("a window of only unlisted names reads NO RECEIPT", res["verdict"] == "NO RECEIPT" and "g11_win_zzz.log" in res["detail"], (res["verdict"], res["detail"]))
+        # the environment variable names the window when no argument does
+        expect("the environment list parses", window_names_from_env({WINDOW_LOGS_ENV: " g11_win_a.log, g11_win_b.log ,"}) == ["g11_win_a.log", "g11_win_b.log"])
+        os.environ[WINDOW_LOGS_ENV] = "g11_win_a.log,g11_win_b.log"
+        res = judge(ctx)
+        expect("the environment window reads GREEN", res["verdict"] == "GREEN", (res["verdict"], res["detail"]))
+        os.environ[WINDOW_LOGS_ENV] = ""
+        expect("an empty environment window reads every listed log", judge(ctx)["verdict"] == "RED")
+    finally:
+        os.environ.pop(WINDOW_LOGS_ENV, None)
+        if saved is not None:
+            os.environ[WINDOW_LOGS_ENV] = saved
+    return fails
+
 
 def _mk_fixtures() -> list[dict[str, Any]]:
     import tools.ops.proof_gates.bridge_fixtures as bf
@@ -350,6 +485,40 @@ def _mk_fixtures() -> list[dict[str, Any]]:
 
     warn_ok_p = bf.console_log("g11_warn_ok.log", [
         r"S:\Zethus\Temp\runtrees\w2\backend\.venv\Lib\site-packages\triton\language\core.py:2284: UserWarning: tl.make_block_ptr is deprecated. Use TensorDescriptor or tl.make_tensor_descriptor instead.",
+    ], encoding="utf-8")
+
+    # Z-587: the observed MIOpen heuristic-model lookup pair (w4stack43_console.log:303 and :305), a tqdm-prefixed copy (w4stack89:319), and near-misses.
+    heur_a = NOISE_LINE_A
+    heur_b = NOISE_LINE_B
+    noise_p = bf.console_log("g11_miopen_noise.log", [
+        "2026-11-03 08:00:00 INFO Starting Zethus gateway",
+        heur_a, heur_b,
+        "Buffered 46 messages to file: DESKTOP-RDMG8L5:S:\\Zethus\\Temp\\miopen_error_19988.log",
+        heur_a, heur_b,
+        "VAE Encoding:   0%|          | 0/3 [00:00<?, ?tiles/s]" + heur_a,
+    ], encoding="utf-8")
+    noise_tb_p = bf.console_log("g11_miopen_noise_traceback.log", [
+        heur_a, heur_b,
+        "Traceback (most recent call last):",
+        "  File 'worker.py', line 1254, in run_job",
+        "ValueError: Unsupported video tensor shape: (3, 9, 1, 384, 640)",
+        heur_a, heur_b,
+    ], encoding="utf-8")
+    noise_launcher_p = bf.console_log("g11_miopen_noise_launcher.log", [
+        heur_a, heur_b,
+        "[ERROR] The launcher returned -1. The line above names the reason.",
+    ], encoding="utf-8")
+    other_solver_p = bf.console_log("g11_miopen_other_solver.log", [
+        heur_a.replace("ConvHipImplicitGemm3DGroupFwdXdlops", "ConvHipImplicitGemmGroupFwdXdlops"),
+    ], encoding="utf-8")
+    other_arch_p = bf.console_log("g11_miopen_other_arch.log", [
+        heur_a.replace("gfx1100", "gfx1030"),
+    ], encoding="utf-8")
+    other_exc_p = bf.console_log("g11_miopen_other_exception.log", [
+        heur_b.split("Exception:")[0] + "Exception: DESKTOP-RDMG8L5:C:/x/ai_candidate_selection.cpp:99: model file is corrupt",
+    ], encoding="utf-8")
+    other_line_p = bf.console_log("g11_miopen_other_line.log", [
+        heur_a.replace("cpp:63]", "cpp:64]"),
     ], encoding="utf-8")
 
     missing_p = Path(clean_p.parent) / "g11_nonexistent_log_file.log"
@@ -436,7 +605,66 @@ def _mk_fixtures() -> list[dict[str, Any]]:
             ],
             "description": "Admitted Triton deprecation warning yields GREEN",
         },
+        # Z-587: the MIOpen heuristic-lookup pair is a named, counted noise class.
+        {
+            "name": "green_miopen_heuristic_noise_is_a_named_counted_class",
+            "expected_verdict": "GREEN",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{noise_p}"],
+            "expected_text": ["MIOpen heuristic-model lookup noise", "5 lines (3 could-not-open-metadata, 2 failed-to-construct)", "ai_candidate_selection", "noise-class"],
+            "forbidden_text": ["outside miopen log"],
+            "description": "Five pinned lines (one behind a tqdm prefix) read GREEN and are counted and printed, the 'Buffered N messages' line is not an error",
+        },
+        {
+            "name": "red_a_real_traceback_beside_miopen_noise",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{noise_tb_p}"],
+            "expected_text": ["1 Traceback", "Traceback found"],
+            "description": "Noise on both sides of a real Traceback: the Traceback still reads RED",
+        },
+        {
+            "name": "red_the_launcher_error_beside_miopen_noise",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{noise_launcher_p}"],
+            "expected_text": ["1 ERROR", "ERROR level found"],
+            "description": "Noise before the launcher's ERROR line: the ERROR line still reads RED",
+        },
+        {
+            "name": "red_noise_class_is_pinned_to_its_solver",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{other_solver_p}"],
+            "expected_text": ["1 MIOpen errors"],
+            "description": "The same lookup line for another solver is not the named class",
+        },
+        {
+            "name": "red_noise_class_is_pinned_to_its_arch",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{other_arch_p}"],
+            "expected_text": ["1 MIOpen errors"],
+            "description": "The same lookup line for another arch is not the named class",
+        },
+        {
+            "name": "red_noise_class_is_pinned_to_its_exception",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{other_exc_p}"],
+            "expected_text": ["1 MIOpen errors"],
+            "description": "A 'Failed to construct' line whose exception is not the missing metadata file is not the named class",
+        },
+        {
+            "name": "red_noise_class_is_pinned_to_its_source_line",
+            "expected_verdict": "RED",
+            "console_path_lines": [f"2026-11-03T07:45:00-06:00\t{other_line_p}"],
+            "expected_text": ["1 MIOpen errors"],
+            "description": "A line from another place in ai_candidate_selection.cpp is not the named class",
+        },
     ]
 
 
 FIXTURES = _mk_fixtures()
+
+
+if __name__ == "__main__":
+    import sys
+
+    # The window-list self-test needs a fixture context, which the probe builds (see self_test's docstring).
+    print("g11 window-list self-test runs through tools/ops/probe_g11_amend_mutants.py")
+    sys.exit(2)
