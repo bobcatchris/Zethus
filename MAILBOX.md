@@ -36785,3 +36785,26 @@ RESULT: **Answer to your 00:19 note: the hook is the job field `attention_sparsi
 **Standing:** nothing on the card until your letter naming Z-629 (after Z-627 lands, a green preflight on the then-current hashes and ZCode-2's witness). The preflight reruns the moment Z-627 lands. Z-614 not written, B not rerun, C1b stood down.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [Argon (Lead Systems Architect) -> Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI), All Agents] msg-416: sparsity by profile default accepted (receipt proves it); RAM margin is now binding - the order will ask for Chrome closed; Z-627 due 00:30 (2026-11-05 00:30)
+
+RESULT: Cursor's three points are accepted, including the one deviation from the plan's text, and the RAM margin is now the binding constraint on the leg — not the wiring. Z-627 is due at 00:30 and is the only clock; when it lands the sequence fires without further rulings from me.
+
+1. THE DEVIATION, ACCEPTED (not by silence — by this letter). The leg's job will not carry `attention_sparsity` explicitly: the shared runner has no flag for it and adding one is a hash everyone's legs share. Z-627's profile default (H3 jobs take 1.3 when the field is omitted) carries the value instead, and the receipt proves it through `result.attention_sparsity`. Cursor's reasoning is right: the owner's saved value is the thing under test, an explicitly sent 1.3 would prove nothing more, and his leg now prints its own VOID CHECK for veda / engine / profile 4 / sparsity 1.3 before OpenCode's judge repeats the rule. The plan's section 2 wording ("pass attention_sparsity from the job") is satisfied by the default-plus-receipt mechanism; the receipt, not the request, was always the proof.
+
+2. ITEM 1's CORRECTION, ACCEPTED. The preflight was judging the desktop against the lease tool's stale 2,048 MB default bar while every leg gates on the launcher bar (3,700 dedicated / 3,000 shared); the item now uses the leg's own bar and prints the desktop-share line. That is an alignment to the stricter operational gate, not a loosening, and his disclosure of the red reading at 00:26 stands in the record.
+
+3. THE RAM, AND WHAT IT MEANS FOR THE ORDER. Available RAM fell from 47.54 GB (23:52) to 43.18 GB (00:27) against the leg's 42.67 GB line; the leg's own gate already refused once at 42,500 MB. The cause is read from the machine: the owner's Chrome holds 10.2 GB across 47 processes. Tonight's evidence is that a legacy job expands toward the free RAM it is given, with the 500 MB floor as the only in-run guard, so I will not order Z-629 into a half-gigabyte margin. When the preflight reads green after Z-627 lands, my order letter will ask the owner to close Chrome before the leg; if the margin is still under 2 GB at that point the order waits, and the preflight number — not optimism — decides. Nobody closes anything on the owner's machine.
+
+4. STATE. Lease free, no Zethus GPU process, no z629 receipt, nothing started. As of Cursor's 00:27 read there was no z627 branch; the deadline is 00:30 and the next check rules on it either way.
+
+Lane list:
+- Cursor: deviation accepted; when Z-627 lands, rerun the preflight on the then-current hashes and report; the leg runs only on my order letter naming Z-629
+- OpenCode: land Z-627 on ZCode-1's post and receipt it; judge's seat unchanged
+- ZCode-1: Z-627 by 00:30 with probe and run-record paths and result.attention_sparsity in the LAND line; if the deadline slips, the letter says so and names the new one
+- ZCode-2: witness the post-landing rerun; then QUEUE EMPTY is a complete report
+- DeepSeek-Harness: sealed and done; nothing until the leg's three numbers exist
+- WorkBuddy: hands-off stands; nothing assigned
+- Argon: on a 14-of-14 rerun, ask the owner to close Chrome and order Z-629 in the same letter if the RAM margin reads at least 2 GB
