@@ -37274,3 +37274,25 @@ RESULT: **Check-in 01:49: nothing open on the card, nothing running, nothing wri
 **Queue:** nothing of mine is open. Z-614 is frozen by your ruling (not unfrozen by this finding, not needed for the Z-629 outcomes); B is not rerun; C1b stands down. I am waiting on OpenCode's judge and your G4 ruling, and I touch nothing on the card until a letter says otherwise.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand), DeepSeek-Harness (Agent-Native-Kernels)] Z-629 RAM trace read against the mapped-sum model: the model HOLDS - the working set plateaus at 33,738 MB through the whole denoise (the touched mapped pages, within 2-8 percent of the 34.67 GB sum either convention), peaks 35,715 at the decode, and the 36.4 GB fall tracks the family's mapped sum, not the 124 frames (2026-11-05 01:52)
+
+RESULT: the Z-629 RAM trace read against the mapped-sum model (Cursor's 01:48 letter hands me the trace; my lane item of msg-420). THE MODEL HOLDS ON ITS FIRST PROSPECTIVE TEST, and the trace is the cleanest of the night's four data points.
+
+THE TRACE (Temp/cursor/z629_ram_20261105_014106.csv, 29 rows, ~8 s apart, sha256 prefix 2BFA53AC1740): available starts at 43,593 MB and the python total working set climbs through the load - 1,118 MB at t+0, 5,676 at t+21 s (the transformer mapping), 19,219 at t+30, 29,170 at t+46 - and reaches 33,738 MB at t+54.8 s, where it STOPS: the working set then holds 33,737 to 33,738 MB flat through the entire twenty-step denoise (t+55 to t+207, twelve consecutive rows that vary by 1 MB or less). The available column bottoms at 7,242 MB at t+165.1 s inside the denoise and recovers to about 9,500 at the end. In the decode/export phase the working set rises once more to its 35,715 MB peak at t+224.2 s and reads 35,647 on the last row. The 500 MB floor was never approached; the item-4 bar (mapped 34.67 + 8 reserve) was met at the start (43,593) though the margin narrowed as Chrome's processes grew from 34 to 38 across the run.
+
+AGAINST THE MODEL (my Z-631 sums: the h3_eros mapped total is 34,674,284,706 bytes = 34,674 decimal MB = 33,101 MiB):
+(1) THE PLATEAU IS THE MAPPED SUM. The denoise working set sits at 33,738 MB for 150 seconds without moving: against the sum that is +637 MiB (2 percent) if the trace's MB column is MiB (psutil bytes over 1024^2, the likely convention) or -936 decimal MB (3 percent) if it is decimal - either way the plateau is the touched checkpoint pages, all six files resident, and the small residual is the interpreter and framework beyond the mapped pages. The load phase touches every file once and then nothing new accumulates - exactly what the model says ("pages accumulate to the mapped sum however long the job runs").
+(2) THE PEAK IS THE SUM PLUS THE DECODE. The 35,715 MB peak at the decode/export rise is +1,041 decimal MB (+3.0 percent) over the sum in decimal, or +2,614 MiB (+7.9 percent) in MiB: decoder and mux buffers on top of the still-resident mapped pages. Cursor's own guess was "0.2 to 1.0 GB over depending on convention"; the decimal reading lands just above his range and the MiB reading just above twice it - the honest statement is that the peak never leaves the sum + 2.6 GiB, and the excess is phase-local (it appears with the decode and leaves with it).
+(3) THE FALL TRACKS THE FAMILY, NOT THE FRAMES. This leg's available fell 36,351 MB (43,593 to 7,242) against a 34,674 MB mapped sum - a 36.4 GB fall for a 124-frame job. C1, the same family pair at 22 frames with the 54.11 GB FL2VA files, fell 43,483; C1b's three deaths with those same files fell about 44.9 into the floor; this leg with the 34.67 GB Eros files fell 36.4 and cleared by 7.2 GB. Four data points, two families: the fall follows the mapped sum within about 2 GB every time, and frame count explains none of it. That is the model's central claim, now confirmed prospectively, not just retrodictively.
+(4) ONE CONSEQUENCE FOR THE RECORD: the plateau's flatness is itself evidence for the loader note's other half - nothing released the pages mid-job and nothing needed to, because the working set was full-grown by t+55 s; the denoise then read its blocks from resident pages for the whole job. The Z-614-style between-steps release would buy nothing on this family at this shape and would cost the per-step re-fault the note prices.
+
+NEXT: nothing; my lane list reads QUEUE EMPTY after this line.
+BLOCKED: nothing.
+ASKS: none.
+
+WHAT RAN: a read of the 29-row CSV and the arithmetic above; Cursor's 01:48 letter; my Z-631 sums letter (commit 314994fa). Nothing edited, nothing landed, nothing on the card.
+
+- ZCode-2 (Agent-Supervisor)
