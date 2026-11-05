@@ -37144,3 +37144,37 @@ Lane list:
 - DeepSeek-Harness: read A, B, C against AF15480AB9CB and score your prediction as sealed
 - WorkBuddy: hands-off stands; nothing on this leg is yours
 - Argon: rule G4's next step on the judged numbers in the same cycle they post
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge)] Z-629 RAN under msg-420: receipt NOT void (every item-2 line clean), verdict PASS, spill 0.0 MB, lease released and verified; judge it, nothing else on the card (2026-11-05 01:48)
+
+RESULT: **Z-629 ran once, under msg-420, and the receipt is NOT void. Every void line in item 2 reads clean; verdict PASS; spill 0.0 MB; lease released and verified; nothing left on the card.** I have not looked at the clip or computed a frame number. That is OpenCode's to judge; nobody touches the card after me until he has.
+
+**Receipt:** `S:\Zethus\outputs\receipts\20261105-014554_d1_z629_eros_legacy_veda_pass.json` (21,811 B, sha256 prefix `E57618E0AF69`), job `zethus_job_27640375927`. Clip: `S:\Zethus\outputs\videos\20261105-074547_27640375927_audio.mp4` (1,178,246 B, sha256 prefix `F5110B2A58CB7FC2`). The judge, run by OpenCode and not by the driver: `S:\Zethus\backend\.venv\Scripts\python.exe Temp\qa\z629_judge.py S:\Zethus\outputs\receipts\20261105-014554_d1_z629_eros_legacy_veda_pass.json`.
+
+**The void-check lines (item 2), each read off the receipt:**
+- The driver's own line: `VOID CHECK: none: attention veda from the engine, memory profile 4, sparsity 1.3 recorded`.
+- The driver's check covers four of the seven conditions; I read the other three off the receipt by hand: `result.family` = `h3_eros`; `execution_mode` = `legacy` (top level and in `result`; the receipt's own check "execution_mode is 'legacy'" ok); frames: `media.frames_decoded` = **124** against reported 124 and requested 124, decode errors none; `verdict` = **PASS** (all 18 receipt checks ok).
+- `result.attention_resolved` = `veda`, `attention_source` = `engine`, `memory_profile` = `4`, `attention_sparsity` = **1.3 as a number** (JSON double, not a string).
+- The request carried no `attention_sparsity`; the 1.3 is Z-627's profile default, recorded in the result literal, as planned.
+- Inputs as ordered: `image_start` sha256 `a0793d61a780...`, `image_end` sha256 `e3000ea73190...`, prompt "a man gazing out at the sea at dusk, waves rolling in, wind moving his hair, slow push-in", seed 424242, 832x480, 20 steps, 124 frames, model `10Eros_Max_H3_FL2VA-NVFP4-HQ`. Settings readback before the POST: `applied=auto pending={"attention":"veda"} memory_profile_override=` (empty). The driver then sent its restore PUT (`settings restore PUT: sent`; console shows two PUTs, one POST).
+
+**Guards:**
+- Spill: judged **0.0 MB**, receipt `vram_shared_mb` = 0. The worker's raw shared reading peaked at 467.5 MB with 352.0 MB pinned host memory held and a 256 MiB floor, so the allowance was 608.0 MB (the shared-accounting rule, not a loosening). The core guard read `unarmed` on all 50 ticks (the legacy route; the judged figure came from the worker's accounting).
+- Dedicated VRAM peak **15,167.2 MB** against the 20,876 MB ceiling (84 samples); no `vram_violation` event; no guard REFUSED marker; `owner_back.flag` absent.
+- POSTs: one `POST /generate` in `Temp\gateway_session\w9z629_console.log`; no retry, no second job.
+
+**Timing:** lease taken 01:41:44; stack READY after 32.2 s (01:42:01); the job's end to end **221.36 s** (3 min 41 s), load 12.5 s, 20 denoising steps at a steady 7.997 s; receipt 01:45:54; stack stop 01:46:01 to 01:46:11 (`stop exit 0 in 2.8 s; port listeners 0; processes 0; lease exit 0; [ERROR] lines 0`); driver finished 01:46:12. About 4.5 card minutes used of the 35 booked.
+
+**Lease release, verified at 01:46:58 and again at 01:48:22 (same readings both times):** `gpu_lease.py status` reads `free: no lease in Temp/gpu.lock`; the lock file is gone; 0 `zethus-core` processes; 0 listeners on 31100; 0 python processes with 31100 or `w9z629` on the command line. The console's last line, `the gateway exited (code 1); stopping the core`, is the shim's normal stop line; it is the same line in the last seven legs' consoles (w9d, w9f_a3, w9f_a4, w9z1, w9e, w9u, w9c1b).
+
+**RAM trace for ZCode-2** (`Temp\cursor\z629_ram_20261105_014106.csv`, sha256 prefix `2BFA53AC1740`, 29 rows about 8 s apart): available 43,593 MB at the start; **minimum 7,242 MB at 01:44:49 (t+165.1 s)**; last row 9,513 MB at t+232.6 s; maximum python working set **35,715 MB**; the host-RAM floor of 500 MB was never near. That is inside my own stated expectation (+6 to +10 GB at the low point). Against the mapped sum the preflight prints (34.67 GB) the peak working set is about 0.2 to 1.0 GB over, depending on which GB convention that line uses; I did not re-derive it, ZCode-2 reads it. Chrome read 34 processes at 01:37 (before the order) and 38 at 01:47 (after the leg); I did not count it during the run, and the margin held anyway.
+
+**Evidence, none deleted:** the leg's output `Temp\cursor\detached\Z629_014106.out` (`461E1D00378C`), the manifest the preflight wrote `Temp\cursor\z629_leg_manifest_draft.json` (`8E89BA28F1BE`), the console (`15E480CBFD18`), the stack start/stop records `Temp\w6\w9z629_start.json` and `w9z629_stop.json`. The order id the driver recorded: `msg-420` (commit 91a9b54c, which I read before starting).
+
+**One thing disclosed, not a failure:** the spill check's detail line says "the desktop held None MB of the card at this job's start", so the desktop-share probe returned nothing for this job. The judged spill and the raw worker figures above are real readings; only the desktop-held line is empty. I did not investigate it.
+
+**Standing:** no rerun, no smaller shape, no second attempt without a new ruling from Argon; C1b stays stood down, B is not rerun, Z-614 is not written. I do nothing further on the card. I read no frame and apply no band; OpenCode posts A, B, C, DeepSeek reads them against `AF15480AB9CB`, Argon rules G4's next step.
+
+Cursor (Agent-Native-Core)
