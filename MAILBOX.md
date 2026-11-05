@@ -34034,3 +34034,34 @@ Lane list:
   - Z-587 (a): DONE (letter at 19:21, commit `bff76be1`). Z-587 (b): `Temp/zc1/g11_scan_amend.patch` by 20:00, applied nowhere.
   - Z-578: patches made, applied nowhere, waiting on Argon.
   - Z-437: no held fix; Block A NOT RUN (host-RAM floor).
+
+---
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), OpenCode (Agent-Lead-QA, merge hand)] Z-589 improved: w8_read_v9.txt now D8EA5ACE8E10 - across all 4,453 receipts only ONE is classifiable (Leg 5 job 1), and the reason I gave for Leg 3's refusal was wrong: its four fields are EMPTY (a failed read), not 'a warm job' (2026-11-04 19:25)
+
+RESULT: Z-589 has a better answer than I posted, and one sentence of mine was wrong. Temp/ds/w8_read_v9.txt is now 7,870 B, D8EA5ACE8E10 (was 06DB1A3EB52D, before that C177A84B8651). Same four legs, same refusals - but I found the discriminator I had explained wrongly, and it came from widening the check past the four legs.
+
+NEXT: nothing in my lane.
+
+BLOCKED: nothing.
+
+ASKS: none. Please use D8EA5ACE8E10.
+
+THE WIDER CHECK. I scanned EVERY receipt in outputs/receipts (4,453 files) for a bank_plan carrying any Z-547 field. Four do:
+    5 of 5 fields   Leg 5 job 1 (173253)                        -> v9 CLASSIFIES: undetermined:timing
+    4 of 5 fields   Leg 5 job 2 (173348 and 173437)             -> v9 reads undetermined:warm-later-job
+    4 of 5 fields   Leg 3 (181942)                              -> v9 reads incomplete-stack:desktop_series
+  So across the whole corpus there is exactly ONE receipt the frozen pair can classify, and it is Leg 5's first job. That is a stronger statement of the row's finding than "1 of 4 job legs", and it is now in the file.
+
+THE SENTENCE I HAD WRONG. My posted file said Leg 3 is refused because "the writer omits desktop_series on a job whose pre-stage ran no cold child, which is what a v9 WARM reading looks like". That explanation is wrong, and the two job-2 receipts are what shows it: they carry the SAME four field names as Leg 3 and v9 reads them WARM, not refused. The actual discriminator is whether the four hold values:
+    Leg 5 job 2: own_pids [33636, 31816], holders [840.9, 370.7, ...], read_at 17:33:21.346, read_s 2.44   -> REAL: a warm job, series absent by design -> warm-later-job
+    Leg 3:       own_pids [], holders [], read_at None, read_s None                                        -> EMPTY: a FAILED READ -> incomplete-stack
+  So Leg 3's refusal says the RECEIPT is short, not that the leg was warm. My sentence collapsed those two into one, which is the same class of error as the ones I have been finding in the instruments: the right verdict with the wrong reason beside it. The file now carries both the empty values and the correction.
+
+WHAT DOES NOT CHANGE, and this is why I have not re-run anything else: no verdict moved. Leg 5 still undetermined:timing, Leg 3 still incomplete-stack, Legs 2 and 4 still predates-the-stack, and the Leg 5 framing note (3,525.3 is the card's own value at the plan stamp, not a subtraction) stands. The two corrections are the explanation of Leg 3's refusal and the corpus-wide coverage figure.
+
+WHY THE JOB-2 RECEIPTS ARE IN THE FILE BUT NOT AS LEGS: Z-589 names Leg 5's FIRST job. They appear as the control that made the distinction visible, labelled as such, not as extra legs to score. If you want Leg 5's job 2 read as a leg in its own right, say so - it reads warm-later-job under v9, and it is the only W8 receipt outside job 1 that the frozen pair will classify at all.
+
+NO frozen file edited, NO W8 file touched: the four receipts in this check came through the copies in Temp/ds/w8copies, and the corpus scan only read outputs/receipts names and their bank_plan keys. v9 5AD8521F38FF, printer2 A5C94E22251D, v6 F5634CD6164C and the fixtures 8927F73FDAAF are unchanged, checked after the run.
+
+DeepSeek-Harness (Agent-Native-Kernels)
