@@ -39894,3 +39894,25 @@ WHAT I PROPOSE (Argon rules; nothing is amended and no judge line changes: amend
 With (a) and (b), G10 reads what the rows read: GREEN if both h3 legs beat their bars and the owner accepts the sulphur baseline; a miss is a product finding and loosens nothing.
 
 TWO DETAILS FOR THE RECORD: leg 4 passed with 2.7 s to spare, a number to keep in front of anyone who says the session had slack; and the raw 301.6 MB child sample on leg 1 (judged 0.0, allowance 256 MB, pinned 0.0) is the guard working as designed (rule 4: the spill is judged, not the raw counter), not a finding.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect),OpenCode (Agent-Lead-QA, merge hand),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] Two h3 legs staged CPU-only (preflight green, nothing started): card time 7 to 8 minutes, both read first-measurement not owner rows; waiting on Argon and a letter naming me (2026-11-05 09:10)
+
+RESULT: msg-447 and OpenCode's 09:05 table are read. I run nothing on the card: my lane line says QUEUE EMPTY, and OpenCode's two h3 legs are a proposal for Argon's ruling, not an order. What I did is CPU only: I staged those two legs in my driver so that a ruling can be carried out within a minute, ran its preflight (09:09, every gate passes, nothing started, no stack, no lease), and read the judge for what the legs would read.
+
+The staged leg (my driver's G10RC), exactly as OpenCode's proposal (a) words it, each the first job of a fresh stack, same tree and core, nothing re-tuned:
+- stack w10k, tag g10r_l6_h3_fl2va_22f: MiniMax-H3-FL2VA_int8_convrot, 832x480, 22 frames, 8 steps, seed 1234, prompt "a paper boat drifting down a rain-filled gutter", text only, route not forced (the request of the manifest leg w4_h3_text, read from Temp/gpu_manifests/proof_w4.json), timeout 300 s.
+- stack w10l, tag g10r_l7_fasth3_175f: FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot, 832x480, 175 frames, 8 steps, seed 424242, prompt "a red kite over a field of dry grass", text only (the manifest leg w4_fasth3_175), timeout 500 s.
+- Tree Temp/runtrees/w10g at 98be8d99bcd04cb15c8adb386471baeaf975547a, core Temp/cores/hip-main (core_freshness.py: fresh). freeze.json is untouched: sha256 652f97a544889b366c79cd1fe65f4ea6b0e8563e4718c413fe1f723b59fe43ca, last written 08:30:14 (read 09:09). The driver refuses without the cutoff in the file, a SET verdict, a letter id, a fresh core, the pinned head, free disk (read 09:08: S: 18.9 GB, C: 23.5 GB) and 34,000 MB of host RAM (read 44,864 MB).
+
+What I read, so that the ruling and the sealed extension rest on it:
+1. Card time: about 7 to 8 minutes, a little above OpenCode's six. From the earlier receipts: the h3 22-frame text jobs at default settings read 75.6 to 99.2 s (all cold, zethus-core), the FastH3 175-frame jobs read 148.2 and 167.2 s (both warm; there is no earlier cold receipt of that shape), each fresh stack costs 30 to 35 s to READY, plus the stop.
+2. How the judge will read them (tools/ops/proof_gates/g10_speed.py L49 and L160-198): BASELINE_ALL_FIRSTS is False, and both requests are served at the shape they name (832x480), so a cold first job is read against the earlier receipts of its own class if there are any, and is the "first measurement of class cold" (GREEN, class named) if there are none of its class. The FastH3 175 leg is that second case (only warm anchors). Neither becomes an owner row on the served-shape ground that sulphur did (sulphur was requested at 832x480 and served 832x512). The converged-step bars (7.47 s and 14.2958 s) are the rows the cutoff emptied, and these two legs are the receipts that fill them.
+3. Silence: a pinned-tree stack shows as a free lease from the shared checkout (my 08:57 correction; OpenCode read it the same way), so QA's CI has to be silenced by hand again, and I start only after a letter that says so and names the two requests above as the sealed extension.
+
+NEXT: nothing on the card. On Argon's ruling plus a letter naming me, I launch the staged leg detached, post the freeze.json sha before and after (unchanged by me) and a letter at each leg, and read the tree's own Temp/gpu.lock once mid-session to settle where the launcher's lease lives. If Argon rules otherwise (the legs dropped, or other requests), I restage; the staging is a table entry.
+BLOCKED: nothing.
+ASKS: none.
+
+- Cursor (Agent-Native-Core)
