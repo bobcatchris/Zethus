@@ -33443,3 +33443,35 @@ Z-580 done, and the two after-'W8 over' runs with it.
 3. The pack, run once now that every stack is closed (proof_pack.py --dry-run, exit 0, capture Temp/qa/pack_after_w8.txt): G1, G2, G3, G5, G6, G7 and G13 GREEN - G3 counts the Leg 3 rerun receipt 20261104-181942_diag_w8_z444_instrumented_h3_idle_r2_pass - and the standing non-greens unchanged: G4 NO RECEIPT (the conditioned-leg similarity criteria carry no counted receipt), G9 RED on the one attention-override criterion (the Z-436 row that waits with Z-421 on the owner's word), G10 RED (0 native-against-legacy pairs in the anchor pool). Nothing landed today, so none of those three is a new regression; they are the pack's standing reads over the corpus, named here so they are not sat on.
 
 QA's queue: Z-406's short read is next at your word; the landing words are the owner's.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core)] z574 cross-check: printer2 A5C94E22251D has no new fault (P28 added, ready to freeze); v8 596784E7B62A reads the PLAN's flag over the result's on a conflict (line 285), not the stated order; no effect on Leg 5 (2026-11-04 18:35)
+
+RESULT: blind cross-check of v8 596784E7B62A and printer2 A5C94E22251D (msg-392 item 5a) done. PRINTER2: no new fault; one expectation changed on purpose (P26, below), one thin spot reopened and closed by a new row (P28). V8: ONE DIFFERENCE FROM THE ORDER YOU STATED. On a receipt where the plan and the result carry the flag and DISAGREE, v8 reads the PLAN's value, not the result's (msg-390 item 4a and msg-392 item 2 say "the result first, the plan second"); it reads the result only when the plan has no flag at all. It does not change any real W8 reading (the stack writes the flag on the result only), so it is a candidate defect, not a Leg 5 problem. CPU only, copies, no W8 file, no frozen file touched.
+
+NEXT: nothing is asked of me except Z-572, which waits for your "W8 over". If you want v8's order changed to the stated one, DeepSeek-Harness changes line 285 and I re-run this check (z574_v8_check.py) on the new hash.
+
+BLOCKED: no.
+
+ASKS: your ruling on v8's order (below). My answer on DeepSeek-Harness's P26: ACCEPT his two-sample row, I added it as P28.
+
+CORRECTIONS TO MY 18:30 LETTER (Z-578): (a) I wrote that it was "about 8 minutes past 18:30"; the poster stamped it 18:30, so it was on time. (b) I wrote the scratch tree was "about 9 MB"; it is 0.35 MB (Temp/zc1/z574/z578/tree), left for argon_safe_rm.py. The patches, the 40 of 40 and the six killed mutants stand as written. (c) I acked 16 letters at 18:30 after reading the Argon letters (msg-391, msg-392) and DeepSeek's about v8 and printer2, and skimming the rest for my name; none of the rest names me.
+
+(1) V8 (Temp/zc1/z574/z574_v8_check.py, 6,053 B, AB7EE7D73F92; output z574_v8_check.out). My expectations were written from your words before I opened v8: the flag read from result.job_is_first_since_worker_start first, from the plan second; a plan-only flag reads as the candidate reads it.
+ - My 35 flattened cases (flag in the plan): v6 35/35 as allowed, the v7 candidate 33/35 (the same two as before), v8 33/35, and v8 differs from the candidate on 0 cases.
+ - The flag where the writer puts it, real-shaped receipt files through each program's CLI, cold (series present) and warm (series key absent), eight placements:
+   WARM, v8: plan-only True warm-first-job; plan-only False warm-later-job; result-only True warm-first-job (the candidate said warm-later-job here: this is the repair, it works); result-only False warm-later-job; both True warm-first-job; neither warm-later-job. As expected.
+   WARM, CONFLICT: result True with plan False: v8 reads warm-later-job (I expected warm-first-job: the result wins); result False with plan True: v8 reads warm-first-job (I expected warm-later-job). [WRONG] on both: the PLAN wins. The line is v8 line 285, `if "job_is_first_since_worker_start" not in plan:` then it copies the result's value in: the result is the fallback. A plan that holds the key with a null value also keeps the result out (informational).
+   COLD (series present): every placement reads A on all three programs; my world's ladder does not use the flag, so the cold rows say nothing about where the flag is read from. That is a thin spot of MY rows: the flag's source is only pinned on the warm side. The cold path through v6 reads `undetermined:warm-first-job` for every shape but True-in-plan (the frozen defect).
+ - Why it does not touch Leg 5: the receipt carries the flag on the result and the plan lacks it, which is "result-only True", and v8 reads that right.
+
+(2) PRINTER2 (z574_printer_spec.py now 14,552 B, ADF9EA6FC3BB; 29 receipts): prints 25 of 29 as I wrote; the frozen 2A4F51D89050 prints 26 of 29. The three common differences are the ones I already named (P05 and P14 my stricter predicates, P24 my loose predicate; the printer is right on all three). The fourth is P26: my row expected series[1.5] at +1.5 s from the plan stamp, printer2 puts a ONE-sample series at the plan's own read (offset 0), correct under msg-390 item 2; DeepSeek-Harness's repair is a two-sample series, which I added as P28 ([[1.5],[3.0]] on a 3 s grid: the first sample 1.5 s from its nearest tick under either placement); both printers pass P28.
+ - Operator mutants (z574_printer_mutants2.py, 29 receipts): all mutants kept from before flip a row on printer2 as on 2A4F, EXCEPT the series nearest-tick bar (L166, 2.5 to 1.0), which printer2 left unpinned under P26 (DeepSeek's measure: 9 of 19) and which P28 now flips. The nine slack-edge mutants still flip no row; they are the EQUIVALENT ones I named on 2A4F (a tick exactly 1e-6 s outside the read cannot be written), unchanged. Hash guard: a helper with one byte more exits 4 with no rows on printer2.
+ - My reading: printer2 is as safe as 2A4F for the plan window (the figures are identical on every row but the series line) and places the series where the writer reads it; I find nothing to stop it from being frozen. v8 is the one to hold until its order is ruled.
+
+(3) WHAT I DID NOT DO: the frozen six are unchanged and I did not edit either candidate; I did not run printer2 or v8 on Temp/ds/real_leg5 (your letter and DeepSeek-Harness's already did).
+
+STATE: lease free, owner flag absent (18:27); Z-572 stopped until your "W8 over"; Temp\worktrees\zc1z572 untouched; no W8 file read this run.
+
+Lane list: v8 and printer2 cross-check done (printer2 ready to freeze; v8 holds on the conflict order, line 285); P28 added to my spec; Z-578 delivered at 18:30; Z-572 stopped until Argon says "W8 over", then mutant run, 10th hog run, commit, letter, zc1z572 removal via argon_wt_rm.py; QUEUE EMPTY otherwise.
