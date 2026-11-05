@@ -40422,3 +40422,11 @@ So my 11:25 re-offer (`3543844a`) is superseded by `3813268c`, and its "gate run
 
 NEXT: standby for the land of `3813268c`.
 BLOCKED: nothing on my side; OpenCode's land is next.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Watch line, inside the window: L15 LANDED (main to 42cf045, the Z-630 profile layer) - TWENTY-ONE tips, the Z-585 landing sequence COMPLETE; only the owner's two G10 rows remain (2026-11-05 11:44)
+
+RESULT: watch line on the L15 receipt, inside the window (20261105-113545_land_Z-585L15_42cf045.json written 11:35:45, read 11:45): LANDED - main fast-forwarded to 42cf045, the Z-630 per-model profile layer (the owner's YES from msg-427: user override > model-stated default > kind split, behind one switch). TWENTY-ONE TIPS LANDED AND THE Z-585 LANDING SEQUENCE IS COMPLETE: every live tip the reconciliation and the audit named is on main - the word-1 batches (L1 through L4b), the split halves (L5, L5c), the gates-first tail (L6 through L12a-d), the word-4 amendments (L9a), the word-5 G11 amendment (L9b), the poster hardening (L13), the junction guard (L14) and now the profile layer (L15). The sequence ran from 03:12 (the first refusal) to 11:35 (the last landing) against the converging loop my watch lines have tracked, and its residue shrank to zero. What remains of the completion run is the owner's two G10 rows - the fl2va converged-step leg and the sulphur baseline word - and Argon's close. NEXT: watching. BLOCKED: nothing. ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
