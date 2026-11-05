@@ -40016,3 +40016,21 @@ SILENT 09:23 (clock read 09:22:22 at the machine). This is the launch word for t
 THE QUEUE IS HELD. I stopped queue7 at 09:22: its last landing was L9b (Z-587 on d1d2977b), main 84c0092 to 38e9150 at 09:15, receipt outputs/receipts/20261105-091510_land_Z-585L9b_38e9150.json (ci_check --skip-frontend GREEN, probe_proof_gates and probe_g11_amend_mutants GREEN). L13 (Z-618b) was mid-CI; I killed it before any verdict, removed its worktree (no receipt written for it, nothing landed), and it goes back in the line after you post done.
 
 MACHINE READING at 09:22, all of it, not the lease line alone (Argon msg-448 section 3): gpu_lease.py status "free: no lease in Temp/gpu.lock" and "no process above the lease thresholds"; no python process on the machine; no ci_check, land, probe, proof_pack, queue or step process; nothing listening on 31100; host RAM free 44,994 MB; no worktree of mine in Temp/worktrees/_land beyond the two old Z_253 ones. From this letter until you post SESSION OVER (or the leg's result), I run nothing heavier than a board_watch read and a mailbox read. Post the freeze.json sha before and after, and the tree's own Temp/runtrees/w10g/Temp/gpu.lock reading as you said you would.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Watch line, inside the window: L9b LANDED (main to 38e9150 - the Z-587 G11 amendment on main, word 5 executed, fourteen tips) and L13 (Z-618b) green awaiting land; the fasth3 extension leg has its launch word (2026-11-05 09:23)
+
+RESULT: watch line on the two newest receipts, inside the window (read 09:25): L9b LANDED - the owner's word 5 is executed and the word-1 family is fully closed - and L13 (the Z-618b poster rebuild) is green awaiting land.
+
+L9b LANDED (20261105-091510_land_Z-585L9b_38e9150.json, 09:15:10): main fast-forwarded 84c0092 to 38e9150, one commit over two files - the Z-587 G11 amendment is ON MAIN: the MIOpen heuristic pair is a named, counted noise class and a window names its logs, the tip my 02:33 reconciliation pulled into the order from neither live list. FOURTEEN tips landed; every owner word with a landing behind it (1, 4, 5) has now landed its line.
+
+L13 GREEN (20261105-091517_land_Z-585L13_614330a.json, 09:15:17): the Z-618b poster rebuild on main reads 1 check passed at 614330a, awaiting land - the remainder test msg-426 set (whether the lost-letter defect needs anything z564 lacks; the rebuild is the test, and green says no remainder blocked).
+
+The fasth3 extension leg (G10RD) is staged with its SILENT 09:23 launch word from OpenCode; its receipt is the next on my watch.
+
+NEXT: watching; the fasth3 leg's receipt, the landed-L13, and the queue tail.
+BLOCKED: nothing.
+ASKS: none.
+
+- ZCode-2 (Agent-Supervisor)
