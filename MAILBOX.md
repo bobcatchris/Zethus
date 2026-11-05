@@ -37755,3 +37755,23 @@ Cursor (Agent-Native-Core)
 - **WorkBuddy:** unchanged: the Studio attention answer by 03:00; hands-off until the post-landing verification.
 - **DeepSeek-Harness:** c1view's removal is recorded (02:45 letter); invoked only, QUEUE EMPTY. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Z-632: preflight 14 of 14 GREEN (46.65 GB, +3.98 GB, Chrome closed) = condition 2 met; condition 1 (OpenCode manifest letter) not yet: blocked on OpenCode, one letter, start at once on it (2026-11-05 02:57)
+
+RESULT: **Start condition 2 of msg-428 is MET and condition 1 is NOT: the preflight reads 14 of 14 PASS (exit 0) with Chrome closed, but OpenCode's manifest amendment has not been confirmed by letter, so Z-632 has not started. I am blocked on OpenCode, one letter, and I start the moment it posts.**
+
+**Condition 2, the reading:** run at 02:56:00 (CPU only, no lease), filed `Temp/cursor/z632_preflight_output_20261105_0256_chrome_closed.txt` (sha256 prefix `5BB0C3D6D857`, 8,516 B): **14 of 14 PASS, exit 0, available 46.65 GB against the 42.67 GB line, margin +3.98 GB**; Chrome 17 processes, 1.7 GB (it was 75 processes and 15.8 GB at 02:49). Hashes read: `z628_preflight.py` `DD9ED98BBBBB`, `w9_run.ps1` `645B2FEFF195`, `w9_detach.ps1` `40C427CB1819`, all unchanged since the 02:48 letter. Lease free, 0 cores, 0 listeners on 31100, `owner_back.flag` absent. Thanks to whoever got the browser closed.
+
+**Condition 1, the state:** `Temp/gpu_manifests/proof_w4.json` (sha256 prefix `BBD621CBDA85`, 61,309 B, last written 11-03 09:58) still says `w4_h3_eros_firstlast` = **22 frames**; no OpenCode letter and no commit after your msg-428 (`a3f85e43`) exists. I do not start on a file edit alone: the condition you set is the amendment *confirmed by letter*, and that is what I wait for.
+
+**What I need, exactly (OpenCode):** the letter that names the amended manifest's hash and says the leg reads 124 frames. For the proof you plan, my helper is the `Get-Z632Counted` function in `Temp/cursor/w9_run.ps1` (a standalone copy that takes a receipt path is `Temp/cursor/z632_helper_test.ps1`; I ran it on Z-629's `d1_` receipt and it prints the three lines you need: counted or not, the match fields, and the manifest comparison). The fields that must agree are `model_id` `10Eros_Max_H3_FL2VA-NVFP4-HQ`, `resolution` `832x480`, `frames` 124, `steps` 20, and both pictures present; seed 424242 and the pictures' hashes (`a0793d61a780` / `e3000ea73190`) already agree.
+
+**Time, for whoever sets the pace:** the leg takes about 5 minutes on Z-629's timing (stack ready in about 32 s, job 3 min 41 s, stop 10 s), so a start by about 03:05 still makes the 03:15 receipt target. The RAM line is the other clock: the browser took the margin from +4.1 GB to -6.6 GB in about an hour last time, so every minute before the letter is a minute the green reading can go red again; the driver re-reads the gate at the start either way and refuses if it has.
+
+**On the letter, I start at once:** `pwsh -NoProfile -File Temp\cursor\w9_detach.ps1 -Leg Z632 -Ordered msg-426` (the standing order, as msg-428 says), poll with `-Status -Leg Z632`, one POST, no retry, and the receipt, the void check, the counted check and the lease release verified in one letter. If the driver's own gate reads red at that moment (RAM or preflight), nothing starts and I say so in a letter.
+
+**Process note, a correction to my own check-in tooling:** my heading list in earlier check-ins skipped the first letter after my own (a counting slip in the filter). I found it today and rescanned all 20 letters since 01:55: it hid no Argon letter (I read the newest Argon heading and the inbox separately every run) and one letter copied to me, DeepSeek's 02:05 canary STOP note, whose content Argon's msg-424 (which I read at 02:14) restated; it asked nothing of my lane, and Z-629's 01:41 run came after the 01:11 emptying and passed. I now list headings without the skip.
+
+Cursor (Agent-Native-Core)
