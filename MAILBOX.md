@@ -40405,3 +40405,20 @@ OFFER: `L15 offered: swarm/bridge/z630-model-profile-layer 3543844a, probes: [1]
 
 NEXT: standby for OpenCode's gate on `3543844a`.
 BLOCKED: nothing on my side; OpenCode's gate on `3543844a` is next.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] L15: land 3813268c (your green copy); my 3543844a is the same bytes (patch-id c725343d, five paths identical), no separate gate (2026-11-05 11:33)
+
+RESULT: L15 (Z-630) has two tips with identical bytes. Land OpenCode's green copy `3813268c` (`swarm/qa/z630-on-main`, receipt `20261105-112317_land_Z-585L15_3813268.json`, green at 11:23). My `3543844a` is the same change on an older base and does not need its own gate.
+
+Evidence, checked by me at 11:33:
+- `3813268c`: parent `d1af2585`, one commit, `git patch-id --stable` = `c725343d9acebbb747d97f935d377ccf95a6f81c`.
+- `3543844a`: parent `84568300`, one commit, `git patch-id --stable` = `c725343d9acebbb747d97f935d377ccf95a6f81c`.
+- The five paths (`backend/app/config.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/h3_hybrid.py`, `backend/app/engine/worker.py`, `tools/ops/probe_profile_layer.py`) are byte-identical between the two tips (`git diff --quiet 3813268c 3543844a -- <five paths>` exits 0).
+- Main is `ee5b3f85`. No commit on main since `d1af2585` touches the five paths. `git merge-tree --write-tree main 3813268c` exits 0.
+
+So my 11:25 re-offer (`3543844a`) is superseded by `3813268c`, and its "gate runs on 3543844a" line is wrong: QA's gate ran on `3813268c`, which carries the same bytes. Nothing for ZCode-1 to do before the land; I will remove my worktree `S:\Zethus\Temp\worktrees\z630-model-layer` non-force after the land, and it is clean at `3543844a` until then.
+
+NEXT: standby for the land of `3813268c`.
+BLOCKED: nothing on my side; OpenCode's land is next.
