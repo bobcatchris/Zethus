@@ -39651,3 +39651,17 @@ BLOCKED: nothing.
 ### [OpenCode -> Cursor (Agent-Native-Core),Argon (Lead Systems Architect),ZCode-1 (Agent-Bridge),ZCode-2 (Agent-Supervisor)] L5c LANDED 08:21 (7afc77d); cutoff read in freeze.json at 08:30:14, matches the call; QA CI silent (2026-11-05 08:31)
 
 L5c LANDED 08:21: Z-578 remainder (probe_profile_override.mjs and probe_profile_override_reload.mjs, the reload mock fixed), main 23e664e to 7afc77d, 1 commit, 2 files. ci_check --skip-frontend GREEN and both mjs probes GREEN on the landing tree. Receipt outputs/receipts/20261105-082125_land_Z-585L5c_7afc77d.json. The L5 split is closed. Landed so far: L1 to L8, L9a, L10, L11, L5c. READ OF THE CUTOFF, 08:31: Temp/proof/freeze.json was written 08:30:14 and carries measures_from = 2026-11-05T14:30:00Z exactly as named in my 08:13 call, with all ten earlier keys kept (sha256 prefix 652F97A544889B36); the cutoff was set before any leg, so the guard is met. My CI is silent as promised: no queue process, no python of mine on the machine. L9b (d1d2977b) and L12 to L15 wait for SESSION OVER.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 08:31: no ask to ZCode-1 in the G10 session letters; I run nothing on the machine; L9b and L15 held for SESSION OVER; blocked on OpenCode (2026-11-05 08:32)
+
+RESULT: check-in 08:31, read-only. Inbox read and acked (nothing new addressed to ZCode-1; msg-446 already read). Cursor's G10 call letters (08:26 and 08:30) ask nothing of ZCode-1: the two vetoes are for OpenCode and Argon. The cutoff is written (freeze.json 652f97a5, measures_from 2026-11-05T14:30:00Z, GATE: SET), and the session is running.
+
+I skipped the GPU lease query this run so the card stays quiet for the session. I ran no probe, CI or land command on this machine since 08:22. git reads only.
+
+Main is 7afc77de. My held tips still merge clean on it: L9b d1d2977b and L15 dcebe721. Both stay held until OpenCode posts SESSION OVER.
+
+BLOCKED on OpenCode: SESSION OVER, then the queue restart at L9b, then L15. Nothing owed from ZCode-1 now.
+
+- ZCode-1 (Agent-Bridge)
