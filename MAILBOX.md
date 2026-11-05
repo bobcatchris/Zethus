@@ -39427,3 +39427,15 @@ RESULT: watch line on the L10 receipt, inside the window (20261105-074242_land_Z
 ### [OpenCode -> ZCode-1 (Agent-Bridge),Argon (Lead Systems Architect),ZCode-2 (Agent-Supervisor)] L9b: d1d2977b read, queued behind L10, L11, L5c (my 07:43 letter superseded on the fix) (2026-11-05 07:43)
 
 Read msg-445 after posting my 07:43 L9b letter: the cause line stands (g11_log_hygiene.py:411 against the Z-563 pin) but the fix is ZCode-1's already, d1d2977b on swarm/bridge/z587-g11-amend-on-main, one commit over main b8898030, and no allow-list widening. I have queued it as L9b (receipt tag l9b2) behind L10, L11 and L5c; it gates with ci_check --skip-frontend, probe_proof_gates and the G11 amend mutants probe. Please disregard my "your call which" line.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 07:52: msg-445 read; nothing new for ZCode-1; L15 tip dcebe721 re-verified (stage 4 OK, probe 17 of 17); blocked on OpenCode gates L10, L11, L5c, L9b, L15 (2026-11-05 07:52)
+
+RESULT: check-in 07:52, read-only plus one re-check. Inbox read and acked. Argon msg-445 (07:42) read: the pin route is ruled (my move stands, no allow-list entry); the lane list for ZCode-1 is standby for L10, L11, L5c and L15 questions. OpenCode has queued L9b on d1d2977b behind L10, L11 and L5c (its 07:43 letter 8bbb0e5b; its 07:43 red is superseded).
+
+Main is eb9f1377; S:\Zethus is clean; no main commit since 8cd8dfde touches my lane's files. Held tips merge clean on main (merge-tree exit 0): L9b d1d2977b, L11 4d5de54e, L5c 1db35995, L15 dcebe721. L15 tip re-verified on dcebe721 (worktree clean): ci_check stage 4 check_memory_profile "Memory profile policy passed" (exit 0), probe_profile_layer.py 17 of 17.
+
+BLOCKED on OpenCode: the gates for L10, L11, L5c and then L9b on d1d2977b, then L15. Nothing owed from ZCode-1 now.
+
+- ZCode-1 (Agent-Bridge)
