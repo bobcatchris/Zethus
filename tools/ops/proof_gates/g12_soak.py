@@ -14,6 +14,13 @@ dedicated memory between jobs within 300 MB of the first idle reading
 core's and worker's private bytes grow by less than 5 percent
 (Temp/proof/w4_loop_private_bytes.csv); the lease is released at the
 end. No number is printed that code did not read.
+
+Owner-word amendment (Z-601, held): the between-jobs row reads the
+return by kill-or-release - a job that never came back in band but
+whose stack was killed for the next job returned by the kill, and a
+job that held while the loop ran on past it is the accepted hold,
+named in the row; only a never-back job whose next job failed or
+never ran is a hold that reads RED.
 """
 
 from __future__ import annotations
@@ -294,24 +301,48 @@ def judge(ctx: GateContext) -> dict:
             r.data.get("between_idle_mb"), (int, float))]
         kill = [_nm(r) for r in returned
                 if r.data.get("soak_next_restart") is True]
+        # Kill-or-release (owner word, Z-601 held amendment): a job whose
+        # memory never came back in band but whose stack was killed for
+        # the next job returned by kill; a job that held while a later
+        # loop job completed is the accepted hold. Neither is a RED hold.
+        kill += [_nm(r) for r in pool
+                 if r.data.get("soak_never_back") is True
+                 and r.data.get("soak_next_restart") is True]
+        _later_done = {id(r): any(
+            o.timestamp > r.timestamp
+            and o.data.get("outcome") in ("job_completed", "job_cancelled")
+            for o in pool) for r in pool}
+        held_ok = [_nm(r) for r in pool
+                   if r.data.get("soak_never_back") is True
+                   and r.data.get("soak_next_restart") is not True
+                   and _later_done[id(r)]]
         rel = [_nm(r) for r in returned
                if r.data.get("soak_next_restart") is not True]
         inband = [_nm(r) for r in pool
                   if r.data.get("soak_in_band") is True]
         held = [_nm(r) for r in pool
-                if r.data.get("soak_never_back") is True]
+                if r.data.get("soak_never_back") is True
+                and r.data.get("soak_next_restart") is not True
+                and not _later_done[id(r)]]
+        over_held = [r for r in returned
+                     if r.data["between_idle_mb"] > idle_ref + IDLE_BAR_MB
+                     and r.data.get("soak_next_restart") is not True]
         counts = (f"; kill (the next driver row restarts the stack): "
                   f"{len(kill)} {kill}; release (no restart on the next "
                   f"row): {len(rel)} {rel}; already inside the band at "
-                  f"the job's end: {len(inband)} {inband}; never back: "
+                  f"the job's end: {len(inband)} {inband}; held, the "
+                  f"loop continued (accepted hold): {len(held_ok)} "
+                  f"{held_ok}; never back: "
                   f"{len(held)} {held}")
         criteria.append(Criterion(
             "Dedicated memory between jobs within 300 MB of the first idle reading",
-            f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB",
+            f"between-jobs reading at most first idle + {IDLE_BAR_MB:.0f} MB, "
+            f"or the return made by killing the stack for the next job "
+            f"(kill-or-release, owner word Z-601)",
             f"first idle={idle_ref} MB, worst between-jobs={worst_b} MB"
             f"{counts}" if worst_b is not None else None,
             "GREEN" if worst_b is not None
-            and worst_b <= idle_ref + IDLE_BAR_MB and not held else "RED",
+            and not held and not over_held else "RED",
             pool[-1].filename, "Fixture readings carried on the receipts"))
         tp = None
         times = []
@@ -373,10 +404,12 @@ def judge(ctx: GateContext) -> dict:
             missing = []
             last_open = False
             done: list[float] = []
+            kill_made = 0
             kill: list[str] = []
             rel: list[str] = []
             inband: list[str] = []
             held: list[str] = []
+            held_ok: list[str] = []
             verdict = "GREEN"
             for n, ent in enumerate(entries):
                 if ent["receipt"] is None and n == len(entries) - 1:
@@ -441,16 +474,37 @@ def judge(ctx: GateContext) -> dict:
                         rel.append(short)
                         seg.append(f"{short}: back in {back} s (release)")
                 else:
-                    held.append(short)
-                    seg.append(f"{short}: never back"
-                               + (f" (gap {gap} s to the next job)"
-                                  if gap is not None else "")
-                               + (" (the next row restarts)" if nxt_restart
-                                  else " (no restart; held)"))
-                    if nxt is not None:
-                        missing.append(evidence)
+                    if nxt_restart:
+                        # Kill-or-release (owner word, Z-601 held
+                        # amendment): never in band before the next job,
+                        # but the stack was killed for it - the return
+                        # was made by the kill, not held.
+                        kill.append(short)
+                        kill_made += 1
+                        seg.append(f"{short}: never in band before the "
+                                   f"next job; returned by kill (the "
+                                   f"next driver row restarts the stack)")
+                    elif nxt is not None and nxt["receipt"] is not None \
+                            and nxt["receipt"].data.get("outcome") in (
+                            "job_completed", "job_cancelled"):
+                        # The accepted hold (owner word, Z-601): the
+                        # memory held and the loop ran on past it.
+                        held_ok.append(short)
+                        seg.append(f"{short}: never back"
+                                   + (f" (gap {gap} s to the next job)"
+                                      if gap is not None else "")
+                                   + " (no restart; held - the loop "
+                                   "continued past it, accepted hold)")
                     else:
-                        last_open = True
+                        held.append(short)
+                        seg.append(f"{short}: never back"
+                                   + (f" (gap {gap} s to the next job)"
+                                      if gap is not None else "")
+                                   + " (no restart; held)")
+                        if nxt is not None:
+                            missing.append(evidence)
+                        else:
+                            last_open = True
             if missing:
                 verdict = "RED"
             elif last_open:
@@ -458,15 +512,20 @@ def judge(ctx: GateContext) -> dict:
             criteria.append(Criterion(
                 "Dedicated memory between jobs within 300 MB of the first idle reading",
                 f"first sample after each job back within {IDLE_BAR_MB:.0f} MB "
-                f"of the pre-loop idle sample, before the next job",
+                f"of the pre-loop idle sample, before the next job, or the "
+                f"return made by killing the stack for the next job "
+                f"(kill-or-release, owner word Z-601)",
                 f"pre-loop idle sample={round(idle_mb)} MB (adapter "
-                f"dedicated, desktop included); {len(done)} returns "
-                f"owed and made, slowest {max(done) if done else '-'} s; "
+                f"dedicated, desktop included); {len(done) + kill_made} "
+                f"returns owed and made ({len(done)} back in band, "
+                f"{kill_made} by kill), slowest "
+                f"{max(done) if done else '-'} s; "
                 f"kill (the next driver row restarts the stack): "
                 f"{len(kill)} {kill}; release (no restart on the next "
                 f"row): {len(rel)} {rel}; already inside the band at "
-                f"the job's end: {len(inband)} {inband}; never back: "
-                f"{len(held)} {held}; transitions: "
+                f"the job's end: {len(inband)} {inband}; held, the loop "
+                f"continued (accepted hold): {len(held_ok)} {held_ok}; "
+                f"never back: {len(held)} {held}; transitions: "
                 + "; ".join(seg),
                 verdict, pool[-1].filename,
                 "Read from Temp/proof/w4_typeperf.csv, 5 s samples"))
@@ -667,6 +726,86 @@ FIXTURES: list[dict[str, Any]] = [
                  "2026-11-03T09:57:09Z", "job_l2", between=800.0)],
         "expected_verdict": "RED",
         "description": "The between-jobs dedicated reading sits 604 MB over the first idle reference, past the 300 MB bar",
+    },
+    {
+        "name": "green_never_back_but_returned_by_kill",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
+                    "2026-11-03T09:55:40Z", "job_l1", between=300.0),
+             "soak_idle_mb": 195.8, "soak_next_restart": True},
+            _job("20261103-095709_proof_w4_w4_loop_02_pass.json",
+                 "2026-11-03T09:57:09Z", "job_l2", between=320.0),
+            {**_job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                    "2026-11-03T09:58:00Z", "job_l3"),
+             "soak_in_band": True},
+            {**_job("20261103-095900_proof_w4_w4_loop_04_pass.json",
+                    "2026-11-03T09:59:00Z", "job_l4"),
+             "soak_never_back": True, "soak_next_restart": True,
+             "soak_private_growth_pct": 1.5},
+            STOP],
+        "expected_verdict": "GREEN",
+        "expected_text": [
+            "kill (the next driver row restarts the stack): 2 "
+            "['loop_01_pass', 'loop_04_pass']",
+            "never back: 0 []"],
+        "description": "Z-601 (held, owner word): loop_04 never came back in band but the next driver row restarted the stack - the return was made by the kill, so the row reads it as returned (kill-or-release); without the amendment this world reads RED",
+    },
+    {
+        "name": "red_never_back_without_restart_stays_held",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
+                    "2026-11-03T09:55:40Z", "job_l1", between=300.0),
+             "soak_idle_mb": 195.8, "soak_next_restart": True},
+            _job("20261103-095709_proof_w4_w4_loop_02_pass.json",
+                 "2026-11-03T09:57:09Z", "job_l2", between=320.0),
+            {**_job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                    "2026-11-03T09:58:00Z", "job_l3"),
+             "soak_in_band": True},
+            {**_job("20261103-095900_proof_w4_w4_loop_04_pass.json",
+                    "2026-11-03T09:59:00Z", "job_l4"),
+             "soak_never_back": True, "soak_private_growth_pct": 1.5},
+            STOP],
+        "expected_verdict": "RED",
+        "expected_text": ["never back: 1 ['loop_04_pass']"],
+        "description": "Z-601 mutant: the twin of the kill-return world with only the restart flag removed - never back and no kill is a true hold and stays RED",
+    },
+    {
+        "name": "green_held_and_the_loop_continued_accepted",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
+                    "2026-11-03T09:55:40Z", "job_l1", between=300.0),
+             "soak_idle_mb": 195.8, "soak_next_restart": True},
+            {**_job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                    "2026-11-03T09:58:00Z", "job_l3"),
+             "soak_never_back": True},
+            {**_job("20261103-095900_proof_w4_w4_loop_04_pass.json",
+                    "2026-11-03T09:59:00Z", "job_l4", between=210.0),
+             "soak_private_growth_pct": 1.5},
+            STOP],
+        "expected_verdict": "GREEN",
+        "expected_text": ["held, the loop continued (accepted hold): 1 "
+                          "['loop_03_pass']"],
+        "description": "Z-601 (held, owner word): loop_03 never came back and no restart followed, but loop_04 completed after it - the accepted hold is named, not failed (without the amendment this world reads RED)",
+    },
+    {
+        "name": "red_held_and_the_next_job_failed",
+        "since": FREEZE_STAMP,
+        "receipts": [
+            {**_job("20261103-095540_proof_w4_w4_loop_01_pass.json",
+                    "2026-11-03T09:55:40Z", "job_l1", between=300.0),
+             "soak_idle_mb": 195.8, "soak_next_restart": True},
+            {**_job("20261103-095800_proof_w4_w4_loop_03_pass.json",
+                    "2026-11-03T09:58:00Z", "job_l3"),
+             "soak_never_back": True},
+            _job("20261103-095900_proof_w4_w4_loop_04_pass.json",
+                 "2026-11-03T09:59:00Z", "job_l4", outcome="job_failed",
+                 between=210.0),
+            STOP],
+        "expected_verdict": "RED",
+        "description": "Z-601 mutant: the job after the hold failed - a hold the loop did not survive stays RED",
     },
 ]
 

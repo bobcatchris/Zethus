@@ -13,8 +13,13 @@ names. Revised on Argon's teeth read (07:52) against the real receipts:
     carries no `attention_resolved`: NO RECEIPT naming Z-426.
   - The page side takes its verdict from the attention probe's own
     `checks` list (counted, no name interpreted, none special-cased),
-    with a floor: fewer than 10 checks reads NO RECEIPT 'probe
-    incomplete' (the real probe writes 13).
+    with a floor: fewer than 9 checks reads NO RECEIPT 'probe
+    incomplete' (the real probe writes 13; the floor was 10 until the
+    owner's word, Z-601 held amendment).
+  - Owner-word amendment (Z-601, held): putting attention=veda on an
+    LTX family resolves to sdpa and the row names sdpa as the resolved
+    value for that family (NAMED_RESOLUTIONS); any other resolved value
+    there still reads RED, and the naming covers no other family.
 
 A PUT whose job receipt is missing reads NO RECEIPT; a PUT whose job
 failed never supports GREEN. No number is printed that code did not read.
@@ -30,7 +35,12 @@ GATE = "G9"
 NAME = "Settings and labels"
 PRIORITY = "P1"
 
-MIN_CHECKS = 10
+MIN_CHECKS = 9
+
+# The owner's accepted resolutions (Z-601, held amendment): putting this
+# value on a job of this family kind honors the PUT when the job resolved
+# to the named value. Keyed (put value) -> {family kind: resolved value}.
+NAMED_RESOLUTIONS: dict[str, dict[str, str]] = {"veda": {"ltx": "sdpa"}}
 
 
 def _is_page_receipt(r) -> bool:
@@ -81,8 +91,20 @@ def _core_memory_profile(data: dict) -> int | None:
 _MUTANT_ANY_NATIVE_IS_GREEN = False
 
 
+def _job_family_kind(job) -> str | None:
+    """The job's family kind for the named-resolution table: 'ltx' for any
+    LTX family (result.family ltx25_distilled, model ltx-2.5-...), else
+    the family string itself."""
+    fam = str((job.data.get("result") or {}).get("family")
+              or (job.data.get("request") or {}).get("model_id") or "").lower()
+    if "ltx" in fam:
+        return "ltx"
+    return fam or None
+
+
 def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
-                        auto_resolves=False, route_aware=False, newest_per_model=False):
+                        auto_resolves=False, route_aware=False, newest_per_model=False,
+                        named_resolutions=None):
     """One override criterion, tied PUT -> followed_by_job_id -> result.
 
     With auto_resolves, a PUT of "auto" is satisfied by any concrete
@@ -180,27 +202,41 @@ def _override_criterion(w4, gens, put_key, result_key, name, missing_detail,
                 parts.append(f"put {put_key}={want} -> native route verified by core: {result_key}={got}")
                 if worst is None:
                     worst = "GREEN"
-        elif auto_resolves and want == "auto":
-            ok = got != "auto"
-            parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
-                         + ("" if ok else " (not what was set)"))
-            if ok:
+        if not (route_aware and is_native_or_hybrid):
+            named = (named_resolutions or {}).get(str(want))
+            honored = named.get(_job_family_kind(job)) if named else None
+            if honored is not None and got == honored:
                 counted_pass += 1
+                parts.append(f"put {put_key}={want} -> {_job_family_kind(job)} "
+                             f"family: {got} is the resolved value this row "
+                             f"names for that family (owner word, Z-601)")
                 if worst is None:
                     worst = "GREEN"
-            else:
+            elif honored is not None:
+                parts.append(f"put {put_key}={want} -> {_job_family_kind(job)} "
+                             f"family resolved {got}, not the named {honored}")
                 worst, first_bad = "RED", first_bad or job.filename
-        else:
-            ok = got == want
-            route_label = f"{mode} route honors setting: " if (ok and mode == "legacy") else ""
-            parts.append(f"put {put_key}={want} -> {route_label}result.{result_key}={got}"
-                         + ("" if ok else " (not what was set)"))
-            if ok:
-                counted_pass += 1
-                if worst is None:
-                    worst = "GREEN"
+            elif auto_resolves and want == "auto":
+                ok = got != "auto"
+                parts.append(f"put {put_key}={want} -> result.{result_key}={got}"
+                             + ("" if ok else " (not what was set)"))
+                if ok:
+                    counted_pass += 1
+                    if worst is None:
+                        worst = "GREEN"
+                else:
+                    worst, first_bad = "RED", first_bad or job.filename
             else:
-                worst, first_bad = "RED", first_bad or job.filename
+                ok = got == want
+                route_label = f"{mode} route honors setting: " if (ok and mode == "legacy") else ""
+                parts.append(f"put {put_key}={want} -> {route_label}result.{result_key}={got}"
+                             + ("" if ok else " (not what was set)"))
+                if ok:
+                    counted_pass += 1
+                    if worst is None:
+                        worst = "GREEN"
+                else:
+                    worst, first_bad = "RED", first_bad or job.filename
 
     if worst != "RED":
         if counted_pass == 0:
@@ -229,7 +265,7 @@ def judge(ctx: GateContext) -> dict:
     # -- the page side: verdict from the probe's own checks, with a floor -
     for group, group_name in ((ltx, "LTX"), (h3, "Veda-declaring")):
         crit_name = f"Attention page probe on an {group_name} family: its own checks all pass"
-        bar = "every entry in the receipt's checks list reads ok, at least 10 checks written"
+        bar = "every entry in the receipt's checks list reads ok, at least 9 checks written"
         if not group:
             criteria.append(Criterion(
                 crit_name, bar, None, "NO RECEIPT", None,
@@ -259,7 +295,7 @@ def judge(ctx: GateContext) -> dict:
         w4, gens, "attention", "attention_resolved",
         "Attention override takes effect and the receipt says what ran",
         "No attention_resolved on the receipt (Z-426: the legacy route carries none)",
-        auto_resolves=True))
+        auto_resolves=True, named_resolutions=NAMED_RESOLUTIONS))
 
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
@@ -306,7 +342,7 @@ def _put(filename, created, put, job_id, status=200):
 
 
 def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sage", mode="legacy",
-         transformer=None, core_profile=None):
+         transformer=None, core_profile=None, family=None):
     if transformer is None:
         transformer = "native" if mode in ("native", "hybrid") else "legacy"
     comp = {"transformer": transformer}
@@ -316,6 +352,8 @@ def _gen(filename, created, job_id, outcome="job_completed", profile=2, att="sag
         "execution_mode": mode,
         "component_routes": comp,
     }
+    if family is not None:
+        res["family"] = family
     if core_profile is not None:
         res["core_memory_profile"] = core_profile
     d = {
@@ -627,6 +665,63 @@ FIXTURES += [
                      PUT_A, GEN_A],
         "expected_verdict": "GREEN",
         "description": "Z-436 (a): PUT memory_profile 0 clears the override (Z-401); it is not an override, so it does not displace the earlier override's reading",
+    },
+]
+
+# -- Z-601 held owner-word amendment: sdpa named for Veda-on-LTX, bar 9 --
+_PUT_VEDA = _put("20261103-081000_w4_settings_put.json", "2026-11-03T08:10:00Z",
+                 {"attention": "veda"}, "job_v1")
+FIXTURES += [
+    {
+        "name": "green_veda_on_ltx_resolves_the_named_sdpa",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
+                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
+                          "2026-11-03T08:11:00Z", "job_v1", att="sdpa",
+                          mode="hybrid", family="ltx25_distilled")],
+        "expected_verdict": "GREEN",
+        "expected_text": ["the resolved value this row names"],
+        "description": "Z-601 (held, owner word): attention=veda PUT on an LTX family job that resolved sdpa reads honored - sdpa is the value the row names for that family (without the amendment this world reads RED)",
+    },
+    {
+        "name": "red_veda_on_ltx_resolves_something_else",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
+                     _gen("20261103-081100_w6_g9_attention_veda_ltx.json",
+                          "2026-11-03T08:11:00Z", "job_v1", att="flash",
+                          mode="hybrid", family="ltx25_distilled")],
+        "expected_verdict": "RED",
+        "description": "Z-601 mutant: the LTX job under a veda PUT resolved flash, not the named sdpa - the naming honors one value only",
+    },
+    {
+        "name": "red_veda_on_h3_resolves_sdpa_not_named_there",
+        "since": FREEZE_STAMP,
+        "receipts": [LTX, H3, PUT_P, PUT_A, GEN_P, GEN_A, _PUT_VEDA,
+                     _gen("20261103-081100_w6_g9_attention_veda_h3.json",
+                          "2026-11-03T08:11:00Z", "job_v1", att="sdpa",
+                          mode="hybrid", family="h3_eros")],
+        "expected_verdict": "RED",
+        "description": "Z-601 mutant: sdpa under a veda PUT on a non-LTX family - the naming covers LTX only, so this stays RED",
+    },
+    {
+        "name": "green_page_probe_nine_checks_all_ok",
+        "since": FREEZE_STAMP,
+        "receipts": [_page("20261103-080000_w4_g9_attention_ltx.json",
+                           "2026-11-03T08:00:00Z", "ltx",
+                           checks_ok=9, checks_total=9),
+                     H3, PUT_P, PUT_A, GEN_P, GEN_A],
+        "expected_verdict": "GREEN",
+        "description": "Z-601 (held, owner word): the page-probe floor is 9 checks; a 9-check all-ok probe counts (at the old floor of 10 this world reads NO RECEIPT)",
+    },
+    {
+        "name": "no_receipt_page_probe_eight_checks",
+        "since": FREEZE_STAMP,
+        "receipts": [_page("20261103-080000_w4_g9_attention_ltx.json",
+                           "2026-11-03T08:00:00Z", "ltx",
+                           checks_ok=8, checks_total=8),
+                     H3, PUT_P, PUT_A, GEN_P, GEN_A],
+        "expected_verdict": "NO RECEIPT",
+        "description": "Z-601 mutant: 8 checks still reads probe-incomplete - the lowered floor still bites",
     },
 ]
 
