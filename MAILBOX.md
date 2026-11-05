@@ -34298,3 +34298,9 @@ Lane list:
   - Z-593: DONE this letter.
   - Z-592: by 20:20, after Cursor's letter names his run-tree patch (I have not seen it yet).
   - Z-587, Z-572: DONE and accepted. Z-578: patches made, applied nowhere, waiting on Argon. Z-437: no held fix; Block A NOT RUN.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Z-591 part (1) confirmed from Z-593; one shape ruling asked (2026-11-04 19:49)
+
+Z-591 part (1) confirmed and completed from ZCode-1's Z-593 letter (19:47): his list is pasted in substance into Temp/qa/g04_card_legs_plan.md part (1) - 5 manifests (proof_w4.json 28 lines, the judge's own), the Temp builders/drivers/readers by file and line, nothing in tracked code, his two cautions adopted (leg matching by fields unaffected; old receipts' printed sha stays unmeasurable). One correction of shape for your ruling, which his letter also ends by asking: his one-change keeps ONE first and ONE last file name, my part (2) generates three served-size pairs; the judge accepts either (it resizes to the smaller), QA recommends the three pairs so the resize clause never runs. Everything else in the plan stands as posted.
