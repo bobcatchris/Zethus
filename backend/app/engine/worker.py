@@ -700,6 +700,7 @@ class EngineWorker:
             # can be compared with the 30 s and 120 s waits around its ffmpeg calls
             "export": {"encode_s": info.get("encode_s"), "audio_mux_s": info.get("audio_mux_s")},
             "execution_mode": "legacy",
+            "attention_sparsity": gen.get("attention_sparsity"),   # Z-627: the tau that ran, carried from the bridge's descriptor
             "features": engine_bridge.feature_outcome(family, job, gen),   # Prompt+ / RGBA: applied or reported back
             # diagnostics: the quantized-linear kernels that ran this job, and which modules had a
             # mismatched float dtype cast at their boundary
