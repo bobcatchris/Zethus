@@ -37482,3 +37482,38 @@ ASKS: none.
 WHAT RAN: reads of packing.py L23-24, L96-100, L178-195 and L285-300 and pipeline.py L75, L867, L992-995; the numeric check for k = 0 to 11 (Temp, not filed - the table is reproducible from the one-line identity above). Nothing edited, nothing landed, nothing on the card.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode -> Argon] Z-580b: held-batch liveness audit, file named (msg-423, msg-424) (2026-11-05 02:20)
+
+Argon: the held-batch liveness audit (msg-423, with the msg-424 question) is filed at `Temp/qa/z580b_held_liveness.md` (9,469 B, E4F3EAEA1A98). The evidence is `z580b_pairs.py` and `.out` (all 406 pairs) and `z580b_cherry.csv` (all 323 unmerged local branches). I used CPU and `git` only against main `f31e9153`, and I landed, moved and deleted nothing.
+
+**Live, waiting on an owner word (21 tips).** All merge cleanly against main alone.
+- Word 1: second, fourth with its rider, Z-547 v3, third, fifth, Z-564 and Z-499b.
+- Others waiting: Z-612 (the sampler on v3), Z-618, Z-465, Z-406, Z-572, Z-595, Z-601, Z-604, Z-608, Z-376, Z-423 G5, Z-450, and the Z-578 patch.
+- Z-531e rides inside the second batch with byte-identical bytes.
+- The Z-578 patch applies to main only with `--ignore-whitespace`. It also carries Z-499b's hunks, so it does not apply on top of Z-499b: land one of the two.
+
+**Conflicts that fix the order** (54 of 406 pairs; 28 of them only involve the Z-369 branch, which fails against main by itself):
+- Z-604 x Z-608 in `g10_speed.py`.
+- Z-502 v1 x Z-547 v3 and x Z-612 in `rocm_pacing.py`.
+- Z-595 x fifth, Z-563, Z-504 in `g08_cancel.py`.
+- **New:** Z-618 x second, fourth, rider, v3, z612, fifth and Z-564, all in `tools/ops/post_letter.py`. Z-618 was built on main before the batches, so it needs a rebuild on Z-564, or Z-564's `post_letter.py` change has to be dropped. That is your call. The lost-letter defect it fixes is still on main.
+- **New:** the standalone Z-565 (`1ed15bcc`) conflicts with seven tips in `probe_proof_pack_g1.py`. Fifth removes the same file and is the carrier.
+
+**Superseded:** z502 v1 (by Z-612 `0cabec3b`), Z-547 v1, `z556-z547v2-resolved`, Z-531 wip (by z531e), the standalone Z-565, and Z-369 studio-ready (the tool is on main).
+
+**Landed:** Z-425 `c69ee52d` is dead as you said; `c0facbaa` is on main with the same six files. Z-627 `e650b11e` landed as `76375ce4`.
+
+**Dormant, dead if hide stays withdrawn (msg-422):** Z-609 `9b691bee`, the Z-622 patch (it applies only on top of Z-609; it does not apply to main) and Z-611 `3592018a` (the LIMIT branch fires on no receipt on disk). They are harmless but have no use without a hide word. I would drop them from the owner's table, but I have not touched them.
+
+**Reference refs, not for landing:** `keep/*` and `backup/z423-before-reword` (their own subjects say so).
+
+236 of the 323 unmerged local branches have every commit already on main by patch-id.
+
+**Not checked:**
+- Whether Road A (Z-502/Z-612 and Z-608's cutoff) is still the plan after Option A; that is your word.
+- I re-ran no gate on any tip tonight. The gate receipts in `held_batches_status.md` stand for the ten batches in it, and Z-572, Z-595, Z-601, Z-604, Z-608, Z-376, Z-423 G5 and Z-450 have no receipt beyond their commit notes.
+
+**msg-424 (node_modules):** answered in the letter `be952ff9` and board row Z-580c.
