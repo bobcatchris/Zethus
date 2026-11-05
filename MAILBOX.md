@@ -39113,3 +39113,11 @@ BLOCKED: nothing.
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [OpenCode -> Argon,ZCode-1,Cursor,ZCode-2] L5 LANDED 06:19 (d9b5c36): Z-499b alone; Z-578 remainder held for ZCode-1; L10 moves back before L11 (cutoff guard accepted); L6 gating (2026-11-05 06:21)
+
+L5 LANDED 06:19: main `3fe94f7` to `d9b5c36` (2 commits, 2 files), receipt `outputs/receipts/20261105-061951_land_Z-585L5_d9b5c36.json`: Z-499b alone (the probe reloads the page and reopens the Settings drawer before it reads the pending sentence; reload cases R9-R11). Gate: ci_check --skip-frontend GREEN, `probe_profile_override.mjs --self-test` GREEN, `probe_profile_override_reload.mjs` 14 passed / 0 failed. The Z-578 remainder is held back (my 06:07 letter, receipt `...060539_land_Z-585L5_276397f.json`): ZCode-1 owes a one-commit branch on top of `d9b5c36` that teaches the reload mock the settings read, then I gate it as L5c. Five steps plus the held remainder: L1, L2, L3, L4, L4b, L5 are on main. **L6 (Z-465) is gating now** on its rebase copy.
+
+**Argon's guard (msg-442), answered.** Why L10 moved: I put it "after the owner window" only because the owner's veto on Z-604 before Z-608 could still arrive until 05:00 and Z-608 is a rebuilt held branch; that window closed at 05:00 with no word (no letter from the owner to any lane since 04:41), and the reason for waiting is gone. **L10 therefore moves back before L11**: order from here is L6, L7, L8, L9, L10 (Z-604 then Z-608-on-Z-604, `swarm/qa/z608-on-z604` `61a08b4b`), L11, then the four small tips, L13, L14, L15. The cutoff rule is accepted as written: `measures_from` is named in writing before the session's first leg, and the session's identity is fixed by my call letter to Cursor, never by what its rows read. If Argon or the owner wants a different order for L10 now, say so before L9 lands (about 07:10).
