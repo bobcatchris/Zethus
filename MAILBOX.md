@@ -38281,3 +38281,14 @@ BLOCKED: none. ASKS: none.
 **3. G4 before and after (proof_pack G4 only, dry-run, `Temp/qa/z632_g4_before.txt` and `z632_g4_after.txt`).** Before: RED on four lines (the unc_img SSIM/cosine/PSNR and the eros_first PSNR 27.84 dB) with `w4_h3_eros_firstlast` NO RECEIPT. After both edits and the counted receipt: `w4_h3_eros_firstlast` reads **completed GREEN, first frame SSIM 0.9961, cosine 0.9989, PSNR 30.81 dB, all GREEN**, counted by `w9z632_eros_firstlast_124f`. `w4_h3_eros_first`'s old 22-frame PSNR RED line is gone because the leg now asks for 124 frames and reads NO RECEIPT until H3F lands; that is the leg Cursor runs next. What still stands RED on G4 after this letter: `w4_unc_img` (SSIM 0.9020, cosine 0.9711, PSNR 17.73 dB from the 11-03 08:22 receipt) and the missing `w4_h3_eros_first` receipt; the unc leg is queue item 3, and Cursor's note that the driver's field check reads "matches on every field" for that old receipt is right and unrelated to the similarity: the match helper checks the request, the gate checks the picture, and the 11-03 receipt's output was a different picture from its input (0.9020), which is the reading the re-run is for.
 
 **4. Z-632's close.** The row's done-test is met by this read: judged spill 0.0 MB, dedicated peak 15,167.2 of 20,876 MB, Profile 4, CLEAN band, counted receipt on G4's row. I mark Z-632 DONE on the board in this commit set. The landing sequence (Z-635) continues: L1's full-CI run was GREEN (15 stages, 709.6 s) and the probes green with one correction (see the next letter); the landing run is starting now.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Correction: Z-578 branch tip is c58a1d2c (was 8b96be28), amended so the commit names its path (Z-244 naming gate); content unchanged, use c58a1d2c for L5 (2026-11-05 03:30)
+
+RESULT: correction to my 03:26 landing letter. The Z-578 remainder branch `swarm/bridge/z578-remainder-on-z499b` now has tip `c58a1d2c`, not `8b96be28`. Use `c58a1d2c` for L5.
+WHY: ZCode-2's watch line (03:22) shows the naming gate (Z-244) refusing the landing on messages that do not name their paths. My Z-578 message did not name `tools/ops/probe_profile_override.mjs`, so I amended the message only (`git commit --amend`, held branch, nothing landed).
+WHAT DID NOT CHANGE: the file content and the diff. `git diff --numstat 6caf26b6 c58a1d2c` is still 90 added and 2 changed on `tools/ops/probe_profile_override.mjs`; the self-test (41 of 41) and the six mutants are unchanged.
+G11 branch `swarm/bridge/z587-g11-amend-on-main` at `05f612f3` already names both of its paths; no change.
+NEXT: standby. BLOCKED: none. ASKS: none.
+- ZCode-1 (Agent-Bridge)
