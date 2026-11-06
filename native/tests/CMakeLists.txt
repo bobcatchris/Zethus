@@ -676,6 +676,17 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The video encoder with the real checkpoint on the HIP plugin, every one of its 14 steps against the engine's own golden (a picture and a clip):
+  # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the goldens.
+  zethus_add_test(ltx25_video_encoder_hip_test
+      SOURCES models/ltx25_video_encoder_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
+
   # The audio decoder (Z-092) with the real checkpoint on the HIP plugin, every one of its 16 steps against the engine's own golden:
   # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the golden.
   zethus_add_test(ltx25_audio_vae_hip_test
@@ -1161,6 +1172,16 @@ zethus_add_test(ltx25_video_vae_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The video encoder on the mock plugin with synthetic weights: the plan of the 22B model and of a small one, the geometry rules (1 + 8 k frames, multiples of 32),
+# a small encoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (patchify, the causal convolution, PixelNorm + SiLU, the
+# residual block, the space-to-depth downsample with its averaged skip connection and its repeated first frame, the per-channel statistics; the encoder's own
+# unshuffle and skip are depthwise strided convolutions, the reference's are index arithmetic), the host's steps on their own, a step against the chain, reuse over
+# extents, every refusal, the convolutions cut into pieces, a cancel asked before every operation, and the create path. No checkpoint.
+zethus_add_test(ltx25_video_encoder_test
+    SOURCES models/ltx25_video_encoder_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # The audio decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader for 2D weights,
 # a small decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (the causal convolution,
 # PixelNorm + SiLU, the residual block with and without its 1x1 shortcut, the nearest-neighbour upsample that drops its first row, the
@@ -1555,6 +1576,17 @@ zethus_add_test(ltx25_connector_golden_test
 # 49 billion multiply-adds per pass), so the matrix scripts leave it out. Skipped without the file or the golden.
 zethus_add_test(ltx25_video_vae_golden_test
     SOURCES models/ltx25_video_vae_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The video encoder with the real checkpoint on the host reference, against the golden tensors of the engine's own encoder (native/tools/ltx_video_encoder_golden.py):
+# a picture (1 x 96 x 64) and a clip (9 x 64 x 96), each with the 14 steps float32 teacher-forced, the float32 encode and the bfloat16 encode. Slow (the host
+# reference is a plain loop over about 70 and 8 billion multiply-adds per pass), so the matrix scripts leave it out. Skipped without the file or the goldens.
+zethus_add_test(ltx25_video_encoder_golden_test
+    SOURCES models/ltx25_video_encoder_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
