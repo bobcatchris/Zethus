@@ -455,7 +455,7 @@ class EngineWorker:
             from . import rocm_pacing
             # a Linux AMD host judges the core's evicted VRAM (docs/AMD_LINUX_CELL.md section 4); every other host its OS shared GPU memory
             figure = shared_accounting.CoreGuard.EVICTED if rocm_pacing.spill_is_evicted_vram() else shared_accounting.CoreGuard.SHARED
-            self._core_guard = shared_accounting.CoreGuard(time.monotonic(), figure=figure)
+            self._core_guard = shared_accounting.CoreGuard(time.monotonic(), figure=figure, await_core=True)
             self._core_job = job_id
             print(f"[core_guard] armed for {job_id}", flush=True)   # Z-333: the receipt cannot show the arm without this line
 
@@ -1186,6 +1186,10 @@ class EngineWorker:
                 route = event.get("route")
                 if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
                     self._arm_core_guard(event.get("job_id"))        # Z-298: the core holds the memory on this job, so the guard reads it too
+            elif self._core_guard is not None and event.get("job_id") == self._core_job:
+                # the core's first event of this job: it has the job now, so the first counter query is awaited from here and not from the route (a picture's
+                # encode in the gateway fills the first seconds of a job whose core is not yet on the card)
+                self._core_guard.core_engaged(time.monotonic())
             self.emit(event)
         return relay
 

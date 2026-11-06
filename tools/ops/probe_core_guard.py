@@ -236,6 +236,71 @@ def guard_ruler(make_guard) -> dict:
     return got
 
 
+# The guard that waits for the core (await_core, what the worker arms): the clock for the first reading is the core's first event of the job and not the arm. The
+# AMD session record 20261105-212312 (c1, a cold first picture): the gateway's encode filled the first 9 s, the core's first event came at 9.0 s and its first
+# reading at 11 s, and the verdicts read awaiting x9, unmeasured x1, clean x38 - the one `unmeasured` being the arm's clock running out on a core that was not yet
+# on the card. A job whose encode takes a little longer would have read unmeasured on several ticks.
+def await_core_ruler(make_guard) -> dict:
+    """Every property of a guard made with await_core, as {name: bool}. `make_guard(started_at)` builds one job's guard; the ruler tells it the core is engaged
+    (core_engaged) at the times named below and judges it on every whole second, with the replay model's readings."""
+    got = {}
+
+    def run(engaged_at, rows, ticks, pid=7, again=()):
+        guard = make_guard(0.0)
+        out = []
+        for k in range(ticks):
+            now = k + 1.0
+            for t in sorted(((engaged_at,) if engaged_at is not None else ()) + tuple(again)):
+                if t <= now and t > now - 1.0:
+                    guard.core_engaged(t)
+            out.append((now, guard.judge(reading_at(rows, pid, now), now)))
+        return out
+
+    # a cold first picture: the encode takes 12 s, the core's first event comes at 12 s and its first reading at 14.5 s (a core that is read every 5 s from there)
+    cold_rows = [(14.5, 0.0), (19.5, 0.0), (24.5, 0.0), (29.5, 0.0)]
+    cold = run(12.0, cold_rows, 33)
+    states = [v["state"] for _, v in cold]
+    got["a job whose core joins at 12 s (a cold picture encode) and is first read at 14.5 s is awaiting, then clean: not unmeasured on any tick"] = (
+        "unmeasured" not in states and states[:14] == ["awaiting"] * 14 and states[14:15] == ["clean"] and set(states[14:]) == {"clean"}
+        and not any(v["breach"] for _, v in cold))
+    got["... and the same job read by a guard whose clock is its start would have been `unmeasured` from 11 s to its first reading (the record's one verdict, longer)"] = (
+        [v["state"] for _, v in replay(lambda t: acct.CoreGuard(t), cold_rows, 7, ticks=33)][10:14] == ["unmeasured"] * 4)
+
+    silent = run(None, [], 60)
+    got["a core that has sent nothing of this job is awaiting however long the job has been armed (the gateway is still encoding): never unmeasured, never a cancel"] = (
+        all(v["state"] == "awaiting" for _, v in silent) and not any(v["breach"] for _, v in silent))
+
+    unread = run(3.0, [], 30)
+    got["a core that joined at 3 s and is never read: awaiting for the age bound counted from 3 s (to 13 s), then unmeasured, never a cancel"] = (
+        all(v["state"] == "awaiting" for now, v in unread if now <= 3.0 + MAX_AGE_S) and all(v["state"] == "unmeasured" for now, v in unread if now > 3.0 + MAX_AGE_S)
+        and not any(v["breach"] for _, v in unread))
+
+    again = run(3.0, [], 30, again=(8.0, 20.0))
+    got["only the first event counts: later events of the core do not restart the clock (a core never read is unmeasured from 13 s on, not later)"] = (
+        all(v["state"] == "unmeasured" for now, v in again if now > 3.0 + MAX_AGE_S))
+
+    early_read = make_guard(0.0)
+    early = early_read.judge({"pid": 7, "shared_mb": 2000.0, "dedicated_mb": 1.0, "taken_at": 5.0, "seq": 1}, 6.0)
+    got["a reading of this job taken before the core was seen is judged as any other (the wait masks no reading): 2,000 MB over the bar reads `over`"] = (
+        early["state"] == "over" and early["excess_mb"] is not None and early["excess_mb"] > 0.0)
+
+    spill = run(2.0, SPILL, 86)
+    hit = first(spill, lambda v: v["breach"])
+    got["the spilling 14:09 core, joined at 2 s, is still cancelled on the second reading over the bar (59 s)"] = hit is not None and hit[0] == 59.0
+
+    bad = make_guard(0.0)
+    for junk in (None, float("nan"), float("inf"), True, "3"):
+        bad.core_engaged(junk)
+    verdict = bad.judge(None, 50.0)
+    got["a time that is not a finite number does not engage the guard: it is still awaiting a core that has not been seen, 50 s into the job"] = (
+        verdict["state"] == "awaiting" and bad.engaged_at is None)
+
+    early_clock = make_guard(100.0)
+    early_clock.core_engaged(90.0)
+    got["a time before the guard's own start is held to the start (the core cannot have joined a job before it was armed)"] = early_clock.engaged_at == 100.0
+    return got
+
+
 # The evicted-VRAM guard (a Linux AMD host, docs/AMD_LINUX_CELL.md section 4): the readings carry amdgpu's evicted figure for the core's pid, judged against 0.0 with
 # no staging bound and no floor. The same replay model as above; the rows are (seconds since the job began, the core's evicted VRAM in MiB).
 EVICTED_PID = 4242
@@ -364,6 +429,48 @@ class StaleClearsCountGuard(acct.CoreGuard):
         return verdict
 
 
+class NeverEngagedGuard(acct.CoreGuard):
+    """MUTANT: the core's first event is never taken in (the clock for the first reading stays where the arm put it, or the wait never ends)."""
+
+    def core_engaged(self, now):
+        return None
+
+
+class RestartingEngagedGuard(acct.CoreGuard):
+    """MUTANT: every event of the core restarts the clock for the first reading, so a core that is never read is awaited for ever as long as it keeps talking."""
+
+    def core_engaged(self, now):
+        if self.await_core and isinstance(now, (int, float)) and not isinstance(now, bool):
+            self.engaged_at = float(now)
+
+
+class UnengagedAgesGuard(acct.CoreGuard):
+    """MUTANT: the wait for the core is bounded by the age from the arm: a core that has sent nothing is `unmeasured` once the job has been armed longer than the bound."""
+
+    def judge(self, reading, now):
+        verdict = super().judge(reading, now)
+        if verdict["state"] == self.AWAITING and self.engaged_at is None and now - self.started_at > self.max_age_s:
+            verdict = {**verdict, "state": self.UNMEASURED}
+        return verdict
+
+
+class EngagedGatesReadingsGuard(acct.CoreGuard):
+    """MUTANT: no reading is judged until the core has been seen (a reading that came first is taken for nothing)."""
+
+    def judge(self, reading, now):
+        if self.await_core and self.engaged_at is None:
+            return self._verdict(self.AWAITING)
+        return super().judge(reading, now)
+
+
+class AnyTimeEngagesGuard(acct.CoreGuard):
+    """MUTANT: whatever the time is, it engages (a nan or a string is taken as the moment the core was seen)."""
+
+    def core_engaged(self, now):
+        if self.await_core and self.engaged_at is None:
+            self.engaged_at = 0.0
+
+
 def layer_guard() -> None:
     print("\n-- A: the guard against the two Z-251 c1 timelines and the cases around them")
     provenance("20261101-102633_z251_judged_c1_pass.json", CLEAN)
@@ -385,6 +492,27 @@ def layer_guard() -> None:
     for name, make in mutants.items():
         red = [label for label, ok in guard_ruler(make).items() if not ok]
         check(f"mutant, {name}: the ruler goes RED", bool(red), f"first failing: {red[0]}" if red else "every property still held")
+
+    print("   (the guard that waits for the core: await_core, the clock for the first reading is the core's first event of the job)")
+    for name, ok in await_core_ruler(lambda t: acct.CoreGuard(t, await_core=True)).items():
+        check("await_core: " + name, ok)
+    await_mutants = {
+        "the wait switched off (the clock is the arm)": lambda t: acct.CoreGuard(t, await_core=False),
+        "the core's first event never taken in": lambda t: NeverEngagedGuard(t, await_core=True),
+        "every event of the core restarting the clock": lambda t: RestartingEngagedGuard(t, await_core=True),
+        "a silent core unmeasured after the age bound from the arm": lambda t: UnengagedAgesGuard(t, await_core=True),
+        "no reading judged until the core is seen": lambda t: EngagedGatesReadingsGuard(t, await_core=True),
+        "any time taken as the moment the core was seen": lambda t: AnyTimeEngagesGuard(t, await_core=True),
+        "the age bound ignored": lambda t: acct.CoreGuard(t, max_age_s=1.0e12, await_core=True),
+        "readings before the job began counted": lambda t: acct.CoreGuard(-1.0e9, await_core=True),
+    }
+    for name, make in await_mutants.items():
+        red = [label for label, ok in await_core_ruler(make).items() if not ok]
+        check(f"mutant, await_core guard, {name}: the ruler goes RED", bool(red), f"first failing: {red[0]}" if red else "every property still held")
+    plain = acct.CoreGuard(0.0)
+    plain.core_engaged(5.0)
+    check("a guard made without await_core ignores core_engaged: its clock is its start (every caller outside the worker is unchanged)",
+          plain.await_core is False and plain.engaged_at is None and plain.judge(None, 10.0)["state"] == "awaiting" and plain.judge(None, 10.5)["state"] == "unmeasured")
 
     print("   (the evicted-VRAM guard of a Linux AMD host: the figure is amdgpu's, the bar 0.0 with no bound and no floor)")
     for name, ok in evicted_guard_ruler(lambda t: acct.CoreGuard(t, figure="evicted")).items():
@@ -505,16 +633,25 @@ class CountedStop:
         return self.is_set()
 
 
-def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0, evicted=False):
+def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0, evicted=False, core_events=(0.0,)):
     """The worker's real _relay_emit and _vram_monitor for `ticks` scripted whole seconds. `rows` is a core timeline (see reading_at) and `mode` the route the
     job was given; `shared` is the worker's own shared-spill figure and `used` the card's dedicated figure (the device-wide view, the core's footprint in it).
-    `evicted` runs it as a Linux AMD host, whose rows and `shared` are evicted-VRAM figures."""
+    `evicted` runs it as a Linux AMD host, whose rows and `shared` are evicted-VRAM figures. `core_events` is when, in seconds after the arm, an event of the core's
+    own (a step_progress of this job) reaches the relay: the default is one at the arm, so the guard's clock for the first reading is the job's start, as it was
+    before the guard waited for the core; a job with a picture sees its first core event only after the gateway's encode (`(9.0,)`), a silent core none (`()`)."""
     stub = install_pacing_stub(evicted)
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
     job = "job-probe"
     state = {"now": armed_at, "tick": -1}
     events = []
     started = []
+    core_pending = sorted(core_events)
+    relay_holder = []
+
+    def core_events_due():
+        while core_pending and armed_at + core_pending[0] <= state["now"]:
+            core_pending.pop(0)
+            relay_holder[0]({"event": "step_progress", "job_id": job, "step": 0, "total_steps": 11, "phase": "core_text"})
     flag = threading.Event()
     w._cancel_flags[job] = flag
     w.active_job = job
@@ -534,6 +671,7 @@ def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=
                 return True
             state["tick"] = k
             state["now"] = armed_at + k + 1.0
+            core_events_due()
             stub.reading = reading_at(rows, pid, state["now"])
             return False
 
@@ -555,13 +693,16 @@ def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=
     saved = (worker_mod.time, worker_mod.threading)
     worker_mod.time, worker_mod.threading = clock, threads
     try:
-        w._relay_emit()({"event": "route_selected", "job_id": job, "route": {"mode": mode}})
+        relay_holder.append(w._relay_emit())
+        relay_holder[0]({"event": "route_selected", "job_id": job, "route": {"mode": mode}})
         armed = w._core_job == job
+        core_events_due()                       # an event at second 0.0: the core had the job when the route was chosen
         w._monitor_stop = Stop()
         w._vram_monitor(job)
     finally:
         worker_mod.time, worker_mod.threading = saved
-    return {"events": events, "flag": flag, "stub": stub, "armed": armed, "started": started, "figure": getattr(w._core_guard, "figure", None)}
+    return {"events": events, "flag": flag, "stub": stub, "armed": armed, "started": started, "figure": getattr(w._core_guard, "figure", None),
+            "guard": w._core_guard}
 
 
 def violations_of(run):
@@ -627,6 +768,22 @@ def worker_ruler() -> dict:
     got["a native route whose core is never read: awaiting for the age bound, then unmeasured, never a cancel"] = (
         not violations_of(absent) and absent_states[:10] == ["awaiting"] * 10 and absent_states[-1:] == ["unmeasured"])
 
+    # the core's first event comes after the gateway's own work on the job (a picture's encode, the cold encoder load among it): the wait is for the core, not the arm.
+    # The AMD session record 20261105-212312, c1: awaiting x9, unmeasured x1, clean x38 (the encode took 8.8 s, the first reading came at 11 s).
+    cold = run_monitor("native", [(14.5, 0.0), (19.5, 0.0), (24.5, 0.0), (29.5, 0.0)], 7, ticks=33, core_events=(12.0,))
+    cold_states = [e.get("core_guard") for e in vrams_of(cold)]
+    got["a native job whose core joins after a 12 s encode in the gateway: awaiting through the encode, clean from its first reading, never unmeasured, no cancel"] = (
+        not violations_of(cold) and "unmeasured" not in cold_states and cold_states[:14] == ["awaiting"] * 14 and set(cold_states[14:]) == {"clean"})
+    silent = run_monitor("native", [], 7, ticks=40, core_events=())
+    got["a native job whose core has sent nothing (the gateway is still at work) is awaiting on every tick: never unmeasured, never a cancel"] = (
+        not violations_of(silent) and [e.get("core_guard") for e in vrams_of(silent)] == ["awaiting"] * 40)
+    joined = run_monitor("native", [], 7, ticks=30, core_events=(3.0, 8.0))
+    joined_states = [e.get("core_guard") for e in vrams_of(joined)]
+    got["a core that sent its first event at 3 s and is never read: awaiting to 13 s counted from that event, then unmeasured; its later events do not restart the clock"] = (
+        not violations_of(joined) and joined_states[:13] == ["awaiting"] * 13 and set(joined_states[13:]) == {"unmeasured"})
+    got["a core that joins late is still judged on its first readings: the spilling 14:09 timeline, joined at 5 s, is cancelled on the second reading over the bar"] = (
+        bool(violations_of(run_monitor("native", SPILL, SPILL_PID, ticks=86, core_events=(5.0,)))))
+
     early = run_monitor("hybrid", [(99.0, 2800.0), (105.0, 2800.0)], 7, ticks=12, armed_at=100.0)
     early_states = [e.get("core_guard") for e in vrams_of(early)]
     got["an earlier job's last reading, still young when this job is armed, is never counted: no cancel on this job's first over reading"] = (
@@ -679,6 +836,22 @@ def worker_ruler() -> dict:
         and armed_by({"event": "route_selected", "job_id": "job-1", "route": None})._core_job is None
         and armed_by({"event": "route_selected", "route": {"mode": "hybrid"}})._core_job is None
         and armed_by({"event": "progress", "job_id": "job-1", "route": {"mode": "hybrid"}})._core_job is None)
+    def engaged_by(*events, mode="hybrid"):
+        w = armed_by(route(mode))
+        relay = w._relay_emit()
+        for event in events:
+            relay(event)
+        return w._core_guard.engaged_at if w._core_guard is not None else "unarmed"
+
+    progress = {"event": "step_progress", "job_id": "job-1", "step": 0, "total_steps": 11, "phase": "core_text"}
+    got["the worker arms the guard to wait for the core (await_core), and the route_selected that arms it is not the core's first event"] = (
+        armed_by(route("hybrid"))._core_guard.await_core is True and engaged_by() is None)
+    got["the core's first event of the job (a step_progress carrying its id) is what engages the guard, on a hybrid and on a native route"] = (
+        engaged_by(progress) is not None and engaged_by(progress, mode="native") is not None)
+    got["... an event of another job, or one with no job id, engages nothing"] = (
+        engaged_by({**progress, "job_id": "job-2"}) is None and engaged_by({k: v for k, v in progress.items() if k != "job_id"}) is None)
+    got["... a lifecycle event of the worker's own (job_started, job_completed) never reaches the relay's guard"] = (
+        engaged_by({"event": "job_started", "job_id": "job-1"}) is None and engaged_by({"event": "job_completed", "job_id": "job-1"}) is None)
     twice = armed_by(route("hybrid"))
     guard_then = twice._core_guard
     twice._relay_emit()(route("hybrid"))
@@ -727,6 +900,50 @@ def worker_mutations():
             self.emit(event)
         return relay
 
+    def relay_never_engaging(self):
+        def relay(event):
+            if event.get("event") in self.LIFECYCLE_EVENTS:
+                return
+            if event.get("event") == "route_selected":
+                route = event.get("route")
+                if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
+                    self._arm_core_guard(event.get("job_id"))
+            self.emit(event)
+        return relay
+
+    def relay_engaging_on_the_route(self):
+        def relay(event):
+            if event.get("event") in self.LIFECYCLE_EVENTS:
+                return
+            if event.get("event") == "route_selected":
+                route = event.get("route")
+                if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
+                    self._arm_core_guard(event.get("job_id"))
+                    if self._core_guard is not None:
+                        self._core_guard.core_engaged(worker_mod.time.monotonic())
+            self.emit(event)
+        return relay
+
+    def relay_engaging_on_any_job(self):
+        def relay(event):
+            if event.get("event") in self.LIFECYCLE_EVENTS:
+                return
+            if event.get("event") == "route_selected":
+                route = event.get("route")
+                if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
+                    self._arm_core_guard(event.get("job_id"))
+            elif self._core_guard is not None:
+                self._core_guard.core_engaged(worker_mod.time.monotonic())
+            self.emit(event)
+        return relay
+
+    def arm_without_await(self, job_id):
+        if job_id and job_id == self.active_job and self._core_job != job_id:
+            from app.engine import rocm_pacing
+            figure = acct.CoreGuard.EVICTED if rocm_pacing.spill_is_evicted_vram() else acct.CoreGuard.SHARED
+            self._core_guard = acct.CoreGuard(worker_mod.time.monotonic(), figure=figure)     # the clock is the arm
+            self._core_job = job_id
+
     def arm_for_shared_rule(self, job_id):
         if job_id and job_id == self.active_job and self._core_job != job_id:
             self._core_guard = acct.CoreGuard(worker_mod.time.monotonic())          # the shared rule's bound and floor, on every host
@@ -736,6 +953,10 @@ def worker_mutations():
         ("the core's figure ignored (the guard is never armed)", lambda: patched(cls, "_arm_core_guard", lambda self, job_id: None)),
         ("the guard armed for the shared rule on a Linux AMD host too", lambda: patched(cls, "_arm_core_guard", arm_for_shared_rule)),
         ("every route armed, the legacy one too", lambda: patched(cls, "_relay_emit", relay_arming_every_route)),
+        ("the core's first event never taken in by the relay (the clock is the arm)", lambda: patched(cls, "_relay_emit", relay_never_engaging)),
+        ("the route_selected that arms the guard taken for the core's first event", lambda: patched(cls, "_relay_emit", relay_engaging_on_the_route)),
+        ("an event of any job taken for the core's first", lambda: patched(cls, "_relay_emit", relay_engaging_on_any_job)),
+        ("the guard armed without the wait for the core (the clock is the arm)", lambda: patched(cls, "_arm_core_guard", arm_without_await)),
         ("one sample cancelling", lambda: patched(config, "VRAM_CORE_SAMPLES_TO_CANCEL", 1)),
         ("the 256 MB floor dropped", lambda: patched(config, "VRAM_SHARED_FLOOR_MB", 0.0)),
         ("the 80 MB bound dropped", lambda: patched(config, "VRAM_CORE_PINNED_BOUND_MB", 0.0)),

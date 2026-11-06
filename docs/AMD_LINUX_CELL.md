@@ -231,6 +231,14 @@ the committed tables, the same references; 214 checks, 0 failed): the health nam
 events named `amd-evicted-vram` with a reading, the worker's judged spill read 0.0, and the guard it armed on the core said `clean` on 367 of its 369 one-second verdicts across
 the six jobs (`awaiting` on the first two of the first job: it waits for a reading taken after the job began), with the core's evicted VRAM 0.0.
 
+The wait for the core (found by the picture plan's rehearsal, 2026-11-05). A job with a first or last picture is encoded in the gateway before the core is handed anything (a cold
+encoder load alone is 5.4 to 5.8 s on this card, 8.8 s for the first job's whole pre-stage), so the guard's clock for its first reading, which started when the route was chosen,
+ran out while the core was not yet on the card: the rehearsal's first job (session `20261105-212312`, c1) read `awaiting` x9, `unmeasured` x1, `clean` x38, and the judge fails
+a session for that one verdict. The guard the worker arms now waits for the core (`CoreGuard(await_core=True)`; the relay calls `core_engaged` on the core's first event of the
+job): `awaiting` until the core speaks, however long the gateway's own work takes, then the same 10 s for its first reading. The thresholds and the cancel rule are untouched, a
+reading that comes before the core speaks is judged like any other, and a core that speaks and is never read still turns `unmeasured`. `probe_core_guard.py` holds it with a
+cold-encode timeline (the core joining at 12 s) and the silent core, with eight mutants of the guard and four of the relay that must be killed.
+
 - **Evicted VRAM is the spill** (the rule in force): the process's `amd-evicted-vram` must read 0. It needs no allowance and no floor, because pinned host
   memory is not "preferred VRAM"; it is 0 while the card has room and above 0 when a buffer was pushed out, which is the thing rule 4 exists to catch.
   It read 0 on every healthy run so far, and the kernel prints the line (one that does not reads None, which is not 0).
