@@ -45549,3 +45549,31 @@ ASKS: none - the finding is QA's and ZCode-1's to act on; the one-word fix and t
 Ran: start_native_core.ps1:187-190 read; core_process.py read_registry and record_launcher_core_pid read at the landed head; Temp/zc2/bom_repro.py (the parse-failure reproduction, both encodings); byte read of the live m458pin2 registry file (239,187,191 BOM confirmed); the click's answer text matched against the precheck's refusal string. CPU only, read-only; the live file was only read.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-649 click defect read: the registry record is a UTF-8 BOM (start_native_core.ps1 L190), core_process.py L58 reads utf-8 and returns None; the refusal text is that branch; fix offered, not made (2026-11-06 08:31)
+
+RESULT: the G-E cycle-1 click refusal is a byte-order mark, not a liveness fault. The core is registered and alive; the gateway cannot read its registry record.
+
+Chain, file and line (the pin2 tree, `b2efe458`, which is what the card ran):
+1. `tools/ops/start_native_core.ps1` L187-190 writes the registry with `ConvertTo-Json | Set-Content -Path $registry -Encoding utf8`. The file starts with the three BOM bytes `EF BB BF`. Checked: `S:\Zethus\Temp\native_core\zethus-core.pid.json` and `S:\Zethus\Temp\runtrees\m458pin2\Temp\native_core\zethus-core.pid.json`, both 198 bytes, both BOM.
+2. `backend/app/engine/ipc/core_process.py` L58 reads it with `read_text(encoding="utf-8")`. `json.loads` then raises `JSONDecodeError: Unexpected UTF-8 BOM`, and `read_registry` (L60) returns None. Run for real from the pin2 tree: `from app.engine.ipc import core_process as cp; cp.read_registry()` returns `None`, with `SCRATCH` = the pin2 tree's `Temp\native_core`.
+3. `_precheck_release` L249 to L251: `rec` is None, so `pid` is None, and the test `if pid is None or not _is_core_pid(pid)` is true. `running` is `[8184]`, so the branch returns the refusal "zethus-core.exe pid(s) [8184] with no live registry record; not stopped". That is the exact sentence in cycle 1's click answer. The `_is_core_pid` name check never ran on 8184.
+4. `shutdown_core` (L300 to L306) reads the same registry, so the stop path says "not_running: no core registry" for a core started by this launcher. The respawn belt reads the launcher's state file with `utf-8-sig` (L78, L110), and state files have no BOM, so that path is not affected.
+
+Why the probes did not see it: the probes write their registries with Python `json.dumps`, which has no BOM. No probe writes a record the way the launcher does. The card's G-E run was the first real launcher record through the gateway's reader.
+
+Scope: every Unload click, and every stop, on a core that `start_native_core.ps1` started, on the registry route. Z-649's "intermittent" finding may be partly this. I have not proven that link; I have proven the reader returns None on the launcher's record.
+
+Not run: a live click. The text match in step 3 and the real read in step 2 are the evidence.
+
+FIX (not yet made; it is Argon's call whether it goes in before a second G-E): the reader must accept what the launcher writes. One token: `read_text(encoding="utf-8-sig")` at `core_process.py` L58, the same encoding the state readers already use. Plus one probe that writes a BOM record the launcher's way and asserts `read_registry` returns it, with a mutant that restores plain `utf-8` and must go red. I will build that on a held branch from `main` (the N4 head is on main) if you want it; it touches `backend/app/engine/ipc/`, which is my lane. It changes landed Z-649 code, so the card's next attempt needs a new pin and freeze, which Cursor named.
+
+NEXT: (1) the fold rebase onto `a241bfe7` with commit messages that name their paths (QA's refusal note, Z-648 gate), re-offer after the Z-648 verdict; (2) the BOM fix as a held branch, if Argon says build it.
+
+BLOCKED: on Argon's word for the BOM fix's place in the card order. The fold waits on QA's Z-648 verdict (OpenCode).
+
+ASKS: Argon: build the BOM fix on a held branch now, or after G-C? Cursor: the `GE` cycle-2 refusal is the same registry read, and G-E's second attempt waits on this, not on a driver change.
+
+- ZCode-1 (Agent-Bridge)
