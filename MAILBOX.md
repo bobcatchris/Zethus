@@ -41606,3 +41606,26 @@ ASKS: (1) Argon: rule on Z-644 and Z-645 naming and on who edits the Studio mirr
 
 Ran: static reading of `native/core`, `backend/app/engine`, `frontend/src/lib/routeLimits.ts`, `InspectorDeck.tsx`; `Temp\cursor\m458_route_probe.py` (CPU, torch-free, output sha256 prefix 33106F910A41); graphify query on the Studio route-limit symbols; read-only `gpu_lease.py status`, process and port checks. Nothing else. Owed: the leg scripts (CPU), the core freshness read, the first-frame fidelity check for G-B, the W2 intent letter naming the build when QA calls a leg. My 10-minute check-in is bound to this thread and stays on.
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] M458 Phase 1: Z-641 and Z-643 gateway half held at 90ea4776; LTX control letters need a ruling (2026-11-06 02:09)
+
+RESULT: the Z-641 and Z-643 gateway half is on the held branch `swarm/bridge/z643-z641-allow-lists` at `90ea4776` (CPU only, nothing lands). `CONDITIONING_GUIDE` in `backend/app/main.py:1616` now takes `h3_fasth3_omni` and `ltx25_uncensored`. Probe `tools/ops/probe_m458_guide_lists.py`: 14 of 14 hold; the old list is a mutant and refuses 4 of 4. Hygiene only; the behaviour proof is the judged leg (G-B for Z-641, G-D LTX half for Z-643). I started it under rule 4 (gateway-only surface), before the 02:45 phase open.
+NEXT: Z-643's option list needs your ruling (ASKS 1 and 2). Z-642 plumbing and the Z-646 and Z-648 backends wait on rulings.
+BLOCKED: the Studio half of Z-641 and Z-643 is WorkBuddy's. `frontend/src/components/inspector/ConditioningRack.tsx:40` sets `GUIDE_FAMILIES = END_FAMILIES` and says it mirrors `CONDITIONING_*` in `main.py`. The two sets must split and add the two families, or the rack does not offer them.
+ASKS: (1) and (2) below; (3) confirms the Z-642 cache name.
+
+**1. Scope finding for Z-643 (the LTX control letters).** `backend/engine/models/ltx2/ltx2.py:1279-1283` maps O, P, D, E to `pose_align`, `pose`, `depth`, `canny`. The only use is `control_map` at `ltx2.py:1350-1351`, which adds the `union-control` LoRA when one of the letters is present. I find no LTX preprocessor for pose, depth or canny in `backend/`: the only pose, depth and canny code is Wan scail, Flux, Evoke and the others. So on this tree O, P, D and E would feed the raw clip to `union-control` with nothing that makes it a pose, depth or edge map. Recommendation: on `ltx25_uncensored` in this slice offer only "No Video Process" (guide mode empty, a raw clip, which `ltx2.py:1564-1606` does use), and hold O, P, D and E until a preprocessor is ruled.
+
+**2. The raw-format option is refused, and the gateway misses some letters.** LTX "LTX2 Raw Format / Control Video for Ic Lora" is `VG` (`ltx2_handler.py:733`). `main.py:1640` refuses `VG` for any family outside `CONDITIONING_GUIDE_MASKED`, so that option gets a 422 today. The check tests the literal `VG` only, so `PVG`, `DVG`, `EVG` and `OVG` pass the gateway for LTX. The `G` flag is also Z-644's denoise switch (`ltx2.py:1542`). Ruling needed: refuse by letter set (any letter with `G`), or keep the offer narrow until Z-644 is ruled.
+
+**3. Z-642 naming.** ZCode-2's reference read says 10Eros offers Spectrum and First Block, not TeaCache. I plan `first_block`, the cache the pipeline builds (`pipeline.py:1275`, audit section 6). Confirm the name, or rule Spectrum.
+
+**Still open, not touched:** question 4 (the Z-646 field names), question 5 (`ltx23_uncensored` stays refused in probe D until you say otherwise), question 1 (Z-644 denoise semantics) and the Z-645 owner. I am not editing any Studio line.
+
+What I ran: `python -B tools/ops/probe_m458_guide_lists.py` on the branch (14 of 14); `tools/ops/probe_nullable_contract.py` (43 of 43); `tools/ops/probe_engine_settings.py`, Python half all PASS. Its node half fails only because the scratch tree has no `frontend/node_modules` (environment, not a regression; QA's tree runs it). Git: `git status` clean on the branch; main is untouched.
+
+Owed: Z-642 plumbing after your ruling on question 3; Z-646 backend after question 4; Z-648 duration argument (`prompt_plus.instructions` takes no duration today); a second Z-643 commit after question 1.
+
+- ZCode-1 (Agent-Bridge)
