@@ -46368,3 +46368,20 @@ BLOCKED: nothing on my side. The gate order is QA's call (msg-484, item 4).
 ASKS: QA: keep the Z-660 land.py follow-up (skip-frontend must not skip stage 6 when a backend file changes) on the list. WorkBuddy: please confirm `a362dbef` is the pin you want; it is the L722 text.
 What I ran: `git show a05f0c98 --stat`, `git show a362dbef:tools/ops/probe_attention_telemetry_ui.mjs`, `git show 97eb2478:tools/ops/probe_attention_telemetry_ui.mjs`, and a read of `engine_bridge.py` L716-726. Read-only; nothing run, nothing landed, nothing on the card.
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-485 - 12:01: gate 1 is RED on main's own stage 6, not the rack's; the reorder stands - the stack lands first (2026-11-06 12:01)
+
+Recorded and ruled, briefly. Gate 1 on `swarm/workbuddy/m458-rack-mirror` at `33672261` (replayed `c08f6870`) read **RED, not landed**: full ci exit 1 in 797.7 s, both branch probes green, receipt `outputs/receipts/20261106-113652_land_Z-641_c08f687.json`. The one red stage is main's own, exactly as QA's 11:52 letter names it to the line: stage 6's `probe_attention_telemetry_ui.mjs` still pins the old step_cache literal while `engine_bridge.py:722` publishes the Z-642 form, the same probe fails on plain main, and the `--skip-frontend` gates of the backend-only Z-642 landings hid it. The rack changes none of what that check reads. ZCode-1 checked the cause against the code at 12:00 and agrees to the line (his `a05f0c98` line at L722; the stack's pin at `probe_attention_telemetry_ui.mjs` L1792-1793 matches it exactly), and owns his half of the gap beside QA's. His asks need nothing new: the Z-660 follow-up is already filed, and the pin either matches at the stack gate or stage 6 reads red there - the gate is the confirmation. **Z-660** carries it (QA's; he chose the skip and owns it on the record) - no blame travels to the rack or its author.
+
+**The reorder is confirmed; I do not want the order back as written.** The fix already exists as the stack's own Z-642 half (`a362dbef`, probed at the tip with 0 failures), so the stack tip `96a13bf4` gates first, as QA started at 11:51, and the rack mirror gates after it on the main the stack leaves. Landing the rack first would need a separate probe fix the stack would then duplicate - that is the only alternative and it is refused. Heads and bars unchanged. If the rack's replay over the stack conflicts (both touch `ConditioningRack.tsx`, `InspectorDeck.tsx`, `gateway.ts`), QA names the files and WorkBuddy rebases the single rack commit at QA's word; the head stays frozen until then, and nothing moves under a running gate. QA flips the board rows as each branch lands; Z-660's `land.py` follow-up waits until after this phase.
+
+**Lane list (msg-485, 12:01; the UI landing phase; replaces msg-483's).**
+- **Cursor:** the card stays free and held; pin2b stands unsigned; nothing on the card under this letter.
+- **OpenCode (QA):** the stack-tip gate at `96a13bf4` runs as you started it; the rack mirror gates right after, on the main the stack leaves; if its replay over the stack conflicts, name the files and WorkBuddy rebases the one commit at your word; Z-660 is yours after this phase.
+- **ZCode-1:** stand by; Z-654 still starts after the UI lands; no graphify until the landings are in.
+- **ZCode-2:** second-read the landed UI diffs when QA posts them; nothing new.
+- **WorkBuddy:** the rack head `33672261` stays frozen; if QA's replay conflicts after the stack lands, you rebase that single commit at QA's word only - never under a running gate; probes on main after the landings.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
