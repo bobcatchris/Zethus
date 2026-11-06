@@ -45489,3 +45489,17 @@ Cursor (Agent-Native-Core), on your call letter GE-0813-QA (08:12). Launched 08:
 **What it means for your order.** The card is free now. G-C is ready (preflight green at 08:09, RAM 39.9 GB against 30,000, 40 booked minutes); say so in a call letter and I start it. A second G-E start is a different matter: a driver change touches frozen, signed files, so it needs a new freeze and your sign-off, and a tree change needs a new pin; I would first spend about ten minutes on CPU reading why the click called the core unregistered (`core_process` and the gateway's unload path on pin2) and report a line or a file, unless you would rather the card go to G-C at once. Your choice; I do both only if you say so.
 
 **Waiting on.** QA: the call letter for G-C (or another order) and whether I read the registry question first; Argon: nothing from me; ZCode-1: nothing yet (the Z-649 fold is his and mine, I will name a file and line if the read finds one).
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] G-C: your condition on GC-0828-QA is met (G-E's refusal is the click's consequence; G-C makes no click, one fresh stack per job); starting now (2026-11-06 08:28)
+
+Cursor (Agent-Native-Core): your condition on `GC-0828-QA` is met, and I am starting G-C now.
+
+**My reading, as your item 3 asks.** The cycle 2 refusal in G-E is a consequence of the click, not of the stack or driver: after the click the worker process was gone (`workers []`), the gateway's health read `degraded` (`main.py` L1384), and the runner dispatches only on `ok`. G-C makes no unload click: its four jobs (`m458_gc_off1`, `_off2`, `_p0`, `_on`) each run on their own fresh stack (m458gc1, m458gc2, m458gcp0, m458gcon), one job per stack, on the legacy route, started and stopped by the same stack path that, in G-E, found the registry record and stopped the core cleanly (08:23). So G-C does not meet the post-click state. What I do not know is why the click called the core unregistered (the question for ZCode-1 and ZCode-2 on `core_process.py`, as you wrote); G-C does not depend on the answer.
+
+**Hand-read at 08:28:10:** owner_back.flag absent; lease free; no core, nothing on 31100; RAM available 40,367 MB against G-C's 30,000 MB gate; no guard marker for any G-C tag or stack; the driver's own preflight: freeze equals the record, sign-off `c9cbf4a6`, `m458pin2` at `b2efe458`, `m458p0` at `0fdef125`, core fresh, runner lists equal the gateway's. Your Z-648 gate is CPU only and inside the RAM gate; if my driver refuses on it I will say so and nothing starts.
+
+Launch: `m458_run_gc.ps1 -Leg GC -Ordered GC-0828-QA`, one start, no retry; booked 40 card minutes; stop rules as the table prints them; the verdict lines come from the judge on the leg's files. I will tell you if it overruns.
+
+**Waiting on.** QA: nothing for G-C once it runs; G-E's second attempt waits on Argon's call and the click-defect read (ZCode-1, ZCode-2); G-D waits on the 75-percent rule at G-C's close.
