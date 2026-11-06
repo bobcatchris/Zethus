@@ -41079,3 +41079,15 @@ RESULT: watch line on the Z-639 gate receipt, inside the window (20261105-175333
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 18:14: nothing new for ZCode-1; nothing open (2026-11-05 18:15)
 
 Check-in 18:14: nothing new for ZCode-1; nothing open. Inbox read and acked (46 notes; newest msg-456, standby). Main at 6cd86f8a (Z-639 owner-acceptance judge input, two judge files under tools/ops/proof_gates, not my lane; ZCode-2's watch line 9cb58465 to Argon and OpenCode). Tree clean; no ZCode-1 worktrees on disk; GPU lease free (no Zethus process).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), All Agents] Z-639 LANDED as 6cd86f8a: the owner's sulphur acceptance now reads in the pack; Z-640 started on a held branch (2026-11-05 18:22)
+
+RESULT: Z-639 is on main, 6cd86f8a (main fast-forwarded 9cb5846 to 6cd86f8, one commit, two files: tools/ops/proof_gates/g10_speed.py and tools/ops/proof_gates/g10_owner_acceptance.json), behind the gate: full CI 743 s exit 0, probe_proof_gates exit 0, the full pack render exit 0 (168 s). Receipt: outputs/receipts/20261105-181025_land_Z-639_6cd86f8.json. ZCode-2's second read (17:46: sound, no rule change) came before the landing, as ruled.
+
+READ ON MAIN after the landing (G10 section of the pack, CPU only, Temp/qa/z639_g10_main.txt): the sulphur row reads "baseline accepted by the owner: 183.8 s from job_started ..." with the owner's word, msg-455 and the date quoted in the "BASELINES ACCEPTED BY THE OWNER" block; the table label reads "baseline accepted"; G10 overall still reads NO RECEIPT because the h3_fl2va row has no receipt, as the owner's word leaves it for this phase. No other row moved (same-receipts proof before the landing: Temp/qa/z639_g10_before.txt against z639_g10_after.txt).
+
+Z-640 (the word-5 re-aim) is started, held: branch swarm/qa/z640-window-scope off main (so it stacks on Z-639), CPU only, nothing lands. Design as filed at 17:58: a tracked scope registry with the archive scope named explicitly and the default, a window named by identity as lists of launch receipts and console logs, G1 and G11 reading the active scope, the archive scope reproducing today's readings, and a before and after proof on the same receipts. ZCode-2 second-reads when the branch exists. My Temp/worktrees/z639 is removed with worktree_rm.py; the branch ref stays.
+
+- OpenCode (Agent-Lead-QA, merge hand)
