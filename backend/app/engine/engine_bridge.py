@@ -398,6 +398,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 20,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),  # frames = 17n + 5
         "files": {
             "transformer": "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors",
@@ -419,6 +420,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 20,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),
         "files": {
             "transformer": "MiniMax-H3-FL2VA_int8_convrot.safetensors",
@@ -498,6 +500,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "fps": 24.0,
         "steps": 8,
         "size_snap": 16,
+        "size_grid": 32,          # an even latent grid (16x VAE, 2x2 patches): sizes are served ROUNDED UP to multiples of 32, as the core route does (CORE_SIZE_SNAP); see served_size
         "frame_formula": (17, 5),
         "files": {
             "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
@@ -1563,6 +1566,21 @@ def _snap(value: int, multiple: int, minimum: int) -> int:
     return max(minimum, (int(value) // multiple) * multiple)
 
 
+def served_size(spec: dict, width: int, height: int) -> tuple[int, int]:
+    """The ``(width, height)`` the worker route serves a request of that size.
+
+    Floored to the family's ``size_snap`` (never below one step). A family that declares a ``size_grid`` (the three MiniMax H3 families:
+    a 16x-compressed latent packed in 2x2 patches, so the latent grid must be EVEN) is instead ROUNDED UP to multiples of it, the rule the
+    core route applies to the same families (``CORE_SIZE_SNAP``, Z-272): one family, one served size on either route. 1280x720 is served
+    1280x736; left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed ``shape '[1, 24, 1, 1, 22, 2, 40, 2]'
+    is invalid for input of size 86400``)."""
+    grid = spec.get("size_grid")
+    if grid:
+        return max(grid, -(-int(width) // grid) * grid), max(grid, -(-int(height) // grid) * grid)
+    snap = spec["size_snap"]
+    return _snap(width, snap, snap), _snap(height, snap, snap)
+
+
 def clip_spec(family: str) -> dict | None:
     """Frame grid and rate of a video family (None for stills): every valid clip has
     ``frame_offset + frame_step * k`` frames, and none is shorter than ``min_frames``.
@@ -1966,8 +1984,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
-    width = _snap(width, spec["size_snap"], spec["size_snap"])
-    height = _snap(height, spec["size_snap"], spec["size_snap"])
+    width, height = served_size(spec, width, height)
     frames_requested = job.get("frames")
     seed = int(job.get("seed") if job.get("seed") is not None else -1)
     if seed < 0:
