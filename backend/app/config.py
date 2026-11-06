@@ -176,6 +176,26 @@ def attention_for(family: str, frames: int | None = None) -> str:
     return resolved
 
 
+def attention_ran(family: str, frames: int | None = None) -> str:
+    """What a job of this family runs for the studio's pick, which is not always the pick.
+
+    :func:`attention_for` answers with the chip the user lit, and a receipt that repeated it said a backend had run
+    that never did: Sage is read by no loader here (the engine's loaders set the dense mode, ``_load_h3`` the sparse
+    wiring of its own family), Veda is the wiring of the MiniMax H3 families that ship its predictor and VSA the
+    FastH3 Omni student's, which runs it whatever is picked. Every other pick of a sparse or quantized chip is a
+    request nothing honours, and the job runs the platform's dense mode, as automatic would. The core's own report
+    (``attention.ran``) still wins on the terminal event of a core job; this is the label before it exists.
+    """
+    if family == "h3_fasth3_omni":
+        return "vsa"
+    resolved = attention_for(family, frames)
+    if resolved == "veda" and family.startswith("h3_"):
+        return "veda"
+    if resolved in ("veda", "vsa", "sage"):
+        return _PLATFORM_ATTENTION
+    return resolved
+
+
 # --- D3 sparse attention gate (Video Optimization Plan v3 §9.1, Z-189) --------------------------------
 # `auto` resolves to a sparse mode only at >= 100 frames (below that the sparse predictor keeps
 # ~1.7 tiles per query tile - nothing to save), and only for a family whose automated gate set has

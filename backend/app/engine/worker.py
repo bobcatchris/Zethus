@@ -1216,7 +1216,9 @@ class EngineWorker:
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
                        # the >=100f sparse gate at the job-time resolution site
-                       **({"attention_resolved": config.attention_for(job_family, frames=job.get("frames"))}
+                       # attention_ran, not attention_for: the pick of a chip nothing honours (Sage, or Veda on an LTX
+                       # job) is not what ran, and the badge and the receipt read this field
+                       **({"attention_resolved": config.attention_ran(job_family, frames=job.get("frames"))}
                           if job_family else {}),
                        # Z-183/P0-5: the memory manager's state as the job starts (warm: the
                        # previous load's manager and budgets; cold: loaded false)

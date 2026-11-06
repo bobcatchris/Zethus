@@ -253,5 +253,121 @@ check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT
       and eb.RGBA_LEAD in prompt_plus.CUTOUT_TARGET and eb.RGBA_TAIL in prompt_plus.CUTOUT_TARGET,
       "Prompt+: the cut-out paragraph forbids an invented setting and asks for the trained opening and closing lines")
 
+# -- 7. a cancelled pipeline is a cancelled job (the legacy route) -----------------------------------------------------
+# A Cancel on an FL2VA job at step 5 of 20 ended in "TypeError: float() argument must be a string or a real number, not
+# 'NoneType'" out of _to_frame_list: the H3 pipeline answers None when it stops at the flag, and only the Wan and Qwen
+# branches of _generate_family turned that into GenerationCancelled. The LTX pipeline and Krea answer None the same way.
+import ast  # noqa: E402
+
+
+def raises(exc_type, fn, *args) -> bool:
+    try:
+        fn(*args)
+    except exc_type:
+        return True
+    except Exception:
+        return False
+    return False
+
+
+check(raises(eb.GenerationCancelled, eb.pipeline_output, None), "pipeline_output: a pipeline that answered None is a cancelled job")
+check(raises(eb.GenerationCancelled, eb.pipeline_output, None, True), "pipeline_output: ...whether or not the flag is read")
+check(eb.pipeline_output({"x": "video", "audio": "sound"}) == ("video", "sound"), "pipeline_output: a dict gives its video and its soundtrack")
+check(eb.pipeline_output({"x": "video"}) == ("video", None), "pipeline_output: a dict without a soundtrack gives None for it")
+check(eb.pipeline_output("a bare array") == ("a bare array", None), "pipeline_output: an answer that is not a dict is the video itself")
+check(raises(eb.GenerationCancelled, eb.pipeline_output, {"x": None, "audio": None}, True),
+      "pipeline_output: a dict with no video is a cancel when the cancel flag is set")
+check(raises(RuntimeError, eb.pipeline_output, {"x": None}, False),
+      "pipeline_output: a dict with no video and no cancel is an error that says so (not a TypeError out of the frame conversion)")
+check(not raises(eb.GenerationCancelled, eb.pipeline_output, {"x": 0}, True), "pipeline_output: a video that is falsy but present is not mistaken for a cancel")
+
+
+def unguarded_generate_calls(source: str) -> tuple[int, list[int]]:
+    """(calls of ``pipeline.generate`` in ``_generate_family``, line numbers of those whose answer is used unguarded).
+
+    Guarded: the next statement of the same block is ``if result is None: raise GenerationCancelled()`` or one that calls
+    ``pipeline_output`` on it."""
+    tree = ast.parse(source)
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_generate_family")
+    calls, bad = 0, []
+
+    def is_generate(node: ast.stmt) -> bool:
+        return (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "generate" and isinstance(node.value.func.value, ast.Name)
+                and node.value.func.value.id == "pipeline")
+
+    def guards(stmt: ast.stmt) -> bool:
+        if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Compare) and isinstance(stmt.test.left, ast.Name) \
+                and stmt.test.left.id == "result" and isinstance(stmt.test.ops[0], ast.Is) \
+                and isinstance(stmt.test.comparators[0], ast.Constant) and stmt.test.comparators[0].value is None:
+            return any(isinstance(s, ast.Raise) and "GenerationCancelled" in ast.dump(s) for s in stmt.body)
+        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "pipeline_output" for n in ast.walk(stmt))
+
+    for block_owner in ast.walk(func):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(block_owner, field, None)
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block):
+                if is_generate(stmt):
+                    calls += 1
+                    if not (i + 1 < len(block) and guards(block[i + 1])):
+                        bad.append(stmt.lineno)
+    return calls, bad
+
+
+bridge_source = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+calls, bad = unguarded_generate_calls(bridge_source)
+check(calls >= 5 and not bad, "_generate_family: every family's pipeline.generate answer goes through a cancel guard",
+      f"{calls} calls, unguarded at lines {bad}")
+mutant = bridge_source.replace("x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())",
+                               'x = result.get("x") if isinstance(result, dict) else result\n            audio = None', 1)
+m_calls, m_bad = unguarded_generate_calls(mutant)
+check(mutant != bridge_source and len(m_bad) == 1, "the guard check catches a family branch that uses the answer unguarded (planted: the H3 branch)",
+      str(m_bad))
+
+# -- 8. the attention label names what ran, not the chip that was lit ---------------------------------------------------
+saved_mode, saved_platform = config.attention_mode(), config._PLATFORM_ATTENTION
+LABELS = [   # (chip, family, what the job runs)
+    ("auto", "ltx25_distilled", "sdpa"), ("sage", "ltx25_distilled", "sdpa"), ("veda", "ltx25_distilled", "sdpa"),
+    ("vsa", "ltx25_distilled", "sdpa"), ("sdpa", "ltx25_distilled", "sdpa"), ("flash", "ltx25_distilled", "flash"),
+    ("auto", "wan22", "sdpa"), ("sage", "wan22", "sdpa"),
+    ("auto", "h3_fl2va", "veda"), ("veda", "h3_fl2va", "veda"), ("sage", "h3_fl2va", "sdpa"), ("vsa", "h3_fl2va", "sdpa"),
+    ("flash", "h3_fl2va", "flash"), ("sdpa", "h3_fl2va", "sdpa"),
+    ("auto", "h3_eros", "veda"), ("sage", "h3_eros", "sdpa"),
+    ("auto", "h3_fasth3_omni", "vsa"), ("vsa", "h3_fasth3_omni", "vsa"), ("sage", "h3_fasth3_omni", "vsa"),
+    ("flash", "h3_fasth3_omni", "vsa"), ("sdpa", "h3_fasth3_omni", "vsa"), ("veda", "h3_fasth3_omni", "vsa"),
+]
+
+
+def label_table(fn) -> list[str]:
+    wrong = []
+    try:
+        config.set_platform_attention("sdpa")
+        for chip, family, want in LABELS:
+            config.set_attention_mode(chip)
+            got = fn(family)
+            if got != want:
+                wrong.append(f"{chip}/{family}: {got} (wanted {want})")
+    finally:
+        config.set_attention_mode(saved_mode)
+        config.set_platform_attention(saved_platform)
+    return wrong
+
+
+wrong = label_table(config.attention_ran)
+check(not wrong, f"attention_ran: {len(LABELS)} (chip, family) pairs name what runs", "; ".join(wrong[:4]))
+check(label_table(config.attention_for) != [], "the old label (the pick itself) is wrong for them: the table has teeth")
+check(label_table(lambda family: "sdpa") != [], "a label that always says the platform is caught (Veda and VSA do run on H3)")
+check(label_table(lambda family: "vsa" if family == "h3_fasth3_omni" else config.attention_for(family)) != [],
+      "a label that only fixes FastH3 Omni is caught (Sage on LTX)")
+config.set_platform_attention("sdpa")
+config.set_attention_mode("auto")
+check(config.attention_ran("h3_fl2va", frames=24) == config.attention_for("h3_fl2va", frames=24),
+      "attention_ran keeps the job-time resolution of Auto for an H3 family (the D3 gate is attention_for's)")
+config.set_attention_mode(saved_mode)
+config.set_platform_attention(saved_platform)
+assert "torch" not in sys.modules, "config and the bridge's catalogue half must stay torch-free"
+
 print("\nALL PASS" if failures == 0 else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)
