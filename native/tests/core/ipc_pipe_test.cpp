@@ -1306,6 +1306,93 @@ ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_last_frame_stage_and_says_its_stat
   ZT_CHECK(!contains(first_only_err, "last-frame stage"));
 }
 
+ZT_TEST(ipc_pipe, serve_takes_a_claim_for_the_picture_stage_and_says_its_state_apart_from_the_other_stages_and_the_families) {
+  // The core's own picture encoder (IPC 1.5) is claimed under its capability's name, "ltx.picture_encode", by a file of the same `stages` directory. It is claimed
+  // apart from the first frame's, the last frame's, the text stage's and the families': none lifts it and it lifts none. A claim earned on another backend does not
+  // hold, and with none the stage says build_verified.
+  struct Case {
+    const char* tag;
+    const char* claim_backend;
+    const char* advertised;
+  };
+  for (const Case c : {Case{"pehere", "mock", "e2e_verified"}, Case{"peelsewhere", "hip", "build_verified"}}) {
+    const ServeDirs dirs = serve_dirs(c.tag, {{"stages/p.json", claim_text("ltx.picture_encode", "e2e_verified", c.claim_backend)}});
+    const std::string base = unique_base(c.tag);
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
+                                             "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
+                                            base);
+    ZT_REQUIRE(!line.empty());
+    Result<json::Value> ready = json::parse(line);
+    ZT_REQUIRE_OK(ready);
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.picture_encode"}), std::string(c.advertised));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.first_frame"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx.last_frame"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "text.gemma4"}), std::string("build_verified"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+  }
+  // All four stages' claims and the family's, each from its own file: each says its own state.
+  const ServeDirs all = serve_dirs("peall", {{"a.json", claim_text("ltx25_distilled", "build_verified", "mock")},
+                                             {"stages/t.json", claim_text("text.gemma4", "e2e_verified", "mock")},
+                                             {"stages/f.json", claim_text("ltx.first_frame", "operator_verified", "mock")},
+                                             {"stages/l.json", claim_text("ltx.last_frame", "graph_verified", "mock")},
+                                             {"stages/p.json", claim_text("ltx.picture_encode", "operator_verified", "mock")}});
+  const std::string base_all = unique_base("peall");
+  const std::string line_all = serve_and_stop({"serve", "--pipe-base", base_all, "--manifests", path_to_utf8(all.manifests),
+                                               "--qualifications", path_to_utf8(all.qualifications), "--step-delay-ms", "1"},
+                                              base_all);
+  ZT_REQUIRE(!line_all.empty());
+  Result<json::Value> ready_all = json::parse(line_all);
+  ZT_REQUIRE_OK(ready_all);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "text.gemma4"}), std::string("e2e_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.first_frame"}), std::string("operator_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.last_frame"}), std::string("graph_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx.picture_encode"}), std::string("operator_verified"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_all, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+
+  const ServeDirs none = serve_dirs("penone", {});
+  const std::string base_none = unique_base("penone");
+  const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests),
+                                                "--qualifications", path_to_utf8(none.qualifications), "--step-delay-ms", "1"},
+                                               base_none);
+  ZT_REQUIRE(!line_none.empty());
+  Result<json::Value> ready_none = json::parse(line_none);
+  ZT_REQUIRE_OK(ready_none);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "ltx.picture_encode"}), std::string("build_verified"));
+
+  // Among the families' claims it is a claim for a family no manifest carries; and where no family carried has the stage, it is refused by name.
+  const ServeDirs among = serve_dirs("peamong", {{"p.json", claim_text("ltx.picture_encode", "e2e_verified", "mock")}});
+  std::string among_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("peamong"), "--manifests", path_to_utf8(among.manifests), "--qualifications",
+                       path_to_utf8(among.qualifications)},
+                      nullptr, &among_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(among_err, "ltx.picture_encode"));
+  ZT_CHECK(contains(among_err, "no manifest here carries"));
+  const ServeDirs nostage = serve_dirs("penostage", {{"stages/p.json", claim_text("ltx.picture_encode", "e2e_verified", "mock")}});
+  models::Manifest other_family = zt::rig::test_manifest();
+  other_family.family = "h3_fl2va";
+  std::filesystem::remove(nostage.manifests / "ltx2_5_distilled.json");
+  write_text_file(nostage.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string nostage_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("penostage"), "--manifests", path_to_utf8(nostage.manifests), "--qualifications",
+                       path_to_utf8(nostage.qualifications)},
+                      nullptr, &nostage_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(nostage_err, "ltx.picture_encode"));
+  ZT_CHECK(contains(nostage_err, "names a picture-encoder stage that no family carried here has"));
+  // and the last frame's claim in the same place is the last frame's own refusal, not this one's
+  const ServeDirs last_only = serve_dirs("pelastonly", {{"stages/l.json", claim_text("ltx.last_frame", "e2e_verified", "mock")}});
+  std::filesystem::remove(last_only.manifests / "ltx2_5_distilled.json");
+  write_text_file(last_only.manifests / "h3_fl2va.json", models::manifest_to_json(other_family));
+  std::string last_only_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("pelastonly"), "--manifests", path_to_utf8(last_only.manifests), "--qualifications",
+                       path_to_utf8(last_only.qualifications)},
+                      nullptr, &last_only_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(last_only_err, "names a last-frame stage that no family carried here has"));
+  ZT_CHECK(!contains(last_only_err, "picture-encoder stage"));
+}
+
 ZT_TEST(ipc_pipe, serve_refuses_a_stage_claim_it_cannot_place_and_a_stage_claim_that_sits_among_the_families) {
   // The stage's claim sitting among the families' is a claim for a family no manifest carries: that is the loader's old word, which is why a core built
   // before the stages (which reads that directory and no other) is never given a stage's claim there.

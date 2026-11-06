@@ -337,8 +337,8 @@ ZT_TEST(qualification, the_repositorys_claims_name_carried_families_and_cite_rec
 
 ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_family_has_and_cite_receipts_that_exist) {
   // native/qualification/stages holds the claims of the core's own stages (IPC 1.4, 1.5): the Gemma 4 text encoder of the LTX families ("text.gemma4"), the
-  // first-frame conditioning of the LTX families ("ltx.first_frame") and their last-frame conditioning ("ltx.last_frame"). A claim for any other name is a
-  // misspelling, and a stage means nothing on a tree that carries no LTX family.
+  // first-frame conditioning of the LTX families ("ltx.first_frame"), their last-frame conditioning ("ltx.last_frame") and their own picture encoder
+  // ("ltx.picture_encode"). A claim for any other name is a misspelling, and a stage means nothing on a tree that carries no LTX family.
   const std::filesystem::path root = ZETHUS_REPO_ROOT_DIR;
   const std::filesystem::path dir = root / "native" / "qualification" / "stages";
   std::error_code ec;
@@ -355,7 +355,7 @@ ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_famil
     carries_ltx = carries_ltx || family == "ltx25_distilled" || family == "ltx25_uncensored";
   }
   for (const Qualification& q : *claims) {
-    ZT_CHECK(q.family == "text.gemma4" || q.family == "ltx.first_frame" || q.family == "ltx.last_frame");
+    ZT_CHECK(q.family == "text.gemma4" || q.family == "ltx.first_frame" || q.family == "ltx.last_frame" || q.family == "ltx.picture_encode");
     ZT_CHECK(carries_ltx);
     for (const std::string& receipt : q.receipts) {
       ZT_CHECK(std::filesystem::is_regular_file(root / receipt, ec));  // a claim cites evidence a reader can open
