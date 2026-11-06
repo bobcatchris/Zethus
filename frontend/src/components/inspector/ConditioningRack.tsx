@@ -20,8 +20,10 @@
 import { useRef, type DragEvent as ReactDragEvent } from "react";
 import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
 import {
-  GUIDE_MODES,
   clampSampleCount,
+  controlLetterFor,
+  guideModesFor,
+  isRawGuideFamily,
   isStillImage,
   rackSummary,
   sampleCountFor,
@@ -38,7 +40,20 @@ import { cn } from "@/lib/utils";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
-const GUIDE_FAMILIES = END_FAMILIES;
+// Families whose pipeline reads a control clip or image (mirrors CONDITIONING_GUIDE in backend/app/main.py). Its own
+// list, not END_FAMILIES: FastH3 Omni (reference-to-video, no end frame) and the uncensored LTX pair take a control
+// clip without a last frame (M458 Z-641, Z-643).
+const GUIDE_FAMILIES = new Set([
+  "wan22",
+  "h3_eros",
+  "h3_fl2va",
+  "h3_fasth3_omni",
+  "ltx25_distilled",
+  "ltx23_distilled",
+  "ltx25_uncensored",
+  "ltx23_uncensored",
+  "sulphur",
+]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
 
 export interface ConditioningRackProps {
@@ -116,7 +131,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         readPicture(file, (dataUrl) => {
           if (dataUrl) {
             setGuide([dataUrl], file.name);
-            setGuideMode("V");
+            setGuideMode(controlLetterFor(family));
           }
         });
         return;
@@ -126,7 +141,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       const sampled = await sampleVideoFrames(file, clampSampleCount(count));
       if (sampled.length > 0) {
         setGuide(sampled, file.name);
-        setGuideMode("V");
+        setGuideMode(controlLetterFor(family));
       }
     } finally {
       setSampling(false);
@@ -185,7 +200,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             <ArrowLeftRight className="size-3" aria-hidden="true" />
           </button>
         )}
-        <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode, startOverridden ? startUrl : null)}</span>
+        <span className="deck-meta">
+          {rackSummary(endUrl, guideFrames, guideMode, startOverridden ? startUrl : null, family)}
+        </span>
       </div>
 
       <div className="rack">
@@ -350,8 +367,10 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       </div>
 
       <div className="chips" role="radiogroup" aria-label="Guide mode">
-        {GUIDE_MODES.map((mode) => {
-          const disabled = mode.id === "" ? false : mode.id === "VG" ? !takesMasked : !takesGuide;
+        {guideModesFor(family).map((mode) => {
+          // "VG" is masked denoising on the H3 families and Raw Format on the uncensored LTX pair (both take the clip)
+          const vgAllowed = isRawGuideFamily(family) ? takesGuide : takesMasked;
+          const disabled = mode.id === "" ? false : mode.id === "VG" ? !vgAllowed : !takesGuide;
           return (
             <button
               key={mode.id || "none"}

@@ -50,7 +50,7 @@ import { denoiseRefusal } from "@/lib/denoiseInput";
 import { useContinuationStore } from "@/store/useContinuationStore";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
-import { rackPayload } from "@/lib/conditioning";
+import { isRawGuideFamily, rackPayload } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
 import {
   cfgForRequest,
@@ -770,7 +770,7 @@ export function InspectorDeck({
       ...(frames ? { frames } : {}),
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
       ...(startImage ? { imageStartUrl: startImage.url } : {}),
-      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode } : {}),
+      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode, guideRaw: isRawGuideFamily(family) } : {}),
       continuation: continuationFields(continueChoice),
     });
     return true;
@@ -865,7 +865,7 @@ export function InspectorDeck({
       ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
-      ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode } : {}),
+      ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode, guideRaw: isRawGuideFamily(runModel?.engine_family) } : {}),
       continuation: continuationFields(runContinue),
     });
     return true;

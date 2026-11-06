@@ -117,6 +117,11 @@ export interface GenerateCall {
   /** Conditioning rack: "" (none), "V" (control image) or "VG" (control with masked denoising). */
   guideMode?: string;
   /**
+   * The run's family takes Raw Format letters ("" or "VG", M458 Z-643): the uncensored LTX pair. Its clip travels
+   * under "" or "VG" as chosen, never under the control-image letter "V" that the other families take.
+   */
+  guideRaw?: boolean;
+  /**
    * The Director's camera move for this run (Z-028): "static", "pan_left", "zoom_in", "roll_cw", ...
    * The engine turns it into prompt tokens / conditioning for the family that can follow it.
    */
@@ -312,7 +317,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   const guideFrames = (call.guideFrames ?? []).filter((frame) => frame.startsWith("data:image/"));
   if (guideFrames.length > 0) {
     body.guide_frames = guideFrames;
-    body.guide_mode = call.guideMode === "VG" ? "VG" : "V";
+    // a raw-format family takes "" or "VG" (CONDITIONING_GUIDE_LETTERS): "V" there is a 422, so it is never sent
+    body.guide_mode = call.guideRaw
+      ? (call.guideMode === "VG" ? "VG" : "")
+      : (call.guideMode === "VG" ? "VG" : "V");
   }
 
   if (call.continuation) Object.assign(body, call.continuation);

@@ -93,6 +93,7 @@ async function load({ storage = makeStorage(), boot = 1 } = {}) {
 const lib = await load({ boot: 1 });
 const {
   GUIDE_MODES, MAX_GUIDE_FRAMES, clampSampleCount, isStillImage, rackPayload, rackSummary, sampleCountFor,
+  guideModesFor, controlLetterFor, isRawGuideFamily,
 } = lib;
 
 const rackSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
@@ -140,6 +141,21 @@ check("the rack offers No control / Control image (V) / masked (VG), in that ord
   same(GUIDE_MODES.map((m) => m.id), ["", "V", "VG"]), show(GUIDE_MODES.map((m) => m.id)));
 check('the "V" wire value is the Control image mode',
   GUIDE_MODES.find((m) => m.id === "V")?.label === "Control image");
+// M458 Z-643: the uncensored LTX pair offers No video process ("") and Raw format ("VG") and never "V"
+check("the uncensored LTX pair is the raw family, both of them and no others",
+  isRawGuideFamily("ltx25_uncensored") && isRawGuideFamily("ltx23_uncensored") && !isRawGuideFamily("ltx25_distilled")
+  && !isRawGuideFamily("h3_fasth3_omni") && !isRawGuideFamily(null));
+check("the raw family's chips are No video process and Raw format, never V",
+  same(guideModesFor("ltx25_uncensored").map((m) => m.id), ["", "VG"])
+  && guideModesFor("ltx25_uncensored").find((m) => m.id === "VG")?.label === "Raw format"
+  && guideModesFor("ltx25_uncensored").find((m) => m.id === "")?.label === "No video process",
+  show(guideModesFor("ltx25_uncensored").map((m) => m.id)));
+check("every other family keeps the three modes", same(guideModesFor("wan22").map((m) => m.id), ["", "V", "VG"])
+  && same(guideModesFor("h3_fasth3_omni").map((m) => m.id), ["", "V", "VG"]));
+check("a clip on the raw family is written under VG, a clip elsewhere under V",
+  controlLetterFor("ltx25_uncensored") === "VG" && controlLetterFor("ltx23_uncensored") === "VG" && controlLetterFor("h3_fasth3_omni") === "V" && controlLetterFor(null) === "V");
+check("the summary names the raw family's mode, not the masked-denoising label",
+  rackSummary(null, ["data:a"], "VG", null, "ltx25_uncensored") === "1 control frame (Raw format)", rackSummary(null, ["data:a"], "VG", null, "ltx25_uncensored"));
 check("an empty rack sends nothing", rackPayload(null, [], "") === null && rackPayload(null, [], "V") === null);
 check("a last frame alone carries no mode and no frames",
   same(rackPayload("data:end", [], "V"), { imageEndUrl: "data:end", guideFrames: null, guideMode: "" }),
@@ -184,8 +200,13 @@ check("no checkpoint selected takes neither end nor guide", takesEnd(null) === f
 check("Wan 2.2 takes a last frame and a guide", takesEnd("wan22") === true && takesGuide("wan22") === true);
 check("an H3 FL2VA checkpoint takes both, and the masked mode", takesEnd("h3_fl2va") === true && takesGuide("h3_fl2va") === true && takesMasked("h3_fl2va") === true);
 check("a non-H3 guide family does not get the masked mode", takesGuide("wan22") === true && takesMasked("wan22") === false);
-check("FastH3 Omni (reference-to-video) takes neither slot", takesEnd("h3_fasth3_omni") === false && takesGuide("h3_fasth3_omni") === false);
+check("FastH3 Omni (reference-to-video) takes the control slot and no end frame (M458 Z-641)",
+  takesEnd("h3_fasth3_omni") === false && takesGuide("h3_fasth3_omni") === true && takesMasked("h3_fasth3_omni") === false);
+check("the uncensored LTX pair takes the control slot and no end frame (M458 Z-643)",
+  ["ltx25_uncensored", "ltx23_uncensored"].every((f) => takesEnd(f) === false && takesGuide(f) === true));
 check("an image family takes neither slot", takesEnd("qwen21_turbo") === false && takesGuide("qwen21_turbo") === false);
+check("the guide list is the gateway's CONDITIONING_GUIDE, not END_FAMILIES (Z-641, Z-643)",
+  rackSrc.includes("const GUIDE_FAMILIES = new Set([") && !rackSrc.includes("const GUIDE_FAMILIES = END_FAMILIES;"));
 
 // -- 5. the component's drops obey the same permission as its buttons ------------------------------------------------
 console.log("\n# drops obey the buttons");
@@ -203,20 +224,23 @@ check("readClip refuses a drop on a family that takes no guide (the button's rul
 check("the end pickers offer pictures only", (rackSrc.match(/accept="image\/png,image\/jpeg,image\/webp"/g) ?? []).length === 2);
 check("the control picker offers clips and pictures",
   /accept="video\/mp4,video\/webm,video\/quicktime,image\/png,image\/jpeg,image\/webp"/.test(rackSrc));
-check("the mode chips gate VG on takesMasked and V on takesGuide",
-  /mode\.id === "VG" \? !takesMasked : !takesGuide/.test(rackSrc));
+check("the mode chips gate VG on the family's own set (masked on H3, raw on the uncensored LTX pair) and the rest on takesGuide",
+  /const vgAllowed = isRawGuideFamily\(family\) \? takesGuide : takesMasked;/.test(rackSrc)
+  && /mode\.id === "VG" \? !vgAllowed : !takesGuide/.test(rackSrc));
+check("the chips come from the family's own list (the uncensored LTX pair never offers V)",
+  /guideModesFor\(family\)\.map/.test(rackSrc));
 check("no mode but No control can be picked before a clip exists",
   /disabled=\{disabled \|\| \(mode\.id !== "" && guideFrames\.length === 0\)\}/.test(rackSrc));
 
 // -- 6. guideMode = "V" activation --------------------------------------------------------------------------------------
 console.log('\n# guideMode = "V" activation');
 check("the still branch is the lib's own MIME test, not an inline string", /if \(isStillImage\(file\)\) \{/.test(rackSrc));
-check("a dropped photo is written as one frame under the Control image mode",
-  /setGuide\(\[dataUrl\], file\.name\);\s*\n\s*setGuideMode\("V"\);/.test(rackSrc));
+check("a dropped photo is written as one frame under the family's control letter (V, or VG on the raw LTX pair)",
+  /setGuide\(\[dataUrl\], file\.name\);\s*\n\s*setGuideMode\(controlLetterFor\(family\)\);/.test(rackSrc));
 check("the still branch returns before any sampling happens",
   /if \(isStillImage\(file\)\) \{[\s\S]*?return;\s*\n\s*\}[\s\S]*?sampleVideoFrames/.test(rackSrc));
-check("a sampled clip also lands under the Control image mode",
-  /setGuide\(sampled, file\.name\);\s*\n\s*setGuideMode\("V"\);/.test(rackSrc));
+check("a sampled clip also lands under the family's control letter",
+  /setGuide\(sampled, file\.name\);\s*\n\s*setGuideMode\(controlLetterFor\(family\)\);/.test(rackSrc));
 check("an undecodable clip (no sampled stills) activates nothing",
   /if \(sampled\.length > 0\) \{\s*\n\s*setGuide\(sampled/.test(rackSrc));
 check("sampling is announced and always cleared", /setSampling\(true\)/.test(rackSrc) && /finally \{\s*\n\s*setSampling\(false\)/.test(rackSrc));
@@ -244,8 +268,8 @@ check("clearing returns the rack to no control", rack.getState().guideFrames.len
 console.log("\n# the wire (gateway.ts)");
 check("the gateway filters the guide to gateway-fetchable stills (data:image/ only)",
   /\(call\.guideFrames \?\? \[\]\)\.filter\(\(frame\) => frame\.startsWith\("data:image\/"\)\)/.test(gatewaySrc));
-check('frames on the wire force a mode: "VG" survives, anything else travels as "V"',
-  /body\.guide_mode = call\.guideMode === "VG" \? "VG" : "V";/.test(gatewaySrc));
+check('frames on the wire force a mode: "VG" survives, anything else travels as "V" (raw families: "" or "VG", never "V")',
+  /body\.guide_mode = call\.guideRaw\s*\?\s*\(call\.guideMode === "VG" \? "VG" : ""\)\s*:\s*\(call\.guideMode === "VG" \? "VG" : "V"\);/.test(gatewaySrc));
 
 const session = await load({ boot: 2 });
 session.useModelStore.setState({ selectedModelId: "wan22-test" });
@@ -270,6 +294,13 @@ check("a blob: frame never travels (only data: stills do)", same(body.guide_fram
 body = await send({ imageEndUrl: "data:image/png;base64,DDDD", guideFrames: ["data:image/jpeg;base64,AAAA"], guideMode: "V" });
 check("the last frame and the control image travel side by side",
   body.image_end_b64 === "data:image/png;base64,DDDD" && body.guide_mode === "V", show({ end: body.image_end_b64, mode: body.guide_mode }));
+// M458 Z-643: the uncensored LTX pair takes "" or "VG" only; a raw-family clip never travels under "V" (a 422 at the gateway)
+body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "VG", guideRaw: true });
+check('a raw-family clip under "VG" travels as "VG" (Raw Format)', body.guide_mode === "VG" && body.guide_frames?.length === 1, show(body.guide_mode));
+body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "", guideRaw: true });
+check('a raw-family clip with "No video process" travels as "" and never as "V"', body.guide_mode === "" && body.guide_frames?.length === 1, show(body.guide_mode));
+body = await send({ guideFrames: ["data:image/png;base64,EEEE"], guideMode: "V", guideRaw: true });
+check('a stale "V" on a raw family is not sent (it would be a 422)', body.guide_mode !== "V", show(body.guide_mode));
 
 // -- 8. Z-184: "no opinion" on the wire (the Studio half of probe_nullable_contract.py) ---------------------------------
 // The gateway and both routes read steps/cfg 0 as "the family's own recipe" and never a negative or a fraction as a

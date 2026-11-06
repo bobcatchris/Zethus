@@ -507,8 +507,8 @@ check(
 );
 check("the control slot's decision is the lib's own test, not an inline MIME string", /isStillImage\(file\)/.test(rackSrc));
 check(
-  "a still is written as one frame and the Control image mode",
-  /setGuide\(\[dataUrl\], file\.name\);\s*\n\s*setGuideMode\("V"\);/.test(rackSrc)
+  "a still is written as one frame under the family's control letter",
+  /setGuide\(\[dataUrl\], file\.name\);\s*\n\s*setGuideMode\(controlLetterFor\(family\)\);/.test(rackSrc)
 );
 check(
   "the button's permission is the drop's permission: no guide on a family that refuses one",

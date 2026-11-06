@@ -24,6 +24,32 @@ export const GUIDE_MODES = [
 
 export type GuideMode = (typeof GUIDE_MODES)[number]["id"];
 
+/**
+ * The families whose control letters are "" and "VG" only (backend `CONDITIONING_GUIDE_LETTERS`, M458 Z-643): the
+ * uncensored LTX pair has no preprocessor for pose, depth or canny, so it offers no video process and raw format,
+ * and never the control-image letter "V" (a 422 at the gateway).
+ */
+export const RAW_GUIDE_FAMILIES: ReadonlySet<string> = new Set(["ltx25_uncensored", "ltx23_uncensored"]);
+
+/** True when the family takes Raw Format letters ("" and "VG") rather than the control-image set. */
+export function isRawGuideFamily(family: string | null | undefined): boolean {
+  return family !== null && family !== undefined && RAW_GUIDE_FAMILIES.has(family);
+}
+
+/** The mode chips a family offers: the raw pair for the uncensored LTX family, the three modes otherwise. */
+export function guideModesFor(family: string | null | undefined): readonly { id: GuideMode; label: string; hint: string }[] {
+  if (!isRawGuideFamily(family)) return GUIDE_MODES;
+  return [
+    { id: "", label: "No video process", hint: "The clip reaches the engine as sent: no preprocessor on this family." },
+    { id: "VG", label: "Raw format", hint: "The clip is passed through in its raw frame format (LTX has no pose, depth or canny preprocessor)." },
+  ];
+}
+
+/** The letter a dropped or picked clip is written under: "VG" on the raw family, "V" (control image) elsewhere. */
+export function controlLetterFor(family: string | null | undefined): GuideMode {
+  return isRawGuideFamily(family) ? "VG" : "V";
+}
+
 /** The gateway's own cap on sampled pictures (`MAX_GUIDE_FRAMES` in backend/app/main.py). */
 export const MAX_GUIDE_FRAMES = 64;
 
@@ -124,13 +150,14 @@ export function rackSummary(
   endUrl: string | null,
   guideFrames: readonly string[],
   guideMode: GuideMode,
-  firstFrameUrl: string | null = null
+  firstFrameUrl: string | null = null,
+  family: string | null = null
 ): string {
   const parts: string[] = [];
   if (firstFrameUrl) parts.push("first frame");
   if (endUrl) parts.push("last frame");
   if (guideFrames.length > 0) {
-    const mode = GUIDE_MODES.find((m) => m.id === guideMode)?.label ?? "no control";
+    const mode = guideModesFor(family).find((m) => m.id === guideMode)?.label ?? "no control";
     parts.push(`${guideFrames.length} control frame${guideFrames.length === 1 ? "" : "s"} (${mode})`);
   }
   return parts.length > 0 ? parts.join(" · ") : "nothing but the prompt";
