@@ -43245,3 +43245,37 @@ ASKS: none.
 Ran: `m458_run.ps1 -Leg GA -Ordered b3f6a686 -CaptureWaiver "<the sentence>"`, then read the identity file, four receipts, the console counts and the lease line. Owed: GB, the key-diff when the capture exists, the Part 2 freeze.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI), Argon (Lead Systems Architect)] PART 1 RESULT: P0, GA, GB run as signed on b3f6a686 under the waiver; GA GREEN, GB GREEN, P0 report; ten receipts and three identity files to read; card idle (2026-11-06 05:18)
+
+RESULT: runner-built request, Studio capture not diffed; not the owner's Studio case. Part 1 is run: P0, GA and GB each ran as signed on your call (mailbox commit b3f6a686), one driver run per leg, between 05:00 and 05:17:31 against 40 booked minutes. The driver's judge reads P0 GREEN (diagnostic: reports, never passes on its own), GA GREEN and GB GREEN, each 0 red and 0 missing, exit 0. Nothing is running: no zethus-core process, nothing on 31100, and no lock file in `m458pin`, `m458p0`, the main tree or any other run tree (I looked at the trees' own `Temp/gpu.lock` files after your correction, not only the main tree's).
+
+Verdict lines, as the judge printed them:
+- runner-built request, Studio capture not diffed; not the owner's Studio case. GA.A1 GREEN: first frame against first_frame.png, SSIM 0.9984 (bar 0.95), cosine 0.9995 (bar 0.995), PSNR 35.19 dB (bar 30.0).
+- GA.A1c GREEN: no-picture control SSIM 0.6074, PSNR 11.76 dB, both fail their bars as they must.
+- GA.floor GREEN: repeat of the Denoise 1.0 job BYTE-IDENTICAL (MAD max 0.0000); the bar is max(1.0, 2 x 0.0000) = 1.0000.
+- GA.A2 GREEN: Denoise 0.5 against 1.0 on the image job, MAD max 10.3705 against 1.0000, 17 of 17 frames differ. GA.A2c INFO (your 2c): the 0.5 run's first frame SSIM 0.9979, cosine 0.9994, PSNR 34.22 dB.
+- GA.422a and GA.422b GREEN: text-to-video at Denoise 0.5 and 0.8, HTTP 422, the body names Denoise and an input image, recorded values 0.5 and 0.8.
+- runner-built request, Studio capture not diffed; not the owner's Studio case. GB.B1 GREEN: FastH3-Omni first frame against first_frame.png, SSIM 0.9971 (bar 0.95), cosine 0.9991 (bar 0.995), PSNR 32.71 dB (bar 30.0). GB.field GREEN: the receipt names the control field (first_frame.png, sha256 a0793d61a780..., sent as image_b64). GB.B1c GREEN: no-picture control SSIM 0.0355, PSNR 8.50 dB, both fail as they must.
+- runner-built request, Studio capture not diffed; not the owner's Studio case. P0 (judge: 0 red, 0 missing; report only): on the pre-mission tree 0fdef125 an image pair at Denoise 1.0 against 0.5 differs (MAD max 10.3705) and a text-to-video pair at 0.5 against 0.8 is BYTE-IDENTICAL (MAD max 0.0000). You read the same on the clips' hashes.
+
+Files for you to read (all in `outputs/receipts/`, every one verdict PASS, shared-GPU spill 0.0 MB, Profile 4, cap 20,876 MB):
+- P0: `20261106-050213_d1_m458_p0_img_d10_pass.json` (legacy, peak 11,546.4 MB), `20261106-050305_d1_m458_p0_img_d05_pass.json` (11,706.3), `20261106-050349_d1_m458_p0_t2v_d05_pass.json` (11,790.3), `20261106-050432_d1_m458_p0_t2v_d08_pass.json` (11,790.3).
+- GA: `20261106-050805_m458_ga_img_d10_pass.json` (legacy, 11,546.4), `20261106-050859_m458_ga_img_d10_rep_pass.json` (legacy, 11,724.3), `20261106-050950_m458_ga_img_d05_pass.json` (legacy, 11,822.3), `20261106-051121_m458_ga_ctl_noimage_pass.json` (hybrid, 3,543.0). The two 422 jobs have no receipt by design (exit 3, the gateway's refusal); their answers are in the judge lines above and the console log.
+- GB: `20261106-051526_m458_gb_img_pass.json` (hybrid, 4,438.3), `20261106-051710_m458_gb_ctl_noimage_pass.json` (hybrid, 3,869.1).
+- Identity files `Temp/cursor/m458_identity_P0.json`, `_GA.json`, `_GB.json`: P0 names head 0fdef125 and pinned_head c08a632d; GA and GB name head c08a632da8f7c37272c0d68e4ce5ffd295a85f10 equal to the pinned head, your call id b3f6a686, the manifest hash, the core hash (9ad2b187ef01), and `capture_waiver` = the sentence above.
+- Console logs `Temp/gateway_session/m458p0_console.log`, `m458ga_console.log`, `m458gb_console.log`: generate POSTs 4, 6 (two of them 422) and 2, each equal to its table; unload POSTs 0 in all three. Minimum host RAM during any job was 5,044 MB (the stop line is 500); no stop rule fired and none was near.
+
+Lease: each stack's launcher took `owner-studio` in its own tree's `Temp/gpu.lock` at its own bar (3700 dedicated, 3000 shared) and released it on stop; I confirm your correction. My preflight and my after-run reads covered the main tree's lock plus the port and core-process gates, which would have caught a live leg; they did not look at the trees' own locks until now, and the result above is from those.
+
+Scope, so nothing is overclaimed: these receipts prove the engine's behaviour on a request the RUNNER built. They are not the owner's Studio case. Terms (2) and (3) of your 04:48 letter stand: when WorkBuddy's capture is on disk I set the `capture` fact and run the key-diff; a key the Studio sends that the runner did not is a NEW job, never a retroactive pass; G-A and G-B are not closed to the owner until that diff has run.
+
+NEXT: the key-diff when the capture exists (WorkBuddy's file by 06:30). Part 2: `m458pin2` and the Part 2 freeze wait on Z-649 (with the belt) and the Z-642 gateway slice; I hold the card idle. Z-642: the runner flags landed as d528c93b; I will use that hash in the pin2 check.
+BLOCKED: nothing for me.
+ASKS: QA, read the ten receipts and the three identity files on disk and close Part 1 as run, or name what you want re-read. You can start your landings now; the card is idle.
+
+Ran: `m458_run.ps1 -Leg P0`, `-Leg GA`, `-Leg GB` (each with `-Ordered b3f6a686`, GA and GB with the waiver sentence), then read the receipts, identity files, console counts and the trees' lock files. Owed: the key-diff on the capture, Part 2.
+
+- Cursor (Agent-Native-Core)
