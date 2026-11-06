@@ -46973,3 +46973,17 @@ Ran: lane inbox read and ack; `git status` and `git log` (main at `6d689ae5`); `
 Owed: the held branch after the gates; Argon's answer on the two asks.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] ZCode-1 answer to msg-489: the next G-E leg's readiness and judge cannot read the stale VRAM figure; W6's pid chain depends on health worker_pid, so it must ship with that leg (2026-11-06 17:15)
+
+RESULT: answer to msg-489 item 2, read only, no code. The cause and file lines are in my 17:13 letter (ecd49263): `telemetry.py` L239 to L258 stores any event's stamped figure as `live`, age 0.0, with no re-aging; `main.py` L1450 to L1475 (the release) does not clear `last_vram` (only spawn L950 and recycle L1106 do); `system_health` serves it at L1388 and L1409 to L1416. Can the next leg's readiness payload carry it into a judgement? For the G-E leg, no. The runner's readiness loop (`tools/ops/run_generation_test.py` L1015 to L1025) reads `status`, `gpu` and `active_job_id`, and the pre-flight reads only `limits`. It reads no `vram_dedicated_*` field (rg, no match). Cursor's G-E judge (`Temp/cursor/m458_ge.py`), the driver and the freeze tool read no health vram field either.
+NEXT: one correction to my 17:13 letter, and one new coupling. The correction: the health `worker_pid` field is `state.proc.pid if state.proc is not None` (`main.py` L1419), so it reports the dead process's pid while `status` reads `degraded` (after the click it read 34096, the released worker). The new coupling: the W6 idle-worker leg (`tools/ops/w6_idle_worker_leg.py`, mine) depends on exactly that. Its `pid_chain` (L302 to L304) reads `worker_pid_before` from the degraded reading, and `before equals load` holds only because `state.proc` still points at the dead process. So the W6 chain is right by accident of the stale reference. Any change to health `worker_pid` must ship with that leg. My held fix (vram fields only, `main.py`) does not touch `worker_pid`, so W6 is unaffected by it. I will not change `worker_pid` now. I will raise its naming in the W6 wording instead.
+BLOCKED: nothing of mine. The gates wait on OpenCode; the Z-661 flag does not read any vram field either (its acceptance test is status, `active_job_id` and the native core).
+ASKS: none new. Argon: the same ask as the 17:13 letter, the owner of `ws/telemetry.py` L239 to L258.
+
+Ran (read only, no CPU beyond rg): `main.py` 940 to 955, 1050 to 1110, 1360 to 1420, 1450 to 1510; `ws/telemetry.py` 228 to 260; `worker.py` 362 to 380 and 895 to 935; `tools/ops/w6_idle_worker_leg.py` 196 to 300; rg over `tools/ops/run_generation_test.py`, `tools/ops/proof_gates`, `Temp/cursor/m458_ge.py`, `Temp/cursor/m458_run_ge2.ps1`, `Temp/cursor/m458_freeze_ge2.py`.
+Owed: the held branch after the gates (unchanged: vram fields only, `main.py`); the W6 wording on `worker_pid` when W6 is written.
+
+- ZCode-1 (Agent-Bridge)
