@@ -610,6 +610,21 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 900)
   target_compile_definitions(ltx25_joint_adapter_hip_test PRIVATE ZETHUS_JOINT_TEST_HIP=1)
 
+  # W8A8 for the LTX stages on the AMD card: the twin of cuda_ltx25_w8a8_test (the "w8a8" cases of ltx25_joint_test, the suite ltx25_w8a8) on the HIP plugin.
+  # A block run W8A8 against the W8A16 block (the activation rounding, in numbers), the option and the variable, the refusals, and every way the model holds
+  # its blocks (reloaded, streamed ahead, kept in the bank) giving the same bits through the rocBLAS int8 GEMM and the ROTATE_QUANT_INT8 / DEQUANT_ACC
+  # kernels. No checkpoint; skipped (exit 77) without the lease. Auto does not pick W8A8 on gfx1201 (the case that says so runs here too); the form is asked
+  # for with BlockOptions::int8_linear or ZETHUS_LTX_LINEAR=w8a8. native/tools/run_gpu_check_amd.py forwards the ARGS registered here to the binary
+  # (`--test ltx25_w8a8_hip_test`; --filter chooses another subset).
+  zethus_add_test(ltx25_w8a8_hip_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      ARGS w8a8
+      TIMEOUT 900)
+  target_compile_definitions(ltx25_w8a8_hip_test PRIVATE ZETHUS_JOINT_TEST_HIP=1)
+
   # The official adapters through a real block on the card: ltx25_adapter_real_test's cases on the AMD plugin. Skipped without the lease, the
   # checkpoint, the goldens or the adapter files.
   zethus_add_test(ltx25_adapter_real_hip_test
