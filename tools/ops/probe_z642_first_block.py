@@ -221,6 +221,35 @@ F = pins(ENGINE_SRC, MAIN_SRC)
 for label, ok in F.items():
     check(ok, f"F pin: {label}")
 
+# -- H. the read-back (Z-642): what the cache the job ran with reports, from the object, never the request ---
+def read_back_pins(engine: str) -> dict:
+    return {
+        "the H3 branch reads the cache object after its generate":
+            engine.count('step_cache_record(getattr(pipeline.transformer, "cache", None))') == 1,
+        "the H3 result carries the read-back":
+            engine.count('"notes": list(stage.get("notes") or []),\n                    **step_record})') == 1,
+        "feature_outcome copies the read-back keys when a family reports them":
+            engine.count("        if key in gen:\n            outcome[key] = gen[key]") == 1,
+    }
+
+
+H_NONE = {"step_cache_applied": "none", "step_cache_threshold": None, "step_cache_skipped_steps": 0}
+check(engine_bridge.step_cache_record(None) == H_NONE,
+      "H1 a job with no cache object reads none, threshold null and 0 skipped (the request is not the record)")
+H_CACHE = SC.build_step_cache("first_block", 8, 0.12)
+H_CACHE.skipped_steps = 3
+H_REC = engine_bridge.step_cache_record(H_CACHE)
+check(H_REC == {"step_cache_applied": "first_block", "step_cache_threshold": 0.12, "step_cache_skipped_steps": 3},
+      "H2 a first_block cache reads back its kind, its threshold and the count it skipped")
+H_OUT = engine_bridge.feature_outcome("h3_eros", {"step_cache": "first_block", "step_cache_strength": 0.12}, dict(H_REC))
+check(all(H_OUT.get(k) == v for k, v in H_REC.items()),
+      "H3 feature_outcome carries the read-back into the job's result.features")
+H_ABS = engine_bridge.feature_outcome("h3_eros", {"step_cache": "first_block"}, {})
+check(not any(k in H_ABS for k in H_REC),
+      "H4 a result that reports no read-back gets no step_cache keys (absent stays absent)")
+for label, ok in read_back_pins(ENGINE_SRC).items():
+    check(ok, f"H pin: {label}")
+
 # -- G. mutants ----------------------------------------------------------------------------------------
 def mutant(label: str, ok_now: bool) -> None:
     check(not ok_now, f"G mutant {label}: caught")
@@ -278,6 +307,27 @@ mutant("G6 the bridge call removed", all(pins(ENGINE_SRC.replace(CALL, "pass"), 
 # G7 the catalogue publishes first_block for every family
 mutant("G7 the catalogue publishes first_block for every family",
        all(pins(ENGINE_SRC.replace(CAP, '"features": {"step_cache": "first_block"}}'), MAIN_SRC).values()))
+
+# G8 the H3 result drops the read-back
+mutant("G8 the H3 result drops the read-back",
+       all(read_back_pins(ENGINE_SRC.replace('\n                    **step_record})', '})')).values()))
+
+# G9 feature_outcome drops the copy
+mutant("G9 feature_outcome drops the read-back copy",
+       all(read_back_pins(one(ENGINE_SRC, "            outcome[key] = gen[key]", "            pass")).values()))
+
+# G10 the record answers from the request, not the object: a job with no cache object reads first_block
+g10_src = one(ENGINE_SRC, 'return {"step_cache_applied": "none", "step_cache_threshold": None, "step_cache_skipped_steps": 0}',
+              'return {"step_cache_applied": "first_block", "step_cache_threshold": 0.08, "step_cache_skipped_steps": 1}')
+g10_fn_src = next(ast.get_source_segment(g10_src, node) for node in ast.parse(g10_src).body
+                  if isinstance(node, ast.FunctionDef) and node.name == "step_cache_record")
+g10_ns = {}
+exec(compile(g10_fn_src, "step_cache_record(mutant)", "exec"), g10_ns)
+mutant("G10 a job with no cache object reads first_block", g10_ns["step_cache_record"](None) == H_NONE)
+
+# G11 the silent drop: the bridge ignores the job's step_cache, so a field the gateway accepts never reaches the cache
+mutant("G11 the bridge ignores the job's step_cache (silent drop)",
+       all(pins(ENGINE_SRC.replace(SETTER, 'pipeline.transformer.cache = build_step_cache("none", steps, None)'), MAIN_SRC).values()))
 
 # the real code is untouched by the mutants
 check(all(gate_cases(gateway.check_step_cache).values()) and all(builder_cases(SC).values()),

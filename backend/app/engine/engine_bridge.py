@@ -884,6 +884,10 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
                      "the base checkpoint rendered the job")
     if prompt_done:
         outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
+    # M458 Z-642 read-back: the first-block cache the job ran with, copied only when the family reports it
+    for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps"):
+        if key in gen:
+            outcome[key] = gen[key]
     return outcome
 
 
@@ -2088,13 +2092,15 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             )
             x = result.get("x") if isinstance(result, dict) else result
             audio = result.get("audio") if isinstance(result, dict) else None
+            step_record = step_cache_record(getattr(pipeline.transformer, "cache", None))   # M458 Z-642 read-back
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
                     "attention_sparsity": attention_sparsity_val,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
+                    **step_record})
         if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
@@ -2476,6 +2482,15 @@ def _apply_step_cache(pipeline, job: dict, steps: int) -> None:
     from models.minimax_h3.step_cache import build_step_cache
     strength = job.get("step_cache_strength")
     pipeline.transformer.cache = build_step_cache(job.get("step_cache"), steps, None if strength is None else float(strength))
+
+
+def step_cache_record(cache) -> dict:
+    """M458 Z-642 read-back: what the first-block cache the job ran with reports, read from the cache object itself
+    (``pipeline.transformer.cache`` after the run), never from the request. A job that ran no cache reads "none", 0."""
+    if cache is None or getattr(cache, "cache_type", None) != "first_block":
+        return {"step_cache_applied": "none", "step_cache_threshold": None, "step_cache_skipped_steps": 0}
+    return {"step_cache_applied": "first_block", "step_cache_threshold": float(cache.threshold),
+            "step_cache_skipped_steps": int(cache.skipped_steps)}
 
 
 def _job_inputs(job: dict) -> dict | None:
