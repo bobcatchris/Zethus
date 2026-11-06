@@ -98,7 +98,7 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                            "kernel is asked for by ZETHUS_LTX_ATTENTION=flash and is not claimed), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
                            "832x512), no adapters, no first or last picture (such a job runs on the worker), no memory_verified (Linux has no shared-GPU-memory counter; "
                            "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and not yet acted on by the gateway's guard), ROCm "
-                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt 20261105-190355_amdtp1_linux_cell_check_pass.json",
+                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json and (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json",
     },
 }
 
@@ -134,7 +134,7 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                        "cell (ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: the stage is deterministic and a job on it equals "
                        "the direct drive's bytes, but its hidden states are not compared with the worker's encoder on this card (a clip made on it is the same prompt's clip, not "
                        "necessarily the worker route's clip), the core keeps no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; "
-                       "AMD TP1 lane, Radeon RX 9070 XT, receipt 20261105-190355_amdtp1_linux_cell_check_pass.json",
+                       "AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json and (under this claim) 20261105-192124_amdtp1_linux_cell_check_pass.json",
     },
 }
 

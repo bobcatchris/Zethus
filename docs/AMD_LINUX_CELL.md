@@ -15,7 +15,7 @@ figure comes from a reading of documents or of a driver's source and not from th
 | State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claim `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, and the two rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
 | Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters and no pictures, up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512). Everything else on this cell, a job with a first or last picture included, runs on the Python worker (the compatibility route), with the reason in the job's receipt |
 | Numerics | the transformer's linears held as decoded weights with bfloat16 activations (**W8A16**: the HIP backend has no W8A8 form) and the **dense** attention (the core's Auto picks the fused kernel on NVIDIA parts only). These are the cell's own defaults; its clips are not the NVIDIA cell's bytes |
-| Evidence | receipt `20261105-190355_amdtp1_linux_cell_check_pass.json` (`linux_cell_check.py`: 200 checks, 0 failed; six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference, `20261105-184329`, `-184445` and `-184642`; a cancel at denoise step 3 in 46.1 ms against 250; the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap; evicted VRAM 0.0 in every job). §3 is what the card said on the first day |
+| Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed) and `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1 and 45.7 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. §3 is what the card said on the first day |
 | Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
 Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, §4, which the session's judge
@@ -151,7 +151,8 @@ in use, all of it the desktop's), and the order below was followed as written; e
    gate, seed 1234, 832x480 served as 832x512, conditioned on the core's own Gemma 4 encode of the plan prompt's ids) made the three references on a clean tree at
    `43997424`: 65 frames in 74 s, 121 in 116 s, 361 in 403 s for the two runs, evicted VRAM 0.0. Then the judged session of §1 (walls 39.7, 36.2, 58.5 and 36.5 s for the
    65, 65, 121 and 65 frame jobs, 197.7 s for 361 frames; denoise steps of 1.15 s at 65 frames, 1.54 s at 121, 4.28 s at 361 (the resident bank shrinks with the clip: 13, 12 and 8
-   blocks)), then the memory decision of §4.
+   blocks)); the same plan again on the committed route entry and claims (receipt `20261105-192124`: walls 39.1, 36.1, 57.9, 36.3 and 198.4 s) left the same bytes; then the memory
+   decision of §4.
 
 **Red, and not hidden:**
 
