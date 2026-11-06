@@ -17,6 +17,8 @@
 //
 // Size and repetition come from the environment, so the same binary walks up from a first smoke to the HIP baseline's size without a rebuild:
 //   ZETHUS_TEST_LTX_WIDTH / _HEIGHT / _FRAMES   (default 512 x 320, 17 frames: the family's smallest)
+//                                               The pictures of a job (the pixel files below) are read and encoded at the SERVED size, as the job engine is handed it: a
+//                                               multiple of 64 on both sides (the gateway asks for 832x480 and stages 832x512; the pipeline rounds a 480 up itself).
 //   ZETHUS_TEST_LTX_RUNS                        (default 2: the repeat is the determinism gate)
 //   ZETHUS_TEST_LTX_RESIDENT_MB                 (default 0: every pass streams every block)
 //   ZETHUS_TEST_LTX_TEXT                        (default: the synthetic states below) a staged-text safetensors file as the gateway's hybrid
@@ -288,6 +290,11 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
     ZT_REQUIRE(file_digest(*file.path, bytes, sha));
     std::printf("  %s: %llu bytes, sha256 %s\n", file.label, static_cast<unsigned long long>(bytes), sha.c_str());
   }
+  // The pictures path takes the served size, the one the job engine is handed (ipc_engine refuses a size that is not a multiple of 64): the gateway stages the pixels at
+  // 832x512 for a job that asked for 832x480, and the pipeline rounds a 480 up itself (job_latent_extent), so the staged pixels and the encoder are judged against the
+  // size they were made for, not the size the environment names. (Found on the card: a job of 832x480 was refused, 'stage_1 is [256, 416, 3] and this job's stage is [240, 416, 3]'.)
+  const std::uint32_t served_width = (width + 63) / 64 * 64;
+  const std::uint32_t served_height = (height + 63) / 64 * 64;
   Result<JobPictures> pictures = Error{};
   if (core_pictures) {
     // IPC 1.5, as the job engine does it: the pixel files are read first (a file that does not fit is refused by name before the device is touched), then the core's own
@@ -295,17 +302,17 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
     std::optional<PicturePixels> first_pixels;
     std::optional<PicturePixels> last_pixels;
     if (first_pixels_file) {
-      Result<PicturePixels> read = read_staged_pixels(*first_pixels_file, height, width);
+      Result<PicturePixels> read = read_staged_pixels(*first_pixels_file, served_height, served_width);
       ZT_REQUIRE_OK(read);
       first_pixels = std::move(read).value();
     }
     if (end_pixels_file) {
-      Result<PicturePixels> read = read_staged_pixels(*end_pixels_file, height, width);
+      Result<PicturePixels> read = read_staged_pixels(*end_pixels_file, served_height, served_width);
       ZT_REQUIRE_OK(read);
       last_pixels = std::move(read).value();
     }
     PictureStageFacts picture_facts;
-    pictures = encode_job_pictures(*ctx, pipeline_files().video_vae, DType::BF16, first_pixels, last_pixels, width, height, frames, PipelineDims{}.joint.video.in_channels,
+    pictures = encode_job_pictures(*ctx, pipeline_files().video_vae, DType::BF16, first_pixels, last_pixels, served_width, served_height, frames, PipelineDims{}.joint.video.in_channels,
                                    picture_strength, {}, &picture_facts);
     ZT_REQUIRE_OK(pictures);
     std::printf("  core pictures: %u picture(s) encoded by the core's own video VAE encoder (%s activations), weights %.0f MiB, made in %.2f s, whole stage %.2f s\n",

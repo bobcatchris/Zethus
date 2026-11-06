@@ -326,8 +326,8 @@ in use, all of it the desktop's), and the order below was followed as written; e
    passes on the card: 3 tests, 2.07 s, at the goldens' tiny geometry (a 1x96x64 picture and a 9x64x96 clip; receipt `20261106-071438`). (b) The first direct-drive reference with pixel files was refused
    by the harness in seven seconds, before the device: `cuda_ltx25_distilled_run_test.cpp` hands `read_staged_pixels` the size of `ZETHUS_TEST_LTX_WIDTH` and `_HEIGHT` as it is, the gateway stages
    pixels at the SERVED size (a multiple of 64: the job engine refuses any other, and the pipeline rounds 480 up to 512 itself), so a 832x480 request read "stage_1 is [256, 416, 3] and this job's
-   stage is [240, 416, 3]". The pixel references therefore take `ZETHUS_TEST_LTX_HEIGHT=512` (the product is not affected: its gateway asks for the served size; the harness is changed in a later
-   commit). (c) The five direct-drive references, clean tree at `72a97820`, two runs inside each test: `20261106-071442` (65 frames, first picture; 75.8 s), `-071559` (both pictures; 80.0 s),
+   stage is [240, 416, 3]". The five references below were made at `ZETHUS_TEST_LTX_HEIGHT=512` for that reason (the product was never affected: its gateway asks for the served size); the harness now reads and encodes the pictures at the served
+   size, the size rounded up to a multiple of 64 as the pipeline does it, so a reference at 480 is accepted (built; not yet run on the card at 480). (c) The five direct-drive references, clean tree at `72a97820`, two runs inside each test: `20261106-071442` (65 frames, first picture; 75.8 s), `-071559` (both pictures; 80.0 s),
    `-071721` (last picture alone; 83.4 s), `-071846` (121 frames; 118.3 s) and `-072046` (361 frames; 403.2 s); board peaks 9,595, 9,869, 9,601, 9,785 and 12,243 MiB over the desktop's 519, evicted VRAM
    0.0; the core's picture stage logs 0.42 s for one picture, weights included, where the worker's child needed 5.4 to 6.0 s to load the encoder and 0.4 to 0.8 s to encode. (d) The judged session on
    them (receipt `20261106-073548`, clean tree at `72a97820`, session-local picture-encode claim, the stack's environment naming no stage and no numerics): **378 checks, 0 failed**. The pictures of
@@ -415,8 +415,6 @@ readings ride on every event.
 - **Which ROCm.** The proof ran on 7.2.4, the default of this lane; the 6.3.3 system stack names gfx1201 and carries its BLAS kernels, and has not been tried with this
   plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
 - **The two red device tests** (§3) and the 17 that need the checkpoint directory.
-- **The direct-drive harness and pixel files:** `cuda_ltx25_distilled_run_test.cpp` hands `read_staged_pixels` the env size as it is, so a reference for a 832x480 request has to be made at
-  `ZETHUS_TEST_LTX_HEIGHT=512` (§3 step 7); a one-line change of the harness (the served size, rounded up to 64 as the pipeline does) removes the trap and is not committed yet.
 - **What a second claim would take:** the fused flash attention for LTX on gfx1201 (a different rounding, so its own references and plan), a W8A8 form on HIP (rocBLAS
   int8), a VAE decode profile (the decode is 8 to 14 s of a
   65-frame job), adapters, `ltx25_uncensored`, the H3 families.
@@ -444,7 +442,7 @@ ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> 
 
 The pictures encoded by the core (the pixel plan, §3 step 7) are proved the same way: the pixel files are the gateway's own (`python tools/ops/make_picture_pixels.py
 tools/baselines/pictures/<picture> --size 832x512 --out <file>`, with `--last` for the end picture), a reference per workload is made with `ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS` and/or
-`ZETHUS_TEST_LTX_END_FRAME_PIXELS` set in place of the staged latents (and `ZETHUS_TEST_LTX_HEIGHT=512`, §5), and the session names the pixel plan and its five references:
+`ZETHUS_TEST_LTX_END_FRAME_PIXELS` set in place of the staged latents (at the plan's own size, 832x480: the harness encodes them at the served size, §3 step 7), and the session names the pixel plan and its five references:
 
 ```bash
 <rocm-venv>/bin/python native/tools/gateway_session/linux_cell_session.py --baseline tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json \
