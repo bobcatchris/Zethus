@@ -72,7 +72,7 @@ class GenerationCancelled(Exception):
 # Environment (torch-free part runs at worker import, before ROCm initializes)
 # ---------------------------------------------------------------------------
 _ROCM_ENV_DEFAULTS = {
-    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX)
+    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX); left out on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "0",   # AOTriton flash SDPA hangs gfx1100
     "TORCH_ROCM_AOTRITON": "1",
     "MIOPEN_FIND_MODE": "FAST",
@@ -106,6 +106,52 @@ _ROCM_ENV_DEFAULTS = {
     "OPENBLAS_NUM_THREADS": "8",
 }
 
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def amd_gpu_targets(nodes: Path | None = None) -> list[int]:
+    """``gfx_target_version`` of every GPU the Linux amdgpu/KFD driver lists (major * 10000 + minor * 100 + stepping: gfx1100 reads
+    110000, gfx1201 reads 120001), from sysfs, so before ROCm initializes and without torch. Empty where the host does not say: Windows,
+    no AMD driver, no AMD GPU (the CPU nodes read 0). ``nodes`` is a topology folder other than the host's (the probe's fixtures)."""
+    targets: list[int] = []
+    try:
+        entries = sorted((_KFD_NODES if nodes is None else nodes).iterdir())
+    except OSError:
+        return targets
+    for entry in entries:
+        try:
+            lines = (entry / "properties").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            key, _, value = line.partition(" ")
+            if key == "gfx_target_version":
+                if value.strip().isdigit() and int(value) > 0:
+                    targets.append(int(value))
+                break
+    return targets
+
+
+def gfx_override_applies(targets: list[int] | None = None) -> bool:
+    """Whether the start-up default ``HSA_OVERRIDE_GFX_VERSION=11.0.0`` suits this host.
+
+    The override makes ROCm treat the GPU as gfx1100: right for the RDNA3 cards the engine was tuned on (gfx11), wrong for any other family.
+    On gfx1201 (RX 9070 XT) it loads gfx1100 code objects, the runtime's own copy kernels included, and the first kernel of a library module
+    the process had not touched yet never came back (the first picture encode, 120 s and killed; the native stack sat in ``hipLaunchKernel`` ->
+    ``hsa_executable_freeze`` -> the blit copy's signal wait). So it is applied when every GPU the host lists is gfx11, and where the host lists
+    none (Windows, a host with no AMD GPU) it stays as it always was. A value the operator sets is never touched (``setdefault``)."""
+    found = amd_gpu_targets() if targets is None else targets
+    return all(target // 10000 == 11 for target in found)
+
+
+def rocm_environment_defaults(targets: list[int] | None = None) -> dict[str, str]:
+    """``_ROCM_ENV_DEFAULTS`` for this host: without the gfx override where it would mislabel the GPU (``gfx_override_applies``)."""
+    defaults = dict(_ROCM_ENV_DEFAULTS)
+    if not gfx_override_applies(targets):
+        defaults.pop("HSA_OVERRIDE_GFX_VERSION", None)
+    return defaults
+
+
 _env_done = False
 
 
@@ -113,7 +159,7 @@ def set_environment_defaults() -> None:
     global _env_done
     if _env_done:
         return
-    for key, value in _ROCM_ENV_DEFAULTS.items():
+    for key, value in rocm_environment_defaults().items():
         os.environ.setdefault(key, value)
     root = str(config.REFERENCE_ENGINE_ROOT)
     if root not in sys.path:

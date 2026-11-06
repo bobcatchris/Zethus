@@ -133,6 +133,33 @@ What that did not cover: the fixtures are the files' documented formats, not cap
 the ROCm index is the n-th GPU node were read for the first time on the card, and the first receipt's `rocr_index` (0), `unique_id` and the architecture the
 plugin reports (`gfx1201`) were that check (§3).
 
+### 2.7 The Python worker on this card
+
+Everything the core does not claim runs on the legacy engine in the worker, and so does the picture encode (a short-lived child of the worker: `encode_child.py`).
+Until the first picture job nothing had run that engine on this card, because the claimed route is the core's alone. Two things stopped it, and both are the
+host's, not the route's:
+
+- **The interpreter.** The engine's model handlers import `gradio` at module level (`models/ltx2/ltx2_handler.py` and its siblings), so a worker interpreter without it
+  dies on the first import of the LTX module with `No module named 'gradio'`. `backend/requirements.txt` does not list it; the CUDA cell's venv has it. The ROCm
+  venv carries the same pins as that one (`gradio` 6.31.0, `gradio_client` 2.7.2 and the packages they bring that were missing), installed `--no-deps` so that the
+  `huggingface_hub` 0.36.2 and `transformers` 4.56.2 the Gemma 4 encoder needs (NVIDIA_LINUX_CELL.md §6, Environment) are not touched.
+- **`HSA_OVERRIDE_GFX_VERSION=11.0.0`.** `engine_bridge._ROCM_ENV_DEFAULTS` set it for every worker on every host (the RX 7900 XTX box it was written on, gfx1100),
+  and the engine applied it again to the sanitised environment of the session, which had removed it on purpose (§2.6 removes it for the device tests too). On
+  gfx1201 it makes the runtime treat the card as gfx1100: `torch` named the RX 9070 XT `gfx1100`, and the code objects it loads are for the wrong ISA. A plain
+  process with the variable set failed its first kernel (`hipErrorLaunchFailure`, "unspecified launch failure"); the engine's picture encode did not fail, it
+  never came back: the child printed its banners and nothing else for 120 s and was killed (`HybridStagingRefused`), and the same encode run by hand under the
+  lease was still there after 300 s. gdb on it, twice 30 s apart: the main thread in `hipLaunchKernel` -> `hip::FatBinaryInfo::BuildProgram` ->
+  `hsa_executable_freeze` -> `BlitKernel::SubmitLinearCopyCommand` -> the signal wait, at the first `torch.ones` after the startup probe's random numbers, the
+  other threads idle. With the variable at the card's own `12.0.1` the same startup took 5 s; with the engine's default fixed, the first-frame encode (832x512) runs
+  in 8.8 s on the card: encoder load 5.0 s, stage-1 encode 2.3 s, stage-2 0.1 s.
+  The fix is in `engine_bridge.rocm_environment_defaults`: the default is applied when every AMD GPU the kernel driver lists (`/sys/class/kfd/kfd/topology/nodes/*/properties`,
+  `gfx_target_version`, read without torch and before ROCm starts) is gfx11, and where the host lists none (Windows, a host with no AMD GPU) it stays as it was; a value the
+  operator sets is never touched. `tools/ops/probe_gfx_override.py` (CPU, no torch): the topology reader on fixtures (CPU nodes, a missing folder, garbled lines), the decision
+  for gfx11, gfx12, gfx10, gfx9, none and mixed hosts, the defaults table never edited, child processes on fixture topologies and on this host's own, and 7 wrong
+  implementations (always, never, any instead of all, first GPU only, major 11 or above, the minor version, CPU nodes counted) each caught.
+  What it did not cover: the other defaults in that table (`WGP_HIP_FLASH`, `SAGE_ROCM`, `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`, the MIOpen switches) are the RDNA3 box's too and have
+  not been looked at for gfx1201; the picture encode runs the video VAE and needed none of them.
+
 ## 3. The first day on the card (2026-11-05)
 
 The owner released the card (msg-23 of the NVIDIA mailbox: the 5070 Ti lane was done, and the two cards are never used at once), nothing else had it open (519 MiB

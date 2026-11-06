@@ -1,0 +1,212 @@
+"""CPU probe (hygiene only, no GPU, no torch): the worker's start-up environment applies the RDNA3 default
+``HSA_OVERRIDE_GFX_VERSION=11.0.0`` only to a host whose AMD GPUs are gfx11.
+
+Why: on gfx1201 (RX 9070 XT, Linux) the override makes ROCm load gfx1100 code objects, the runtime's own copy kernels included, and the first
+kernel of a library module the process had not touched yet never came back. The first picture encode (the worker's encode child, 120 s and killed)
+sat in ``hipLaunchKernel`` -> ``hsa_executable_freeze`` -> the blit copy's signal wait (gdb, two dumps 30 s apart). The same encode with the
+override left out takes 8.8 s on the card (encoder load 5.0 s, encode 2.4 s).
+
+  A  ``amd_gpu_targets`` reads ``gfx_target_version`` from a KFD-style topology: the CPU nodes (0) are skipped, every GPU is listed, a missing
+     folder, a node without a properties file and a garbled value give nothing for that node.
+  B  ``gfx_override_applies``: gfx11 hosts (any number of them) yes; no AMD GPU listed (Windows, an NVIDIA host) yes, as it always was; gfx12,
+     gfx10, gfx9 and a mix of gfx11 with anything else no.
+  C  ``rocm_environment_defaults``: for a host that does not qualify it loses exactly the override and keeps every other default as it was; for a
+     host that does it is ``_ROCM_ENV_DEFAULTS`` itself; the table is never edited.
+  D  ``set_environment_defaults`` in a child process on a fixture topology: gfx12 gets no override, gfx11 and "no GPU listed" get 11.0.0, a value
+     the operator set is left alone either way; applying the defaults does not import torch.
+  E  this host's own topology (reported); where it lists a GPU that is not gfx11, a clean child gets no override.
+  F  the gateway side stays torch-free.
+  G  mutants: a probe that cannot fail proves nothing; each wrong implementation below must be caught by at least one check above.
+
+    python tools/ops/probe_gfx_override.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.engine import engine_bridge as eb              # noqa: E402
+
+assert "torch" not in sys.modules, "the gateway side must stay torch-free"
+
+VAR = "HSA_OVERRIDE_GFX_VERSION"
+GFX1100, GFX1101, GFX1102, GFX1151, GFX1201, GFX1030, GFX900 = 110000, 110001, 110002, 110501, 120001, 100300, 90000
+FIXTURES = ROOT / "Temp" / f"probe_gfx_override_{os.getpid()}"
+
+failures = 0
+_scope: list[str] = []
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    global failures
+    if _scope:                       # inside a mutant run: only collect what fails
+        if not ok:
+            _scope.append(label)
+        return
+    failures += 0 if ok else 1
+    print(f"[{'PASS' if ok else 'FAIL'}] {label}" + (f"  -- {detail}" if detail else ""))
+
+
+def skip(label: str, detail: str = "") -> None:
+    print(f"[SKIP] {label}" + (f"  -- {detail}" if detail else ""))
+
+
+def topology(name: str, nodes: list) -> Path:
+    """A fixture topology: ``nodes`` lists each node's properties text (None: a node folder without a properties file)."""
+    root = FIXTURES / name
+    root.mkdir(parents=True, exist_ok=True)
+    for index, text in enumerate(nodes):
+        node = root / str(index)
+        node.mkdir(exist_ok=True)
+        if text is not None:
+            (node / "properties").write_text(text, encoding="utf-8")
+    return root
+
+
+def props(target: int, name: str = "gpu") -> str:
+    return f"cpu_cores_count {0 if target else 8}\nsimd_count {0 if not target else 128}\nname {name}\ngfx_target_version {target}\nvendor_id {4098 if target else 0}\n"
+
+
+def run_checks(prefix: str = "") -> None:
+    """Checks A to C against whatever ``eb`` currently holds (the mutants replace parts of it)."""
+    p = (lambda text: prefix + text)
+    fixture_cpu_and_gpu = topology("cpu_gpu", [props(0, "cpu"), props(GFX1201, "Radeon RX 9070 XT")])
+    check(eb.amd_gpu_targets(fixture_cpu_and_gpu) == [GFX1201], p("A: a CPU node (0) is skipped and the GPU listed"),
+          str(eb.amd_gpu_targets(fixture_cpu_and_gpu)))
+    two = topology("two_gpus", [props(0, "cpu"), props(GFX1100), props(GFX1201)])
+    check(sorted(eb.amd_gpu_targets(two)) == [GFX1100, GFX1201], p("A: every GPU is listed"), str(eb.amd_gpu_targets(two)))
+    check(eb.amd_gpu_targets(FIXTURES / "does_not_exist") == [], p("A: a topology folder that is not there lists nothing"))
+    odd = topology("odd", [None, "gfx_target_version notanumber\n", "gfx_target_version\n", "name only\n", props(GFX1101)])
+    check(eb.amd_gpu_targets(odd) == [GFX1101], p("A: a node with no properties file or a garbled value lists nothing"), str(eb.amd_gpu_targets(odd)))
+
+    table = [("one RDNA3 card (gfx1100)", [GFX1100], True), ("RDNA3 siblings (gfx1101, gfx1102)", [GFX1101, GFX1102], True),
+             ("RDNA3.5 (gfx1151)", [GFX1151], True), ("no AMD GPU listed (Windows, an NVIDIA host)", [], True),
+             ("RDNA4 (gfx1201)", [GFX1201], False), ("RDNA2 (gfx1030)", [GFX1030], False), ("GCN5 (gfx900)", [GFX900], False),
+             ("gfx11 first, then gfx12", [GFX1100, GFX1201], False), ("gfx12 first, then gfx11", [GFX1201, GFX1100], False)]
+    for label, targets, want in table:
+        got = eb.gfx_override_applies(targets)
+        check(got is want, p(f"B: {label}: the override {'applies' if want else 'does not apply'}"), f"{targets} -> {got}")
+
+    before = json.dumps(eb._ROCM_ENV_DEFAULTS, sort_keys=True)
+    odd_host = eb.rocm_environment_defaults([GFX1201])
+    check(VAR not in odd_host, p("C: a gfx12 host's defaults carry no gfx override"), str(odd_host.get(VAR)))
+    kept = {k: v for k, v in eb._ROCM_ENV_DEFAULTS.items() if k != VAR}
+    check(odd_host == kept, p("C: ... and every other default exactly as it was"), f"{len(odd_host)} of {len(kept)}")
+    check(eb.rocm_environment_defaults([GFX1100]) == eb._ROCM_ENV_DEFAULTS, p("C: a gfx11 host's defaults are the table itself"))
+    check(eb.rocm_environment_defaults([]) == eb._ROCM_ENV_DEFAULTS, p("C: a host listing no AMD GPU gets the table itself"))
+    check(eb.rocm_environment_defaults([GFX1100, GFX1201]) == kept, p("C: a gfx11 + gfx12 host gets no override"))
+    check(json.dumps(eb._ROCM_ENV_DEFAULTS, sort_keys=True) == before and eb._ROCM_ENV_DEFAULTS.get(VAR) == "11.0.0",
+          p("C: the table is never edited (11.0.0 stays the default it documents)"))
+
+
+CHILD = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    f"sys.path.insert(0, {str(ROOT / 'backend')!r})\n"
+    "from app.engine import engine_bridge as eb\n"
+    "if len(sys.argv) > 1:\n"
+    "    eb._KFD_NODES = Path(sys.argv[1])\n"
+    "eb.set_environment_defaults()\n"
+    f"print(json.dumps({{'value': os.environ.get({VAR!r}), 'miopen': os.environ.get('MIOPEN_FIND_MODE'), 'torch': 'torch' in sys.modules}}))\n"
+)
+
+
+def child(topology_dir: Path | None, operator: str | None = None) -> dict:
+    env = dict(os.environ)
+    env.pop(VAR, None)
+    if operator is not None:
+        env[VAR] = operator
+    argv = [sys.executable, "-c", CHILD] + ([str(topology_dir)] if topology_dir is not None else [])
+    out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120)
+    return json.loads(out.stdout.strip().splitlines()[-1]) if out.returncode == 0 and out.stdout.strip() else {"error": out.stderr[-300:]}
+
+
+def child_checks() -> None:
+    gfx12 = topology("child_gfx12", [props(0, "cpu"), props(GFX1201)])
+    gfx11 = topology("child_gfx11", [props(0, "cpu"), props(GFX1100)])
+    empty = topology("child_none", [props(0, "cpu")])
+    clean12, clean11, clean_none = child(gfx12), child(gfx11), child(empty)
+    check(clean12.get("value") is None, "D: a clean environment on a gfx12 host gets no override", str(clean12))
+    check(clean12.get("miopen") == "FAST", "D: ... and still gets the other defaults", str(clean12))
+    check(clean11.get("value") == "11.0.0", "D: a clean environment on a gfx11 host gets 11.0.0, as before", str(clean11))
+    check(clean_none.get("value") == "11.0.0", "D: a host listing no AMD GPU keeps the default, as before", str(clean_none))
+    check(child(gfx12, "10.3.0").get("value") == "10.3.0", "D: a value the operator set is left alone on a gfx12 host")
+    check(child(gfx11, "10.3.0").get("value") == "10.3.0", "D: ... and on a gfx11 host")
+    check(not any(c.get("torch", True) for c in (clean12, clean11, clean_none)), "D: applying the defaults does not import torch")
+
+
+try:
+    FIXTURES.mkdir(parents=True, exist_ok=True)
+    run_checks()
+    child_checks()
+
+    # -- E ------------------------------------------------------------------------------------------------------
+    host = eb.amd_gpu_targets()
+    print(f"[INFO] this host's topology lists: {host or 'no AMD GPU'}")
+    if not host:
+        skip("E: this host lists no AMD GPU (no /sys/class/kfd here)")
+    elif eb.gfx_override_applies(host):
+        skip("E: this host's GPUs are all gfx11; the override applies here, as it always did")
+        check(child(None).get("value") == "11.0.0", "E: a clean child on this host gets 11.0.0")
+    else:
+        got = child(None)
+        check(got.get("value") is None, f"E: a clean child on this host ({host}) gets no override", str(got))
+
+    # -- F ------------------------------------------------------------------------------------------------------
+    check("torch" not in sys.modules, "F: the gateway side stays torch-free")
+
+    # -- G: mutants -----------------------------------------------------------------------------------------------
+    real_applies, real_targets = eb.gfx_override_applies, eb.amd_gpu_targets
+
+    def targets_with_cpu(nodes=None):
+        found = []
+        try:
+            entries = sorted((eb._KFD_NODES if nodes is None else nodes).iterdir())
+        except OSError:
+            return found
+        for entry in entries:
+            try:
+                text = (entry / "properties").read_text()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                key, _, value = line.partition(" ")
+                if key == "gfx_target_version" and value.strip().isdigit():
+                    found.append(int(value))
+                    break
+        return found
+
+    mutants = {
+        "always applies": (lambda targets=None: True, None),
+        "never applies": (lambda targets=None: False, None),
+        "applies when any GPU is gfx11 (any, not all)": (lambda targets=None: any(t // 10000 == 11 for t in (real_targets() if targets is None else targets)), None),
+        "judges only the first GPU": (lambda targets=None: all(t // 10000 == 11 for t in (real_targets() if targets is None else targets)[:1]), None),
+        "treats every major from 11 up as RDNA3": (lambda targets=None: all(t // 10000 >= 11 for t in (real_targets() if targets is None else targets)), None),
+        "judges by the minor version, not the major": (lambda targets=None: all(t // 100 % 100 == 0 for t in (real_targets() if targets is None else targets)), None),
+        "counts the CPU nodes (0) as GPUs": (None, targets_with_cpu),
+    }
+    for name, (applies, targets_fn) in mutants.items():
+        if applies is not None:
+            eb.gfx_override_applies = applies
+        if targets_fn is not None:
+            eb.amd_gpu_targets = targets_fn
+        _scope.append("scope")
+        try:
+            run_checks()
+        finally:
+            caught = [label for label in _scope[1:]]
+            _scope.clear()
+            eb.gfx_override_applies, eb.amd_gpu_targets = real_applies, real_targets
+        check(bool(caught), f"G: mutant '{name}' is caught", f"{len(caught)} check(s) fail: {caught[0] if caught else 'NONE'}")
+finally:
+    shutil.rmtree(FIXTURES, ignore_errors=True)
+
+print(f"\n{'ALL PASS' if not failures else str(failures) + ' FAILED'}")
+sys.exit(1 if failures else 0)
