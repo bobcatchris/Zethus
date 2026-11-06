@@ -164,9 +164,9 @@ def collapse(order: tuple[str, ...]) -> list[str]:
 check(collapse(routing.ROUTE_INPUT_ORDER["two_stage"]) == two_order and collapse(routing.ROUTE_INPUT_ORDER["h3_staged"]) == h3_order,
       "B: the gateway names the first refused input in the order each core validator checks them",
       f"two-stage {two_order}; H3 {h3_order}")
-check(all(order[-1] == "teacache" and set(order[:-1]).isdisjoint(routing.GATEWAY_ONLY_INPUTS)
+check(all(tuple(order[-2:]) == ("teacache", "step_cache") and set(order[:-2]).isdisjoint(routing.GATEWAY_ONLY_INPUTS)
           for order in routing.ROUTE_INPUT_ORDER.values()),
-      "B: the gateway-only input (teacache) is checked last on both routes, after every input the core checks")
+      "B: the gateway-only inputs (teacache, then step_cache, Z-642) are checked last on both routes, after every input the core checks")
 for fragment, region, where in [
     ("conditioning inputs (images, guides, mask) are not defined by this route", two, "two-stage"),
     ("conditioning inputs (images, guides, mask, LoRAs) are not defined by this route", two, "two-stage"),

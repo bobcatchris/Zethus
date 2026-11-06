@@ -769,6 +769,9 @@ class GenerateRequest(BaseModel):
                                              description="None = the H3 profile default (1.3); a real value is the override")
     denoising_strength: float = Field(1.0, ge=0.0, le=1.0)
     teacache: bool = False
+    # M458 Z-642: the Skip Steps cache the Studio offers on 10Eros (Off or First Block; Spectrum is not built on this path).
+    step_cache: Literal["none", "first_block"] = "none"
+    step_cache_strength: float | None = Field(None, description="first_block threshold: 0.06, 0.08, 0.10, 0.12 or 0.14; None = 0.08")
     scratch_mb: int = Field(512, ge=0, le=8192)   # step-0 scratchpad size, MB (0 = engine default)
     # Z-224: bounds at the door, same class as Z-194. frames: the longest family envelope
     # is LTX's 30 s (721 frames at 24 fps) - 2048 is the core's own max_steps ceiling and
@@ -1699,6 +1702,29 @@ def check_denoise(req: GenerateRequest, entry: dict) -> None:
         "frame for it to act on); attach a picture or leave denoise at 1.0"))
 
 
+# M458 Z-642 (Argon msg-459 ruling 1): the Skip Steps first-block cache is offered on 10Eros only. A family with no first-block
+# path refuses it (422), never a toggle that does nothing. Spectrum is not built on this path, so it is not offered.
+STEP_CACHE_FIRST_BLOCK_FAMILIES = frozenset({"h3_eros"})
+STEP_CACHE_STRENGTHS = (0.06, 0.08, 0.10, 0.12, 0.14)
+
+
+def check_step_cache(req: GenerateRequest, entry: dict) -> None:
+    """M458 Z-642: refuse a step cache the family cannot run, or a strength off the list (422, before a job exists)."""
+    family = (entry or {}).get("engine_family")
+    if req.step_cache == "none":
+        if req.step_cache_strength is not None:
+            raise HTTPException(status_code=422, detail="a step cache strength needs step_cache first_block")
+        return
+    if family not in STEP_CACHE_FIRST_BLOCK_FAMILIES:
+        able = sorted(STEP_CACHE_FIRST_BLOCK_FAMILIES)
+        raise HTTPException(status_code=422, detail=(
+            f"{req.model_id} has no first-block step cache; pick one of: {', '.join(able)}"))
+    if req.step_cache_strength is not None and round(req.step_cache_strength, 2) not in STEP_CACHE_STRENGTHS:
+        raise HTTPException(status_code=422, detail=(
+            f"first_block strength {req.step_cache_strength:g} is not one of "
+            + ", ".join(f"{s:g}" for s in STEP_CACHE_STRENGTHS)))
+
+
 async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
     """Z-412 (a): a worker that holds committed VRAM does not start a job the core will run.
 
@@ -1747,6 +1773,7 @@ async def generate(req: GenerateRequest):
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
     check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
+    check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
     _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
@@ -1768,7 +1795,8 @@ async def generate(req: GenerateRequest):
                "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
                "denoising_strength": req.denoising_strength,
                "attention_sparsity": req.attention_sparsity,
-               "teacache": req.teacache, "scratch_mb": req.scratch_mb,
+               "teacache": req.teacache, "step_cache": req.step_cache,
+               "step_cache_strength": req.step_cache_strength, "scratch_mb": req.scratch_mb,
                "frames": req.frames, "format": req.format,
                "image_b64": req.image_b64, "image_path": req.image_path,
                "mask_png": req.mask_png, "base_image_url": req.base_image_url,

@@ -716,7 +716,10 @@ def family_catalog() -> list[dict]:
              # (ltx25_distilled, ltx25_uncensored, h3_fl2va, h3_fasth3_omni) on the commit
              # where the core implements a step cache; until then "native" here would
              # promise what no route applies.
-             "features": {"step_cache": "none"}}
+             # Z-642: the legacy H3 path builds the first-block cache for 10Eros (h3_eros) and nothing else
+             # (_apply_step_cache sets transformer.cache from the job), so that family publishes first_block; the
+             # others stay none. Spectrum is not built on this path, so it is not published.
+             "features": {"step_cache": "first_block" if key == "h3_eros" else "none"}}
             for key, spec in FAMILY_SPECS.items()
             for gen in [spec.get("gen_defaults") or {}]]
 
@@ -2072,6 +2075,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             # ran, so a receipt proves the schedule rather than the pipeline's 1.0 fallback.
             attention_sparsity_val = job.get("attention_sparsity")
             attention_sparsity_val = float(attention_sparsity_val) if attention_sparsity_val is not None else 1.3
+            _apply_step_cache(pipeline, job, steps)     # M458 Z-642: the Skip Steps first-block cache, or none
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
@@ -2463,6 +2467,15 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     """
     from .ipc import route_for as _route_for
     return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape, inputs=inputs)
+
+
+def _apply_step_cache(pipeline, job: dict, steps: int) -> None:
+    """M458 Z-642: set the first-block cache the job asks for as the H3 transformer's ``cache``, the object the pipeline
+    reads (pipeline.py: ``self.transformer.cache``). Set on every H3 job, to None when the job asks for none, so a job
+    never runs with the previous job's cache."""
+    from models.minimax_h3.step_cache import build_step_cache
+    strength = job.get("step_cache_strength")
+    pipeline.transformer.cache = build_step_cache(job.get("step_cache"), steps, None if strength is None else float(strength))
 
 
 def _job_inputs(job: dict) -> dict | None:

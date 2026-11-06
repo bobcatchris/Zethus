@@ -85,17 +85,20 @@ INPUT_LABELS = {
     "camera_motion": "a camera move",
     "format": "an export format",
     "teacache": "a step cache (teacache)",
+    "step_cache": "a first-block step cache (step_cache)",
 }
 # The first-refused order per route kind is the order the core checks them in. ``teacache`` is gateway-only
 # (GATEWAY_ONLY_INPUTS): the core decodes it into the job spec (ipc_messages.cpp) and no validator or pipeline reads it,
 # so it is named last, after every input the core does check, and its reason says the core would drop it, not refuse it.
 ROUTE_INPUT_ORDER = {
     "two_stage": ("cfg", "denoising_strength", "image_start", "image_end", "mask", "base_image", "guide_frames", "loras",
-                  "camera_motion", "format", "teacache"),
+                  "camera_motion", "format", "teacache", "step_cache"),
     "h3_staged": ("mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format",
-                  "teacache"),
+                  "teacache", "step_cache"),
 }
-GATEWAY_ONLY_INPUTS = frozenset({"teacache"})
+# M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
+# so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
+GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache"})
 # H3 conditions on the first and last frame through the latents the gateway stages after the route is decided
 # (hybrid_prestage), so those two inputs are the route's own and it never refuses them.
 _CONDITIONING = ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras")
@@ -127,6 +130,7 @@ def job_inputs(job: dict | None) -> dict | None:
         "camera_motion": str(job.get("camera_motion") or ""),
         "format": str(job.get("format") or "h264"),
         "teacache": bool(job.get("teacache")),
+        "step_cache": str(job.get("step_cache") or "none"),
     }
 
 
@@ -171,6 +175,9 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
         elif name == "teacache":
             if value:
                 return name, INPUT_LABELS[name], "the native core decodes teacache into its job spec and no path reads it"
+        elif name == "step_cache":
+            if value not in (None, "", "none"):
+                return name, INPUT_LABELS[name], "the native core has no step cache field, so it would drop the first-block cache"
     return None
 
 
