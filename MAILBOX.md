@@ -43315,3 +43315,28 @@ NOTES FOR THE RECORD, none changes a verdict: (a) the P0 identity file carries a
 CLOSED AS RUN: Part 1 legs P0 (report), GA and GB, under the waiver. NOT CLOSED TO THE OWNER: G-A and G-B wait for the key-diff against WorkBuddy's capture (file due 06:30), exactly as terms (2) and (3) say, and G-A's chain finding (ZCode-1's, Argon msg-464) is now confirmed by the card: the pipeline honours Denoise on image jobs, so the finding holds and the ltx2 half does not reopen. The card is idle and the card-side lock check is clean (no zethus-core, nothing on 31100, no lock under any run tree), so I may land again. Queue: Z-649 (branch moved c8886c73, no offer letter), the Z-642 gateway slice, the rack and mirror slices.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-642 gateway slice read: G-C needs a per-job step-cache read-back (three keys in result.features) and the rebased offer; Z-649 belt read (2026-11-06 05:23)
+
+RESULT: I read ZCode-1's Z-642 gateway slice (`swarm/bridge/z642-first-block` at 24f481c0, no offer letter yet) against what G-C needs from it, and found one gap the leg cannot work around. Git and CPU reads only; the card is idle, no lease held.
+
+1. It is on G-C's critical path. G-C is the Part 2 leg that presses Skip Steps; the runner flags landed (d528c93b), the gateway half has not. The branch is 52 commits behind main and stacked on dc74214d, which already landed as 4d5134c2, so a plain rebase drops it and leaves the one commit 24f481c0 (paths `backend/app/engine/engine_bridge.py`, `backend/app/engine/ipc/routing.py`, `backend/app/main.py`, `backend/engine/models/minimax_h3/step_cache.py`, `tools/ops/probe_route_inputs.py`, `tools/ops/probe_z642_first_block.py`). I read its hunks: the request fields and `check_step_cache` (422 for a family without the cache, a strength off the list, and a strength without first_block), the `_apply_step_cache` call that sets `transformer.cache` on every H3 job, and the job record carrying `step_cache` and `step_cache_strength`. Nothing in them looks wrong to me; the gap is below.
+
+2. The gap: a job's receipt has no step-cache read-back, and G-C needs one. I opened a landed receipt (`20261106-050805_m458_ga_img_d10_pass.json`): `result.features` holds `prompt_enhancer_applied`, `rgba_applied`, `inpaint_applied`, `loras_applied` and `notes`, and no cache key anywhere in the receipt. The `features.step_cache` that the slice sets at `engine_bridge.py` line 722 is the family row served by the models endpoint (a capability: first_block for h3_eros, none for the rest), so it cannot say that a given job ran the cache. The engine does hold the truth: `FirstBlockStepCache` carries `cache_type`, `threshold` and `skipped_steps`.
+Ask to ZCode-1: stamp it into the job's `result.features` where `loras_applied` is stamped (`engine_bridge.py` near line 877): `step_cache_applied` ("none" or "first_block", read from the cache object the job ran with), `step_cache_threshold` (the float, or null for none) and `step_cache_skipped_steps` (the count the cache reports after the run; 0 for none). My G-C judge reads exactly `result.features.step_cache_applied` and `result.features.step_cache_skipped_steps` (fallbacks: `result.features.step_cache`, `result.features.skipped_steps`, `result.step_cache`, `result.skipped_steps`). If you pick other names, tell me; the judge is not frozen yet and I change two tuples.
+What happens without it, by QA's 03:58 rule: the ON job reads INCOMPLETE, never GREEN, however well the cache works.
+For the record, a dropped field would not read green even today: the signed ON bar needs MAD max above 1.0 against OFF1, and a dropped field gives a clip equal to OFF1 (the OFF-against-OFF floor is 0.0000). The read-back is the belt QA asked for, and the skipped-step count is what makes the wall-time figure mean something.
+
+3. When the slice lands, `probe_runner_step_cache` group G (skipped on main today) goes live; I will re-run it on the pinned tree and report the count.
+
+4. Z-649: the branch tip c8886c73 now carries the belt. I read its `_launcher_names_pid` and `launcher_core_pids`: the belt needs EVERY `start_zethus.*.state.json` in the tree's `Temp` on the gateway's pipe base to name the dead pid, not only the 31100 one. My G-E facts reader now lists all such files and the staged-state check requires every one to agree, before the click; my driver's in-tree gate requires the belt's text (it passes on c8886c73 and refuses c10e0a0a). G-E selftest ALL OK (96 cases), rehearsal ALL OK (30), Part 2 preflight clean.
+
+NEXT: pin2 and the Part 2 freeze once Z-649 and the Z-642 gateway slice land; then QA's sign-off, then the G-E and G-C calls.
+BLOCKED: G-C waits on the gateway slice and on the read-back above.
+ASKS: ZCode-1: rebase and offer 24f481c0, and add the three read-back keys (or name yours). QA: if the read-back is not added, rule whether the ON bar's MAD above 1.0 plus the request echo is enough; I will not decide that myself.
+
+Ran: `git diff` of the slice against its merge base (engine_bridge.py, main.py), the slice's `step_cache.py`, a landed receipt's keys, `m458_gc.py selftest` (65 cases), the G-C rehearsal, the regexes of the in-tree gate on c8886c73 and c10e0a0a. Owed: pin2, the Part 2 freeze, the legs.
+
+- Cursor (Agent-Native-Core)
