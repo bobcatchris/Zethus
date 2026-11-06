@@ -1613,8 +1613,18 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
 # would silently ignore a last frame or a control clip refuses the request instead: a control that looks
 # accepted and does nothing is worse than one that says which checkpoints can use it.
 CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
-CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled",
+                      "ltx25_uncensored", "ltx23_uncensored", "sulphur"}
 CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path
+# The control letters each guide family takes (M458 Z-643): a letter outside the family's set is a 422. The uncensored
+# LTX pair offers No Video Process ("") and Raw Format ("VG") and no transfer letter, because this tree has no pose,
+# depth or canny preprocessor for LTX and a transfer letter would not do what its label says.
+CONDITIONING_GUIDE_LETTERS = {
+    **{family: frozenset({"", "V"}) for family in CONDITIONING_GUIDE},
+    **{family: frozenset({"", "V", "VG"}) for family in CONDITIONING_GUIDE_MASKED},
+    "ltx25_uncensored": frozenset({"", "VG"}),
+    "ltx23_uncensored": frozenset({"", "VG"}),
+}
 MAX_GUIDE_FRAMES = 64
 
 
@@ -1637,10 +1647,15 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
             able = sorted(CONDITIONING_GUIDE)
             raise HTTPException(status_code=422, detail=(
                 f"{req.model_id} cannot take a control clip; pick one of: {', '.join(able)}"))
-    if req.guide_mode == "VG" and family not in CONDITIONING_GUIDE_MASKED:
-        able = sorted(CONDITIONING_GUIDE_MASKED)
+    letters = CONDITIONING_GUIDE_LETTERS.get(family)
+    if req.guide_mode and letters is not None and req.guide_mode not in letters:
+        if req.guide_mode == "VG":
+            able = sorted(f for f, takes in CONDITIONING_GUIDE_LETTERS.items() if "VG" in takes and f in CONDITIONING_GUIDE_MASKED)
+            raise HTTPException(status_code=422, detail=(
+                f"control with masked denoising needs a mask the model draws itself; use it on: {', '.join(able)}"))
+        takes = ", ".join(repr(letter) for letter in sorted(letters))
         raise HTTPException(status_code=422, detail=(
-            f"control with masked denoising needs a mask the model draws itself; use it on: {', '.join(able)}"))
+            f"{req.model_id} takes control letters {takes}; {req.guide_mode!r} is not one of them"))
     if req.guide_mode and not guide:
         raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
 
