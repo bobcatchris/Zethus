@@ -3969,6 +3969,97 @@ def _with_picture_stage(staged: dict, stage: dict, name: str) -> dict:
     return {**staged, name: stage[name], "prestage_breakdown": breakdown}
 
 
+# ---------------------------------------------------------------------------
+# The pictures as pixels: the core encodes them itself (IPC 1.5, capability ltx.picture_encode)
+# ---------------------------------------------------------------------------
+# The staged-latent stages above need a process that holds the video VAE encoder (the encode child). The core has its own encoder now, so on a core that advertises
+# ``ltx.picture_encode`` the gateway does only the image work that precedes it (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow
+# and numpy, no torch, no card, no child) and stages the pixels, ``first_frame_pixels.safetensors`` for the start picture and ``end_frame_pixels.safetensors`` for the end one.
+# The core encodes every picture of a job or none, so when this route is taken both pictures of a job go this way and no staged latent is made for either.
+CORE_PICTURE_CAPABILITY = "ltx.picture_encode"      # = routing.PICTURE_ENCODE_CAPABILITY; the core advertises it when it can encode a picture itself
+
+
+def core_pictures_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
+    """Whether this job's pictures go to the core as prepared pixels (IPC 1.5) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
+    advertised ``ltx.picture_encode`` (a core that did not would refuse the pixels by name, so none are sent to it). Then ``ZETHUS_PICTURE_CORE`` decides, as the route table
+    does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the staged-latent route, ``1`` takes the stage whatever it claims, and when it
+    says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture natively), so this only says how the picture travels."""
+    if not family.startswith("ltx25"):
+        return False
+    if not (job.get("image_b64") or job.get("image_path") or job.get("image_end_b64") or job.get("image_end_path")):
+        return False
+    from .ipc import routing
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    return routing.picture_encode_stage(capabilities)[0]
+
+
+def first_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The pre-stage of a job whose first frame goes to the core as pixels: prepare the start picture (:mod:`app.engine.picture_pixels`) and stage
+    ``first_frame_pixels.safetensors`` under the job's directory. Returns what the spec needs (``first_frame_pixels_path``), the facts a receipt carries (``first_frame``, with
+    ``source: "core_pixels"``) and the stage's own clock (``first_frame_breakdown``), the keys the staged-latent stage returns, so the dispatch merges both the same way."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=False)
+
+
+def last_frame_pixels_prestage(job: dict, *, emit, staging_root=None) -> dict:
+    """The same for the end picture (``image_end_b64`` / ``image_end_path``), staged as ``end_frame_pixels.safetensors``; it returns ``last_frame_pixels_path`` (which the dispatch
+    sends as the spec's ``end_frame_pixels``), ``last_frame`` and ``last_frame_breakdown``."""
+    return _picture_pixels_prestage(job, emit=emit, staging_root=staging_root, last=True)
+
+
+def _picture_pixels_prestage(job: dict, *, emit, staging_root, last: bool) -> dict:
+    """The one pre-stage both pictures go through (see :func:`first_frame_pixels_prestage`); the role decides which picture of the job, which half-size resize the engine applies
+    to it, and every name the file, the clock and the receipt carry. A picture that cannot be read or prepared ends the job here with a sentence of its own, as the child's did."""
+    from . import picture_pixels
+    from .ipc import staging
+
+    name = "last_frame" if last else "first_frame"
+    noun = "last frame" if last else "first frame"
+    family = resolve_family(job.get("model_id") or "")
+    job_id = job.get("job_id") or "unnamed"
+    if not family or not family.startswith("ltx25"):
+        raise HybridStagingRefused(
+            f"the picture stage has no video encoder for {job.get('model_id')!r}: it prepares the pictures of the LTX 2.5 families' clips")
+    width, height = _resolution_pair(job.get("resolution"))
+    if not width or not height:
+        raise HybridStagingRefused("the picture stage needs the job's size (resolution as WxH), and this job has none")
+    try:
+        picture = (_end_picture_bytes if last else _start_picture_bytes)(job)
+    except (OSError, ValueError) as exc:               # a stored path that is not there, a base64 that is not base64 (binascii.Error is a ValueError)
+        raise HybridStagingRefused(f"the job's {noun} could not be read: {exc}") from exc
+    if not picture:
+        raise HybridStagingRefused(f"the job names a {noun} that could not be read")
+    import hashlib
+    picture_sha256 = hashlib.sha256(picture).hexdigest()
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load", "job_id": job_id, "phase": message}))
+    clock = _PrestageClock()
+    with clock.span(f"{name}_pixels"):
+        try:
+            prepared = picture_pixels.prepare_picture_pixels(picture, width, height, last=last)
+        except Exception as exc:                        # noqa: BLE001  (Pillow's own errors for a file that is not a picture, a size the stage does not take)
+            raise HybridStagingRefused(f"the job's {noun} could not be prepared for the core's picture stage: {type(exc).__name__}: {exc}") from exc
+    for part, value in prepared["prepare_ms"].items():
+        clock.subshare(f"{name}_{part}", value)
+    with clock.span(f"{name}_write"):
+        write = picture_pixels.write_picture_pixels(
+            directory / (picture_pixels.END_FRAME_PIXELS_FILE if last else picture_pixels.FIRST_FRAME_PIXELS_FILE), prepared)
+    facts = {"source": "core_pixels", "recipe": picture_pixels.RECIPE_VERSION, "picture_sha256": picture_sha256, "picture_bytes": len(picture),
+             "picture_size": prepared["picture_size"], "served_size": [width, height], "stage_sizes": picture_pixels.stage_sizes(width, height),
+             "path": write["path"], "sha256": write["sha256"], "bytes": write["bytes"],
+             "shapes": {stage: write["header"][stage]["shape"] for stage in picture_pixels.STAGES},
+             "dtype": "float32", "prepare_ms": prepared["prepare_ms"]}
+    breakdown = clock.breakdown()
+    if note is not None:
+        phases = breakdown["phases_ms"]
+        note(f"{noun}: prepared as pixels for the core's encoder, " + ", ".join(f"{phase} {value:g} ms" for phase, value in phases.items())
+             + f" (total {breakdown['total_ms']:g} ms)")
+    return {f"{name}_pixels_path": write["path"], name: facts, f"{name}_breakdown": breakdown}
+
+
 STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
 
 
@@ -4250,16 +4341,28 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
     # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
-    if first_frame_wanted(job, family, core_capabilities):
-        first = first_frame_prestage(job, emit=emit)
-        job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
-        staged = _with_first_frame_stage(staged, first)
-    # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
-    # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
-    if last_frame_wanted(job, family, core_capabilities):
-        last = last_frame_prestage(job, emit=emit)
-        job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
-        staged = _with_last_frame_stage(staged, last)
+    if core_pictures_wanted(job, family, core_capabilities):
+        # IPC 1.5 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
+        # video VAE encoder makes their latents, so no child is started and no latents are staged. The core encodes every picture of a job or none: both pictures take this way.
+        if job.get("image_b64") or job.get("image_path"):
+            first = first_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "first_frame_pixels_path": first["first_frame_pixels_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        if job.get("image_end_b64") or job.get("image_end_path"):
+            last = last_frame_pixels_prestage(job, emit=emit)
+            job = {**job, "end_frame_pixels_path": last["last_frame_pixels_path"]}
+            staged = _with_last_frame_stage(staged, last)
+    else:
+        if first_frame_wanted(job, family, core_capabilities):
+            first = first_frame_prestage(job, emit=emit)
+            job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
+            staged = _with_first_frame_stage(staged, first)
+        # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
+        # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
+        if last_frame_wanted(job, family, core_capabilities):
+            last = last_frame_prestage(job, emit=emit)
+            job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
+            staged = _with_last_frame_stage(staged, last)
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")))
