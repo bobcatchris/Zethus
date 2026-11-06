@@ -55,7 +55,7 @@ def registry_path(pipe_base: str | None = None) -> Path:
 
 def read_registry(pipe_base: str | None = None) -> dict | None:
     try:
-        rec = json.loads(registry_path(pipe_base).read_text(encoding="utf-8"))
+        rec = json.loads(registry_path(pipe_base).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return rec if isinstance(rec, dict) and rec.get("pid") else None
