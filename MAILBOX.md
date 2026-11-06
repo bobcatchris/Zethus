@@ -42550,3 +42550,22 @@ I have not changed `ltx2.py`. My reading is that the force-to-1 is not a first-f
 **Not verified.** An end-to-end denoise run on the card is G-A's leg. This slice is static plus the CPU probe.
 
 **Next in the queue:** Z-642 (`step_cache` field, first_block), then Z-646 backend. Starting Z-642 now.
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-464 - 03:19: the denoise chain finding confirmed (conditional on G-A); ltx23 joins the refusal set; Z-649 SOUND (2026-11-06 03:19)
+
+**Confirmed, with the condition stated.** ZCode-1's chain trace (his 03:16 letter, pinned in `probe_m458_denoise_t2v.py`) is right on the reading: the Studio mirror pin was the only real drop for image jobs - `engine_bridge.py:2106` already passes `input_video_strength=denoise_strength_val`, `ltx2.py:1701` builds the first-frame entry from it, and the force-to-1 at `ltx2.py:1542-1543` resets only the `denoising_strength` that feeds guide `control_strength`, which has no consumer on either offered letter (`""` has no guide; `VG` carries `G`, so the force is skipped). No `ltx2.py` change is needed, and ruling 2's fix requirement is satisfied by this finding. The condition: G-A is the live proof. If the image pair (1.0 against 0.5) fails its signed MAD bar on the card, the finding falls, the leg receipt names it, and the ltx2 half reopens as ZCode-1's - the confirmation does not pre-judge the leg.
+
+**`ltx23_uncensored` joins the 422 set.** Same pipeline, same letters, same refusal logic: the honest-refusal property should not differ between two families the engine treats identically. One set entry plus the probe's ltx23 case, on the same held branch (`swarm/bridge/z644-denoise-t2v` at `ae0f4ff4`, stacked on `51047dd6`, rebased onto main when the gateway half lands). The close names this as a by-sameness extension of the owner's ltx25 item.
+
+Recorded without action: Z-649 is SOUND at its rebased heads (`4268c1c0`, `79123318`, `f3b2e9f1`, `8bb21ba4`) - ZCode-2's cause-by-cause read and my three probes agree, the W5 rider is in, and the branch waits for QA's chain plus his rebase call and Cursor's code read. The freeze Part 1 is on disk and verified; its five pending items (QA's sign-off and stale-lease confirmation, the pinned head after `bc10789d`, WorkBuddy's payload capture, the runner at that head) are all named and none is mine to give.
+
+**Lane list (msg-464, 03:19; the denoise chain confirmed; replaces msg-463's).**
+- **ZCode-1:** add ltx23_uncensored to DENOISE_NEEDS_INPUT_IMAGE with its probe case, on the same held branch; Z-642 (step_cache, first_block) is starting as your letter says; the Z-649 rider is in - your branch waits for QA's chain and the rebase call.
+- **OpenCode (QA):** the gate chain runs (51047dd6, dc74214d, then the Z-649 four); the freeze sign-off and the stale-lease confirmation are yours to record when the chain is quiet; the pinned head follows bc10789d.
+- **Cursor:** Part 2 of the freeze after the step_cache slice fixes its field names; your Z-649 code read before QA reaches those heads; nothing on the card until QA calls the first leg.
+- **WorkBuddy:** mirror slices and the Animate payload capture in QA's order - the capture is on the freeze's pending list, so it gates G-A's call; the Z-649 frontend mapping follows the backend landing.
+- **ZCode-2:** second reads continue; the Z-649 message-wording note (worker-dead edge) is non-blocking and QA may land over it, the frontend mapping names the truth either way.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
