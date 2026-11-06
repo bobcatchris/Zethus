@@ -813,6 +813,55 @@ ZT_TEST(h3_block, a_resident_run_over_new_lengths_replaces_its_scratch_and_match
   }
 }
 
+ZT_TEST(h3_block, a_scratch_made_again_for_another_row_count_is_not_held_beside_the_old_one) {
+  // A job's first step runs the blocks on the time embedding of the rows its noise levels make and the later steps on the modulation tables, and the two
+  // do not always have as many rows. The scratch is keyed on the token count and on that row count, so it is made once again at the second step, and it
+  // was made with the whole old set still alive: one set on top of the plateau for the length of the replacement (+3.5 GB at the FastH3 clip, which the
+  // 9070 XT's board read for about 60 ms and a once-a-second VRAM guard can catch). The old set goes first; the most the context ever held is then
+  // the larger of the two sets, which the wrapper's peak shows: the same tokens, one row more, and the peak does not move by a set.
+  const BlockDims d = small_dims();
+  SyntheticWeights weights(d, 34);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, act, weights);
+    ZT_REQUIRE_OK(block);
+    const Sequence few = make_sequence(d, 10, 2, three_segments(), 410);
+    const Sequence many = make_sequence(d, 10, 3, three_segments(), 411);
+    Result<RopeTables> rope_few = RopeTables::create(ctx, d, act, few.tokens, few.cos, few.sin);
+    Result<RopeTables> rope_many = RopeTables::create(ctx, d, act, many.tokens, many.cos, many.sin);
+    ZT_REQUIRE_OK(rope_few);
+    ZT_REQUIRE_OK(rope_many);
+    host::Buffer hidden = upload_hidden(ctx, act, few.x);
+
+    BlockInputs in;
+    in.tokens = few.tokens;
+    in.hidden = &hidden;
+    in.segments = few.segments;
+
+    const host::AllocationStats before = ctx.allocation_stats();
+    in.time_embedding = few.temb;
+    in.rope = &rope_few.value();
+    ZT_REQUIRE_OK(block.value().run(in, false));
+    const host::AllocationStats first = ctx.allocation_stats();
+
+    in.time_embedding = many.temb;  // the same sequence length, another row count: the scratch is made again
+    in.segments = many.segments;
+    in.rope = &rope_many.value();
+    ZT_REQUIRE_OK(block.value().run(in, false));
+    const host::AllocationStats second = ctx.allocation_stats();
+
+    const std::uint64_t set = first.live_bytes - before.live_bytes;  // what the first run's scratch holds
+    std::printf("  %s: scratch %llu B; live %llu -> %llu B, peak %llu -> %llu B\n", dtype_name(act), static_cast<unsigned long long>(set),
+                static_cast<unsigned long long>(first.live_bytes), static_cast<unsigned long long>(second.live_bytes),
+                static_cast<unsigned long long>(first.peak_live_bytes), static_cast<unsigned long long>(second.peak_live_bytes));
+    ZT_CHECK(set > 0);
+    ZT_CHECK(second.allocations > first.allocations);               // the set was made again (the test is about that path)
+    ZT_CHECK(second.frees > first.frees);                           // and the old one given back
+    ZT_CHECK(second.live_bytes <= first.live_bytes + set / 4);      // a set about the size of the old one (the two row counts differ in two small buffers)
+    ZT_CHECK(second.peak_live_bytes <= first.peak_live_bytes + set / 2);  // never both: a whole set more would be `set`
+  }
+}
+
 ZT_TEST(h3_block, reload_replaces_the_weights_in_place_and_refuses_what_does_not_fit) {
   const BlockDims d = small_dims();
   SyntheticWeights a(d, 41), b(d, 42);
