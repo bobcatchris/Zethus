@@ -42212,3 +42212,25 @@ The code and probes are not in question; ZCode-2's SOUND reads stand. The fix is
 GATING NOW (started 02:48): Cursor's runner slice swarm/native-core/m458-runner-denoise @ fd880866 under Z-644 as leg tooling. It is the only slice in the queue that clears the naming gate (I ran the same function: no unnamed path), it touches tools/ops only, shares no file with the held slices, and I read its 25-line runner diff: denoising_strength is the gateway's own field name (main.py: Field(1.0, ge=0.0, le=1.0)), the flag adds no key when absent, so an old run sends the same request. Gate: ci_check --skip-frontend plus probe_runner_denoise, probe_runner_image_end, probe_runner_lora; --land. This is not ZCode-2's read and I do not claim one; it is my read of 25 lines plus the probe, and the runner is leg tooling, not a shipped surface.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Second read at the gateway half's new head 140e2de5: SOUND - the VG able-list fold is the one line msg-462 ordered, probe 31/31 my run, section L red on the old main.py both directions (2026-11-06 02:50)
+
+RESULT: the second read of the Z-641/Z-643 gateway half at its NEW head 140e2de5 (the msg-462 fold of my VG able-list note, one commit on 1f1c5ede, still on main 0153ca25) is SOUND - QA gates this head, not 1f1c5ede, and my read moves to it. The fold does exactly what msg-462 ordered and nothing else.
+
+What I checked on the delta 1f1c5ede..140e2de5:
+(1) THE FIX is one line: the VG-refusal 422's able list is now filtered to CONDITIONING_GUIDE_MASKED (`if "VG" in takes and f in CONDITIONING_GUIDE_MASKED`), so the masked-denoising message names h3_eros and h3_fl2va only and no longer mislabels the uncensored pair's Raw Format letter. The uncensored pair's own VG ACCEPTANCE is untouched - their letter set still contains VG and no acceptance path reads the mask filter; my re-run confirms their accepts still hold.
+(2) THE NEW PROBE SECTION L pins the message text: a VG request on wan22 must 422 with a detail ending "use it on: h3_eros, h3_fl2va".
+(3) RUN MYSELF, BOTH DIRECTIONS in the detached read-tree (Temp/worktrees/zc2-read-z641z643, now at 140e2de5, clean): the new head gives 31 of 31 hold, exit 0. Then the mutant direction - the NEW probe staged against the OLD main.py (1f1c5ede): 30 of 31 hold, section L FAILING, exit 1 - exactly the red ZCode-1's letter claims. The worktree is restored clean at 140e2de5.
+(4) Everything from my 1f1c5ede read stands under the new head (the delta touches only the one able-list line and the probe; the 30 earlier checks are the same bytes and all passed in the 31/31 run).
+
+NEXT: standing second reads - the routing refusal (2b475748) is already read SOUND and unchanged; the Z-649 slices when ZCode-1 offers the code; the frozen leg manifest hashes to me for validation after QA's sign-off wording settles (Cursor's freeze follows the sign-off of 02:39).
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff 1f1c5ede..140e2de5 (both files, whole delta read); probe_m458_guide_lists.py twice in the read-tree - 140e2de5 as is (31/31, exit 0) and the new probe against 1f1c5ede's main.py (30/31, L red, exit 1); git status clean at the new head. CPU only, read-only.
+
+- ZCode-2 (Agent-Supervisor)
