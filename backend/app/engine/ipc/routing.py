@@ -71,7 +71,8 @@ def stage2_tokens(width: int, height: int, frames: int) -> int:
 #
 # ``job_inputs`` reads the request exactly where ``ZethusCoreClient._generate_spec`` reads it, so "the request carries
 # it" and "the core is sent it" are one test. tools/ops/probe_route_inputs.py pins the tables below against the
-# core's source text.
+# core's source text. A field the core decodes and never reads (GATEWAY_ONLY_INPUTS: teacache, and each continuation
+# field when it lands) is refused on the same terms: the core would drop it without a trace, so the route refuses it here.
 INPUT_LABELS = {
     "image_start": "a first frame (image_start)",
     "image_end": "a last frame (image_end)",
@@ -83,13 +84,18 @@ INPUT_LABELS = {
     "denoising_strength": "a denoising strength",
     "camera_motion": "a camera move",
     "format": "an export format",
+    "teacache": "a step cache (teacache)",
 }
-# The first-refused order per route kind is the order the core checks them in.
+# The first-refused order per route kind is the order the core checks them in. ``teacache`` is gateway-only
+# (GATEWAY_ONLY_INPUTS): the core decodes it into the job spec (ipc_messages.cpp) and no validator or pipeline reads it,
+# so it is named last, after every input the core does check, and its reason says the core would drop it, not refuse it.
 ROUTE_INPUT_ORDER = {
     "two_stage": ("cfg", "denoising_strength", "image_start", "image_end", "mask", "base_image", "guide_frames", "loras",
-                  "camera_motion", "format"),
-    "h3_staged": ("mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format"),
+                  "camera_motion", "format", "teacache"),
+    "h3_staged": ("mask", "base_image", "guide_frames", "loras", "cfg", "denoising_strength", "camera_motion", "format",
+                  "teacache"),
 }
+GATEWAY_ONLY_INPUTS = frozenset({"teacache"})
 # H3 conditions on the first and last frame through the latents the gateway stages after the route is decided
 # (hybrid_prestage), so those two inputs are the route's own and it never refuses them.
 _CONDITIONING = ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras")
@@ -120,6 +126,7 @@ def job_inputs(job: dict | None) -> dict | None:
         "denoising_strength": number("denoising_strength"),
         "camera_motion": str(job.get("camera_motion") or ""),
         "format": str(job.get("format") or "h264"),
+        "teacache": bool(job.get("teacache")),
     }
 
 
@@ -161,6 +168,9 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
         elif name == "format":
             if value and value not in ("mp4", "h264"):
                 return name, f"the export format '{value}'", f"the route produces mp4 (h264) only, not '{value}'"
+        elif name == "teacache":
+            if value:
+                return name, INPUT_LABELS[name], "the native core decodes teacache into its job spec and no path reads it"
     return None
 
 
@@ -506,8 +516,9 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         refused = _refused_input(entry, inputs)
         if refused is not None:
             name, carries, core_says = refused
+            verb = "would drop it without a trace" if name in GATEWAY_ONLY_INPUTS else "would refuse it"
             base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
-                           f"(the core would refuse it: {core_says}); the supervised Python worker runs it")
+                           f"(the core {verb}: {core_says}); the supervised Python worker runs it")
             return base
     cap = entry.get("max_stage2_tokens")
     if cap is not None and shape:

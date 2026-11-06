@@ -16,6 +16,10 @@ W2 found the default distilled route failing an image-to-video job AFTER routing
   E  an entry that declares nothing takes no input; a call with no inputs is granted as before
   F  mutants: the gate removed, the H3 first frame refused, the distilled adapters refused, and the order swapped each
      turn C or D red
+  G  the silent-drop check (QA landing order, section 1.5) for teacache: the core decodes it and no path reads it, so a native or
+     hybrid decision with teacache on routes to legacy with a reason saying the core would DROP it; teacache off is
+     decided exactly as before; an input the core checks first still names first; removing it from job_inputs or the
+     order turns G red
 
     python tools/ops/probe_route_inputs.py
 """
@@ -97,6 +101,11 @@ vals = routing.job_inputs({"cfg": 3.5, "denoising_strength": 0.5, "camera_motion
 carried_ok = carried_ok and (vals["cfg"], vals["denoising_strength"], vals["camera_motion"], vals["format"]) == (
     spec_values["cfg"], spec_values["denoising_strength"], spec_values["camera_motion"], spec_values["format"])
 carried_ok = carried_ok and routing.job_inputs({"model_id": "m"})["format"] == none_spec["format"] == "h264"
+for flag in (True, False):
+    on_spec = native_client.ZethusCoreClient._generate_spec(None, {"model_id": "m", "teacache": flag})
+    on_inputs = routing.job_inputs({"model_id": "m", "teacache": flag})
+    carried_ok = carried_ok and on_inputs["teacache"] == bool(on_spec["teacache"]) == flag
+carried_ok = carried_ok and routing.job_inputs({"model_id": "m"})["teacache"] is False
 check(carried_ok, "A: job_inputs agrees with the spec the core is sent, field by field (and a bare job carries nothing)", "; ".join(detail))
 check(routing.job_inputs(None) is None, "A: no job, no inputs")
 
@@ -144,6 +153,8 @@ two_order, h3_order = order_of(two, MARK), order_of(h3, MARK)
 def collapse(order: tuple[str, ...]) -> list[str]:
     out: list[str] = []
     for name in order:
+        if name in routing.GATEWAY_ONLY_INPUTS:
+            continue                                            # the core has no marker for these (G pins them)
         name = "conditioning" if name in ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras") else name
         if name not in out:
             out.append(name)
@@ -153,6 +164,9 @@ def collapse(order: tuple[str, ...]) -> list[str]:
 check(collapse(routing.ROUTE_INPUT_ORDER["two_stage"]) == two_order and collapse(routing.ROUTE_INPUT_ORDER["h3_staged"]) == h3_order,
       "B: the gateway names the first refused input in the order each core validator checks them",
       f"two-stage {two_order}; H3 {h3_order}")
+check(all(order[-1] == "teacache" and set(order[:-1]).isdisjoint(routing.GATEWAY_ONLY_INPUTS)
+          for order in routing.ROUTE_INPUT_ORDER.values()),
+      "B: the gateway-only input (teacache) is checked last on both routes, after every input the core checks")
 for fragment, region, where in [
     ("conditioning inputs (images, guides, mask) are not defined by this route", two, "two-stage"),
     ("conditioning inputs (images, guides, mask, LoRAs) are not defined by this route", two, "two-stage"),
@@ -274,6 +288,43 @@ bare_path = manifest_with([{"family": "ltx25_distilled", "capability_cell": "win
 check(decide("ltx25_distilled", {"image_b64": B64}, bare_path).mode == "legacy" and decide("ltx25_distilled", {}, bare_path).mode == "hybrid",
       "E: an entry that declares nothing takes no input, and still takes a bare request")
 check(decide("ltx25_distilled", None).mode == "hybrid", "E: a call that passes no inputs (health, the catalogue) is granted as before")
+
+# -- G silent-drop check: teacache (the core decodes it and no path reads it) ----------------------------------
+core_hits = sorted({p.name for p in (ROOT / "native" / "core").rglob("*")
+                    if p.suffix in (".cpp", ".hpp", ".h") and "teacache" in p.read_text(encoding="utf-8", errors="replace")})
+check(core_hits == ["ipc_messages.cpp", "messages.hpp"],
+      "G: the core's only teacache references are its wire encode and decode (no engine reads it): a new reader turns G red",
+      str(core_hits))
+g_bad: list[str] = []
+for family in FAMILIES:
+    base = decide(family, {})
+    on = decide(family, {"teacache": True})
+    off = decide(family, {"teacache": False})
+    if on.mode != "legacy" or "a step cache (teacache)" not in on.reason or "would drop it without a trace" not in on.reason:
+        g_bad.append(f"{family}: teacache on is {on.mode}: {on.reason[:90]}")
+    if (off.mode, off.reason) != (base.mode, base.reason):
+        g_bad.append(f"{family}: teacache off changed the decision")
+check(not g_bad, "G: all four shipped entries: a teacache request routes legacy with a reason naming it and the core dropping it; "
+      "teacache off is decided exactly as before", "; ".join(g_bad[:4]))
+first_frame_first = decide("ltx25_distilled", {"image_b64": B64, "teacache": True}).reason
+mask_first = decide("h3_fl2va", {"mask_png": B64, "teacache": True}).reason
+check("first frame" in first_frame_first and "teacache" not in first_frame_first
+      and "mask" in mask_first and "teacache" not in mask_first,
+      "G: an input the core checks first still names first when teacache rides along (teacache is checked last)",
+      f"{first_frame_first[:70]} | {mask_first[:70]}")
+
+original_job_inputs = routing.job_inputs
+routing.job_inputs = lambda job: None if job is None else {k: v for k, v in original_job_inputs(job).items() if k != "teacache"}
+no_field = decide("ltx25_distilled", {"teacache": True}).mode
+routing.job_inputs = original_job_inputs
+check(no_field == "hybrid", "G: MUTANT: job_inputs without teacache lets it reach the core as hybrid (G's teacache check goes red)")
+
+saved_teacache_order = {k: v for k, v in routing.ROUTE_INPUT_ORDER.items()}
+for kind in list(routing.ROUTE_INPUT_ORDER):
+    routing.ROUTE_INPUT_ORDER[kind] = tuple(n for n in routing.ROUTE_INPUT_ORDER[kind] if n != "teacache")
+no_order = decide("h3_fl2va", {"teacache": True}).mode
+routing.ROUTE_INPUT_ORDER.update(saved_teacache_order)
+check(no_order == "hybrid", "G: MUTANT: teacache out of the refusal order lets it reach the core as hybrid (G goes red)")
 
 # -- F mutants -------------------------------------------------------------------------------------------------
 original_refused = routing._refused_input
