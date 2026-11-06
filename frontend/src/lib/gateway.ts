@@ -14,6 +14,7 @@
 import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
 import { boundedFetch, HEALTH_TIMEOUT_MS, SMALL_READ_TIMEOUT_MS, unansweredSentence } from "@/lib/boundedFetch";
 import { refusalKindOf } from "@/lib/failureFace";
+import type { ContinuationFields } from "@/lib/continuation";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
@@ -92,6 +93,11 @@ export interface GenerateCall {
   denoisingStrength?: number;
   /** Prompt+ (image models): rewrite the text prompt before rendering. */
   promptEnhancer?: boolean;
+  /**
+   * Z-646: the continuation the rack asks for (`continue_video_path`, `continue_last_video`, `continue_truncate`), built by
+   * `lib/continuation.ts`, which has already refused anything the gateway would refuse. Absent when there is none.
+   */
+  continuation?: ContinuationFields;
   /** Image models: keep the generated alpha channel (transparent-background PNG). */
   rgba?: boolean;
   /** Start-frame conditioning (animate / upscale): data URL, path, or http(s). */
@@ -308,6 +314,7 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     body.guide_mode = call.guideMode === "VG" ? "VG" : "V";
   }
 
+  if (call.continuation) Object.assign(body, call.continuation);
   return postJob("/api/v1/generate", body, call.itemId);
 }
 
