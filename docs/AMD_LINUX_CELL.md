@@ -213,8 +213,56 @@ What is proved, on the host reference and no card: 27 unit tests against an inde
 in bfloat16; 13 mutants of the encoder, each caught by a test), and the real weights against the engine's own encoder with the checkpoint's padding, on a 9-frame 64x96
 clip and a single 96x64 picture (`native/tools/ltx_video_encoder_golden.py`, `native/tests/data/ltx25_video_encoder_golden.json`): in float32 each step run alone from
 the engine's own input is at most 1.7e-6 (relative L2) and the free-running latent at most 2e-6; in bfloat16 the latent is 6 to 7e-3 off the float32 one, which is the
-engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` is registered and has not been run on a card. Nothing calls the encoder yet: the picture
-stage of a job still runs in the worker's child (§2.7, §5).
+engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` is registered and has not been run on a card. The core calls the encoder for a job's pictures when
+the job carries them as prepared pixels (§2.9); the route the product takes by default still stages them in the worker's child (§2.7, §5) until that stage is claimed.
+
+### 2.9 The core's own picture stage (IPC 1.5): a job's pictures as prepared pixels
+
+The worker's picture child is the last thing an image-to-video job needs torch for. IPC 1.5 (`PROTOCOL_MINOR = 5`) lets the core do the encode itself: a job's start and
+end picture ride as prepared pixels (`GenerateSpec` tags 34 `first_frame_pixels` and 35 `end_frame_pixels`, each a payload reference to a safetensors file) in place of a staged
+latent (tags 30 and 31), and the core encodes them with `ltx25::VideoEncoder` (§2.8, the checkpoint's own zeros padding). The stage runs in the phase `core_pictures`, after the
+runner is made and before the core's text stage, and gives the encoder's device memory back before the transformer is read. `ltx25::encode_job_pictures`
+(`ltx25_picture_stage.hpp`) makes the conditions and the keyframe the pipeline takes, from the same pictures a staged latent file would have held.
+
+- **The pixels.** `backend/app/engine/picture_pixels.py` (Pillow and numpy, so the gateway stays torch-free) prepares them as the engine does: the picture upright by its EXIF
+  tag, RGB, resized to the served size with Pillow's default filter, then `v / 127.5 - 1` in float32. Stage 2 is that picture; stage 1 is the half-size one, which the engine
+  makes with Lanczos from the 8-bit values for a start picture and with torch's bilinear (at exactly half size, the mean of each 2 x 2 block) for an end picture. The file holds
+  float32 `stage_1` [1, h/2, w/2, 3] and `stage_2` [1, h, w, 3], channels last, every value finite and in [-1, 1]. `tools/ops/make_picture_pixels.py <picture> --size WxH --out
+  <file> [--last]` makes one by hand, with the module and nothing else.
+- **What was measured on the CPU, against the engine's own functions** (`tools/ops/probe_core_pictures.py`, section C): a start picture's two stages equal the engine's
+  `load_image_conditioning` element for element; an end picture's do too, but for the half-size stage's last float32 bits, which depend on torch's build and thread count
+  (torch's CPU bilinear gives the 2 x 2 mean exactly from 192 px on with two or more threads on this build, and differs by at most 2 float32 ulps with one thread or at small
+  sizes; after the cast to bfloat16 a handful of values sit one step apart). A card's divide by 127.5 is a multiply by the reciprocal and moves one level in 256 one bfloat16 step.
+- **The file's agreement with the core's reader.** `native/tests/data/picture_pixels_gateway.safetensors` is a 4 x 6 picture written by the gateway's own writer from two
+  formulas (`native/tools/picture_pixels_golden.py`); `ltx25_picture_stage_test` reads it and checks every value against the formulas, and the probe checks that the writer
+  still makes the file byte for byte (`--check`). The writer does not pad its header to eight bytes, so the values start at an odd offset, and the reader takes them from there.
+- **The door** (`validate_two_stage_job`, and the same words in the job's refusal): pixels are taken only for a family that carries the stage (`ltx25_distilled`,
+  `ltx25_uncensored`), as a path, beside the picture's own reference (`image_start` or `image_end`); a picture comes as pixels or as a staged latent, never both (an empty latent
+  reference counts as one); a job's pictures are encoded by one route, so a job with an end picture's pixels must carry the start picture's too, and the other way round; an H3
+  job refuses the fields. A file that does not fit the job (a shape, a dtype, a value outside [-1, 1]) is refused by name before the device is touched, prefixed with the picture
+  it belongs to.
+- **The capability and who takes it.** The core advertises `ltx.picture_encode` for those families, at the state of its own stage claim
+  (`native/qualification/stages/ltx_picture_encode_<tag>.json`; no cell has one yet) and at `build_verified` without one. The gateway takes it (`routing.picture_encode_stage`)
+  when the advertised state is at the route table's minimum or above, or on the owner's word `ZETHUS_PICTURE_CORE=1` (`0` keeps the pictures on the worker); a route entry that
+  declares first and last frames then takes both pictures through it, as the shipped table's entries for both Linux cells do. With no claim and no word the pictures go the
+  way they went, through the worker's child. Nothing here is on by default.
+- **What a job's record says.** The gateway's pre-stage: `first_frame_stage` / `last_frame_stage` with `source: "core_pixels"`, the picture's digest and size, the served size, both
+  stage sizes, the pixel file's path, digest, bytes and shapes, and the milliseconds each part took (the pre-stage's breakdown names the phases `first_frame_pixels` and
+  `first_frame_write`, and the last frame's likewise). The core's result: `conditioning.first_frame` / `last_frame` with `source: "core_ltx_vae"` (a staged latent says `staged_latent`),
+  `conditioning.encoder` (`pictures`, `activation`, `weight_bytes`, `encoder_ms`, `encoder_made_ms` and each picture's two stages' milliseconds), `component_routes.video_vae_encoder:
+  "native"` and `phase_ms.core_pictures`.
+- **By hand.** The direct-drive test (`cuda_ltx25_distilled_run_test.cpp`, built for HIP as `hip_ltx25_distilled_run_test`) takes the same files as
+  `ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS` and `ZETHUS_TEST_LTX_END_FRAME_PIXELS` in place of the staged latents (all pictures by one route, never mixed), prints each file's digest
+  and the stage's facts, and so can make the reference a judged session would compare a pixel job with.
+
+What is proved, on the host and no card: the door, the capability, the claim and the ready line (`ipc_engine_test` 64 cases, `ipc_pipe_test` 47, `qualification_test` 16; 14
+mutants of them, each caught), the stage around the encoder (`ltx25_picture_stage_test`, 8 cases, with a synthetic encoder through the mock plugin), the gateway's half (195 checks
+in `probe_core_pictures.py`: the preparation, the route decision on both Linux cells and every env word, the pre-stage's refusals and facts, the dispatch through a mock core;
+33 mutants of the gateway's code and three of the file's writer, each caught). What is not: any run on a card (the HIP encoder test, the direct-drive test with these files, a
+judged session), `run_family`'s pictures path as a unit (it has no seam; the door, the stage and the future sessions are what cover it), the encoder's time and memory on a
+card, a stage claim, a baseline and a judge for a job that took this route (the judge's picture checks read a staged latent's cache and encode figures), and the quality of a
+clip made this way against the 30 and 20 dB bars (the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which
+is a measurement of the encoder and says nothing of a clip).
 
 ## 3. The first day on the card (2026-11-05)
 
@@ -329,7 +377,8 @@ readings ride on every event.
   plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
 - **The two red device tests** (§3) and the 17 that need the checkpoint directory.
 - **What a second claim would take:** the fused flash attention for LTX on gfx1201 (a different rounding, so its own references and plan), a W8A8 form on HIP (rocBLAS
-  int8), the picture's encode in the core (the encoder exists, §2.8, and is not called yet; the picture stage still runs in a short worker child, 5.4 to 6.0 s of load on a cold job, then a cache hit), a VAE decode profile (the decode is 8 to 14 s of a
+  int8), the picture's encode in the core (§2.9: built and proved on the host, `ZETHUS_PICTURE_CORE=1` takes it; not run on a card, not judged, not claimed; by default the picture
+  stage still runs in a short worker child, 5.4 to 6.0 s of load on a cold job, then a cache hit), a VAE decode profile (the decode is 8 to 14 s of a
   65-frame job), adapters, `ltx25_uncensored`, the H3 families.
 - **`tools/ops/probe_route_promotion.py` reads red on any Linux host:** it rehearses a `windows+gfx1100` candidate and reports a 7900 XTX for every hybrid entry, so on Linux
   12 of its checks fail at the commit before this one and 13 with this route entry; none of them concerns this cell, and its own check that the shipped

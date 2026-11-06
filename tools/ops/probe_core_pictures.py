@@ -123,6 +123,24 @@ def bf16_round(values: np.ndarray) -> np.ndarray:
     return rounded.view(np.float32)
 
 
+def _golden_tool():
+    """native/tools/picture_pixels_golden.py, loaded by path (it is a tool, not a package)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("picture_pixels_golden", ROOT / "native" / "tools" / "picture_pixels_golden.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run_golden_check(module) -> tuple[int, str]:
+    """The tool's --check: its exit code and what it said on stderr."""
+    import contextlib
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
+        code = module.main(["--check"])
+    return code, said.getvalue().strip()
+
+
 # ------------------------------------------------------------------------------------------------ A. the core's source
 def section_core_source() -> None:
     engine = read(ROOT / "native/core/src/ipc_engine.cpp")
@@ -156,6 +174,15 @@ def section_core_source() -> None:
     check("the two Linux cells' distilled entries declare both frames: the picture stage takes both pictures, so it needs both declared (no other entry does)",
           sorted(k for k, v in declared.items() if v == (True, True)) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single")]
           and not any(v != (True, True) and any(v) for v in declared.values()), str(declared))
+    # the file itself: the core's reader test reads a fixture the gateway's writer made (native/tools/picture_pixels_golden.py), from the formulas the tool states
+    golden = _golden_tool()
+    code, said = _run_golden_check(golden)
+    check("the fixture the core's reader test reads is what the gateway's writer makes now, byte for byte (native/tools/picture_pixels_golden.py --check)", code == 0, said)
+    reader_test = read(ROOT / "native/tests/models/ltx25_picture_stage_test.cpp")
+    check("the core's test checks the fixture against the formulas the tool wrote it from, at the tool's size",
+          "(53 * y + 29 * x + 101 * c + 7) % 256" in reader_test and "(37 * y + 11 * x + 83 * c) % 256" in reader_test
+          and (golden.level_1(1, 2, 1), golden.level_2(3, 5, 2)) == ((53 + 58 + 101 + 7) % 256, (111 + 55 + 166) % 256) and (golden.HEIGHT, golden.WIDTH) == (4, 6)
+          and "read_staged_pixels(path, 4, 6)" in reader_test and "picture_pixels_gateway.safetensors" in reader_test)
 
 
 # ------------------------------------------------------------------------------------------------ B. the preparation
@@ -714,6 +741,38 @@ def section_mutants() -> None:
             check("the owner's word takes an unclaimed stage; remove the word and it is not taken (the word is what decides)", routing.picture_encode_stage(carried)[0] is True)
         check("...and without the word the unclaimed stage is not taken", routing.picture_encode_stage(carried)[0] is False)
         check("a staged state that is not a state is not taken either", routing.picture_encode_stage({STAGE: "verified-ish"})[0] is False)
+    # the fixture's guard: a writer that moves the bytes turns the tool's --check red (the core's test, reading the committed file, would not notice: that is this check's job)
+    # (Two mutants that cannot be written are not here: the file's writer casts what it is given to float32 and sorts the tensors' names itself, so a writer handed float64 or
+    # the stages in the other order makes the same bytes, and the check rightly stays green.)
+    golden = _golden_tool()
+    writer = pixels.write_picture_pixels
+
+    def channels_first(path, arrays):
+        return writer(path, {k: np.moveaxis(v, -1, 1) for k, v in arrays.items()})
+
+    def drifted_recipe(path, arrays):                                                     # a recipe that is not v / 127.5 - 1 any more
+        return writer(path, {k: v * np.float32(1.0001) for k, v in arrays.items()})
+
+    def padded_header(path, arrays):                                                      # the header padded with spaces to a multiple of eight bytes, as other writers' are
+        made = writer(path, arrays)
+        blob = Path(path).read_bytes()
+        length = int.from_bytes(blob[:8], "little")
+        padded = length + (-length) % 8
+        assert padded != length, "the fixture's header must be unaligned for this mutant to mean anything"
+        shifted = (padded).to_bytes(8, "little") + blob[8:8 + length] + b" " * (padded - length) + blob[8 + length:]
+        Path(path).write_bytes(shifted)
+        return made
+
+    for label, mutated in (("writes the pictures channels first", channels_first), ("is not the recipe's v / 127.5 - 1", drifted_recipe), ("pads its header to eight bytes", padded_header)):
+        pixels.write_picture_pixels = mutated
+        try:
+            code, said = _run_golden_check(golden)
+        except Exception as exc:                                                          # a writer that refuses the mutant's arrays is as red as one that differs
+            code, said = 1, f"{type(exc).__name__}: {exc}"
+        finally:
+            pixels.write_picture_pixels = writer
+        check(f"MUTANT: a writer that {label} fails the fixture's --check", code == 1, said[:100])
+    check("...and the unmutated writer passes it again", _run_golden_check(golden)[0] == 0)
 
 
 def main() -> int:

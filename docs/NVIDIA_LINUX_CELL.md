@@ -650,7 +650,8 @@ compute-bound; the same card in an x16 slot would shorten stage 1 and leave stag
 
 - **W8A8 as the NVIDIA default** (§2.5). The owner's yes of msg-16 (a) came on the condition that the change in the numbers is stated: it is, in §1 and §2.5, and the default was set on the lane's own call (msg-23, work
   autonomously). To keep W8A16 as the default instead, `architecture_takes_w8a8_by_default` returns false (one line), the plans and references are made again, and `ZETHUS_LTX_LINEAR=w8a8` stays the opt-in.
-- **The picture stages' limits** (§1.3). The picture's encode is the worker's (about 7 s the first time a picture is used; a core port is later work). The ceiling leaves out a 15 s clip with a last picture (19,552 stage-2
+- **The picture stages' limits** (§1.3). The picture's encode is the worker's (about 7 s the first time a picture is used). A core port of it exists (`ltx.picture_encode`, IPC 1.5; `docs/AMD_LINUX_CELL.md` §2.9): it is
+  built and proved on the host, this cell's route entry takes it on `ZETHUS_PICTURE_CORE=1`, and it has not been run on this card or judged, so what §1.3 claims is still the staged-latent stages. The ceiling leaves out a 15 s clip with a last picture (19,552 stage-2
   tokens against 19,136): a direct-drive run of it held 11,164 MB, so a proof at that count could raise the ceiling by one latent frame. Pictures of another size than 832x512 and a strength other than 1 are not judged.
 
 - **What `memory_verified` means on Linux** (owner's call). The ladder's definition reads the shared-GPU-memory counter, which Linux does not have. On

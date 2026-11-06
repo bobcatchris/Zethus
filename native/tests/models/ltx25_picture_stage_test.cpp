@@ -185,6 +185,38 @@ ZT_TEST(ltx25_picture_stage, staged_pixels_are_read_as_the_two_stages_of_a_job_w
   ZT_CHECK(same(read_ends->stage_2, ends));
 }
 
+// The file the gateway writes is the file the core reads. Every other case here writes its file with the core's own test helper, so this is the one that says the two agree
+// on the bytes: native/tools/picture_pixels_golden.py made this 4 x 6 picture through the gateway's writer (backend/app/engine/picture_pixels.write_picture_pixels) from the
+// formulas below, and the gateway's probe checks the writer still makes it byte for byte. (The writer's header is not padded to eight bytes, as some writers' are: the
+// float32 values start at an odd offset, and the reader has to take them from there.)
+ZT_TEST(ltx25_picture_stage, a_pixels_file_the_gateways_own_writer_made_is_read_as_the_formulas_that_made_it_say) {
+  const std::filesystem::path path = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "picture_pixels_gateway.safetensors";
+  ZT_REQUIRE(std::filesystem::is_regular_file(path));
+  ZT_CHECK(std::filesystem::file_size(path) < 4096);  // a fixture, not a weights file
+  const auto value = [](int level) { return static_cast<float>(level) / 127.5F - 1.0F; };
+  std::vector<float> want_1;
+  for (int y = 0; y < 2; ++y) {
+    for (int x = 0; x < 3; ++x) {
+      for (int c = 0; c < 3; ++c) want_1.push_back(value((53 * y + 29 * x + 101 * c + 7) % 256));
+    }
+  }
+  std::vector<float> want_2;
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 6; ++x) {
+      for (int c = 0; c < 3; ++c) want_2.push_back(value((37 * y + 11 * x + 83 * c) % 256));
+    }
+  }
+  Result<PicturePixels> read = read_staged_pixels(path, 4, 6);
+  ZT_REQUIRE_OK(read);
+  ZT_REQUIRE_EQ(read->stage_1.size(), want_1.size());
+  ZT_REQUIRE_EQ(read->stage_2.size(), want_2.size());
+  ZT_CHECK(same(read->stage_1, want_1));  // every value, at the place its row, column and channel give it
+  ZT_CHECK(same(read->stage_2, want_2));
+  // a job of another size is refused by the shapes the file holds, and does not read the same values as another picture
+  ZT_CHECK_ERR_MSG(read_staged_pixels(path, 8, 6), Errc::InvalidArgument, "'stage_1' is [2, 3, 3]");
+  ZT_CHECK_ERR_MSG(read_staged_pixels(path, 4, 12), Errc::InvalidArgument, "'stage_1' is [2, 3, 3]");
+}
+
 ZT_TEST(ltx25_picture_stage, staged_pixels_that_are_not_the_jobs_to_encode_are_refused_by_what_is_wrong_with_them) {
   const PicturePixels good = make_picture(kHeight, kWidth, 6);
   const auto stage_1 = [&](std::vector<std::uint64_t> shape, const std::vector<float>& values, const char* dtype = "F32") {

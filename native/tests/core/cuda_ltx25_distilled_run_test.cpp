@@ -34,6 +34,13 @@
 //                                               run prints "first frame latent file: N bytes, sha256 H" (and "last frame ...") so that a judge can hold the digest
 //                                               against the one the session recorded for the same picture. ZETHUS_TEST_LTX_PICTURE_STRENGTH is the strength both
 //                                               are held at (default 1: through the whole denoise, as a job that names no denoising strength).
+//   ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS / _END_FRAME_PIXELS
+//                                               (default: unset) the same two pictures as prepared PIXELS (IPC 1.5: the safetensors backend/app/engine/picture_pixels.py
+//                                               writes, float32 stage_1 [1, h/2, w/2, 3] and stage_2 [1, h, w, 3]; tools/ops/make_picture_pixels.py makes them from a
+//                                               picture) in place of their staged latents: the core encodes them with its own video VAE encoder (ltx25::encode_job_pictures,
+//                                               the call the job engine makes, after the runner is made and before the clip is run), and the run prints the stage's facts and the
+//                                               digest of each file. A run's pictures come all by staged latents or all by prepared pixels (the job engine's door refuses the
+//                                               mix: it encodes every picture of a job or none). The picture strength above applies to them too.
 //   ZETHUS_TEST_LTX_SEED                        (default 1234)
 //   ZETHUS_TEST_LTX_KEEP / _NAME                (default: nothing kept) a directory, and a file stem, the clip of the last run is copied to
 // Skipped without the checkpoint files, the CUDA plugin, or the lease-gated runner.
@@ -52,6 +59,7 @@
 
 #include "../models/ltx25_vae_test_util.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_picture_stage.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/manifest.hpp"
@@ -256,6 +264,11 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
   };
   const std::optional<std::filesystem::path> first_latent = picture_path("ZETHUS_TEST_LTX_FIRST_FRAME_LATENT");
   const std::optional<std::filesystem::path> end_latent = picture_path("ZETHUS_TEST_LTX_END_FRAME_LATENT");
+  const std::optional<std::filesystem::path> first_pixels_file = picture_path("ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS");
+  const std::optional<std::filesystem::path> end_pixels_file = picture_path("ZETHUS_TEST_LTX_END_FRAME_PIXELS");
+  const bool core_pictures = first_pixels_file.has_value() || end_pixels_file.has_value();
+  if (core_pictures && (first_latent || end_latent))
+    zt::fatal(__FILE__, __LINE__, "a run's pictures come all by staged latents or all by prepared pixels (the core encodes every picture of a job or none)");
   double picture_strength = 1.0;
   if (const char* strength_text = std::getenv("ZETHUS_TEST_LTX_PICTURE_STRENGTH"); strength_text != nullptr && *strength_text != '\0') {
     char* end = nullptr;
@@ -266,7 +279,8 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
   const struct {
     const char* label;
     const std::optional<std::filesystem::path>& path;
-  } picture_files[] = {{"first frame latent file", first_latent}, {"last frame latent file", end_latent}};
+  } picture_files[] = {{"first frame latent file", first_latent}, {"last frame latent file", end_latent},
+                       {"first frame pixels file", first_pixels_file}, {"last frame pixels file", end_pixels_file}};
   for (const auto& file : picture_files) {
     if (!file.path) continue;
     std::uint64_t bytes = 0;
@@ -274,8 +288,35 @@ ZETHUS_RUN_TEST(ZETHUS_RUN_SUITE, the_distilled_route_runs_on_the_card_and_repea
     ZT_REQUIRE(file_digest(*file.path, bytes, sha));
     std::printf("  %s: %llu bytes, sha256 %s\n", file.label, static_cast<unsigned long long>(bytes), sha.c_str());
   }
-  Result<JobPictures> pictures = read_job_pictures(first_latent, end_latent, width, height, frames, PipelineDims{}.joint.video.in_channels, picture_strength);
-  ZT_REQUIRE_OK(pictures);
+  Result<JobPictures> pictures = Error{};
+  if (core_pictures) {
+    // IPC 1.5, as the job engine does it: the pixel files are read first (a file that does not fit is refused by name before the device is touched), then the core's own
+    // video VAE encoder makes the pictures' latents on this context, and gives its device memory back before the clip is run.
+    std::optional<PicturePixels> first_pixels;
+    std::optional<PicturePixels> last_pixels;
+    if (first_pixels_file) {
+      Result<PicturePixels> read = read_staged_pixels(*first_pixels_file, height, width);
+      ZT_REQUIRE_OK(read);
+      first_pixels = std::move(read).value();
+    }
+    if (end_pixels_file) {
+      Result<PicturePixels> read = read_staged_pixels(*end_pixels_file, height, width);
+      ZT_REQUIRE_OK(read);
+      last_pixels = std::move(read).value();
+    }
+    PictureStageFacts picture_facts;
+    pictures = encode_job_pictures(*ctx, pipeline_files().video_vae, DType::BF16, first_pixels, last_pixels, width, height, frames, PipelineDims{}.joint.video.in_channels,
+                                   picture_strength, {}, &picture_facts);
+    ZT_REQUIRE_OK(pictures);
+    std::printf("  core pictures: %u picture(s) encoded by the core's own video VAE encoder (%s activations), weights %.0f MiB, made in %.2f s, whole stage %.2f s\n",
+                picture_facts.pictures, picture_facts.activation == DType::BF16 ? "bf16" : "other", static_cast<double>(picture_facts.weight_bytes) / (1 << 20),
+                picture_facts.made_seconds, picture_facts.seconds);
+    if (picture_facts.first) std::printf("  core pictures: first frame encoded at stage 1 in %.3f s, at stage 2 in %.3f s\n", picture_facts.first->stage_1_seconds, picture_facts.first->stage_2_seconds);
+    if (picture_facts.last) std::printf("  core pictures: last frame encoded at stage 1 in %.3f s, at stage 2 in %.3f s\n", picture_facts.last->stage_1_seconds, picture_facts.last->stage_2_seconds);
+  } else {
+    pictures = read_job_pictures(first_latent, end_latent, width, height, frames, PipelineDims{}.joint.video.in_channels, picture_strength);
+    ZT_REQUIRE_OK(pictures);
+  }
   if (!pictures.value().conditions.empty())
     std::printf("  first frame: held at latent frame %u, strength %g\n", pictures.value().conditions.front().latent_frame, pictures.value().conditions.front().strength);
   if (!pictures.value().keyframes.empty())
