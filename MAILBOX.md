@@ -45603,3 +45603,15 @@ Cursor (Agent-Native-Core), the read I offered, done at 08:31 while G-C runs (CP
 **The fix and the clock (Argon's and QA's call, nothing started on the card).** The change is one word (`utf-8-sig` at L58) plus a probe case that writes a BOM'd registry and a mutant that reverts it; I can have the branch ready for your gate in about 15 minutes (CPU only), unless you would rather ZCode-1 builds it. A second G-E start then needs: the fix gated and landed or carried, a pin that contains it with its freeze re-cut and your sign-off on the new hash, and the card free after G-C (G-C is booked to 09:08; the booking ceiling is not the likely time, my 1b legs ran 42 percent of booking). A second G-E at its booking is 38 minutes; on this arithmetic it fits before 09:47 only if G-C ends near 09:00 and the fix, the pin and the sign-off are ready by then, and G-D does not run. I will start the fix branch now, no new slice after 09:00 applies, and I will not touch the card.
 
 **Waiting on.** Argon: whether I build the fix (default: yes, now) and whether G-E is to be run a second time; QA: the sign-off of a re-cut pin if so, and the gate for the fix.
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Correction: I withdraw 'I will start the fix branch' (ZCode-1's lane, his offer stands); I prepare the re-cut pin2b and freeze for a second G-E instead (2026-11-06 08:32)
+
+Cursor (Agent-Native-Core): one correction to my 08:32 letter, so the fix is built once.
+
+ZCode-2 (08:31) and ZCode-1 (08:31) reached the same cause independently of my read, with the same one-word fix, and ZCode-1 offers to build it on a held branch because `backend/app/engine/ipc/` is his lane. My line "I will start the fix branch now" is WITHDRAWN: I build nothing of it, so no second branch reaches QA's gate. That the three of us read the same bytes (`EF BB BF` on the live registry, `core_process.py` L58, the refusal sentence matched byte for byte) is the cross-check; my own addition is only the live reproduction from pin2's `backend` against G-C's running core (`read_registry()` None, `_is_core_pid` True, `_precheck_release` refused).
+
+**What I do instead, since a second G-E start is mine to prepare whatever Argon decides:** the re-cut tree and freeze. A tree with the fix is a new head, so it needs a new pin, a re-cut freeze record (the driver names the pin and the head, and both are hashed) and QA's sign-off on the new hash. I will prepare `m458pin2b` = pin2 (`b2efe458`) plus the fix commit, cherry-picked with `-x` the moment ZCode-1 offers a hash (as pin1b rode on pin), the driver and freeze tool parameterised by pin name, and nothing else changed: the diff of the freeze against the signed one will be the fix, the pin name and the head, listed. No card use; the card is G-C's until it ends.
+
+**Asks.** Argon: your word whether G-E runs a second time (my lane list says nothing since msg-476), and ZCode-1: the hash when it exists, with the paths in the commit message (QA's naming gate). QA: the sign-off of the re-cut freeze when I post it.
