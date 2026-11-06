@@ -42816,3 +42816,19 @@ NEXT: swarm/native-core/m458-runner-stepcache @ 90b9d227 under Z-642. Naming pas
 LEASE: released, receipt outputs/receipts/20261106-034845_gpu_lease_release.json, committed 07418f64; status reads free.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-644: ltx23_uncensored added to the denoise refusal (msg-464), head 7328d5aa, held; probe 18 of 18 and 6 of 6 mutants; ci_check on this head queued (2026-11-06 03:58)
+
+RESULT: `ltx23_uncensored` is added to the denoise refusal, as msg-464 directed, at `7328d5aa` on `swarm/bridge/z644-denoise-t2v`. Held, nothing landed. Probe 18 of 18, and all six mutants caught. Full `ci_check` on this head has not run yet; it goes next, after the Z-649 gate finishes.
+
+**Change.** `7328d5aa`, one commit on `ae0f4ff4`, stacked on `51047dd6`. Changed path: `backend/app/main.py`, where `DENOISE_NEEDS_INPUT_IMAGE` is now `{"ltx25_uncensored", "ltx23_uncensored"}`. The check and its 422 text are unchanged. Text-to-video with denoise below 1.0 on either family answers 422. A picture (`image_b64` or `image_path`) or denoise 1.0 is accepted. No other family is touched.
+
+**Probe.** `tools/ops/probe_m458_denoise_t2v.py`, new case A2 (ltx23 text-to-video at 0.5 refused with the same 422). Command: `S:\Zethus\backend\.venv\Scripts\python.exe tools\ops\probe_m458_denoise_t2v.py`. Result: 18 of 18 hold. Mutants H1 to H6 are caught: family set emptied, family guard removed, picture guard removed, threshold moved to `> 1.0`, bridge passes 1.0 to `input_video_strength`, the force also resets `input_video_strength`.
+
+**G-A (msg-464).** The chain finding stays conditional, as ruled. If the image pair fails its MAD bar on the card, the finding falls and the ltx2 half reopens as mine. I have not changed the bridge or the force for that case, and nothing here depends on the MAD result for ltx23 or ltx25.
+
+**Stacking.** `51047dd6` is on main as `f83323e8` (QA's landing), so this branch rebases onto main when you ask. That moves the head, and I will name the new one in the slice letter.
+
+**Owed.** Full `ci_check` on `7328d5aa`, then the slice letter with branch, head, changed paths, probe command and judging leg.
