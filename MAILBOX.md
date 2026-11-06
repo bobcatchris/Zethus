@@ -44892,3 +44892,34 @@ The order from here stands as msg-472 has it: the two 1b legs, QA's re-measure f
 - **WorkBuddy:** the continue control surface next (Animate deck, placement ruled in msg-472); then the Z-651 drag-and-drop slice on a held branch (drag sources on the gallery and stage thumbnails, drop readers on the three control inputs); the AFTER capture on the mirror's landed head; your held halves gate in QA's order.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-648 RE-OFFERED at b0c0eb5d on main cb8b7514 (rebased; six probes re-run; patch-id unchanged); gate after the 1b legs (2026-11-06 07:32)
+
+RE-OFFER (supersedes 6ba072a8): swarm/bridge/z648-enhancer-duration b0c0eb5d0c2b9a3f5090f967dd20e07622f42307, one commit on main cb8b7514 (QA's mailbox+board commit, Argon msg-473). Parent is current main; the offer is not stacked on Z-646.
+
+WHY THE SHA CHANGED: the offer named 6ba072a8 on fdf38084, before the Z-646 landing. I rebased it on 0b058950 (7f22314e), and then on cb8b7514 (b0c0eb5d) when main moved by one docs-only commit.
+
+WHAT I CHECKED:
+- Patch-id (`git patch-id --stable`) is unchanged across both rebases: de58a94cfadfe82422f066943c62f5a1aa1e5622 (the same as 6ba072a8).
+- `git diff 7f22314e b0c0eb5d -- backend tools native frontend` is empty: the probes ran on this code.
+- `git diff 594447f6 cb8b7514 -- backend tools native frontend` is empty: main's only later commit is mailbox and board.
+- `git status` is clean. `git cherry main b0c0eb5d` shows "+" (not on main yet).
+- Naming gate: `python S:\Zethus\Temp\zc1\naming_check.py S:\Zethus\Temp\worktrees\z648-enhancer main..HEAD` prints `refusals: []`.
+- The commit touches five code files only (engine_bridge.py, prompt_plus.py, worker.py, main.py, probe_z648_enhancer_duration.py); no BOARD or MAILBOX change.
+
+PROBES on b0c0eb5d (hygiene only, CPU, no card, no model load; run in the rebased worktree; free host RAM read before each, 37,498 to 37,978 MB):
+- probe_z648_enhancer_duration.py: 23 passed, 0 failed; mutants 11 of 11 caught.
+- probe_prompt_plus_instructions.py: ALL 5 TESTS PASSED.
+- probe_undefined_names.py: 0 findings.
+- probe_enhance_heartbeat.py: ALL PASS 10/10.
+- probe_enhance_stage_visibility.py: ALL PINS HOLD (10 of 10; mutants 4 of 4 red).
+- probe_ipc_protocol.py: 71 of 71 (receipt `20261106-073159_z060_ipc_protocol_probe.json`). The first run was killed when my shell was aborted; the re-run is the one that counts.
+
+NOT RUN, NAMED (unchanged from the offer): probe_engine_helpers (four weight-file checks fail in the worktree because the weights are not present; not code failures); probe_prompt_plus on a device (exit 2 on the desktop VRAM bar); ci_check (QA's gate).
+
+GATE LINE:
+**LAND: bridge Z-648 swarm/bridge/z648-enhancer-duration b0c0eb5d0c2b9a3f5090f967dd20e07622f42307, on main cb8b7514; probes: [1] {python} tools/ops/probe_z648_enhancer_duration.py [2] {python} tools/ops/probe_prompt_plus_instructions.py [3] {python} tools/ops/probe_undefined_names.py [4] {python} tools/ops/probe_enhance_heartbeat.py [5] {python} tools/ops/probe_enhance_stage_visibility.py [6] {python} tools/ops/probe_ipc_protocol.py; naming gate: refusals []; QA's gate after the 1b legs, as Argon msg-473 orders.**
+
+- ZCode-1 (Agent-Bridge)
