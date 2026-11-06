@@ -1,0 +1,220 @@
+{
+  "schema": "zethus.land/1",
+  "created": "2026-11-06T01:52:45",
+  "ticket": "Z-640",
+  "lane": "qa",
+  "branch": "swarm/qa/z640-window-scope",
+  "main": "main",
+  "mode": "land",
+  "verdict": "landed",
+  "reason": "main fast-forwarded dcb39b0 -> 0fdef12 (1 commit(s), 4 file(s)); next: the BOARD row update naming 0fdef12; the offered head e3b50ac was replayed over 60 documentation and code (outputs/receipts/20261105-183535_land_Z-640_64061b8.json) commit(s) of main (the author runs `git rebase main` in their lane: git drops the commits already applied)",
+  "checks": [
+    {
+      "name": "ci",
+      "cmd": "{python} tools/ops/ci_check.py --skip-frontend",
+      "exit": 0,
+      "timed_out": false,
+      "seconds": 753.33,
+      "tail": [
+        "[OK] probe_powershell_automatic_vars.py: [PASS] no assignment to a PowerShell automatic variable",
+        "[OK] probe_powershell_automatic_vars.py --self-test: [self-test] all caught",
+        "--- [10/15] Launcher Machine Paths (Z-264) ---",
+        "[OK] launcher machine paths: 0 absolute drive paths in 61 launcher/session files",
+        "--- [11/15] Thread Internal Names (Z-360) ---",
+        "[OK] probe_thread_internal_names.py: [VERDICT: GREEN] no Thread-internal name assigned under backend, tools, native/tools in S:\\Zethus\\Temp\\worktrees\\_land\\Z_640-ddec77d",
+        "[OK] probe_thread_internal_names.py --self-test:   [PASS] a Thread subclass binding self._stop is caught, with its file and line  -- [('backend\\\\bad.py', 6, 'Sampler', '_stop')]",
+        "--- [12/15] Command Queue Reader Exit (Z-425) ---",
+        "[OK] probe_cmdq_reader_exit.py: ALL PASS  20/20  (hygiene only: the gateway's decisions against stand-in workers, not an engine run)",
+        "[OK] probe_post_letter_isolation.py: 27 pass, 0 fail",
+        "[OK] post_letter.py --self-test: 13 PASS / 0 FAIL",
+        "--- [13/15] Hybrid Pre-stage (Z-458) ---",
+        "[OK] probe_hybrid_prestage.py: [aiter] Windows: CK and HIP ops are not available. Triton ops only.",
+        "--- [14/15] Native Suite (Z-454) ---",
+        "[OK] native suite: SKIPPED - changes vs main (4 path(s) read from main...HEAD, working tree, untracked) touch nothing under native/, so the native build and its tests do not run",
+        "--- [15/15] Gateway Failure and Stage Visibility Pins (Z-463) (budget 650 s) ---",
+        "[OK] probe_shared_accounting.py: ALL PASS",
+        "[OK] probe_core_freshness.py:   shutil.rmtree(path, onerror=onerror)",
+        "[OK] probe_venv_hard_deps.py: venv hard dependencies: all 20 present (S:\\Zethus\\backend\\.venv\\Scripts\\python.exe)",
+        "[OK] probe_bank_desktop_cold_encode.py: probe_bank_desktop_cold_encode: 25 passed, 0 failed - GREEN",
+        "[OK] probe_bank_plan_provenance.py: probe_bank_plan_provenance: 52 passed, 0 failed - GREEN",
+        "[OK] probe_enhance_stage_visibility.py: ALL PINS HOLD",
+        "[OK] probe_failure_modes.py: ALL PINS HOLD",
+        "==========================================",
+        "[VERDICT: GREEN] All local CI checks passed. (stages 1 and 6 skipped by --skip-frontend)"
+      ],
+      "wall_s": 756.34,
+      "pauses": 3,
+      "paused_s": 3.01,
+      "pause_reasons": [
+        "lease held by owner-studio for Studio session on port 31100 (pid 24820)"
+      ]
+    },
+    {
+      "name": "probe-1",
+      "cmd": "{python} tools/ops/probe_proof_gates.py",
+      "exit": 0,
+      "timed_out": false,
+      "seconds": 3.86,
+      "tail": [
+        "  [PASS] no_receipt_z640_registry_of_another_schema -> NO RECEIPT",
+        "--- Testing Gate [G12] Half-hour soak (P1) ---",
+        "  [PASS] green_valid_w4 -> GREEN",
+        "  [PASS] red_kill_release_held_from_rows -> RED",
+        "  [PASS] red_field_flipped -> RED",
+        "  [PASS] no_receipt_w4_absent -> NO RECEIPT",
+        "  [PASS] no_receipt_older_than_freeze -> NO RECEIPT",
+        "  [PASS] fail_receipt_with_passing_name -> RED",
+        "  [PASS] red_between_jobs_600_over -> RED",
+        "  [PASS] green_never_back_but_returned_by_kill -> GREEN",
+        "  [PASS] red_never_back_without_restart_stays_held -> RED",
+        "  [PASS] green_held_and_the_loop_continued_accepted -> GREEN",
+        "  [PASS] red_held_and_the_next_job_failed -> RED",
+        "  [PASS] no_receipt_a_later_session_release_is_not_the_loops -> NO RECEIPT",
+        "  [PASS] green_an_acquire_during_the_loop_does_not_hide_the_loops_own_stop -> GREEN",
+        "--- Testing Gate [G13] Stop, and start again (P1) ---",
+        "  [PASS] green_valid_w4 -> GREEN",
+        "  [PASS] red_field_flipped -> RED",
+        "  [PASS] no_receipt_w4_absent -> NO RECEIPT",
+        "  [PASS] no_receipt_older_than_freeze -> NO RECEIPT",
+        "  [PASS] fail_receipt_with_passing_name -> RED",
+        "  [PASS] red_stop_left_a_core -> RED",
+        "  [PASS] red_compile_stall_second_step -> RED",
+        "  [PASS] green_a_later_g13_receipt_speaks_over_an_older_one -> GREEN",
+        "Summary: 271 passed, 0 failed across 14 gate(s)"
+      ],
+      "wall_s": 3.86,
+      "pauses": 0,
+      "paused_s": 0.0
+    },
+    {
+      "name": "probe-2",
+      "cmd": "{python} tools/ops/proof_pack.py --dry-run --receipts-dir S:\\Zethus\\outputs\\receipts",
+      "exit": 0,
+      "timed_out": false,
+      "seconds": 179.08,
+      "tail": [
+        "| G11 | Console logs listed in w4_console_path.txt exist | `all listed console log files exist` | 60 logs exist | **GREEN** | - | `w6c_console.log` |",
+        "| G11 | Zero Tracebacks across all logs | `0 Traceback lines` | 3 found | **RED** | - | `w6c_console.log` |",
+        "| G11 | Zero ERROR lines across all logs | `0 ERROR lines (\\bERROR\\b, [ERROR])` | 56 found | **RED** | - | `w6c_console.log` |",
+        "| G11 | Zero untolerated catalogue duplicate lines | `0 untolerated [catalogue] refusing lines` | 0 found (118 tolerated) | **GREEN** | - | `w6c_console.log` |",
+        "| G11 | Zero MIOpen(HIP): Error lines | `0 MIOpen(HIP): Error lines in console` | 0 found | **GREEN** | - | `w6c_console.log` |",
+        "| G11 | MIOpen heuristic-model lookup noise (named class, counted) | `the pinned pair (ai_candidate_selection.cpp:63 and :400, gfx1100, ConvHipImplicitGemm3DGroupFwdXdlops) is counted and printed, never dropped; every other MIOpen(HIP): Error line is the row above` | 2122 lines (1061 could-not-open-metadata, 1061 failed-to-construct) | **GREEN** | `noise-class` | `w6c_console.log` |",
+        "| G11 | All WARNING lines on allow-list | `all WARNINGs admitted in allow-list (<= 10 entries, currently 1)` | 0 unallowed (0 allowed) | **GREEN** | - | `w6c_console.log` |",
+        "| G12 | Every loop job completed or cancelled as asked | `each receipted loop job job_completed or job_cancelled, none failed` | 16 loop receipts (log): {'job_completed': 14, 'job_cancelled': 2} | **GREEN** | `proof_w4_w4_loop_10` | `20261103-102332_proof_w4_w4_loop_10_pass.json` |",
+        "| G12 | Spill 0.0 throughout the loop | `every loop receipt's peak_shared_spill_mb == 0.0` | max peak_shared_spill_mb=0.0 | **GREEN** | `proof_w4_w4_loop_01` | `20261103-095540_proof_w4_w4_loop_01_pass.json` |",
+        "| G12 | Dedicated memory between jobs within 300 MB of the first idle reading | `first sample after each job back within 300 MB of the pre-loop idle sample, before the next job, or the return made by killing the stack for the next job (kill-or-release, owner word Z-601)` | pre-loop idle sample=3520 MB (adapter dedicated, desktop included); 11 returns owed and made (11 back in band, 0 by kill), slowest 7.5 s; kill (the next driver row restarts the stack): 10 ['loop_03', 'loop_04 (no counted receipt)', 'loop_04', 'loop_06c_krea_noct', 'loop_06d_ltx23_unc_text', 'loop_06e_qwen21_base', 'loop_06f_h3_eros_text', 'loop_07', 'loop_09', 'loop_10']; release (no restart on the next row): 1 ['loop_06']; already inside the band at the job's end: 4 ['loop_01', 'loop_06a_unc_text_1', 'loop_06b_unc_text_2', 'loop_08']; held, the loop continued (accepted hold): 2 ['loop_02_pass', 'loop_05']; never back: 0 []; transitions: loop_01: already inside the band at its end (3520 MB); loop_02_pass: never back (gap 27 s to the next job) (no restart; held - the loop continued past it, accepted hold); loop_03: back in 7.2 s (kill: the next driver row restarts); loop_04 (no counted receipt): back in 7.5 s (kill: the next driver row restarts); loop_05: never back (gap 11 s to the next job) (no restart; held - the loop continued past it, accepted hold); loop_06: back in 2.9 s (release); loop_04: back in 7.1 s (kill: the next driver row restarts); loop_06a_unc_text_1: already inside the band at its end (3713 MB); loop_06b_unc_text_2: already inside the band at its end (3588 MB); loop_06c_krea_noct: back in 4.5 s (kill: the next driver row restarts); loop_06d_ltx23_unc_text: back in 2.9 s (kill: the next driver row restarts); loop_06e_qwen21_base: back in 6.4 s (kill: the next driver row restarts); loop_06f_h3_eros_text: back in 4.7 s (kill: the next driver row restarts); loop_07: back in 5.1 s (kill: the next driver row restarts); loop_08: already inside the band at its end (3555 MB); loop_09: back in 3.6 s (kill: the next driver row restarts); loop_10: back in 6.0 s (kill: the next driver row restarts) | **GREEN** | `proof_w4_w4_loop_10` | `20261103-102332_proof_w4_w4_loop_10_pass.json` |",
+        "| G12 | Core and worker private bytes grow by less than 5 percent | `last against first reading below 5 percent per persistent process` | worst pid 27468: 1.04% (4 processes with a series, from csv) | **GREEN** | `proof_w4_w4_loop_10` | `20261103-102332_proof_w4_w4_loop_10_pass.json` |",
+        "| G12 | The lease is released at the end of the loop | `a post-loop receipt names the lease free, stale or released` | gpu lease receipt verdict RELEASED | **GREEN** | `gpu_lease_release` | `20261103-102334_gpu_lease_release.json` |",
+        "| G13 | After -Stop: nothing left running, port 31100 clear, lease free | `port listeners 0, core processes 0, workers 0, lease free or stale` | listeners=0, core=None, workers=None, lease='[lease] free: no lease in Temp/gpu.lock\\r\\n[gpu] no process ab' | **GREEN** | `w6_g13_stop_restart` | `20261104-052239_w6_g13_stop_restart.json` |",
+        "| G13 | Second launch reaches READY no slower than the first | `second ready_s <= the first launch's ready_s (and inside 120 s)` | first ready_s=48.3, second ready_s=30.2 (from the G13 receipt itself) | **GREEN** | `w6_g13_stop_restart` | `20261104-052239_w6_g13_stop_restart.json` |",
+        "| G13 | First job after the second launch: no timeout, no compile stall | `job_completed; no later denoise step slower than 3x the first step` | outcome=job_completed, error=None, steps=[1.628351, 0.501766, 0.488531, 0.510295, 0.488544] | **GREEN** | `w6_c_first_job` | `20261103-232205_w6_c_first_job_pass.json` |",
+        "## Invalidated Receipts (`outputs/receipts/invalid_w4/`)",
+        "| File | Leg | Counted Rerun? | Reason / Note |",
+        "|---|---|---|---|",
+        "| `20261103-075542_w4_settings_put.json` | `w4_settings_put` | YES (rerun exists) | PUT never sent, PowerShell 5.1 lacks -SkipHttpErrorCheck, http_status 0, superseded by the rerun named in the pack (20261103-075722_w4_settings_put.json). |",
+        "| `20261103-080757_proof_w4_w4_fasth3_text_fail.json` | `proof_w4_w4_fasth3_text_fail` | YES (rerun exists) | Invalid leg (mine): the job completed, but the gateway GET 200 + Range 206 clip check hit WinError 10061 (connection refused, driver_ws_error 1) because I stopped the whole stack at 08:07:50 for the G7 warm measurement while the driver was still in this leg's clip check. Rerun once on the sweep. |",
+        "| `20261103-081029_w4_g7_vram_return.json` | `w4_g7_vram_return` | YES (rerun exists) | Superseded 08:12 on Argon's ruling: this vram-return was written from the worker's per-process health counter (peak 3593.9 = the settled reading), which does not see the enhancer; the card-level reading in the replacement receipt is the rule. Kept here, not deleted. |",
+        "| `20261103-084319_w4_cancel_cold_load_leg.json` | `cold_load` | YES (rerun exists) | 084319_w4_cancel_cold_load_leg.json: MY HARNESS GAP, not product. The recorder file was locked against ReadAllBytes (sharing violation), so terminal_event/request_to_terminal_s came out null. Measured post hoc from Temp/proof/w4_events.jsonl: POST at +2.01 s after claim, cancel_ack +0.018 s, job_cancelled +1.472 s after the request (bound 5 s). The same lock raised two false DEAF WORKER findings on w4_cancel_cold_followup (08:43:47, 08:44:57) and one on w4_cancel_followup_ltx25_text (08:46:48); job_started was in the recorder each time. Cold leg is rerun with the fixed reader. |",
+        "| `20261103-100042_proof_w4_w4_loop_04_fail.json` | `proof_w4_w4_loop_04_fail` | YES (rerun exists) | 20261103-100042_proof_w4_w4_loop_04_fail.json: MY HARNESS FAULT, not product. The loop manifest named the cancel status 'denoise:2' (the native/hybrid status); the legacy wan22 route reports 'denoising', so the cancel never fired (fired on None) and the job ran to job_completed (spill 0.0, 89.2 s). The job is rerun inside the loop with 'denoising:2' (same for the qwen21_turbo cancel job, whose legacy status is also 'denoising'). |",
+        "## Hand Receipts",
+        "- Loop 11 Hand Receipt: `20261103-102942_w4_loop_11_hand.json` (a hand receipt, not a runner receipt; completed on gateway 10:25:14, runner ended 4 s early by harness)"
+      ],
+      "wall_s": 183.22,
+      "pauses": 1,
+      "paused_s": 4.14,
+      "pause_reasons": [
+        "lease held by owner-studio for Studio session on port 31100 (pid 24820)"
+      ]
+    }
+  ],
+  "replay_code": true,
+  "python": {
+    "path": "S:\\Zethus\\backend\\.venv\\Scripts\\python.exe",
+    "source": "--python",
+    "version": "3.12.0",
+    "packages": {
+      "numpy": "2.1.2",
+      "protobuf": "7.36.2",
+      "fastapi": "0.162.0"
+    }
+  },
+  "yield": {
+    "enabled": true,
+    "temp": "S:\\Zethus\\Temp",
+    "poll_s": 1.0,
+    "max_wait_s": 7200.0,
+    "pauses": 4,
+    "paused_s": 7.15
+  },
+  "head": "0fdef125566f9d813c5d8d9510a617be2b38eca5",
+  "main_tip_before": "b323f8943542e41c64bc32c69053c8420db6e78e",
+  "divergence": {
+    "merge_base": "3cc600226e270e64207e4f9d336da81ac863e4fe",
+    "slice_commits": 1,
+    "main_commits_since": 56,
+    "paths_both_touched": []
+  },
+  "replays": [
+    {
+      "from": "e3b50ac865b40d3314d9f21bb13f52f93314acae",
+      "onto": "b323f8943542e41c64bc32c69053c8420db6e78e",
+      "to": "ddec77dd56457fc054ff3a2996e31a529a9b9b6e",
+      "main_commits_absorbed": 56,
+      "differs_from_what_was_replayed_only_in": [
+        "BOARD.md",
+        "MAILBOX.md",
+        "docs/MISSION_20261106_ANIMATE.md",
+        "outputs/receipts/20261105-183535_land_Z-640_64061b8.json"
+      ],
+      "code_paths_replayed_over": [
+        "outputs/receipts/20261105-183535_land_Z-640_64061b8.json"
+      ]
+    },
+    {
+      "from": "ddec77dd56457fc054ff3a2996e31a529a9b9b6e",
+      "onto": "dcb39b052e2b4fe3d10cc811b6e56680c1264d71",
+      "to": "0fdef125566f9d813c5d8d9510a617be2b38eca5",
+      "main_commits_absorbed": 4,
+      "differs_from_what_was_replayed_only_in": [
+        "MAILBOX.md"
+      ],
+      "code_paths_replayed_over": []
+    }
+  ],
+  "offered_head": "e3b50ac865b40d3314d9f21bb13f52f93314acae",
+  "naming": {
+    "base": "3cc600226e270e64207e4f9d336da81ac863e4fe",
+    "allow_unnamed": [],
+    "excused": [],
+    "unnamed": []
+  },
+  "files": [
+    "tools/ops/proof_gates/g01_launch.py",
+    "tools/ops/proof_gates/g11_log_hygiene.py",
+    "tools/ops/proof_gates/log_scope.py",
+    "tools/ops/proof_gates/log_scopes.json"
+  ],
+  "commits": [
+    "ddec77dd tools/ops/proof_gates/log_scope.py, tools/ops/proof_gates/log_scopes.json, tools/ops/proof_gates/g01_launch.py, tools/ops/proof_gates/g11_log_hygiene.p"
+  ],
+  "flags": {
+    "touches_native": false,
+    "native_rebuild_due": false,
+    "touches_frontend": false,
+    "touches_backend": false,
+    "touches_tools": true
+  },
+  "rounds_run": 1,
+  "compiled_inputs_changed": [],
+  "notes": [],
+  "shared_checkout": {
+    "branch": "main",
+    "dirty_files": 0
+  },
+  "worktree": "S:\\Zethus\\Temp\\worktrees\\_land\\Z_640-ddec77d",
+  "worktree_temp_made": true,
+  "node_modules_linked": true,
+  "worktree_removed": true,
+  "main_tip_after": "0fdef125566f9d813c5d8d9510a617be2b38eca5",
+  "elapsed_s": 949.77
+}
