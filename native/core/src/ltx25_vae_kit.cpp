@@ -200,6 +200,8 @@ zethus_op_desc VaeKit::base_desc(zethus_op_kind kind) const {
 
 std::vector<ConvSlab> cut_conv(const ConvCall& call, std::uint32_t wanted) {
   if (wanted < 2) return {};
+  // The piece boundaries below are exact for a stride of 1 and one group (the decoders' convolutions); a strided or grouped call is left whole.
+  if (call.groups != 1 || call.stride != std::array<std::uint32_t, 3>{1, 1, 1}) return {};
   std::array<std::int64_t, 3> out{};
   for (std::size_t a = 0; a < 3; ++a) {
     if (call.kernel[a] == 0) return {};
@@ -263,11 +265,11 @@ zethus_op_desc VaeKit::conv_desc(const ConvCall& call) const {
   d.flags = call.flags;
   d.channels_in = call.in_channels;
   d.channels_out = call.out_channels;
-  d.groups = 1;
+  d.groups = call.groups;
   for (std::size_t a = 0; a < 3; ++a) {
     d.extent[a] = call.extent[a];
     d.kernel[a] = call.kernel[a];
-    d.stride[a] = 1;
+    d.stride[a] = call.stride[a];
     d.dilation[a] = 1;
     d.pad_before[a] = call.pad_before[a];
     d.pad_after[a] = call.pad_after[a];

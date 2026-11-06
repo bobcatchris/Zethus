@@ -213,3 +213,24 @@ ZT_TEST(ltx25_vae_kit, a_call_with_nothing_to_cut_is_left_whole) {
   ZT_CHECK(kit::cut_conv(far, 2).empty());
   ZT_CHECK(kit::cut_conv(far, 7).empty());
 }
+
+// The video encoder's pixel unshuffle and skip connection are depthwise convolutions with a stride (ConvCall::stride, ::groups). The piece boundaries above are
+// the arithmetic of stride 1, so a call with either is never cut, whatever is asked of it and whatever its geometry would allow; the same call at the defaults is.
+ZT_TEST(ltx25_vae_kit, a_strided_or_grouped_call_is_left_whole) {
+  ConvCall strided = make_call({9, 8, 8}, 4, 8, {2, 2, 2}, {1, 0, 0}, {0, 0, 0});
+  strided.stride = {2, 2, 2};
+  ZT_CHECK(kit::cut_conv(strided, 4).empty());
+  ConvCall one_axis = make_call({9, 8, 8}, 4, 4, {3, 3, 3}, {2, 1, 1}, {0, 1, 1});
+  one_axis.stride = {1, 1, 2};
+  ZT_CHECK(kit::cut_conv(one_axis, 4).empty());
+  one_axis.stride = {1, 1, 1};
+  ZT_CHECK(!kit::cut_conv(one_axis, 4).empty());  // the same call, no stride
+
+  ConvCall grouped = make_call({6, 6, 6}, 4, 8, {3, 3, 3}, {1, 1, 1}, {1, 1, 1});
+  grouped.groups = 4;
+  ZT_CHECK(kit::cut_conv(grouped, 4).empty());
+  grouped.groups = 1;
+  ZT_CHECK(!kit::cut_conv(grouped, 4).empty());  // the same call, one group
+  ZT_CHECK_EQ(ConvCall{}.groups, 1U);            // the defaults are the decoders' call
+  ZT_CHECK((ConvCall{}.stride == std::array<std::uint32_t, 3>{1, 1, 1}));
+}

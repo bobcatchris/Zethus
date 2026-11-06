@@ -334,11 +334,25 @@ inline std::filesystem::path write_safetensors(const std::string& file_name, con
 // What a convolutional component's operations are asked and told when a gate (host::OpGate, backend_host.hpp) sits on the context, and what they are cut
 // into: one place for the tests of the video decoder, the audio decoder, the vocoder and the upscaler, which all run on nothing but Context::op.
 
-// The output extents of a convolution, from its descriptor alone (stride and dilation 1, as every decoder's convolution has).
+// The output extents of a convolution, from its descriptor alone (dilation 1, as every decoder's convolution has; the stride is the descriptor's, 1 for every
+// convolution but the video encoder's unshuffles).
 inline std::array<std::int64_t, 3> conv_output(const zethus_op_desc& d) {
   std::array<std::int64_t, 3> out{};
-  for (std::size_t a = 0; a < 3; ++a) out[a] = d.extent[a] + d.pad_before[a] + d.pad_after[a] - d.kernel[a] + 1;
+  for (std::size_t a = 0; a < 3; ++a) {
+    const std::int64_t stride = d.stride[a] == 0 ? 1 : d.stride[a];
+    out[a] = (std::int64_t{d.extent[a]} + d.pad_before[a] + d.pad_after[a] - d.kernel[a]) / stride + 1;
+  }
   return out;
+}
+
+// Whether the kit leaves a convolution whole whatever is asked of it (cut_conv): a strided call or one with groups (the video encoder's unshuffles), whose piece
+// boundaries are not the stride-1 arithmetic.
+inline bool left_whole(const zethus_op_desc& d) {
+  if (d.groups > 1) return true;
+  for (std::size_t a = 0; a < 3; ++a) {
+    if (d.stride[a] > 1) return true;
+  }
+  return false;
 }
 
 // The axis a convolution is cut along: the first whose output is longer than one (the frames of a video, else its rows, else its columns).
@@ -354,13 +368,25 @@ inline std::size_t leading_axis(const zethus_op_desc& d) {
 // axis, when every axis before that one has extent one in the input (a piece of any other axis is not a contiguous range of the buffer, so the convolution
 // stays whole), and never into more pieces than the output has rows along it.
 inline std::uint32_t pieces_expected(const zethus_op_desc& d, std::uint32_t n) {
+  if (left_whole(d)) return 1;
   const std::array<std::int64_t, 3> out = conv_output(d);
   const std::size_t axis = leading_axis(d);
   if (out[axis] <= 1) return 1;
   for (std::size_t b = 0; b < axis; ++b) {
     if (d.extent[b] != 1) return 1;
   }
-  return static_cast<std::uint32_t>(std::min<std::int64_t>(n, out[axis]));
+  const std::int64_t count = std::min<std::int64_t>(n, out[axis]);
+  if (count < 2) return 1;
+  // a piece whose taps reach no row of the input (a pad longer than the kernel reaches, with the piece at the end where the pad is) is not a piece the kit makes:
+  // it leaves the whole convolution whole
+  for (std::int64_t i = 0; i < count; ++i) {
+    const std::int64_t begin = out[axis] * i / count;
+    const std::int64_t end = out[axis] * (i + 1) / count;
+    const std::int64_t first = begin - static_cast<std::int64_t>(d.pad_before[axis]);
+    const std::int64_t past = end - static_cast<std::int64_t>(d.pad_before[axis]) + static_cast<std::int64_t>(d.kernel[axis]) - 1;
+    if (std::min<std::int64_t>(past, d.extent[axis]) <= std::max<std::int64_t>(first, 0)) return 1;
+  }
+  return static_cast<std::uint32_t>(count);
 }
 
 // A gate that asks for every convolution to be cut into `slices` pieces and writes down what passes through it: how many operations it was asked and told
