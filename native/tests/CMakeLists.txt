@@ -1182,6 +1182,15 @@ zethus_add_test(ltx25_video_encoder_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The core's own picture stage (IPC 1.5) on the mock plugin: the staged pixels file's reader and every refusal, a picture encoded into the token order of a frame
+# condition (where a change of the picture shows in the latent), the conditions a job's pictures are made into (equal to the ones read from a staged latent file of the
+# same latents), the stage from a checkpoint file, and what a cancel or a failure leaves on the device. An encoder with the 22B model's topology and narrow channels from a
+# synthetic file; the encoder itself is the two tests above's. No checkpoint.
+zethus_add_test(ltx25_picture_stage_test
+    SOURCES models/ltx25_picture_stage_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # The audio decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader for 2D weights,
 # a small decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (the causal convolution,
 # PixelNorm + SiLU, the residual block with and without its 1x1 shortcut, the nearest-neighbour upsample that drops its first row, the
