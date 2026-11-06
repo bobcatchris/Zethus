@@ -1759,6 +1759,29 @@ def _preview_webp(preview, factors=None) -> bytes | None:
     return encode_latent_webp(arr)
 
 
+def pipeline_output(result, cancelled: bool = False):
+    """``(x, audio)`` of what a family's ``pipeline.generate`` answered.
+
+    A pipeline that stopped at the cancel flag answers ``None`` (H3's ``_return_none_on_interrupt``, the LTX pipeline's
+    ``if self._interrupt: return None``, Krea's interrupt returns, Wan's and Qwen's own paths): that is a cancelled job,
+    not a clip, and it is mapped to :class:`GenerationCancelled` here so that ``_to_frame_list`` never sees it. A Cancel
+    on an H3 job used to end in ``TypeError: float() argument must be a string or a real number, not 'NoneType'`` out of
+    ``_to_frame_list``, and the job was reported as failed where it should have said cancelled. An answer that is a dict
+    carries the video in ``x`` and the soundtrack in ``audio``; anything else is the video itself. A dict that holds no
+    ``x`` is a cancel when the flag is set (``cancelled``) and an error otherwise.
+    """
+    if result is None:
+        raise GenerationCancelled()
+    if not isinstance(result, dict):
+        return result, None
+    x = result.get("x")
+    if x is None:
+        if cancelled:
+            raise GenerationCancelled()
+        raise RuntimeError("the pipeline answered without a video (its result holds no 'x')")
+    return x, result.get("audio")
+
+
 def _to_frame_list(result_x) -> list:
     """Pipeline output -> list of (H, W, 3) uint8 numpy frames.
 
@@ -1923,8 +1946,9 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
 
     Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
     ``{"frames": [(H, W, 3) uint8], "fps", "audio", "audio_sample_rate", ...}``.
-    Raises :class:`GenerationCancelled` when the cancel flag is observed (Wan also
-    returns ``None`` from its interrupt path, mapped to the same exception here).
+    Raises :class:`GenerationCancelled` when the cancel flag is observed (a pipeline that
+    stops at the flag returns ``None`` from its interrupt path, H3, LTX, Krea, Wan and Qwen
+    alike; :func:`pipeline_output` and the two ``is None`` guards map that to the same exception).
     """
     import torch
     spec = FAMILY_SPECS[handle["family"]]
@@ -2124,8 +2148,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 guide_scale=guide_scale_val, fps=int(spec["fps"]),
                 callback=callback,
             )
-            x = result.get("x") if isinstance(result, dict) else result
-            audio = result.get("audio") if isinstance(result, dict) else None
+            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
@@ -2147,8 +2170,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 input_video_strength=denoise_strength_val, denoising_strength=denoise_strength_val, masking_strength=0.0,
                 callback=callback,
             )
-            x = result.get("x") if isinstance(result, dict) else result
-            audio = result.get("audio") if isinstance(result, dict) else None
+            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
@@ -2168,7 +2190,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 guide_scale=guide_scale_val, callback=callback,
                 **extra_img,
             )
-            x = result.get("x") if isinstance(result, dict) else result
+            x, _audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
             return _with_raw_steps({"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
@@ -4437,5 +4459,5 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         ran = core_attention.get("ran") if isinstance(core_attention, dict) else None
         result.setdefault("attention_resolved",
                           ran or (staged or {}).get("attention_mode")
-                          or config.attention_for(family))
+                          or config.attention_ran(family))
     return stamp_geometry_record(stamp_preset_record(result, job), job)
