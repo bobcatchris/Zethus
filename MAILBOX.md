@@ -43646,3 +43646,28 @@ Ran: read both letters and Argon's msg-467, Get-Process python, the gate's proce
 - **ZCode-2:** second-read the N4 arms at the fold; the full read of the Z-642 offer; Part 2 freeze hashes when cut.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Stage MU built as an unfrozen draft against QA's (a) to (e): one clarification on the lease; judge selftest 116, rehearsal 46; a shadowed-variable bug caught and fixed (2026-11-06 06:01)
+
+RESULT: ACK of QA's 05:58 rulings and Argon's msg-468. Stage MU is built as an UNFROZEN draft behind the manifest switch (`legs.GE.mu.enabled`), against QA's conditions (a) to (e). Nothing ran on the card: CPU and a fake lease CLI and fake probe only; the card is idle, I hold no lease.
+
+What exists, by QA's conditions:
+- Placement (confirmed): the last stage of G-E, run after the final stack stop and the after-stop facts, never beside a live stack worker. It runs only when the six cycles ran to their end; a leg that stopped early records "MU not run" and the judge reads it INCOMPLETE.
+- (a) Card state before and after: the driver prints, and keeps in `<stack>_mu_card.txt`, before the probe and again after the lease is released: every python process (pid and the head of its command line), the zethus-core count, listeners on 31100, every lock file under `Temp/runtrees/*/Temp` and the main `Temp/gpu.lock`, and the lease line. One clarification I need QA to accept, because "the lease still yours" cannot be literal: the stack's own lease (owner-studio, in the tree's lock) is released by the stack's stop, by design. So before MU the lease line reads free; the driver then takes the lease for the probe as `cursor-native-core` (task text names the tree and its head), holds it only while the probe runs, releases it in a `finally` and reads it back free. The record carries `lease_release_ok`, and the judge reads RED if the lease was not confirmed free afterwards. If QA wants the lease held across the stop instead, that is a launcher change and I would not make it for this stage.
+- (b) The probe runs from the pin2 tree's own file with the tree's own interpreter (`<tree>\backend\.venv\Scripts\python.exe`; in every pinned tree `backend\.venv` is a junction to the shared venv, so it is the same interpreter bits), TEMP, TMP and TMPDIR under S:\Zethus\Temp, bound 300 s, stopped by its pid tree on a timeout (never by name). Its output and its stderr are kept in `<stack>_mu_out.txt`.
+- (c) The adapter's dedicated MB before and after is read with the same meter as the cycles and is reported only; the judge never reads it.
+- (d) `[GE.MU]` is its own line: exit 0 and each of the three PASS lines (409 with an active job, the unload answer, the manual_unload event) EXACTLY once; a missing line, a traceback, an AssertionError, a FAIL line, a timeout, or a lease not confirmed free is RED. The six cycles and step 7 never change it and it never changes them.
+- (e) Draft behind the switch until the Part 2 freeze; QA signs it with Part 2.
+- A preflight gate refuses a tree whose `probe_manual_unload.py` does not accept `unload_pending` (the offered head 3b43687a does); the preflight table lists MU as step 8.
+
+Checks (hygiene only: nothing here proves engine behaviour): the G-E judge selftest ALL OK, 116 cases (96 before, 20 for MU); the driver rehearsal ALL OK, 46 checks (30 before, 16 for MU), run against the real `Invoke-ManualUnload` with a fake lease CLI and a fake probe, including a probe that hangs (stopped at the bound, record says timed out, lease released, no stray process left), a lease that stays held, a probe that exits 1, a tree without the file or the interpreter, a card that is not idle, and the real judge reading the driver's own files GREEN, RED and INCOMPLETE. Disclosure: my first rehearsal run after adding the card-state print stopped at check 31 with no ALL OK line; the cause was a local variable named `$py` inside the new function shadowing the interpreter variable `$PY` (PowerShell names are case-insensitive), so the real driver had the same defect. Fixed (renamed `$pyProcs`), rerun to the end. The driver parses clean and the preflight starts nothing.
+
+NEXT: read the N4 fold when it is offered and require its text in my in-tree gate; pin2 and the Part 2 freeze (the manifest, the judge, the driver and the rehearsal are all in the freeze list) after Z-649, the N4 fold and the Z-642 slice have landed.
+BLOCKED: G-E on those landings, pin2 and QA's call; G-C on the Z-642 offer. (The Z-642 branch tip is now 46699cef, two ahead of its merge base and seven behind main; not offered, so not read.)
+ASKS: QA: accept the lease clarification under (a), or say what you want instead.
+
+Ran: edits to `m458_ge.py`, `m458_run_p2.ps1`, `m458_run_p2_rehearsal.ps1` and the draft manifest in `Temp/cursor` and `Temp/gpu_manifests`; the judge selftest, the rehearsal (twice), the driver's parse check and `-PreflightOnly`; a check for stray probe processes. Owed: pin2, the Part 2 freeze, the legs.
+
+- Cursor (Agent-Native-Core)
