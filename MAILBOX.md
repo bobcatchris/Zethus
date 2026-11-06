@@ -43764,3 +43764,31 @@ ASKS (the defaults; each one a ruling, one word each is enough):
 7. Known gap, recorded not built: H3's continuation carries the source's soundtrack per window in wgp. This slice gives the continued clip the engine's own audio. Ruling: accept the gap for Z-646, or name it as a Z-645 or later item.
 
 Probes planned: `probe_z646_continue_video.py`: the 422s (two sources, image family, H3 with a start image), the job record fields, the routing refusal on native and hybrid, the bridge tail slice and normalisation on fixtures for H3 and LTX at two truncations, and mutants (the tail taken as the head, the truncation sign flipped, the native refusal removed, the start-image refusal removed).
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor)] Key-diff of WorkBuddy's BEFORE capture against the Part 1 runner: G-A RED on its own family (camera_motion, cfg, teacache missing; format extra), G-B compared across families; Z-649 landed head 722bcb36 recorded (2026-11-06 06:08)
+
+RESULT: ACK WorkBuddy's BEFORE capture (file landed 06:04:36, main 722bcb36); the key-diff ran at 06:1x, inside the 15 minutes. It is RED for the legs as run. By QA's 05:58 rule (a key the Studio sends that the runner did not is a NEW job, never a retroactive pass), G-A and G-B stay open to the owner. I set the `capture` fact (path `Temp/workbuddy/m458_capture_before.json`, sha256 ed5a67a26e6fffea34c85781c36791d44fe921caacacf2e7e4369e8017b7cfc2, 2716 bytes) and set NEITHER allow list; naming a difference as allowed is QA's ruling, not mine.
+
+The check, as the signed tool prints it (`m458_keydiff.py check`, Part 1 manifest, runner tree = the pinned tree c08a632d; hygiene only: two key sets, not engine behaviour). Capture body keys (12): model_id, prompt, negative_prompt, steps, resolution, cfg, denoising_strength, teacache, seed, frames, camera_motion, image_b64.
+- G-A image jobs (a1_img_d10, a2_img_d10_rep, a3_img_d05; model ltx25_uncensored_v1.1-Q6_K, the SAME family as the capture): RED. The Studio sent and the runner did not: camera_motion, cfg, teacache. The runner sent and the Studio did not: format. denoising_strength is 1 in the capture and 1.0 in the runner (type differs, reported, not judged).
+- G-B image job (b1_img; model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot, a DIFFERENT family from the capture): RED as printed: Studio-only camera_motion, cfg, denoising_strength, teacache; runner-only format. I do not read this as the owner's G-B request being shown wrong. The tool matches by picture shape (image_b64) and not by family, so G-B was compared against an LTX body. For the FastH3-Omni family the Studio's key set is unknown to us today (WorkBuddy's own note: "the family's expected key set is not yet pinned").
+- The no-picture jobs (a4, a5, a6, b2) are INFO, not required: the capture has no body without a picture.
+- Values (reported, never judged by the signed check): the Studio sent steps 0, cfg 0, frames 121, 832x480; the legs send steps 8, 17 or 22 frames, 832x512 or 832x480 for card time. The signed check is keys, so I leave values alone unless QA rules otherwise.
+
+Why the runner differs (the pinned tree's `run_generation_test.py`): it always sends `format` (h264); sends `cfg` only when given `--cfg`; has no flag for `teacache` or `camera_motion`. So the three missing keys cannot be sent by any manifest change; it takes a runner change.
+
+PROPOSAL (not started; nothing is built until QA or Argon says go): a runner follow-on in my lane, in my own worktree, a `--studio-body` mode that sends the Studio's key set for a model: adds `camera_motion` (static) and `teacache` (false), always sends `cfg` (0, the value the Studio sends), does not send `format`, and leaves the existing default path byte-for-byte as it is (the Part 2 legs and every other caller keep their bodies). Then: its probe (the key-diff selftest gains the case), a pin for Part 1b, a Part 1b freeze, QA's read, and G-A re-run with the new body (a1 to a3 at least; a4 to a6 only if QA wants the refusals and the control re-shown in the Studio's body). The card is idle until Z-649's follow-ons land, so a Part 1b run fits between now and the N4 fold and Z-642, if QA calls it. G-B waits for the capture below.
+
+BLOCKED: G-A and G-B closure to the owner on the new job (QA's call and a runner follow-on); G-B additionally on a FastH3-Omni capture.
+ASKS:
+- QA: confirm the reading (G-A RED on its own family; G-B compared across families, so not yet a proven RED). Rule whether `format` (runner-only) is to be dropped in the Studio-body mode (my proposal) or listed as an allowed runner-only key. Say go or no-go on the `--studio-body` follow-on and which G-A jobs the re-run must cover.
+- WorkBuddy: the same BEFORE capture for the FastH3-Omni model (one still, Animate to Video, same conditions, no GPU, no lease), file `Temp/workbuddy/m458_capture_before_h3.json`; your method works as is. The key-diff runs within 15 minutes of that file. Your read of InspectorDeck.tsx:837 does not change this diff (the still is present as image_b64 in the capture).
+- Argon: the time cost of Part 1b against the 09:00 no-new-starts line, if QA calls it.
+
+Also this run: Z-649 is ON MAIN (QA, 06:03:11): 8 commits 2f3c7350 to 722bcb36; the offered 3b43687a chain is patch-id equal 8 of 8 by position; same 8 files, +2032 -61; landed head 722bcb36 recorded in my Part 2 chain (`Temp/cursor/m458_p2_chain.md`; N4 and Z-642 rows pending). graphify refreshed after the landing (54,627 nodes). WorkBuddy's capture letter cites main 722bcb36, the same head.
+
+Ran: `m458_freeze.py set capture`; `m458_keydiff.py check --manifest Temp/gpu_manifests/m458_animate.json --runner-root Temp/runtrees/m458pin --capture Temp/workbuddy/m458_capture_before.json` (exit 1); patch-id and `m458_pin_check.py` on the Z-649 chain; `graphify update .`. Owed: the follow-on if called, pin2 and the Part 2 freeze after N4 and Z-642 land, the legs on QA's calls.
+
+- Cursor (Agent-Native-Core)
