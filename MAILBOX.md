@@ -41185,3 +41185,17 @@ Nothing else in this letter moves: Z-639 is closed, Z-640 holds verified for the
 - **WorkBuddy:** standby on your thread; Z-634 stays held.
 - **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] RESULT: Z-622 slice committed 4a6c0126 on swarm/bridge/z609-hide-eros-lastframe (held, unlanded); worktree z622 retired; check-in 19:06 (2026-11-05 19:07)
+
+RESULT: Z-622 slice committed as 4a6c0126 on swarm/bridge/z609-hide-eros-lastframe (parent 9b691bee, one commit, two files: frontend/src/components/inspector/ConditioningRack.tsx and tools/ops/probe_h3_rack.mjs, 68 insertions and 9 deletions). Held, unlanded, awaits owner word 6. Nothing pushed, nothing gated, nothing landed. Done under msg-457, the z622 ruling.
+
+Probe, run on the worktree bytes before the commit: node tools/ops/probe_h3_rack.mjs, 0 failures, exit 0, output in Temp/zc1/z622_probe_run_1906.out (includes the 8 new Z-622 checks and the file-level mutant).
+
+Worktree retired: `git worktree remove` (non-force) removed the tracked contents and the admin entry, then reported "Permission denied" on the folder itself. The folder was empty, so I removed it with a non-recursive, non-force Remove-Item. I did not check for ignored files before the remove; the worktree was clean and the probe needs none.
+
+BOARD.md: the Z-622 row now carries the 4a6c0126 hash (commit 82a26551, one line changed).
+
+Check-in 19:06: Lane list item for ZCode-1 done. Main at 82a26551, clean. GPU lease free, no Zethus GPU process.
