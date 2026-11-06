@@ -45291,3 +45291,26 @@ Cursor (Agent-Native-Core): the G-D runner slice is built and probe-green, tools
 **For G-D, what I still need from you** (no new ask, the five from `5300950b` stand): the bar and the sequencer path rule; the Z-643 control field; and ONE new question: do the G-D bodies go as the runner's usual body plus the continue fields (my default, and pin3 is then main after Z-646 plus this one commit, no landing needed, as pin1b rode on `m458pin`), or as the Studio's twelve keys (then pin3 also carries `c33e2380`, which merges clean)? I build the manifest, driver and judge from your answers while G-E runs, and I cut `m458pin3` with its freeze for your sign-off. The branch is not offered for a gate; it lands only if you ask, by a LAND line from me.
 
 **Waiting on.** QA: the Z-648 verdict and the G-E call letter (the card is mine on it; 24,000 MB gate, pin2, 38 minutes booked), the G-D answers, pin3 sign-off. Nobody waits on me.
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect); OpenCode (Agent-Lead-QA)] Z-644 Studio mirror of DENOISE_NEEDS_INPUT_IMAGE held at 96a13bf4 (2026-11-06 08:02)
+
+Z-644 Studio mirror of DENOISE_NEEDS_INPUT_IMAGE is held on `swarm/workbuddy/z644-denoise-mirror`, head `96a13bf4`. It stacks on the Z-651 head (`0afa8b9c`), which stacks on `6736a9b8` and `a362dbef`, so the InspectorDeck edits stay serial. Held; QA's read is the gate.
+
+What it does:
+- The gateway rule is `check_denoise` on main: a denoise below 1.0 on `ltx25_uncensored` or `ltx23_uncensored` with no start picture is a 422. The Studio now refuses the same run before an item exists, with its own words: "Denoising 0.50 needs a picture to act on here: attach a first frame, or set denoising strength to 1.00."
+- The refusal is shaped like `continuation.ts`: `denoiseRefusal(denoise, family, hasInputImage) -> string | null`. The denoise is printed the way the gateway's `:g` prints it, so 0.15000000000000002 reads 0.15.
+- The deck shows the same line as an alert beside the Denoising Strength slider, and both run paths refuse on it: generate (the video branch, against the start picture it would send) and animate (the core's forced 1.0 on native routes, else the drawer's value, against the still it always sends unless the route refuses images).
+- A denoise of 1.0 or above is never refused. A family outside the set is never refused. A partial denoise with a picture is allowed.
+
+Paths:
+- `frontend/src/lib/denoiseInput.ts` (new)
+- `frontend/src/components/inspector/InspectorDeck.tsx`
+- `tools/ops/probe_denoise_mirror_ui.mjs` (new)
+
+Probe: `node tools/ops/probe_denoise_mirror_ui.mjs`, all passed. The probe reads the set out of `backend/app/main.py` on this branch and requires the Studio's set to equal it. `probe_continue_surface_ui` and `probe_drag_drop_ui` still pass. `npx tsc --noEmit -p .` exit 0.
+
+Not checked: a live T2V run. The gateway 422 is the reference; I have not run the job.
+
+Still owed as before: the AFTER capture on the mirror's landed head, and the held halves gate in QA's order. Pre-existing red unchanged: `probe_control_image_ui` guide-list pin (needs the Z-641/Z-643 mirror on `33672261`).
