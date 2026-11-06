@@ -141,14 +141,14 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                            "default route for a job with a first picture on this cell once this claim is committed (ZETHUS_FIRST_FRAME_CORE=0 keeps it on the worker, =1 forces the "
                            "stage at any state), e2e_verified only: 65, 121 and 361 frames at 832x512 (up to the route's ceiling of 19,136 stage-2 tokens), held exactly (relative "
                            "error 0.0), the picture's ENCODE stays in the worker and is not claimed, pictures of this plan's size and strength 1 only, W8A16, no memory_verified (the "
-                           "spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipt 20261105-215353_amdtp1_linux_cell_check_pass.json "
-                           "(session-local claims; the committed claims' receipts are listed in the file)",
+                           "spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-220639_amdtp1_linux_cell_check_pass.json "
+                           "(these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
         "ltx.last_frame": "the core's HIP backend guiding a clip with a last picture's staged latents (IPC 1.2 end_frame_latent, an appended guide of one latent frame) for the LTX 2.5 "
                           "families - the product's default route for a job with a last picture on this cell once this claim is committed (ZETHUS_LAST_FRAME_CORE=0 keeps it on the "
                           "worker, =1 forces the stage at any state), e2e_verified only: 65 frames at 832x512 judged, the guide counted in the route's ceiling (a 361-frame clip with a "
                           "last picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE stays in the worker and is not claimed, strength 1 only, W8A16, no "
-                          "memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipt "
-                          "20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims; the committed claims' receipts are listed in the file)",
+                          "memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts "
+                          "20261105-220639_amdtp1_linux_cell_check_pass.json (these claims) and 20261105-215353_amdtp1_linux_cell_check_pass.json (session-local claims)",
     },
 }
 
