@@ -15,6 +15,7 @@ figure comes from a reading of documents or of a driver's source and not from th
 | State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claims `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, `ltx_first_frame_hip_linux_gfx1201.json`, `ltx_last_frame_hip_linux_gfx1201.json` (the two picture stages, §3 step 6) and `ltx_picture_encode_hip_linux_gfx1201.json` (the pictures' own encode on the core, §3 step 7), and the rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
 | Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters, a first and/or a last picture included (the core encodes the picture itself from prepared pixels, §2.9, and holds or guides its latents; `ZETHUS_PICTURE_CORE=0` has a short child of the worker encode it instead), up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture's guide is one more latent frame of tokens, so 361 frames with a last picture is 19,552 and runs on the worker). Everything else on this cell runs on the Python worker (the compatibility route), with the reason in the job's receipt |
 | Numerics | the transformer's linears held as decoded weights with bfloat16 activations (**W8A16**: the HIP backend has no W8A8 form) and the **dense** attention (the core's Auto picks the fused kernel on NVIDIA parts only). These are the cell's own defaults; its clips are not the NVIDIA cell's bytes |
+| What else the page does here (a smoke, no claim) | on the Python worker, 22 frames and the card's own memory rules (§2.10): Prompt+ (text, and with a picture), FastH3 Omni (text, with a first frame, portrait) and FL2VA (text, first and last frame) all complete, with evicted VRAM 0.0 and no guard violation, after one change to the worker (a 16 GB ROCm card streams the H3 language model instead of holding it, commit `b8edc4eb`: before it every H3 job was cancelled by the engine's own guard). Not working: the LTX latent upscalers (the engine's own `postprocess=` error, which the NVIDIA cell has too) and the fast 4x upscaler (its weights are not on this machine). `ltx25_uncensored` has no checkpoint here |
 | Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed), `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes) and `20261105-194942_amdtp1_linux_cell_check_pass.json` (the same tables with the gateway's own guard judging evicted VRAM live, and the judge reading its verdicts: 214 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1, 45.7 and 47.0 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. For the pictures: the picture plan `tools/baselines/ltx25_i2v_gfx1201_v1.json`, receipt `20261105-215353_amdtp1_linux_cell_check_pass.json` (session-local picture claims: 379 checks, 0 failed, eight jobs, five direct-drive references `20261105-213111` to `-213705`, first frame held with relative error 0.0, PSNR 33.0 to 33.2 dB first and 26.0 / 23.4 dB last, cancel at denoise step 3 in 50.6 ms on the core); and the same plan again on the committed claims, `20261105-220639_amdtp1_linux_cell_check_pass.json` (380 checks, 0 failed, the same bytes). For the pictures encoded by the core: the pixel plan `tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json`, receipt `20261106-073548_amdtp1_linux_cell_check_pass.json` (session-local picture-encode claim: 378 checks, 0 failed, eight jobs, five direct-drive references `20261106-071442` to `-072046`, every clip byte-identical to its reference, first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture, the stage 0.43 s for one picture, cancel at denoise step 3 in 50.0 ms) and the same plan on the committed claim, `20261106-075246_amdtp1_linux_cell_check_pass.json` (379 checks, 0 failed, the same bytes). §3 is what the card said |
 | Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
@@ -22,7 +23,7 @@ Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter;
 holds at 0.0 and which the gateway's own guard now judges live; the rung is the owner's to ratify, as it is on the NVIDIA cell); adapters (the route entry declares none, and `ltx25_joint_adapter_hip_test` has 7 red checks on
 this card whose cause is not analysed, §3); pictures other than the plan's two (832x512), a strength other than 1, and that the core's picture latents are the worker encoder's (another padding, §2.8: a clip made on the core's encode is not the staged-latent route's clip); the fused flash attention for LTX (`ZETHUS_LTX_ATTENTION=flash` asks for it; it rounds
 differently from the dense form and would be a plan of its own); W8A8; clips above 19,136 stage-2 tokens or at another size than 832x512; the other families
-(`ltx25_uncensored`, the two H3 families); ROCm 6.3.3 (never run with this plugin); any other RDNA4 part (9070, 9060) or any other AMD card; any speed claim
+(`ltx25_uncensored`, whose checkpoint is not on this machine, and the two H3 families, which run on the worker but have no route entry, claim or judge on this cell: §2.10); ROCm 6.3.3 (never run with this plugin); any other RDNA4 part (9070, 9060) or any other AMD card; any speed claim
 (`performance_qualified`); and the agreement of the core's Gemma 4 hidden states with the worker's encoder on this card (the references are made on the core's own
 encode of the same ids, so what is held is that the route is deterministic and equals the direct drive). The plan keeps the gfx1100 and gfx1201 implementations and
 qualification records apart on purpose; nothing here edits what is qualified for gfx1100.
@@ -97,8 +98,12 @@ figures are, and what is judged on them, is §4.
 
 ### 2.5 The Triton Q4_K/Q6_K kernels
 
-Code generation only, no device: the Prompt+ kernels compile for gfx1201 under Triton 3.7.0 and 3.9.0 (the Prompt+ paragraph of NVIDIA_LINUX_CELL.md §2.6).
-They have not run on a Radeon.
+The Prompt+ kernels compile for gfx1201 under Triton 3.7.0 and 3.9.0 (the Prompt+ paragraph of NVIDIA_LINUX_CELL.md §2.6), and **they run on the card** (the family smoke, §2.10):
+the worker's log says `[GGUF] linear backend=Triton Q4_K/Q6_K on HIP` and `[Deepy][KV cache] decode backend=Triton paged decode attention on HIP`, the kernels build in 27 to 570 ms each, and the
+rewrite of "a dog runs along the beach at sunset" is 97 words in 22.5 s (the first token waits about 14 s for the kernel builds; the decode then runs at 39 tokens/s) and the rewrite with the
+red-bicycle picture 96 words in 42.9 s and names the bicycle. The NVIDIA cell's figures for the same two requests are 4.8 s and 8.9 s (NVIDIA_LINUX_CELL.md §2.6). The whole card (the desktop's 519 MiB included) peaks at 7,862 and
+8,050 MiB, with nothing dequantised to a dense copy. The kernels' own device bench (`tools/ops/bench_gguf_triton_cuda.py` is the CUDA one; there is no HIP twin yet) has not been run: what is held
+here is that the rewrites are sensible and the figures above, not the kernels' exactness on this card.
 
 ### 2.6 The device-test runner
 
@@ -278,6 +283,49 @@ the sessions are what cover it), the encoder's time and memory on a card (0.43 s
 log and receipt say what the judge's synthetic ones do (the judge read the real ones: 378 checks), and the quality of a clip made this way against the 30 and
 20 dB bars (34.7 to 35.1 dB and 23.5 to 26.0 dB on the card; the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which is a measurement of the encoder and said
 nothing of a clip until the session).
+
+### 2.10 What the page can do on this card: a smoke of the families through the Studio's own API (2026-11-06)
+
+The owner asked whether this card is at parity with the NVIDIA one and then said what he meant: features, not speed (AMD mailbox msg-2 and msg-3). The route table answers for the
+core's one family; this is the answer for the rest of what the page offers and the checkpoints on this machine allow. One stack on the card (`linux_cell_session.py --serve` under the lane's lease, the
+gateway, the core and the worker, a 40 GiB host cap), the requests one after the other through `POST /api/v1/generate`, `/api/v1/prompt/enhance` and `/api/v1/upscale`, each followed through the job's record
+and through the gateway's live feed (the guard's `vram_violation` event, which carries the reason, is only there), the clip decoded with ffprobe. It is a smoke: a PASS says the job ran and left a clip of the
+size asked for (and, with a picture, a first frame that resembles it), not that the clip is good and not that anything is claimed; a FAIL says what the gateway said. The run below is the full one, at the clean tree
+`b8edc4eb` (the session's record: `Temp/linux_cell/20261106-082107`, untracked; the numbers are from the tool's own result file, which is the lane's scratch, not the repository's).
+
+| request | where it ran | result |
+|---|---|---|
+| LTX 2.5 text to video, 832x512, 65 frames | the core (`native`, hybrid) | 58.1 s (the stack's first job: the card wakes and the text encoder loads; 38.1 s in the first smoke's stack), board peak 9,535 MiB |
+| LTX 2.5 with a first picture, 832x512, 65 frames | the core, the picture encoded by the core's own stage | 37.1 s, first frame 35.0 dB against the picture (bar 30), 9,585 MiB |
+| LTX 2.5 text to video, 512x832, 121 frames (the owner's usual shape) | the core | 58.1 s, 9,750 MiB |
+| Prompt+ rewrite, text only | the worker (GGUF Q4_K_M, Triton kernels) | 97 words in 22.5 s, 7,862 MiB |
+| Prompt+ rewrite with the red-bicycle picture | the worker (vision file and the GGUF) | 96 words in 42.9 s, names the bicycle, 8,050 MiB |
+| FastH3 Omni 8 steps, 832x480, 22 frames | the worker (`legacy`, the family has no route here) | 49.1 s, h264 and AAC, 6,980 MiB |
+| FastH3 with a first picture | the worker | 45.1 s, first frame 31.8 dB against the picture, 7,442 MiB |
+| FastH3, 480x832 | the worker | 39.1 s, 7,152 MiB |
+| FL2VA text only, 832x480, 22 frames | the worker | 85.1 s, 6,602 MiB |
+| FL2VA with a first and a last picture | the worker | 82.1 s, 7,564 MiB; the frames resemble the pictures at 16.6 and 14.5 dB (a reference for this model, not a pin: no bar) |
+| LTX spatial x2 and temporal x2 upscalers | the worker | **fail**, below |
+| fast sharp 4x upscaler (still and clip) | the worker | **fail**, below |
+
+Every job of the eight that went through the gateway's guard read evicted VRAM 0.0 on every `vram` event of its life (the figure the guard judges on this host, §4) and none drew a `vram_violation`. A stack that had served the
+core's LTX jobs and two Prompt+ rewrites served the H3 jobs after them with no restart.
+
+**What had to change: one condition in the worker (`b8edc4eb`).** The first smoke put the H3 jobs after the LTX and Prompt+ ones and the three FastH3 jobs ended `cancelled` a few seconds in, with no reason in the job's record; one
+FL2VA job then passed (112 s) and the next, with two pictures, died in the text encode with `torch.OutOfMemoryError: CUDA out of memory ... 13.84 GiB is allocated by PyTorch`. A second stack with the H3 jobs first showed it was not the order: all five were cancelled, 2 to 10 s in,
+by the engine's own guard, and the live feed has its reason: `dedicated VRAM 14,686 to 15,572 MB above the 13,858 MB cap` (the five readings: 15,150 and 15,280, 14,686, 14,910, 14,860, 15,572). The pipeline
+(`minimax_h3/pipeline.py`) asks for the 13.8 GB Qwen3-VL language model resident in VRAM (`_budget = 0`, written for a 24 GB card); the NVIDIA cell had already switched that off under 22 GB for CUDA cards
+(NVIDIA_LINUX_CELL.md §2.3) and left "every ROCm card" as it was, because no 16 GB ROCm card existed. A Linux ROCm card under 22 GB now streams the language model like the CUDA one (the Windows ROCm cell and 24 GB cards keep what they had). With it all five complete; the board (the desktop's 519 MiB included) peaks at 6,602 to 7,564 MiB instead of
+the whole card. Nothing about the numerics moved: FL2VA's text-only clip made with the language model resident (the first smoke's lucky job) and the one made streamed are the same bytes (video and audio stream md5s equal), and the three LTX
+clips of the first smoke (commit `04df20ce`) and of this run are the same bytes too, as are the H3 clips of the two runs that had the change.
+
+**The upscalers fail for reasons that are not this card's.** The LTX latent upscalers die in the engine's loader: `load_model_data() got an unexpected keyword argument 'postprocess'` (`engine_bridge._load_ltx_vae_upscalers`, the other loader in the same file
+spells it `postprocess_sd`); this is the NVIDIA lane's open decision "(d) fix upscaler", left alone there on purpose and left alone here. A trial on this card with that one word changed (the edit was reverted, nothing committed) gets one step further and fails
+again: `RuntimeError: result type Float can't be cast to the desired output type Byte` in `video_vae._encoder_input`, because `engine_bridge.upscale` calls `encode_video` on a uint8 clip without the `dtype` the encoder now expects. So the repair is at least two
+changes and has not been run through to a clip. The fast sharp 4x upscaler needs its weights (`4xNomos2_hq_mosr.safetensors`), which are not on this machine; `tools/ops/fetch_mosr.py` downloads them, and has not been run here.
+
+What this does not show: that any H3 clip is good (22 frames, nothing compared with anything), the 175-frame clip of the NVIDIA cell's FastH3 claim, a cancel on the worker route, Veda attention against anything, FL2VA at its product size, the `ltx25_uncensored` family (its Q6_K checkpoint is not on this machine),
+Wan or the image families, and any speed. It does show that nothing the page offers for the families whose files are here is stopped by the card, except through the upscalers' two engine defects.
 
 ## 3. The first day on the card (2026-11-05)
 
