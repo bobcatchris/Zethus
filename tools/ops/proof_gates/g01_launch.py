@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import log_scope
 from .context import Criterion, GateContext, GateResult, Receipt, compute_gate_verdict, window_of
 
 GATE = "G1"
@@ -37,27 +38,39 @@ def _is_g1_launch(r: Receipt) -> bool:
 
 
 def judge(ctx: GateContext) -> dict:
-    w4 = ctx.w4_receipts()
-    launches = [r for r in w4 if _is_g1_launch(r)]
+    """Z-640: the launch receipts the active log scope names (log_scope.py); the archive scope is every one, as before."""
+    sc = log_scope.resolve(ctx)
+    res = _judge(ctx, sc)
+    res["detail"] = f"{res['detail']} {sc.label}"
+    return res
 
-    if not launches:
+
+def _judge(ctx: GateContext, sc: "log_scope.Scope") -> dict:
+    w4 = ctx.w4_receipts()
+    pool = [r for r in w4 if _is_g1_launch(r)]
+    launches, unlisted = log_scope.select_launches(pool, sc) if not sc.error else ([], [])
+    why = (f"log scope {sc.id}: {sc.error}" if sc.error
+           else f"log scope {sc.id} names launch receipt(s) not on hand: {', '.join(unlisted)}" if unlisted
+           else "No W4 g1-launch receipt found")
+
+    if sc.error or unlisted or not launches:
         criteria = [
             Criterion("READY inside 120 s from desktop launch", f"ready_s <= {READY_BAR_S} s",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
             Criterion("GET /api/v1/system/health is ok", "status == 'ok'",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
             Criterion("Native core connected with 4 families", "connected == True and 4 families advertised",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
             Criterion("Product tree byte-identical to proof_final", "product_diff_vs_proof_final is empty",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
             Criterion("Five idle minutes clean on console", "zero Traceback, ERROR, or MIOpen errors",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
             Criterion("Window close cleans stack and releases lease", "listeners 0, core 0, worker 0, lease released/stale",
-                      None, "NO RECEIPT", None, "No W4 g1-launch receipt found"),
+                      None, "NO RECEIPT", None, why),
         ]
         return GateResult(GATE, NAME, PRIORITY, "NO RECEIPT",
                           [c.to_dict() for c in criteria],
-                          "G1 NO RECEIPT: No W4 g1-launch receipt at or after freeze", None).to_dict()
+                          ("G1 NO RECEIPT: " + (why if (sc.error or unlisted) else "No W4 g1-launch receipt at or after freeze")), None).to_dict()
 
     win = window_of(launches)
     criteria: list[Criterion] = []
@@ -464,5 +477,85 @@ FIXTURES += [
         "expected_text": ["window W7"],
         "forbidden_text": ["close_was_simulated: true"],
         "description": "msg-361: two plain launches, no simulated close anywhere; the note may not appear in the verdict or on any row (kills n5, the note always on)",
+    },
+]
+
+# ---------------------------------------------------------------------------
+# Z-640 fixtures: the log scope (log_scope.py). The archive scope judges every launch receipt, as before; a window names its launch
+# receipts by file name, and a name that is not on hand reads NO RECEIPT with the name given.
+# ---------------------------------------------------------------------------
+def _scope_registry(active: str, scopes: dict, schema: str = "zethus.log-scopes/1") -> dict:
+    return {"filename": "log_scopes.json", "created": "2026-11-04T03:00:00Z", "schema": schema, "active": active, "scopes": scopes}
+
+
+_SCOPE_ARCHIVE = {"archive": {"description": "every launch receipt", "launch_receipts": "all", "console_logs": "all"}}
+_SCOPE_OLD = "20261104-040000_w7_a_launch.json"
+_SCOPE_NEW = "20261104-041000_w7_d_launch.json"
+
+
+def _scope_world(registry: dict) -> list:
+    return [
+        _w7_launch("w7a", "2026-11-04T04:00:00Z", _SCOPE_OLD, ready_s=145.2),
+        _w7_launch("w7d", "2026-11-04T04:10:00Z", _SCOPE_NEW),
+        registry,
+    ]
+
+
+FIXTURES += [
+    {
+        "name": "red_z640_archive_scope_judges_every_launch_receipt",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("archive", _SCOPE_ARCHIVE)),
+        "expected_verdict": "RED",
+        "expected_text": ["[scope: archive]", "failing criteria"],
+        "description": "Z-640 (b): the archive scope is named and reads today's every launch receipt, the slow first launch included",
+    },
+    {
+        "name": "green_z640_window_scope_judges_only_the_launches_it_names",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("win", {**_SCOPE_ARCHIVE, "win": {"launch_receipts": [_SCOPE_NEW], "console_logs": "all"}})),
+        "expected_verdict": "GREEN",
+        "expected_text": ["[scope: win]"],
+        "description": "Z-640 (a): a window naming the clean launch by file name reads GREEN over that launch alone; the slow one is not judged",
+    },
+    {
+        "name": "red_z640_window_scope_naming_the_slow_launch_still_reads_red",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("win", {"win": {"launch_receipts": [_SCOPE_OLD, _SCOPE_NEW], "console_logs": "all"}})),
+        "expected_verdict": "RED",
+        "expected_text": ["[scope: win]"],
+        "description": "Z-640: a window is no hiding place; naming the slow launch reads it",
+    },
+    {
+        "name": "no_receipt_z640_window_names_a_launch_receipt_not_on_hand",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("win", {"win": {"launch_receipts": [_SCOPE_NEW, "20261104-999999_w9_z_launch.json"], "console_logs": "all"}})),
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["20261104-999999_w9_z_launch.json", "[scope: win]"],
+        "description": "Z-640: a named launch receipt that is not on hand reads NO RECEIPT with the name given, never skipped",
+    },
+    {
+        "name": "no_receipt_z640_active_scope_not_in_the_registry",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("w10", _SCOPE_ARCHIVE)),
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["scope 'w10' is not in log_scopes.json"],
+        "description": "Z-640: an active scope the registry does not hold fails closed; it never falls back to the archive",
+    },
+    {
+        "name": "no_receipt_z640_window_scope_with_an_empty_list",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("win", {"win": {"launch_receipts": [], "console_logs": "all"}})),
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["non-empty list"],
+        "description": "Z-640 (a): an empty list names nothing, which is no window identity; there is no 'newest' form",
+    },
+    {
+        "name": "no_receipt_z640_registry_of_another_schema",
+        "since": FREEZE_STAMP,
+        "receipts": _scope_world(_scope_registry("archive", _SCOPE_ARCHIVE, schema="zethus.log-scopes/0")),
+        "expected_verdict": "NO RECEIPT",
+        "expected_text": ["is not a zethus.log-scopes/1 registry"],
+        "description": "Z-640: a registry of another schema is not read",
     },
 ]

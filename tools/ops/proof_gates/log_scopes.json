@@ -1,0 +1,12 @@
+{
+  "schema": "zethus.log-scopes/1",
+  "note": "The scopes G1 and G11 read (Z-640, owner word 5, Argon msg-456). 'archive' is today's reading and the active scope until a window is named. A window is added here as explicit lists of launch receipt and console log file names, on Argon's word at the next phase's opening, before that phase's first judged session; the archive stays readable beside it with ZETHUS_LOG_SCOPE=archive.",
+  "active": "archive",
+  "scopes": {
+    "archive": {
+      "description": "Every launch receipt G1 judges and every console log the W4 listing names (the W4-era archive read as one scope; today's reading).",
+      "launch_receipts": "all",
+      "console_logs": "all"
+    }
+  }
+}

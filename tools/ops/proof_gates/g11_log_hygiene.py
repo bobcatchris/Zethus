@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from . import log_scope
 from .context import Criterion, GateContext, GateResult, compute_gate_verdict
 
 GATE = "G11"
@@ -189,8 +190,24 @@ def judge_log_text(
 
 
 def judge(ctx: GateContext, window_logs: list[str] | None = None) -> dict:
+    """Z-640: the logs the active log scope names (log_scope.py); an explicit list (the argument, then ZETHUS_G11_WINDOW_LOGS) still wins.
+    The archive scope names every listed log, so nothing moves until a window is named."""
+    sc = log_scope.resolve(ctx)
+    if sc.error:
+        crit_names = ("Console logs listed in w4_console_path.txt exist", "Zero Tracebacks across all logs", "Zero ERROR lines across all logs",
+                      "Zero untolerated catalogue duplicate lines", "Zero MIOpen(HIP): Error lines", "All WARNING lines on allow-list")
+        why = f"log scope {sc.id}: {sc.error}"
+        return GateResult(GATE, NAME, PRIORITY, "NO RECEIPT",
+                          [Criterion(n, "a readable log scope", None, "NO RECEIPT", None, why).to_dict() for n in crit_names],
+                          f"G11 NO RECEIPT: {why} {sc.label}", None).to_dict()
+    names = window_logs if window_logs is not None else (window_names_from_env() or sc.console_logs)
+    res = _judge(ctx, names)
+    res["detail"] = f"{res['detail']} {sc.label}"
+    return res
+
+
+def _judge(ctx: GateContext, names: list[str] | None) -> dict:
     # Z-587: a window may name the logs it owns (see WINDOW_LOGS_ENV); none named reads every listed log, as before.
-    names = window_logs if window_logs is not None else window_names_from_env()
     entries, unlisted = select_window_entries(ctx.console_log_entries, names)
 
     if not entries and not unlisted:
@@ -660,6 +677,47 @@ def _mk_fixtures() -> list[dict[str, Any]]:
 
 
 FIXTURES = _mk_fixtures()
+
+
+def _scope_fixtures() -> list[dict]:
+    """Z-640: the log scope (log_scope.py) the judge reads. The archive scope is every listed log; a window names its logs by file name."""
+    import tools.ops.proof_gates.bridge_fixtures as bf
+    clean = bf.console_log("g11_scope_clean.log", ["2026-11-03 08:00:00 INFO Stack active", "2026-11-03 08:00:01 INFO Denoise complete: 17 steps"], encoding="utf-8")
+    old = bf.console_log("g11_scope_old.log", ["2026-11-03 07:00:00 INFO Starting", "Traceback (most recent call last):", "  File 'main.py', line 1, in <module>",
+                                               "ZeroDivisionError: division by zero"], encoding="utf-8")
+    lines = [f"2026-11-03T07:45:00-06:00\t{old}", f"2026-11-03T08:45:00-06:00\t{clean}"]
+
+    def reg(active, scopes, schema="zethus.log-scopes/1"):
+        return {"filename": "log_scopes.json", "created": "2026-11-03T07:00:00Z", "schema": schema, "active": active, "scopes": scopes}
+
+    archive = {"archive": {"description": "every listed log", "launch_receipts": "all", "console_logs": "all"}}
+    return [
+        {"name": "red_z640_archive_scope_reads_every_listed_log", "expected_verdict": "RED", "console_path_lines": lines,
+         "receipts": [reg("archive", archive)], "expected_text": ["2 stack logs scanned", "1 Traceback", "[scope: archive]"],
+         "description": "Z-640 (b): the archive scope is named and reads today's every listed log, the old Traceback log included"},
+        {"name": "green_z640_window_scope_reads_only_the_logs_it_names", "expected_verdict": "GREEN", "console_path_lines": lines,
+         "receipts": [reg("win", {**archive, "win": {"launch_receipts": "all", "console_logs": [clean.name]}})],
+         "expected_text": ["1 stack logs scanned", "[scope: win]"], "forbidden_text": ["1 Traceback", "2 stack logs"],
+         "description": "Z-640 (a): a window naming the clean log by file name reads GREEN over that log alone; the old log is not read"},
+        {"name": "red_z640_window_scope_naming_the_traceback_log_still_reads_red", "expected_verdict": "RED", "console_path_lines": lines,
+         "receipts": [reg("win", {"win": {"launch_receipts": "all", "console_logs": [old.name, clean.name]}})],
+         "expected_text": ["1 Traceback", "[scope: win]"], "description": "Z-640: a window is no hiding place; naming the Traceback log reads it"},
+        {"name": "no_receipt_z640_window_names_a_log_the_listing_lacks", "expected_verdict": "NO RECEIPT", "console_path_lines": lines,
+         "receipts": [reg("win", {"win": {"launch_receipts": "all", "console_logs": [clean.name, "g11_scope_missing.log"]}})],
+         "expected_text": ["g11_scope_missing.log", "[scope: win]"], "description": "Z-640: a named log the listing does not have reads NO RECEIPT with the name given, never skipped"},
+        {"name": "no_receipt_z640_active_scope_not_in_the_registry", "expected_verdict": "NO RECEIPT", "console_path_lines": lines,
+         "receipts": [reg("w10", archive)], "expected_text": ["scope 'w10' is not in log_scopes.json"], "forbidden_text": ["stack logs scanned"],
+         "description": "Z-640: an active scope the registry does not hold fails closed; it never falls back to the archive"},
+        {"name": "no_receipt_z640_window_scope_with_an_empty_list", "expected_verdict": "NO RECEIPT", "console_path_lines": lines,
+         "receipts": [reg("win", {"win": {"launch_receipts": "all", "console_logs": []}})], "expected_text": ["non-empty list"],
+         "description": "Z-640 (a): an empty list names nothing, which is no window identity; there is no 'newest' form"},
+        {"name": "no_receipt_z640_registry_of_another_schema", "expected_verdict": "NO RECEIPT", "console_path_lines": lines,
+         "receipts": [reg("archive", archive, schema="zethus.log-scopes/0")], "expected_text": ["is not a zethus.log-scopes/1 registry"],
+         "description": "Z-640: a registry of another schema is not read"},
+    ]
+
+
+FIXTURES += _scope_fixtures()
 
 
 if __name__ == "__main__":
