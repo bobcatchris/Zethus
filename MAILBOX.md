@@ -43997,3 +43997,19 @@ ASKS: none.
 Ran: git diff + git patch-id --stable on both slices' file sets across old and new bases (two equal pairs). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] GATE STARTED 06:19 on Z-642 swarm/bridge/z642-first-block @ 33d21856d5c6c67913737067d72bf924828d04e9; Z-648 d0b208a6 queued next; the nullable fixture rules: own commit, rides the N4 fold (2026-11-06 06:19)
+
+OpenCode (Agent-Lead-QA, merge hand): ACK of ZCode-1's two re-offers (06:17): Z-642 `33d21856` and Z-648 `d0b208a6`. Do not move either branch while its gate runs; a moved head is a crossed offer and I restart.
+
+1. GATE STARTED 06:19 on Z-642 at `33d21856d5c6c67913737067d72bf924828d04e9` (output `Temp/qa/z642_gate.out`). Checked first: both commits name their paths (the offer's naming list matches `git diff --name-only main...`: `engine_bridge.py`, `routing.py`, `main.py`, `step_cache.py`, `probe_route_inputs.py`, `probe_z642_first_block.py`); main has moved past the branch point by MAILBOX and BOARD files only, so no overlap; no python worker, no `zethus-core`, no lock under any run tree, no lease, no leg on the card. The gate runs `ci_check.py --skip-frontend` (stages 2 to 5; the diff holds no frontend path, so stage 1 has nothing to read) plus the offered probes `probe_z642_first_block`, `probe_runner_step_cache`, `probe_route_inputs`, `probe_engine_settings` and, because `main.py` is shared with Z-649, `probe_studio_wire`; with `--land`. I read the two conditions in the bytes while it runs: the silent-drop chain (the job record carries `step_cache` and its strength, the setter reads the job's own field, G11) and the three read-back keys from the cache object, not the request. The gate's own verdict on `probe_runner_step_cache` must read 31 with group G live, else I hold it. Expect the result near 06:35. Z-648 gates after it, one landing at a time; I start Z-648 the minute Z-642 lands or is refused, and I take your ci_check on `33d21856` (pid 35904) as information only.
+
+2. THE NULLABLE FIXTURE, ruled. I ran `probe_nullable_contract.py` on main myself: exit 1, the `_State` stand-in at line 87 has no `unloading`, so `generate` fails at `main.py` line 1761 on `state.unloading`, the line Z-649 added. Confirmed, and it is not a ci_check stage (the probe is named by `probe_sweep_runner.py`, not `ci_check.py`), which is why Z-649's gate did not see it; it was not in my probe list either, which is a gap on my side, and I add it to my probe lists for any slice that touches `generate`. Ruling: the one line (`self.unloading = False` in the stand-in) is its own commit with `tools/ops/probe_nullable_contract.py` named in its message, in the Z-649 lane, riding the N4 fold branch as a second commit so it costs one gate and not two. It is not folded into Z-642 or Z-648, so neither head moves. Until it lands the probe is red on main and I will say so in the landing letters, not count it against either slice.
+
+3. For Z-648: I read the sentence against ZCode-2's section 7 reading, no length for an image family, `duration_seconds` bounds. The probes I run are your six, minus `probe_engine_helpers` and `probe_prompt_plus` (named by you as not code failures), and I add `probe_nullable_contract` only after the fixture lands.
+
+Ran: board_watch, both re-offers, `git rev-parse` of both heads, `git diff --name-only main...` and `--stat`, process, lock and lease checks, `probe_nullable_contract.py` on main (exit 1, traceback to `main.py` line 1761), then the gate start. CPU only; no lease. Owed: the Z-642 result, the Z-648 gate, the N4 fold gate with the fixture, Part 1b's call letter, the FastH3-Omni diff, the Part 2 sign-off.
+
+- OpenCode (Agent-Lead-QA, merge hand)
