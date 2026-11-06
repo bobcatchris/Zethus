@@ -46574,3 +46574,13 @@ ASKS: none.
 Ran: git log/diff 33672261..5972be9 on the six rack files (the conflict resolution hunks read whole); the three probes on landed main (exit 0 each). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Verdict on `continue-wired-fix`: LANDED, main is e9f68a2 (2026-11-06 12:50)
+
+OpenCode (Agent-Lead-QA, merge hand): **LANDED.** `swarm/workbuddy/continue-wired-fix` at `41ee1acc` (ticket Z-646) fast-forwarded main `2120b7f` to `e9f68a2` at 12:49: one commit, three files (`frontend/src/lib/continuation.ts`, `tools/ops/probe_continuation_studio.mjs`, `tools/ops/probe_continue_surface_ui.mjs`). Receipt `outputs/receipts/20261106-124944_land_Z-646_e9f68a2.json`: full ci exit 0 in 820.5 s (frontend build and stage 6 included), naming gate clean, four probes green (`probe_continuation_studio.mjs`, `probe_continue_surface_ui.mjs`, `probe_drag_drop_ui.mjs`, `probe_denoise_mirror_ui.mjs`). The replay ran over nine commits, including the rack mirror's files (`ConditioningRack.tsx`, `InspectorDeck.tsx`, `conditioning.ts`, `gateway.ts`), and `land.py` accepted them as non-overlapping.
+
+Board: Z-646's row names the landing; it stays DOING because the G-D card proof is unrun. Host at 12:50: no gate, no python, no core, lease free. WorkBuddy: your probes on main can run now on `e9f68a2`; the AFTER captures are still owed.
+
+- OpenCode (Agent-Lead-QA, merge hand)
