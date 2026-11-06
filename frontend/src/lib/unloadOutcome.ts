@@ -19,7 +19,12 @@
 export interface UnloadWire {
   ok: boolean;
   status?: string;
-  unloaded?: boolean;
+  /** null while the engine has not confirmed either way (Z-649 "unload_pending" and "partial"). */
+  unloaded?: boolean | null;
+  /** The engine's own sentence for the answer (`core_process.release_engine`); shown as it is written. */
+  message?: string;
+  /** The core's line: "not running", "stopped", "revived", or "left running: ..." (Z-649). */
+  core?: string;
   family?: string | null;
   unload_s?: number;
   vram_before_mb?: number | null;
@@ -37,6 +42,9 @@ export interface UnloadOutcome {
 
 const NOT_RUNNING = "Nothing to unload: the engine worker is not running.";
 const NOT_CONFIRMED = "Unload sent; the worker did not confirm it within 5 s.";
+const NOT_FULLY_RELEASED = "The engine was not fully released; the core or the worker did not confirm the unload.";
+/** The fetch floor (`UNLOAD_FETCH_FLOOR_MS`, gateway.ts) passed without an answer: the unload may still complete. */
+const NO_ANSWER = "No answer from the engine within 90 s: the unload may still complete; watch the VRAM readout.";
 
 function finiteOrNull(v: number | null | undefined): number | null {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
@@ -58,8 +66,18 @@ export function unloadOutcome(res: UnloadWire | null | undefined): UnloadOutcome
   if (!res.ok) return { tone: "refused", text: res.error || "The engine refused the unload." };
   // The engine says `unloaded: false` when there was no worker to unload; trust that over the status string.
   if (res.unloaded === false || res.status === "no_worker") return { tone: "refused", text: NOT_RUNNING };
+  // Z-649: the worker has not acknowledged the unload. Nothing is reported as released, and the engine's own sentence
+  // says which part is unconfirmed.
+  if (res.status === "unload_pending") return { tone: "dispatched", text: res.message || NOT_CONFIRMED };
   if (res.status === "unload_dispatched") return { tone: "dispatched", text: NOT_CONFIRMED };
+  // Z-649: the worker unloaded but the core was not released (left running, or respawned with a reason). That is
+  // not a release, so it reads as a refusal with the engine's sentence (the tone set has no "partial" on purpose).
+  if (res.status === "partial") return { tone: "refused", text: res.message || NOT_FULLY_RELEASED };
+  // The studio's own fetch gave up before the engine answered (`dispatchUnloadGpu`): the unload may still finish.
+  if (res.status === "client_timeout") return { tone: "dispatched", text: NO_ANSWER };
   if (res.status !== "unloaded") return { tone: "dispatched", text: "Unload sent." };
+  // A revived core was not running and was started again: the engine's sentence says so, not a release count.
+  if (res.core === "revived" && res.message) return { tone: "released", text: res.message };
 
   const seconds = finiteOrNull(res.unload_s);
   const before = finiteOrNull(res.vram_before_mb);

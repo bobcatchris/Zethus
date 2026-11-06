@@ -541,18 +541,25 @@ export async function dispatchEnhancePrompt(
 export async function dispatchUnloadGpu(): Promise<{
   ok: boolean;
   status?: string;
-  unloaded?: boolean;
+  unloaded?: boolean | null;
   message?: string;
+  core?: string;
   family?: string | null;
   unload_s?: number;
   vram_before_mb?: number | null;
   vram_after_mb?: number | null;
   error?: string;
 }> {
+  // Z-649: the engine's unload waits up to 5 s for the worker's ack and then stops and respawns the core, so a
+  // revival can take well over a few seconds. The studio's own give-up is never shorter than this floor; past it the
+  // answer is "no answer", which says the unload may still complete, not that it failed.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UNLOAD_FETCH_FLOOR_MS);
   try {
     const res = await fetch("/api/v1/system/unload", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -564,16 +571,25 @@ export async function dispatchUnloadGpu(): Promise<{
       status: data.status,
       unloaded: data.unloaded,
       message: data.message,
+      core: data.core,
       family: data.family,
       unload_s: data.unload_s,
       vram_before_mb: data.vram_before_mb,
       vram_after_mb: data.vram_after_mb,
     };
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return { ok: true, status: "client_timeout", unloaded: null };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timer);
   }
 }
+
+/** The studio's fetch floor for the unload route (ms). Longer than the engine's own 5 s ack wait plus a core revival. */
+export const UNLOAD_FETCH_FLOOR_MS = 90_000;
 
 /** What the concat export answered: the joined file, and what the gateway measured of it. */
 export interface ConcatResult {

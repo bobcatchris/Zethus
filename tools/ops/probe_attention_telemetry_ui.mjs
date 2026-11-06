@@ -1319,6 +1319,65 @@ check(
   lib.unloadOutcome({ ok: false, error: "Cannot unload GPU while job abc is running" }).text ===
     "Cannot unload GPU while job abc is running"
 );
+// Z-649 frontend half (M458): the engine's own answers, and the studio's own give-up, read as what they are.
+check(
+  "a partial release is refused with the engine's sentence, never 'released'",
+  lib.unloadOutcome({ ok: true, status: "partial", unloaded: null, message: "engine not fully released: core left running: x" }).tone === "refused"
+    && /engine not fully released/.test(lib.unloadOutcome({ ok: true, status: "partial", unloaded: null, message: "engine not fully released: core left running: x" }).text)
+);
+check(
+  "a partial with no sentence still says it was not fully released",
+  lib.unloadOutcome({ ok: true, status: "partial", unloaded: null }).tone === "refused"
+    && /not fully released/.test(lib.unloadOutcome({ ok: true, status: "partial", unloaded: null }).text)
+);
+const pending = lib.unloadOutcome({
+  ok: true,
+  status: "unload_pending",
+  unloaded: null,
+  message: "the worker has not acknowledged the unload within 5 s; nothing is reported as released",
+});
+check(
+  "an unacknowledged worker reads as sent, and quotes the engine's own sentence",
+  pending.tone === "dispatched" && /nothing is reported as released/.test(pending.text) && !/released\b/.test(pending.text.replace("nothing is reported as released", "")),
+  pending.text
+);
+const revived = lib.unloadOutcome({
+  ok: true,
+  status: "unloaded",
+  unloaded: true,
+  core: "revived",
+  message: "engine restored: the native core was not running and was started again under the stack's lease; the worker unloaded",
+  family: "h3_fl2va",
+  unload_s: 0.2,
+  vram_before_mb: 1000,
+  vram_after_mb: 10,
+});
+check(
+  "a revived core reads as the engine's restoration sentence, not a release count",
+  revived.tone === "released" && revived.text.startsWith("engine restored") && !/VRAM/.test(revived.text),
+  revived.text
+);
+const timedOut = lib.unloadOutcome({ ok: true, status: "client_timeout", unloaded: null });
+check(
+  "a studio fetch that gave up is 'may still complete', never a refusal or a release",
+  timedOut.tone === "dispatched" && /90 s/.test(timedOut.text) && /may still complete/.test(timedOut.text),
+  timedOut.text
+);
+check(
+  "no answer state never reads as released",
+  ["unload_pending", "partial", "client_timeout"].every((s) => lib.unloadOutcome({ ok: true, status: s, unloaded: null }).tone !== "released")
+);
+check(
+  "the studio's fetch floor is 90 s and the give-up is an AbortError, not a refusal",
+  /export const UNLOAD_FETCH_FLOOR_MS = 90_000;/.test(gatewaySrc)
+    && /setTimeout\(\(\) => controller\.abort\(\), UNLOAD_FETCH_FLOOR_MS\)/.test(gatewaySrc)
+    && /signal: controller\.signal/.test(gatewaySrc)
+    && /err\.name === "AbortError"[\s\S]*?status: "client_timeout"/.test(gatewaySrc)
+);
+check(
+  "the engine's 5 s ack wait is shorter than the studio's floor (a slow revival is not cut off by the studio)",
+  /UNLOAD_ACK_TIMEOUT_S\s*=\s*5\.0\b/.test(mainPySrc) && 5000 < 90000
+);
 check("both panels use the same rules", /unloadOutcome\(res\)/.test(dockSrc) && /unloadOutcome\(res\)/.test(hardwareSrc));
 check(
   "neither panel hardcodes a success sentence",
