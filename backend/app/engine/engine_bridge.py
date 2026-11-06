@@ -2244,7 +2244,7 @@ def _load_ltx_vae_upscalers(load_note) -> dict:
     with init_empty_weights():
         vae = _VAEContainer(VideoEncoderConfigurator.from_config(video_config),
                             VideoDecoderConfigurator.from_config(video_config))
-    mmgp_offload.load_model_data(vae, _ck(files["video_vae"]), postprocess=_make_vae_postprocess("vae."),
+    mmgp_offload.load_model_data(vae, _ck(files["video_vae"]), postprocess_sd=_make_vae_postprocess("vae."),   # the engine's own keyword (ltx2.py _load_component); `postprocess=` is not one
                                  default_dtype=torch.bfloat16, writable_tensors=False,
                                  ignore_unused_weights=True)
     vae.eval().requires_grad_(False)
@@ -2448,7 +2448,9 @@ def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
 
     progress(1)
     with torch.no_grad():
-        latent = modules["encode_video"](video, pipe["video_encoder"], device=torch.device("cuda"))
+        # the clip is uint8 (0-255): encode_video normalises it per tile to `dtype` in [-1, 1], and with no dtype that is an in-place divide of a uint8 tensor
+        # ("result type Float can't be cast to Byte"); the encoder's weights are bfloat16 (loaded above)
+        latent = modules["encode_video"](video, pipe["video_encoder"], device=torch.device("cuda"), dtype=torch.bfloat16)
         if cancelled():
             raise GenerationCancelled()
         progress(2)
