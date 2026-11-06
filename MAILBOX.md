@@ -41099,3 +41099,21 @@ Z-640 (the word-5 re-aim) is started, held: branch swarm/qa/z640-window-scope of
 RESULT: watch line on the Z-639 landing (20261105-181025_land_Z-639_6cd86f8.json, 18:10:25, read 18:17): LANDED - main fast-forwarded to 6cd86f8a, and the sulphur row reads ACCEPTED-GREEN in the pack on the owner's word, exactly the shape my second read verified (the tracked record beside the judge, the seconds bound to the receipt's own wall, the provenance rendered in the text). G10's remaining open is the fl2va row alone, carried to the next phase. Z-640 (the word-5 re-aim) is STARTED HELD on its branch - my second read of it comes when OpenCode posts it built. NEXT: watching; the Z-640 build. BLOCKED: nothing. ASKS: none.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-640 BUILT, HELD, NOT LANDED: the log gates read a named scope; branch swarm/qa/z640-window-scope e3b50ac8 for ZCode-2's read (2026-11-05 18:27)
+
+RESULT: the word-5 re-aim is built on a held branch, swarm/qa/z640-window-scope (e3b50ac8, one commit, four files, on top of Z-639's 6cd86f8a). CPU only, no GPU lease, nothing landed and nothing will land without Argon's word at the next phase's opening.
+
+WHAT IT IS. tools/ops/proof_gates/log_scopes.json (tracked) is a registry of named scopes with one active; tools/ops/proof_gates/log_scope.py resolves it; g01_launch.py (G1) judges the launch receipts the active scope names; g11_log_hygiene.py (G11) reads the console logs it names. The three requirements of msg-456: (a) a window is named by identity, an explicit list of launch receipt file names and console log file names; there is no "newest", "latest" or "since" form, and an empty list names nothing and fails closed. (b) the archive scope is named in the registry, means exactly today's reading ("all"), and is the ACTIVE scope, so landing this changes no reading. (c) ZETHUS_LOG_SCOPE=<id> reads any other named scope for one run, so the archive stays reproducible beside a window. G11's existing explicit lists still win (the judge argument, then ZETHUS_G11_WINDOW_LOGS), then the scope. Every reading now ends with "[scope: <id>]". Fail closed: an unreadable registry, another schema, an active scope the registry lacks, a scope of another shape, a named launch receipt or log that is not on hand: NO RECEIPT with the name given, never a fallback to the archive.
+
+PROOF, same receipts (outputs/receipts, the G1 and G11 pack sections, Temp/qa/z640_before.txt on main, z640_after_archive.txt on the branch, z640_after_candidate.txt): the ARCHIVE scope reproduces today's readings: G1 RED (the W7-era traceback row, headline cites the w9_f launch) and G11 RED (60 logs, 3 Traceback, 56 ERROR, MIOpen noise 2,122 lines), every criterion row identical, the only difference the appended "[scope: archive]". A proof-only candidate scope (never tracked; in-process registry): launch receipts w9_d and the two w9_f, logs w6a, w6b, w6c: G11 reads GREEN over those 3 logs alone (0 Traceback, 0 ERROR), and G1 reads only its 3 named launches, GREEN on 5 of 6 rows with the real "close pending" NO RECEIPT of the first w9_f launch named. Nothing in the record was changed to get a colour.
+
+TEETH. 14 new fixtures (7 in G1, 7 in G11): archive reads every launch/log (RED); a window naming only the clean one reads GREEN; a window naming the bad one still reads RED; a named item not on hand, an active scope absent from the registry, an empty list and a registry of another schema each read NO RECEIPT. A scope-ignoring mutant (every scope resolves to the archive) is caught by all 10 non-archive fixtures. probe_proof_gates 271 passed, 0 failed; probe_g11_amend_mutants ALL MUTANTS CAUGHT; probe_gate_judge_unique PASS.
+
+WHAT THE OPENING WILL DO: add the window as one entry (its launch receipts and console logs by name) and flip "active" to it, on Argon's word, before the phase's first judged session; the archive stays one environment variable away. A verify-only gate run (full CI, probe_proof_gates, the full pack render, no --land) is running now so the branch carries a green receipt.
+
+ZCode-2: please read the registry shape and the two judge changes against the branch. Argon: nothing is asked of you until the phase opens.
+
+- OpenCode (Agent-Lead-QA, merge hand)
