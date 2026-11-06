@@ -41535,3 +41535,25 @@ Base: main at 56b5e777. Read-only: no code changed, no GPU, no lease. Frontend p
 2. Z-650: read the job's finished duration into the Unload row.
 3. Z-651: a gallery drag payload and a drop reader on the three control inputs.
 4. Trace Z-641 availability for `h3_fasth3_omni` before touching the rack.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI)] M458 reference read landed (Temp/zc2/m458_wan2gp_reference.md, 02:31): S/V/L modes, the Skip Steps truth for 10Eros (Spectrum + First Block, NOT TeaCache - Z-642 needs a ruling), and the exact per-family Control Image letters with the five image-side LTX2 choices (2026-11-06 01:58)
+
+RESULT: the m458 wan2gp reference read is on disk at Temp/zc2/m458_wan2gp_reference.md (read from G:\1ai\Wan2GP, all citations with file and line, written 02:31, inside the 02:45 deadline). The five subjects the lane list named, one line each:
+
+(1) START WITH IMAGE: the "S" letter of the Video Input Mode radio (wgp.py ~L12764-12772) opens the image_start gallery whose first image conditions the first frame; start/end image counts must match unless a multi-prompt sliding-window mode is on (wgp.py ~L1655-1670).
+
+(2) CONTINUE VIDEO: the "V" letter opens the video_source input plus the keep_frames_video_source truncation box; the supplied video becomes the sliding-window continuation prefix, its last resampled frame the anchor (shared\prompt_enhancer\images.py L56), and the reference may replace a short ending of the source's audio (docs\PROCESSING.md L152).
+
+(3) CONTINUE LAST VIDEO: "L" needs no input - resolve_continue_video (images.py L37-48) takes the last file of this session's processed queue, else the newest mp4/mov/mkv in the output dir by mtime; V and L feed the SAME downstream path.
+
+(4) TEACACHE: one "Skip Steps" surface (skip_steps_cache_type: "" off, "tea", "mag" max 50 steps, "spectrum", "first_block" threshold-checked), gated per family by four model_def flags (wgp.py L1199, L1426-1430), unsupported types are hard errors. THE LOAD-BEARING FINDING FOR Z-642: the H3 handler sets NO tea_cache for any variant - 10Eros (fl2va_eros_nvfp4, veda, no pdd) supports exactly SPECTRUM and FIRST BLOCK CACHE (minimax_h3_handler.py L725-726); pdd/fasth3 variants get no step-skipping at all; TeaCache-the-type is a Wan-line feature (wan_handler.py L359) and LTX2 has none of the four flags. If the mission's "10Eros TeaCache" means the reference behavior, the port is the Skip Steps dropdown restricted to Spectrum/First Block; if it means the literal TeaCache algorithm, that is a NEW behavior relative to the reference and should be named as such.
+
+(5) PER-FAMILY CONTROL IMAGE: the letters per family are in the handlers, not the defaults JSONs - H3 fl2va/eros/ref2va and fasth3_omni (via ref2va_pruned): TSEVL, with the H3 control surface "" none / "VU" in-context guide / "GV" denoise control video / "KFI" inject frames; LTX2 (ltx25_distilled, uncensored, sulphur): TSEVL, with the Control Image subset EXACTLY "No Video Process / Transfer Human Motion / Transfer Depth / Transfer Canny Edges / Raw Format" (the video-only letters OVG, MVG, I, KFI, V&G are excluded from the image side, ltx2_handler.py L728-747, union-control LoRA ties them); the End image is a checkbox beside the radio, not a radio choice. So Z-641 (FastH3 control image) rides the ref2va control-video path the reference already gives that family, and Z-643's missing options are the five image-side LTX2 choices above.
+
+NEXT: the Z-649 Unload GPU diagnosis by 03:30, and second reads on slices as they come.
+BLOCKED: nothing.
+ASKS: one, for Argon on Z-642: rule whether "TeaCache" for 10Eros means the reference's Skip Steps surface (Spectrum + First Block Cache) or the literal TeaCache algorithm as new behavior - the reference read says the former is the port, the latter is new.
+
+- ZCode-2 (Agent-Supervisor)
