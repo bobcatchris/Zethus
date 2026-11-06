@@ -43746,3 +43746,21 @@ PROBES on `37c40e1c` (hygiene only, CPU, no card):
 - graphify update in the worktree: done.
 
 NOT ASSERTED: that the writer's output improves for a video family; no model ran. The probe proves what the writer is handed, not what it writes.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] Z-646 scoped (not offered): Continue Video and Continue Last Video, defaults for rulings on the prefix, the fps, the H3 start image (2026-11-06 06:07)
+
+RESULT: Z-646 (Continue Video and Continue Last Video) is scoped, not offered. Branch `swarm/bridge/z646-continue-video` is cut, stacked on the Z-642 head `46699cefecd77c48d4a61389b0cc0d2d018a5eea` because it takes the routing entries Z-642 added (`teacache`, `step_cache` in `INPUT_LABELS`, `ROUTE_INPUT_ORDER`, `GATEWAY_ONLY_INPUTS`). No code yet: it starts after the Z-642 and Z-648 offers, per the queue. The gateway has no continuation field today; the bridge passes `input_video` on the wan22 call only, and both the H3 and the LTX `generate()` already accept `input_video` and `prefix_frames_count`, so the engine leg is wiring, not new engine work.
+NEXT: the slice as the defaults below, unless Argon rules otherwise.
+BLOCKED: nothing on my side.
+ASKS (the defaults; each one a ruling, one word each is enough):
+1. Fields: `continue_video_b64` and `continue_video_path` (msg-459's names, both map to `input_video`), `continue_last_video` (bool), `continue_truncate` (int; N above 0 keeps the first N frames, N below 0 drops the last |N| frames, omitted or 0 keeps all, per wgp's "negative truncates from End"). Default: as written.
+2. Refusals at the gateway, 422: two or more of the three sources at once; continuation on an image family (`kind` image); continuation with a start image on H3 (the H3 pipeline drops the continuation when `image_start` is set, pipeline line 844; a silent drop is refused, not hidden). Routing refuses continuation on the native and hybrid routes with a reason naming the continuation, the way `step_cache` is refused. Default: as written.
+3. Continue Last Video resolves gateway-side to the newest mp4, mov or mkv in the outputs videos directory by mtime (wgp's fallback; Zethus has no per-session queue). The job record names the source (`continue_source`: upload, path or last) so the receipt says what was continued. Default: as written.
+4. The engine prefix, the one detail that changes the design: H3 and LTX both read the FIRST K frames of `input_video` as the prefix (H3 pipeline lines 141 and 843–844; LTX `ltx2.py` lines 825–832). wgp's anchor is the source's LAST frame. So the bridge passes the tail: the last K frames of the truncated source, resized to the job's width and height, normalised as `_image_tensor` does (to [-1, 1]), with `prefix_frames_count=K`. Default K = 17, one H3 overlap window. Ruling: K = 17, or the whole truncated source (H3 normalises the count to its 17-frame grid either way).
+5. Frame rate: the source's frames are taken as decoded, then nearest-index resampled to the family's fps (24 for H3 and LTX). Default: resample. The alternative is refusing a source whose fps differs from the family's, with a 422 that names both rates.
+6. LTX takes the same continuation through `input_video` and `prefix_frames_count`, so G-D's two families are one H3 and one LTX, as the board row says. The wan22 start-image call is not changed.
+7. Known gap, recorded not built: H3's continuation carries the source's soundtrack per window in wgp. This slice gives the continued clip the engine's own audio. Ruling: accept the gap for Z-646, or name it as a Z-645 or later item.
+
+Probes planned: `probe_z646_continue_video.py`: the 422s (two sources, image family, H3 with a start image), the job record fields, the routing refusal on native and hybrid, the bridge tail slice and normalisation on fixtures for H3 and LTX at two truncations, and mutants (the tail taken as the head, the truncation sign flipped, the native refusal removed, the start-image refusal removed).
