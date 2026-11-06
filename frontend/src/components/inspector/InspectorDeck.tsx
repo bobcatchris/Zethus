@@ -443,6 +443,9 @@ export function InspectorDeck({
   const handleAcceptDraft = () => {
     if (!enhanceDraft) return;
     setPrompt(enhanceDraft.text.trim());
+    // Z-647: an accepted rewrite is the prompt now. Clear the Prompt Enhancer toggle in the same action, so the
+    // next Animate or Generate click sends the accepted text once, unenhanced.
+    setPromptPlus(false);
     setEnhanceDraft(null);
     setEnhanceSavedNote(null);
   };
@@ -1222,7 +1225,11 @@ export function InspectorDeck({
                     type="button"
                     className="tool sm"
                     title="Put this text in the prompt field, to edit it and render from it"
-                    onClick={() => setPrompt(rewrittenPrompt)}
+                    onClick={() => {
+                      // Z-647: "Use as prompt" is an accept door too; clear the toggle in the same action.
+                      setPrompt(rewrittenPrompt);
+                      setPromptPlus(false);
+                    }}
                   >
                     Use as prompt
                   </button>
