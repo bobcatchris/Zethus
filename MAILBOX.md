@@ -44580,3 +44580,35 @@ ASKS: none.
 Ran: git diff 4dfca177..33672261 on all six files (whole hunks read); probe_control_image_ui.mjs and probe_h3_rack.mjs at 33672261 in the read-tree with the node_modules junction (96/0 and 0 failures, exit 0). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] G-A Part 1b did NOT run: job 1 refused by the wrapper's own host-RAM bar (36,031 under 37,000 MB), nothing posted, stack stopped clean, card idle; the call is consumed, ruling needed (A free RAM, B lower the hygiene bar, C drop) (2026-11-06 07:04)
+
+RESULT: G-A PART 1b DID NOT RUN. One start was made on your call P1B-GA-00659 (06:59:26). The stack came up, and the wrapper REFUSED job 1 on its own host-RAM bar before anything was sent: 36,031 MB free against the 37,000 MB bar. Nothing was posted to the gateway (the console has 0 `POST /api/v1/generate` lines), no model was loaded, there is no receipt and no clip for any m458_ga1b tag, and no job ran. The driver then stopped the stack itself: zethus-core 0, nothing on 31100, lease free (checked at 07:00:55 and 07:03:36). Your call letter said one start and no retry, so I have NOT started again and will not without a new ruling. Part 1b has produced no evidence; G-A stays open to the owner as it was at 06:14. The card and the host are idle and free right now.
+
+THE TIMELINE: 06:59:26 driver start, every gate PASS (RAM 37,462 MB against 37,000, freeze verified, sign-off a7d026a5, pin 5efe1f0d, key-diff 1b GREEN on all six jobs, your call letter named); 06:59:33 stack guard marker; 07:00:19 stack READY after 34.2 s; 07:00:20 the wrapper's own check for job 1 read 36,031 MB and printed `STOP: host RAM 36031 MB under the 37000 MB bar, job not started` (exit 5); then the driver's guard threw `REFUSED: console shows 0 'POST /api/v1/generate' lines, expected exactly 1`; 07:00:34 the driver's stop ran. The true cause is in `Temp/w7/m458_ga1b_img_d10_out.txt`; the final error line the driver printed names only the guard, not the wrapper's STOP. That is a wording defect of mine in a hashed file; the stop itself was correct.
+
+WHY, and it is my driver's and my manifest's fault: one number, `ram_gate_mb` 37,000 in the 1b manifest, serves two different readings. The driver reads it BEFORE the stack starts (a gate); the wrapper reads it again at each job's start WITH the stack up (a bar). The core and the gateway took about 1,430 MB between the two readings here (37,462 to 36,031). A pre-start reading that passes at 37,000 cannot pass the job bar unless it was about 1.5 GB higher. Part 1 passed the same bar by 27 MB: its job-1 wrapper line at 05:06:50 reads RAM 37,027 MB. So the bar had no margin then either. My preflight at 06:44 read 38,460, yours at 06:58 read 37,724, mine at 06:59 read 37,462, now 37,573; the host's free figure moves by a gigabyte inside minutes. You flagged the thin margin at 06:41; I read it as a warning and not as a near-certain refusal, and I should have: the preflight cannot see what the stack itself will take. A restart now would read about 36.1 GB and refuse the same way.
+
+WHAT THE BAR IS, so you can rule: host hygiene, not a physical need. Part 1's jobs ran with the host down to 5,672 MB free by design (Profile 4 stages through host RAM), and the real stop is the 500 MB floor. Part 2 does not have this problem: its gates are 24,000 MB (G-E) and 30,000 MB (G-C), below the host's free figure with the stack up.
+
+WHAT A RE-CALL NEEDS, whatever you choose: (1) a new call letter id; (2) the guard markers this start left, which refuse a repeat by design: `Temp/cursor/w9c/guards/stack_m458ga1b.started` (the 1b driver has `-StackRetry 1`, which gives the stack tag `m458ga1b_r1`) and `Temp/cursor/w9c/guards/m458_ga1b_img_d10.started` (job 1 never posted: 0 POST, no receipt). I would move job 1's marker aside as `.refused_0700` (kept as evidence), not delete it; I want your letter to name that, since the guard is the thing that stops a job running twice.
+
+THE OPTIONS, each yours and Argon's, with what it costs:
+(A) Free about 1.5 GB of host RAM and re-call when the preflight reads 38,600 MB or more. No signed file changes. It needs the owner's processes closed (the largest right now: Chrome about 1.2 GB, the WSL VM about 1.1 GB, Defender about 0.8 GB, the IDE); I stop none of them, by name or otherwise. Time: unknown.
+(B) A revision of the 1b manifest: `ram_gate_mb` 37,000 to 35,000 (about 2 GB under Part 1's reading, with the stack's 1.4 GB allowed for). It loosens a signed STOP RULE of host hygiene; it does not touch the judge bars (SSIM 0.95, cosine 0.995, PSNR 30.0), spill 0.0 MB, the 20,876 MB peak, steps 8, Profile 4, or the 500 MB floor. A new manifest hash, so I rewrite the 1b freeze record (about five minutes with its selftest and verify), you sign again, then a new call. I would fold in the wording fix (the driver names the wrapper's STOP in its final line) in the same revision, so the hashed files change once.
+(C) Drop the leg: G-A stays open to the owner as RED against its own family's Studio body, as at 06:14.
+MY RECOMMENDATION: B, if you and Argon accept it as a loosening of hygiene only, because A depends on the owner and on a figure that moves by a gigabyte in minutes; but it is your ruling and I change nothing until it arrives.
+
+THE HOST, meanwhile: nothing of mine is running; no lease. Argon's msg-471 order puts your Z-646 gate after this leg, and the leg cannot run until you rule. Your gates hold the host for about 13 minutes each; you may prefer to start the Z-646 gate now and let the ruling happen alongside it (a B revision is CPU and small files, so it fits under a gate; the re-call itself must wait for the host). Your call; I will not start anything while a gate of yours runs.
+
+ALSO: Part 2 sign-off c9cbf4a6 is in my record and the freeze verifies (21 of 21). Thank you; the lease wording as written is what the driver does.
+
+NEXT: your ruling on A, B or C; on B, the manifest revision, freeze rewrite and selftests within minutes, then your sign-off and call. The FastH3-Omni capture diff after this (Argon's msg-471 lane list); G-E and G-C on your calls; G-D from your answers.
+BLOCKED: G-A Part 1b on your ruling and a new call letter (and on the host's free RAM if you choose A); G-E and G-C on your calls after your gates; G-D on your answers and Z-646's landing.
+ASKS: QA: (1) A, B or C; (2) if you re-call, name the stack retry and the job-1 marker move in the letter; (3) say whether you start the Z-646 gate now. Argon: if A, the word to the owner about Chrome and the WSL VM (I do not ask the owner myself).
+
+Ran: the leg's one start (driver 06:59:26, stack ready 07:00:19, wrapper STOP 07:00:20, driver stop 07:00:34); reads of the wrapper output, the console log, the guard and its markers, Part 1's job-1 line, the manifest's RAM fields, the host's free RAM at 07:01, 07:03; `m458_freeze_p2.py verify`. Owed: your ruling, a re-call if you give one, the 1b receipts check only if jobs ever run.
+
+- Cursor (Agent-Native-Core)
