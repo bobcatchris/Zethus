@@ -12,15 +12,15 @@ figure comes from a reading of documents or of a driver's source and not from th
 |---|---|
 | Cell | `linux+gfx1201` (`routing.capability_cell`: Linux, ROCm backend, a 9070 XT; AMD cells carry no tensor-parallel suffix). TP1 = one card, one process |
 | Card | Radeon RX 9070 XT (Navi 48, RDNA4, gfx1201), 16,304 MiB, PCI `0000:03:00.0`, PCIe 5.0 x16, on the development machine (the desktop's own use of it is 519 MiB) |
-| State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claims `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, `ltx_first_frame_hip_linux_gfx1201.json` and `ltx_last_frame_hip_linux_gfx1201.json` (the two picture stages, §3 step 6), and the rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
-| Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters, a first and/or a last picture included (the picture is encoded in a short child of the worker and the core holds or guides its latents), up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture's guide is one more latent frame of tokens, so 361 frames with a last picture is 19,552 and runs on the worker). Everything else on this cell runs on the Python worker (the compatibility route), with the reason in the job's receipt |
+| State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claims `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, `ltx_first_frame_hip_linux_gfx1201.json`, `ltx_last_frame_hip_linux_gfx1201.json` (the two picture stages, §3 step 6) and `ltx_picture_encode_hip_linux_gfx1201.json` (the pictures' own encode on the core, §3 step 7), and the rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
+| Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters, a first and/or a last picture included (the core encodes the picture itself from prepared pixels, §2.9, and holds or guides its latents; `ZETHUS_PICTURE_CORE=0` has a short child of the worker encode it instead), up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512; a last picture's guide is one more latent frame of tokens, so 361 frames with a last picture is 19,552 and runs on the worker). Everything else on this cell runs on the Python worker (the compatibility route), with the reason in the job's receipt |
 | Numerics | the transformer's linears held as decoded weights with bfloat16 activations (**W8A16**: the HIP backend has no W8A8 form) and the **dense** attention (the core's Auto picks the fused kernel on NVIDIA parts only). These are the cell's own defaults; its clips are not the NVIDIA cell's bytes |
-| Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed), `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes) and `20261105-194942_amdtp1_linux_cell_check_pass.json` (the same tables with the gateway's own guard judging evicted VRAM live, and the judge reading its verdicts: 214 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1, 45.7 and 47.0 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. For the pictures: the picture plan `tools/baselines/ltx25_i2v_gfx1201_v1.json`, receipt `20261105-215353_amdtp1_linux_cell_check_pass.json` (session-local picture claims: 379 checks, 0 failed, eight jobs, five direct-drive references `20261105-213111` to `-213705`, first frame held with relative error 0.0, PSNR 33.0 to 33.2 dB first and 26.0 / 23.4 dB last, cancel at denoise step 3 in 50.6 ms on the core); and the same plan again on the committed claims, `20261105-220639_amdtp1_linux_cell_check_pass.json` (380 checks, 0 failed, the same bytes). §3 is what the card said on the first day |
+| Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed), `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes) and `20261105-194942_amdtp1_linux_cell_check_pass.json` (the same tables with the gateway's own guard judging evicted VRAM live, and the judge reading its verdicts: 214 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1, 45.7 and 47.0 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. For the pictures: the picture plan `tools/baselines/ltx25_i2v_gfx1201_v1.json`, receipt `20261105-215353_amdtp1_linux_cell_check_pass.json` (session-local picture claims: 379 checks, 0 failed, eight jobs, five direct-drive references `20261105-213111` to `-213705`, first frame held with relative error 0.0, PSNR 33.0 to 33.2 dB first and 26.0 / 23.4 dB last, cancel at denoise step 3 in 50.6 ms on the core); and the same plan again on the committed claims, `20261105-220639_amdtp1_linux_cell_check_pass.json` (380 checks, 0 failed, the same bytes). For the pictures encoded by the core: the pixel plan `tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json`, receipt `20261106-073548_amdtp1_linux_cell_check_pass.json` (session-local picture-encode claim: 378 checks, 0 failed, eight jobs, five direct-drive references `20261106-071442` to `-072046`, every clip byte-identical to its reference, first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture, the stage 0.43 s for one picture, cancel at denoise step 3 in 50.0 ms). §3 is what the card said |
 | Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
 Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, §4, which the session's judge
 holds at 0.0 and which the gateway's own guard now judges live; the rung is the owner's to ratify, as it is on the NVIDIA cell); adapters (the route entry declares none, and `ltx25_joint_adapter_hip_test` has 7 red checks on
-this card whose cause is not analysed, §3); the picture's encode (it stays in the worker: a short child that loads the video VAE's encoder in 5.4 to 6.0 s), pictures other than the plan's two (832x512) and a strength other than 1; the fused flash attention for LTX (`ZETHUS_LTX_ATTENTION=flash` asks for it; it rounds
+this card whose cause is not analysed, §3); pictures other than the plan's two (832x512), a strength other than 1, and that the core's picture latents are the worker encoder's (another padding, §2.8: a clip made on the core's encode is not the staged-latent route's clip); the fused flash attention for LTX (`ZETHUS_LTX_ATTENTION=flash` asks for it; it rounds
 differently from the dense form and would be a plan of its own); W8A8; clips above 19,136 stage-2 tokens or at another size than 832x512; the other families
 (`ltx25_uncensored`, the two H3 families); ROCm 6.3.3 (never run with this plugin); any other RDNA4 part (9070, 9060) or any other AMD card; any speed claim
 (`performance_qualified`); and the agreement of the core's Gemma 4 hidden states with the worker's encoder on this card (the references are made on the core's own
@@ -141,7 +141,7 @@ plugin reports (`gfx1201`) were that check (§3).
 
 ### 2.7 The Python worker on this card
 
-Everything the core does not claim runs on the legacy engine in the worker, and so does the picture encode (a short-lived child of the worker: `encode_child.py`).
+Everything the core does not claim runs on the legacy engine in the worker, and so does the picture encode when the core's own stage is not taken (`ZETHUS_PICTURE_CORE=0`, or a cell without that claim): a short-lived child of the worker, `encode_child.py`.
 Until the first picture job nothing had run that engine on this card, because the claimed route is the core's alone. Two things stopped it, and both are the
 host's, not the route's:
 
@@ -213,8 +213,8 @@ What is proved, on the host reference and no card: 27 unit tests against an inde
 in bfloat16; 13 mutants of the encoder, each caught by a test), and the real weights against the engine's own encoder with the checkpoint's padding, on a 9-frame 64x96
 clip and a single 96x64 picture (`native/tools/ltx_video_encoder_golden.py`, `native/tests/data/ltx25_video_encoder_golden.json`): in float32 each step run alone from
 the engine's own input is at most 1.7e-6 (relative L2) and the free-running latent at most 2e-6; in bfloat16 the latent is 6 to 7e-3 off the float32 one, which is the
-engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` is registered and has not been run on a card. The core calls the encoder for a job's pictures when
-the job carries them as prepared pixels (§2.9); the route the product takes by default still stages them in the worker's child (§2.7, §5) until that stage is claimed.
+engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` passes on the card (3 tests, 2.07 s, the goldens above: a 1x96x64 picture and a 9x64x96 clip; receipt `20261106-071438_amdtp1_ltx25_video_encoder_hip_test_pass.json`; §3 step 7). The core calls the encoder for a job's pictures when
+the job carries them as prepared pixels (§2.9), which is the product's default on this cell since the picture stage's claim (§3 step 7).
 
 ### 2.9 The core's own picture stage (IPC 1.5): a job's pictures as prepared pixels
 
@@ -242,10 +242,10 @@ runner is made and before the core's text stage, and gives the encoder's device 
   job refuses the fields. A file that does not fit the job (a shape, a dtype, a value outside [-1, 1]) is refused by name before the device is touched, prefixed with the picture
   it belongs to.
 - **The capability and who takes it.** The core advertises `ltx.picture_encode` for those families, at the state of its own stage claim
-  (`native/qualification/stages/ltx_picture_encode_<tag>.json`; no cell has one yet) and at `build_verified` without one. The gateway takes it (`routing.picture_encode_stage`)
+  (`native/qualification/stages/ltx_picture_encode_<tag>.json`; this cell's is `ltx_picture_encode_hip_linux_gfx1201.json`, §3 step 7) and at `build_verified` without one. The gateway takes it (`routing.picture_encode_stage`)
   when the advertised state is at the route table's minimum or above, or on the owner's word `ZETHUS_PICTURE_CORE=1` (`0` keeps the pictures on the worker); a route entry that
   declares first and last frames then takes both pictures through it, as the shipped table's entries for both Linux cells do. With no claim and no word the pictures go the
-  way they went, through the worker's child. Nothing here is on by default.
+  way they went, through the worker's child. On this cell the claim is committed (§3 step 7), so the pixels are the default; a cell without a claim of its own (the NVIDIA one) keeps the worker's child until it has one.
 - **What a job's record says.** The gateway's pre-stage: `first_frame_stage` / `last_frame_stage` with `source: "core_pixels"`, the picture's digest and size, the served size, both
   stage sizes, the pixel file's path, digest, bytes and shapes, and the milliseconds each part took (the pre-stage's breakdown names the phases `first_frame_pixels` and
   `first_frame_write`, and the last frame's likewise). The core's result: `conditioning.first_frame` / `last_frame` with `source: "core_ltx_vae"` (a staged latent says `staged_latent`),
@@ -272,12 +272,12 @@ runner is made and before the core's text stage, and gives the encoder's device 
 What is proved, on the host and no card: the door, the capability, the claim and the ready line (`ipc_engine_test` 64 cases, `ipc_pipe_test` 47, `qualification_test` 16; 14
 mutants of them, each caught), the stage around the encoder (`ltx25_picture_stage_test`, 8 cases, with a synthetic encoder through the mock plugin), the gateway's half (195 checks
 in `probe_core_pictures.py`: the preparation, the route decision on both Linux cells and every env word, the pre-stage's refusals and facts, the dispatch through a mock core;
-33 mutants of the gateway's code and three of the file's writer, each caught), and the judge's reading of a pixel session (the self-test above, on synthetic records). What is not:
-any run on a card (the HIP encoder test, the direct-drive test with these files, a judged session), `run_family`'s pictures path as a unit (it has no seam; the door, the stage and
-the future sessions are what cover it), the encoder's time and memory on a card, a stage claim (none is committed: it follows a judged session that passes), that the real core's
-log and receipt say what the judge's synthetic ones do (the strings come from `ipc_engine.cpp` and were read, not run), and the quality of a clip made this way against the 30 and
-20 dB bars (the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which is a measurement of the encoder and says
-nothing of a clip).
+33 mutants of the gateway's code and three of the file's writer, each caught), and the judge's reading of a pixel session (the self-test above, on synthetic records). What was not,
+when this section was written, and what the card then read (§3 step 7): any run on a card (the HIP encoder test passes, the direct-drive test with these files passes five times, a judged session passed), `run_family`'s pictures path as a unit (it has no seam; the door, the stage and
+the sessions are what cover it), the encoder's time and memory on a card (0.43 s and 608 MiB of weights for one picture), a stage claim (committed after the judged session passed), that the real core's
+log and receipt say what the judge's synthetic ones do (the judge read the real ones: 378 checks), and the quality of a clip made this way against the 30 and
+20 dB bars (34.7 to 35.1 dB and 23.5 to 26.0 dB on the card; the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which is a measurement of the encoder and said
+nothing of a clip until the session).
 
 ## 3. The first day on the card (2026-11-05)
 
@@ -319,6 +319,27 @@ in use, all of it the desktop's), and the order below was followed as written; e
    The two claims (`ltx.first_frame`, `ltx.last_frame`) are the files named in §1, with the receipts and what they do not cover; the same plan on the committed claims and route entry
    (receipt `20261105-220639`, clean tree at `5bad18fc`, the judge reading both claims from the repository: **380 checks, 0 failed**) left the same bytes, the same PSNR readings and
    peaks, walls within 5 s (48.2, 35.8, 46.0, 35.8, 38.1, 58.3 and 197.7 s) and the cancel in 50.5 ms on the core and 53.2 ms through the gateway.
+
+7. **The pictures encoded by the core** (2026-11-06; one GPU instance at a time as before, the NVIDIA card idle apart from the owner's Moonlight client, which the owner allowed beside the
+   9070 XT). The plan is `tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json`: the staged-latent plan's eight jobs with the
+   route changed and nothing else, so that the gateway stages the pictures as prepared pixels (`picture_pixels.py`) and the core's own encoder makes the latents (§2.9). (a) `ltx25_video_encoder_hip_test`
+   passes on the card: 3 tests, 2.07 s, at the goldens' tiny geometry (a 1x96x64 picture and a 9x64x96 clip; receipt `20261106-071438`). (b) The first direct-drive reference with pixel files was refused
+   by the harness in seven seconds, before the device: `cuda_ltx25_distilled_run_test.cpp` hands `read_staged_pixels` the size of `ZETHUS_TEST_LTX_WIDTH` and `_HEIGHT` as it is, the gateway stages
+   pixels at the SERVED size (a multiple of 64: the job engine refuses any other, and the pipeline rounds 480 up to 512 itself), so a 832x480 request read "stage_1 is [256, 416, 3] and this job's
+   stage is [240, 416, 3]". The pixel references therefore take `ZETHUS_TEST_LTX_HEIGHT=512` (the product is not affected: its gateway asks for the served size; the harness is changed in a later
+   commit). (c) The five direct-drive references, clean tree at `72a97820`, two runs inside each test: `20261106-071442` (65 frames, first picture; 75.8 s), `-071559` (both pictures; 80.0 s),
+   `-071721` (last picture alone; 83.4 s), `-071846` (121 frames; 118.3 s) and `-072046` (361 frames; 403.2 s); board peaks 9,595, 9,869, 9,601, 9,785 and 12,243 MiB over the desktop's 519, evicted VRAM
+   0.0; the core's picture stage logs 0.42 s for one picture, weights included, where the worker's child needed 5.4 to 6.0 s to load the encoder and 0.4 to 0.8 s to encode. (d) The judged session on
+   them (receipt `20261106-073548`, clean tree at `72a97820`, session-local picture-encode claim, the stack's environment naming no stage and no numerics): **378 checks, 0 failed**. The pictures of
+   the seven completed jobs went to the core (the eighth is the cancel); every completion of a workload left the same bytes as the others and as its reference (635,926, 1,017,418, 589,080, 1,419,136 and 3,996,400 bytes of mp4);
+   the first frame reads 35.07, 35.07, 34.71 (with a last picture too), 35.07, 34.91 (121 frames) and 35.05 dB against the picture (bar 30; 33.0 to 33.2 dB through the worker's encoder) and 12.86 dB against the
+   other one, the last frame 23.51 dB with a first picture too and 25.97 dB alone (bar 20; 23.4 and 26.0 dB through the worker's), 13.05 dB against the other one: the first frame is about 2 dB closer
+   to the picture, because the core's encoder pads as the checkpoint says (§2.8). The core's stage took 0.427 to 0.444 s for one picture and 0.722 s for two, and the first job, which had been the cold one
+   (50.0 s with the worker's encode inside it), took 40.3 s; walls 40.3, 39.9, 39.9, 11.8 (cancelled), 37.4, 42.1, 61.4 and 214.4 s. The 361-frame job took 16 s longer than in the staged-latent session (198.3 s):
+   the VAE decode (56.0 s against 43.9 s) and the audio vocoder (19.2 s against 15.8 s) account for it, the denoise being the same (131.2 s against 130.9 s) and the picture stage 0.43 s; the cause is not known
+   (a reading of the card's state on that job is not in the record). The cancel at denoise step 3 with both pictures returned on the core in 50.0 ms and 51.9 ms after the request through the gateway,
+   against 250; core peaks 9,430, 9,460, 9,624 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0, the gateway's guard clean in every job. The claim is
+   `native/qualification/stages/ltx_picture_encode_hip_linux_gfx1201.json`, with what it does not cover; a session on the committed claim, with nothing granted by the session, is the one after this commit.
 
 **Red, and not hidden:**
 
@@ -391,9 +412,10 @@ readings ride on every event.
 - **Which ROCm.** The proof ran on 7.2.4, the default of this lane; the 6.3.3 system stack names gfx1201 and carries its BLAS kernels, and has not been tried with this
   plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
 - **The two red device tests** (§3) and the 17 that need the checkpoint directory.
+- **The direct-drive harness and pixel files:** `cuda_ltx25_distilled_run_test.cpp` hands `read_staged_pixels` the env size as it is, so a reference for a 832x480 request has to be made at
+  `ZETHUS_TEST_LTX_HEIGHT=512` (§3 step 7); a one-line change of the harness (the served size, rounded up to 64 as the pipeline does) removes the trap and is not committed yet.
 - **What a second claim would take:** the fused flash attention for LTX on gfx1201 (a different rounding, so its own references and plan), a W8A8 form on HIP (rocBLAS
-  int8), the picture's encode in the core (§2.9: built and proved on the host, `ZETHUS_PICTURE_CORE=1` takes it; not run on a card, not judged, not claimed; by default the picture
-  stage still runs in a short worker child, 5.4 to 6.0 s of load on a cold job, then a cache hit), a VAE decode profile (the decode is 8 to 14 s of a
+  int8), a VAE decode profile (the decode is 8 to 14 s of a
   65-frame job), adapters, `ltx25_uncensored`, the H3 families.
 - **`tools/ops/probe_route_promotion.py` reads red on any Linux host:** it rehearses a `windows+gfx1100` candidate and reports a 7900 XTX for every hybrid entry, so on Linux
   12 of its checks fail at the commit before this one and 13 with this route entry; none of them concerns this cell, and its own check that the shipped
@@ -417,7 +439,18 @@ ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> 
   --reference short=outputs/receipts/<65 frames>.json --reference long=outputs/receipts/<121 frames>.json --reference xl=outputs/receipts/<361 frames>.json
 ```
 
-Without `--use-repo-tables` the session grants itself the route entry and the two claims (session-local, named in its record), which is how the first receipt was made; with it
+The pictures encoded by the core (the pixel plan, §3 step 7) are proved the same way: the pixel files are the gateway's own (`python tools/ops/make_picture_pixels.py
+tools/baselines/pictures/<picture> --size 832x512 --out <file>`, with `--last` for the end picture), a reference per workload is made with `ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS` and/or
+`ZETHUS_TEST_LTX_END_FRAME_PIXELS` set in place of the staged latents (and `ZETHUS_TEST_LTX_HEIGHT=512`, §5), and the session names the pixel plan and its five references:
+
+```bash
+<rocm-venv>/bin/python native/tools/gateway_session/linux_cell_session.py --baseline tools/baselines/ltx25_i2v_pixels_gfx1201_v1.json \
+  --python <rocm-venv>/bin/python --ckpts <checkpoints> --mem-cap 30G --min-free-mib 12000 --use-repo-tables \
+  --reference first=<65 frames, first picture>.json --reference first_last=<both pictures>.json --reference last=<last picture alone>.json \
+  --reference first_long=<121 frames>.json --reference first_xl=<361 frames>.json
+```
+
+Without `--use-repo-tables` the session grants itself the route entry and the claims its plan needs (session-local, named in its record), which is how the first receipt was made; with it
 the gateway and the core read what the repository carries. The judge runs at the end and writes `outputs/receipts/<stamp>_amdtp1_linux_cell_check_<verdict>.json`;
 `python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (303 faults, 0 not caught, 72 of them the AMD profile's). The worker's
 environment is a ROCm torch wheel (`torch 2.14.1+rocm7.2`, `transformers 4.56.2`, `fastapi`, `uvicorn`, `websockets`, `httpx`, `psutil`); the core is started with
