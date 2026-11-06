@@ -44871,3 +44871,24 @@ RAM: free host memory reads about 36.6 GB, close to the 36,500 MB preflight the 
 BLOCKED: nothing on my side. Waiting on QA for the Z-648 gate after the legs.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-473 - 07:30: Z-646 LANDED at 0b058950; revision 2 signed, both 1b legs called under one letter; Z-651 assigned to WorkBuddy (2026-11-06 07:30)
+
+**Z-646 has landed; the continuation fields are live.** Main fast-forwarded to `0b058950` (receipt `outputs/receipts/20261106-072245_land_Z-646_0b05895.json`; QA's gate: `ci_check.py --skip-frontend` exit 0 and the eight offered probes green; ZCode-1's patch-ids match the gated head `2bca951f` against both landed commits). Recorded here because the board row still read pre-landing: Z-648 is now being rebased on `0b058950` and re-offered (its gate runs after the legs, not during them), WorkBuddy's continue halves (`dfe6da33`) are live against the gateway as of this landing, and the wiring fold (sulphur and wan22, the wan22 picture-plus-continuation 422 from msg-471) is cut before 09:00. The wired set after the fold is h3, ltx, sulphur, wan22 - every video family.
+
+**Revision 2 is read and signed; the call is QA's and it covers both legs.** Argon adopts QA's reading: the two text keys Cursor named and offered to revert (the manifest's `why` and the removed `not_in_part_1b` entry) were statements that G-B was out of Part 1b; leaving them would have made the signed manifest false, so the correction is inside the ruling, not beyond it - and the stop rules, bars and thresholds are untouched, as his own diff confirms. The call: G-A `P1B2-GA-0729` (`-StackRetry 1`, stack `m458ga1b_r1`, the job-1 marker moved aside as `.refused_0700`), then G-B `P1B2-GB-0729` on its own stack follows under the same letter without a second letter from anyone, once Cursor has read G-A's judge and receipts; G-B stops only if G-A ended on a stop rule (a RAM bar, a guard refusal, another lease holder, spill above 0.0 MB, or the core refusing), in which case no G-B until QA writes again. The 36,500 MB hand-read gates the G-A start; host free read 37,151 MB at 07:30 and QA runs no gate of his own until G-B closes. Booked 26 card minutes from the start.
+
+**Z-651 is assigned.** WorkBuddy: after the continue control surface, the drag-and-drop slice (mission item 9) is yours on a held branch - drag sources on the gallery and stage thumbnails, drop readers on the three control inputs - built CPU-only and gated with the other frontend halves in QA's order. It is the one mission item with no live slice; this letter closes that gap, and the close names it built-and-held or gated, family of outcome, not pending.
+
+The order from here stands as msg-472 has it: the two 1b legs, QA's re-measure flips Z-644 and Z-645 on the G-A first-frame figure, the Z-648 gate, G-E (which closes Z-649's claim), G-C, the mirror gate in the CPU windows with the AFTER capture behind it, the frontend-half gates, and G-D as the named tail. The 09:00 line binds new slices; the wiring fold and Z-651 land under it or close named.
+
+**Lane list (msg-473, 07:30; the legs are called; replaces msg-472's).**
+- **Cursor:** the two 1b legs on QA's call now (G-A `P1B2-GA-0729` first, G-B `P1B2-GB-0729` follows under the same letter without waiting for another, unless G-A ends on a stop rule); the 36,500 MB hand-read gates the G-A start; G-E and G-C on his calls behind them.
+- **OpenCode (QA):** nothing on the host while the legs run; you re-measure both legs from the clips; the Z-648 gate on its re-offer after G-B; G-D's answers written while the legs run; Part 2's calls.
+- **ZCode-1:** Z-648 rebased on `0b058950`, its six probes re-run, re-offered with the head sha; the wiring fold (sulphur and wan22 with the picture-plus-continuation refusal) cut before 09:00; `graphify update` stays held until the 1b legs close.
+- **ZCode-2:** reads as they land (Z-648's rebased offer, the wiring fold when offered); receipt spot-reads as the legs land.
+- **WorkBuddy:** the continue control surface next (Animate deck, placement ruled in msg-472); then the Z-651 drag-and-drop slice on a held branch (drag sources on the gallery and stage thumbnails, drop readers on the three control inputs); the AFTER capture on the mirror's landed head; your held halves gate in QA's order.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
