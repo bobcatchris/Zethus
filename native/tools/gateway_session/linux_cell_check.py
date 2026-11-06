@@ -85,6 +85,7 @@ LADDER = ["unsupported", "build_verified", "operator_verified", "graph_verified"
           "performance_qualified", "production_enabled"]
 LEGS_SCHEMA = "zethus.linux_cell_legs/1"
 HOST_SIDE_COMPONENTS = {"text_encoder"}
+ENCODER_WEIGHT_FLOOR_BYTES = 100 * (1 << 20)   # the core's video VAE encoder holds about 608 MiB of weights (bfloat16); a stage that reports far less did not load them
 
 # What differs between the two backends this judge reads, keyed by the baseline's "backend": the word the checks use for it, the vendor string the core's result
 # carries, what the worker's hardware report says, the key the record hashes the plugin under, the one host allocation the plugin may make (the pinned staging ring
@@ -163,11 +164,13 @@ CORE_GENERATE = re.compile(r"^\[core\] GENERATE (\S+) model '([^']*)'")
 CORE_EXIT = re.compile(r"^\[core\] job (\S+) exit kind=(\w+)(.*)$")
 CORE_MEM = re.compile(r"^\[core\] job (\S+) device_memory (\{.*\})\s*$")
 CORE_TEXT = re.compile(r"^\[core\] job (\S+) core_text tokens=(\d+) ids_sha256=([0-9a-f]{64}) layers_s=([\d.]+) load_s=([\d.]+) total_s=([\d.]+)\s*$")
+# the core's own picture stage (IPC 1.5): one line a job that carried its pictures as pixels (ipc_engine.cpp, run_family)
+CORE_PICTURES = re.compile(r"^\[core\] job (\S+) core_pictures pictures=(\d+) activation=(f32|bf16) weight_bytes=(\d+) made_s=([\d.]+) total_s=([\d.]+)\s*$")
 KV = re.compile(r"(\w+)=([-+\d.eE]+)")
 
 
 def parse_core_log(path: Path) -> dict:
-    out = {"ready": [], "generate": {}, "exit": {}, "memory": {}, "core_text": {}, "lines": 0, "max_open_control": 0, "open_control_at_end": 0, "refused": 0}
+    out = {"ready": [], "generate": {}, "exit": {}, "memory": {}, "core_text": {}, "core_pictures": {}, "lines": 0, "max_open_control": 0, "open_control_at_end": 0, "refused": 0}
     if not path.is_file():
         return out
     open_control: set[str] = set()
@@ -208,6 +211,11 @@ def parse_core_log(path: Path) -> dict:
         m = CORE_TEXT.match(line)
         if m:   # the core's own text stage (IPC 1.4): one line a job, the ids' digest and the stage's seconds
             out["core_text"][m.group(1)] = {"tokens": int(m.group(2)), "ids_sha256": m.group(3), "layers_s": float(m.group(4)), "load_s": float(m.group(5)), "total_s": float(m.group(6))}
+            continue
+        m = CORE_PICTURES.match(line)
+        if m:   # the core's own picture stage (IPC 1.5): one line a job, how many pictures it encoded, in which type, at what weight, and the stage's seconds
+            out["core_pictures"][m.group(1)] = {"pictures": int(m.group(2)), "activation": m.group(3), "weight_bytes": int(m.group(4)), "made_s": float(m.group(5)),
+                                                "total_s": float(m.group(6))}
     out["open_control_at_end"] = len(open_control)
     return out
 
@@ -229,6 +237,9 @@ TEXT_IDS = re.compile(r"text conditioning ids: (\d+) ids, sha256 ([0-9a-f]{64})"
 RUN_LAYERS = re.compile(r"run (\d+): stage layers: int8 rows (\d+), decoded (\d+)")   # the form the run's linears were held in (the job result's ltx_layers)
 REF_FIRST_FILE = re.compile(r"first frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given staged picture latents (ZETHUS_TEST_LTX_FIRST_FRAME_LATENT)
 REF_LAST_FILE = re.compile(r"last frame latent file: (\d+) bytes, sha256 ([0-9a-f]{64})")
+REF_FIRST_PIXELS = re.compile(r"first frame pixels file: (\d+) bytes, sha256 ([0-9a-f]{64})")   # a direct drive given prepared pixels (ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS, IPC 1.5)
+REF_LAST_PIXELS = re.compile(r"last frame pixels file: (\d+) bytes, sha256 ([0-9a-f]{64})")
+REF_CORE_PICTURES = re.compile(r"core pictures: (\d+) picture\(s\) encoded by the core's own video VAE encoder \((\w+) activations\), weights (\d+) MiB")
 REF_FIRST_HELD = re.compile(r"first frame: held at latent frame (\d+), strength ([-+\d.eE]+)")
 REF_LAST_GUIDED = re.compile(r"last frame: guided at pixel frame (\d+), strength ([-+\d.eE]+)")
 
@@ -259,12 +270,16 @@ def read_reference(receipt_ref: str, repo: Path) -> dict:
     text_match = TEXT_FILE.search(text)
     ids_match = TEXT_IDS.search(text)
     first_file, last_file = REF_FIRST_FILE.search(text), REF_LAST_FILE.search(text)
+    first_pixels, last_pixels, core_pictures = REF_FIRST_PIXELS.search(text), REF_LAST_PIXELS.search(text), REF_CORE_PICTURES.search(text)
     first_held, last_guided = REF_FIRST_HELD.search(text), REF_LAST_GUIDED.search(text)
     out.update({"runs": runs, "stage1": sorted(stages["1"]), "stage2": sorted(stages["2"]),
                 "text_sha256": text_match.group(2) if text_match else None,
                 "ids_count": int(ids_match.group(1)) if ids_match else None, "ids_sha256": ids_match.group(2) if ids_match else None,
                 "layers": [[int(rows), int(decoded)] for _, rows, decoded in RUN_LAYERS.findall(text)],
                 "first_latent_sha256": first_file.group(2) if first_file else None, "last_latent_sha256": last_file.group(2) if last_file else None,
+                "first_pixels_sha256": first_pixels.group(2) if first_pixels else None, "last_pixels_sha256": last_pixels.group(2) if last_pixels else None,
+                "core_pictures": ({"pictures": int(core_pictures.group(1)), "activation": core_pictures.group(2), "weight_mib": int(core_pictures.group(3))}
+                                  if core_pictures else None),
                 "first_held": [int(first_held.group(1)), float(first_held.group(2))] if first_held else None,
                 "last_guided": [int(last_guided.group(1)), float(last_guided.group(2))] if last_guided else None})
     out["ok"] = (out["verdict"] == "PASS" and runs >= 2 and len(stages["1"]) == 1 and len(stages["2"]) == 1)
@@ -383,6 +398,11 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     stage_claim_names = [str(n) for n in baseline.get("stage_claims") or []]
     workloads = baseline.get("workloads") or {}
     picture_baseline = any((w or {}).get("pictures") for w in workloads.values())
+    # The route a job's pictures take, which the baseline declares: "worker" (the default, and every baseline before the pixel route) is the gateway's picture stage, a worker
+    # child that encodes each picture and the core holding the staged latents (ltx.first_frame, ltx.last_frame); "core" (IPC 1.5) is the gateway preparing pixels and the
+    # core encoding them itself (ltx.picture_encode). The receipts of the two say different things about where the latents came from.
+    picture_route = str(baseline.get("picture_route") or "worker")
+    core_pictures = picture_baseline and picture_route == "core"
 
     # ---- 10 (first, because everything below reads the record): the record's own health
     v.add(10, "the record is this checker's version", legs.get("schema") == LEGS_SCHEMA, str(legs.get("schema")))
@@ -390,6 +410,12 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     v.add(10, "the baseline is the file the session read", bool(baseline) and sha256_file(baseline_path) == dig(legs, "baseline.sha256"),
           f"{dig(legs, 'baseline.path')}")
     v.add(10, "the baseline's backend is one this judge knows (cuda, hip)", P["known"], str(backend))
+    v.add(10, "the baseline's picture route is worker or core, and only a baseline whose workloads send pictures names the core's",
+          picture_route in ("worker", "core") and (picture_baseline or picture_route == "worker"), f"{picture_route!r}, pictures declared: {picture_baseline}")
+    picture_stage_names = {"ltx.first_frame", "ltx.last_frame", "ltx.picture_encode"}
+    v.add(10, "the stage claims the baseline asks the session to earn are its picture route's: ltx.picture_encode alone for the core route, never that one for the worker route",
+          ((("ltx.picture_encode" in stage_claim_names) and not (set(stage_claim_names) & {"ltx.first_frame", "ltx.last_frame"})) if core_pictures
+           else ("ltx.picture_encode" not in stage_claim_names)), f"route {picture_route!r}, claims {sorted(set(stage_claim_names) & picture_stage_names)}")
     lease = legs.get("lease") or {}
     v.add(10, "the session ran under the GPU lease and exited 0 without a timeout",
           bool(lease) and lease.get("session_exit_code") == 0 and not lease.get("timed_out"),
@@ -530,8 +556,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
               route_rec.get("declared") == "worker" and route_rec.get("env_gemma_core") != "1", json.dumps(route_rec))
     if stage_claim_names:
         env_rec = legs.get("stack_env") or {}
-        v.add(3, f"the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE and ZETHUS_LAST_FRAME_CORE unset): the claim of each stage is what routes {'a picture' if picture_baseline else 'the work'} to the core",
-              "stack_env" in legs and env_rec.get("ZETHUS_FIRST_FRAME_CORE") is None and env_rec.get("ZETHUS_LAST_FRAME_CORE") is None, json.dumps(env_rec))
+        v.add(3, f"the stack's environment named neither picture stage (ZETHUS_FIRST_FRAME_CORE, ZETHUS_LAST_FRAME_CORE and ZETHUS_PICTURE_CORE unset): the claim of each stage is what routes {'a picture' if picture_baseline else 'the work'} to the core",
+              "stack_env" in legs and all(env_rec.get(word) is None for word in ("ZETHUS_FIRST_FRAME_CORE", "ZETHUS_LAST_FRAME_CORE", "ZETHUS_PICTURE_CORE")), json.dumps(env_rec))
     v.add(3, "one core process served every job: one core_ready line, the pid the session started",
           len(ready) == 1 and ready[0].get("pid") == dig(legs, "core.pid"), f"{len(ready)} ready line(s)")
     v.add(3, "the core and the gateway were both alive at the end", dig(legs, "alive_at_end.core") is True and dig(legs, "alive_at_end.gateway") is True, json.dumps(legs.get("alive_at_end")))
@@ -614,12 +640,15 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                   json.dumps({k: st.get(k) for k in ("encoder_ms", "encoder_made_ms", "encoder_load_ms", "encoder_run_ms")}))
             # The pipeline's own clock (phase_ms.end_to_end) starts after the core's text stage, and phase_ms.text_encode is the pipeline's conditioning stage (the staged states
             # through the projection and the connector), which a staged job runs too: the stage has its own entry, and the reported prestage holds it.
+            # A job whose pictures the core encodes itself (IPC 1.5) has a second stage of the core's before the pipeline, phase core_pictures, which the reported prestage holds too.
             core_ms, stage_ms = float(dig(res, "phase_ms.core_text") or -1.0), float(st.get("encoder_ms") or 0.0)
-            prestage_parts = core_ms + float(dig(res, "phase_ms.cold_load") or 0.0) + float(dig(res, "phase_ms.text_encode") or 0.0)
-            v.add(5, f"{job['id']}: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text + cold_load + text_encode, and the job's wall holds the stage and the pipeline",
+            pictures_ms = float(dig(res, "phase_ms.core_pictures") or 0.0)
+            prestage_parts = core_ms + pictures_ms + float(dig(res, "phase_ms.cold_load") or 0.0) + float(dig(res, "phase_ms.text_encode") or 0.0)
+            v.add(5, f"{job['id']}: the receipt's phases hold the stage: phase core_text is its time, timing.prestage_ms is core_text (+ core_pictures when the core encoded the pictures) + cold_load + text_encode, "
+                     "and the job's wall holds the stage and the pipeline",
                   abs(core_ms - stage_ms) <= 0.5 and abs(float(dig(res, "timing.prestage_ms") or 0.0) - prestage_parts) <= 1.0
-                  and float(job.get("wall_s") or 0.0) * 1000.0 >= float(dig(res, "phase_ms.end_to_end") or 0.0) + core_ms,
-                  f"core_text {core_ms}, encoder_ms {stage_ms}, prestage {dig(res, 'timing.prestage_ms')} vs {prestage_parts:.1f}, wall {job.get('wall_s')} s vs end_to_end {dig(res, 'phase_ms.end_to_end')} + stage")
+                  and float(job.get("wall_s") or 0.0) * 1000.0 >= float(dig(res, "phase_ms.end_to_end") or 0.0) + core_ms + pictures_ms,
+                  f"core_text {core_ms}, core_pictures {pictures_ms}, encoder_ms {stage_ms}, prestage {dig(res, 'timing.prestage_ms')} vs {prestage_parts:.1f}, wall {job.get('wall_s')} s vs end_to_end {dig(res, 'phase_ms.end_to_end')} + stages")
             v.add(5, f"{job['id']}: the gateway tokenised the prompt itself (no worker encode ran)",
                   "tokenize_ms" in (dig(res, "prestage_breakdown.phases_ms") or {}) and "encode_ms" not in (dig(res, "prestage_breakdown.phases_ms") or {}),
                   json.dumps(dig(res, "prestage_breakdown.phases_ms"))[:160])
@@ -816,6 +845,7 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
 
     # ---- 11. the pictures: image to video on the core (a baseline whose workloads declare "pictures")
     picture_readings: list[dict] = []
+    readings_encoder: list[dict] = []
     if picture_baseline:
         cache_rec = legs.get("picture_cache") or {}
         entries = {str(e.get("key")): e for e in cache_rec.get("entries_after") or [] if isinstance(e, dict)}
@@ -838,9 +868,26 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                 decoded[decl["file"]] = decode_rgb(repo / decl["file"], None)
             return decoded[decl["file"]]
 
+        def frame_checks(job: dict, role: str, decl: dict, declared: dict, want_frame: int, reading: dict) -> None:
+            """The clip's first or last frame against the picture it was held or guided with: inside the baseline's bar, and nearer this picture than the other one."""
+            clip_path = Path(str((job.get("clip") or {}).get("path") or ""))
+            own_pixels = decode_rgb(clip_path, want_frame) if clip_path.is_file() else None
+            score = psnr_rgb(own_pixels, picture_pixels(decl))
+            bar = float(bounds.get(f"{role}_frame_psnr_db") or 0.0)
+            v.add(11, f"{job['id']}: the clip's {'first' if role == 'first' else 'last'} frame is the {role} picture, inside the baseline's bar ({bar:g} dB PSNR)",
+                  score is not None and bar > 0.0 and score >= bar, f"{None if score is None else round(score, 2)} dB")
+            other = declared.get("last" if role == "first" else "first")
+            cross = psnr_rgb(own_pixels, picture_pixels(other)) if other is not None else None
+            if other is not None:
+                v.add(11, f"{job['id']}: that frame is nearer the {role} picture than the other one (the pictures are not swapped)",
+                      score is not None and cross is not None and score > cross, f"{None if score is None else round(score, 2)} dB against {None if cross is None else round(cross, 2)} dB")
+            picture_readings.append({"job": job["id"], "role": role, "psnr_db": None if score is None else round(score, 2),
+                                     "other_picture_psnr_db": None if cross is None else round(cross, 2), **reading})
+
         used: dict[tuple[str, str], str | None] = {}    # (role, the picture's digest) -> the cache key the first job to stage it saw (None: seen only by a job with no result)
         keys_used: set[str] = set()
         keys_of: dict[tuple[str, str], str] = {}
+        pixel_files: dict[tuple[str, str], str] = {}    # the core route: (role, the picture's digest) -> the digest of the pixel file the first job to prepare it made
         for job in jobs:
             work = workloads.get(job.get("workload")) or {}
             declared = work.get("pictures") or {}
@@ -865,9 +912,43 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                     v.add(11, f"{job['id']}: no {role} picture was sent, and the result records none staged and none held", stage_rec is None and held is None,
                           json.dumps({"stage": stage_rec is not None, "held": held}))
                     v.add(11, f"{job['id']}: the direct drive of '{job['workload']}' was given no {role} picture either",
-                          ref.get(f"{role}_latent_sha256") is None and ref.get("first_held" if role == "first" else "last_guided") is None, "")
+                          ref.get(f"{role}_latent_sha256") is None and ref.get(f"{role}_pixels_sha256") is None
+                          and ref.get("first_held" if role == "first" else "last_guided") is None, "")
                     continue
                 stage_rec, held = stage_rec or {}, held or {}
+                if core_pictures:
+                    # The core's own picture stage (IPC 1.5): the gateway prepared the picture as pixels, the core encoded them, and nothing was staged as a latent or cached.
+                    want_frame = 0 if role == "first" else frames_out - 1
+                    got_frame = held.get("held_at_latent_frame") if role == "first" else held.get("guided_at_pixel_frame")
+                    what = "held the clip's first frame at latent frame 0" if role == "first" else "guided the clip with the last picture at the clip's last pixel frame"
+                    v.add(11, f"{job['id']}: the core {what}, at strength 1, from the latents of its own encoder (the receipt's source is core_ltx_vae)",
+                          got_frame == want_frame and held.get("strength") == 1.0 and held.get("source") == "core_ltx_vae", json.dumps(held))
+                    shapes = {"stage_1": [1, height // 2, width // 2, 3], "stage_2": [1, height, width, 3]}
+                    tensor_bytes = 4 * sum(shape[1] * shape[2] * shape[3] for shape in shapes.values())
+                    v.add(11, f"{job['id']}: the {role} frame's pre-stage prepared the picture that was sent as pixels: its digest and size, the served size, both stage sizes, float32 stages of "
+                              "those shapes in a file as large as its tensors, and no worker encode (no cache entry, no encode figure, no encoder file)",
+                          stage_rec.get("source") == "core_pixels" and isinstance(stage_rec.get("recipe"), int) and stage_rec.get("picture_sha256") == decl["sha256"]
+                          and stage_rec.get("picture_bytes") == decl["bytes"] and stage_rec.get("served_size") == [width, height]
+                          and stage_rec.get("stage_sizes") == {"stage_1": [width // 2, height // 2], "stage_2": [width, height]}
+                          and stage_rec.get("dtype") == "float32" and stage_rec.get("shapes") == shapes
+                          and isinstance(stage_rec.get("bytes"), int) and stage_rec["bytes"] > tensor_bytes
+                          and not any(k in stage_rec for k in ("cache", "encode_ms", "encoder_load_ms", "video_vae")),
+                          json.dumps({k: stage_rec.get(k) for k in ("source", "recipe", "picture_sha256", "picture_bytes", "served_size", "stage_sizes", "dtype", "shapes", "bytes")})[:400])
+                    pixel_digest = stage_rec.get("sha256")
+                    v.add(11, f"{job['id']}: the {role} pixel file's digest is a digest; the same picture of the same role gives the same file in every job (the preparation is "
+                              "deterministic) and another picture or role gives another",
+                          isinstance(pixel_digest, str) and re.fullmatch(r"[0-9a-f]{64}", pixel_digest) is not None
+                          and pixel_files.setdefault((role, decl["sha256"]), pixel_digest) == pixel_digest
+                          and all(other_digest != pixel_digest for pair, other_digest in pixel_files.items() if pair != (role, decl["sha256"])), str(pixel_digest))
+                    v.add(11, f"{job['id']}: the direct drive of '{job['workload']}' was given these pixels (digest), no staged latent beside them, and held them at the same frame and strength",
+                          ref.get(f"{role}_pixels_sha256") == pixel_digest and ref.get(f"{role}_latent_sha256") is None
+                          and ref.get("first_held" if role == "first" else "last_guided") == [want_frame, 1.0],
+                          f"session {str(pixel_digest)[:12]}, reference {str(ref.get(f'{role}_pixels_sha256'))[:12]}, {ref.get('first_held' if role == 'first' else 'last_guided')}")
+                    frame_ms = (cond.get("encoder") or {}).get(cond_key) or {}
+                    v.add(11, f"{job['id']}: the core's stopwatch saw the {role} picture encoded at both stages",
+                          float(frame_ms.get("stage_1_ms") or 0.0) > 0.0 and float(frame_ms.get("stage_2_ms") or 0.0) > 0.0, json.dumps(frame_ms))
+                    frame_checks(job, role, decl, declared, want_frame, {"route": "core", "prepare_ms": stage_rec.get("prepare_ms"), "encoded_ms": frame_ms})
+                    continue
                 cache = stage_rec.get("cache") or {}
                 key = cache.get("key")
                 want_frame = 0 if role == "first" else frames_out - 1
@@ -915,21 +996,44 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                     v.add(11, f"{job['id']}: frame 0 of each stage's output latent is the staged first-frame latent (within bfloat16 rounding), which a first frame that was not held is not",
                           all(e is not None and e <= 2.0 ** -7 for e in errors.values()) and len(errors) == 2, json.dumps({k: (None if e is None else round(e, 6)) for k, e in errors.items()}))
                     picture_readings.append({"job": job["id"], "role": role, "held_error": {k: (None if e is None else round(e, 6)) for k, e in errors.items()}})
-                clip_path = Path(str((job.get("clip") or {}).get("path") or ""))
-                own_pixels = decode_rgb(clip_path, want_frame) if clip_path.is_file() else None
-                score = psnr_rgb(own_pixels, picture_pixels(decl))
-                bar = float(bounds.get(f"{role}_frame_psnr_db") or 0.0)
-                v.add(11, f"{job['id']}: the clip's {'first' if role == 'first' else 'last'} frame is the {role} picture, inside the baseline's bar ({bar:g} dB PSNR)",
-                      score is not None and bar > 0.0 and score >= bar, f"{None if score is None else round(score, 2)} dB")
-                other = declared.get("last" if role == "first" else "first")
-                cross = psnr_rgb(own_pixels, picture_pixels(other)) if other is not None else None
-                if other is not None:
-                    v.add(11, f"{job['id']}: that frame is nearer the {role} picture than the other one (the pictures are not swapped)",
-                          score is not None and cross is not None and score > cross, f"{None if score is None else round(score, 2)} dB against {None if cross is None else round(cross, 2)} dB")
-                picture_readings.append({"job": job["id"], "role": role, "psnr_db": None if score is None else round(score, 2), "other_picture_psnr_db": None if cross is None else round(cross, 2),
-                                         "cache_hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms"), "encoder_load_ms": stage_rec.get("encoder_load_ms")})
-        v.add(11, "the picture cache holds exactly the entries the jobs used (a job that cancelled used the entries of the one before it)",
-              set(entries) == keys_used and len(entries) == len(keys_used), f"entries {sorted(entries)}, keys used {sorted(keys_used)}")
+                frame_checks(job, role, decl, declared, want_frame,
+                             {"cache_hit": cache.get("hit"), "encode_ms": stage_rec.get("encode_ms"), "encoder_load_ms": stage_rec.get("encoder_load_ms")})
+            # What the core's receipt says about its own encoder, job by job: the core route has its stage's facts (and the log line the core wrote for it), and the worker route
+            # has none of them, because the worker's child encoded the pictures.
+            comps_here, phases_here = res.get("component_routes") or {}, res.get("phase_ms") or {}
+            if core_pictures and declared:
+                enc = cond.get("encoder") or {}
+                logged = core["core_pictures"].get(job.get("job_id")) or {}
+                v.add(11, f"{job['id']}: the core encoded the job's {len(declared)} picture(s) itself, and its receipt and its own log line say the same: how many, in which type, at what weight",
+                      enc.get("pictures") == len(declared) == logged.get("pictures") and enc.get("activation") == logged.get("activation") == "bf16"
+                      and enc.get("weight_bytes") == logged.get("weight_bytes") and int(enc.get("weight_bytes") or 0) >= ENCODER_WEIGHT_FLOOR_BYTES
+                      and comps_here.get("video_vae_encoder") == "native",
+                      json.dumps({"receipt": {k: enc.get(k) for k in ("pictures", "activation", "weight_bytes")}, "log": logged, "route": comps_here.get("video_vae_encoder")})[:300])
+                parts_ms = sum(float(((enc.get(k) or {}).get("stage_1_ms") or 0.0)) + float(((enc.get(k) or {}).get("stage_2_ms") or 0.0)) for k in ("first_frame", "last_frame"))
+                v.add(11, f"{job['id']}: the stage's stopwatch holds its parts: the encoder made, then both stages of every picture, all inside the stage's total, which is the receipt's "
+                          "core_pictures phase and the core's log line's",
+                      float(enc.get("encoder_made_ms") or 0.0) > 0.0 and parts_ms > 0.0 and float(enc.get("encoder_ms") or 0.0) > 20.0
+                      and float(enc.get("encoder_ms") or 0.0) + 1.5 >= float(enc.get("encoder_made_ms") or 0.0) + parts_ms
+                      and abs(float(phases_here.get("core_pictures") if phases_here.get("core_pictures") is not None else -1.0) - float(enc.get("encoder_ms") or 0.0)) <= 0.5
+                      and abs(float(enc.get("encoder_ms") or 0.0) - float(logged.get("total_s") if logged.get("total_s") is not None else -1.0) * 1000.0) <= 1.5
+                      and abs(float(enc.get("encoder_made_ms") or 0.0) - float(logged.get("made_s") if logged.get("made_s") is not None else -1.0) * 1000.0) <= 1.5,
+                      json.dumps({"encoder_ms": enc.get("encoder_ms"), "made_ms": enc.get("encoder_made_ms"), "parts_ms": round(parts_ms, 1), "phase": phases_here.get("core_pictures"), "log": logged})[:300])
+                v.add(11, f"{job['id']}: the direct drive of '{job['workload']}' encoded the same number of pictures, in the same type, at the same weight",
+                      isinstance(ref.get("core_pictures"), dict) and ref["core_pictures"].get("pictures") == len(declared) and ref["core_pictures"].get("activation") == enc.get("activation")
+                      and ref["core_pictures"].get("weight_mib") == round(int(enc.get("weight_bytes") or 0) / (1 << 20)), json.dumps(ref.get("core_pictures")))
+                readings_encoder.append({"job": job["id"], "encoder_ms": enc.get("encoder_ms"), "made_ms": enc.get("encoder_made_ms"), "pictures": enc.get("pictures"),
+                                         "gateway_prepare_ms": {r: (res.get(f"{r}_frame_stage") or {}).get("prepare_ms") for r in declared}})
+            else:
+                v.add(11, f"{job['id']}: " + ("the core's receipt names no encoder of its own where the job sent no picture" if core_pictures
+                                              else "the core's receipt names no encoder of its own: the worker route's picture stage encoded the pictures"),
+                      "encoder" not in cond and "video_vae_encoder" not in comps_here and "core_pictures" not in phases_here and job.get("job_id") not in core["core_pictures"],
+                      json.dumps({"encoder": "encoder" in cond, "route": comps_here.get("video_vae_encoder"), "phase": phases_here.get("core_pictures")}))
+        if core_pictures:
+            v.add(11, "the pictures went to the core as pixels and the gateway kept no latent for them: the picture cache holds no entry after the session",
+                  entries == {} and not keys_used, f"entries {sorted(entries)}")
+        else:
+            v.add(11, "the picture cache holds exactly the entries the jobs used (a job that cancelled used the entries of the one before it)",
+                  set(entries) == keys_used and len(entries) == len(keys_used), f"entries {sorted(entries)}, keys used {sorted(keys_used)}")
     else:
         v.add(11, "no job of a baseline without pictures records a picture stage or a held picture",
               all("first_frame_stage" not in (dig(j, "final_event.result", {}) or {}) and "last_frame_stage" not in (dig(j, "final_event.result", {}) or {})
@@ -963,6 +1067,8 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                                 "jobs": {j["id"]: dig(j, "final_event.result.ltx_layers") for j in completions}}
     if picture_readings:
         readings["pictures"] = picture_readings
+    if readings_encoder:
+        readings["picture_encoder"] = {"route": picture_route, "jobs": readings_encoder}
 
     # ---- readings (never judged)
     for job in jobs:
@@ -1080,7 +1186,7 @@ def fake_pixels(tag: str, mask: int = 0, size: int = 4096) -> bytes:
 
 
 def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None, text_state: str = "e2e_verified", pictures: bool = False,
-              numerics: str | None = None, backend: str = "cuda", text_stage_claim: bool = False) -> tuple[dict, dict, dict, Path, Path]:
+              numerics: str | None = None, backend: str = "cuda", text_stage_claim: bool = False, picture_route: str = "worker") -> tuple[dict, dict, dict, Path, Path]:
     """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table), the files the jobs left, the core's log.
     text_route "core" is the session of a baseline that declares the core's own Gemma 4 stage (the receipts then say where the text came from): text_env is
     the ZETHUS_GEMMA_CORE the stack ran with (None: unset, the product's default) and text_state the claim the core's ready line says for text.gemma4.
@@ -1089,10 +1195,12 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     the transformer's linears it was judged under. backend "hip" is the same session on the AMD cell (linux+gfx1201): the baseline, the claims, the core's result, the
     worker's report, the card record and the amdgpu per-process figures are the AMD lane's, everything else is the one session. text_stage_claim: the baseline asks
     the session to earn the claim for the core's text stage ("stage_claims": ["text.gemma4"]): the session grants itself that claim, as on a cell whose text stage the
-    repository does not claim yet."""
+    repository does not claim yet. picture_route "core" (with pictures=True) is the pixel route's baseline: the gateway prepares the pictures as pixels and the core encodes
+    them itself (IPC 1.5), the session earns the claim for ltx.picture_encode, and no latent is staged or cached, in place of the staged-latent route's two stage claims."""
     if pictures:
         text_route = "core"
         numerics = numerics or ("w8a16" if backend == "hip" else "w8a8")
+    core_route = pictures and picture_route == "core"
     core_text = text_route == "core"
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
@@ -1111,7 +1219,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         base["stage_claims"] = ["text.gemma4"]
     if pictures:
         # the shipped image-to-video baseline itself (its workloads, plan, pictures and bars), so that this self-test guards the file the session will run
-        base = json.loads((REPO / "tools" / "baselines" / ("ltx25_i2v_gfx1201_v1.json" if backend == "hip" else "ltx25_i2v_sm120_v1.json")).read_text(encoding="utf-8"))
+        shipped_name = ("ltx25_i2v_pixels_" if core_route else "ltx25_i2v_") + ("gfx1201_v1.json" if backend == "hip" else "sm120_v1.json")
+        base = json.loads((REPO / "tools" / "baselines" / shipped_name).read_text(encoding="utf-8"))
         if backend == "hip":
             base["backend"], base["cell"] = "hip", "linux+gfx1201"
         for work in base["workloads"].values():
@@ -1145,7 +1254,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         claim_file.parent.mkdir(parents=True)
         claim_file.write_text(json.dumps(claim, indent=2), encoding="utf-8")
         (session / "qualifications" / "stages").mkdir(parents=True)
-        for stage_name in ("ltx.first_frame", "ltx.last_frame"):
+        for stage_name in base["stage_claims"]:
             stage_claim = {"schema": "zethus.qualification/1", "family": stage_name, "state": "e2e_verified", "backend": base["backend"], "cell": base["cell"],
                            "receipts": ["outputs/receipts/session_local_unclaimed.json"], "note": "SESSION-LOCAL stage claim"}
             (session / "qualifications" / "stages" / f"{stage_name.replace('.', '_')}_{P['claim_tag']}.json").write_text(json.dumps(stage_claim, indent=2) + "\n", encoding="utf-8")
@@ -1173,7 +1282,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     cache_family_dir = "Temp/ipc_text_cache/ltx25_distilled"
     pic_keys = {"first": "a1" * 8, "last": "b2" * 8}
     staged_info: dict[str, dict] = {}
-    if pictures:
+    if pictures and not core_route:      # the pixel route stages no latent: the core encodes the pictures itself, and the gateway's cache holds nothing
         for role, seed in (("first", 5), ("last", 6)):
             header_doc, blobs, offset, tensors = {}, [], 0, {}
             for stage_name, (h, w) in pic_cells.items():
@@ -1207,7 +1316,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     if pictures:
         stage = {}
         for n, wl in enumerate(names):
-            first_staged = staged_info["first"]["tensors"] if "first" in base["workloads"][wl]["pictures"] else None
+            first_staged = staged_info["first"]["tensors"] if (not core_route and "first" in base["workloads"][wl]["pictures"]) else None
             stage[wl] = {"stage1": latent4(f"p{n}a", 10 + n, pic_cells["stage_1"], first_staged["stage_1"] if first_staged else None),
                          "stage2": latent4(f"p{n}b", 20 + n, pic_cells["stage_2"], first_staged["stage_2"] if first_staged else None)}
     else:
@@ -1233,6 +1342,26 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     comps = {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native", "spatial_upscaler": "native",
              "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "native" if core_text else "python_compatibility"}
 
+    encoder_weight_bytes = 608 * (1 << 20) + 4096      # what the core's video VAE encoder holds in bfloat16 (the receipt's weight_mib rounds to 608)
+    encoder_made_ms, encoder_stage_1_ms, encoder_stage_2_ms = 410.0, 38.5, 142.7
+
+    def pixel_digest(role: str, decl: dict) -> str:
+        """The digest of the pixel file the gateway prepared for this picture of this role: deterministic, and another picture or role gives another."""
+        return hashlib.sha256(f"pixels {role} {decl['sha256']}".encode()).hexdigest()
+
+    def pixel_encoder(wl: str) -> dict:
+        """What the core's picture stage reports for a workload's pictures (the receipt's conditioning.encoder): how many it encoded, in which type, at what weight, its stopwatch."""
+        declared_here = base["workloads"][wl]["pictures"]
+        enc: dict = {"pictures": len(declared_here), "activation": "bf16", "weight_bytes": encoder_weight_bytes}
+        parts = 0.0
+        for role, name in (("first", "first_frame"), ("last", "last_frame")):
+            if role in declared_here:
+                enc[name] = {"stage_1_ms": encoder_stage_1_ms, "stage_2_ms": encoder_stage_2_ms}
+                parts += encoder_stage_1_ms + encoder_stage_2_ms
+        enc["encoder_ms"] = round(encoder_made_ms + parts + 9.4, 1)
+        enc["encoder_made_ms"] = encoder_made_ms
+        return enc
+
     def result(wl: str, job_id: str, hit: bool, uses: dict | None = None) -> dict:
         out = result_base(wl, job_id, hit)
         if numerics:
@@ -1242,6 +1371,17 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         for role, name in (("first", "first_frame"), ("last", "last_frame")):
             decl = (base["workloads"][wl].get("pictures") or {}).get(role)
             if not decl or uses is None:
+                continue
+            if core_route:      # the pixel route: the gateway's pre-stage prepared pixels (no encode, no cache), the core encoded them
+                shapes = {"stage_1": [1, served["height"] // 2, served["width"] // 2, 3], "stage_2": [1, served["height"], served["width"], 3]}
+                out[f"{name}_stage"] = {"source": "core_pixels", "recipe": 1, "picture_sha256": decl["sha256"], "picture_bytes": decl["bytes"],
+                                        "picture_size": [decl["width"], decl["height"]], "served_size": [served["width"], served["height"]],
+                                        "stage_sizes": {"stage_1": [served["width"] // 2, served["height"] // 2], "stage_2": [served["width"], served["height"]]},
+                                        "path": str(session / f"staging_{wl}_{role}_pixels.safetensors"), "sha256": pixel_digest(role, decl),
+                                        "bytes": 4 * sum(s[1] * s[2] * s[3] for s in shapes.values()) + 188, "shapes": shapes, "dtype": "float32",
+                                        "prepare_ms": 61.4 if role == "first" else 58.9, "breakdown": {"phases_ms": {f"{name}_pixels": 49.8, f"{name}_write": 11.6}}}
+                conditioning[name] = ({"held_at_latent_frame": 0, "strength": 1.0, "source": "core_ltx_vae"} if role == "first"
+                                      else {"guided_at_pixel_frame": served["frames_out"] - 1, "strength": 1.0, "source": "core_ltx_vae"})
                 continue
             info = staged_info[role]
             miss_only = {} if uses[role] else {"encode_ms": {"stage_1": 1237.7, "stage_2": 44.8}, "encoder_load_ms": 800.0, "dtype": "bfloat16"}
@@ -1253,6 +1393,12 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                                     "shapes": copy.deepcopy(info["shapes"]), **miss_only, "breakdown": {"phases_ms": {}}}
             conditioning[name] = ({"held_at_latent_frame": 0, "strength": 1.0} if role == "first"
                                   else {"guided_at_pixel_frame": served["frames_out"] - 1, "strength": 1.0})
+        if core_route and conditioning:
+            enc = pixel_encoder(wl)
+            conditioning["encoder"] = enc
+            out["component_routes"] = {**comps, "video_vae_encoder": "native"}
+            out["phase_ms"] = {**out["phase_ms"], "core_pictures": enc["encoder_ms"]}
+            out["timing"] = {**out["timing"], "prestage_ms": round(out["timing"]["prestage_ms"] + enc["encoder_ms"], 1)}
         if conditioning:
             out["conditioning"] = conditioning
         return out
@@ -1286,7 +1432,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     jobs, core_lines, clock = [], [], 1000.0
     core_lines.append(json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": base["backend"],
                                   "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified", **({"text.gemma4": text_state} if core_text else {}),
-                                                     **({"ltx.first_frame": "e2e_verified", "ltx.last_frame": "e2e_verified"} if pictures else {})}}))
+                                                     **({name: "e2e_verified" for name in base["stage_claims"]} if pictures else {})}}))
     for n in (1, 3):
         core_lines.append(f"[core] control session {n} opened (peer process 4343)")
         core_lines.append(f"[core] events session {n + 1} opened (peer process 4343)")
@@ -1325,6 +1471,10 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                                   "result": result(wl, job_id, hit=(item["id"] != "c1"), uses=uses if work.get("pictures") else None)}
             job["clip"] = clips[wl]
             core_lines.append(f"[core] GENERATE {job_id} model '{work['model_id']}'")
+            if core_route and work.get("pictures"):      # the core's picture stage runs before its text stage, and logs its own line
+                enc = pixel_encoder(wl)
+                core_lines.append(f"[core] job {job_id} core_pictures pictures={enc['pictures']} activation={enc['activation']} weight_bytes={enc['weight_bytes']} "
+                                  f"made_s={encoder_made_ms / 1000.0:.3f} total_s={enc['encoder_ms'] / 1000.0:.3f}")
             if core_text:
                 core_lines.append(f"[core] job {job_id} core_text tokens=30 ids_sha256={ids_sha} layers_s=0.250 load_s=0.930 total_s=1.450")
             core_lines.append(f"[core] job {job_id} exit kind=completed marker_to_returned_ms=48.5 model_free_ms=15.3 model_frees=307 model_freed_mb=1923.4")
@@ -1368,20 +1518,28 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
                  "ids_count": 30 if core_text else None, "ids_sha256": ids_sha if core_text else None,
                  "stage1": [stage[wl]["stage1"]["sha256"]], "stage2": [stage[wl]["stage2"]["sha256"]]} for wl in names}
     if numerics:
-        legs["stack_env"] = {"ZETHUS_LTX_LINEAR": None, "ZETHUS_LTX_ATTENTION": None, "ZETHUS_FIRST_FRAME_CORE": None, "ZETHUS_LAST_FRAME_CORE": None}
+        legs["stack_env"] = {"ZETHUS_LTX_LINEAR": None, "ZETHUS_LTX_ATTENTION": None, "ZETHUS_FIRST_FRAME_CORE": None, "ZETHUS_LAST_FRAME_CORE": None, "ZETHUS_PICTURE_CORE": None}
         for ref in refs.values():
             ref.update(layers=[[7000, 1400]] * 2 if numerics == "w8a8" else [[0, 8400]] * 2, tree_dirty=False)
     if pictures:
         legs["picture_cache"] = {"family_dir": cache_family_dir,
-                                 "entries_after": [{"key": pic_keys[role], "files": {f"{role}_frame_latent.safetensors": {"bytes": staged_info[role]["bytes"], "sha256": staged_info[role]["sha256"]}}}
-                                                   for role in ("first", "last")]}
+                                 "entries_after": [] if core_route else
+                                 [{"key": pic_keys[role], "files": {f"{role}_frame_latent.safetensors": {"bytes": staged_info[role]["bytes"], "sha256": staged_info[role]["sha256"]}}}
+                                  for role in ("first", "last")]}
         legs["tables"].update(added_route=None, added_claim=None, added_stage_claims=stage_claims_added)
         for wl, ref in refs.items():
             declared_here = base["workloads"][wl]["pictures"]
-            ref.update(first_latent_sha256=staged_info["first"]["sha256"] if "first" in declared_here else None,
-                       last_latent_sha256=staged_info["last"]["sha256"] if "last" in declared_here else None,
-                       first_held=[0, 1.0] if "first" in declared_here else None,
-                       last_guided=[base["workloads"][wl]["served"]["frames_out"] - 1, 1.0] if "last" in declared_here else None)
+            frames_here = base["workloads"][wl]["served"]["frames_out"]
+            if core_route:
+                enc = pixel_encoder(wl)
+                ref.update(first_latent_sha256=None, last_latent_sha256=None,
+                           first_pixels_sha256=pixel_digest("first", declared_here["first"]) if "first" in declared_here else None,
+                           last_pixels_sha256=pixel_digest("last", declared_here["last"]) if "last" in declared_here else None,
+                           core_pictures={"pictures": enc["pictures"], "activation": enc["activation"], "weight_mib": round(enc["weight_bytes"] / (1 << 20))})
+            else:
+                ref.update(first_latent_sha256=staged_info["first"]["sha256"] if "first" in declared_here else None,
+                           last_latent_sha256=staged_info["last"]["sha256"] if "last" in declared_here else None)
+            ref.update(first_held=[0, 1.0] if "first" in declared_here else None, last_guided=[frames_here - 1, 1.0] if "last" in declared_here else None)
     elif text_stage_claim:
         legs["tables"].update(added_stage_claims=stage_claims_added)
     return legs, refs, {}, session, repo
@@ -2310,6 +2468,350 @@ def self_test() -> int:
                         print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
                     else:
                         print(f"  caught: {name}")
+            # ---- the pixel route (IPC 1.5: the gateway prepares each picture as pixels and the core encodes them itself): the clean sessions, then each way the record would
+            # not prove that the core did, that nothing was staged, or that the direct drive was given the same pixels
+            def pixel_session(d):
+                return synthetic(d, pictures=True, picture_route="core")
+
+            def pixel_repo(d):
+                legs_x, refs_x, clips_x, session_x, repo_x = synthetic(d, pictures=True, picture_route="core")
+                repo_mode(legs_x, session_x)
+                return legs_x, refs_x, clips_x, session_x, repo_x
+
+            if not (check_clean("of image to video on the core's own picture stage (the route and the family's claim committed, the stage claim the session's own)", pixel_session)
+                    and check_clean("of image to video on the core's own picture stage, on the repository's own tables (the stage claim committed)", pixel_repo)):
+                return 1
+
+            def px_enc(l, jid):
+                return res_of(l, jid)["conditioning"]["encoder"]
+
+            def edit_baseline(l, s, edit):
+                path = s.parent / "repo" / "tools" / "baselines" / "ltx25_distilled_sm120.json"
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                edit(doc)
+                path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+                l["baseline"]["sha256"] = sha256_file(path)
+
+            def drop_core_log_line(s, marker):
+                path = s / "core_stderr.log"
+                path.write_text("\n".join(line for line in path.read_text().splitlines() if marker not in line) + "\n")
+
+            def mut_px_source_staged(l, r, s):
+                res_of(l, "c1")["conditioning"]["first_frame"]["source"] = "staged_latent"
+
+            def mut_px_source_missing(l, r, s):
+                del res_of(l, "c3")["conditioning"]["last_frame"]["source"]
+
+            def mut_px_held_at_one(l, r, s):
+                res_of(l, "c1")["conditioning"]["first_frame"]["held_at_latent_frame"] = 1
+
+            def mut_px_held_half(l, r, s):
+                res_of(l, "c5")["conditioning"]["first_frame"]["strength"] = 0.5
+
+            def mut_px_guided_elsewhere(l, r, s):
+                res_of(l, "c3")["conditioning"]["last_frame"]["guided_at_pixel_frame"] = 63
+
+            def mut_px_stage_worker(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["source"] = "worker_encode"
+
+            def mut_px_stage_other_picture(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["picture_sha256"] = "00" * 32
+
+            def mut_px_stage_sizes(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["stage_sizes"]["stage_1"] = [832, 512]
+
+            def mut_px_stage_served_size(l, r, s):
+                res_of(l, "c3")["last_frame_stage"]["served_size"] = [832, 480]
+
+            def mut_px_stage_dtype(l, r, s):
+                res_of(l, "c3")["last_frame_stage"]["dtype"] = "bfloat16"
+
+            def mut_px_stage_channels_first(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["shapes"]["stage_2"] = [1, 3, 512, 832]
+
+            def mut_px_stage_file_small(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["bytes"] = 4 * (3 * 256 * 416 + 3 * 512 * 832)      # exactly the tensors: no header
+
+            def mut_px_stage_cache(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["cache"] = {"hit": False, "key": "a1" * 8}
+
+            def mut_px_stage_encode_ms(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["encode_ms"] = {"stage_1": 900.0, "stage_2": 40.0}
+
+            def mut_px_stage_recipe_text(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["recipe"] = "v1"
+
+            def mut_px_digest_unstable(l, r, s):
+                res_of(l, "c2")["first_frame_stage"]["sha256"] = "ab" * 32
+
+            def mut_px_digest_shared(l, r, s):
+                res_of(l, "c3")["last_frame_stage"]["sha256"] = res_of(l, "c3")["first_frame_stage"]["sha256"]
+
+            def mut_px_digest_not_hex(l, r, s):
+                res_of(l, "c1")["first_frame_stage"]["sha256"] = "not a digest"
+
+            def mut_px_ref_other_pixels(l, r, s):
+                r["first"]["first_pixels_sha256"] = "00" * 32
+
+            def mut_px_ref_held_elsewhere(l, r, s):
+                r["first"]["first_held"] = [1, 1.0]
+
+            def mut_px_ref_guided_elsewhere(l, r, s):
+                r["last"]["last_guided"] = [63, 1.0]
+
+            def mut_px_ref_latent_beside(l, r, s):
+                r["first"]["first_latent_sha256"] = "11" * 32
+
+            def mut_px_ref_no_pixels(l, r, s):
+                r["first_last"]["first_pixels_sha256"] = None
+
+            def mut_px_ref_extra_picture(l, r, s):
+                r["first"]["last_pixels_sha256"] = "11" * 32
+
+            def mut_px_ref_count(l, r, s):
+                r["first_last"]["core_pictures"]["pictures"] = 1
+
+            def mut_px_ref_activation(l, r, s):
+                r["first"]["core_pictures"]["activation"] = "f32"
+
+            def mut_px_ref_weight(l, r, s):
+                r["first"]["core_pictures"]["weight_mib"] = 1216
+
+            def mut_px_ref_unsaid(l, r, s):
+                r["first"]["core_pictures"] = None
+
+            def mut_px_ref_latents_differ(l, r, s):
+                r["first"]["stage2"] = ["00" * 32]
+
+            def mut_px_enc_count(l, r, s):
+                px_enc(l, "c3")["pictures"] = 1
+
+            def mut_px_enc_f32(l, r, s):
+                px_enc(l, "c1")["activation"] = "f32"
+
+            def mut_px_enc_weight_small(l, r, s):
+                px_enc(l, "c1")["weight_bytes"] = 1 << 20
+
+            def mut_px_enc_route_unsaid(l, r, s):
+                res_of(l, "c1")["component_routes"].pop("video_vae_encoder")
+
+            def mut_px_enc_route_worker(l, r, s):
+                res_of(l, "c1")["component_routes"]["video_vae_encoder"] = "python_compatibility"
+
+            def mut_px_enc_unsaid(l, r, s):
+                del res_of(l, "c1")["conditioning"]["encoder"]
+
+            def mut_px_log_unsaid(l, r, s):
+                drop_core_log_line(s, "zethus_job_0 core_pictures")
+
+            def mut_px_log_other_weight(l, r, s):
+                edit_core_log(s, lambda line: re.sub(r"weight_bytes=\d+", "weight_bytes=1048576", line) if "zethus_job_2 core_pictures" in line else line)
+
+            def mut_px_log_garbled(l, r, s):
+                edit_core_log(s, lambda line: line.replace("activation=bf16", "activation=fp16") if "zethus_job_0 core_pictures" in line else line)
+
+            def mut_px_log_other_total(l, r, s):
+                edit_core_log(s, lambda line: re.sub(r"total_s=[\d.]+", "total_s=9.999", line) if "zethus_job_0 core_pictures" in line else line)
+
+            def mut_px_total_short(l, r, s):
+                px_enc(l, "c3")["encoder_ms"] = 100.0
+
+            def mut_px_phase_missing(l, r, s):
+                del res_of(l, "c1")["phase_ms"]["core_pictures"]
+
+            def mut_px_phase_other(l, r, s):
+                res_of(l, "c1")["phase_ms"]["core_pictures"] = 5000.0
+
+            def mut_px_made_zero(l, r, s):
+                px_enc(l, "c1")["encoder_made_ms"] = 0.0
+
+            def mut_px_frame_stage_zero(l, r, s):
+                px_enc(l, "c1")["first_frame"]["stage_2_ms"] = 0.0
+
+            def mut_px_prestage_unadded(l, r, s):
+                res_of(l, "c1")["timing"]["prestage_ms"] = 4220.0
+
+            def mut_px_wall_short(l, r, s):
+                job(l, "c1")["wall_s"] = 37.0
+
+            def mut_px_psnr_low(l, r, s):
+                FAKE_PIXELS[(job(l, "c1")["clip"]["path"], 0)] = fake_pixels("an unrelated frame")
+
+            def mut_px_psnr_last_low(l, r, s):
+                FAKE_PIXELS[(job(l, "c6")["clip"]["path"], 64)] = fake_pixels("an unrelated last frame")
+
+            def mut_px_swapped(l, r, s):
+                FAKE_PIXELS[(job(l, "c3")["clip"]["path"], 0)] = fake_pixels("tools/baselines/pictures/i2v_bicycle_last_832x512.jpg", 0x03)
+
+            def mut_px_stage_where_none_sent(l, r, s):
+                res_of(l, "c1")["last_frame_stage"] = copy.deepcopy(res_of(l, "c3")["last_frame_stage"])
+
+            def mut_px_held_where_none_sent(l, r, s):
+                res_of(l, "c6")["conditioning"]["first_frame"] = {"held_at_latent_frame": 0, "strength": 1.0, "source": "core_ltx_vae"}
+
+            def mut_px_cache_entry(l, r, s):
+                l["picture_cache"]["entries_after"].append({"key": "a1" * 8, "files": {}})
+
+            def mut_px_cache_unrecorded(l, r, s):
+                del l["picture_cache"]
+
+            def mut_px_env_core_forced(l, r, s):
+                l["stack_env"]["ZETHUS_PICTURE_CORE"] = "1"
+
+            def mut_px_env_core_off(l, r, s):
+                l["stack_env"]["ZETHUS_PICTURE_CORE"] = "0"
+
+            def mut_px_env_first_forced(l, r, s):
+                l["stack_env"]["ZETHUS_FIRST_FRAME_CORE"] = "1"
+
+            def mut_px_env_unrecorded(l, r, s):
+                del l["stack_env"]
+
+            def mut_px_claim_gone(l, r, s):
+                (s / "qualifications" / "stages" / "ltx_picture_encode_cuda.json").unlink()
+
+            def mut_px_claim_low(l, r, s):
+                path = s / "qualifications" / "stages" / "ltx_picture_encode_cuda.json"
+                doc = json.loads(path.read_text())
+                doc["state"] = "build_verified"
+                path.write_text(json.dumps(doc, indent=2))
+
+            def mut_px_claim_not_added(l, r, s):
+                l["tables"]["added_stage_claims"] = []
+
+            def mut_px_ready_unsaid(l, r, s):
+                edit_core_log(s, lambda line: line.replace(', "ltx.picture_encode": "e2e_verified"', ""))
+
+            def mut_px_ready_below(l, r, s):
+                edit_core_log(s, lambda line: line.replace('"ltx.picture_encode": "e2e_verified"', '"ltx.picture_encode": "build_verified"'))
+
+            def mut_px_route_unknown(l, r, s):
+                edit_baseline(l, s, lambda d: d.__setitem__("picture_route", "gpu"))
+
+            def mut_px_claims_both(l, r, s):
+                edit_baseline(l, s, lambda d: d.__setitem__("stage_claims", ["ltx.picture_encode", "ltx.first_frame"]))
+
+            def mut_px_claims_staged(l, r, s):
+                edit_baseline(l, s, lambda d: d.__setitem__("stage_claims", ["ltx.first_frame", "ltx.last_frame"]))
+
+            def mut_px_worker_asks_encode(l, r, s):
+                edit_baseline(l, s, lambda d: d.__setitem__("stage_claims", ["ltx.first_frame", "ltx.last_frame", "ltx.picture_encode"]))
+
+            def mut_px_worker_says_encoder(l, r, s):
+                res_of(l, "c1")["conditioning"]["encoder"] = {"pictures": 1, "activation": "bf16", "weight_bytes": 1}
+
+            def mut_px_worker_says_native(l, r, s):
+                res_of(l, "c1")["component_routes"]["video_vae_encoder"] = "native"
+
+            def mut_px_worker_says_phase(l, r, s):
+                res_of(l, "c1")["phase_ms"]["core_pictures"] = 600.0
+
+            def mut_px_text_names_core(l, r, s):
+                edit_baseline(l, s, lambda d: d.__setitem__("picture_route", "core"))
+
+            def mut_pxr_claim_low(l, r, s):
+                edit_picture_stage_claim(s, "ltx_picture_encode", lambda d: d.__setitem__("state", "build_verified"))
+
+            def mut_pxr_claim_other_cell(l, r, s):
+                edit_picture_stage_claim(s, "ltx_picture_encode", lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+            def mut_pxr_claim_no_receipts(l, r, s):
+                edit_picture_stage_claim(s, "ltx_picture_encode", lambda d: d.__setitem__("receipts", []))
+
+            def mut_pxr_claim_gone(l, r, s):
+                (s.parent / "repo" / "native" / "qualification" / "stages" / "ltx_picture_encode_cuda.json").unlink()
+
+            PX, WK, TX = {"pictures": True, "picture_route": "core"}, {"pictures": True}, {"text_route": "core", "numerics": "w8a8"}
+            pixel_mutants = [
+                ("a first frame whose receipt says the latents were staged", PX, mut_px_source_staged, "from the latents of its own encoder", False),
+                ("a last frame whose receipt names no source", PX, mut_px_source_missing, "from the latents of its own encoder", False),
+                ("a first frame held at latent frame 1 (pixel route)", PX, mut_px_held_at_one, "held the clip's first frame at latent frame 0", False),
+                ("a first frame held at half strength (pixel route)", PX, mut_px_held_half, "held the clip's first frame at latent frame 0", False),
+                ("a last frame guided at pixel frame 63 (pixel route)", PX, mut_px_guided_elsewhere, "guided the clip with the last picture", False),
+                ("a pre-stage that says a worker encoded the picture", PX, mut_px_stage_worker, "prepared the picture that was sent as pixels", False),
+                ("a pre-stage that prepared another picture's pixels", PX, mut_px_stage_other_picture, "prepared the picture that was sent as pixels", False),
+                ("a pre-stage with the wrong stage-1 size", PX, mut_px_stage_sizes, "prepared the picture that was sent as pixels", False),
+                ("a pre-stage that served the picture at 832x480", PX, mut_px_stage_served_size, "prepared the picture that was sent as pixels", False),
+                ("pixels staged as bfloat16", PX, mut_px_stage_dtype, "prepared the picture that was sent as pixels", False),
+                ("pixels staged channels first", PX, mut_px_stage_channels_first, "prepared the picture that was sent as pixels", False),
+                ("a pixel file with no header (exactly its tensors)", PX, mut_px_stage_file_small, "prepared the picture that was sent as pixels", False),
+                ("a pixel-route pre-stage that names a cache entry", PX, mut_px_stage_cache, "prepared the picture that was sent as pixels", False),
+                ("a pixel-route pre-stage that names a worker encode", PX, mut_px_stage_encode_ms, "prepared the picture that was sent as pixels", False),
+                ("a pixel-route pre-stage whose recipe is not a number", PX, mut_px_stage_recipe_text, "prepared the picture that was sent as pixels", False),
+                ("the same picture preparing to another pixel file in another job", PX, mut_px_digest_unstable, "pixel file's digest", False),
+                ("a last picture whose pixel file is the first picture's", PX, mut_px_digest_shared, "pixel file's digest", False),
+                ("a pixel file whose digest is not a digest", PX, mut_px_digest_not_hex, "pixel file's digest", False),
+                ("a direct drive given other first-frame pixels", PX, mut_px_ref_other_pixels, "was given these pixels", False),
+                ("a direct drive that held the first frame at latent frame 1 (pixel route)", PX, mut_px_ref_held_elsewhere, "was given these pixels", False),
+                ("a direct drive that guided the last frame at pixel frame 63 (pixel route)", PX, mut_px_ref_guided_elsewhere, "was given these pixels", False),
+                ("a direct drive given a staged latent beside the pixels", PX, mut_px_ref_latent_beside, "was given these pixels", False),
+                ("a direct drive given no first-frame pixels where the job had them", PX, mut_px_ref_no_pixels, "was given these pixels", False),
+                ("a direct drive given a last picture the job had none of (pixel route)", PX, mut_px_ref_extra_picture, "was given no last picture", False),
+                ("a direct drive that encoded one picture of two", PX, mut_px_ref_count, "encoded the same number of pictures", False),
+                ("a direct drive that encoded in float32", PX, mut_px_ref_activation, "encoded the same number of pictures", False),
+                ("a direct drive whose encoder held another weight", PX, mut_px_ref_weight, "encoded the same number of pictures", False),
+                ("a direct drive whose log says nothing of its picture stage", PX, mut_px_ref_unsaid, "encoded the same number of pictures", False),
+                ("a direct drive whose stage latents are not the job's (pixel route)", PX, mut_px_ref_latents_differ, "the stage latents are the direct-drive reference's bytes", False),
+                ("a receipt that says the core encoded one picture of two", PX, mut_px_enc_count, "encoded the job's 2 picture(s) itself", False),
+                ("a receipt that says the core encoded in float32 where its log says bfloat16", PX, mut_px_enc_f32, "encoded the job's 1 picture(s) itself", False),
+                ("a receipt whose encoder weight is not the log's", PX, mut_px_enc_weight_small, "encoded the job's 1 picture(s) itself", False),
+                ("a receipt that does not route the video encoder to the core", PX, mut_px_enc_route_unsaid, "encoded the job's 1 picture(s) itself", False),
+                ("a receipt that routes the video encoder to the worker", PX, mut_px_enc_route_worker, "encoded the job's 1 picture(s) itself", False),
+                ("a receipt with no encoder facts at all", PX, mut_px_enc_unsaid, "encoded the job's 1 picture(s) itself", False),
+                ("a core log with no picture-stage line for a job that encoded pictures", PX, mut_px_log_unsaid, "encoded the job's 1 picture(s) itself", False),
+                ("a core log line whose weight is not the receipt's", PX, mut_px_log_other_weight, "encoded the job's 2 picture(s) itself", False),
+                ("a core log line that does not parse (activation fp16)", PX, mut_px_log_garbled, "encoded the job's 1 picture(s) itself", False),
+                ("a core log line whose total is not the receipt's", PX, mut_px_log_other_total, "stopwatch holds its parts", False),
+                ("a stage total that is less than the encoder made plus the pictures' stages", PX, mut_px_total_short, "stopwatch holds its parts", False),
+                ("a receipt with no core_pictures phase", PX, mut_px_phase_missing, "stopwatch holds its parts", False),
+                ("a core_pictures phase that is not the stage's total", PX, mut_px_phase_other, "stopwatch holds its parts", False),
+                ("a stage whose encoder was made in no time", PX, mut_px_made_zero, "stopwatch holds its parts", False),
+                ("a picture the stopwatch saw encoded at no stage", PX, mut_px_frame_stage_zero, "stopwatch saw the first picture encoded at both stages", False),
+                ("a prestage that does not hold the picture stage", PX, mut_px_prestage_unadded, "receipt's phases hold the stage", False),
+                ("a job whose wall is shorter than its stages and pipeline", PX, mut_px_wall_short, "receipt's phases hold the stage", False),
+                ("a clip whose first frame is not the picture (pixel route)", PX, mut_px_psnr_low, "inside the baseline's bar", False),
+                ("a clip whose last frame is not the picture (pixel route)", PX, mut_px_psnr_last_low, "inside the baseline's bar", False),
+                ("a clip whose first frame is the last picture (pixel route)", PX, mut_px_swapped, "nearer the first picture", False),
+                ("a last-frame stage on a job that sent no last picture (pixel route)", PX, mut_px_stage_where_none_sent, "no last picture was sent", False),
+                ("a held first frame on a job that sent no first picture (pixel route)", PX, mut_px_held_where_none_sent, "no first picture was sent", False),
+                ("an entry in the picture cache after a session that staged no latent", PX, mut_px_cache_entry, "holds no entry after the session", False),
+                ("a record that does not say what the cache held (pixel route)", PX, mut_px_cache_unrecorded, "names the picture cache's entries", False),
+                ("a stack that forced the picture stage on", PX, mut_px_env_core_forced, "named neither picture stage", False),
+                ("a stack that forced the picture stage off", PX, mut_px_env_core_off, "named neither picture stage", False),
+                ("a stack that forced the first-frame stage on (pixel route)", PX, mut_px_env_first_forced, "named neither picture stage", False),
+                ("a record that does not say the stack's environment (pixel route)", PX, mut_px_env_unrecorded, "named neither picture stage", False),
+                ("a session whose picture-stage claim file is gone", PX, mut_px_claim_gone, "stage claim the core was given", False),
+                ("a session whose picture-stage claim is below the minimum", PX, mut_px_claim_low, "stage claim the core was given", False),
+                ("a session that says it added no stage claim", PX, mut_px_claim_not_added, "stage claim the core was given", False),
+                ("a core whose ready line says nothing of ltx.picture_encode", PX, mut_px_ready_unsaid, "ltx.picture_encode stage is at or above", False),
+                ("a core whose ltx.picture_encode claim is below the minimum", PX, mut_px_ready_below, "ltx.picture_encode stage is at or above", False),
+                ("a baseline whose picture route is neither worker nor core", PX, mut_px_route_unknown, "baseline's picture route is worker or core", False),
+                ("a text baseline that names the core's picture route", TX, mut_px_text_names_core, "baseline's picture route is worker or core", False),
+                ("a pixel baseline that asks for the staged-latent stages' claims as well", PX, mut_px_claims_both, "stage claims the baseline asks the session to earn", False),
+                ("a pixel baseline that asks for the staged-latent stages' claims instead", PX, mut_px_claims_staged, "stage claims the baseline asks the session to earn", False),
+                ("a worker-route baseline that asks for the picture-stage claim", WK, mut_px_worker_asks_encode, "stage claims the baseline asks the session to earn", False),
+                ("a worker-route receipt that says the core encoded the pictures", WK, mut_px_worker_says_encoder, "names no encoder of its own", False),
+                ("a worker-route receipt that routes the video encoder to the core", WK, mut_px_worker_says_native, "names no encoder of its own", False),
+                ("a worker-route receipt with a core_pictures phase", WK, mut_px_worker_says_phase, "names no encoder of its own", False),
+                ("a repository picture-stage claim below the minimum", PX, mut_pxr_claim_low, "carries the core's ltx.picture_encode stage claim", True),
+                ("a repository picture-stage claim for another cell", PX, mut_pxr_claim_other_cell, "carries the core's ltx.picture_encode stage claim", True),
+                ("a repository picture-stage claim that cites no receipt", PX, mut_pxr_claim_no_receipts, "carries the core's ltx.picture_encode stage claim", True),
+                ("no repository picture-stage claim file", PX, mut_pxr_claim_gone, "carries the core's ltx.picture_encode stage claim", True),
+            ]
+            for name, kwargs, mutate, needle, on_repo_tables in pixel_mutants:
+                with tempfile.TemporaryDirectory(prefix="linux_cell_pixmut_", dir=scratch) as mut_tmp:
+                    legs2, refs2, clips2, session2, repo2 = synthetic(Path(mut_tmp), **kwargs)
+                    if on_repo_tables:
+                        repo_mode(legs2, session2)
+                    mutate(legs2, refs2, session2)
+                    verdict2, _ = judge(legs2, session2, refs2, clips2, repo2)
+                    hit = [c for c in verdict2.failed if needle.lower() in c["name"].lower()]
+                    extra_faults += 1
+                    if not verdict2.failed or not hit:
+                        failures += 1
+                        print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
+                    else:
+                        print(f"  caught: {name}")
         finally:
             globals()["decode_rgb"] = real_decode
 
@@ -2394,6 +2896,26 @@ def self_test() -> int:
             helper_fail("baseline version 4 is not version 3 with its numerics named: it changed the plan, the workloads, the bounds or the route, or names another form")
         else:
             print("  helper ok: the text baseline of version 4 is version 3's plan, workloads, bounds and route with its numerics named (w8a8)")
+        # The pixel baselines are the staged-latent baselines with the picture route changed (the route, the claim, the prose and the plan's notes) and nothing else: the workloads, the
+        # plan (ids, kinds, workloads, cancel steps), the text route, the numerics, the cell and the bounds, the PSNR bars too (no clip of the new route has moved them).
+        extra_faults += 1
+
+        def pixel_body(doc: dict) -> dict:
+            out = {k: val for k, val in doc.items() if k not in ("version", "what", "reference", "plan", "bounds", "stage_claims", "picture_route")}
+            out["plan"] = [{k: val for k, val in item.items() if k != "note"} for item in doc["plan"]]
+            out["bounds"] = {k: val for k, val in doc["bounds"].items() if k != "psnr_note"}
+            return out
+        drifted = []
+        for staged_name, pixel_name in (("ltx25_i2v_sm120_v1", "ltx25_i2v_pixels_sm120_v1"), ("ltx25_i2v_gfx1201_v1", "ltx25_i2v_pixels_gfx1201_v1")):
+            staged_doc = json.loads((REPO / "tools" / "baselines" / f"{staged_name}.json").read_text(encoding="utf-8"))
+            pixel_doc = json.loads((REPO / "tools" / "baselines" / f"{pixel_name}.json").read_text(encoding="utf-8"))
+            if (pixel_body(staged_doc) != pixel_body(pixel_doc) or pixel_doc.get("picture_route") != "core" or "picture_route" in staged_doc
+                    or pixel_doc.get("stage_claims") != ["ltx.picture_encode"] or staged_doc.get("stage_claims") != ["ltx.first_frame", "ltx.last_frame"] or pixel_doc.get("version") != 1):
+                drifted.append(pixel_name)
+        if drifted:
+            helper_fail(f"the pixel baseline(s) {drifted} are not the staged-latent baseline's workloads, plan, text route, numerics, cell and bounds with the core's picture route and its claim")
+        else:
+            print("  helper ok: the pixel baselines are the staged-latent baselines' workloads, plan, text route, numerics, cell and bounds (the PSNR bars too) with the picture route core and ltx.picture_encode claimed")
     amd_tried, amd_missed = self_test_amd(scratch)
     extra_faults += amd_tried
     failures += amd_missed
@@ -2757,6 +3279,105 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
             tried += 1
             with tempfile.TemporaryDirectory(prefix="linux_cell_amdpicmut_", dir=scratch) as tmp:
                 legs, refs, clips, session, repo = pic_build(tmp, on_repo)
+                mutate(legs, refs, session)
+                verdict, _ = judge(legs, session, refs, clips, repo)
+                hit = [c for c in verdict.failed if needle.lower() in c["name"].lower()]
+                if not verdict.failed or not hit:
+                    missed += 1
+                    print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict.failed][:4]})")
+                else:
+                    print(f"  caught: {name}")
+    finally:
+        globals()["decode_rgb"] = real_decode
+    # ---- the pixel route on the AMD cell: the same plan from ltx25_i2v_pixels_gfx1201_v1.json as a synthetic session (the gateway prepares the pictures as pixels, the core's own
+    # encoder encodes them and nothing is staged), the picture-stage claim named for the cell. The pixel route's group-11 checks are the ones the NVIDIA self-test guards; this block
+    # adds that they hold on the hip profile and that a picture-stage claim that is not this cell's is refused.
+    def pix_build(tmp_dir: str, on_repo: bool):
+        legs_p, refs_p, clips_p, session_p, repo_p = synthetic(Path(tmp_dir), pictures=True, backend="hip", picture_route="core")
+        if on_repo:
+            repo_mode(legs_p, session_p)
+        return legs_p, refs_p, clips_p, session_p, repo_p
+
+    def edit_pix_claim(s, edit):
+        path = s.parent / "repo" / "native" / "qualification" / "stages" / "ltx_picture_encode_hip_linux_gfx1201.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        edit(doc)
+        path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+    def mut_pix_low(l, r, s):
+        edit_pix_claim(s, lambda d: d.__setitem__("state", "build_verified"))
+
+    def mut_pix_other_cell(l, r, s):
+        edit_pix_claim(s, lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+    def mut_pix_cuda_backend(l, r, s):
+        edit_pix_claim(s, lambda d: d.__setitem__("backend", "cuda"))
+
+    def mut_pix_no_receipts(l, r, s):
+        edit_pix_claim(s, lambda d: d.__setitem__("receipts", []))
+
+    def mut_pix_gone(l, r, s):
+        (s.parent / "repo" / "native" / "qualification" / "stages" / "ltx_picture_encode_hip_linux_gfx1201.json").unlink()
+
+    def mut_pix_cuda_named(l, r, s):
+        stages = s.parent / "repo" / "native" / "qualification" / "stages"
+        (stages / "ltx_picture_encode_hip_linux_gfx1201.json").rename(stages / "ltx_picture_encode_cuda.json")
+
+    def mut_pix_session_claim_cuda_named(l, r, s):
+        stages = s / "qualifications" / "stages"
+        (stages / "ltx_picture_encode_hip_linux_gfx1201.json").rename(stages / "ltx_picture_encode_cuda.json")
+
+    def mut_pix_ready_unsaid(l, r, s):
+        log = s / "core_stderr.log"
+        log.write_text(log.read_text(encoding="utf-8").replace(', "ltx.picture_encode": "e2e_verified"', ""), encoding="utf-8")
+
+    def mut_pix_encoder_f32(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["conditioning"]["encoder"]["activation"] = "f32"
+
+    def mut_pix_encoder_on_worker(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["component_routes"]["video_vae_encoder"] = "python_compatibility"
+
+    def mut_pix_cache_entry(l, r, s):
+        l["picture_cache"]["entries_after"].append({"key": "a1" * 8, "files": {}})
+
+    def mut_pix_source_staged(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["conditioning"]["first_frame"]["source"] = "staged_latent"
+
+    def mut_pix_int8_rows(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["ltx_layers"] = {"int8_rows": 7000, "decoded": 1400}
+
+    pix_faults = [
+        ("a repository picture-stage claim below the minimum (AMD pixel session)", mut_pix_low, "carries the core's ltx.picture_encode stage claim", True),
+        ("a repository picture-stage claim for the Windows cell (AMD pixel session)", mut_pix_other_cell, "carries the core's ltx.picture_encode stage claim", True),
+        ("a repository picture-stage claim for the CUDA backend under the AMD cell's name", mut_pix_cuda_backend, "carries the core's ltx.picture_encode stage claim", True),
+        ("a repository picture-stage claim that cites no receipt (AMD pixel session)", mut_pix_no_receipts, "carries the core's ltx.picture_encode stage claim", True),
+        ("no repository picture-stage claim file for the AMD cell", mut_pix_gone, "carries the core's ltx.picture_encode stage claim", True),
+        ("a repository picture-stage claim file named for CUDA only", mut_pix_cuda_named, "carries the core's ltx.picture_encode stage claim", True),
+        ("a session-local picture-stage claim named for CUDA only", mut_pix_session_claim_cuda_named, "ltx.picture_encode stage", False),
+        ("a core whose ready line says nothing of ltx.picture_encode (AMD pixel session)", mut_pix_ready_unsaid, "ltx.picture_encode stage is at or above", False),
+        ("a core that encoded the pictures in float32 where its log says bfloat16 (AMD pixel session)", mut_pix_encoder_f32, "encoded the job's 1 picture(s) itself", False),
+        ("a receipt that routes the video encoder to the worker (AMD pixel session)", mut_pix_encoder_on_worker, "encoded the job's 1 picture(s) itself", False),
+        ("an entry in the picture cache after a pixel session (AMD)", mut_pix_cache_entry, "holds no entry after the session", False),
+        ("a first frame whose receipt says the latents were staged (AMD pixel session)", mut_pix_source_staged, "from the latents of its own encoder", False),
+        ("int8 rows held under the AMD pixel baseline's w8a16", mut_pix_int8_rows, "decoded weights (W8A16)", False),
+    ]
+    globals()["decode_rgb"] = fake_decode
+    try:
+        for label, on_repo in (("the session's own stage claim", False), ("the repository's committed stage claim", True)):
+            with tempfile.TemporaryDirectory(prefix="linux_cell_amdpix_", dir=scratch) as tmp:
+                legs, refs, clips, session, repo = pix_build(tmp, on_repo)
+                verdict, _ = judge(legs, session, refs, clips, repo)
+                if verdict.failed:
+                    missed += 1
+                    print(f"SELF-TEST FAIL: the clean AMD image-to-video session on the core's picture stage, on {label}, does not pass:")
+                    for c in verdict.failed:
+                        print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                else:
+                    print(f"clean AMD image-to-video session on the core's picture stage (hip, linux+gfx1201, the plan's eight jobs, W8A16) on {label}: PASS ({len(verdict.checks)} checks)")
+        for name, mutate, needle, on_repo in pix_faults:
+            tried += 1
+            with tempfile.TemporaryDirectory(prefix="linux_cell_amdpixmut_", dir=scratch) as tmp:
+                legs, refs, clips, session, repo = pix_build(tmp, on_repo)
                 mutate(legs, refs, session)
                 verdict, _ = judge(legs, session, refs, clips, repo)
                 hit = [c for c in verdict.failed if needle.lower() in c["name"].lower()]

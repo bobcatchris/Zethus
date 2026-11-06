@@ -202,7 +202,7 @@ def load_pictures(work: dict) -> dict:
     return {"fields": fields, "record": record}
 
 
-PRODUCT_DEFAULT_ENV = ("ZETHUS_LTX_LINEAR", "ZETHUS_LTX_ATTENTION", "ZETHUS_FIRST_FRAME_CORE", "ZETHUS_LAST_FRAME_CORE")   # the opt-ins and switches a plan session never inherits
+PRODUCT_DEFAULT_ENV = ("ZETHUS_LTX_LINEAR", "ZETHUS_LTX_ATTENTION", "ZETHUS_FIRST_FRAME_CORE", "ZETHUS_LAST_FRAME_CORE", "ZETHUS_PICTURE_CORE")   # the opt-ins and switches a plan session never inherits
 
 
 # What the CUDA plugin may do with host memory. On Linux a cudaMalloc that does not fit fails; nothing pages device memory into host RAM unless

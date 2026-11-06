@@ -253,16 +253,31 @@ runner is made and before the core's text stage, and gives the encoder's device 
   "native"` and `phase_ms.core_pictures`.
 - **By hand.** The direct-drive test (`cuda_ltx25_distilled_run_test.cpp`, built for HIP as `hip_ltx25_distilled_run_test`) takes the same files as
   `ZETHUS_TEST_LTX_FIRST_FRAME_PIXELS` and `ZETHUS_TEST_LTX_END_FRAME_PIXELS` in place of the staged latents (all pictures by one route, never mixed), prints each file's digest
-  and the stage's facts, and so can make the reference a judged session would compare a pixel job with.
+  and the stage's facts, and so can make the reference a judged session would compare a pixel job with. The files are the gateway's own: for each workload of the plan,
+  `python tools/ops/make_picture_pixels.py tools/baselines/pictures/<the picture> --size 832x512 --out <file>` (with `--last` for the end picture), whose digest is the one the
+  job's pre-stage records because the preparation is deterministic.
+- **The baselines and the judge.** `tools/baselines/ltx25_i2v_pixels_sm120_v1.json` and `ltx25_i2v_pixels_gfx1201_v1.json` are the staged-latent plans' eight jobs with the route
+  changed and nothing else (`"picture_route": "core"`, `"stage_claims": ["ltx.picture_encode"]`; the self-test holds that the workloads, plan, text route, numerics, cell and
+  bounds, the PSNR bars too, are the staged-latent files'). `linux_cell_check.py` judges a baseline that names that route with the same group 11 and other facts: the receipt says the
+  latents came from the core's own encoder (`source: "core_ltx_vae"`, `conditioning.encoder`, `component_routes.video_vae_encoder: "native"`) and agrees with the core's own
+  `core_pictures` log line on how many pictures it encoded, in which type and at what weight; the stage's stopwatch holds its parts (the encoder made, both stages of every picture, all
+  inside the stage's total, which is `phase_ms.core_pictures` and the log line's, and which `timing.prestage_ms` and the job's wall hold); the gateway's pre-stage prepared the picture
+  that was sent as float32 pixels of the stage's shapes, with no cache entry and no encode figure; the same picture of the same role is the same pixel file in every job; the
+  direct drive was given those pixels (digest) and no staged latent, held them at the same frame and strength, and encoded the same pictures in the same type at the same weight;
+  and the picture cache holds nothing after the session. The environment check also needs `ZETHUS_PICTURE_CORE` unset, so the claim is what routes the pictures; the session earns
+  that claim session-locally and the repository's own is committed after a receipt passes. What the judge cannot read on this route is the latent itself (the core does not
+  report one), so "frame 0 of each stage's output is the staged latent" has no counterpart: the direct drive's byte-identical stage latents and the clip's PSNR are what hold the
+  held frame. `--self-test`: 303 faults, 0 not caught, 88 of them added for this route (74 on the NVIDIA profile, 13 on the AMD one, one on the baselines' shape).
 
 What is proved, on the host and no card: the door, the capability, the claim and the ready line (`ipc_engine_test` 64 cases, `ipc_pipe_test` 47, `qualification_test` 16; 14
 mutants of them, each caught), the stage around the encoder (`ltx25_picture_stage_test`, 8 cases, with a synthetic encoder through the mock plugin), the gateway's half (195 checks
 in `probe_core_pictures.py`: the preparation, the route decision on both Linux cells and every env word, the pre-stage's refusals and facts, the dispatch through a mock core;
-33 mutants of the gateway's code and three of the file's writer, each caught). What is not: any run on a card (the HIP encoder test, the direct-drive test with these files, a
-judged session), `run_family`'s pictures path as a unit (it has no seam; the door, the stage and the future sessions are what cover it), the encoder's time and memory on a
-card, a stage claim, a baseline and a judge for a job that took this route (the judge's picture checks read a staged latent's cache and encode figures), and the quality of a
-clip made this way against the 30 and 20 dB bars (the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which
-is a measurement of the encoder and says nothing of a clip).
+33 mutants of the gateway's code and three of the file's writer, each caught), and the judge's reading of a pixel session (the self-test above, on synthetic records). What is not:
+any run on a card (the HIP encoder test, the direct-drive test with these files, a judged session), `run_family`'s pictures path as a unit (it has no seam; the door, the stage and
+the future sessions are what cover it), the encoder's time and memory on a card, a stage claim (none is committed: it follows a judged session that passes), that the real core's
+log and receipt say what the judge's synthetic ones do (the strings come from `ipc_engine.cpp` and were read, not run), and the quality of a clip made this way against the 30 and
+20 dB bars (the encoder with the checkpoint's own padding is 3.5 dB better round trip than the pair the staged route ships, §2.8, which is a measurement of the encoder and says
+nothing of a clip).
 
 ## 3. The first day on the card (2026-11-05)
 
@@ -404,7 +419,7 @@ ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> 
 
 Without `--use-repo-tables` the session grants itself the route entry and the two claims (session-local, named in its record), which is how the first receipt was made; with it
 the gateway and the core read what the repository carries. The judge runs at the end and writes `outputs/receipts/<stamp>_amdtp1_linux_cell_check_<verdict>.json`;
-`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (215 faults, 0 not caught, 59 of them the AMD profile's). The worker's
+`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (303 faults, 0 not caught, 72 of them the AMD profile's). The worker's
 environment is a ROCm torch wheel (`torch 2.14.1+rocm7.2`, `transformers 4.56.2`, `fastapi`, `uvicorn`, `websockets`, `httpx`, `psutil`); the core is started with
 `ROCM_PATH`/`HIP_PATH` pointing at the SDK the build was configured with, the card chosen by `ROCR_VISIBLE_DEVICES`, NVIDIA hidden, and the session's host memory capped
 by a systemd scope.
