@@ -15,7 +15,7 @@ import os
 import sys
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 4                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
+PROTOCOL_MINOR = 5                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
                                   # 1.2: H3 hybrid tape fields (Z-131): GenerateSpec tags 25..31
                                   #      (token tags, initial video/audio noise, attention mode
                                   #      and sparsity, first/end frame latents) and JobOutcome's
@@ -28,6 +28,10 @@ PROTOCOL_MINOR = 4                 # 1.1: hybrid staging fields on GenerateSpec 
                                   #      (the first-frame stage, capability ltx.first_frame, adds no field:
                                   #      the staged picture rides first_frame_latent, which is 1.2's; nor does
                                   #      the last-frame stage, capability ltx.last_frame: end_frame_latent)
+                                  # 1.5: the core's own picture stage: GenerateSpec tags 34 and 35
+                                  #      (first_frame_pixels, end_frame_pixels: the path of a file of prepared
+                                  #      float32 pixels); sent only to a core that advertises the capability
+                                  #      ltx.picture_encode, and never beside the staged latent of the same picture
 SCHEMA_REVISION = 1
 
 # Envelope.kind — every frame on either channel carries exactly one of these.

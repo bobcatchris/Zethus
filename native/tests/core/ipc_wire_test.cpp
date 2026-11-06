@@ -735,9 +735,9 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
 
 // ------------------------------------------------------------------------------------- protocol 1.4
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_4) {
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_5) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 4u);
+  ZT_CHECK_EQ(kProtocolMinor, 5u);
 }
 
 // 1.4: GenerateSpec.text_token_ids (tag 33, a PayloadRef carrying int32 little endian ids inline) in place of the staged text states; tag 32
@@ -812,6 +812,112 @@ ZT_TEST(ipc_messages, the_prompt_token_ids_refuse_a_wrong_wire_type_and_a_file_p
   ZT_REQUIRE(got != nullptr && got->text_token_ids.has_value());
   ZT_CHECK_EQ(got->text_token_ids->path, std::string("ids.bin"));
   ZT_CHECK(!got->text_token_ids->inline_bytes.has_value());
+}
+
+// ------------------------------------------------------------------------------------- protocol 1.5
+
+// 1.5: GenerateSpec.first_frame_pixels (tag 34) and end_frame_pixels (tag 35), each a PayloadRef whose path names a file of prepared float32 pixels (the
+// core's own picture stage, in place of the encoder's staged latents at tags 30 and 31).
+ZT_TEST(ipc_messages, the_picture_pixels_of_protocol_1_5_ride_tags_34_and_35_as_file_paths) {
+  GenerateSpec spec;
+  spec.model_id = "ltx25_distilled";
+  spec.steps = 8;
+  spec.denoising_strength = 0.75;
+  PayloadRef start_ref;
+  start_ref.path = "/s/first.safetensors";
+  PayloadRef end_ref;
+  end_ref.path = "/s/end.safetensors";
+  spec.first_frame_pixels = start_ref;
+  spec.end_frame_pixels = end_ref;
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE(got->first_frame_pixels.has_value() && got->end_frame_pixels.has_value());
+  ZT_CHECK_EQ(got->first_frame_pixels->path, std::string("/s/first.safetensors"));
+  ZT_CHECK_EQ(got->end_frame_pixels->path, std::string("/s/end.safetensors"));
+  ZT_CHECK(!got->first_frame_pixels->inline_bytes.has_value() && !got->first_frame_pixels->region.has_value());
+  ZT_CHECK(!got->first_frame_latent.has_value() && !got->end_frame_latent.has_value());  // the staged latents are other fields entirely
+  ZT_CHECK(!got->image_start.has_value() && !got->image_end.has_value());                  // and the pictures' own refs are not implied
+  ZT_CHECK_EQ(got->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK_EQ(got->denoising_strength, 0.75);
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // The fields laid out the way the schema says, spelled byte by byte and not through the Writer under test: key (34 << 3 | 2) = 274 = 92 02 and
+  // (35 << 3 | 2) = 282 = 9a 02, then PayloadRef { path (3): the string }: 22 bytes for the 20 of the first path (key 1a, length 14), 20 for the 18 of the second.
+  ZT_CHECK_EQ(start_ref.path.size(), std::size_t{20});
+  ZT_CHECK_EQ(end_ref.path.size(), std::size_t{18});
+  const Bytes first_field = from_hex("9202" "16" "1a14" + hex_encode(Bytes(start_ref.path.begin(), start_ref.path.end())));
+  const Bytes end_field = from_hex("9a02" "14" "1a12" + hex_encode(Bytes(end_ref.path.begin(), end_ref.path.end())));
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), first_field.begin(), first_field.end()) != encoded.end());
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), end_field.begin(), end_field.end()) != encoded.end());
+
+  // One picture alone: only its own tag is written, and the other decodes as none.
+  GenerateSpec only_start = spec;
+  only_start.end_frame_pixels.reset();
+  Command only_start_command;
+  only_start_command.body = only_start;
+  const Bytes only_start_bytes = encode_command(only_start_command);
+  const Result<Command> only_start_back = decode_command(only_start_bytes);
+  ZT_REQUIRE_OK(only_start_back);
+  ZT_CHECK(std::get<GenerateSpec>(only_start_back->body).first_frame_pixels.has_value());
+  ZT_CHECK(!std::get<GenerateSpec>(only_start_back->body).end_frame_pixels.has_value());
+  ZT_CHECK(std::search(only_start_bytes.begin(), only_start_bytes.end(), first_field.begin(), first_field.end()) != only_start_bytes.end());
+  const Bytes end_key = from_hex("9a02");
+  ZT_CHECK(std::search(only_start_bytes.begin(), only_start_bytes.end(), end_key.begin(), end_key.end()) == only_start_bytes.end());
+
+  // A spec that names none (the shape of every 1.4 frame) decodes with none, and writes nothing at tags 34 and 35.
+  GenerateSpec plain;
+  plain.model_id = "ltx25_distilled";
+  Command plain_command;
+  plain_command.body = plain;
+  const Bytes plain_bytes = encode_command(plain_command);
+  const Result<Command> plain_back = decode_command(plain_bytes);
+  ZT_REQUIRE_OK(plain_back);
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).first_frame_pixels.has_value());
+  ZT_CHECK(!std::get<GenerateSpec>(plain_back->body).end_frame_pixels.has_value());
+  const Bytes first_key = from_hex("9202");
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), first_key.begin(), first_key.end()) == plain_bytes.end());
+  ZT_CHECK(std::search(plain_bytes.begin(), plain_bytes.end(), end_key.begin(), end_key.end()) == plain_bytes.end());
+}
+
+ZT_TEST(ipc_messages, the_picture_pixels_refuse_a_wrong_wire_type_and_keep_the_staged_latent_fields_apart) {
+  const auto command_with = [](const wire::Writer& generate) {
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+  for (const std::uint32_t tag : {34u, 35u}) {
+    wire::Writer as_varint;
+    as_varint.put_uint(tag, 5);
+    ZT_CHECK_ERR_MSG(decode_command(command_with(as_varint).bytes()), Errc::Corrupt, "field " + std::to_string(tag));
+    wire::Writer as_string;
+    as_string.put_string(tag, "pixels");  // the right wire type, but the bytes are not a PayloadRef: cut short inside a field
+    ZT_CHECK_ERR(decode_command(command_with(as_string).bytes()), Errc::Corrupt);
+  }
+
+  // A 1.4 frame with a staged latent for each picture (tags 30 and 31) and a 1.5 frame with pixels for each (34 and 35) decode into their own fields,
+  // and a frame that names both keeps both: the door, not the codec, refuses a picture given twice (ipc_engine_test).
+  GenerateSpec spec;
+  PayloadRef latent;
+  latent.path = "first_frame_latent.safetensors";
+  PayloadRef pixels;
+  pixels.path = "first_frame_pixels.safetensors";
+  spec.first_frame_latent = latent;
+  spec.first_frame_pixels = pixels;
+  Command command;
+  command.body = spec;
+  const Result<Command> back = decode_command(encode_command(command));
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr && got->first_frame_latent.has_value() && got->first_frame_pixels.has_value());
+  ZT_CHECK_EQ(got->first_frame_latent->path, std::string("first_frame_latent.safetensors"));
+  ZT_CHECK_EQ(got->first_frame_pixels->path, std::string("first_frame_pixels.safetensors"));
+  ZT_CHECK(!got->end_frame_latent.has_value() && !got->end_frame_pixels.has_value());
 }
 
 ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {
@@ -1241,6 +1347,22 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   std::memcpy(expected_ids.data(), token_ids, sizeof(token_ids));
   ZT_CHECK(*text_spec->text_token_ids->inline_bytes == expected_ids);
   ZT_CHECK(!text_spec->text_hidden_states.has_value() && !text_spec->negative_text_hidden_states.has_value());
+  ZT_CHECK(!text_spec->first_frame_pixels.has_value() && !text_spec->end_frame_pixels.has_value());  // a 1.4 frame decodes with the 1.5 fields unset
+
+  // The 1.5 core picture stage: both pictures as the paths of prepared-pixel files, beside the pictures' own refs and the job's strength.
+  const Result<Command> core_pictures = decode_command(golden(entries, "command_generate_core_pictures").payload);
+  ZT_REQUIRE_OK(core_pictures);
+  const auto* picture_spec = std::get_if<GenerateSpec>(&core_pictures->body);
+  ZT_REQUIRE(picture_spec != nullptr);
+  ZT_CHECK_EQ(picture_spec->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(picture_spec->denoising_strength, 0.75);
+  ZT_REQUIRE(picture_spec->image_start.has_value() && picture_spec->image_end.has_value());
+  ZT_CHECK_EQ(picture_spec->image_start->path, std::string("/outputs/lighthouse_start.png"));
+  ZT_CHECK_EQ(picture_spec->image_end->path, std::string("/outputs/lighthouse_end.png"));
+  ZT_REQUIRE(picture_spec->first_frame_pixels.has_value() && picture_spec->end_frame_pixels.has_value());
+  ZT_CHECK_EQ(picture_spec->first_frame_pixels->path, std::string("S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors"));
+  ZT_CHECK_EQ(picture_spec->end_frame_pixels->path, std::string("S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors"));
+  ZT_CHECK(!picture_spec->first_frame_latent.has_value() && !picture_spec->end_frame_latent.has_value() && !picture_spec->text_token_ids.has_value());
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -1349,6 +1471,31 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command core_text;
   core_text.body = text_spec;
   ZT_CHECK(encode_command(core_text) == golden(entries, "command_generate_core_text").payload);
+
+  // The 1.5 core picture stage generate: both pictures' refs and the paths of their pixel files, byte for byte the gateway's frame.
+  GenerateSpec picture_spec;
+  picture_spec.model_id = "ltx25_distilled";
+  picture_spec.prompt = "a lighthouse in fog";
+  picture_spec.steps = 8;
+  picture_spec.width = 640;
+  picture_spec.height = 384;
+  picture_spec.seed = 1234;
+  picture_spec.denoising_strength = 0.75;
+  PayloadRef start_still;
+  start_still.path = "/outputs/lighthouse_start.png";
+  PayloadRef end_still;
+  end_still.path = "/outputs/lighthouse_end.png";
+  PayloadRef first_pixels;
+  first_pixels.path = "S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors";
+  PayloadRef end_pixels;
+  end_pixels.path = "S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors";
+  picture_spec.image_start = start_still;
+  picture_spec.image_end = end_still;
+  picture_spec.first_frame_pixels = first_pixels;
+  picture_spec.end_frame_pixels = end_pixels;
+  Command core_pictures;
+  core_pictures.body = picture_spec;
+  ZT_CHECK(encode_command(core_pictures) == golden(entries, "command_generate_core_pictures").payload);
 }
 
 // ============================================================================================ hostility

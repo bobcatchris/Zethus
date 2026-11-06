@@ -400,6 +400,12 @@ class ZethusCoreClient:
             spec["first_frame_latent"] = {"path": job["first_frame_latent_path"]}
         if job.get("end_frame_latent_path"):
             spec["end_frame_latent"] = {"path": job["end_frame_latent_path"]}
+        # v1.5: the core's own picture stage: the pictures as files of prepared pixels (a core that advertised ltx.picture_encode encodes them itself);
+        # a picture goes either as these or as its staged latent above, not both
+        if job.get("first_frame_pixels_path"):
+            spec["first_frame_pixels"] = {"path": job["first_frame_pixels_path"]}
+        if job.get("end_frame_pixels_path"):
+            spec["end_frame_pixels"] = {"path": job["end_frame_pixels_path"]}
         if job.get("attention_mode"):
             spec["attention_mode"] = str(job["attention_mode"])
         if job.get("attention_sparsity") is not None:

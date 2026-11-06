@@ -156,6 +156,16 @@ def main() -> int:
                          "steps": 8, "width": 640, "height": 384, "seed": 1234,
                          "text_token_ids": {"inline_bytes": struct.pack("<4i", 2, 1000, 258884, 7)}},
         }, sequence=2, job_id="zethus_job_core_text_example"),
+        # --- v1.5: the core's own picture stage: the start and the end picture (image_start, image_end) as the
+        #     path of a file of prepared float32 pixels each, instead of the encoder's staged latents ------------
+        "command_generate_core_pictures": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "ltx25_distilled", "prompt": "a lighthouse in fog",
+                         "steps": 8, "width": 640, "height": 384, "seed": 1234, "denoising_strength": 0.75,
+                         "image_start": {"path": "/outputs/lighthouse_start.png"},
+                         "image_end": {"path": "/outputs/lighthouse_end.png"},
+                         "first_frame_pixels": {"path": "S:/Zethus/Temp/ipc_staging/job/first_frame_pixels.safetensors"},
+                         "end_frame_pixels": {"path": "S:/Zethus/Temp/ipc_staging/job/end_frame_pixels.safetensors"}},
+        }, sequence=2, job_id="zethus_job_core_pictures_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

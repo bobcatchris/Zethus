@@ -1,4 +1,4 @@
-// The messages of the gateway <-> core protocol, version 1.4: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.5: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
@@ -10,6 +10,9 @@
 // (fields 3 to 5). GenerateSpec.loras stays field 24; a 1.2 peer skips the new inner fields, and a 1.2 frame decodes with them unset.
 // 1.4 is minor-additive over 1.3: GenerateSpec gained text_token_ids (field 33), the prompt's token ids for a core that runs the text
 // encoder itself (the capability text.gemma4); a 1.3 peer skips the field, and a 1.3 frame decodes with it unset.
+// 1.5 is minor-additive over 1.4: GenerateSpec gained first_frame_pixels and end_frame_pixels (fields 34 and 35), the start and the end picture as
+// prepared pixels for a core that runs the video VAE encoder itself (the capability ltx.picture_encode); a 1.4 peer skips the fields, and a 1.4
+// frame decodes with them unset.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -29,7 +32,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 4;
+inline constexpr std::uint32_t kProtocolMinor = 5;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -194,6 +197,11 @@ struct GenerateSpec {
   // 1.4: the core's own text stage. The gateway tokenises the prompt (backend/app/engine/gemma_tokens.py) and sends <bos> and the prompt's
   // token ids, inline int32 little endian, 1 to 1024 of them; the core runs the text encoder on those rows and nothing is staged.
   std::optional<PayloadRef> text_token_ids;
+  // 1.5: the core's own picture stage. The start and the end picture as the path of a safetensors file of prepared float32 pixels, "stage_1"
+  // [1, H/2, W/2, 3] and "stage_2" [1, H, W, 3], channels last, values in [-1, 1] (ltx25::read_staged_pixels); the core encodes them with its own video
+  // VAE encoder (ltx25::encode_job_pictures). A picture is pixels or a staged latent (first_frame_latent, end_frame_latent), never both.
+  std::optional<PayloadRef> first_frame_pixels;
+  std::optional<PayloadRef> end_frame_pixels;
 };
 
 struct CancelCmd {

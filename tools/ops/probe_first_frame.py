@@ -112,8 +112,10 @@ def section_core_source() -> None:
           "which its picture plan earns, and a job with a picture stays on the worker until the core's claim for the stage reaches the minimum)",
           sorted(k for k, v in declared.items() if v) == [("ltx25_distilled", "linux+gfx1201"), ("ltx25_distilled", "linux+sm120+single")], str(sorted(k for k, v in declared.items() if v)))
     protocol = read(ROOT / "backend/app/engine/ipc/protocol.py")
-    check("the stage adds no wire field: the protocol minor is still 4 and first_frame_latent is the 1.2 field the H3 route uses",
-          "PROTOCOL_MINOR = 4" in protocol and "first/end frame latents" in protocol)
+    messages = read(ROOT / "backend/app/engine/ipc/messages.py")
+    check("the stage adds no wire field of its own: it rides first_frame_latent, the 1.2 field the H3 route uses (the minors after 1.2 came with other stages)",
+          '30: ("first_frame_latent", "m:PayloadRef")' in messages and "first/end frame latents" in protocol
+          and int(re.search(r"PROTOCOL_MINOR = (\d+)", protocol).group(1)) >= 4)
 
 
 # ------------------------------------------------------------------------------------------------ B. the route decision

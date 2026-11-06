@@ -107,6 +107,9 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         31: ("end_frame_latent", "m:PayloadRef"),
         # v1.4: the core's own text stage: <bos> and the prompt's token ids as inline int32 little endian (inline_bytes)
         33: ("text_token_ids", "m:PayloadRef"),
+        # v1.5: the core's own picture stage: the start and the end picture as the path of a file of prepared float32 pixels (both stages' sizes)
+        34: ("first_frame_pixels", "m:PayloadRef"),
+        35: ("end_frame_pixels", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),

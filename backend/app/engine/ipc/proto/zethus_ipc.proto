@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.4
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.5
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -36,6 +36,9 @@ package zethus.ipc.v1;
 // Protocol 1.4: minor-additive over 1.3. The core can run the Gemma 4 text encoder itself: GenerateSpec 33
 // (text_token_ids) carries the prompt's token ids and the core encodes them, where 1.1 to 1.3 staged the
 // encoder's hidden states (tag 21). A new tag, so a 1.3 peer skips it. Tag 32 is still unassigned.
+// Protocol 1.5: minor-additive over 1.4. The core can run the LTX video VAE encoder itself: GenerateSpec 34 and
+// 35 (first_frame_pixels, end_frame_pixels) carry the start and the end picture as prepared pixels and the core
+// encodes them, where 1.1 to 1.4 staged the encoder's latents (tags 30 and 31). New tags, so a 1.4 peer skips them.
 // Framing, handshake and Envelope are unchanged.
 
 message Envelope {
@@ -159,6 +162,14 @@ message GenerateSpec {
   // downstream, and nothing is staged. A 1.3 core ignores the tag and, finding no text_hidden_states, refuses the job by name, which is why the
   // gateway sends the ids only to a core that advertised the capability.
   PayloadRef text_token_ids       = 33;  // inline int32 little endian [n], 1 <= n <= 1024: <bos> and the prompt's tokens, no padding
+  // v1.5: the core's own picture stage. A gateway that finds the core advertising the capability ltx.picture_encode prepares each picture the way
+  // the engine's route does (upright, RGB, resized to the served size and to each stage's size, scaled to [-1, 1], with no torch) and stages the
+  // stage's pixels in a file; the core encodes them with its own video VAE encoder and holds them as the clip's first frame
+  // (image_start) or guides its last frame (image_end), where 1.1 to 1.4 staged the encoder's latents (tags 30 and 31). A 1.4 core ignores the tags and,
+  // finding no staged latent for the picture, refuses it by name, which is why the gateway sends pixels only to a core that advertised the capability.
+  // A job carries a picture as pixels or as a staged latent, never as both.
+  PayloadRef first_frame_pixels   = 34;  // path of a safetensors file: float32 stage_1 [1, H/2, W/2, 3] and stage_2 [1, H, W, 3], channels last, [-1, 1]
+  PayloadRef end_frame_pixels     = 35;  // likewise, for image_end
 }
 
 message LoraSpec {

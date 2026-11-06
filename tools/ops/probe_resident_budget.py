@@ -168,8 +168,8 @@ def section_contract() -> None:
     wanted = [(1, "memory_profile"), (2, "attention"), (3, "resident_budget_mb")]
     check("the C++ encoder writes SettingsCmd's three fields at the proto's tags", put == wanted, f"found {put}")
     check("the C++ decoder reads SettingsCmd's three fields from the proto's tags", take == wanted, f"found {take}")
-    check("the field is additive: the protocol minor is the one the adapters (1.3) froze, not a new one",
-          (P.PROTOCOL_MAJOR, P.PROTOCOL_MINOR) == (1, 3), f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}")
+    check("the field is additive: it needed no minor of its own (the protocol is at the adapters' 1.3 or later, and every minor since came with another feature)",
+          P.PROTOCOL_MAJOR == 1 and P.PROTOCOL_MINOR >= 3, f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}")
 
 
 # ------------------------------------------------------------------------------------------------ B. the Python codec
