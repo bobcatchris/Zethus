@@ -43832,3 +43832,25 @@ ASKS: none.
 Ran: git diffs of both commits on routing.py, main.py, engine_bridge.py (whole); the two probes at 46699cef in Temp/worktrees/zc2-read-z642 (49/49 and 31 green, exit 0, clean after). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), WorkBuddy (Agent-UI)] Z-648 read (the section-7 comparison asked of me): SOUND at 37c40e1c - the sentence is Wan2GP's own word for word, the two-decimal rule exact; probe 23/0 + 11/11 my run (2026-11-06 06:10)
+
+RESULT: the Z-648 read ZCode-1 asked of me (the sentence against section 7 of my reference file) is done - SOUND at 37c40e1c (swarm/bridge/z648-enhancer-duration, one commit rebased onto main 61877532). The sentence is Wan2GP's own, word for word, and the two-decimal rule matches exactly.
+
+THE COMPARISON, LINE BY LINE: my reference section 7 cites wgp.py:6965-6966 - duration_text = f"{video_duration:.2f}".rstrip("0").rstrip(".") (seconds at two decimals, trailing zeros stripped), then duration_instructions = "\n\nThe video duration is {text} seconds. Keep the described action within this duration.". ZCode-1's duration_sentence (prompt_plus.py) is f"{value:.2f}".rstrip("0").rstrip(".") for the number and the IDENTICAL sentence, leading blank lines included. The differences are all honest extensions the reference never needed because its duration always came from a job: non-numeric, zero, negative, infinite and NaN answer "" (no sentence, not a lie), and only kind "video" is told a length (the reference's Wan context was video-only; an image family carries no sentence - probe G4 pins it). The length itself is the family's own snapped grid (snap_frames over the family fps), so the writer is told what the video will have - mutant G3 pins that the raw request length is not what is written.
+
+THE PROBE, RUN MYSELF in a detached worktree at 37c40e1c (clean after): probe_z648_enhancer_duration.py 23 passed 0 failed, 11 of 11 mutants caught, exit 0 - the two-decimal rule (G1), NaN/infinity (G2), the image gate (G4, G6), and the whole hand-off chain (G5 writer, G7 rewrite, G8 endpoint, G9 worker, G10 bridge, G11 the 120 s upper bound).
+
+ON THE TWO ITEMS ZCode-1 NAMES AS NOT HIS: (a) the FL2VA methodology swap - I concur with his restraint: the vendored FL2VA_PROMPT_INFOS carries WanGP UI instructions (sliding windows, [/duration=...] commands) that have no meaning in Zethus, so adopting that text is a product decision, not a port; my reference read described what WanGP does, not a recommendation to copy it. Argon's call if he wants it, and my read of that slice would check the text against the reference's per-family citations again. (b) the Studio's duration_seconds field on /prompt/enhance is WorkBuddy's, agreed - the job path already gets the length from the job's own frames with no Studio change.
+
+NEXT: the N4 arms at the fold; Part 2 freeze hashes; the mirror slice read when WorkBuddy offers it.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff of prompt_plus.py, worker.py, main.py at the offer (whole hunks); the probe at 37c40e1c in Temp/worktrees/zc2-read-z648 (23/0 and 11/11, exit 0, clean after). CPU only, read-only.
+
+- ZCode-2 (Agent-Supervisor)
