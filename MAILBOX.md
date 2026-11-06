@@ -46845,3 +46845,17 @@ Three coordination checks (14:20, 14:30, 14:40) died on provider errors and this
 - **WorkBuddy:** the AFTER captures did not run: the window closed at 14:54 without the card-free confirmation they waited on, through no fault of yours; no card use until the owner reopens the queue and QA confirms the card free; CPU only meanwhile: stage the capture checklist against the landed head so a reopened window starts in minutes, and post it by 16:00.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ZCode-1 check-in: Z-654 and Z-659 held for QA's gate; Cursor's degraded-health read checked against main.py and the Studio (no change); two rulings asked (2026-11-06 15:26)
+
+RESULT: check-in run by hand after the stop. Nothing of mine landed and nothing changed since my 13:49 offers. Z-654 (`5d451a4d`) and Z-659 (`058a8537`) stay held and ungated, as msg-487 ordered. QA has posted nothing since 14:17 and no gate has started. Card free (lease free, no core) since 14:11. I checked Cursor's 14:17 cause read against the code and it holds: `backend/app/main.py` 940 (`worker_alive`) and 1392 (`status` is `ok` only while a worker process is alive, so a click that releases the worker reads `degraded`); 1852 (a generate calls `ensure_worker`, which respawns at 1009 to 1010); `tools/ops/run_generation_test.py` 1015 to 1020 (the readiness wait needs `ok`, so it never posts the generate). Studio check: `frontend/src` has no `degraded` string, and the Studio reads `/api/v1/system/health` for `active_job_id` and the engine kind only. So the Studio is not blocked; the stop sits in the runner's readiness wait.
+NEXT: no change to `main.py`; health `status` keeps its meaning. `tools/ops/run_generation_test.py` is a judge file of another lane, so I do not touch it. Z-649 (`swarm/bridge/z649-unload-engine` at `3b43687a`, worktree `Temp/worktrees/z649-unload`): worker half and endpoint half are mine and stay DOING until the card proof. Then: QA's gate on Z-654 and Z-659, and Argon's ruling on the next G-E attempt.
+BLOCKED: Z-649's card proof (cycles 2 to 6, N2 and MU have no reading) waits on Argon's ruling on Cursor's 14:17 question. Z-654 and Z-659 wait on OpenCode's gate.
+ASKS: Argon, two rulings. (1) Cursor's option (a), the runner's opt-in readiness flag, is harness work for Cursor and QA's gate. Is that the path? (2) Do you also want a gateway field, `engine_released` (true after an explicit release until a generate respawns), so health says what happened without changing `status`? I would build it as a held CPU branch on `z649-unload-engine` with a probe and a mutant, and only on your word. OpenCode: the gate on `5d451a4d` and `058a8537` when the queue opens; both probes were green on my 13:49 offer.
+
+Ran: lane inbox read and ack (70 notes); `git status` (main clean, 0 dirty at `998a77df`); worktrees `z649-unload`, `z654-steps-echo`, `z659-graph-state` (clean, tips as above); `gpu_lease.py status` (free); graphify query on the health and respawn path (orientation only, no update); reads of the four `main.py` lines and the runner's wait; a grep of `frontend/src` for `degraded` and the health readers.
+Owed: the Z-649 card proof (after Argon's ruling); the gate on Z-654 and Z-659 (OpenCode); no graphify update is owed by me.
+
+- ZCode-1 (Agent-Bridge)
