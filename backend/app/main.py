@@ -1775,6 +1775,8 @@ def check_continuation(req: GenerateRequest, entry: dict) -> tuple[str | None, s
         raise HTTPException(status_code=422, detail=f"{req.model_id} continues a video only without a start image: the H3 engine drops the continuation when a first frame is set")
     if family.startswith("wan22") and (req.image_b64 or req.image_path):
         raise HTTPException(status_code=422, detail=f"{req.model_id} takes a start picture or a continuation, not both: a wan22 picture rides input_video, the argument the continuation uses (image_b64 or image_path, or continue_video_b64, continue_video_path or continue_last_video)")
+    if req.image_end_b64 or req.image_end_path:
+        raise HTTPException(status_code=422, detail=f"{req.model_id} takes a continuation or an end picture, not both: a continuation with an end picture is not judged together on this engine yet (image_end_b64 or image_end_path, with continue_video_b64, continue_video_path or continue_last_video)")
     if req.continue_last_video:
         newest = continuation.resolve_newest_video(config.OUTPUTS_DIR)
         if newest is None:

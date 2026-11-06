@@ -199,6 +199,10 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B4f wan22 with a start picture by upload: 422 (picture and continuation share input_video)",
              req(continue_video_b64="AAAA", image_b64="AAAA"), WAN),
             ("B4g wan22 with a start picture by path: 422", req(continue_last_video=True, image_path="x.png"), WAN),
+            ("B16a wan22 continuation with an end picture by upload: 422", req(continue_video_b64="AAAA", image_end_b64="AAAA"), WAN),
+            ("B16b H3 continuation with an end picture by path: 422", req(continue_last_video=True, image_end_path="x.png"), H3),
+            ("B16c LTX continuation with an end picture by path: 422", req(continue_video_path=str(clip), image_end_b64="AAAA"), LTX),
+            ("B16d sulphur continuation with an end picture: 422", req(continue_video_b64="AAAA", image_end_b64="AAAA"), SUL),
             ("B5 H3 with a start image by upload: 422", req(continue_video_b64="AAAA", image_b64="AAAA"), H3),
             ("B6 H3 with a start image by path: 422", req(continue_last_video=True, image_path="x.png"), H3),
             ("B8 a path outside the outputs tree: 422", req(continue_video_path=str(outside)), LTX),
@@ -211,6 +215,13 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             detail = str(exc.detail)
         named = detail is not None and all(f in detail for f in ("image_b64", "continue_video_b64", "continue_video_path", "continue_last_video"))
         out.append(("B4h the wan22 422 names the picture and the continuation fields", named, str(detail)[:160]))
+        end_detail = None
+        try:
+            check(req(continue_video_b64="AAAA", image_end_b64="AAAA"), LTX)
+        except HTTPException as exc:
+            end_detail = str(exc.detail)
+        end_named = end_detail is not None and all(f in end_detail for f in ("image_end_b64", "image_end_path", "continue_video_b64", "continue_last_video"))
+        out.append(("B16e the end-picture 422 names the end and the continuation fields", end_named, str(end_detail)[:160]))
         for label, r, entry in refused:
             got = run(r, entry)
             out.append((label, got == ("422", 422), str(got)))
@@ -228,6 +239,7 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B4c sulphur with a continuation: wired, answers ('upload', None)", req(continue_video_b64="AAAA"), SUL, ("upload", None)),
             ("B4d sulphur with a start picture and a continuation: no refusal (its picture rides image_start)",
              req(continue_video_b64="AAAA", image_b64="AAAA"), SUL, ("upload", None)),
+            ("B15f an end picture with no continuation on LTX: no refusal", req(image_end_b64="AAAA"), LTX, (None, None)),
             ("B14 no source and no truncation: no continuation", req(), H3, (None, None)),
             # B15: the new 422s never touch a request that carries no continuation field, on any family the Studio sends
             ("B15a no continuation field on wan22: no refusal", req(), WAN, (None, None)),
@@ -397,6 +409,8 @@ MUTANTS = [
      "    if not family.startswith(CONTINUE_WIRED_FAMILIES):", "    if False:"),
     ("J12 the wan22 fill applied over a continuation's first frame", "bridge",
      "            if image is None and cont is None:", "            if image is None:"),
+    ("J13 the end-picture refusal removed (a continuation with an end picture is accepted)", "main",
+     "    if req.image_end_b64 or req.image_end_path:", "    if False:"),
     ("J7 the H3 leg does not pass the prefix", "bridge",
      '                attention_sparsity=attention_sparsity_val,\n                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),',
      "                attention_sparsity=attention_sparsity_val,"),
