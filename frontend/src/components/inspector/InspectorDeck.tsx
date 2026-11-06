@@ -60,6 +60,7 @@ import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
   clipOptions,
+  clipSeconds as secondsOfFrames,
   describeClip,
   describeGrid,
   formatSeconds,
@@ -87,6 +88,7 @@ import {
   canEnhance,
   draftIsStale,
   enhanceActionLabel,
+  enhanceDurationSeconds,
   type EnhanceDraft,
 } from "@/lib/enhancedPrompt";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
@@ -412,11 +414,14 @@ export function InspectorDeck({
     setEnhanceError(null);
     setEnhanceSavedNote(null);
     try {
+      // Z-648: the selected clip's own length, so the rewrite is scaled to the clip it will be sent with
+      const enhanceSeconds = clip ? enhanceDurationSeconds(secondsOfFrames(clip, clipChoice(clip, clipSeconds, family).frames)) : null;
       const res = await dispatchEnhancePrompt(
         prompt,
         enhanceModeChoice,
         enhanceModeChoice === "text_image" ? controlImageUrl : undefined,
-        seed ?? 42
+        seed ?? 42,
+        enhanceSeconds
       );
       if (res.ok && res.enhancedPrompt) {
         // Into the card, not into the prompt field: Accept is the only path from here to the field.

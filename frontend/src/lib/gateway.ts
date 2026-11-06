@@ -483,6 +483,7 @@ export async function dispatchEnhancePrompt(
   mode: "text" | "text_image" = "text",
   imageUrl?: string,
   seed?: number,
+  durationSeconds?: number | null,
 ): Promise<EnhancePromptResult> {
   const modelId = useModelStore.getState().selectedModelId;
   const body: Record<string, unknown> = {
@@ -491,6 +492,9 @@ export async function dispatchEnhancePrompt(
     model_id: modelId,
     seed: seed ?? 42,
   };
+  // Z-648: the selected clip's length, so the rewrite is scaled to it. The caller sends only a value the gateway accepts
+  // (enhanceDurationSeconds); no clip means the key is absent.
+  if (durationSeconds !== undefined && durationSeconds !== null) body.duration_seconds = durationSeconds;
   if (mode === "text_image" && imageUrl) {
     const sendable = await toSendableImage(imageUrl);
     if (sendable) {

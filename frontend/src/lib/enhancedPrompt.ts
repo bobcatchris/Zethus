@@ -78,3 +78,15 @@ export function wordCount(text: string): number {
 export function copyLabel(copied: boolean): string {
   return copied ? "Copied" : "Copy";
 }
+
+/** The longest clip the enhancer is told about, in seconds: the gateway's own cap (EnhanceRequest.duration_seconds, Z-648). */
+export const ENHANCE_MAX_DURATION_S = 120;
+
+/**
+ * The selected clip's length for the enhancer (Z-648), or null when there is no clip or the length is not a positive
+ * number. Rounded to milliseconds and capped at the gateway's maximum, so the value sent is always one it accepts.
+ */
+export function enhanceDurationSeconds(seconds: number | null | undefined): number | null {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.min(ENHANCE_MAX_DURATION_S, Math.round(seconds * 1000) / 1000);
+}

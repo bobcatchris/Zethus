@@ -1379,6 +1379,19 @@ check(
   "the engine's 5 s ack wait is shorter than the studio's floor (a slow revival is not cut off by the studio)",
   /UNLOAD_ACK_TIMEOUT_S\s*=\s*5\.0\b/.test(mainPySrc) && 5000 < 90000
 );
+// Z-648 Studio half: the enhancer is told the selected clip's length (duration_seconds, the gateway's field)
+console.log("\n== enhancer duration (Z-648 Studio half) ==");
+check("no clip sends no duration", lib.enhanceDurationSeconds(null) === null && lib.enhanceDurationSeconds(undefined) === null);
+check("a zero, negative or non-finite length sends no duration",
+  lib.enhanceDurationSeconds(0) === null && lib.enhanceDurationSeconds(-3) === null && lib.enhanceDurationSeconds(Number.NaN) === null);
+check("a clip's length goes out to the millisecond", lib.enhanceDurationSeconds(124 / 24) === 5.167, String(lib.enhanceDurationSeconds(124 / 24)));
+check("a clip longer than the gateway accepts is capped at its maximum", lib.enhanceDurationSeconds(200) === lib.ENHANCE_MAX_DURATION_S && lib.ENHANCE_MAX_DURATION_S === 120);
+check("the gateway forwards duration_seconds only when it is set",
+  /if \(durationSeconds !== undefined && durationSeconds !== null\) body\.duration_seconds = durationSeconds;/.test(gatewaySrc));
+check("handleEnhance sends the selected clip's own length, through the same frame count the generate path uses",
+  /const enhanceSeconds = clip \? enhanceDurationSeconds\(secondsOfFrames\(clip, clipChoice\(clip, clipSeconds, family\)\.frames\)\) : null;/.test(deckSrc)
+  && /clipSeconds as secondsOfFrames,/.test(deckSrc));
+
 // Z-650: the last completed generation, from the job's own finished event (job_completed.wall_s)
 console.log("\n== last generation (Z-650) ==");
 check("no generation yet reads as none yet", lib.lastGenerationText(null) === "Last generation: none yet");
