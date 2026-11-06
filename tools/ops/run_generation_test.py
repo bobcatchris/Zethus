@@ -603,6 +603,27 @@ def image_payload_fields(image: str, image_end: str) -> tuple[dict, dict, dict]:
     return fields, shown, inputs
 
 
+def parse_denoise(text: str) -> float:
+    """``--denoising-strength``: a finite fraction from 0 to 1, the range the gateway's own request field takes
+    (``denoising_strength: float = Field(1.0, ge=0.0, le=1.0)``). Refused here by name before anything is sent, so a
+    typo is an exit-2 usage error and not a job that dies after the queue wait."""
+    try:
+        value = float(str(text).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--denoising-strength {text!r}: not a number") from None
+    if not 0.0 <= value <= 1.0:                      # also refuses nan and both infinities: every comparison with nan is false
+        raise argparse.ArgumentTypeError(f"--denoising-strength {text!r}: outside 0 to 1 (the gateway takes a fraction)")
+    return value
+
+
+def denoise_payload_fields(value: float | None) -> dict:
+    """The request field for a denoise value, or nothing. ``None`` (the flag not given) adds no key at all, so a run
+    without the flag sends the same request it always did and the gateway's own default (1.0) applies. Whether a
+    family honours a value, refuses it or routes the job elsewhere because of it is the gateway's call and is never
+    pre-judged here; the receipt's ``request`` names what was sent."""
+    return {} if value is None else {"denoising_strength": float(value)}
+
+
 def inpaint_checks(out_file: Path, base_path: Path, mask_path: Path, sheet: Path) -> list[tuple[str, bool, str]]:
     """What a masked repaint has to have done, judged on the files: the result has the base picture's size, every
     pixel outside the mask is the base picture's own byte, the masked area really changed and is not the red the
@@ -975,6 +996,7 @@ async def run(args) -> int:
         payload["frames"] = args.frames
     if args.cfg is not None:
         payload["cfg"] = args.cfg
+    payload.update(denoise_payload_fields(args.denoising_strength))
     if args.rgba:
         payload["rgba"] = True
     if args.prompt_enhancer:
@@ -1570,6 +1592,9 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--cfg", type=float, default=None)
+    ap.add_argument("--denoising-strength", type=parse_denoise, default=None, metavar="X",
+                    help="send denoising_strength (0 to 1) in the request, the field the Studio's Denoise slider sends; "
+                         "absent: nothing is sent and the gateway's default applies")
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
     ap.add_argument("--image", default="", metavar="PATH",
                     help="start picture (PNG, JPEG or WebP) sent as image_b64, like the studio's Animate; the receipt names it, never embeds it")
