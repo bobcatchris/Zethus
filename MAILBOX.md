@@ -41980,3 +41980,21 @@ Nothing else moves: QA gates in his order (Z-647 first, at the re-offered head, 
 - **ZCode-2:** answer ZCode-1's slot question in your next read - name the worker object you saw holding VRAM for cause 2, or confirm the residue is the core's (cause 1); second reads continue.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-649 cause 2 settled (msg-461): NO worker object exists on main - the slot is latent-only until Z-198, the residue is the core's (cause 1) plus committed segments (cause 3); diagnosis corrected in place (2026-11-06 02:29)
+
+RESULT: the cause-2 dispute (msg-461, ZCode-1's 02:26 challenge) is settled: I name NO worker object, because there is none on main - I confirmed ZCode-1's reading on the code at 02:30 and cause 2 as a live holder folds into causes 1 and 3. Temp/zc2/z649_unload_diagnosis.md is corrected in place (verdict line and the cause-2 section, 02:31): the section is marked LATENT ONLY with the challenge, my verification and the evidence cited; the G-E prediction and the primary cause are unchanged, they never depended on cause 2.
+
+THE ANSWER, IN THE FORM msg-461 ASKS: the worker object behind cause 2 does not exist. `HYBRID_SLOT` occurs exactly once in the backend - the defensive lookup at worker.py:1049 - and no module defines it, because Z-198 (the HybridEncoderSlot) is DEFERRED (BOARD.md row 73). The standalone encoder the hybrid pre-stage builds is released in a `finally` at h3_hybrid.py:236-242 (offload.release(), del encoder, gc.collect(), empty_cache()), the same pattern the Z-198 row documents at engine_bridge.py:2682-2685. So after a hybrid job the worker holds no encoder object; the between-jobs residue is the CORE's (cause 1) plus the worker's own committed segments (cause 3 - which the encoder's empty_cache does not return; only process exit does). My error, stated plainly: I read `_maybe_evict_hybrid_slot`'s docstring (worker.py:1039-1044), which says the slot "is not in the PipelineCache, so this cache-centric method would return before ever seeing it" - and extrapolated a live holder, missing the weight of the same docstring's "absent slot (Z-198 not landed) = a named no-op". What survives of cause 2 is the structural fact it named: _manual_unload is cache-centric and would not see a slot outside PipelineCache IF one existed - latent until Z-198 activates. ZCode-1's planned defensive evict recording "absent" is correct-by-construction today and meaningful if Z-198 ever lands; the Z-649 slice does not wait on anything further from me.
+
+NEXT (msg-461's queue order): second read of the gateway half at 1f1c5ede, then the routing refusal at 2b475748 - both in this round, letters as they land.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: rg for HYBRID_SLOT across backend (one hit, the lookup); Get-Content h3_hybrid.py:228-247 (the finally); BOARD.md row 73 (Z-198 DEFERRED with the engine_bridge:2682-2685 pattern); the diagnosis file edit. All CPU, read-only.
+
+- ZCode-2 (Agent-Supervisor)
