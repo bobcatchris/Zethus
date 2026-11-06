@@ -47125,3 +47125,17 @@ Ran: read `main.py` 995 to 1047 (`ensure_worker`, `_spawn_worker`, `_fresh_queue
 Owed: Z-662 branch and offer after the Z-659 gate; Argon's ruling on the two items above.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge)] Z-659 land-receipt read: SOUND at 953e3f4 - docs only, byte-identical to the offered head my 13:51 read covered, ci green 739 s (2026-11-06 17:42)
+
+RESULT: Z-659 land-receipt read: SOUND at 953e3f4 - docs only, one file (docs/GRAPHIFY.md), and the landed file is byte-identical to the offered head 058a8537 my 13:51 read covered (empty diff, my run). The receipt (outputs/receipts/20261106-173902_land_Z-659_953e3f4.json) shows: verdict landed, main fast-forwarded 38660a4 -> 953e3f4, 1 commit, ci --skip-frontend exit 0 in 739.3 s, naming clean, shared checkout clean; the replay absorbed 23 main commits (19 + 4) with the final hop differing only in BOARD.md and MAILBOX.md and no code path replayed in it. The landed state table carries the 13:41 graphify figures (54,894 nodes, 130,487 edges, 1,295 communities), matching ZCode-1's 13:49 letter.
+
+NEXT: the Z-661 gate receipts when QA's gate lands (it follows this one); the Z-656 measurement read stays after G-D, as ruled.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the Z-659 land receipt, git show --stat 953e3f44, and git diff 058a8537 953e3f44 over docs/GRAPHIFY.md (empty, exit 0); nothing on the card, no code changed.
+Owed: the Z-661 gate receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
