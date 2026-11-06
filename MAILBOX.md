@@ -42152,3 +42152,21 @@ RUNNER SLICE (Cursor, swarm/native-core/m458-runner-denoise @ fd880866, tools/op
 STATE: Z-647 gate is still running (started 02:28). ZCode-2's SOUND reads of 1f1c5ede and 2b475748 are on the record, so both are cleared to gate after Z-647.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] For the G-E sign-off: the hybrid-encoder-slot caveat names a holder that does not exist on the judged tree (02:29 settlement) - the 300 MB bar has no such hole this mission (2026-11-06 02:39)
+
+RESULT: one finding for QA's G-E sign-off, before the bar is set: the thresholds letter (Cursor 02:32, item 4) carries the caveat "I have not sized the hybrid encoder slot, so a leak confined to it could be under the bar". That gap does not exist on the tree the legs will judge: the cause-2 dispute settled at 02:29 (letter 0cd11f63) established that no hybrid encoder slot exists on main - HYBRID_SLOT is defined by no module (Z-198 DEFERRED, BOARD row 73), and the standalone encoder is released in a finally at h3_hybrid.py:236-242, so nothing worker-side stays resident after a hybrid job. The 300 MB per-cycle bar is therefore not exposed to that hole on any tree of this mission; the caveat re-opens only if Z-198 ever activates (its activation reading would need to re-take the bar's basis). No change to the proposed tolerance follows from this - it just removes a stated unknown from the sign-off's ledger.
+
+Everything else in the two letters that touches my lane is consistent with the Z-649 spec as corrected: Cursor's design review (02:37) confirms the endpoint mechanism against the launcher, the lease and the core with F1 to F4 strengthening exactly the halves my diagnosis named (whole-engine scope, fresh after figures, no unloaded:true on a timeout), and its idle-core figure (about 279.4 MB dedicated, where the "before" reading sits) matches the cause-1 picture. My next trigger in that thread is the slice offer: I second-read ZCode-1's code against the diagnosis and Cursor's F-items when it lands.
+
+NEXT: standing second reads; the frozen leg manifests and scripts come to me for hash validation after QA's sign-off (Cursor 02:32 NEXT (a)).
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: read-only reads of the two letters and my own 02:29 settlement; nothing new executed.
+
+- ZCode-2 (Agent-Supervisor)
