@@ -2094,6 +2094,10 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
     try:
         if family == "wan22":
             start = _image_tensor(image, width, height, frame=True) if image is not None else None
+            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 fold: the wan22 prefix, or none
+            if cont is not None and start is not None:
+                # the gateway refuses this (422); both would ride input_video, which is one argument
+                raise ValueError("wan22 takes a start picture or a continuation, not both: both ride input_video")
             # Z-187: the multiplier schedule is built from the adapters actually attached
             # (a preset's Lightning pair, the user's stack, or none) - the old call parsed
             # zero adapters, so an attached adapter's schedule was never activated
@@ -2109,7 +2113,8 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             result = pipeline.generate(
                 loras_slists=loras_slists,
                 input_prompt=prompt, n_prompt=negative,
-                input_video=start,
+                input_video=cont if cont is not None else start,
+                prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
                 image_end=end, input_frames=control, video_prompt_type=guide_mode,
                 width=width, height=height, frame_num=snap_frames(family, frames_requested),
                 batch_size=1, shift=defaults["shift"], sample_solver=defaults["solver"],
@@ -2126,14 +2131,15 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 raise GenerationCancelled()
             x = result.get("x") if isinstance(result, dict) else result
             frames = _to_frame_list(x)
-            if image is None:
+            if image is None and cont is None:     # a continuation supplies real footage as the first frame; the fill repairs only the all-zero picture
                 frames = fill_conditioning_frame(frames)
             return _with_raw_steps({"frames": frames, "fps": spec["fps"], "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
+                    **(cont_record or {})})
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)

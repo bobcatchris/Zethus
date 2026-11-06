@@ -177,6 +177,8 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
     H3 = {"generation_kind": "video", "engine_family": "h3_fl2va"}
     LTX = {"generation_kind": "video", "engine_family": "ltx25_distilled"}
     WAN = {"generation_kind": "video", "engine_family": "wan22"}
+    SUL = {"generation_kind": "video", "engine_family": "sulphur"}
+    UNW = {"generation_kind": "video", "engine_family": "unwired_video"}
     IMG = {"generation_kind": "image", "engine_family": "krea2_turbo"}
 
     def req(**kw):
@@ -193,12 +195,22 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B1 two continuation sources at once: 422", req(continue_video_b64="AAAA", continue_last_video=True), H3),
             ("B2 a truncation with no source: 422", req(continue_truncate=-5), H3),
             ("B3 an image family has no video to continue: 422", req(continue_video_b64="AAAA"), IMG),
-            ("B4 a video family with no continuation leg (wan22): 422", req(continue_video_b64="AAAA"), WAN),
+            ("B4 a video family with no continuation leg (unwired_video): 422", req(continue_video_b64="AAAA"), UNW),
+            ("B4f wan22 with a start picture by upload: 422 (picture and continuation share input_video)",
+             req(continue_video_b64="AAAA", image_b64="AAAA"), WAN),
+            ("B4g wan22 with a start picture by path: 422", req(continue_last_video=True, image_path="x.png"), WAN),
             ("B5 H3 with a start image by upload: 422", req(continue_video_b64="AAAA", image_b64="AAAA"), H3),
             ("B6 H3 with a start image by path: 422", req(continue_last_video=True, image_path="x.png"), H3),
             ("B8 a path outside the outputs tree: 422", req(continue_video_path=str(outside)), LTX),
             ("B9 a missing file under the outputs tree: 422", req(continue_video_path=str(vids / "missing.mp4")), LTX),
         ]
+        detail = None
+        try:
+            check(req(continue_video_b64="AAAA", image_b64="AAAA"), WAN)
+        except HTTPException as exc:
+            detail = str(exc.detail)
+        named = detail is not None and all(f in detail for f in ("image_b64", "continue_video_b64", "continue_video_path", "continue_last_video"))
+        out.append(("B4h the wan22 422 names the picture and the continuation fields", named, str(detail)[:160]))
         for label, r, entry in refused:
             got = run(r, entry)
             out.append((label, got == ("422", 422), str(got)))
@@ -211,6 +223,11 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B12 a /outputs URL answers ('path', that file)", req(continue_video_path="/outputs/videos/clip.mp4"), H3, ("path", clip)),
             ("B13 Continue Last answers ('last', the newest video; the .txt is ignored)", req(continue_last_video=True), H3,
              ("last", clip)),
+            ("B4a wan22 with a continuation and no picture: wired, answers ('upload', None)", req(continue_video_b64="AAAA"), WAN, ("upload", None)),
+            ("B4b wan22 with a path continuation: wired, answers ('path', that file)", req(continue_video_path=str(clip)), WAN, ("path", clip)),
+            ("B4c sulphur with a continuation: wired, answers ('upload', None)", req(continue_video_b64="AAAA"), SUL, ("upload", None)),
+            ("B4d sulphur with a start picture and a continuation: no refusal (its picture rides image_start)",
+             req(continue_video_b64="AAAA", image_b64="AAAA"), SUL, ("upload", None)),
             ("B14 no source and no truncation: no continuation", req(), H3, (None, None)),
             # B15: the new 422s never touch a request that carries no continuation field, on any family the Studio sends
             ("B15a no continuation field on wan22: no refusal", req(), WAN, (None, None)),
@@ -259,11 +276,21 @@ def c_checks(rt) -> list[tuple[str, bool, str]]:
 def d_checks(src: str) -> list[tuple[str, bool, str]]:
     out = []
     n = src.count("cont, cont_record = continuation_prefix(job, family, width, height)")
-    out.append(("D1 both video legs (H3 and LTX) read the prefix before generate", n == 2, f"{n} sites"))
+    out.append(("D1 all three video legs (H3, LTX and wan22) read the prefix before generate", n == 3, f"{n} sites"))
     n = src.count('input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),')
     out.append(("D2 both legs pass the prefix as input_video with its frame count", n == 2, f"{n} sites"))
     out.append(("D3 LTX holds full conditioning with a prefix: input_video_strength is 1.0 when there is one",
                 "input_video_strength=(1.0 if cont is not None else denoise_strength_val)," in src, ""))
+    out.append(("D5 the wan22 leg passes input_video (the continuation, else the picture) with its frame count",
+                "input_video=cont if cont is not None else start," in src
+                and src.count('prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),') == 3, ""))
+    out.append(("D6 the wan22 leg refuses a picture with a continuation (both ride input_video)",
+                "if cont is not None and start is not None:" in src
+                and 'raise ValueError("wan22 takes a start picture or a continuation, not both: both ride input_video")' in src, ""))
+    out.append(("D7 the wan22 record carries the continuation keys (three legs end in **(cont_record or {}))",
+                src.count("**(cont_record or {})})") == 3, ""))
+    out.append(("D8 the wan22 black-first-frame fill is skipped with a continuation (its first frame is footage)",
+                "if image is None and cont is None:" in src, ""))
     out.append(("D4 feature_outcome copies the four continuation record keys",
                 '"continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames"' in src, ""))
     return out
@@ -309,6 +336,9 @@ def e_checks(eb, ex) -> list[tuple[str, bool, str]]:
     tail_check("E2 h3_fl2va, -10: the last 17 of the first 50 (33..49)", "h3_fl2va", src24, -10, list(range(33, 50)))
     tail_check("E3 ltx25_distilled, no truncation: the last 17 (43..59)", "ltx25_distilled", src24, 0, list(range(43, 60)))
     tail_check("E4 ltx25_distilled, +20: the last 17 of the first 20 (3..19)", "ltx25_distilled", src24, 20, list(range(3, 20)))
+    from app.engine import continuation as cp_mod
+    wan_expect = list(cp_mod.prefix_indices(60, 0, 24.0, 16.0))     # wan22 runs at 16 fps: the 24 fps tail on that grid
+    tail_check("E9 wan22 at 16 fps: the 24 fps source's tail on the 16 fps grid", "wan22", src24, 0, wan_expect)
 
     h3_tail = eb.continuation_prefix({"continue_source": "path", "continue_video_path": str(src24), "continue_truncate": 0},
                                      "h3_fl2va", 64, 64)[0]
@@ -357,6 +387,16 @@ MUTANTS = [
     ("J5 the LTX strength not held at 1.0 with a prefix", "bridge",
      "input_video_strength=(1.0 if cont is not None else denoise_strength_val),", "input_video_strength=denoise_strength_val,"),
     ("J6 two continuation sources accepted", "main", "    if sum(named) > 1:", "    if False:"),
+    ("J8 the wan22 leg does not pass the continuation (the picture or nothing)", "bridge",
+     "                input_video=cont if cont is not None else start,", "                input_video=start,"),
+    ("J9 the wan22 picture-plus-continuation guard removed", "bridge",
+     "            if cont is not None and start is not None:", "            if False:"),
+    ("J10 the wan22 gateway refusal removed", "main",
+     '    if family.startswith("wan22") and (req.image_b64 or req.image_path):', "    if False:"),
+    ("J11 the wired-family test removed (an unwired video family continues)", "main",
+     "    if not family.startswith(CONTINUE_WIRED_FAMILIES):", "    if False:"),
+    ("J12 the wan22 fill applied over a continuation's first frame", "bridge",
+     "            if image is None and cont is None:", "            if image is None:"),
     ("J7 the H3 leg does not pass the prefix", "bridge",
      '                attention_sparsity=attention_sparsity_val,\n                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),',
      "                attention_sparsity=attention_sparsity_val,"),

@@ -1733,8 +1733,9 @@ def check_step_cache(req: GenerateRequest, entry: dict) -> None:
             + ", ".join(f"{s:g}" for s in STEP_CACHE_STRENGTHS)))
 
 
-# M458 Z-646 (msg-459): Continue Video runs on the H3 and LTX legs in this slice; the other video families wait for theirs.
-CONTINUE_WIRED_FAMILIES = ("h3_", "ltx")
+# M458 Z-646 (msg-459): Continue Video runs on the H3 and LTX legs; the fold (msg-471) wires sulphur (its picture
+# already rides image_start) and wan22 (its picture rides input_video, so a picture with a continuation is refused).
+CONTINUE_WIRED_FAMILIES = ("h3_", "ltx", "sulphur", "wan22")
 
 
 def _outputs_path(value: str) -> Path | None:
@@ -1755,7 +1756,7 @@ def check_continuation(req: GenerateRequest, entry: dict) -> tuple[str | None, s
     """M458 Z-646: the continuation source a request names, refused (422, before a job exists) when it cannot run.
 
     Returns (source, path): ('upload', None), ('path', file), ('last', file), or (None, None) for no continuation.
-    One source at a time; a video family with a continuation leg (H3 and LTX here); no start image on H3, whose
+    One source at a time; a video family with a continuation leg (H3, LTX, sulphur and wan22); no start image on H3, whose
     engine drops the continuation when a first frame is set (a silent drop is refused, not hidden)."""
     named = [bool(req.continue_video_b64), bool(req.continue_video_path), bool(req.continue_last_video)]
     if sum(named) > 1:
@@ -1772,6 +1773,8 @@ def check_continuation(req: GenerateRequest, entry: dict) -> tuple[str | None, s
         raise HTTPException(status_code=422, detail=f"{req.model_id} has no continuation leg yet; Continue Video runs on the H3 and LTX families")
     if family.startswith("h3_") and (req.image_b64 or req.image_path):
         raise HTTPException(status_code=422, detail=f"{req.model_id} continues a video only without a start image: the H3 engine drops the continuation when a first frame is set")
+    if family.startswith("wan22") and (req.image_b64 or req.image_path):
+        raise HTTPException(status_code=422, detail=f"{req.model_id} takes a start picture or a continuation, not both: a wan22 picture rides input_video, the argument the continuation uses (image_b64 or image_path, or continue_video_b64, continue_video_path or continue_last_video)")
     if req.continue_last_video:
         newest = continuation.resolve_newest_video(config.OUTPUTS_DIR)
         if newest is None:
