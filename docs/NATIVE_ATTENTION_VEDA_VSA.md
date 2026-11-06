@@ -86,8 +86,9 @@ What is established, and what is not (cell `linux+gfx1201`: built and run on the
 - **Not claimed:** that the kernels are bit-identical to Triton on gfx1201 (the Triton capture is not in the lane's worktree, so those cases skipped; on gfx1100 they are: 0 differing
   bits; on gfx12 the instruction's internal summation order and Triton's own row-sum order over this accumulator layout can differ, and only a capture made on this card can say),
   their speed (the occupancy attributes are the RDNA3 kernels', untuned; 167 VGPRs leaves room for more resident waves; the throughput floor was measured on gfx1100 and its test skips
-  on gfx1201), or any route that uses them: `native_routes.json` carries one entry for `linux+gfx1201`, `ltx25_distilled`, which runs the dense attention of the LTX path (the core's
-  Auto choice off NVIDIA) and not these kernels. `hip_veda_test` skips the Triton-capture and throughput cases on a device that is not gfx1100 (a capture and a clock are
+  on gfx1201), or any route that uses them as a claim of their own: `native_routes.json` carries two entries for `linux+gfx1201`: `ltx25_distilled`, which runs the dense attention of the LTX path (the core's
+  Auto choice off NVIDIA) and not these kernels, and `h3_fasth3_omni`, whose VSA sparse attention is the `hip.vsa` code object of these files (the family ships no Veda predictor, so the Veda kernels are not on that route) and is judged
+  as part of that family's one clip, not kernel by kernel (docs/AMD_LINUX_CELL.md §2.11). `hip_veda_test` skips the Triton-capture and throughput cases on a device that is not gfx1100 (a capture and a clock are
   measurements of one architecture) and judges gfx1201 by the host reference and the dense-forward agreement; the code-object case holds the gfx1201 Veda
   forward to its own register band (150-185) and no spill.
 
