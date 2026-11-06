@@ -368,9 +368,18 @@ class _SpillSampler(threading.Thread):
             rocm_pacing._gpu_memory_counters()
         except Exception:
             return None
-        raw = float(rocm_pacing.last_process_shared_mb)
         registered = rocm_pacing.pinned_registered_mb()
         allocator = rocm_pacing.pinned_allocator_mb()
+        if rocm_pacing.spill_is_evicted_vram():
+            # a Linux AMD host: the spill is this process's evicted VRAM, against 0.0 with no allowance and no floor (docs/AMD_LINUX_CELL.md section 4); a
+            # kernel that prints no such line gives no reading, and no reading is not a sample (a 0.0 there would pass for a clean child)
+            if rocm_pacing.last_process_evicted_vram_mb is None:
+                return None
+            evicted = float(rocm_pacing.amd_spill_mb())
+            return {"raw_mb": evicted, "dedicated_mb": float(rocm_pacing.last_process_dedicated_mb),
+                    "pinned_registered_mb": registered, "pinned_allocator_mb": allocator,
+                    "floor_mb": 0.0, "judged_mb": evicted, "bar": "evicted VRAM"}
+        raw = float(rocm_pacing.last_process_shared_mb)
         return {"raw_mb": raw, "dedicated_mb": float(rocm_pacing.last_process_dedicated_mb),
                 "pinned_registered_mb": registered, "pinned_allocator_mb": allocator,
                 "floor_mb": float(config.VRAM_SHARED_FLOOR_MB),
@@ -391,7 +400,8 @@ class _SpillSampler(threading.Thread):
         if self.streak < BREACH_STREAK:
             return False
         shown = f"{previous:.1f} MB then {judged:.1f} MB" if previous is not None else f"{judged:.1f} MB"
-        sentence = (f"the {self.what} breached the shared GPU memory bar: judged spill {shown} "
+        bar = reading.get("bar") or "shared GPU memory"      # a Linux AMD host's reading names its own: the evicted VRAM
+        sentence = (f"the {self.what} breached the {bar} bar: judged spill {shown} "
                     f"over {limit:.1f} MB on {self.streak} successive readings "
                     f"(raw {reading['raw_mb']:.1f} MB, pinned registered {_mb(reading.get('pinned_registered_mb'))} "
                     f"and allocator {_mb(reading.get('pinned_allocator_mb'))}, floor {reading['floor_mb']:.0f} MB; "

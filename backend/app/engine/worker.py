@@ -452,7 +452,10 @@ class EngineWorker:
         process holding the memory, and rule 4 binds it as it binds this one. A legacy route never arms it. The guard starts here, so a reading taken before this
         point, an earlier job's included, is never counted."""
         if job_id and job_id == self.active_job and self._core_job != job_id:
-            self._core_guard = shared_accounting.CoreGuard(time.monotonic())
+            from . import rocm_pacing
+            # a Linux AMD host judges the core's evicted VRAM (docs/AMD_LINUX_CELL.md section 4); every other host its OS shared GPU memory
+            figure = shared_accounting.CoreGuard.EVICTED if rocm_pacing.spill_is_evicted_vram() else shared_accounting.CoreGuard.SHARED
+            self._core_guard = shared_accounting.CoreGuard(time.monotonic(), figure=figure)
             self._core_job = job_id
             print(f"[core_guard] armed for {job_id}", flush=True)   # Z-333: the receipt cannot show the arm without this line
 
@@ -469,8 +472,9 @@ class EngineWorker:
                     pass
                 if rocm_pacing.core_query_seq != before and not self._core_reading_logged:
                     self._core_reading_logged = True         # Z-333: one line at the first reading, so the log shows the guard saw the core
+                    judged = "evicted VRAM" if rocm_pacing.spill_is_evicted_vram() else "shared"
                     print(f"[core_guard] first core reading: dedicated {rocm_pacing.last_core_dedicated_mb:.1f} MB, "
-                          f"shared {rocm_pacing.last_core_shared_mb:.1f} MB", flush=True)
+                          f"{judged} {rocm_pacing.last_core_shared_mb:.1f} MB", flush=True)
             self._monitor_stop.wait(0.5)
 
     def _vram_monitor(self, job_id: str):
@@ -536,7 +540,8 @@ class EngineWorker:
                       or shared_over or core_breach)
             if breach:
                 if shared_over:
-                    reason = "shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
+                    # `spill_figure()` is "shared GPU memory" everywhere but on a Linux AMD host, where the spill is the evicted VRAM
+                    reason = "%s spill: %.1f MB (limit 0.0 MB)" % (rocm_pacing.spill_figure(), shared_mb)
                 elif core_breach:
                     reason = core_verdict["reason"]                  # names the process, the 80 MB as a contract bound, and the readings
                 else:
@@ -547,7 +552,8 @@ class EngineWorker:
                 self.emit({"event": "vram_violation", "job_id": job_id, "reason": reason,
                            "process": "worker" if shared_over else ("core" if core_breach else "card"),
                            "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
-                           **({"core_pid": core_verdict["pid"], "core_shared_mb": round(core_verdict["shared_mb"], 1),
+                           **({"core_pid": core_verdict["pid"],
+                               ("core_evicted_vram_mb" if core_verdict.get("figure") == "evicted" else "core_shared_mb"): round(core_verdict["shared_mb"], 1),
                                "core_judged_excess_mb": round(core_verdict["excess_mb"], 1)} if core_breach else {})})
                 flag = self._cancel_flags.get(job_id)
                 if flag is not None:

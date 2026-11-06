@@ -245,11 +245,17 @@ def pinned_held_mb():
 def vram_probe():
     """(dedicated_used_mb, dedicated_total_mb, shared_spill_mb) for the Zethus GPU. Dedicated is the whole device (every process on the
     card counts toward the WDDM paging cliff). The shared figure is this process's *spill*: its shared GPU memory beyond the pinned host
-    memory it holds and the runtime floor (engine/shared_accounting.py); the raw reading stays in `last_process_shared_mb`."""
+    memory it holds and the runtime floor (engine/shared_accounting.py); the raw reading stays in `last_process_shared_mb`. On a Linux AMD host it is
+    this process's evicted VRAM instead, with no allowance (`amd_spill_mb`)."""
     global last_shared_allowance_mb
     free, total = torch.cuda.mem_get_info()
     used_mb = (total - free) / (1024 * 1024)
     total_mb = total / (1024 * 1024)
+    if spill_is_evicted_vram():
+        # no pinned figure and no floor here: pinned host memory asks for system memory, so it is never in the evicted figure; the query refreshes that figure
+        _gpu_memory_counters()
+        last_shared_allowance_mb = 0.0
+        return used_mb, total_mb, amd_spill_mb()
     held_before = pinned_held_mb()
     raw_mb = _shared_gpu_memory_mb()                            # a ~1.5 s round trip, the allocator moves meanwhile
     held_after = pinned_held_mb()
@@ -270,12 +276,14 @@ last_shared_allowance_mb = 0.0      # what the guard let the process hold at the
 _shared_probe_failures = 0
 
 # A Linux host with an AMD card (docs/AMD_LINUX_CELL.md): the OS counter is the amdgpu driver's per-process statistics in procfs
-# (engine/amd_fdinfo.py), and `last_process_dedicated_mb` above is the process's resident VRAM from it. The same pass reads two raw figures that
-# judge nothing yet: `last_process_gtt_mb` (system memory the GPU maps: pinned host buffers, queue rings, anything evicted from VRAM; the closest
-# counterpart of WDDM's shared usage) and `last_process_evicted_vram_mb` (buffers that ask for VRAM and sit elsewhere, None when the kernel does
-# not print it). Nothing has run on the card, so what a healthy run reads is not known, and a spill guard calibrated on a guess would cancel jobs
-# that are fine or pass jobs that are not. Until the card has said, the shared figures above stay 0.0 (the spill the guard judges is 0.0 by
-# construction, as on a Linux NVIDIA host) and every event says so (`vram_spill_judged` False).
+# (engine/amd_fdinfo.py), and `last_process_dedicated_mb` above is the process's resident VRAM from it. The same pass reads two more figures:
+# `last_process_gtt_mb` (system memory the GPU maps: pinned host buffers, queue rings, anything evicted from VRAM; the closest counterpart of WDDM's
+# shared usage, kept as a raw reading and judged by nothing) and `last_process_evicted_vram_mb` (buffers that ask for VRAM and sit elsewhere, None
+# when the kernel does not print it). The card has said what a healthy run reads: 0.0 for the core and the worker on every sample of every job of both
+# judged sessions (2026-11-05). So the evicted figure is the spill the guard judges there (`amd_spill_mb`, section 4 of the cell page): against 0.0,
+# no allowance, no floor, nothing counted as pinned (pinned host memory asks for system memory, so it is never in it). The WDDM-style shared figures above
+# stay 0.0 on this host: there is no such counter, and `vram_shared_mb` carries the evicted figure. A kernel that does not print the line gives no reading,
+# and a missing reading judges nothing: every event says which (`vram_spill_judged`).
 AMD_PROC_ROOT = amd_fdinfo.PROC_ROOT            # a probe points it at a fake /proc tree
 last_process_gtt_mb = 0.0
 last_process_evicted_vram_mb = None
@@ -327,11 +335,11 @@ def _amd_linux() -> bool:
 
 def _amd_linux_gpu_memory_counters():
     """Linux with an AMD card: this process's dedicated GPU memory as the amdgpu driver books it (resident VRAM of the process's DRM files, read from
-    procfs in about a millisecond: engine/amd_fdinfo.py), so the pre-job gate and the vram events have a reading to judge. The same pass keeps the raw
-    GTT and evicted-VRAM figures (`last_process_gtt_mb`, `last_process_evicted_vram_mb`); they judge nothing yet (see the comment at AMD_PROC_ROOT),
-    so the shared figures returned stay 0.0. A process with no amdgpu DRM file open reads 0.0 dedicated, which is an answer (it holds nothing); a
-    kernel that prints no memory lines is a failed query, so a 0.0 never stands in for a reading that was not made. The monitor asks several times a
-    second, so a reading younger than a second is reused."""
+    procfs in about a millisecond: engine/amd_fdinfo.py), so the pre-job gate and the vram events have a reading to judge. The same pass keeps the
+    GTT and evicted-VRAM figures (`last_process_gtt_mb`, `last_process_evicted_vram_mb`); the evicted one is the spill (`amd_spill_mb`, see the comment
+    at AMD_PROC_ROOT), and the WDDM-style shared figures returned stay 0.0 because this host has no such counter. A process with no amdgpu DRM file
+    open reads 0.0 dedicated, which is an answer (it holds nothing); a kernel that prints no memory lines is a failed query, so a 0.0 never stands in
+    for a reading that was not made. The monitor asks several times a second, so a reading younger than a second is reused."""
     global last_process_dedicated_mb, dedicated_sampled, last_process_gtt_mb, last_process_evicted_vram_mb, amd_sampled
     global _shared_probe_failures, _linux_probe_at
     with _linux_probe_lock:
@@ -354,15 +362,33 @@ def _amd_linux_gpu_memory_counters():
     return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
 
 
+def spill_is_evicted_vram() -> bool:
+    """True on a Linux AMD host: the spill the guard judges there is the evicted VRAM (see the comment at AMD_PROC_ROOT), not a shared-memory counter."""
+    return _amd_linux()
+
+
+def spill_figure() -> str:
+    """What the guard calls the spill on this host, for the words of a cancel: 'evicted VRAM' on a Linux AMD host, 'shared GPU memory' anywhere else."""
+    return "evicted VRAM" if spill_is_evicted_vram() else "shared GPU memory"
+
+
+def amd_spill_mb() -> float:
+    """The spill the guard judges on a Linux AMD host: this process's evicted VRAM at the last counter query, MiB, against 0.0. 0.0 while the counter has
+    not been read or the kernel does not print the line; `amd_vram_stamp()['vram_spill_judged']` says whether that 0.0 is a reading."""
+    return 0.0 if last_process_evicted_vram_mb is None else last_process_evicted_vram_mb
+
+
 def amd_vram_stamp():
     """The event fields only a Linux AMD host has, `{}` anywhere else (every other host's events keep their shape): the raw GTT and evicted-VRAM
-    readings, where they came from, and that the spill judged beside them (`vram_shared_mb`) is 0.0 by construction and not a measurement."""
+    readings, where they came from, which figure is the spill, and whether the spill judged beside them (`vram_shared_mb`) is a reading: it is the
+    evicted figure, so it is one exactly when the kernel printed that line (a 0.0 from a kernel that does not is not a measurement)."""
     if not amd_sampled:
         return {}
     return {"vram_gtt_process_mb": round(last_process_gtt_mb, 1),
             "vram_evicted_process_mb": None if last_process_evicted_vram_mb is None else round(last_process_evicted_vram_mb, 1),
             "vram_counter_source": "amdgpu_fdinfo",
-            "vram_spill_judged": False}
+            "vram_spill_figure": "amd-evicted-vram",
+            "vram_spill_judged": last_process_evicted_vram_mb is not None}
 
 
 def _linux_gpu_memory_counters():
@@ -449,11 +475,14 @@ _core_lock = threading.Lock()
 core_query_seq = 0
 last_core_taken_at = 0.0
 last_core_query_pid = None
-# A Linux AMD host reads the core the way it reads this process (see AMD_PROC_ROOT): the raw GTT and evicted-VRAM figures ride on the event, and the
-# guard's stamps above (`core_query_seq`, `last_core_taken_at`, `last_core_query_pid`) stay as they are, so `core_reading()` is None and the core
-# guard says `unmeasured`: neither clean nor spilling. A reading that judges nothing must not read as the guard having looked and found nothing.
+# A Linux AMD host reads the core the way it reads this process (see AMD_PROC_ROOT): the raw GTT and evicted-VRAM figures ride on the event, and a query
+# that read the evicted figure is stamped for the guard like any other (`core_query_seq`, `last_core_taken_at`, `last_core_query_pid`), with that figure in
+# `last_core_shared_mb`, the slot the guard's reading carries its judged number in (CoreGuard(figure="evicted") judges it against 0.0). A query that read no
+# evicted line stamps nothing, so `core_reading()` stays None and the guard says `unmeasured`: neither clean nor spilling. A reading that judges nothing
+# must not read as the guard having looked and found nothing.
 last_core_gtt_mb = 0.0
 last_core_evicted_vram_mb = None
+AMD_CORE_QUERY_INTERVAL_S = 1.0   # the core's procfs read costs about a millisecond (the Windows counter is a ~1.5 s round trip), so it is asked more often
 CORE_RESCAN_INTERVAL_S = 2.0      # while no core is known, the process table is searched at most this often
 _core_search_at = -CORE_RESCAN_INTERVAL_S
 
@@ -481,9 +510,11 @@ def _amd_linux_core_pid():
 
 
 def _amd_linux_core_memory(pid):
-    """(dedicated_mb, shared_mb) of the core on a Linux AMD host: its resident VRAM, and 0.0 for shared (the judged figure; see AMD_PROC_ROOT). The raw
-    GTT and evicted-VRAM readings are kept beside it. Nothing here stamps the guard's reading."""
+    """(dedicated_mb, judged_mb) of the core on a Linux AMD host: its resident VRAM, and its evicted VRAM (the judged figure; see AMD_PROC_ROOT, kept in
+    the slot the Windows reading calls shared). The raw GTT and evicted readings are kept beside them. A query that read the evicted line is stamped for the
+    guard (count, time, pid) together with the figures, in one step under the lock; one that did not is not, and a failed one changes nothing."""
     global last_core_dedicated_mb, last_core_shared_mb, last_core_gtt_mb, last_core_evicted_vram_mb, core_sampled
+    global core_query_seq, last_core_taken_at, last_core_query_pid
     try:
         reading = amd_fdinfo.process_memory(pid, AMD_PROC_ROOT)
         if not reading.memory_reported:
@@ -493,6 +524,11 @@ def _amd_linux_core_memory(pid):
             last_core_gtt_mb = reading.gtt_mb
             last_core_evicted_vram_mb = reading.evicted_vram_mb
             core_sampled = True
+            if reading.evicted_vram_mb is not None:
+                last_core_shared_mb = reading.evicted_vram_mb
+                core_query_seq += 1
+                last_core_taken_at = time.monotonic()
+                last_core_query_pid = pid
     except Exception as exc:                                    # noqa: BLE001 - telemetry must never kill a job
         _note("core_probe", f"core {pid} GPU counters unreadable ({type(exc).__name__}: {exc}); keeping the last readings")
     return last_core_dedicated_mb, last_core_shared_mb
@@ -532,6 +568,8 @@ def core_gpu_memory_mb(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
     pid = core_pid()
     if pid is None:
         return None, None
+    if _amd_linux():
+        min_interval_s = min(min_interval_s, AMD_CORE_QUERY_INTERVAL_S)     # a procfs read, not a counter round trip
     now = time.monotonic()
     if now - _core_query_t < min_interval_s:
         return last_core_dedicated_mb, last_core_shared_mb
@@ -582,7 +620,8 @@ def core_vram_stamp(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S, query: bo
         return {}
     dedicated, shared = core_gpu_memory_mb(min_interval_s) if query else (last_core_dedicated_mb, last_core_shared_mb)
     if _amd_linux():
-        # no shared figure is judged here (see AMD_PROC_ROOT), so none is claimed: null, with the raw readings under their own names
+        # this host has no OS shared counter (see AMD_PROC_ROOT), so none is claimed: null, with the readings under their own names; the judged one is
+        # `core_evicted_vram_mb`
         return {"core_pid": _core_pid,
                 "core_dedicated_mb": round(dedicated, 1),
                 "core_shared_mb": None,

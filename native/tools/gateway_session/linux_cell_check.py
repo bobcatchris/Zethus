@@ -8,8 +8,10 @@ that is the owner's edit after the receipt passes. It prints the readings (never
 
 One judge for both lanes: the baseline's "backend" (cuda or hip) picks a profile (PROFILES: the vendor strings, the plugin's hash key, the one host allocation, the claim
 files' names, the receipt's tag). The AMD cell adds one rule to group 7, the spill rule (amd-evicted-vram): the VRAM amdgpu says it moved out of the card, read from each
-process's own fdinfo during the session, must be 0.0 for the core and for every other process of the session. The NVIDIA verdicts are held in place by the NVIDIA faults
-of --self-test, which this file keeps as they were; the AMD faults are a separate block (self_test_amd).
+process's own fdinfo during the session, must be 0.0 for the core and for every other process of the session, and the gateway's own guard (the one that cancels a job on a
+spill) must have judged that same figure live: its health names the rule, every job's one-second vram events carry the figure and a reading, and the guard's verdict on the
+core was clean, never over, breach or unmeasured. The NVIDIA verdicts are held in place by the NVIDIA faults of --self-test, which this file keeps as they were; the AMD
+faults are a separate block (self_test_amd).
 
 The plan (c1 .. c5, the baseline's): a cold completion (the worker's text pre-stage encodes), a text-cache hit, the long workload (the largest
 clip the route claims), a cancel at denoise step 3, a completion after the cancel.
@@ -697,6 +699,10 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     cap = float(dig(hb, "hardware.vram_cap_mb") or dig(hb, "limits.vram_dedicated_cap_mb") or 0)
     v.add(7, "the worker reported the card's cap, from the card", cap > 0 and dig(hb, "limits.vram_cap_source") == "card", f"cap {cap} MB ({dig(hb, 'limits.vram_cap_source')})")
     v.add(7, "the worker's shared-memory limit is 0.0", dig(hb, "limits.vram_shared_limit_mb") == 0.0, str(dig(hb, "limits.vram_shared_limit_mb")))
+    if P["has_fdinfo"]:
+        accounting = {k: dig(hb, f"limits.{k}") for k in ("vram_shared_accounting", "vram_shared_floor_mb", "vram_shared_allowance_mb")}
+        v.add(7, "the gateway judges the spill by evicted VRAM on this host: its health names that rule, with no floor and no allowance (the shared-GPU-memory formula is Windows's)",
+              accounting == {"vram_shared_accounting": "evicted", "vram_shared_floor_mb": 0.0, "vram_shared_allowance_mb": 0.0}, json.dumps(accounting))
     for job in jobs:
         res = dig(job, "final_event.result", {}) or {}
         vram = job.get("vram_events") or {}
@@ -719,6 +725,17 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
                   (mine.get("samples") or 0) >= 3 and mine.get("evicted_reported") is True and float(mine.get("evicted_peak_mib") or 0.0) == 0.0, json.dumps(mine)[:240])
             moved = {pid: info for pid, info in procs.items() if pid != str(dig(legs, "core.pid")) and float(info.get("evicted_peak_mib") or 0.0) > 0.0}
             v.add(7, f"{job['id']}: no other process of the session had VRAM evicted either", not moved, json.dumps(moved)[:240])
+            # The counters above are the kernel's. These two are the gateway's own guard, the code that would have cancelled the job: it judged the same figure live (the
+            # worker's events carry the figure's name, a reading, and a judged spill of 0.0), and the guard it armed on the core read the core and found it clean.
+            guard = (vram.get("guard") or {}) if isinstance(vram.get("guard"), dict) else {}
+            states = guard.get("states") or {}
+            v.add(7, f"{job['id']}: the gateway's own guard judged the spill live, by evicted VRAM: every event that says so names amd-evicted-vram as the figure and a reading, and the worker's judged spill read 0.0",
+                  guard.get("spill_figures") == ["amd-evicted-vram"] and guard.get("spill_judged") == [True] and guard.get("worker_spill_max_mb") == 0.0
+                  and guard.get("evicted_unreported") == 0, json.dumps(guard)[:240])
+            v.add(7, f"{job['id']}: the gateway's guard was armed on the core and read it: at least 3 verdicts, only awaiting and clean, the last one clean, no evicted byte and no excess ever counted",
+                  (guard.get("events") or 0) >= 3 and bool(states) and set(states) <= {"awaiting", "clean"} and states.get("clean", 0) >= 1 and guard.get("last_state") == "clean"
+                  and guard.get("core_evicted_max_mb") == 0.0 and float(guard.get("core_judged_excess_max_mb") or 0.0) == 0.0 and not guard.get("core_over_readings_max"),
+                  json.dumps(guard)[:240])
     use = legs.get("host_memory_use") or {}
     sites = use.get("host_allocation_sites") or []
     v.add(7, "the plugin calls no managed-memory, host-registration or host-mapping API (no device buffer can sit in host memory)",
@@ -969,7 +986,9 @@ def judge(legs: dict, session_dir: Path, references: dict[str, dict], reference_
     readings["cap_mb"] = cap
     if P["has_fdinfo"]:
         readings["shared_gpu_memory"] = ("not a Windows shared-memory counter: the spill is amdgpu's evicted-VRAM figure of the core process, which the checks of group 7 hold at 0.0 "
-                                         "(the raw GTT figures are in each job's board record); the verdict is not memory_verified")
+                                         "and which the gateway's own guard judged live (the raw GTT figures are in each job's board record); the verdict is not memory_verified, "
+                                         "which the owner ratifies")
+        readings["gateway_guard"] = {j.get("id"): (j.get("vram_events") or {}).get("guard") for j in jobs}
         readings["amd_process_memory"] = legs.get("amd_process_memory")
     else:
         readings["shared_gpu_memory"] = "not measured: this platform has no counter for it (core_guard: %s); the verdict is not memory_verified" % dig(
@@ -1262,7 +1281,8 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     health = {"capability_cell": "unknown", "gpu": gpu_name, "native_core": {"connected": True, "families": ["model.ltx25_distilled"]},
               "native_routes": {"minimum_qualification": "e2e_verified", "manifest": "native_routes.provisional.json"},
               "hardware": {"vendor": P["hardware_vendor"], "backend": P["hardware_backend"], "device": gpu_name, "vram_cap_mb": gpu_cap},
-              "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": gpu_cap}}
+              "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": gpu_cap,
+                         **({"vram_shared_accounting": "evicted", "vram_shared_floor_mb": 0.0, "vram_shared_allowance_mb": 0.0} if P["has_fdinfo"] else {})}}
     jobs, core_lines, clock = [], [], 1000.0
     core_lines.append(json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": base["backend"],
                                   "qualifications": {"ltx25_distilled": "e2e_verified", "h3_fl2va": "build_verified", **({"text.gemma4": text_state} if core_text else {}),
@@ -1284,7 +1304,10 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         uses = {role: ((role, decl["sha256"]) in seen_pics) for role, decl in (work.get("pictures") or {}).items()}
         seen_pics.update((role, decl["sha256"]) for role, decl in (work.get("pictures") or {}).items())
         job = {"id": item["id"], "kind": item["kind"], "workload": wl, "request": request, "post_status": 200, "job_id": job_id, "t_post": clock, "t_end": clock + 40,
-               "wall_s": 40.0, "vram_events": {"count": 5, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 8000.0, "last": {"core_guard": "unmeasured"}},
+               "wall_s": 40.0, "vram_events": {"count": 5, "violations": [], "shared_process_max_mb": 0.0, "dedicated_peak_mb": 8000.0, "last": {"core_guard": "unmeasured"},
+                                               **({"guard": {"events": 38, "states": {"awaiting": 1, "clean": 37}, "last_state": "clean", "core_judged_excess_max_mb": 0.0,
+                                                             "core_evicted_max_mb": 0.0, "core_over_readings_max": 0, "worker_spill_max_mb": 0.0, "spill_judged": [True],
+                                                             "spill_figures": ["amd-evicted-vram"], "evicted_unreported": 0}} if P["has_fdinfo"] else {})},
                "board": {"samples": 70, "peak_mib": 8900, "min_mib": 180, "before_mib": 181,
                          "series": [[0.0, 7500], [0.5, 650], [1.0, 181], [1.5, 181], [3.5, 5000], [4.0, 8900]],
                          **({"gtt_peak_mib": 20, "processes": {"4242": {"name": "zethus-core", "samples": 70, "vram_peak_mib": 8400.0, "gtt_peak_mib": 8.1,
@@ -2447,6 +2470,73 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
     def mut_worker_evicted(l, r, s):
         procs(l)["4350"]["evicted_peak_mib"] = 3.0
 
+    def guard_of(legs_, jid="c2"):
+        return job_of(legs_, jid)["vram_events"]["guard"]
+
+    def mut_guard_absent(l, r, s):
+        del job_of(l, "c3")["vram_events"]["guard"]            # a record from before the guard evidence existed
+
+    def mut_guard_unmeasured(l, r, s):
+        g = guard_of(l)
+        g.update(states={"awaiting": 1, "unmeasured": 37}, last_state="unmeasured")     # the guard armed, never given a reading of the core
+
+    def mut_guard_unarmed(l, r, s):
+        g = guard_of(l, "c5")
+        g.update(states={"unarmed": 38}, last_state="unarmed")
+
+    def mut_guard_breach(l, r, s):
+        g = guard_of(l)
+        g.update(states={"awaiting": 1, "clean": 30, "over": 1, "breach": 1}, last_state="breach", core_judged_excess_max_mb=0.5, core_over_readings_max=2)
+
+    def mut_guard_over_then_clean(l, r, s):
+        g = guard_of(l)
+        g.update(states={"awaiting": 1, "clean": 36, "over": 1}, core_over_readings_max=1)       # an over reading that recovered is still a reading over the bar
+
+    def mut_guard_few(l, r, s):
+        guard_of(l)["events"] = 2
+
+    def mut_guard_never_clean(l, r, s):
+        guard_of(l).update(states={"awaiting": 38}, last_state="awaiting")
+
+    def mut_guard_last_not_clean(l, r, s):
+        guard_of(l).update(last_state="awaiting")
+
+    def mut_guard_core_evicted(l, r, s):
+        guard_of(l, "c4")["core_evicted_max_mb"] = 0.5
+
+    def mut_guard_core_unreported(l, r, s):
+        guard_of(l)["core_evicted_max_mb"] = None            # no evicted figure of the core ever reached the guard
+
+    def mut_spill_unjudged(l, r, s):
+        guard_of(l)["spill_judged"] = [False, True]          # a stretch of the job in which the kernel offered no evicted line
+
+    def mut_spill_wrong_figure(l, r, s):
+        guard_of(l)["spill_figures"] = ["amd-gtt"]
+
+    def mut_spill_no_figure(l, r, s):
+        guard_of(l)["spill_figures"] = []
+
+    def mut_worker_spill(l, r, s):
+        guard_of(l)["worker_spill_max_mb"] = 0.5
+
+    def mut_worker_spill_unread(l, r, s):
+        guard_of(l)["worker_spill_max_mb"] = None
+
+    def mut_evicted_unreported(l, r, s):
+        guard_of(l)["evicted_unreported"] = 3
+
+    def mut_accounting_pinned(l, r, s):
+        l["health_before"]["limits"].update(vram_shared_accounting="pinned", vram_shared_floor_mb=256.0, vram_shared_allowance_mb=256.0)
+
+    def mut_floor_left(l, r, s):
+        l["health_before"]["limits"]["vram_shared_floor_mb"] = 256.0
+
+    def mut_allowance_left(l, r, s):
+        l["health_before"]["limits"]["vram_shared_allowance_mb"] = 256.0
+
+    def mut_accounting_absent(l, r, s):
+        del l["health_before"]["limits"]["vram_shared_accounting"]
+
     def mut_nvidia_report(l, r, s):
         l["health_before"]["hardware"].update(vendor="NVIDIA", backend="cuda")
 
@@ -2536,6 +2626,27 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
         ("a core process read once (a reading too short to mean anything)", mut_core_few_samples, "evicted VRAM read 0.0", False),
         ("a job with no per-process record at all", mut_no_process_record, "evicted VRAM read 0.0", False),
         ("a worker process that had VRAM evicted", mut_worker_evicted, "no other process", False),
+        ("a record with no guard evidence at all (the worker's events were not summarised)", mut_guard_absent, "gateway's own guard judged the spill live", False),
+        ("a record with no guard evidence at all: the armed-on-the-core check too", mut_guard_absent, "guard was armed on the core", False),
+        ("a guard that was armed and never given a reading of the core", mut_guard_unmeasured, "guard was armed on the core", False),
+        ("a job the guard was never armed for", mut_guard_unarmed, "guard was armed on the core", False),
+        ("a guard that breached", mut_guard_breach, "guard was armed on the core", False),
+        ("a guard that saw a reading over the bar and then recovered", mut_guard_over_then_clean, "guard was armed on the core", False),
+        ("a guard that spoke twice in a whole job", mut_guard_few, "guard was armed on the core", False),
+        ("a guard that stayed awaiting for the whole job", mut_guard_never_clean, "guard was armed on the core", False),
+        ("a guard whose last word was not clean", mut_guard_last_not_clean, "guard was armed on the core", False),
+        ("a guard that saw evicted VRAM of the core", mut_guard_core_evicted, "guard was armed on the core", False),
+        ("a guard that was never given an evicted figure of the core", mut_guard_core_unreported, "guard was armed on the core", False),
+        ("a job in which the spill was not judged for a stretch", mut_spill_unjudged, "gateway's own guard judged the spill live", False),
+        ("a worker that judged another figure (amd-gtt)", mut_spill_wrong_figure, "gateway's own guard judged the spill live", False),
+        ("a worker whose events name no figure", mut_spill_no_figure, "gateway's own guard judged the spill live", False),
+        ("a worker whose judged spill read above zero", mut_worker_spill, "gateway's own guard judged the spill live", False),
+        ("a worker whose judged spill was never read", mut_worker_spill_unread, "gateway's own guard judged the spill live", False),
+        ("a worker whose events carried an evicted figure the kernel did not report", mut_evicted_unreported, "gateway's own guard judged the spill live", False),
+        ("a gateway still on the pinned shared-memory formula", mut_accounting_pinned, "judges the spill by evicted VRAM", False),
+        ("a gateway that kept the 256 MiB floor", mut_floor_left, "judges the spill by evicted VRAM", False),
+        ("a gateway that kept the 256 MiB allowance", mut_allowance_left, "judges the spill by evicted VRAM", False),
+        ("a gateway whose health does not name the rule", mut_accounting_absent, "judges the spill by evicted VRAM", False),
         ("a worker that reports an NVIDIA CUDA card on the AMD cell", mut_nvidia_report, "derives from its report", False),
         ("a worker that reports another AMD card (gfx1100)", mut_other_amd_card, "derives from its report", False),
         ("a core result that names the nvidia vendor", mut_result_vendor, "on the HIP device", False),

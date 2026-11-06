@@ -64,6 +64,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -602,6 +603,22 @@ def run_job(base: str, port: int, item: dict, request: dict, deadline: float, bo
                              "dedicated_peak_mb": max((float(e.get("vram_dedicated_mb") or 0.0) for e in vram), default=None),
                              "shared_process_max_mb": max((float(e.get("vram_shared_process_mb") or 0.0) for e in vram), default=None),
                              "violations": [e for e in events if "violation" in str(e.get("event"))]}
+    # What the gateway's own guard said while the job ran, from the worker's one-second vram events: the verdict of the guard it armed on the core (awaiting, clean, over,
+    # breach, unmeasured, unarmed), the figure it judged, whether a spill reading existed, and the biggest spill either process showed it. A judge that reads only the
+    # kernel's counters (the board poll) cannot tell a guard that watched and found nothing from a guard that was never wired, so the record carries both.
+    guarded = [e for e in vram if "core_guard" in e]
+    record["vram_events"]["guard"] = {
+        "events": len(guarded),
+        "states": dict(Counter(str(e.get("core_guard")) for e in guarded)),
+        "last_state": str(guarded[-1].get("core_guard")) if guarded else None,
+        "core_judged_excess_max_mb": max((float(e.get("core_judged_excess_mb") or 0.0) for e in guarded), default=None),
+        "core_evicted_max_mb": max((float(e["core_evicted_vram_mb"]) for e in guarded if e.get("core_evicted_vram_mb") is not None), default=None),
+        "core_over_readings_max": max((int(e.get("core_over_readings") or 0) for e in guarded), default=None),
+        "worker_spill_max_mb": max((float(e["vram_shared_mb"]) for e in vram if e.get("vram_shared_mb") is not None), default=None),
+        "spill_judged": sorted({bool(e["vram_spill_judged"]) for e in vram if "vram_spill_judged" in e}),
+        "spill_figures": sorted({str(e["vram_spill_figure"]) for e in vram if e.get("vram_spill_figure")}),
+        "evicted_unreported": sum(1 for e in vram if "vram_evicted_process_mb" in e and e["vram_evicted_process_mb"] is None),
+    }
     record["event_kinds"] = sorted({str(e.get("event")) for e in events})
     record["board"] = board.window(t_post, t_end)
     record["host_after"] = host_reading()

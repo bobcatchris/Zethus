@@ -18,6 +18,11 @@ the cell judge's own formula, core excess = shared - config.VRAM_CORE_PINNED_BOU
 worker's cached counter readings of its pid into one job's verdict: a cancel after config.VRAM_CORE_SAMPLES_TO_CANCEL successive queries over the
 bar, a reading too old to judge named `unmeasured` (it cancels nothing and does not pass), a reading of an earlier job never counted.
 
+A Linux AMD host has no WDDM paging to read (docs/AMD_LINUX_CELL.md section 4). What it has is amdgpu's own per-process count of the buffers that ask for VRAM and
+sit somewhere else (`amd-evicted-vram` in the process's fdinfo), and that figure is the spill there: judged against 0.0 with no allowance, no floor and no staging
+bound, because pinned host memory asks for system memory and is never counted in it. The core is held to it by a CoreGuard made with figure="evicted"
+(same samples, same age bound, same earlier-job rule; bound and floor are 0.0 by construction), and the worker's own process by rocm_pacing.vram_probe.
+
 Pure arithmetic and no torch, so the gateway and tools/ops/probe_shared_accounting.py can import it.
 """
 from __future__ import annotations
@@ -77,8 +82,15 @@ class CoreGuard:
     """
 
     AWAITING, UNMEASURED, CLEAN, OVER, BREACH = "awaiting", "unmeasured", "clean", "over", "breach"
+    SHARED, EVICTED = "shared", "evicted"      # which figure the readings carry: the OS shared GPU memory (Windows) or amdgpu's evicted VRAM (Linux AMD)
 
-    def __init__(self, started_at, samples=None, max_age_s=None, bound_mb=None, floor_mb=None):
+    def __init__(self, started_at, samples=None, max_age_s=None, bound_mb=None, floor_mb=None, figure="shared"):
+        if figure not in (self.SHARED, self.EVICTED):
+            raise ValueError(f"CoreGuard figure must be 'shared' or 'evicted', not {figure!r}")
+        self.figure = figure
+        if figure == self.EVICTED:
+            # nothing of the card's is allowed in host memory: no staging bound (pinned host memory is not "preferred VRAM") and no runtime floor
+            bound_mb, floor_mb = 0.0, 0.0
         self.started_at = float(started_at)
         self.samples = max(1, int(config.VRAM_CORE_SAMPLES_TO_CANCEL if samples is None else samples))
         self.max_age_s = float(config.VRAM_CORE_READING_MAX_AGE_S if max_age_s is None else max_age_s)
@@ -112,8 +124,12 @@ class CoreGuard:
 
     def _verdict(self, state, age=None, pid=None, shared=None, excess=None):
         out = {"state": state, "excess_mb": excess, "streak": self.streak, "age_s": None if age is None else round(age, 1), "pid": pid,
-               "shared_mb": shared, "breach": state == self.BREACH, "reason": None}
-        if out["breach"]:
+               "shared_mb": shared, "breach": state == self.BREACH, "reason": None, "figure": self.figure}
+        if out["breach"] and self.figure == self.EVICTED:
+            # `shared_mb` carries the evicted figure on this host (rocm_pacing stamps it there), and the reason says what it is
+            out["reason"] = ("native core (pid %s) evicted VRAM: %.1f MB (limit 0.0 MB) - amdgpu books that much of the buffers that ask for VRAM in system "
+                             "memory, on %d successive counter readings" % (pid, excess, self.streak))
+        elif out["breach"]:
             bound = config.VRAM_CORE_PINNED_BOUND_MB if self.bound_mb is None else self.bound_mb
             floor = config.VRAM_SHARED_FLOOR_MB if self.floor_mb is None else self.floor_mb
             out["reason"] = ("native core (pid %s) shared GPU memory spill: %.1f MB (limit 0.0 MB) - %.1f MB shared less the %.0f MB staging bound "

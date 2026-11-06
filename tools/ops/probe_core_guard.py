@@ -236,6 +236,82 @@ def guard_ruler(make_guard) -> dict:
     return got
 
 
+# The evicted-VRAM guard (a Linux AMD host, docs/AMD_LINUX_CELL.md section 4): the readings carry amdgpu's evicted figure for the core's pid, judged against 0.0 with
+# no staging bound and no floor. The same replay model as above; the rows are (seconds since the job began, the core's evicted VRAM in MiB).
+EVICTED_PID = 4242
+EVICTED_CLEAN = [(3.0, 0.0), (7.5, 0.0), (12.5, 0.0), (17.5, 0.0), (22.5, 0.0), (27.5, 0.0), (32.5, 0.0), (37.5, 0.0)]
+EVICTED_SPILL = [(3.0, 0.0), (7.5, 0.0), (12.5, 0.0), (17.5, 0.0), (22.5, 0.5), (27.5, 0.5), (32.5, 0.0), (37.5, 0.0)]    # half a MiB, on two queries, and gone
+
+
+def evicted_guard_ruler(make_guard) -> dict:
+    """Every property the evicted-VRAM guard must hold, as {name: bool}. `make_guard(started_at)` builds one job's guard, made for the evicted figure."""
+    got = {}
+
+    def reading(evicted, seq, taken, pid=7):
+        return {"pid": pid, "shared_mb": evicted, "dedicated_mb": 1.0, "taken_at": taken, "seq": seq}
+
+    clean = replay(make_guard, EVICTED_CLEAN, EVICTED_PID)
+    got["a core whose evicted VRAM reads 0.0 on every query is never cancelled, and is read: clean from its first reading on"] = (
+        not any(v["breach"] for _, v in clean) and any(v["state"] == "clean" for _, v in clean) and all(v["state"] in ("awaiting", "clean") for _, v in clean)
+        and all(v["excess_mb"] in (None, 0.0) for _, v in clean))
+
+    spill = replay(make_guard, EVICTED_SPILL, EVICTED_PID)
+    over = first(spill, lambda v: v["state"] == "over")
+    hit = first(spill, lambda v: v["breach"])
+    got["half a MiB evicted on the first query is one sample over the bar and cancels nothing"] = (
+        over is not None and over[0] == 23.0 and over[1]["streak"] == 1 and abs(over[1]["excess_mb"] - 0.5) < 1e-9 and not over[1]["breach"])
+    got["... and on the second query it is cancelled: nothing is allowed in host memory, there is no bound or floor for 0.5 MiB to hide in"] = (
+        hit is not None and hit[0] == 28.0 and hit[1]["streak"] == 2 and abs(hit[1]["excess_mb"] - 0.5) < 1e-9)
+
+    g = make_guard(0.0)
+    last = None
+    for i in range(2):
+        last = g.judge(reading(300.0, i + 1, 5.0 + 5.0 * i), 6.0 + 5.0 * i)
+    got["300 MiB evicted is cancelled on the second query (the shared rule would let it sit under its 336 MB of staging bound and floor)"] = (
+        last["breach"] and abs(last["excess_mb"] - 300.0) < 1e-9)
+    reason = last["reason"] or ""
+    got["... the reason names the core, the evicted figure and the limit, and none of the shared rule's words (staging bound, floor)"] = (
+        "native core (pid 7)" in reason and "evicted VRAM: 300.0 MB (limit 0.0 MB)" in reason and "staging bound" not in reason and "floor" not in reason
+        and "shared GPU memory" not in reason)
+    got["... and the verdict says which figure it judged"] = last["figure"] == "evicted"
+
+    g = make_guard(0.0)
+    a = g.judge(reading(2.0, 1, 5.0), 6.0)
+    b = g.judge(reading(0.0, 2, 10.0), 11.0)
+    c = g.judge(reading(2.0, 3, 15.0), 16.0)
+    got["a query reading 0.0 between two over queries starts the count again"] = a["state"] == "over" and b["state"] == "clean" and c["state"] == "over" and c["streak"] == 1 and not c["breach"]
+
+    g = make_guard(0.0)
+    held = reading(2.0, 1, 5.0)
+    seen = [g.judge(held, 6.0 + i) for i in range(4)]
+    got["one query seen on four ticks is one sample, not four"] = all(v["streak"] == 1 and not v["breach"] for v in seen)
+
+    g = make_guard(0.0)
+    v1 = g.judge(reading(2.0, 1, 10.0), 10.5)
+    v2 = g.judge(reading(2.0, 1, 10.0), 10.5 + MAX_AGE_S + 5.0)
+    got["a reading older than the age bound is `unmeasured`: neither clean nor over, and it cancels nothing"] = (
+        v1["state"] == "over" and v2["state"] == "unmeasured" and v2["excess_mb"] is None and not v2["breach"])
+
+    g = make_guard(0.0)
+    unreadable = [g.judge(reading(figure, 1, 5.0), 6.0)["state"] for figure in (None, float("nan"), float("inf"), True, "2")]
+    got["an evicted figure that is not a finite number (the kernel printed no such line) is `unmeasured`, never clean"] = unreadable == ["unmeasured"] * 5
+
+    g = make_guard(0.0)
+    g.judge(reading(2.0, 1, 5.0, pid=7), 6.0)
+    d = g.judge(reading(2.0, 2, 10.0, pid=8), 11.0)
+    got["a restarted core (another pid) starts the count again"] = d["state"] == "over" and d["streak"] == 1 and not d["breach"]
+
+    leftover = replay(make_guard, [(99.0, 2.0), (105.0, 2.0)], 7, ticks=12, armed_at=100.0)
+    got["a reading taken before the job began (the earlier job's last, still young) is never counted"] = (
+        leftover[0][1]["state"] == "awaiting" and not any(v["breach"] for _, v in leftover) and first(leftover, lambda v: v["state"] == "over") is not None)
+
+    nothing = replay(make_guard, [], 7, ticks=14)
+    got["no reading at all: awaiting for the age bound, then unmeasured, never a cancel"] = (
+        all(v["state"] == "awaiting" for now, v in nothing if now <= MAX_AGE_S) and all(v["state"] == "unmeasured" for now, v in nothing if now > MAX_AGE_S)
+        and not any(v["breach"] for _, v in nothing))
+    return got
+
+
 class BlindGuard(acct.CoreGuard):
     """MUTANT: the core's figure is ignored, the guard reads clean whatever it is told (the worker-only guard of before Z-298)."""
 
@@ -310,6 +386,27 @@ def layer_guard() -> None:
         red = [label for label, ok in guard_ruler(make).items() if not ok]
         check(f"mutant, {name}: the ruler goes RED", bool(red), f"first failing: {red[0]}" if red else "every property still held")
 
+    print("   (the evicted-VRAM guard of a Linux AMD host: the figure is amdgpu's, the bar 0.0 with no bound and no floor)")
+    for name, ok in evicted_guard_ruler(lambda t: acct.CoreGuard(t, figure="evicted")).items():
+        check("evicted: " + name, ok)
+    evicted_mutants = {
+        "the evicted figure judged by the shared rule (80 MB bound, 256 MB floor)": lambda t: acct.CoreGuard(t, figure="shared"),
+        "one sample cancelling": lambda t: acct.CoreGuard(t, samples=1, figure="evicted"),
+        "the age bound ignored": lambda t: acct.CoreGuard(t, max_age_s=1.0e12, figure="evicted"),
+        "the core's figure ignored": lambda t: BlindGuard(t, figure="evicted"),
+        "ticks counted, not queries": lambda t: TickCountingGuard(t, figure="evicted"),
+        "the pid ignored": lambda t: SamePidGuard(t, figure="evicted"),
+        "readings before the job began counted": lambda t: acct.CoreGuard(-1.0e9, figure="evicted"),
+    }
+    for name, make in evicted_mutants.items():
+        red = [label for label, ok in evicted_guard_ruler(make).items() if not ok]
+        check(f"mutant, evicted guard, {name}: the ruler goes RED", bool(red), f"first failing: {red[0]}" if red else "every property still held")
+    softened = acct.CoreGuard(0.0, bound_mb=80.0, floor_mb=256.0, figure="evicted")
+    check("an evicted guard has no bound and no floor, whatever it is handed (they would hide up to 336 MiB of evicted VRAM)",
+          (softened.bound_mb, softened.floor_mb) == (0.0, 0.0) and (acct.CoreGuard(0.0, figure="evicted").bound_mb, acct.CoreGuard(0.0, figure="evicted").floor_mb) == (0.0, 0.0))
+    check("a guard's figure is `shared` unless it is asked for `evicted`, and any other word is refused",
+          acct.CoreGuard(0.0).figure == "shared" and acct.CoreGuard(0.0, figure="evicted").figure == "evicted" and attempt(acct.CoreGuard, 0.0, None, None, None, None, "gtt")[0] is None)
+
 
 # ---- layer B: the 80 MB bound and the judges' copies --------------------------------------------------------------------------------------------------------
 def judged_formula(src: str, name: str, consts: dict):
@@ -358,9 +455,12 @@ def layer_bound() -> None:
 
 
 # ---- layer C: the worker's own monitor, relay and probe loop ------------------------------------------------------------------------------------------------
-def install_pacing_stub():
-    """A stand-in for app.engine.rocm_pacing (the real one imports torch). The worker imports it inside its methods, so the module table is all it reads."""
+def install_pacing_stub(evicted=False):
+    """A stand-in for app.engine.rocm_pacing (the real one imports torch). The worker imports it inside its methods, so the module table is all it reads.
+    `evicted` makes it a Linux AMD host: the spill it judges is the evicted VRAM (`spill_is_evicted_vram`), and the words of a cancel say so (`spill_figure`)."""
     stub = types.ModuleType("app.engine.rocm_pacing")
+    stub.spill_is_evicted_vram = lambda: evicted
+    stub.spill_figure = lambda: "evicted VRAM" if evicted else "shared GPU memory"
     stub.last_process_dedicated_mb = 500.0
     stub.last_process_shared_mb = 0.0
     stub.last_system_shared_mb = 0.0
@@ -405,10 +505,11 @@ class CountedStop:
         return self.is_set()
 
 
-def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0):
+def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0, evicted=False):
     """The worker's real _relay_emit and _vram_monitor for `ticks` scripted whole seconds. `rows` is a core timeline (see reading_at) and `mode` the route the
-    job was given; `shared` is the worker's own shared-spill figure and `used` the card's dedicated figure (the device-wide view, the core's footprint in it)."""
-    stub = install_pacing_stub()
+    job was given; `shared` is the worker's own shared-spill figure and `used` the card's dedicated figure (the device-wide view, the core's footprint in it).
+    `evicted` runs it as a Linux AMD host, whose rows and `shared` are evicted-VRAM figures."""
+    stub = install_pacing_stub(evicted)
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
     job = "job-probe"
     state = {"now": armed_at, "tick": -1}
@@ -460,7 +561,7 @@ def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=
         w._vram_monitor(job)
     finally:
         worker_mod.time, worker_mod.threading = saved
-    return {"events": events, "flag": flag, "stub": stub, "armed": armed, "started": started}
+    return {"events": events, "flag": flag, "stub": stub, "armed": armed, "started": started, "figure": getattr(w._core_guard, "figure", None)}
 
 
 def violations_of(run):
@@ -561,7 +662,8 @@ def worker_ruler() -> dict:
         bool(both_hits) and both_hits[0][0] == 0
         and all(e.get("process") == "worker" and str(e.get("reason", "")).startswith("shared GPU memory spill") for _t, e in both_hits))
 
-    def armed_by(event, active="job-1"):
+    def armed_by(event, active="job-1", evicted=False):
+        install_pacing_stub(evicted)
         w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
         w.emit = lambda e: None
         w.active_job = active
@@ -584,6 +686,34 @@ def worker_ruler() -> dict:
 
     got["the probe thread queries the core's counters while its job is armed, and not otherwise"] = probe_loop_calls(True) == 3 and probe_loop_calls(False) == 0
     got["... and a query that raises does not end it (the reading just ages)"] = probe_loop_calls(True, raises=True) == 3
+
+    # a Linux AMD host: the figures are amdgpu's evicted VRAM, judged against 0.0 with no staging bound and no floor
+    amd = run_monitor("hybrid", EVICTED_SPILL, EVICTED_PID, ticks=40, evicted=True)
+    amd_hits = violations_of(amd)
+    amd_top = amd_hits[0] if amd_hits else None
+    got["a Linux AMD host: a hybrid job whose core has 0.5 MiB evicted on two queries is cancelled (the guard is armed for the evicted figure)"] = (
+        amd["armed"] and amd["figure"] == "evicted" and amd_top is not None and amd["flag"].is_set())
+    got["... on the tick that sees the second query (the 27.5 s row, seen at 28 s)"] = amd_top is not None and amd_top[0] == 27
+    got["... the vram_violation names the core, carries the figure under its own name and not as a shared one, and the words say evicted VRAM"] = (
+        amd_top is not None and amd_top[1].get("process") == "core" and amd_top[1].get("core_pid") == EVICTED_PID and amd_top[1].get("core_evicted_vram_mb") == 0.5
+        and "core_shared_mb" not in amd_top[1] and abs(amd_top[1].get("core_judged_excess_mb", -1.0) - 0.5) < 0.051
+        and str(amd_top[1].get("reason", "")).startswith("native core (pid 4242) evicted VRAM: 0.5 MB (limit 0.0 MB)"))
+    amd_quiet = run_monitor("hybrid", EVICTED_CLEAN, EVICTED_PID, ticks=40, evicted=True)
+    quiet_states = {e.get("core_guard") for e in vrams_of(amd_quiet)}
+    got["a Linux AMD host: a core that reads 0.0 evicted on every query is not cancelled, and it is read (clean), never skipped"] = (
+        not violations_of(amd_quiet) and not amd_quiet["flag"].is_set() and quiet_states <= {"awaiting", "clean"} and "clean" in quiet_states)
+    amd_300 = run_monitor("hybrid", [(5.0, 300.0), (10.0, 300.0), (15.0, 300.0), (20.0, 300.0)], 7, ticks=24, evicted=True)
+    got["a Linux AMD host: 300 MiB evicted is cancelled (as a shared figure it sits inside the 336 MB the shared rule allows, and is not)"] = (
+        bool(violations_of(amd_300)) and amd_300["flag"].is_set() and not violations_of(flat) and not flat["flag"].is_set())
+    amd_own = run_monitor("legacy", [], 1, ticks=3, shared=120.0, evicted=True)
+    amd_own_hits = violations_of(amd_own)
+    got["a Linux AMD host: the worker's own evicted VRAM cancels with its own words, and is the worker's"] = (
+        bool(amd_own_hits) and amd_own_hits[0][1].get("reason") == "evicted VRAM spill: 120.0 MB (limit 0.0 MB)" and amd_own_hits[0][1].get("process") == "worker"
+        and "core_pid" not in amd_own_hits[0][1])
+    got["the guard is armed for the evicted figure on a Linux AMD host and for the shared one on any other"] = (
+        armed_by(route("hybrid"), evicted=True)._core_guard.figure == "evicted" and armed_by(route("native"), evicted=True)._core_guard.figure == "evicted"
+        and armed_by(route("hybrid"))._core_guard.figure == "shared" and hybrid["figure"] == "shared")
+    install_pacing_stub()
     return got
 
 
@@ -597,8 +727,14 @@ def worker_mutations():
             self.emit(event)
         return relay
 
+    def arm_for_shared_rule(self, job_id):
+        if job_id and job_id == self.active_job and self._core_job != job_id:
+            self._core_guard = acct.CoreGuard(worker_mod.time.monotonic())          # the shared rule's bound and floor, on every host
+            self._core_job = job_id
+
     return [
         ("the core's figure ignored (the guard is never armed)", lambda: patched(cls, "_arm_core_guard", lambda self, job_id: None)),
+        ("the guard armed for the shared rule on a Linux AMD host too", lambda: patched(cls, "_arm_core_guard", arm_for_shared_rule)),
         ("every route armed, the legacy one too", lambda: patched(cls, "_relay_emit", relay_arming_every_route)),
         ("one sample cancelling", lambda: patched(config, "VRAM_CORE_SAMPLES_TO_CANCEL", 1)),
         ("the 256 MB floor dropped", lambda: patched(config, "VRAM_SHARED_FLOOR_MB", 0.0)),
@@ -668,6 +804,10 @@ def layer_wiring() -> None:
 
     check("the query count and time stamp are written when a query succeeded and never when it failed",
           len(tries) == 1 and bumps(tries[0].body) and not bumps(tries[0].handlers))
+    amd_query = function_named(pacing_tree, "_amd_linux_core_memory")
+    amd_tries = [n for n in ast.walk(amd_query) if isinstance(n, ast.Try)] if amd_query is not None else []
+    check("a Linux AMD host's core query is stamped the same way: on success only, never in the failure handler (probe_amd_fdinfo.py runs it against fake /proc trees)",
+          len(amd_tries) == 1 and bumps(amd_tries[0].body) and not bumps(amd_tries[0].handlers))
     stamp = function_named(pacing_tree, "core_vram_stamp")
     defaults = [d.value if isinstance(d, ast.Constant) else None for d in stamp.args.defaults] if stamp is not None else []
     check("core_vram_stamp still queries by default (every caller outside an armed job is unchanged)",

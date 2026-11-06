@@ -99,6 +99,28 @@ check("the vram event carries the pinned figures and the allowance used",
       all(key in worker for key in ("vram_pinned_registered_mb", "vram_pinned_allocator_mb", "vram_shared_allowance_mb")))
 main_py = (BACKEND / "app" / "main.py").read_text(encoding="utf-8")
 check("health reports the accounting mode and the floor", "vram_shared_accounting" in main_py and "vram_shared_floor_mb" in main_py)
+# The Linux AMD rule (docs/AMD_LINUX_CELL.md section 4): the spill there is the evicted VRAM, with no allowance and no floor, and health says so. Every other host's report is
+# the old expression, word for word.
+import ast  # noqa: E402
+import types  # noqa: E402
+rule_node = next((n for n in ast.parse(main_py).body if isinstance(n, ast.FunctionDef) and n.name == "_evicted_vram_rule"), None)
+
+
+def evicted_rule(platform, hip):
+    scope = {"sys": types.SimpleNamespace(platform=platform)}
+    exec(compile(ast.Module(body=[rule_node], type_ignores=[]), "<_evicted_vram_rule>", "exec"), scope)
+    return scope["_evicted_vram_rule"]({"hip": hip})
+
+
+check("health: the evicted-VRAM rule is a Linux host whose worker reports a HIP torch, and nothing else (Windows with HIP, Linux with CUDA stay on the shared accounting)",
+      rule_node is not None and evicted_rule("linux", "7.2.4") is True and evicted_rule("linux", None) is False and evicted_rule("win32", "6.2.0") is False
+      and evicted_rule("win32", None) is False)
+check("health reports that rule where it applies (accounting `evicted`, no floor, no allowance) and the old expression, word for word, everywhere else",
+      '"vram_shared_accounting": ("evicted" if _evicted_vram_rule(worker_info)' in main_py
+      and 'else "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned"' in main_py
+      and '"vram_shared_floor_mb": 0.0 if _evicted_vram_rule(worker_info) else config.VRAM_SHARED_FLOOR_MB' in main_py
+      and "else config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB" in main_py)
+check("the gateway side stays torch-free: the rule is read from what the worker reported, not from torch", "import torch" not in main_py.split("def _evicted_vram_rule")[1].split("@app.get")[0])
 check("shared_accounting does not import torch", not re.search(r"^\s*(import|from)\s+torch", (BACKEND / "app" / "engine" / "shared_accounting.py").read_text(encoding="utf-8"), re.M))
 
 

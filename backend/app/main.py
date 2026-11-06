@@ -1111,6 +1111,13 @@ def api_limits(model_id: str, width: int, height: int):
             "tiling": {"enabled": False, "max_frames_tiled": None},
             "snapped": snapped}
 
+def _evicted_vram_rule(worker_info: dict) -> bool:
+    """True when the worker runs on a Linux AMD card (a ROCm build of torch, on Linux): the spill rule there is the evicted VRAM, judged with no allowance and
+    no floor (docs/AMD_LINUX_CELL.md section 4), not the shared-memory accounting of the other hosts. Read from what the worker reported; the gateway never
+    imports torch."""
+    return sys.platform.startswith("linux") and bool(worker_info.get("hip"))
+
+
 @app.get("/api/v1/system/health")
 async def system_health():
     """Machine and engine state for the Studio and for agents reading receipts.
@@ -1184,9 +1191,13 @@ async def system_health():
                    "vram_cap_source": "card" if worker_info.get("vram_cap_mb") else (
                        "pinned" if config.VRAM_CAP_OVERRIDDEN else "default"),
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
-                   "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
-                   "vram_shared_accounting": "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned",
-                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,   # the fixed fallback / override figure
+                   # a Linux AMD host judges the evicted VRAM against 0.0 with no floor and no allowance (docs/AMD_LINUX_CELL.md section 4),
+                   # and says so here instead of reporting the figures of an accounting that does not apply to it
+                   "vram_shared_floor_mb": 0.0 if _evicted_vram_rule(worker_info) else config.VRAM_SHARED_FLOOR_MB,
+                   "vram_shared_accounting": ("evicted" if _evicted_vram_rule(worker_info)
+                                              else "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned"),
+                   "vram_shared_allowance_mb": (0.0 if _evicted_vram_rule(worker_info)
+                                                else config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB),   # the fixed fallback / override figure
                    "memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE),
                    "memory_profiles": list(config.MEMORY_PROFILES),
                    "attention": applied.get("attention", config.attention_mode()),

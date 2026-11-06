@@ -19,7 +19,7 @@ figure comes from a reading of documents or of a driver's source and not from th
 | Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
 Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, §4, which the session's judge
-holds at 0.0 and which the gateway's own guard does not act on yet); adapters (the route entry declares none, and `ltx25_joint_adapter_hip_test` has 7 red checks on
+holds at 0.0 and which the gateway's own guard now judges live; the rung is the owner's to ratify, as it is on the NVIDIA cell); adapters (the route entry declares none, and `ltx25_joint_adapter_hip_test` has 7 red checks on
 this card whose cause is not analysed, §3); a first or last picture; the fused flash attention for LTX (`ZETHUS_LTX_ATTENTION=flash` asks for it; it rounds
 differently from the dense form and would be a plan of its own); W8A8; clips above 19,136 stage-2 tokens or at another size than 832x512; the other families
 (`ltx25_uncensored`, the two H3 families); ROCm 6.3.3 (never run with this plugin); any other RDNA4 part (9070, 9060) or any other AMD card; any speed claim
@@ -89,8 +89,9 @@ of statistics per open DRM file into `/proc/<pid>/fdinfo/<fd>` (`Documentation/g
 `backend/app/engine/amd_fdinfo.py` reads them (standard library only; it reads the descriptor symlink and the fdinfo file and never opens a device node):
 per process, the resident VRAM, the GTT, the evicted VRAM, over the distinct clients `(drm-pdev, drm-client-id)`; who has a card open; and which
 `zethus-core` is this card's. `rocm_pacing` uses it on a ROCm Linux host for the dedicated figure of the worker and of the core, and `worker.emit` stamps
-the raw readings on every event (`vram_gtt_process_mb`, `vram_evicted_process_mb`, `vram_counter_source: "amdgpu_fdinfo"`, `vram_spill_judged: false`).
-`python tools/ops/probe_amd_fdinfo.py [--self-test]` checks it (71 checks over text fixtures and fake `/proc` trees; nine mutants, all killed).
+the raw readings on every event (`vram_gtt_process_mb`, `vram_evicted_process_mb`, `vram_counter_source: "amdgpu_fdinfo"`, `vram_spill_figure: "amd-evicted-vram"`, and
+`vram_spill_judged`, true when the kernel printed the evicted line and false when it did not).
+`python tools/ops/probe_amd_fdinfo.py [--self-test]` checks it (90 checks over text fixtures and fake `/proc` trees; fifteen mutants, all killed).
 The fixtures were written from the documented format, not captured; on the first day the real kernel's lines parsed as they stand (§3). What these
 figures are, and what is judged on them, is §4.
 
@@ -180,12 +181,18 @@ holds and a floor. Linux has no such cliff to fall off, but an allocation can st
 The meaning of each line is the driver's, as I read its source and the kernel's documentation; the card checks it: an allocation of a known size must move
 resident VRAM by that size, a pinned host buffer must move GTT and not VRAM, and the evicted figure must stay 0 until VRAM is full.
 
-**What is judged today** is the first of the two rules below, by the session's judge and nowhere else. The lane proceeded on the recommended rule (it was posted for the
-owner's decision; no reply yet), and `linux_cell_check.py` holds, per job, that the core process's `amd-evicted-vram` read 0.0 (at least three samples, the counter
-reported) and that no other process of the session had any evicted. On the card: 0.0 in all six jobs of the session of §1, the core's GTT 8.1 MiB at most (the plugin's one
-pinned host allocation), the core's resident VRAM 7,967 to 11,617 MiB. **What is not wired:** the gateway's own guard still reads the shared figures `rocm_pacing` returns as
-0.0 by construction, the core guard reads `unmeasured`, and every event says `vram_spill_judged: false`; a job that did spill would be caught by the judge in a session,
-and not cancelled by the gateway at run time (§5).
+**What is judged** is the first of the two rules below, in two places. The lane proceeded on the recommended rule (it was posted for the owner's decision; no reply
+yet). The session's judge holds, per job, that the core process's `amd-evicted-vram` read 0.0 (at least three samples, the counter reported) and that no other process of
+the session had any evicted; on the card: 0.0 in all six jobs of the session of §1, the core's GTT 8.1 MiB at most (the plugin's one pinned host allocation), the core's
+resident VRAM 7,967 to 11,617 MiB. The gateway's own guard, the code that cancels a job, judges the same figure while the job runs: `rocm_pacing.vram_probe` returns the worker
+process's evicted VRAM as its spill, with no allowance, no floor and no pinned-memory term (pinned host memory asks for system memory and is never "preferred VRAM"), and
+`_vram_monitor` cancels on a single reading above `config.VRAM_SHARED_LIMIT_MB` (0.0); the core's evicted figure is read once a second and feeds the same `CoreGuard` as
+before (figure `evicted`, bound and floor 0.0), which cancels on two successive counter queries over and never counts a reading taken before the job; the encode child
+judges its own spill by the same figure with its two-reading streak; `/api/v1/system/health` says `vram_shared_accounting: "evicted"` with a floor and an allowance of 0.0.
+A kernel that prints no evicted line gives no reading, which is not a zero: the events say `vram_spill_judged: false` and the core guard says `unmeasured`. The judge now
+reads the guard's own words from the session record (the worker's one-second events: the figure it named, that every event had a reading, the verdict of the guard on the core:
+awaiting, then clean, never over, breach or unmeasured) and fails a session whose guard was not live. `probe_core_guard.py`, `probe_amd_fdinfo.py`, `probe_encode_child.py` and
+`probe_shared_accounting.py` hold the code, each with mutants that must be killed; the live proof is the first judged session whose record carries the guard's verdicts (§1).
 
 - **Evicted VRAM is the spill** (the rule in force): the process's `amd-evicted-vram` must read 0. It needs no allowance and no floor, because pinned host
   memory is not "preferred VRAM"; it is 0 while the card has room and above 0 when a buffer was pushed out, which is the thing rule 4 exists to catch.
@@ -193,12 +200,14 @@ and not cancelled by the gateway at run time (§5).
 - **GTT with the Windows formula** (not chosen): judge `drm-resident-gtt` less the pinned memory held less 256 MiB, and the core by its 80 MB staging bound and the same
   floor. Same code as Windows; the runtime's own GTT (8.1 MiB for the core) would sit inside the floor.
 
-`memory_verified` stays unclaimed until the owner ratifies a rule and the guard acts on it. The raw readings ride on every event.
+`memory_verified` stays unclaimed until the owner ratifies the rule: the guard now acts on it, and ratifying is a decision about the rung, as it is on the NVIDIA cell. The raw
+readings ride on every event.
 
 ## 5. Open decisions and known gaps
 
-- **The gateway's guard for evicted VRAM** (§4): rule 4 says the guard cancels a job that spills; on this cell only the judge reads the figure. The change is in
-  `rocm_pacing` and the worker's core guard (the core is a separate process, so its pid and the fdinfo reading have to reach the guard); the gateway stays torch-free.
+- **`memory_verified` on this cell** (§4): the guard judges evicted VRAM live, the judge reads its verdicts, and the figure has read 0.0 on every sample of every judged session;
+  what remains is the owner's decision to name the rule (say "evicted", or "gtt" to have the Windows formula used instead) and to ratify the rung. The change is in
+  `rocm_pacing`, the worker's core guard, the encode child and the gateway's health; the gateway stays torch-free.
 - **Which ROCm.** The proof ran on 7.2.4, the default of this lane; the 6.3.3 system stack names gfx1201 and carries its BLAS kernels, and has not been tried with this
   plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
 - **The two red device tests** (§3) and the 17 that need the checkpoint directory.
@@ -228,7 +237,7 @@ ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> 
 
 Without `--use-repo-tables` the session grants itself the route entry and the two claims (session-local, named in its record), which is how the first receipt was made; with it
 the gateway and the core read what the repository carries. The judge runs at the end and writes `outputs/receipts/<stamp>_amdtp1_linux_cell_check_<verdict>.json`;
-`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (183 faults, 0 not caught, 27 of them the AMD profile's). The worker's
+`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (204 faults, 0 not caught, 48 of them the AMD profile's). The worker's
 environment is a ROCm torch wheel (`torch 2.14.1+rocm7.2`, `transformers 4.56.2`, `fastapi`, `uvicorn`, `websockets`, `httpx`, `psutil`); the core is started with
 `ROCM_PATH`/`HIP_PATH` pointing at the SDK the build was configured with, the card chosen by `ROCR_VISIBLE_DEVICES`, NVIDIA hidden, and the session's host memory capped
 by a systemd scope.

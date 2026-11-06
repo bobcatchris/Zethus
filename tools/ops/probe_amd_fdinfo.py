@@ -17,23 +17,25 @@ Four layers, and each ruler must go RED on the mutants named for it (a ruler tha
                   chosen by pdev, non-DRM descriptors and descriptors that vanish skipped, a process that is gone or not ours raising, who holds the
                   card (and how many processes could not be read), and which process is the core (the one on the card, not guessed between two)
   C  the wiring  rocm_pacing's Linux AMD branch run against that tree with a stand-in for torch: the dedicated figure, the raw GTT and evicted readings,
-                  the shared figures that stay 0.0, the one-second reuse, a failed query that keeps the last reading, the core's figures and the guard
-                  left unmeasured, and the NVIDIA host unchanged
-  D  the stamp   the worker's emit() carries the raw readings and `vram_spill_judged` False on an AMD host, and nothing new elsewhere; the module is
-                  stdlib only (the gateway may import it)
+                  the WDDM-style shared figures that stay 0.0, the one-second reuse, a failed query that keeps the last reading, the spill the guard judges
+                  (this process's evicted VRAM, no allowance, no floor, no pinned figure asked for), the core's evicted figure stamped for the guard on every
+                  query that read it and on none that did not, and the NVIDIA host unchanged
+  D  the stamp   the worker's emit() carries the raw readings, the figure that is the spill and `vram_spill_judged` (True exactly when the kernel printed the
+                  evicted line) on an AMD host, and nothing new elsewhere; the module is stdlib only (the gateway may import it)
 
 Any Python 3.10+ will do. Exit 1 on any failure; --self-test also runs every mutant and exits 1 if one reads green."""
 from __future__ import annotations
 
 import ast
 import importlib
+import io
 import os
 import queue
 import shutil
 import sys
 import tempfile
 import types
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -236,7 +238,7 @@ def import_pacing(hip="7.2.0"):
     """app.engine.rocm_pacing imports torch at the top; a stand-in for it is all the Linux AMD branch reads (torch.version.hip)."""
     fake = types.ModuleType("torch")
     fake.version = types.SimpleNamespace(hip=hip)
-    fake.cuda = types.SimpleNamespace()
+    fake.cuda = types.SimpleNamespace(mem_get_info=lambda: (10 * 1024 ** 3, 16 * 1024 ** 3))        # (free, total): vram_probe reads the card's own figures
     sys.modules["torch"] = fake
     sys.modules.pop("app.engine.rocm_pacing", None)
     module = importlib.import_module("app.engine.rocm_pacing")
@@ -276,9 +278,15 @@ def layer_c(fd, rec, scratch):
     c("an AMD Linux host: the dedicated figure is the process's resident VRAM", near(dedicated, 6144.0) and rp.dedicated_sampled and rp.amd_sampled, f"{dedicated}")
     c("the shared figures it returns stay 0.0, so the spill the guard judges is 0.0 by construction", shared == 0.0 and system == 0.0 and rp.last_process_shared_mb == 0.0)
     c("the raw GTT and evicted-VRAM readings are kept beside it", near(rp.last_process_gtt_mb, 100.0) and rp.last_process_evicted_vram_mb == 0.0)
-    c("the stamp carries the raw readings, the source, and that the spill is not judged", rp.amd_vram_stamp() == {
-        "vram_gtt_process_mb": 100.0, "vram_evicted_process_mb": 0.0, "vram_counter_source": "amdgpu_fdinfo", "vram_spill_judged": False}, repr(rp.amd_vram_stamp()))
-    c("vram_probe's route to the counter gives the same figure (_shared_gpu_memory_mb refreshes it and returns the 0.0 raw spill)", rp._shared_gpu_memory_mb() == 0.0)
+    c("the stamp carries the raw readings, the source, which figure is the spill, and that it is judged (the kernel printed the evicted line)", rp.amd_vram_stamp() == {
+        "vram_gtt_process_mb": 100.0, "vram_evicted_process_mb": 0.0, "vram_counter_source": "amdgpu_fdinfo", "vram_spill_figure": "amd-evicted-vram",
+        "vram_spill_judged": True}, repr(rp.amd_vram_stamp()))
+    c("the raw shared figure (`_shared_gpu_memory_mb`) stays 0.0 on this host: there is no WDDM counter, and the spill is a figure of its own", rp._shared_gpu_memory_mb() == 0.0)
+    c("this host judges the evicted VRAM: spill_is_evicted_vram() and the words of a cancel say so", rp.spill_is_evicted_vram() is True and rp.spill_figure() == "evicted VRAM")
+    with mock.patch.object(rp, "pinned_held_mb", side_effect=AssertionError("the pinned figure was asked for")):
+        quiet_probe = attempt(rp.vram_probe)
+    c("vram_probe on this host: the card's own used and total, a spill of 0.0 from 0.0 evicted, no allowance, and no pinned figure asked for (pinned host memory is never in it)",
+      quiet_probe[1] is None and near(quiet_probe[0][0], 6144.0) and near(quiet_probe[0][1], 16384.0) and quiet_probe[0][2] == 0.0 and rp.last_shared_allowance_mb == 0.0, repr(quiet_probe))
 
     (base / "fdinfo" / "3").write_text(fdinfo(client=40, vram_kib=9 * 1024 * 1024, gtt_kib=100 * 1024, evicted_kib=300 * 1024))
     (base / "fdinfo" / "4").write_text(fdinfo(client=40, vram_kib=9 * 1024 * 1024, gtt_kib=100 * 1024, evicted_kib=300 * 1024))
@@ -286,8 +294,14 @@ def layer_c(fd, rec, scratch):
     c("a reading younger than a second is reused: the changed file is not read yet", near(dedicated, 6144.0), f"{dedicated}")
     rp._linux_probe_at = 0.0
     dedicated, shared, _ = rp._gpu_memory_counters()
-    c("after the second the new reading is taken: 9 GiB resident, 300 MiB evicted, the judged shared figure still 0.0", near(dedicated, 9216.0) and near(rp.last_process_evicted_vram_mb, 300.0)
+    c("after the second the new reading is taken: 9 GiB resident, 300 MiB evicted, the WDDM-style shared figure still 0.0", near(dedicated, 9216.0) and near(rp.last_process_evicted_vram_mb, 300.0)
       and shared == 0.0, f"{dedicated} / {rp.last_process_evicted_vram_mb}")
+    with mock.patch.object(rp, "pinned_held_mb", side_effect=AssertionError("the pinned figure was asked for")), \
+            mock.patch.object(rp.shared_accounting, "spill_mb", side_effect=AssertionError("the shared accounting was asked for")):
+        spilling_probe = attempt(rp.vram_probe)
+    c("vram_probe: 300 MiB evicted is a spill of 300.0, in full: no 256 MiB floor and no pinned figure is taken off it (the shared accounting is not consulted)",
+      spilling_probe[1] is None and spilling_probe[0][2] == 300.0 and rp.last_shared_allowance_mb == 0.0 and rp.amd_spill_mb() == 300.0, repr(spilling_probe))
+    c("the stamp then reads the same 300 MiB, judged", rp.amd_vram_stamp()["vram_evicted_process_mb"] == 300.0 and rp.amd_vram_stamp()["vram_spill_judged"] is True)
 
     shutil.rmtree(base / "fd")
     rp._linux_probe_at = 0.0
@@ -296,6 +310,7 @@ def layer_c(fd, rec, scratch):
     reset_pacing(rp, proc.root)
     rp._gpu_memory_counters()
     c("a first query that fails leaves dedicated_sampled False: a 0.0 before the first reading is not a reading", rp.dedicated_sampled is False and rp.amd_sampled is False and rp.amd_vram_stamp() == {})
+    c("... and the spill it would judge is 0.0 with no reading behind it, which the stamp does not hide: nothing is claimed before the first query", rp.amd_spill_mb() == 0.0 and rp.amd_vram_stamp() == {})
 
     quiet = FakeProc(scratch / "c_quiet")
     quiet.process(me, "python3", {0: ("/dev/null", "pos:\t0\n")})
@@ -307,6 +322,14 @@ def layer_c(fd, rec, scratch):
     reset_pacing(rp, nomem.root)
     rp._gpu_memory_counters()
     c("a kernel that prints no memory lines is a failed query: not sampled, and the failure is counted", rp.dedicated_sampled is False and rp._shared_probe_failures == 1)
+    noevict = FakeProc(scratch / "c_noevict")
+    noevict.process(me, "python3", {3: (RENDER, fdinfo(client=2, vram_kib=2048 * 1024, evicted=False))})
+    reset_pacing(rp, noevict.root)
+    rp._gpu_memory_counters()
+    stamp_ne = rp.amd_vram_stamp()
+    c("a kernel that prints memory but no evicted line: VRAM is read, the evicted figure is None (never 0), and the stamp says the spill is NOT judged",
+      near(rp.last_process_dedicated_mb, 2048.0) and rp.last_process_evicted_vram_mb is None and stamp_ne.get("vram_evicted_process_mb") is None
+      and stamp_ne.get("vram_spill_judged") is False and rp.amd_spill_mb() == 0.0, repr(stamp_ne))
 
     # the core
     cprocs = FakeProc(scratch / "c_core")
@@ -316,13 +339,54 @@ def layer_c(fd, rec, scratch):
     reset_pacing(rp, cprocs.root)
     c("core_pid on an AMD host finds the one zethus-core on the card", rp.core_pid() == 300, repr(rp.core_pid()))
     rp._core_query_t = 0.0
-    dedicated, shared = rp.core_gpu_memory_mb(0.0)
-    c("the core's dedicated figure is its resident VRAM, and its shared figure 0.0 (not judged)", near(dedicated, 7168.0) and shared == 0.0, f"{dedicated} / {shared}")
+    before_query = rp.time.monotonic()
+    dedicated, judged = rp.core_gpu_memory_mb(0.0)
+    c("the core's dedicated figure is its resident VRAM, and the figure beside it is its evicted VRAM (0.0 here), the one the guard judges", near(dedicated, 7168.0) and judged == 0.0, f"{dedicated} / {judged}")
     c("the core's raw GTT and evicted readings are kept", near(rp.last_core_gtt_mb, 90.0) and rp.last_core_evicted_vram_mb == 0.0 and rp.core_sampled)
-    c("the guard's reading is NOT written: core_reading() is None, so the core guard says unmeasured and never clean", rp.core_reading() is None and rp.core_query_seq == 0 and rp.last_core_taken_at == 0.0)
+    reading = rp.core_reading()
+    c("the guard's reading IS written: a query that read the evicted line is counted, dated after this one began, and names the core's pid",
+      reading is not None and reading["seq"] == 1 and reading["pid"] == 300 and reading["taken_at"] >= before_query and near(reading["dedicated_mb"], 7168.0), repr(reading))
+    c("... and its judged figure is the evicted VRAM (0.0), which is what CoreGuard(figure='evicted') is handed", reading is not None and reading["shared_mb"] == 0.0)
     stamp = rp.core_vram_stamp(0.0, query=False)
     c("the core's event fields: pid, dedicated, null shared, raw GTT and evicted, sampled", stamp == {"core_pid": 300, "core_dedicated_mb": 7168.0, "core_shared_mb": None,
                                                                                                 "core_gtt_mb": 90.0, "core_evicted_vram_mb": 0.0, "core_sampled": True}, repr(stamp))
+    from app.engine import shared_accounting as acct
+    guard = acct.CoreGuard(before_query - 1.0, figure="evicted")
+    verdict_clean = guard.judge(reading, rp.time.monotonic())
+    c("the evicted guard reads that reading as clean, from the real module's own stamp (not as unmeasured, which is what the unwired rule said)", verdict_clean["state"] == "clean" and verdict_clean["excess_mb"] == 0.0, repr(verdict_clean))
+    (cprocs.root / "300" / "fdinfo" / "3").write_text(fdinfo(client=7, vram_kib=7 * 1024 * 1024, gtt_kib=90 * 1024, evicted_kib=640 * 1024))
+    rp._core_query_t = 0.0
+    dedicated, judged = rp.core_gpu_memory_mb(0.0)
+    reading2 = rp.core_reading()
+    c("a second query that finds 640 MiB evicted is a second sample, newer than the first, and its judged figure is 640.0",
+      judged == 640.0 and reading2 is not None and reading2["seq"] == 2 and reading2["taken_at"] >= reading["taken_at"] and reading2["shared_mb"] == 640.0, repr(reading2))
+    verdict_over = guard.judge(reading2, rp.time.monotonic())
+    (cprocs.root / "300" / "fdinfo" / "3").write_text(fdinfo(client=7, vram_kib=7 * 1024 * 1024, gtt_kib=90 * 1024, evicted_kib=640 * 1024))
+    rp._core_query_t = 0.0
+    rp.core_gpu_memory_mb(0.0)
+    verdict_breach = guard.judge(rp.core_reading(), rp.time.monotonic())
+    c("the evicted guard calls the first 640 MiB over and the second a breach, and the reason says evicted VRAM", verdict_over["state"] == "over" and verdict_breach["breach"] is True
+      and "evicted VRAM: 640.0 MB" in (verdict_breach["reason"] or ""), repr((verdict_over["state"], verdict_breach["state"], verdict_breach["reason"])))
+    before_seq = rp.core_query_seq
+    rp._core_query_t = rp.time.monotonic()
+    rp.core_gpu_memory_mb()
+    c("the rate limit holds on this host: a query asked for inside the interval is served from memory and counts nothing", rp.core_query_seq == before_seq, f"{before_seq} / {rp.core_query_seq}")
+    rp._core_query_t = rp.time.monotonic() - 1.5
+    rp.core_gpu_memory_mb()
+    c("... and one older than AMD_CORE_QUERY_INTERVAL_S (1 s) is asked again although the default interval is 3 s: the procfs read costs a millisecond, so the guard asks about every second",
+      rp.core_query_seq == before_seq + 1 and rp.AMD_CORE_QUERY_INTERVAL_S == 1.0, f"{before_seq} -> {rp.core_query_seq}")
+    (cprocs.root / "300" / "fdinfo" / "3").write_text(fdinfo(client=7, vram_kib=7 * 1024 * 1024, gtt_kib=90 * 1024, evicted_kib=0))
+    # a core whose kernel prints no evicted line: nothing is stamped, the guard stays unmeasured
+    nev = FakeProc(scratch / "c_core_noevict")
+    nev.process(me, "python3", {3: (RENDER, fdinfo(client=1, vram_kib=1024))})
+    nev.process(310, "zethus-core", {3: (RENDER, fdinfo(client=7, vram_kib=3 * 1024 * 1024, evicted=False))})
+    reset_pacing(rp, nev.root)
+    rp._core_query_t = 0.0
+    dedicated, judged = rp.core_gpu_memory_mb(0.0)
+    c("a core whose kernel prints no evicted line: VRAM is read, nothing is stamped (core_reading() None, no count, no date), so the guard says unmeasured and never clean",
+      near(dedicated, 3072.0) and rp.core_sampled and rp.last_core_evicted_vram_mb is None and rp.core_reading() is None and rp.core_query_seq == 0 and rp.last_core_taken_at == 0.0,
+      f"{dedicated} / {rp.core_reading()}")
+    reset_pacing(rp, cprocs.root)
     cprocs.process(302, "zethus-core", {3: (RENDER, fdinfo(client=8, vram_kib=1))})
     cprocs.gone(300)
     rp._core_search_at = -rp.CORE_RESCAN_INTERVAL_S
@@ -369,14 +433,49 @@ def layer_d(rec, rp, scratch):
     rp.amd_sampled, rp.last_process_gtt_mb, rp.last_process_evicted_vram_mb = True, 123.4, 7.0
     w.emit({"event": "step", "job_id": "j"})
     e = sent[-1]
-    c("emit(): on an AMD host every event carries the raw GTT and evicted readings, their source, and vram_spill_judged False",
-      e.get("vram_gtt_process_mb") == 123.4 and e.get("vram_evicted_process_mb") == 7.0 and e.get("vram_counter_source") == "amdgpu_fdinfo" and e.get("vram_spill_judged") is False, repr(e))
+    c("emit(): on an AMD host every event carries the raw GTT and evicted readings, their source, which figure is the spill, and vram_spill_judged True (the evicted line was read)",
+      e.get("vram_gtt_process_mb") == 123.4 and e.get("vram_evicted_process_mb") == 7.0 and e.get("vram_counter_source") == "amdgpu_fdinfo"
+      and e.get("vram_spill_figure") == "amd-evicted-vram" and e.get("vram_spill_judged") is True, repr(e))
+    rp.last_process_evicted_vram_mb = None
+    w.emit({"event": "step", "job_id": "j"})
+    e = sent[-1]
+    c("emit(): from a kernel that prints no evicted line the event says so: the evicted figure null and vram_spill_judged False (a 0.0 spill there is not a measurement)",
+      e.get("vram_evicted_process_mb") is None and e.get("vram_spill_judged") is False, repr(e))
+    rp.last_process_evicted_vram_mb = 7.0
     w.emit({"event": "vram", "job_id": "j", "vram_gtt_process_mb": 1.0})
     c("emit(): a field the event already has is not overwritten", sent[-1]["vram_gtt_process_mb"] == 1.0)
     rp.amd_sampled = False
     w.emit({"event": "step", "job_id": "j"})
     e = sent[-1]
-    c("emit(): before the first reading, and on any other host, the event keeps its shape (no AMD field)", not any(k in e for k in ("vram_gtt_process_mb", "vram_evicted_process_mb", "vram_counter_source", "vram_spill_judged")), repr(sorted(e)))
+    c("emit(): before the first reading, and on any other host, the event keeps its shape (no AMD field)", not any(k in e for k in ("vram_gtt_process_mb", "vram_evicted_process_mb", "vram_counter_source", "vram_spill_figure", "vram_spill_judged")), repr(sorted(e)))
+    # the encode child's sampler (the worker route's cold text encode and the picture encodes run in a child that judges its own spill)
+    ec = importlib.import_module("app.engine.encode_child")
+    with mock.patch.object(rp, "_gpu_memory_counters", lambda: None):
+        rp.last_process_evicted_vram_mb, rp.last_process_dedicated_mb = 0.0, 2048.0
+        quiet_read = attempt(ec._SpillSampler(interval=0.01)._read)
+        rp.last_process_evicted_vram_mb = 48.0
+        spill_read = attempt(ec._SpillSampler(interval=0.01)._read)
+        rp.last_process_evicted_vram_mb = None
+        none_read = attempt(ec._SpillSampler(interval=0.01)._read)
+    c("the encode child's sampler on this host: 0.0 evicted is a judged spill of 0.0 with no floor, and the reading names the evicted VRAM as its bar",
+      quiet_read[1] is None and quiet_read[0] is not None and quiet_read[0]["judged_mb"] == 0.0 and quiet_read[0]["floor_mb"] == 0.0 and quiet_read[0].get("bar") == "evicted VRAM", repr(quiet_read))
+    c("... 48 MiB evicted is a judged spill of 48.0 in full: no 256 MiB floor and no pinned figure comes off it",
+      spill_read[1] is None and spill_read[0] is not None and spill_read[0]["judged_mb"] == 48.0 and spill_read[0]["raw_mb"] == 48.0 and spill_read[0]["floor_mb"] == 0.0, repr(spill_read))
+    c("... a kernel that prints no evicted line gives no reading (None): a reading that was not made is not a sample, and not a clean one", none_read == (None, None), repr(none_read))
+    sampler = ec._SpillSampler(interval=0.01)
+    said = io.StringIO()
+    with redirect_stderr(said):
+        first_over = sampler.observe(spill_read[0], 0.0)
+        second_over = sampler.observe(spill_read[0], 0.0)
+    c("... two successive readings of 48 MiB end the child, and the sentence names the evicted VRAM bar and not the shared GPU memory one",
+      first_over is False and second_over is True and "breached the evicted VRAM bar: judged spill 48.0 MB then 48.0 MB" in said.getvalue() and "shared GPU memory bar" not in said.getvalue(), said.getvalue()[:200])
+    plain = ec._SpillSampler(interval=0.01)
+    said_plain = io.StringIO()
+    with redirect_stderr(said_plain):
+        plain.observe({"raw_mb": 400.0, "judged_mb": 144.0, "floor_mb": 256.0, "pinned_registered_mb": 0.0, "pinned_allocator_mb": 0.0}, 0.0)
+        plain.observe({"raw_mb": 400.0, "judged_mb": 144.0, "floor_mb": 256.0, "pinned_registered_mb": 0.0, "pinned_allocator_mb": 0.0}, 0.0)
+    c("a reading that names no bar (every other host's) keeps the sentence the other probes pin: 'breached the shared GPU memory bar'", "breached the shared GPU memory bar" in said_plain.getvalue(), said_plain.getvalue()[:160])
+
     tree = ast.parse((BACKEND / "app" / "engine" / "amd_fdinfo.py").read_text(encoding="utf-8"))
     imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     c("amd_fdinfo imports the standard library only (the gateway side may import it; no torch, no ROCm runtime)", imported <= {"__future__", "os", "dataclasses", "typing"}, repr(sorted(imported)))
@@ -434,18 +533,78 @@ def mutant(name):
                 return out[0], rp.last_process_shared_mb, out[2]
             rp._amd_linux_gpu_memory_counters = gtt_judged
         hooks.append(hook)
-    elif name == "the core's query stamps the guard's reading":
+    elif name == "the spill is judged with the Windows accounting (pinned figure and floor)":
+        def hook(rp):
+            def windows_spill():
+                rp._gpu_memory_counters()
+                held = rp.pinned_held_mb()
+                return rp.shared_accounting.spill_mb(rp.last_process_evicted_vram_mb or 0.0, held, held)
+            rp.amd_spill_mb = windows_spill
+        hooks.append(hook)
+    elif name == "the spill is the GTT figure, not the evicted one":
+        def hook(rp):
+            rp.amd_spill_mb = lambda: rp.last_process_gtt_mb
+        hooks.append(hook)
+    elif name == "a kernel with no evicted line reads as judged":
+        def hook(rp):
+            def always_judged():
+                stamp = {"vram_gtt_process_mb": round(rp.last_process_gtt_mb, 1),
+                         "vram_evicted_process_mb": None if rp.last_process_evicted_vram_mb is None else round(rp.last_process_evicted_vram_mb, 1),
+                         "vram_counter_source": "amdgpu_fdinfo", "vram_spill_figure": "amd-evicted-vram", "vram_spill_judged": True}
+                return stamp if rp.amd_sampled else {}
+            rp.amd_vram_stamp = always_judged
+        hooks.append(hook)
+    elif name == "the core's query stamps nothing for the guard":
         def hook(rp):
             real = rp._amd_linux_core_memory
 
-            def stamping(pid):
+            def silent(pid):
+                seq, taken, owner = rp.core_query_seq, rp.last_core_taken_at, rp.last_core_query_pid
                 out = real(pid)
                 with rp._core_lock:
-                    rp.core_query_seq += 1
-                    rp.last_core_taken_at = rp.time.monotonic()
-                    rp.last_core_query_pid = pid
+                    rp.core_query_seq, rp.last_core_taken_at, rp.last_core_query_pid = seq, taken, owner
                 return out
-            rp._amd_linux_core_memory = stamping
+            rp._amd_linux_core_memory = silent
+        hooks.append(hook)
+    elif name == "the core's query stamps the guard when the evicted line was not printed":
+        def hook(rp):
+            real = rp._amd_linux_core_memory
+
+            def always_stamping(pid):
+                out = real(pid)
+                with rp._core_lock:
+                    if rp.last_core_evicted_vram_mb is None:
+                        rp.core_query_seq += 1
+                        rp.last_core_taken_at = rp.time.monotonic()
+                        rp.last_core_query_pid = pid
+                return out
+            rp._amd_linux_core_memory = always_stamping
+        hooks.append(hook)
+    elif name == "the encode child's sampler keeps the shared accounting on this host":
+        def old_read(self):
+            from app import config
+            from app.engine import rocm_pacing, shared_accounting
+            try:
+                rocm_pacing._gpu_memory_counters()
+            except Exception:                                                       # noqa: BLE001
+                return None
+            raw = float(rocm_pacing.last_process_shared_mb)
+            registered, allocator = rocm_pacing.pinned_registered_mb(), rocm_pacing.pinned_allocator_mb()
+            return {"raw_mb": raw, "dedicated_mb": float(rocm_pacing.last_process_dedicated_mb), "pinned_registered_mb": registered, "pinned_allocator_mb": allocator,
+                    "floor_mb": float(config.VRAM_SHARED_FLOOR_MB), "judged_mb": shared_accounting.spill_mb(raw, registered, allocator)}
+        ec = importlib.import_module("app.engine.encode_child")
+        patches.append(mock.patch.object(ec._SpillSampler, "_read", old_read))
+    elif name == "the core's judged figure is its GTT":
+        def hook(rp):
+            real = rp._amd_linux_core_memory
+
+            def gtt_core(pid):
+                out = real(pid)
+                with rp._core_lock:
+                    if rp.last_core_query_pid == pid:
+                        rp.last_core_shared_mb = rp.last_core_gtt_mb
+                return out
+            rp._amd_linux_core_memory = gtt_core
         hooks.append(hook)
     else:
         raise KeyError(name)
@@ -468,7 +627,13 @@ MUTANTS = (
     "a core needs no card",
     "a file with no memory lines counts as a reading",
     "GTT is the judged shared figure",
-    "the core's query stamps the guard's reading",
+    "the spill is judged with the Windows accounting (pinned figure and floor)",
+    "the spill is the GTT figure, not the evicted one",
+    "a kernel with no evicted line reads as judged",
+    "the core's query stamps nothing for the guard",
+    "the core's query stamps the guard when the evicted line was not printed",
+    "the core's judged figure is its GTT",
+    "the encode child's sampler keeps the shared accounting on this host",
 )
 
 
