@@ -157,8 +157,15 @@ host's, not the route's:
   operator sets is never touched. `tools/ops/probe_gfx_override.py` (CPU, no torch): the topology reader on fixtures (CPU nodes, a missing folder, garbled lines), the decision
   for gfx11, gfx12, gfx10, gfx9, none and mixed hosts, the defaults table never edited, child processes on fixture topologies and on this host's own, and 7 wrong
   implementations (always, never, any instead of all, first GPU only, major 11 or above, the minor version, CPU nodes counted) each caught.
-  What it did not cover: the other defaults in that table (`WGP_HIP_FLASH`, `SAGE_ROCM`, `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`, the MIOpen switches) are the RDNA3 box's too and have
-  not been looked at for gfx1201; the picture encode runs the video VAE and needed none of them.
+  The same host test now covers the attention too. `hip_flash.py`, the from-scratch WMMA flash kernel, is written with gfx11's matrix instructions, so on a host that does
+  not qualify `rocm_environment_defaults` also sets `WGP_HIP_FLASH=0` (an operator's value still wins), and `engine_bridge._dense_attention_mode()`, which answered `flash`
+  on every ROCm build, answers `flash` only where `rocm_flash_supported(gcnArchName)` holds (gfx11) and `sdpa` otherwise; a ROCm card that cannot be read starts from `sdpa`.
+  `Worker.describe_gpu`, which tells the page which kernel the platform has, always applied that rule and now asks the same function. The probe's sections H to J (the
+  architecture names with and without the `:sramecc:xnack` suffix, the mode on stand-in torch builds, the worker's rule) and 7 more wrong implementations (supported on every
+  card or none, any `gfx1x` name, name order, the old flash-on-any-ROCm rule, an unreadable card sent to flash, the override dropped but the kernel left on) bring it to 14, each caught.
+  What is still not looked at: `SAGE_ROCM`, `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`, the MIOpen switches and the Triton tunings (`WGP_PAGED_DECODE_TRITON`, `WGP_H3_ROCM_TUNING`)
+  are the RDNA3 box's too and have not been run for gfx1201; no job of the claimed route uses them and the picture encode runs the video VAE and needed none of them. A smoke
+  of the worker route on the card (SDPA with and without AOTriton, one short clip) is the next step for that part, and no claim rests on it.
 
 ## 3. The first day on the card (2026-11-05)
 

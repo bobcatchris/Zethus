@@ -403,7 +403,7 @@ class EngineWorker:
             pass
         # "flash" on ROCm resolves to the from-scratch WMMA kernel; elsewhere the portable path is the
         # one that cannot crash (owner msg-010: a non-RDNA3 card falls back to SDPA)
-        platform = "flash" if (hip and "gfx11" in str(getattr(props, "gcnArchName", ""))) else "sdpa"
+        platform = "flash" if (hip and engine_bridge.rocm_flash_supported(str(getattr(props, "gcnArchName", "")))) else "sdpa"
         config.set_platform_attention(platform)
         cap = config.set_vram_cap_from_total(total_mb)
         return {

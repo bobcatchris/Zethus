@@ -86,7 +86,7 @@ _ROCM_ENV_DEFAULTS = {
     "MIOPEN_DEBUG_GROUP_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
-    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
+    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
@@ -144,11 +144,25 @@ def gfx_override_applies(targets: list[int] | None = None) -> bool:
     return all(target // 10000 == 11 for target in found)
 
 
+def rocm_flash_supported(arch_name: str) -> bool:
+    """Whether the from-scratch WMMA flash-attention kernel (``app/kernels/hip_flash.py``) can run on a GPU of this architecture.
+
+    It is written with gfx11's matrix instructions (RDNA3 and RDNA3.5, gfx1100 to gfx1151); a gfx12 card (RX 9070 XT, gfx1201) has other ones and
+    every other family none of them. ``gcnArchName`` reads like ``gfx1100`` or ``gfx1201:sramecc+:xnack-``. Owner msg-010: a card the kernel does
+    not suit falls back to the portable SDPA. One rule for what the page offers (``Worker.describe_gpu``) and for the attention the engine's shared
+    state starts from (``_dense_attention_mode``)."""
+    return str(arch_name).strip().lower().startswith("gfx11")
+
+
 def rocm_environment_defaults(targets: list[int] | None = None) -> dict[str, str]:
-    """``_ROCM_ENV_DEFAULTS`` for this host: without the gfx override where it would mislabel the GPU (``gfx_override_applies``)."""
+    """``_ROCM_ENV_DEFAULTS`` for this host: without the gfx override where it would mislabel the GPU (``gfx_override_applies``), and with the RDNA3
+    WMMA flash kernel switched off there too (``WGP_HIP_FLASH=0``: its matrix instructions are gfx11's, so on a gfx12 card the legacy route runs the
+    Triton or SDPA attention instead of asking for code that card cannot run). Both follow the one host test, and an operator's value still wins
+    (``set_environment_defaults`` uses ``setdefault``)."""
     defaults = dict(_ROCM_ENV_DEFAULTS)
     if not gfx_override_applies(targets):
         defaults.pop("HSA_OVERRIDE_GFX_VERSION", None)
+        defaults["WGP_HIP_FLASH"] = "0"
     return defaults
 
 
@@ -175,15 +189,20 @@ _modules: dict = {}
 def _dense_attention_mode() -> str:
     """The attention the legacy engine's shared state starts from, and returns to after a job.
 
-    "flash" on a ROCm build, always, as before (there it resolves to the WMMA kernel). On a CUDA build "flash" only where the flash_attn package
-    is installed, else the portable SDPA (owner msg-010: a card with nothing fused falls back to SDPA): an NVIDIA board on a venv without
-    flash_attn used to die in the first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe
-    itself fails the answer stays "flash", the old behaviour.
+    "flash" on a ROCm build whose card the WMMA kernel suits (gfx11: ``rocm_flash_supported``), else the portable SDPA (owner msg-010): a gfx12 card
+    (RX 9070 XT) used to be sent to the RDNA3 kernel, and a ROCm card that cannot be read gets the SDPA, the path that cannot crash. On a CUDA build
+    "flash" only where the flash_attn package is installed, else the portable SDPA: an NVIDIA board on a venv without flash_attn used to die in the
+    first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe itself fails (no torch) the answer
+    stays "flash", the old behaviour.
     """
     try:
         import torch
         if getattr(torch.version, "hip", None):
-            return "flash"
+            try:
+                arch = str(torch.cuda.get_device_properties(0).gcnArchName)
+            except Exception:
+                return "sdpa"
+            return "flash" if rocm_flash_supported(arch) else "sdpa"
         from shared import attention as engine_attention
         return "flash" if engine_attention.flash_attn is not None else "sdpa"
     except Exception:
