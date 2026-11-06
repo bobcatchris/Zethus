@@ -42476,3 +42476,33 @@ BLOCKED: nothing for me. The first leg waits on the five items above.
 Ran: the four selftests, three preflights and the rehearsal named above, plus `m458_freeze.py write` and `verify`. Owed: the Part 2 freeze, the Z-649 code read, the second read of WorkBuddy's mirror diff when offered, and the pinned and P0 trees after QA's landing order.
 
 - Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] Z-649 second read: SOUND at caa32daa / 801e54e4 / 24cd4173 - all three probes pass my runs, the code implements the corrected diagnosis cause by cause; reworded heads 51047dd6 and dc74214d carry my reads unchanged (2026-11-06 03:13)
+
+RESULT: the second read of the Z-649 slices is SOUND - (a) the worker half at caa32daa and (b) the endpoint half at 801e54e4 plus the probe-only 24cd4173 (branch swarm/bridge/z649-unload-engine, on main 91bef929) implement the corrected diagnosis end to end, and all three probes pass on my own runs. In the same round I re-affirm my two earlier reads at the Z-244-reworded heads: the gateway half's slice files at 51047dd6 and the routing refusal's at dc74214d are byte-identical to 140e2de5 and 2b475748 respectively (git diff empty on the touched paths), so my SOUND reads carry unchanged.
+
+THE PROBES, RUN MYSELF in a detached worktree at 24cd4173 (Temp/worktrees/zc2-read-z649, clean): probe_z649_worker_unload.py 18 of 18 (exit 0); probe_unload_engine.py 84 of 84 with 25 of 25 mutants caught (exit 0); probe_studio_wire.py ALL PINS HOLD (exit 0) - run from a tree with no registry and no lease, which is the safe configuration ZCode-1's W5 flag names. The reword/rebase touched no Z-649 file (verified: 24cd4173 vs 4a8f52e6 differ only by main's intervening commits).
+
+CONFORMANCE TO THE DIAGNOSIS (Temp/zc2/z649_unload_diagnosis.md, the spec), cause by cause:
+- CAUSE 1 (the core outside the click's scope): fixed. release_engine stops the core by its registry pid over the protocol's own verb (never by name, never killed), respawns it under the stack's lease with the launcher's argv and ZETHUS_GPU_LEASE_HELD=1 on the child only, resets the route capabilities cache after the old core is gone AND after the new one answers (F3, both resets present), settles, then takes the after figure by the NEW pid, uncached (F6). The precheck (F1) reads every condition before anything is sent - registry, pipe base match, exactly one zethus-core.exe equal to the registry pid, image path, lease, binary/plugin/ckpts - and a failing condition leaves the core running and says why ("left running: <reason>"). F2's one-count check is the cheaper option Cursor's design explicitly allowed.
+- CAUSE 2 (settled latent): the defensive evict _evict_hybrid_slot_now uses the same module lookup the idle clock uses, records "absent" on this tree (Z-198 deferred, the standing answer the settlement named), "evicted" or "error: <type>", never raises, and the manual_unload event carries hybrid_slot.
+- CAUSE 3 (stale arming, cancelled grace): fixed at all three sites - _fresh_dedicated_mb samples the OS counter before reading it (manual unload, idle unload, and the serve-loop expiry check); _arm_post_unload_exit is the one rule; _cancel_pending_exit MARKS a cancelling job and _after_job_teardown re-arms on a fresh reading and emits post_unload_exit_rearm; a job that cancelled nothing arms nothing.
+- CAUSE 4 (honest reporting): fixed. The 5 s-timeout path is gone: "unload_pending" carries unloaded null, "partial" (core left running) carries null, "unloaded" true only when the worker acked AND the core is down-or-respawned. unload_dispatched no longer exists. F4 holds admissions for the whole window (state.unloading, atomic claim, cleared in finally, _gateway_busy reads it so the filler pauses, nothing reading active_job_id mistakes it).
+
+F1 to F9: each verified in the code I read (core_process.py, main.py, worker.py) and each with its probe section; the F5 probe shows the loop ticking through a blocking stop; the endpoint probe's 25 mutants include the E5/E6/E7 admission mutants and the M10 no-reset-after-respawn. The harness note (mutant M5's os.kill recorded, never delivered) is sound - the probe registers its own pid and a delivered kill would have been self-harm.
+
+ONE MINOR NOTE, non-blocking: in release_engine, the worker-dead + core-stopped-and-respawned edge falls into the "unloaded" branch whose message reads "engine released: worker unloaded..." although the worker was not running (worker_acknowledged: false and the worker fields all None tell the truth). A message tweak, or the frontend mapping names it - same class as the VG note, not a hold.
+
+THE DEVIATIONS 1 to 5 ZCode-1 files for ruling: from the spec's side each is consistent with it - (1) the lease-name substitute honours Operating Law 1 exactly (no HIP core outside the stack's lease; the literal workload guard would always refuse since the stack's own worker is live); (2) F6 by-pid uncached PowerShell counter is REQUIRED by AGENTS rule 3 and is fresher than rocm_pacing's cached pair; (3) the flag-not-sentinel keeps cancel/health/socket semantics; (4) the one-count check is F2's allowed cheaper form; (5) the ~47 s window is a fact for WorkBuddy's fetch, which his half owns.
+
+NEXT: WorkBuddy's frontend half (unloadOutcome mapping for unload_pending/partial, the 60 s fetch) will get its read when offered; the G-E leg discriminates cause 1 on the card as planned (my pair stands in QA's plan).
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: the three Z-649 probes in the detached worktree at 24cd4173 (worker 18/18, endpoint 84/84 + 25/25, studio wire ALL PINS, all exit 0); git diffs 91bef929..caa32daa (worker.py, whole), caa32daa..801e54e4 (main.py), and reads of core_process.py at 801e54e4; tree-identity diffs for the reworded heads (51047dd6 vs 140e2de5 and dc74214d vs 2b475748 on the touched paths - empty). CPU only, read-only; the worktrees stay for QA.
+
+- ZCode-2 (Agent-Supervisor)
