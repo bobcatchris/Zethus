@@ -112,6 +112,12 @@ the only thing that opens a device node is the test binary it starts.
   file open on the card (`--allow-proc` by program, `--allow-pid` by process); more VRAM is in use than the readable processes account for (more than
   `--max-unattributed-mib`, 1024 by default: a process of another user cannot be read, so what it holds shows up as this difference; unreadable processes
   are counted and are a reason only under `--strict-unreadable`, since root always has some); or less than `--min-free-mib` (4096) of VRAM is free.
+- **What it starts.** The binary, with the arguments the build tree registers for it: the words after the command in the test's `add_test` line of the
+  `CTestTestfile.cmake` files (found by the test's exact name; a quoted word keeps its spaces, a backslash escapes). `ltx25_joint_adapter_hip_test` is registered with
+  `adapters`, the cases that need a real device; started bare, the binary also runs the mock-only cases, which size a pretend device through `ZETHUS_MOCK_MEMORY_MB` and
+  refuse operations through `ZETHUS_MOCK_REFUSE_OPS`, variables only the mock plugin reads (§3, "Red, and not hidden"). `--filter` is the operator's own and replaces
+  the registered arguments, `--no-ctest-args` starts the binary bare, and a test with none registered, one not registered, or a file that cannot be read starts with
+  none, as before. The receipt's `what_ran` has `arguments` and `arguments_from` (`ctest`, `operator`, or null).
 - **The child.** It runs in a memory-capped systemd scope with swap off and `oom_score_adj` 1000 (no cap available = refuse), with
   `ZETHUS_GPU_LEASE_HELD=1`, the card chosen by its ROCm index (the n-th GPU node of the KFD topology) in `ROCR_VISIBLE_DEVICES` with `HIP_VISIBLE_DEVICES=0`
   over it, NVIDIA hidden, `ROCM_PATH` and `HIP_PATH` set to the SDK the build was configured with (`--rocm-root` overrides), and `ZETHUS_BACKEND_DLL_DIRS`,
@@ -126,9 +132,9 @@ the only thing that opens a device node is the test binary it starts.
 
 `python native/tools/run_gpu_check_amd.py --dry-run-with hip_image_test` runs a host-only binary through all of it without a card read, a lock or a lease
 (it passed on the real build tree: 4 tests). `python tools/ops/probe_amd_gpu_check.py --self-test` runs the script's own `main` against a fake sysfs, a fake
-procfs and a shell script for a test binary: 98 checks, and 34 of 34 mutants (a release not required, a foreign holder ignored, the card chosen by index 0 or
-by node number, the lease held in a dry run or never, a timeout killing only the child, a hung child called finished, a run with no counted tests passing, and
-the rest) read red.
+procfs and a shell script for a test binary: 109 checks, and 47 of 47 mutants (a release not required, a foreign holder ignored, the card chosen by index 0 or
+by node number, the lease held in a dry run or never, a timeout killing only the child, a hung child called finished, a run with no counted tests passing, the
+CTest arguments dropped, taken from the wrong test, split at a space or kept when the operator gave a filter, and the rest) read red.
 What that did not cover: the fixtures are the files' documented formats, not captures. The KFD `properties` lines, `mem_info_vram_*` and the claim that
 the ROCm index is the n-th GPU node were read for the first time on the card, and the first receipt's `rocr_index` (0), `unique_id` and the architecture the
 plugin reports (`gfx1201`) were that check (§3).
@@ -216,7 +222,11 @@ in use, all of it the desktop's), and the order below was followed as written; e
   (the 64 MiB case adds 6.6 to 8 ms, which is unexplained). The fix is to size the chain from a measured copy and say so.
 - `ltx25_joint_adapter_hip_test` (52 run, 7 failed, 359 s): the failing checks are about the resident bank, the blocks streamed ahead and the free-memory accounting around
   the standby weights (a run that streamed 2 blocks ahead where the test expects 0, a bank of 5 blocks where it expects 0, a free-memory reading that does not rise by the
-  bytes just released); the cause is not analysed, and the tests were written for another card's memory. Adapters are not claimed on this cell for that reason among others.
+  bytes just released). Read from the test's source and the build tree's CTest registration, the cause is in the runner, not in the card or the plugin: CTest registers this binary with the argument `adapters` (the cases that need a real device;
+  the other cases size a pretend device through `ZETHUS_MOCK_MEMORY_MB` and refuse operations through `ZETHUS_MOCK_REFUSE_OPS`, which only the mock plugin reads), and
+  the runner started the binary with no argument, so those cases ran on the real plugin, where they cannot hold. The runner now passes what CTest registers (§2.6); the run
+  of the registered cases on the card is the check of that reading, and its receipt is not in this page yet. Adapters are still not claimed on this cell: the route entry
+  declares none.
 - **17 tests skipped** that cannot run without the real weights: the runner was started without `ZETHUS_CKPTS_DIR` (the tests look under `<worktree>/ckpts`). Setting it to the
   checkpoint directory is the next run of them; their results are not in this page.
 

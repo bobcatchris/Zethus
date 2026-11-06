@@ -29,6 +29,12 @@ only thing that ever opens a device node is the test binary it starts. What it k
   6. The receipt in outputs/receipts/ names the run that really took place: the commit and whether the tree was dirty, the sha256 of the test binary
      and of the plugin, the card and the ROCm the plugin was pointed at, the verdict and the counts. Receipts are never deleted.
 
+  7. The binary gets the arguments CTest registers for it (zethus_add_test ... ARGS ..., read from the build tree's CTestTestfile.cmake), so that a receipt
+     means what `ctest` means by the test: ltx25_joint_adapter_hip_test is registered with "adapters", and without that filter the binary also runs the
+     mock-oriented cases of ltx25_joint_test, which size a pretend device through ZETHUS_MOCK_* variables that only the mock plugin reads (the first run on
+     this card ran all 52 and 7 of them failed for that reason). --filter chooses another one, --no-ctest-args runs the binary with none; the receipt says
+     which of the three happened.
+
 Qualification states (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md section 2.3) are not decided here. The receipt says what ran and what passed; the state it
 earns is written by whoever reads it, and only for the exact device, driver, ROCm and binary the receipt names.
 
@@ -388,13 +394,45 @@ def rocm_root_of(build_dir: Path, given: str) -> str:
     return found.group(1).strip() if found and found.group(1).strip() else os.environ.get("ROCM_PATH", "")
 
 
+# ------------------------------------------------------------------------------------------------ the arguments CTest registers
+
+_CMAKE_WORD = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')
+_ADD_TEST = re.compile(r"^\s*add_test\(\[=\[(?P<name>[^\]]*)\]=\]\s+(?P<rest>.*)\)\s*$")
+
+
+def cmake_words(text: str) -> list[str]:
+    """The words of the tail of an add_test line: quoted (with the backslash escapes CMake writes) or bare."""
+    words = []
+    for quoted, bare in _CMAKE_WORD.findall(text):
+        words.append(re.sub(r"\\(.)", r"\1", quoted) if quoted or not bare else bare)
+    return words
+
+
+def ctest_arguments(build_dir: Path, test_name: str) -> list[str]:
+    """The arguments CTest passes the binary of `test_name` (zethus_add_test(... ARGS ...)): the words after the command in the test's add_test line of the
+    build tree's CTestTestfile.cmake files. [] when the test is registered with none, is not registered, or the files cannot be read. The name must match
+    exactly: ltx25_adapter_hip_test is not ltx25_joint_adapter_hip_test."""
+    try:
+        files = sorted(build_dir.rglob("CTestTestfile.cmake"))
+    except OSError:
+        return []
+    for file in files:
+        text = read_file(file)
+        for line in (text or "").splitlines():
+            found = _ADD_TEST.match(line)
+            if found and found.group("name") == test_name:
+                return cmake_words(found.group("rest"))[1:]
+    return []
+
+
 # ------------------------------------------------------------------------------------------------ main
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--preset", default="linux-gcc-hip-release")
     ap.add_argument("--test", default="hip_gpu_test", help="device test binary (a CTest target of the preset)")
-    ap.add_argument("--filter", default="", help="substring of suite.name forwarded to the test binary")
+    ap.add_argument("--filter", default="", help="substring of suite.name forwarded to the test binary (default: the arguments CTest registers for the test)")
+    ap.add_argument("--no-ctest-args", action="store_true", help="run the binary with no arguments even where CTest registers some (the whole binary)")
     ap.add_argument("--agent", default="Agent-Amd-TP1")
     ap.add_argument("--task", default="amd-tp1")
     ap.add_argument("--pdev", default=DEFAULT_PDEV, help="PCI address of the card (default the RX 9070 XT's)")
@@ -490,7 +528,15 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = (repo / "Temp" / ("gpu_check_amd" if not dry else "gpu_check_amd_dryrun")) / stamp
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / f"{test_name}.log"
-    cmd = prefix + [str(binary)] + ([args.filter] if args.filter else [])
+    registered = [] if args.no_ctest_args else ctest_arguments(build_dir, test_name)
+    if args.filter:
+        test_args, arguments_from = [args.filter], "operator"
+    elif registered:
+        test_args, arguments_from = registered, "ctest"
+        say(f"{test_name} gets the arguments CTest registers for it: {' '.join(registered)} (--filter picks another, --no-ctest-args none)")
+    else:
+        test_args, arguments_from = [], None
+    cmd = prefix + [str(binary)] + test_args
     rocm = rocm_root_of(build_dir, args.rocm_root)
     visible = {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "-1" if dry or card is None else "0",
                "ROCR_VISIBLE_DEVICES": "-1" if dry or card is None else str(card.hip_index)}
@@ -555,7 +601,8 @@ def main(argv: list[str] | None = None) -> int:
         "schema": "zethus.gpu-check/1",
         "stamp": stamp, "agent": args.agent, "task": args.task, "verdict": verdict, "dry_run": dry,
         "release": go,
-        "what_ran": {"test": test_name, "filter": args.filter or None, "command": cmd[len(prefix):], "exit_code": exit_code, "timed_out": timed_out, "hung": hung,
+        "what_ran": {"test": test_name, "filter": args.filter or None, "arguments": test_args, "arguments_from": arguments_from,
+                     "command": cmd[len(prefix):], "exit_code": exit_code, "timed_out": timed_out, "hung": hung,
                      "tests_run": run_n, "failed": failed_n, "skipped": skipped_n, "duration_s": round(duration, 3),
                      "started": started_wall.isoformat(timespec="seconds")},
         "code": {"commit": git("rev-parse", "HEAD"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"),

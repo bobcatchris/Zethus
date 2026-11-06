@@ -8,7 +8,7 @@ qualification claim is read from. This probe runs that script's own `main` again
 script for a test binary, all under a scratch directory. The real /sys and /proc are never read for a card or for another process (every call here
 names fake roots, or reads no card at all), no device node is opened, no GPU runtime is loaded, nothing touches a card.
 
-Five layers, and each ruler must go RED on the mutants named for it (a ruler that reads green on its own mutants is not measuring anything):
+Six layers, and each ruler must go RED on the mutants named for it (a ruler that reads green on its own mutants is not measuring anything):
 
   A  the pieces     the release token's words, the KFD topology read into GPU nodes (the n-th GPU is the ROCm index, a CPU node is not a GPU, the PCI
                     address decoded from the location id), the card read from sysfs, the free-card rules over a card and a scan of holders (a foreign
@@ -22,6 +22,9 @@ Five layers, and each ruler must go RED on the mutants named for it (a ruler tha
                     its ROCm index, HIP over it, NVIDIA hidden, the SDK the build used), the board and child figures in the receipt, the verdicts, the
                     timeout that kills the child's whole group and nothing else
   E  the source     the runner must not call any tool that opens the card (rocminfo, rocm-smi, amd-smi, clinfo, nvidia-smi) or a device node
+  F  the arguments  what the binary is started with: the arguments CTest registers for it (read from the build tree's CTestTestfile.cmake, the exact test
+                    name only), an operator's --filter instead of them, --no-ctest-args for none, the receipt saying which of the three happened, the
+                    dry run doing the same, and a file that cannot be read meaning none
 
 Any Python 3.10+ on Linux will do. Exit 1 on any failure; --self-test also runs every mutant and exits 1 if one reads green."""
 from __future__ import annotations
@@ -85,6 +88,7 @@ def gpu_node(location, target, simd=96, unique="0"):
 
 SCRIPT = r"""#!/bin/bash
 echo "$$" > "$PROBE_MARK/ran"
+if [ "$#" -gt 0 ]; then printf '%s\n' "$@" > "$PROBE_MARK/args"; else : > "$PROBE_MARK/args"; fi
 printenv | sort | grep -E '^(ZETHUS_GPU_LEASE_HELD|HIP_VISIBLE_DEVICES|ROCR_VISIBLE_DEVICES|CUDA_VISIBLE_DEVICES|ROCM_PATH|HIP_PATH|HSA_OVERRIDE_GFX_VERSION|ZETHUS_BACKEND_DLL_DIRS|ZETHUS_BACKEND_NO_CONVENTIONAL_DIRS)='
 if [ -n "$PROBE_PROC" ]; then
   mkdir -p "$PROBE_PROC/$$/fd" "$PROBE_PROC/$$/fdinfo"
@@ -637,15 +641,114 @@ def layer_e(mod, rec):
     c("the runner links no GPU runtime and no torch: it is the standard library and amd_fdinfo", not imported & {"ctypes", "torch", "cffi"}, str(sorted(imported)))
 
 
+# ---- F: the arguments -------------------------------------------------------------------------------------------------------------------------------------
+
+def register(box, *lines):
+    """The build tree's CTest file, as `cmake` writes it: one add_test line per test (the command in quotes, then the ARGS), and a properties line after it."""
+    tests = box.repo / "Temp" / "build" / PRESET / "native" / "tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    (tests / "CTestTestfile.cmake").write_text("# fake\n" + "\n".join(lines) + "\n")
+
+
+def add_test(box, name, *words, command=None):
+    command = command or f"{box.repo}/Temp/build/{PRESET}/bin/{name}"
+    quoted = " ".join('"' + word.replace("\\", "\\\\").replace('"', '\\"') + '"' for word in (command, *words))
+    return f"add_test([=[{name}]=] {quoted})"
+
+
+def argument_lines(box):
+    """The arguments the fake binary was started with (one per line), or None if it never ran."""
+    path = box.mark / "args"
+    return path.read_text().splitlines() if path.exists() else None
+
+
+def layer_f(mod, rec):
+    c = rec.check
+
+    box = Box("f_none")
+    code, out = run_main(mod, box.argv(), box.env())
+    receipt = receipt_of(box, "pass")
+    ran = receipt["what_ran"] if receipt else {}
+    c("a test CTest registers nothing for (no CTest file in the build tree) is started with no arguments, and the receipt says none were chosen",
+      code == 0 and argument_lines(box) == [] and ran.get("arguments") == [] and ran.get("arguments_from") is None and ran.get("filter") is None, f"{code} {ran}")
+
+    box = Box("f_ctest")
+    register(box, add_test(box, "fake_gpu_test", "adapters"), 'set_tests_properties([=[fake_gpu_test]=] PROPERTIES  LABELS "gpu" TIMEOUT "900")')
+    code, out = run_main(mod, box.argv(), box.env())
+    receipt = receipt_of(box, "pass")
+    ran = receipt["what_ran"] if receipt else {}
+    c("a test registered with ARGS adapters is started with adapters and nothing else (not its own path), and says so on the console",
+      code == 0 and argument_lines(box) == ["adapters"] and "CTest registers" in out and "adapters" in out, f"{code} {argument_lines(box)} {out[-300:]}")
+    c("the receipt records the arguments, that they came from CTest, and no operator filter",
+      ran.get("arguments") == ["adapters"] and ran.get("arguments_from") == "ctest" and ran.get("filter") is None
+      and ran.get("command", [])[-1:] == ["adapters"], str(ran))
+
+    box = Box("f_filter")
+    register(box, add_test(box, "fake_gpu_test", "adapters"))
+    code, out = run_main(mod, box.argv("--filter", "w8a8"), box.env())
+    receipt = receipt_of(box, "pass")
+    ran = receipt["what_ran"] if receipt else {}
+    c("the operator's --filter replaces what CTest registers (only the operator's word is passed) and the receipt says it was the operator's",
+      code == 0 and argument_lines(box) == ["w8a8"] and ran.get("arguments") == ["w8a8"] and ran.get("arguments_from") == "operator" and ran.get("filter") == "w8a8",
+      f"{code} {argument_lines(box)} {ran}")
+
+    box = Box("f_nothing")
+    register(box, add_test(box, "fake_gpu_test", "adapters"))
+    code, out = run_main(mod, box.argv("--no-ctest-args"), box.env())
+    receipt = receipt_of(box, "pass")
+    ran = receipt["what_ran"] if receipt else {}
+    c("--no-ctest-args runs the whole binary: no arguments, and the receipt records none chosen",
+      code == 0 and argument_lines(box) == [] and ran.get("arguments") == [] and ran.get("arguments_from") is None, f"{code} {argument_lines(box)} {ran}")
+
+    box = Box("f_names")
+    register(box, add_test(box, "fake_gpu_test_long", "long"), add_test(box, "fake_gpu", "short"), add_test(box, "other_fake_gpu_test", "other"))
+    code, out = run_main(mod, box.argv(), box.env())
+    c("the name must match exactly: tests registered under a longer name, a shorter one or one that ends the same do not lend their arguments (none are passed)",
+      code == 0 and argument_lines(box) == [], f"{code} {argument_lines(box)}")
+    box = Box("f_names2")
+    register(box, add_test(box, "fake_gpu_test_long", "long"), add_test(box, "fake_gpu", "short"), add_test(box, "fake_gpu_test", "adapters"), add_test(box, "fake_gpu_test2", "two"))
+    code, out = run_main(mod, box.argv(), box.env())
+    c("registered among neighbours with prefixes of its name, the test gets its own arguments", code == 0 and argument_lines(box) == ["adapters"], f"{code} {argument_lines(box)}")
+
+    box = Box("f_words")
+    register(box, add_test(box, "fake_gpu_test", "two words", 'a "quoted" one', "back\\slash", "last"))
+    code, out = run_main(mod, box.argv(), box.env())
+    c("several arguments are passed as several, in order, a quoted one with spaces, quotes and a backslash whole",
+      code == 0 and argument_lines(box) == ["two words", 'a "quoted" one', "back\\slash", "last"], f"{code} {argument_lines(box)}")
+
+    box = Box("f_garbage")
+    tests = box.repo / "Temp" / "build" / PRESET / "native" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "CTestTestfile.cmake").write_bytes(b"\xff\xfe add_test([=[fake_gpu_test]=\n add_test(\n\x00\x00 )]=] ((( \n")
+    code, out = run_main(mod, box.argv(), box.env())
+    c("a CTest file that is not what cmake writes means no arguments, not a crash and not a refusal to run", code == 0 and argument_lines(box) == [], f"{code} {argument_lines(box)} {out[-200:]}")
+
+    box = Box("f_unreadable")
+    build = box.repo / "Temp" / "build" / PRESET
+    (build / "native" / "aaa" / "CTestTestfile.cmake").mkdir(parents=True)        # sorts first and cannot be read as a file
+    (build / "native" / "zzz").mkdir(parents=True)
+    (build / "native" / "zzz" / "CTestTestfile.cmake").write_text(add_test(box, "fake_gpu_test", "adapters") + "\n")
+    code, out = run_main(mod, box.argv(), box.env())
+    c("a CTest file that cannot be read is skipped, and does not hide the registration in the next one", code == 0 and argument_lines(box) == ["adapters"], f"{code} {argument_lines(box)} {out[-200:]}")
+
+    box = Box("f_dry", token=None)
+    register(box, add_test(box, "fake_gpu_test", "adapters"))
+    code, out = run_main(mod, dry_argv(box), {"PROBE_MARK": str(box.mark)})
+    receipt = receipt_of(box, "dryrun-pass")
+    ran = receipt["what_ran"] if receipt else {}
+    c("the dry run starts the binary the same way (CTest's arguments), so a probe of the script sees what a real run would", code == 0 and argument_lines(box) == ["adapters"]
+      and ran.get("arguments_from") == "ctest", f"{code} {argument_lines(box)} {ran}")
+
+
 # ---- the run ----------------------------------------------------------------------------------------------------------------------------------------------
 
-LAYERS = {"A": layer_a, "B": layer_b, "C": layer_c, "D": layer_d, "E": layer_e}
+LAYERS = {"A": layer_a, "B": layer_b, "C": layer_c, "D": layer_d, "E": layer_e, "F": layer_f}
 
 
 RUNS = [0]
 
 
-def run_layers(mod, quiet, layers="ABCDE"):
+def run_layers(mod, quiet, layers="ABCDEF"):
     rec = Recorder(quiet)
     RUNS[0] += 1
     Box.base = SCRATCH / f"run{RUNS[0]}"
@@ -692,6 +795,22 @@ MUTANTS = (
     ("the bus is decoded one bit off", "(location >> 8) & 0xFF", "(location >> 9) & 0xFF", "A"),
     ("the child's evicted figure is lost", "evicted = memory.evicted_vram_mb\n", "evicted = None\n", "D"),
     ("the board baseline is taken after the child", "baseline = sampler.board[-1][1] if sampler.board else None\n", "baseline = None\n", "D"),
+    ("CTest's arguments are never read", "registered = [] if args.no_ctest_args else ctest_arguments(build_dir, test_name)", "registered = []", "F"),
+    ("--no-ctest-args is ignored", "registered = [] if args.no_ctest_args else ctest_arguments(build_dir, test_name)", "registered = ctest_arguments(build_dir, test_name)", "F"),
+    ("the operator's filter and CTest's arguments are both passed", 'test_args, arguments_from = [args.filter], "operator"', 'test_args, arguments_from = [args.filter] + registered, "operator"', "F"),
+    ("the operator's filter is dropped when CTest has arguments", "    if args.filter:\n        test_args, arguments_from = [args.filter], \"operator\"\n    elif registered:",
+     "    if registered:\n        test_args, arguments_from = registered, \"ctest\"\n    elif args.filter:", "F"),
+    ("a test takes the arguments of a longer name", 'if found and found.group("name") == test_name:', 'if found and found.group("name").startswith(test_name):', "F"),
+    ("a test takes the arguments of a shorter name", 'if found and found.group("name") == test_name:', 'if found and test_name.startswith(found.group("name")):', "F"),
+    ("a test takes the arguments of a name that ends the same", 'if found and found.group("name") == test_name:', 'if found and found.group("name").endswith(test_name[-8:]):', "F"),
+    ("the command is passed as the first argument", 'return cmake_words(found.group("rest"))[1:]', 'return cmake_words(found.group("rest"))', "F"),
+    ("the words are split at every space", r'''_CMAKE_WORD = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')''', r'''_CMAKE_WORD = re.compile(r'()(\S+)')''', "F"),
+    ("the backslash escapes are kept", r'''words.append(re.sub(r"\\(.)", r"\1", quoted) if quoted or not bare else bare)''', "words.append(quoted if quoted or not bare else bare)", "F"),
+    ("the receipt does not say where the arguments came from", '"arguments_from": arguments_from,', '"arguments_from": None,', "F"),
+    ("the dry run starts the binary without them", "    registered = [] if args.no_ctest_args else ctest_arguments(build_dir, test_name)\n",
+     "    registered = [] if (args.no_ctest_args or dry) else ctest_arguments(build_dir, test_name)\n", "F"),
+    ("an unreadable CTest file stops the run", "        text = read_file(file)\n        for line in (text or \"\").splitlines():",
+     "        text = read_file(file)\n        assert text is not None\n        for line in (text or \"\").splitlines():", "F"),
     ("the lock is let go before the child starts", "lock, holder = take_lock(lock_path, args.agent, args.task)\n", "lock, holder = take_lock(lock_path, args.agent, args.task); lock and fcntl.flock(lock, fcntl.LOCK_UN)\n", "D"),
 )
 
@@ -718,7 +837,7 @@ def main(argv):
         result = run_layers(mutant, quiet=True, layers=layers)
         killed = bool(result.failed)
         by_checks = [label for label in result.failed if not (label.startswith("layer ") and label.endswith("ran to its end"))]
-        how = f"{len(by_checks)} checks red, first: {by_checks[0]}" if by_checks else f"ONLY CRASHES: {result.details[0][:160]}"
+        how = (f"{len(by_checks)} checks red, first: {by_checks[0]}" if by_checks else f"ONLY CRASHES: {result.details[0][:160]}") if killed else ""
         print(f"[{'KILLED ' if killed else 'SURVIVED'}] mutant: {name}" + (f"  ({how})" if killed else ""))
         if not killed:
             survivors.append(name)
