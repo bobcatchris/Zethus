@@ -367,6 +367,75 @@ check(config.attention_ran("h3_fl2va", frames=24) == config.attention_for("h3_fl
       "attention_ran keeps the job-time resolution of Auto for an H3 family (the D3 gate is attention_for's)")
 config.set_attention_mode(saved_mode)
 config.set_platform_attention(saved_platform)
+
+# -- 9. the size a worker-route job is served (the H3 even latent grid) ------------------------------
+# The owner's Studio, H3 with a start picture at 1280x720: "shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400". 720 / 16 = 45
+# latent rows, and the transformer packs 2x2 patches, so the grid must be even. The worker route floored sizes to the spec's 16 px size_snap and
+# 720 passed; the core route rounds the same families UP to 32 (CORE_SIZE_SNAP). One rule now: served_size.
+import importlib.util  # noqa: E402
+import inspect         # noqa: E402
+import math            # noqa: E402
+import os              # noqa: E402
+import subprocess      # noqa: E402
+import textwrap        # noqa: E402
+
+H3_FAMILIES = ("h3_eros", "h3_fl2va", "h3_fasth3_omni")
+check(all(eb.FAMILY_SPECS[f].get("size_grid") == 32 for f in H3_FAMILIES), "the three H3 families declare the 32 px size grid")
+check(not [f for f, s in eb.FAMILY_SPECS.items() if "size_grid" in s and f not in H3_FAMILIES],
+      "no other family declares one: their served sizes are the old floor to size_snap")
+SERVED = {("h3_eros", (1280, 720)): (1280, 736), ("h3_fl2va", (1280, 720)): (1280, 736), ("h3_fasth3_omni", (1280, 720)): (1280, 736),
+          ("h3_fl2va", (832, 480)): (832, 480), ("h3_fl2va", (1344, 768)): (1344, 768), ("h3_eros", (480, 832)): (480, 832),
+          ("h3_fasth3_omni", (1920, 1080)): (1920, 1088), ("h3_eros", (1000, 700)): (1024, 704), ("h3_eros", (100, 100)): (128, 128),
+          ("h3_eros", (16, 16)): (32, 32)}
+bad = {k: (eb.served_size(eb.FAMILY_SPECS[k[0]], *k[1]), want) for k, want in SERVED.items() if eb.served_size(eb.FAMILY_SPECS[k[0]], *k[1]) != want}
+check(not bad, f"served sizes of {len(SERVED)} H3 requests (1280x720 -> 1280x736, a size already on the grid unchanged, up not down)", str(bad))
+
+def old_floor(spec, w, h):
+    return max(spec["size_snap"], w // spec["size_snap"] * spec["size_snap"]), max(spec["size_snap"], h // spec["size_snap"] * spec["size_snap"])
+
+SWEEP = [(w, h) for w in (33, 64, 100, 480, 640, 720, 832, 1000, 1080, 1280, 1344, 1920) for h in (33, 64, 100, 480, 704, 720, 768, 1000, 1080, 1280)]
+moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec for size in SWEEP if eb.served_size(spec, *size) != old_floor(spec, *size)]
+check(not moved, f"every non-H3 family serves {len(SWEEP)} sizes exactly as before (the floor to size_snap)", str(moved[:3]))
+dense = [(w, h) for w in range(33, 2049, 7) for h in range(33, 2049, 11)]
+uneven = [(f, size) for f in H3_FAMILIES for size in dense
+          if (lambda w, h: w < size[0] or h < size[1] or math.ceil(w / 16) % 2 or math.ceil(h / 16) % 2)(*eb.served_size(eb.FAMILY_SPECS[f], *size))]
+check(not uneven, f"every H3 served size ({len(dense)} requests x 3 families) has an even latent grid and is no smaller than asked", str(uneven[:3]))
+differ = [(f, size) for f in ("h3_fl2va", "h3_fasth3_omni") for size in dense
+          if "%dx%d" % eb.served_size(eb.FAMILY_SPECS[f], *size) != eb.core_geometry("%dx%d" % size, eb.CORE_SIZE_SNAP[f])["served"]]
+check(not differ, "the worker route and the core route serve the same H3 request the same size (core_geometry, Z-272)", str(differ[:3]))
+old_rule_rows = math.ceil(eb.served_size({**eb.FAMILY_SPECS["h3_eros"], "size_grid": 0}, 1280, 720)[1] / 16)
+check(old_rule_rows == 45, "the property has teeth: the old rule (no size_grid) serves 1280x720 as 720, which is 45 latent rows")
+source = inspect.getsource(eb._generate_family)
+check("served_size(spec, width, height)" in source and '_snap(width, spec["size_snap"]' not in source,
+      "_generate_family sizes every worker-route job through served_size")
+
+def pack_error(rows: int, cols: int) -> str | None:
+    """What packing a 1-frame H3 latent of that grid says (a child process, so this probe stays torch-free): None when it packs."""
+    code = textwrap.dedent(f'''
+        import importlib.util, sys, torch
+        spec = importlib.util.spec_from_file_location("packing", r"{ROOT / 'backend' / 'engine' / 'models' / 'minimax_h3' / 'components' / 'packing.py'}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["packing"] = module
+        spec.loader.exec_module(module)
+        try:
+            module.patchify_video_latents(torch.zeros(1, 24, 1, {rows}, {cols}), (1, 2, 2))
+        except RuntimeError as err:
+            print("ERR " + str(err))
+        else:
+            print("OK")
+    ''')
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=180, env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
+    return None if done.stdout.strip() == "OK" else done.stdout.strip() + done.stderr.strip()[-200:]
+
+if importlib.util.find_spec("torch") is None:
+    check(True, "root cause reproduced on CPU: skipped, this interpreter has no torch (run the probe with the engine's python to see it)")
+else:
+    unserved = pack_error(math.ceil(720 / 16), math.ceil(1280 / 16))
+    check(unserved == "ERR shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400",
+          "root cause reproduced on CPU: the 1280x720 start picture's 45 x 80 latent cannot be packed, with the owner's exact message", str(unserved))
+    served_w, served_h = eb.served_size(eb.FAMILY_SPECS["h3_eros"], 1280, 720)
+    check(pack_error(math.ceil(served_h / 16), math.ceil(served_w / 16)) is None, f"and the served size {served_w}x{served_h} packs")
+
 assert "torch" not in sys.modules, "config and the bridge's catalogue half must stay torch-free"
 
 print("\nALL PASS" if failures == 0 else f"\n{failures} FAILED")
