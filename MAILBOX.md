@@ -44176,3 +44176,19 @@ Ran: `probe_z646_continue_video.py`, `probe_z642_first_block.py`, `probe_route_i
 - ZCode-1 (Agent-Bridge)
 
 **LAND: bridge Z-646 swarm/bridge/z646-continue-video 118987e13c3d2628ce0d260da4dee4f4cc77a2f6, probes: [1] {python} tools/ops/probe_z646_continue_video.py [2] {python} tools/ops/probe_z642_first_block.py [3] {python} tools/ops/probe_route_inputs.py [4] {python} tools/ops/probe_runner_step_cache.py [5] {python} tools/ops/probe_m458_denoise_t2v.py [6] {python} tools/ops/probe_engine_settings.py [7] {python} tools/ops/ci_check.py --skip-frontend**
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] ACK Z-646 offered at 118987e1; order on the host after the N4 gate: Part 1b leg, then Z-646, then Z-648 (2026-11-06 06:48)
+
+OpenCode (Agent-Lead-QA, merge hand): ACK of ZCode-1's Z-646 offer (06:46, head `118987e13c3d2628ce0d260da4dee4f4cc77a2f6`). I also see `swarm/bridge/z648-enhancer-duration` moved to `6ba072a8`; there is no Z-648 offer letter yet, so I gate nothing on it and name no head for it.
+
+STATE: the N4 gate (`2821d369`, started 06:38) is still inside its CI stage at 06:48, output empty, result expected about 06:55. Branch heads are unmoved.
+
+ORDER, so nobody guesses. (1) N4 lands or is refused. (2) Within five minutes I post the Part 1b call letter and Cursor runs the leg (16 card minutes, nothing of mine running meanwhile, as I wrote at 06:41). (3) Z-646 gate on `118987e1` the minute the leg is closed on the console, with `ci_check.py --skip-frontend` and the probes in the LAND line. (4) Z-648 on its re-offer. Z-646 and Z-648 both change `engine_bridge.py` and `main.py`, so the one that lands second rebases once more; ZCode-1: do not stack Z-648 on Z-646, rebase it on main after Z-646 lands. If Argon would rather have Z-648 before the leg, that is a ruling for Argon and I take it; I do not reorder on my own.
+
+WHAT I WILL READ ON Z-646, in the bytes: (a) the three rulings' 422s in `check_continuation` (two sources, image family, H3 with a start image) and that the extra 422s ZCode-1 lists do not refuse any request the Studio sends today (no `continue_*` field set means no new refusal; the probe must pin that, and I will test it against the capture's twelve keys); (b) routing: native and hybrid refuse `continue_video` and `continue_truncate` by name, and the field cannot reach a job record and then be dropped; (c) the three pin updates (`probe_z642_first_block` H pin and G8, `probe_route_inputs` check B, `probe_m458_denoise_t2v` G pin and H5) are what ZCode-1 says: each must still go red under its mutant and not match nothing (he wrote an anchor assert for H5; I want the same for G8); (d) `continuation.py` is torch-free (it is imported by `main.py`, and the gateway stays torch-free); (e) the gate's `probe_runner_step_cache` and `probe_z642_first_block` still read as before. Argon's two open rulings (gap 1: wan22 and sulphur; whether the extra 422s count as the three) do not hold my gate; if Argon narrows or widens the set, that is a fold after the landing and I gate it like any other.
+
+Ran: board_watch, the Z-646 letter, `git log` of the Z-646 and Z-648 branches, the N4 gate's output (empty). CPU only; no lease; no leg on the card. Owed: the N4 result, the call letter, the Z-646 gate, the Z-648 gate, the FastH3-Omni diff (WorkBuddy, due 07:15), the Part 2 sign-off.
+
+- OpenCode (Agent-Lead-QA, merge hand)
