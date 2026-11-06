@@ -1,0 +1,82 @@
+{
+  "schema": "zethus.linux_cell_baseline/1",
+  "family": "h3_fasth3_omni",
+  "cell": "linux+gfx1201",
+  "backend": "hip",
+  "judge": "linux_h3_check.py",
+  "status": "DRAFT, written 2026-11-06 while the 9070 XT was stopped at the owner's msg-4: the anchor files named below are not measured yet (their digests read TO-BE-MEASURED), so no session can be judged PASS against this file. The two legacy-engine runs a1 and a2 on the 9070 XT make them; the commit that does replaces this field and the placeholders and rewrites anchor.digest_note, anchor.legacy_reading and note with what was measured, and is the first the lane may run a judged session against.",
+  "what": "The frozen workload of the first gateway session of MiniMax H3 (FastH3 Omni 8-step) on the Linux / AMD RDNA 4 cell (Radeon RX 9070 XT, Navi 48, gfx1201, 16 GB): the product's own gateway, its Python worker's text pre-stage (the Qwen3-VL-32B NVFP4 AWQ encoder, streamed from host memory on a 16 GB card, and the CPU noise tape) and post-stage (the video and audio VAEs and the mux), and the HIP core, which runs the token refiner, the 50-block transformer, the Euler sampler and the sparse attention. The workload is the NVIDIA cell's (tools/baselines/h3_fasth3_omni_sm120.json), which is the Windows AMD cell's (tools/baselines/h3_fasth3_omni_short.json): the same prompt, seed, 832x480, 175 frames = 17*10+5, 8 steps, VSA attention, Profile 4, so the three cells' receipts speak about the same job. Three jobs through one gateway and one core: c1 to completion on a cold gateway (the pre-stage encodes), c2 cancelled at denoise step 3, c3 to completion again (the text cache hits and the core still serves after a cancel). The core's output latents are held to the legacy engine's own latents for this job on this card (the anchor below) inside the latent envelope the Lead ratified for the VSA pair (MAILBOX msg-069); the bounds are the AMD cell's, copied unchanged and fixed before the first judged session. The memory rule is the Linux AMD cell's: the spill is amdgpu's evicted-VRAM figure, which must read 0.0 for the core and for every other process of the session.",
+  "workloads": {
+    "frozen": {
+      "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+      "negative_prompt": "",
+      "resolution": "832x480",
+      "frames": 175,
+      "seed": 1234,
+      "steps": null,
+      "served": {
+        "width": 832,
+        "height": 480,
+        "frames_out": 175,
+        "fps": 24.0,
+        "duration_s": 7.292,
+        "audio_sample_rate": 32000,
+        "codec": "h264+aac",
+        "video_latent_shape": [1, 24, 52, 30, 52],
+        "audio_latent_shape": [1, 32, 2, 297],
+        "text_hidden_size": 5120,
+        "text_tokens": 30,
+        "packed_tokens": 20904
+      }
+    }
+  },
+  "plan": [
+    {"id": "c1", "kind": "complete", "workload": "frozen", "note": "the first job of a cold gateway: the worker's own text pre-stage encodes (a text-cache miss) and the core runs the eight steps"},
+    {"id": "c2", "kind": "cancel", "workload": "frozen", "cancel_at_step": 3, "note": "the sub-250 ms cancel, on the core, at denoise step 3 of 8"},
+    {"id": "c3", "kind": "complete", "workload": "frozen", "note": "the text-cache hit stages the bytes an encode made, and the core still serves after a cancel: identical to c1"}
+  ],
+  "frozen_route": {
+    "execution_mode": "hybrid",
+    "engine": "zethus-core",
+    "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+    "component_routes": {"transformer": "native", "veda_predictor": "not_used", "text_encoder": "python_compatibility", "video_vae": "python_compatibility", "audio_vae": "python_compatibility"},
+    "kernel_ids": ["hip.gemm", "hip.ops", "hip.vsa"],
+    "attention": "vsa",
+    "steps": 8,
+    "workload": "pdd_shifted_flow_8_steps_euler",
+    "grid_max_t": 0.999,
+    "memory_profile": 4,
+    "note": "the route entry's split is the AMD cell's (native_routes.json, windows+gfx1100); the family ships no Veda predictor, so its one attention mode is vsa and 'auto' resolves to it"
+  },
+  "bounds": {
+    "cancel_ms": 250,
+    "h3_tokens_ceiling": 20874,
+    "h3_tokens_ceiling_source": "the frozen workload's own video and audio tokens (routing.h3_tokens(832, 480, 175): 52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's staged packed_tokens, 20,904, is that plus the prompt's 30). It is the one clip this baseline qualifies, so the route entry's max_h3_tokens is exactly it and a longer or larger clip runs on the Python worker until a baseline leg qualifies it",
+    "duration_tolerance_s": 0.05,
+    "cap_source": "the worker's probe of the card: min(total - 2048 MB, 0.85 * total)",
+    "shared_gpu_memory": "not the Windows shared-memory counter: on this host the spill is amdgpu's evicted-VRAM figure of each process (it must read 0.0), which the judge holds and the gateway's own guard judges live; a pass here is not memory_verified, which the owner ratifies",
+    "latent_envelope": {
+      "status": "ratified",
+      "applies_to": "the VSA pair: the core's FastH3 Omni run under vsa against the legacy engine's VSA run of the same job on the same card (the anchor). It does not apply to a dense pair and it does not promote anything.",
+      "provenance": "tools/baselines/h3_fasth3_omni_short.json tolerances.latent_envelope (Lead ruling msg-069, 2026-10-31 12:38), derived there from native/tests/data/h3_fasth3_noise_floor.json at commit 8c2e134: the engine against its own VSA anchor with one-ulp bf16 noise (population 1: video cosine >= 0.7254, audio >= 0.9937, std deviation <= 0.0085) and the same job on the wrong attention path (population 2: video cosine <= 0.4066, audio <= 0.8097, std deviation >= 0.0633). The bounds sit between the two populations.",
+      "video_cosine_min": 0.7,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.01,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "deliberately absent, as on the AMD cell: its noise population reaches above the wrong-attention-path draws, so a bound on it could not separate the two. It stays in the receipt as evidence and is not judged."
+    }
+  },
+  "anchor": {
+    "kind": "the legacy engine's own final latents for the frozen job on this card",
+    "recipe": "ZETHUS_GPU_LEASE_HELD=1 under the lease, the product's gateway with no route entry for the family on this cell (so the Python worker runs it), WGP_H3_DUMP_LATENTS=<file> in the gateway's environment, the frozen request above; run twice (a1, a2). The dump is the final denoised video and audio latents exactly as the two VAEs receive them (backend/engine/models/minimax_h3/pipeline.py).",
+    "files": [
+      {"id": "a1", "path": "Temp/golden/h3_fasth3_omni_gfx1201_legacy_a1.pt", "video_sha256": "TO-BE-MEASURED", "audio_sha256": "TO-BE-MEASURED"},
+      {"id": "a2", "path": "Temp/golden/h3_fasth3_omni_gfx1201_legacy_a2.pt", "video_sha256": "TO-BE-MEASURED", "audio_sha256": "TO-BE-MEASURED"}
+    ],
+    "digest_note": "DRAFT: written with the measurement. The digest is sha256 over the C-order float32 bytes of each latent (native/tools/h3_latent_compare.py sha256_of), not over the torch file; if a1 and a2 are bit-identical the legacy engine has no run-to-run noise on this card and a1 alone is the anchor.",
+    "shapes": {"video": [1, 24, 52, 30, 52], "audio": [1, 32, 2, 297]},
+    "legacy_reading": null
+  },
+  "note": "DRAFT. The workload, the plan, the route split, the token ceiling and the latent envelope are the NVIDIA cell's file (h3_fasth3_omni_sm120.json) with the backend words changed (hip, linux+gfx1201, the hip.* kernel ids) and the memory rule of the Linux AMD cell; the envelope numbers and the 250 ms cancel are the Windows AMD cell's, copied unchanged and fixed before any measurement on this card. What this file still has to add is the anchor: the legacy engine's own latents for the frozen job on the 9070 XT."
+}

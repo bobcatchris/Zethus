@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""CPU-only: the record of the first gateway session of MiniMax H3 (FastH3 Omni) on a Linux / NVIDIA cell, held to what the claim for that cell has to say.
+"""CPU-only: the record of the first gateway session of MiniMax H3 (FastH3 Omni) on a Linux cell (NVIDIA CUDA or AMD HIP), held to what the claim for that cell has to say.
 
-linux_cell_session.py ran the plan of tools/baselines/h3_fasth3_omni_sm120.json through the product's own gateway, its Python worker's text pre-stage and
-post-stage (the Qwen3-VL encoder, the two VAEs, the mux) and the CUDA core (the token refiner, the 50-block transformer, the Euler sampler, the sparse
-attention), on one card; this file reads what it recorded (legs.json, the core's own log beside it, the files the jobs left on disk: the clip and the
-output latents the gateway kept for it) and decides whether that record is the proof the claim names. It does not promote the family and does not edit the
-route table or the claim: that is the owner's edit after the receipt passes. It prints the readings (never judged) after the verdict.
+linux_cell_session.py ran the plan of the baseline (tools/baselines/h3_fasth3_omni_sm120.json on the CUDA cell, h3_fasth3_omni_gfx1201.json on the HIP one) through
+the product's own gateway, its Python worker's text pre-stage and post-stage (the Qwen3-VL encoder, the two VAEs, the mux) and the core (the token refiner, the
+50-block transformer, the Euler sampler, the sparse attention), on one card; this file reads what it recorded (legs.json, the core's own log beside it, the files
+the jobs left on disk: the clip and the output latents the gateway kept for it) and decides whether that record is the proof the claim names. It does not promote
+the family and does not edit the route table or the claim: that is the owner's edit after the receipt passes. It prints the readings (never judged) after the verdict.
+
+What differs between the two backends is the profile of linux_cell_check.py (PROFILES, profile_of): the vendor words, the key the plugin is hashed under, the one host
+allocation the plugin may make, the claim file's name, the receipt's tag, and, on the AMD cell, the spill rule of group 7 (amdgpu's evicted-VRAM figure of every
+process must read 0.0 and the gateway's own guard must have judged that same figure live). Nothing else is different: one judge, two profiles.
 
 The plan (c1 .. c3, the baseline's): a cold completion (the worker's text pre-stage encodes), a cancel at denoise step 3, a completion after the cancel
 (the text cache hits). The sibling of linux_cell_check.py (the LTX family on this cell) and of h3_cell_check.py (this family on the AMD cell); the
@@ -17,10 +21,10 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        there) and the commit did not move, the core binary says it was built from clean sources at that commit, and the core's own core_ready line agrees
     2. the route and the claim: the gateway read either the repository's own table and claims (--use-repo-tables) or a session copy that differs from
        them in the one entry and the one claim under test and in nothing else; the repository's table did not change while the session ran; the core
-       loaded a claim for this family at or above the route's minimum for the CUDA backend
+       loaded a claim for this family at or above the route's minimum for the profile's backend
     3. the plan ran: exactly the baseline's plan, each job the baseline's frozen request, accepted, ended as planned, one core process for all of them,
        the core and the gateway both alive at the end, no recorded error, no process of the session left after the teardown
-    4. the hybrid route on the CUDA core: every completion ran on the zethus core for this family (execution_mode hybrid, backend cuda / nvidia /
+    4. the hybrid route on the core: every completion ran on the zethus core for this family (execution_mode hybrid, the profile's backend and vendor,
        device), the transformer native and the text encoder and the two VAEs in the worker (the baseline's split), the kernels and the attention mode the
        baseline froze, the core's own steps, schedule and geometry as frozen, the core produced no media and the worker's post-stage did: the clip is
        the baseline's geometry, duration, codec and audio, whole on disk and decoding without an error; the cell the gateway's own function derives from
@@ -33,7 +37,8 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
     7. the memory bar: every job's own peak (the core's counted peak) under the card's cap, the board's rise inside the cap, no violation event and no
        failed job, the worker's shared limit 0.0, the plugin free of calls that put a device buffer in host memory, and the card back at its starting
        level, with the same contexts, after the session. (Shared GPU memory is a Windows notion: this platform has no counter for it and a pass here
-       is not memory_verified.)
+       is not memory_verified. On the AMD profile the spill rule is added: the core's evicted VRAM and every other process's read 0.0 on amdgpu's own
+       counter and the gateway's guard judged that figure live.)
     8. the cancel: c2 ended cancelled on the requested step with no clip, the gateway's own figure inside the bound, the card gave the cancelled job's
        memory back before the next job's first denoise step, and the next job completed
     9. the core's own log: one core, its startup line for this family's attention mode, a GENERATE line for every job, no control session left open or
@@ -48,7 +53,7 @@ interpreter and its libraries; the card and its link.
     python linux_h3_check.py --legs legs.json [--no-receipt]
     python linux_h3_check.py --self-test        # a synthetic clean session passes, each fault is caught
 
-Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_nvtp1_linux_h3_check_<verdict>.json."""
+Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_<nvtp1|amdtp1>_linux_h3_check_<verdict>.json (the profile's tag)."""
 from __future__ import annotations
 
 import argparse
@@ -76,6 +81,7 @@ SCHEMA = "zethus.linux_h3_check/1"
 MINIMUM = "e2e_verified"
 VSA_STARTUP = "H3 sparse attention ({family}): VSA"      # native/core/src/cli.cpp: printed once at the core's start when it carries the family's VSA factory
 ROUTES_REL = Path("backend") / "app" / "engine" / "ipc" / "native_routes.json"
+BASELINE_FILES = {"cuda": "h3_fasth3_omni_sm120.json", "hip": "h3_fasth3_omni_gfx1201.json"}   # the baseline of each backend's cell (the self-test builds a session from its backend's own)
 
 
 # ------------------------------------------------------------------------------------------------ small readers
@@ -145,6 +151,7 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     baseline_path = repo / str(dig(legs, "baseline.path", ""))
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
     family, cell, backend = baseline.get("family"), baseline.get("cell"), baseline.get("backend")
+    P = lc.profile_of(backend, cell)     # what differs between the backends: the vendor words, the plugin's hash key, the host allocation site, the claim file, the spill rule
     bounds = baseline.get("bounds", {})
     envelope = bounds.get("latent_envelope") or {}
     route = baseline.get("frozen_route") or {}
@@ -162,6 +169,7 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     v.add(10, "the record names no error", not legs.get("errors"), "; ".join(legs.get("errors") or []) or "none")
     v.add(10, "the baseline is the file the session read", bool(baseline) and sha256_file(baseline_path) == dig(legs, "baseline.sha256"), f"{dig(legs, 'baseline.path')}")
     v.add(10, "the baseline names this judge", baseline.get("judge") == Path(__file__).name, str(baseline.get("judge")))
+    v.add(10, "the baseline's backend is one this judge has a profile for (cuda, hip)", P["known"], str(backend))
     lease = legs.get("lease") or {}
     v.add(10, "the session ran under the GPU lease and exited 0 without a timeout",
           bool(lease) and lease.get("session_exit_code") == 0 and not lease.get("timed_out"),
@@ -190,10 +198,10 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     m = re.search(r"git ([0-9a-f]{7,40}),? native sources clean", version)
     v.add(1, "the core binary says it was built from clean sources at that commit", bool(m) and commit.startswith(m.group(1)), version)
     ready = core["ready"]
-    v.add(1, "the core's own core_ready line names the commit and the CUDA backend",
+    v.add(1, f"the core's own core_ready line names the commit and the {P['label']} backend",
           len(ready) >= 1 and commit.startswith(str(ready[0].get("commit"))) and ready[0].get("backend") == backend,
           f"{ready[0].get('commit') if ready else None} / {ready[0].get('backend') if ready else None}")
-    v.add(1, "the cuda plugin and the core binary are hashed in the record", bool(code.get("core_sha256")) and bool(code.get("cuda_plugin_sha256")), "")
+    v.add(1, f"the {P['plugin_name']} and the core binary are hashed in the record", bool(code.get("core_sha256")) and bool(code.get(P["plugin_key"])), "")
 
     # ---- 2. the route and the claim
     tables = legs.get("tables") or {}
@@ -213,9 +221,9 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
               f"{(entry or {}).get('max_h3_tokens')} against the baseline's {ceiling}")
         v.add(2, "the repository's route table is still the file the session ran under",
               bool(tables.get("repo_routes_sha256")) and sha256_file(repo_table_path) == tables.get("repo_routes_sha256"), "")
-        claim_path = repo / "native" / "qualification" / f"{family}_{backend}.json"
+        claim_path = repo / "native" / "qualification" / f"{family}_{P['claim_tag']}.json"
         claim = json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
-        v.add(2, "the repository carries this family's claim for the CUDA backend and cell at the minimum or above",
+        v.add(2, f"the repository carries this family's claim for the {P['label']} backend and cell at the minimum or above",
               claim.get("backend") == backend and claim.get("cell") == cell and rank(claim.get("state")) >= rank(MINIMUM), json.dumps(claim)[:200])
     else:
         prov_path = Path(str(tables.get("routes_path") or ""))
@@ -232,7 +240,7 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         v.add(2, "the added entry carries the baseline's token ceiling (the frozen workload's own count)",
               isinstance(ceiling, int) and added.get("max_h3_tokens") == ceiling, f"{added.get('max_h3_tokens')} against the baseline's {ceiling}")
         added_claim = tables.get("added_claim") or {}
-        v.add(2, "the claim added for the core is this family's for the CUDA backend and cell, at the minimum",
+        v.add(2, f"the claim added for the core is this family's for the {P['label']} backend and cell, at the minimum",
               added_claim.get("family") == family and added_claim.get("backend") == backend and added_claim.get("cell") == cell
               and rank(added_claim.get("state")) >= rank(MINIMUM), json.dumps(added_claim)[:240])
     ready_quals = (ready[0].get("qualifications") if ready else None) or {}
@@ -257,14 +265,14 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     v.add(3, "the core and the gateway were both alive at the end", dig(legs, "alive_at_end.core") is True and dig(legs, "alive_at_end.gateway") is True, json.dumps(legs.get("alive_at_end")))
     v.add(3, "nothing of the session is left running after the teardown", legs.get("leftovers") == [], json.dumps(legs.get("leftovers"))[:200])
 
-    # ---- 4. the hybrid route on the CUDA core
+    # ---- 4. the hybrid route on the core
     for job in completions:
         res = dig(job, "final_event.result", {}) or {}
         jid = job["id"]
         staged = res.get("staged") or {}
-        v.add(4, f"{jid}: ran on the zethus core, hybrid, for {family}, on the CUDA device",
+        v.add(4, f"{jid}: ran on the zethus core, hybrid, for {family}, on the {P['label']} device",
               res.get("execution_mode") == "hybrid" and res.get("engine") == "zethus-core" and res.get("family") == family
-              and dig(res, "backend.name") == backend and dig(res, "backend.vendor") == "nvidia" and dig(res, "backend.device") is True,
+              and dig(res, "backend.name") == backend and dig(res, "backend.vendor") == P["vendor"] and dig(res, "backend.device") is True,
               f"{res.get('execution_mode')} / {res.get('engine')} / {json.dumps(res.get('backend'))}")
         v.add(4, f"{jid}: the transformer native, the text encoder and the two VAEs in the worker, the Veda route unused (the baseline's split)",
               res.get("hybrid_components") == components and res.get("component_routes") == route.get("component_routes"), json.dumps(res.get("component_routes"))[:260])
@@ -307,8 +315,8 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     hardware = dict(hb.get("hardware") or {})
     hardware.setdefault("gpu", hb.get("gpu"))
     derived = lc.derive_cell(hardware, legs.get("platform"))
-    v.add(4, "the worker reported an NVIDIA CUDA card, and the cell the gateway's own function derives from its report is this cell",
-          dig(hb, "hardware.vendor") == "NVIDIA" and dig(hb, "hardware.backend") == "cuda" and derived == cell, f"derived {derived} from {json.dumps(hb.get('hardware'))[:120]}")
+    v.add(4, f"the worker reported {P['card_words']}, and the cell the gateway's own function derives from its report is this cell",
+          dig(hb, "hardware.vendor") == P["hardware_vendor"] and dig(hb, "hardware.backend") == P["hardware_backend"] and derived == cell, f"derived {derived} from {json.dumps(hb.get('hardware'))[:120]}")
     v.add(4, "the gateway saw a connected core, advertising the family, after every job",
           all(dig(j, "health_after.native_core.connected") is True and f"model.{family}" in (dig(j, "health_after.native_core.families") or []) for j in jobs),
           f"{[dig(j, 'health_after.native_core.connected') for j in jobs]}")
@@ -404,6 +412,10 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     cap = float(dig(hb, "hardware.vram_cap_mb") or dig(hb, "limits.vram_dedicated_cap_mb") or 0)
     v.add(7, "the worker reported the card's cap, from the card", cap > 0 and dig(hb, "limits.vram_cap_source") == "card", f"cap {cap} MB ({dig(hb, 'limits.vram_cap_source')})")
     v.add(7, "the worker's shared-memory limit is 0.0", dig(hb, "limits.vram_shared_limit_mb") == 0.0, str(dig(hb, "limits.vram_shared_limit_mb")))
+    if P["has_fdinfo"]:
+        accounting = {k: dig(hb, f"limits.{k}") for k in ("vram_shared_accounting", "vram_shared_floor_mb", "vram_shared_allowance_mb")}
+        v.add(7, "the gateway judges the spill by evicted VRAM on this host: its health names that rule, with no floor and no allowance (the shared-GPU-memory formula is Windows's)",
+              accounting == {"vram_shared_accounting": "evicted", "vram_shared_floor_mb": 0.0, "vram_shared_allowance_mb": 0.0}, json.dumps(accounting))
     for job in jobs:
         res = dig(job, "final_event.result", {}) or {}
         vram = job.get("vram_events") or {}
@@ -420,17 +432,48 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
         v.add(7, f"{job['id']}: no violation event, the shared reading 0.0", not vram.get("violations") and float(vram.get("shared_process_max_mb") or 0.0) == 0.0,
               f"{len(vram.get('violations') or [])} violation(s)")
         v.add(7, f"{job['id']}: the job did not fail", dig(job, "final_event.event") in ("job_completed", "job_cancelled"), str(dig(job, "final_event.event")))
+        if P["has_fdinfo"]:
+            # The AMD cell's spill rule (amd-evicted-vram): the VRAM amdgpu says it moved out of the card for a process, from that process's own fdinfo. The core is the
+            # process under test; the worker (the gateway's child, a torch process on the same card: it runs this family's text pre-stage and post-stage) is held to the same
+            # figure, never to a looser one. A cancelled job is read too: the spill rule does not stop at the jobs that complete.
+            procs = board.get("processes") or {}
+            mine = procs.get(str(dig(legs, "core.pid"))) or {}
+            v.add(7, f"{job['id']}: the core process's evicted VRAM read 0.0 on amdgpu's own counter: nothing it placed on the card was moved to host memory",
+                  (mine.get("samples") or 0) >= 3 and mine.get("evicted_reported") is True and float(mine.get("evicted_peak_mib") or 0.0) == 0.0, json.dumps(mine)[:240])
+            moved = {pid: info for pid, info in procs.items() if pid != str(dig(legs, "core.pid")) and float(info.get("evicted_peak_mib") or 0.0) > 0.0}
+            v.add(7, f"{job['id']}: no other process of the session had VRAM evicted either", not moved, json.dumps(moved)[:240])
+            # The counters above are the kernel's. These two are the gateway's own guard, the code that would have cancelled the job: it judged the same figure live (the
+            # worker's events carry the figure's name, a reading, and a judged spill of 0.0), and the guard it armed on the core read the core and found it clean.
+            guard = (vram.get("guard") or {}) if isinstance(vram.get("guard"), dict) else {}
+            states = guard.get("states") or {}
+            v.add(7, f"{job['id']}: the gateway's own guard judged the spill live, by evicted VRAM: every event that says so names amd-evicted-vram as the figure and a reading, and the worker's judged spill read 0.0",
+                  guard.get("spill_figures") == ["amd-evicted-vram"] and guard.get("spill_judged") == [True] and guard.get("worker_spill_max_mb") == 0.0
+                  and guard.get("evicted_unreported") == 0, json.dumps(guard)[:240])
+            v.add(7, f"{job['id']}: the gateway's guard was armed on the core and read it: at least 3 verdicts, only awaiting and clean, the last one clean, no evicted byte and no excess ever counted",
+                  (guard.get("events") or 0) >= 3 and bool(states) and set(states) <= {"awaiting", "clean"} and states.get("clean", 0) >= 1 and guard.get("last_state") == "clean"
+                  and guard.get("core_evicted_max_mb") == 0.0 and float(guard.get("core_judged_excess_max_mb") or 0.0) == 0.0 and not guard.get("core_over_readings_max"),
+                  json.dumps(guard)[:240])
     use = legs.get("host_memory_use") or {}
     sites = use.get("host_allocation_sites") or []
     v.add(7, "the plugin calls no managed-memory, host-registration or host-mapping API (no device buffer can sit in host memory)",
           use.get("forbidden_found") == [] and bool(use.get("forbidden_tokens")) and bool(use.get("scope")), f"found {use.get('forbidden_found')}")
     v.add(7, "the plugin's one host allocation is the pinned staging ring of the copy path: default flags, not mapped",
-          len(sites) == 1 and sites[0].get("flags") == "cudaHostAllocDefault" and str(sites[0].get("file", "")).endswith("src/cuda_context.cpp"), f"{sites}")
+          len(sites) == 1 and sites[0].get("flags") == P["host_site_flag"] and str(sites[0].get("file", "")).endswith(P["host_site_file"]), f"{sites}")
     card = legs.get("card") or {}
     names = lambda rows: sorted(str(r.get("name", "")).split(" --", 1)[0].split("/")[-1] for r in rows or [])  # noqa: E731 - a desktop app is named by its whole command line
-    v.add(7, "the card is back within 300 MiB of its starting level after the session, with the contexts it started with",
-          card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and names(card.get("contexts_after")) == names(card.get("contexts_before")),
-          f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts {names(card.get('contexts_before'))} -> {names(card.get('contexts_after'))}")
+    if P["has_fdinfo"]:
+        # The card is the desktop's, so a desktop app's compute context (obsidian holds one of a few tens of MiB) may be on it before the session and stay on it after: the
+        # session refuses any context its --allow-proc does not name, and what has to be gone is every context that was not there at the start (by process, as the LTX judge does).
+        contexts_after = card.get("contexts_after")
+        started_with = {c.get("pid") for c in (card.get("contexts_before") or [])}
+        left_behind = [c for c in (contexts_after or []) if c.get("pid") not in started_with]
+        v.add(7, "the card is back within 300 MiB of its starting level after the session, with the contexts it started with",
+              card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and isinstance(contexts_after, list) and not left_behind,
+              f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts before {card.get('contexts_before')}, after {contexts_after}, left behind {left_behind}")
+    else:
+        v.add(7, "the card is back within 300 MiB of its starting level after the session, with the contexts it started with",
+              card.get("used_after_mib") is not None and card["used_after_mib"] <= card.get("used_before_mib", 0) + 300 and names(card.get("contexts_after")) == names(card.get("contexts_before")),
+              f"{card.get('used_before_mib')} -> {card.get('used_after_mib')} MiB, contexts {names(card.get('contexts_before'))} -> {names(card.get('contexts_after'))}")
 
     # ---- 8. the cancel
     cancels = [j for j in jobs if j.get("kind") == "cancel"]
@@ -493,7 +536,14 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
     readings["gateway_python"] = legs.get("gateway_python")
     readings["card"] = legs.get("card")
     readings["cap_mb"] = cap
-    readings["shared_gpu_memory"] = "not measured: this platform has no counter for it; the verdict is not memory_verified"
+    if P["has_fdinfo"]:
+        readings["shared_gpu_memory"] = ("not a Windows shared-memory counter: the spill is amdgpu's evicted-VRAM figure of the core process and of every other process of the session, which "
+                                         "the checks of group 7 hold at 0.0 and which the gateway's own guard judged live (the raw GTT figures are in each job's board record); the "
+                                         "verdict is not memory_verified, which the owner ratifies")
+        readings["gateway_guard"] = {j.get("id"): (j.get("vram_events") or {}).get("guard") for j in jobs}
+        readings["amd_process_memory"] = legs.get("amd_process_memory")
+    else:
+        readings["shared_gpu_memory"] = "not measured: this platform has no counter for it; the verdict is not memory_verified"
     return v, readings
 
 
@@ -518,11 +568,12 @@ def write_receipt(legs: dict, legs_path: Path, verdict: Verdict, readings: dict,
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     label = "pass" if not verdict.failed else "fail"
     code = legs.get("code") or {}
+    P = lc.profile_of(dig(legs, "baseline.backend"), dig(legs, "baseline.cell"))
     receipt = {
         "schema": SCHEMA, "stamp": stamp, "agent": dig(legs, "lease.agent"), "task": dig(legs, "lease.task"), "verdict": label.upper(),
         "family": dig(legs, "baseline.family"), "cell": dig(legs, "baseline.cell"), "backend": dig(legs, "baseline.backend"), "tables": dig(legs, "tables.source"),
         "code": {"commit": code.get("commit"), "branch": code.get("branch"), "tree_dirty": bool(code.get("tracked_dirty_before") or code.get("tracked_dirty_after")),
-                 "core_version": code.get("core_version"), "core_sha256": code.get("core_sha256"), "cuda_plugin_sha256": code.get("cuda_plugin_sha256")},
+                 "core_version": code.get("core_version"), "core_sha256": code.get("core_sha256"), P["plugin_key"]: code.get(P["plugin_key"])},
         "judge": judge_identity(repo), "device": legs.get("card"), "gateway_python": legs.get("gateway_python"),
         "checks": {"total": len(verdict.checks), "failed": len(verdict.failed),
                    "failed_list": [f"[{c['group']}] {c['name']}: {c['detail']}" for c in verdict.failed],
@@ -533,7 +584,7 @@ def write_receipt(legs: dict, legs_path: Path, verdict: Verdict, readings: dict,
     }
     out_dir = repo / "outputs" / "receipts"
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{stamp}_nvtp1_linux_h3_check_{label}.json"
+    path = out_dir / f"{stamp}_{P['receipt_tag']}_linux_h3_check_{label}.json"
     path.write_text(json.dumps(receipt, indent=2, default=str) + "\n", encoding="utf-8")
     return path
 
@@ -582,16 +633,19 @@ def write_tensor(path: Path, tensors: dict) -> None:
     path.write_bytes(struct.pack("<Q", len(head)) + head + b"".join(blobs))
 
 
-def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
-    """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table, the anchor), the files the jobs left, the core's log."""
+def synthetic(tmp: Path, backend: str = "cuda") -> tuple[dict, Path, Path]:
+    """A clean synthetic session, built inside tmp: a fake repository root (the baseline, the route table, the anchor), the files the jobs left, the core's log.
+    `backend` picks the cell: cuda (linux+sm120+single, an RTX 5070 Ti) or hip (linux+gfx1201, a Radeon RX 9070 XT, with amdgpu's per-process figures and the guard's verdicts)."""
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
     (repo / "backend" / "app" / "engine" / "ipc").mkdir(parents=True)
     (repo / "Temp" / "golden").mkdir(parents=True)
     session = tmp / "session"
     session.mkdir()
-    base = json.loads((REPO / "tools" / "baselines" / "h3_fasth3_omni_sm120.json").read_text(encoding="utf-8"))
+    base = json.loads((REPO / "tools" / "baselines" / BASELINE_FILES[backend]).read_text(encoding="utf-8"))
     family = base["family"]
+    cell, P = base["cell"], lc.profile_of(base["backend"], base["cell"])
+    amd = P["has_fdinfo"]
     vshape, ashape = [1, 4, 5, 8, 8], [1, 4, 2, 11]
     rng = np.random.default_rng(20261103)
 
@@ -615,21 +669,21 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     served.update({"video_latent_shape": vshape, "audio_latent_shape": ashape, "packed_tokens": 4 * 8 * 8 + 7})   # the synthetic job's staged grid reports the same number
     base["bounds"]["h3_tokens_ceiling"] = served["packed_tokens"] - 30                                              # its video and audio tokens: 30 are the prompt's
     base["anchor"]["files"] = [{"id": "a1", "path": "Temp/golden/anchor.safetensors", "video_sha256": dv, "audio_sha256": da}]
-    base_path = repo / "tools" / "baselines" / "h3_fasth3_omni_sm120.json"
+    base_path = repo / "tools" / "baselines" / BASELINE_FILES[backend]
     base_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
     table = {"version": 1, "minimum_qualification": "e2e_verified",
              "routes": [{"family": family, "capability_cell": "windows+gfx1100", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
                          "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "reason": "x"}]}
     table_path = repo / ROUTES_REL
     table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
-    added = {"family": family, "capability_cell": "linux+sm120+single", "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+    added = {"family": family, "capability_cell": cell, "mode": "hybrid", "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
              "accepts": {"kind": "h3_staged"}, "qualification": "e2e_verified", "max_h3_tokens": base["bounds"]["h3_tokens_ceiling"],
              "ceiling_reason": "the frozen workload", "reason": "SESSION-LOCAL"}
     prov = copy.deepcopy(table)
     prov["routes"].append(added)
     prov_path = session / "native_routes.provisional.json"
     prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
-    claim = {"schema": "zethus.qualification/1", "family": family, "state": "e2e_verified", "backend": "cuda", "cell": "linux+sm120+single",
+    claim = {"schema": "zethus.qualification/1", "family": family, "state": "e2e_verified", "backend": base["backend"], "cell": cell,
              "receipts": ["outputs/receipts/x.json"], "note": "SESSION-LOCAL"}
     commit = "ab" * 20
     tokens, hidden = 30, served["text_hidden_size"]
@@ -649,11 +703,13 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
             write_tensor(d / "audio_latent.safetensors", {"audio_latent": cand_a})
         return d
 
-    health = {"capability_cell": "unknown", "gpu": "NVIDIA GeForce RTX 5070 Ti", "native_core": {"connected": True, "families": [f"model.{family}"]},
+    gpu_name, gpu_cap = ("AMD Radeon RX 9070 XT", 13858) if amd else ("NVIDIA GeForce RTX 5070 Ti", 13458)
+    health = {"capability_cell": "unknown", "gpu": gpu_name, "native_core": {"connected": True, "families": [f"model.{family}"]},
               "native_routes": {"minimum_qualification": "e2e_verified", "manifest": "native_routes.provisional.json"},
-              "hardware": {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "vram_cap_mb": 13458},
-              "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": 13458}}
-    core_lines = [json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": "cuda", "qualifications": {family: "e2e_verified"}}),
+              "hardware": {"vendor": P["hardware_vendor"], "backend": P["hardware_backend"], "device": gpu_name, "vram_cap_mb": gpu_cap},
+              "limits": {"vram_cap_source": "card", "vram_shared_limit_mb": 0.0, "vram_dedicated_cap_mb": gpu_cap,
+                         **({"vram_shared_accounting": "evicted", "vram_shared_floor_mb": 0.0, "vram_shared_allowance_mb": 0.0} if amd else {})}}
+    core_lines = [json.dumps({"event": "core_ready", "pid": 4242, "commit": commit[:12], "backend": base["backend"], "qualifications": {family: "e2e_verified"}}),
                   "[core] " + VSA_STARTUP.format(family=family) + ", no file; the family's one mode, so 'auto' runs it"]
     for n in (1, 3):
         core_lines += [f"[core] control session {n} opened (peer process 4343)", f"[core] events session {n + 1} opened (peer process 4343)",
@@ -662,7 +718,7 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
     def result(job_id: str, hit: bool, d: Path) -> dict:
         text_sha = sha256_file(d / "text_hidden_states.safetensors")
         return {"family": family, "execution_mode": "hybrid", "engine": "zethus-core", "qualification": "e2e_verified", "produced_media": False,
-                "backend": {"name": "cuda", "vendor": "nvidia", "version": "0.1.0", "device": True}, "component_routes": copy.deepcopy(base["frozen_route"]["component_routes"]),
+                "backend": {"name": base["backend"], "vendor": P["vendor"], "version": "0.1.0", "device": True}, "component_routes": copy.deepcopy(base["frozen_route"]["component_routes"]),
                 "hybrid_components": list(base["frozen_route"]["hybrid_components"]), "kernel_ids": list(base["frozen_route"]["kernel_ids"]),
                 "attention": {"requested": "auto", "ran": "vsa", "kernel": "vsa"}, "attention_resolved": "vsa", "steps": 8, "steps_requested": 8, "pdd_plans": 8,
                 "workload": base["frozen_route"]["workload"], "grid_max_t": 0.999, "memory_profile": 4, "seed": 1234, "width": served["width"], "height": served["height"],
@@ -690,6 +746,12 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
                "host_before": {"mem_available_mb": 50000}, "host_after": {"mem_available_mb": 49000}, "health_after": copy.deepcopy(health),
                "step_events": [{"phase": "cold_load", "step": 0, "t": 0.45}, {"phase": "text_encode", "step": 0, "t": 0.55}, {"phase": "denoise", "step": 0, "t": 1.76},
                                {"phase": "denoise", "step": 1, "t": 7.8}, {"phase": "denoise", "step": 2, "t": 13.9}, {"phase": "denoise", "step": 3, "t": 20.0}]}
+        if amd:   # the AMD cell's spill evidence: amdgpu's own per-process figures (the core and the worker) and the gateway guard's verdicts over the job
+            job["board"].update(gtt_peak_mib=20, processes={
+                "4242": {"name": "zethus-core", "samples": 70, "vram_peak_mib": 8400.0, "gtt_peak_mib": 8.1, "evicted_peak_mib": 0.0, "evicted_reported": True},
+                "4350": {"name": "python3", "samples": 70, "vram_peak_mib": 380.0, "gtt_peak_mib": 2.0, "evicted_peak_mib": 0.0, "evicted_reported": True}})
+            job["vram_events"]["guard"] = {"events": 38, "states": {"awaiting": 1, "clean": 37}, "last_state": "clean", "core_judged_excess_max_mb": 0.0, "core_evicted_max_mb": 0.0,
+                                           "core_over_readings_max": 0, "worker_spill_max_mb": 0.0, "spill_judged": [True], "spill_figures": ["amd-evicted-vram"], "evicted_unreported": 0}
         core_lines.append(f"[core] GENERATE {job_id} model '{base['workloads']['frozen']['model_id']}'")
         if item["kind"] == "complete":
             d = stage_dir(job_id, True)
@@ -707,22 +769,22 @@ def synthetic(tmp: Path) -> tuple[dict, Path, Path]:
         clock += 60
     (session / "core_stderr.log").write_text("\n".join(core_lines) + "\n", encoding="utf-8")
     legs = {"schema": lc.LEGS_SCHEMA, "platform": "linux", "started": "2026-11-03T16:30:00+00:00", "ended": "2026-11-03T16:36:00+00:00", "keep_staging": True,
-            "baseline": {"path": "tools/baselines/h3_fasth3_omni_sm120.json", "sha256": sha256_file(base_path), "family": family, "cell": "linux+sm120+single", "backend": "cuda",
+            "baseline": {"path": f"tools/baselines/{BASELINE_FILES[backend]}", "sha256": sha256_file(base_path), "family": family, "cell": cell, "backend": base["backend"],
                          "bounds": base["bounds"]},
             "plan": base["plan"], "jobs": jobs, "errors": [],
             "code": {"commit": commit, "branch": "x", "tracked_dirty_before": [], "tracked_dirty_after": [], "commit_after": commit, "untracked_before": [],
-                     "core_version": f"zethus-core 0.1.0 (git {commit[:12]}, native sources clean)", "core_sha256": "c" * 64, "cuda_plugin_sha256": "d" * 64,
+                     "core_version": f"zethus-core 0.1.0 (git {commit[:12]}, native sources clean)", "core_sha256": "c" * 64, P["plugin_key"]: "d" * 64,
                      "routes_sha256_after": sha256_file(table_path)},
             "tables": {"source": "provisional", "routes_path": str(prov_path), "routes_sha256": sha256_file(prov_path), "repo_routes_sha256": sha256_file(table_path),
                        "added_route": added, "added_claim": claim, "quals_dir": str(session / "qualifications")},
             "core": {"pid": 4242}, "gateway": {"pid": 4343}, "health_before": health, "alive_at_end": {"core": True, "gateway": True},
             "teardown": [{"name": "gateway", "exit_code": 0}, {"name": "core", "exit_code": 0}], "leftovers": [],
             "lease": {"agent": "a", "task": "t", "session_exit_code": 0, "timed_out": False},
-            "card": {"name": "RTX 5070 Ti", "used_before_mib": 279, "used_after_mib": 281,
+            "card": {**({"vendor": "AMD", "gfx": "gfx1201", "memory_total_mib": 16304} if amd else {"name": "RTX 5070 Ti"}), "used_before_mib": 279, "used_after_mib": 281,
                      "contexts_before": [{"pid": 1, "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox"}],
                      "contexts_after": [{"pid": 1, "name": "/snap/obsidian/72/app/obsidian --type=gpu-process --no-sandbox"}]},
-            "host_memory_use": {"scope": ["native/backends/cuda"], "forbidden_tokens": ["cudaMallocManaged"], "forbidden_found": [],
-                                "host_allocation_sites": [{"file": "native/backends/cuda/src/cuda_context.cpp", "line": 369, "flags": "cudaHostAllocDefault"}]},
+            "host_memory_use": {"scope": [f"native/backends/{base['backend'] if amd else 'cuda'}"], "forbidden_tokens": ["hipMallocManaged" if amd else "cudaMallocManaged"], "forbidden_found": [],
+                                "host_allocation_sites": [{"file": f"native/backends/{'hip' if amd else 'cuda'}/{P['host_site_file']}", "line": 369, "flags": P["host_site_flag"]}]},
             "text_cache": {"family_dir": f"Temp/ipc_text_cache/{family}", "purged": [{"key": "old", "bytes": 5}], "keys_after": ["k1"]},
             "gateway_python": {"torch": "2.15.0"}}
     return legs, session, repo
@@ -737,7 +799,7 @@ def repo_mode(legs: dict, session: Path) -> None:
     table_path.write_text(json.dumps(table, indent=2), encoding="utf-8")
     claim = copy.deepcopy(legs["tables"]["added_claim"])
     claim["note"] = "COMMITTED"
-    claim_path = repo / "native" / "qualification" / f"{claim['family']}_cuda.json"
+    claim_path = repo / "native" / "qualification" / f"{claim['family']}_{lc.profile_of(claim['backend'], claim['cell'])['claim_tag']}.json"
     claim_path.parent.mkdir(parents=True, exist_ok=True)
     claim_path.write_text(json.dumps(claim, indent=2), encoding="utf-8")
     digest = sha256_file(table_path)
@@ -746,29 +808,32 @@ def repo_mode(legs: dict, session: Path) -> None:
     legs["health_before"]["native_routes"]["manifest"] = ROUTES_REL.as_posix()
 
 
-def self_test() -> int:
+def self_test_profile(scratch: Path, backend: str) -> tuple[int, int]:
+    """One backend's side of the self-test: a clean synthetic session of its cell passes (on the session's own tables and on the repository's), and each fault is caught.
+    The faults every backend shares are the same functions with the backend's words; the AMD cell adds the ones only its record can have (the spill rule, the vendor
+    strings, the plugin's hash key, the host allocation, the claim file's name). Returns (faults tried, faults not caught)."""
     failures = 0
-    scratch = REPO / "Temp"
-    scratch.mkdir(exist_ok=True)   # AGENTS.md rule 2: scratch lives under the tree's own Temp, never the system temp
+    cell, P = {"cuda": ("linux+sm120+single", lc.profile_of("cuda", "linux+sm120+single")), "hip": ("linux+gfx1201", lc.profile_of("hip", "linux+gfx1201"))}[backend]
+    label = f"{P['label']} ({cell})"
     with tempfile.TemporaryDirectory(prefix="linux_h3_check_", dir=scratch) as tmp_name:
-        legs, session, repo = synthetic(Path(tmp_name))
+        legs, session, repo = synthetic(Path(tmp_name), backend)
         verdict, _ = judge(legs, session, repo)
         if verdict.failed:
-            print("SELF-TEST FAIL: the clean synthetic session does not pass:")
+            print(f"SELF-TEST FAIL: the clean synthetic {label} session does not pass:")
             for c in verdict.failed:
                 print(f"  [{c['group']}] {c['name']}: {c['detail']}")
-            return 1
-        print(f"clean session: PASS ({len(verdict.checks)} checks)")
+            return 1, 1
+        print(f"clean {label} session: PASS ({len(verdict.checks)} checks)")
     with tempfile.TemporaryDirectory(prefix="linux_h3_repo_", dir=scratch) as tmp_name:
-        legs_r, session_r, repo_r = synthetic(Path(tmp_name))
+        legs_r, session_r, repo_r = synthetic(Path(tmp_name), backend)
         repo_mode(legs_r, session_r)
         verdict_r, _ = judge(legs_r, session_r, repo_r)
         if verdict_r.failed:
-            print("SELF-TEST FAIL: the clean synthetic session on the repository's own tables does not pass:")
+            print(f"SELF-TEST FAIL: the clean synthetic {label} session on the repository's own tables does not pass:")
             for c in verdict_r.failed:
                 print(f"  [{c['group']}] {c['name']}: {c['detail']}")
-            return 1
-        print(f"clean session on the repository's own tables: PASS ({len(verdict_r.checks)} checks)")
+            return 1, 1
+        print(f"clean {label} session on the repository's own tables: PASS ({len(verdict_r.checks)} checks)")
 
     def job(legs_, jid):
         return next(j for j in legs_["jobs"] if j["id"] == jid)
@@ -826,7 +891,7 @@ def self_test() -> int:
     def _(l, s, r): res(l, "c1")["attention"]["ran"] = "flash"
 
     @mutant("a kernel list that lacks the sparse kernel", "kernels and the attention mode")
-    def _(l, s, r): res(l, "c3")["kernel_ids"] = ["cuda.gemm", "cuda.ops"]
+    def _(l, s, r): res(l, "c3")["kernel_ids"] = [f"{backend}.gemm", f"{backend}.ops"]
 
     @mutant("a run of other than eight steps", "steps, schedule and geometry")
     def _(l, s, r): res(l, "c1")["steps"] = 4
@@ -926,10 +991,10 @@ def self_test() -> int:
     def _(l, s, r): job(l, "c3")["vram_events"]["violations"] = [{"event": "vram_violation"}]
 
     @mutant("a plugin that calls managed allocation", "no managed-memory")
-    def _(l, s, r): l["host_memory_use"]["forbidden_found"] = ["native/backends/cuda/src/x.cu:12: cudaMallocManaged"]
+    def _(l, s, r): l["host_memory_use"]["forbidden_found"] = [f"native/backends/{backend}/src/x.cu:12: {'hipMallocManaged' if backend == 'hip' else 'cudaMallocManaged'}"]
 
     @mutant("a staging ring mapped into the device's address space", "one host allocation")
-    def _(l, s, r): l["host_memory_use"]["host_allocation_sites"][0]["flags"] = "cudaHostAllocMapped"
+    def _(l, s, r): l["host_memory_use"]["host_allocation_sites"][0]["flags"] = P["host_site_flag"].replace("Default", "Mapped")
 
     @mutant("a card that did not give its memory back", "back within 300 MiB")
     def _(l, s, r): l["card"]["used_after_mib"] = 5000
@@ -1004,8 +1069,9 @@ def self_test() -> int:
     @mutant("a gateway that lost the core after a job", "saw a connected core")
     def _(l, s, r): job(l, "c3")["health_after"]["native_core"]["connected"] = False
 
-    @mutant("a worker that reports an AMD card", "derives from its report")
-    def _(l, s, r): l["health_before"]["hardware"]["backend"] = "rocm"
+    @mutant("a worker that reports the other vendor's card", "derives from its report")
+    def _(l, s, r):
+        l["health_before"]["hardware"].update(vendor="NVIDIA", backend="cuda") if backend == "hip" else l["health_before"]["hardware"].__setitem__("backend", "rocm")
 
     repo_mutants = []
 
@@ -1018,13 +1084,13 @@ def self_test() -> int:
     def edit_table(l, s, edit, keep_digest=True):
         path = s.parent / "repo" / ROUTES_REL
         doc = json.loads(path.read_text(encoding="utf-8"))
-        edit(next(r for r in doc["routes"] if r["capability_cell"] == "linux+sm120+single"), doc)
+        edit(next(r for r in doc["routes"] if r["capability_cell"] == cell), doc)
         path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         if keep_digest:
             l["tables"]["repo_routes_sha256"] = l["code"]["routes_sha256_after"] = sha256_file(path)
 
     def edit_claim(s, edit):
-        path = next((s.parent / "repo" / "native" / "qualification").glob("*_cuda.json"))
+        path = next((s.parent / "repo" / "native" / "qualification").glob(f"*_{P['claim_tag']}.json"))
         doc = json.loads(path.read_text(encoding="utf-8"))
         edit(doc)
         path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
@@ -1060,11 +1126,135 @@ def self_test() -> int:
     def _(l, s, r): edit_claim(s, lambda d: d.__setitem__("cell", "windows+gfx1100"))
 
     @repo_mutant("no repository claim file", "carries this family's claim")
-    def _(l, s, r): next((s.parent / "repo" / "native" / "qualification").glob("*_cuda.json")).unlink()
+    def _(l, s, r): next((s.parent / "repo" / "native" / "qualification").glob(f"*_{P['claim_tag']}.json")).unlink()
+
+    if backend == "hip":
+        # The faults only the AMD cell's record can have (the same ones linux_cell_check.py holds for the LTX family on this cell), each aimed at the check that must catch it.
+        def procs(l, jid="c2"):
+            return job(l, jid)["board"]["processes"]
+
+        def guard_of(l, jid="c2"):
+            return job(l, jid)["vram_events"]["guard"]
+
+        def edit_claim_hip(s, edit):
+            path = s.parent / "repo" / "native" / "qualification" / f"h3_fasth3_omni_{P['claim_tag']}.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            edit(doc)
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+        @mutant("a core process whose evicted VRAM read above zero", "evicted VRAM read 0.0")
+        def _(l, s, r): procs(l)["4242"]["evicted_peak_mib"] = 12.5
+
+        @mutant("a last job whose core process had VRAM evicted", "evicted VRAM read 0.0")
+        def _(l, s, r): procs(l, "c3")["4242"]["evicted_peak_mib"] = 0.5
+
+        @mutant("a core process whose evicted figure the kernel did not report", "evicted VRAM read 0.0")
+        def _(l, s, r): procs(l)["4242"]["evicted_reported"] = False
+
+        @mutant("a core process the poll never saw on the card", "evicted VRAM read 0.0")
+        def _(l, s, r): del procs(l)["4242"]
+
+        @mutant("a core process read once (a reading too short to mean anything)", "evicted VRAM read 0.0")
+        def _(l, s, r): procs(l)["4242"]["samples"] = 1
+
+        @mutant("a job with no per-process record at all", "evicted VRAM read 0.0")
+        def _(l, s, r): del job(l, "c3")["board"]["processes"]
+
+        @mutant("a worker process that had VRAM evicted (the pre-stage or the post-stage)", "no other process")
+        def _(l, s, r): procs(l)["4350"]["evicted_peak_mib"] = 3.0
+
+        @mutant("a record with no guard evidence at all", "gateway's own guard judged the spill live")
+        def _(l, s, r): del job(l, "c3")["vram_events"]["guard"]
+
+        @mutant("a record with no guard evidence at all: the armed-on-the-core check too", "guard was armed on the core")
+        def _(l, s, r): del job(l, "c3")["vram_events"]["guard"]
+
+        @mutant("a guard that was armed and never given a reading of the core", "guard was armed on the core")
+        def _(l, s, r): guard_of(l).update(states={"awaiting": 1, "unmeasured": 37}, last_state="unmeasured")
+
+        @mutant("a job the guard was never armed for", "guard was armed on the core")
+        def _(l, s, r): guard_of(l, "c3").update(states={"unarmed": 38}, last_state="unarmed")
+
+        @mutant("a guard that breached", "guard was armed on the core")
+        def _(l, s, r): guard_of(l).update(states={"awaiting": 1, "clean": 30, "over": 1, "breach": 1}, last_state="breach", core_judged_excess_max_mb=0.5, core_over_readings_max=2)
+
+        @mutant("a guard that saw a reading over the bar and then recovered", "guard was armed on the core")
+        def _(l, s, r): guard_of(l).update(states={"awaiting": 1, "clean": 36, "over": 1}, core_over_readings_max=1)
+
+        @mutant("a guard that spoke twice in a whole job", "guard was armed on the core")
+        def _(l, s, r): guard_of(l)["events"] = 2
+
+        @mutant("a guard that stayed awaiting for the whole job", "guard was armed on the core")
+        def _(l, s, r): guard_of(l).update(states={"awaiting": 38}, last_state="awaiting")
+
+        @mutant("a guard whose last word was not clean", "guard was armed on the core")
+        def _(l, s, r): guard_of(l).update(last_state="awaiting")
+
+        @mutant("a guard that saw evicted VRAM of the core", "guard was armed on the core")
+        def _(l, s, r): guard_of(l, "c3")["core_evicted_max_mb"] = 0.5
+
+        @mutant("a guard that was never given an evicted figure of the core", "guard was armed on the core")
+        def _(l, s, r): guard_of(l)["core_evicted_max_mb"] = None
+
+        @mutant("a job in which the spill was not judged for a stretch", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["spill_judged"] = [False, True]
+
+        @mutant("a worker that judged another figure (amd-gtt)", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["spill_figures"] = ["amd-gtt"]
+
+        @mutant("a worker whose events name no figure", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["spill_figures"] = []
+
+        @mutant("a worker whose judged spill read above zero", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["worker_spill_max_mb"] = 0.5
+
+        @mutant("a worker whose judged spill was never read", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["worker_spill_max_mb"] = None
+
+        @mutant("a worker whose events carried an evicted figure the kernel did not report", "gateway's own guard judged the spill live")
+        def _(l, s, r): guard_of(l)["evicted_unreported"] = 3
+
+        @mutant("a gateway still on the pinned shared-memory formula", "judges the spill by evicted VRAM")
+        def _(l, s, r): l["health_before"]["limits"].update(vram_shared_accounting="pinned", vram_shared_floor_mb=256.0, vram_shared_allowance_mb=256.0)
+
+        @mutant("a gateway that kept the 256 MiB floor", "judges the spill by evicted VRAM")
+        def _(l, s, r): l["health_before"]["limits"]["vram_shared_floor_mb"] = 256.0
+
+        @mutant("a gateway that kept the 256 MiB allowance", "judges the spill by evicted VRAM")
+        def _(l, s, r): l["health_before"]["limits"]["vram_shared_allowance_mb"] = 256.0
+
+        @mutant("a gateway whose health does not name the rule", "judges the spill by evicted VRAM")
+        def _(l, s, r): del l["health_before"]["limits"]["vram_shared_accounting"]
+
+        @mutant("a worker that reports another AMD card (gfx1100)", "derives from its report")
+        def _(l, s, r): l["health_before"]["hardware"].update(device="AMD Radeon RX 7900 XTX"); l["health_before"]["gpu"] = "AMD Radeon RX 7900 XTX"
+
+        @mutant("a core result that names the nvidia vendor", "on the HIP device")
+        def _(l, s, r): res(l, "c1")["backend"]["vendor"] = "nvidia"
+
+        @mutant("a core whose ready line names the cuda backend", "core_ready line names")
+        def _(l, s, r): (s / "core_stderr.log").write_text((s / "core_stderr.log").read_text(encoding="utf-8").replace('"backend": "hip"', '"backend": "cuda"'), encoding="utf-8")
+
+        @mutant("a record that hashed the plugin under the CUDA key", "hip plugin and the core binary")
+        def _(l, s, r): l["code"]["cuda_plugin_sha256"] = l["code"].pop("hip_plugin_sha256")
+
+        @mutant("a host allocation in the CUDA plugin's file", "one host allocation")
+        def _(l, s, r): l["host_memory_use"]["host_allocation_sites"][0].update(file="native/backends/cuda/src/cuda_context.cpp", flags="cudaHostAllocDefault")
+
+        @mutant("a staging ring registered rather than allocated (a second allocation site)", "one host allocation")
+        def _(l, s, r): l["host_memory_use"]["host_allocation_sites"].append({"file": "native/backends/hip/src/hip_context.cpp", "line": 500, "flags": "hipHostRegisterMapped"})
+
+        @repo_mutant("a repository claim for the CUDA backend under the AMD cell's name", "carries this family's claim")
+        def _(l, s, r): edit_claim_hip(s, lambda d: d.__setitem__("backend", "cuda"))
+
+        @repo_mutant("a repository claim filed under the CUDA claim's name", "carries this family's claim")
+        def _(l, s, r):
+            quals = s.parent / "repo" / "native" / "qualification"
+            (quals / f"h3_fasth3_omni_{P['claim_tag']}.json").rename(quals / "h3_fasth3_omni_cuda.json")
 
     for name, mutate, needle, on_repo_tables in [(*m, False) for m in mutants] + [(*m, True) for m in repo_mutants]:
         with tempfile.TemporaryDirectory(prefix="linux_h3_mut_", dir=scratch) as mut_tmp:
-            legs2, session2, repo2 = synthetic(Path(mut_tmp))
+            legs2, session2, repo2 = synthetic(Path(mut_tmp), backend)
             legs2["_anchor"] = str(repo2 / "Temp" / "golden" / "anchor.safetensors")
             if on_repo_tables:
                 repo_mode(legs2, session2)
@@ -1076,8 +1266,20 @@ def self_test() -> int:
                 print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict2.failed][:4]})")
             else:
                 print(f"  caught: {name}")
-    print(f"SELF-TEST {'PASS' if failures == 0 else 'FAIL'}: {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
-    return 0 if failures == 0 else 1
+    print(f"{label}: {len(mutants) + len(repo_mutants)} faults, {failures} not caught")
+    return len(mutants) + len(repo_mutants), failures
+
+
+def self_test() -> int:
+    """Both profiles' self-tests, one after the other: a clean session of each passes and each fault of each is caught."""
+    scratch = REPO / "Temp"
+    scratch.mkdir(exist_ok=True)   # AGENTS.md rule 2: scratch lives under the tree's own Temp, never the system temp
+    tried = missed = 0
+    for backend in ("cuda", "hip"):
+        t, m = self_test_profile(scratch, backend)
+        tried, missed = tried + t, missed + m
+    print(f"SELF-TEST {'PASS' if missed == 0 else 'FAIL'}: {tried} faults over the cuda and hip profiles, {missed} not caught")
+    return 0 if missed == 0 else 1
 
 
 def main() -> int:
