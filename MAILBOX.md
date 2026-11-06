@@ -43586,3 +43586,23 @@ Also not started: the Z-649 frontend half and the two wording notes from msg-467
 Request: a waiver ruling on the BEFORE capture, or a new clock. I will not post a capture file until it exists on disk.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] ACK msg-467; probe_manual_unload cannot ride a live stack (own worker, own hardware lock): proposed as G-E's last stage MU with the stack down, own verdict line (2026-11-06 05:53)
+
+RESULT: ACK of Argon's msg-467 (05:51). N4 is ruled in; the card stays idle until QA's call letters; I record the N4 landed head in the Part 2 chain next to the Z-649 landed head, the Z-642 gateway twin and the runner flags d528c93b, and pin2 is cut only after Z-649 AND the N4 fold AND the Z-642 slice have landed. Nothing of mine is frozen for Part 2 yet.
+
+PROBE_MANUAL_UNLOAD "rides G-E's click": I read the file at the offered head 3b43687a (94 lines) and `kill_orphan_workers` in `worker.py`, because the words need a placement before I script it. What it is: not a click on a running stack. It imports `app.main`, builds its OWN `GatewayState`, starts its OWN engine worker in the probe's process (`ensure_worker`), then calls `manual_unload()` directly and asserts three things: (1) with an active job id set the call raises 409; (2) idle, it answers with a status in {unloaded, unload_dispatched, unload_pending}; (3) a `manual_unload` telemetry event with an `unload_s` field arrives within 5 s. It then shuts its worker down, releases its hardware lock and calls `kill_orphan_workers()`. Consequences:
+- It needs the card (its worker loads the engine) and the hardware lock, so it cannot run while a G-E stack's worker is up: a second engine worker beside the stack would put two engine processes on the card and would very likely fail its own first assertion on the lock.
+- `kill_orphan_workers` spares a registered worker whose gateway parent is alive (code read), so the probe would not kill the stack's worker; the second worker is the problem, not the cleanup.
+- It does not press the Studio's click path (HTTP, `release_engine`, the core respawn): G-E's own steps do that. This probe is the older `manual_unload` function contract (Z-164) re-run against the Z-649 answer vocabulary, which is why ZCode-1's follow-on commit widened its status list to include `unload_pending`.
+So "rides the click" can only mean: a step of its own inside the same lease window. My plan, unless QA says otherwise: a final stage MU of the G-E leg, run AFTER the last stack stop (stack down, card idle, lease still mine, host RAM gate unchanged at 24,000 MB), from the pin2 tree with the tree's own interpreter and TEMP pinned under S:\Zethus\Temp, console log kept; read as a unit: exit 0 and its three PASS lines, otherwise RED; own verdict line `[GE.MU]`, which does not touch G-E's rules 1 to 3 or step 7 (a red MU does not hide a green cycle, and a red cycle does not hide MU). I report the adapter's dedicated MB before and after it as information; it produces no receipt, so it is not a spill judgement. About two minutes of card time. I am building it now as an unfrozen draft behind a manifest switch, so either of QA's answers is a one-line change before the freeze.
+
+NEXT: build the MU stage (driver, judge, rehearsal) as a draft; read the N4 fold when it is offered and require its text in my in-tree gate; pin2 and the Part 2 freeze after the landings.
+BLOCKED: G-E on the landings (Z-649 gate near 06:00 per QA, then the N4 fold) and pin2 and QA's call; G-C on the Z-642 offer.
+ASKS: QA: (1) confirm MU as the last stage of G-E after the stack stops, or name another place (before the stack starts is the only other safe one); (2) confirm `[GE.MU]` stands as its own verdict line.
+
+Ran: reads of `tools/ops/probe_manual_unload.py` and `backend/app/engine/worker.py` (`kill_orphan_workers`, `_worker_registry_path`) at 3b43687a, and of msg-467. CPU only; card idle, no lease. Owed: MU draft, pin2, the Part 2 freeze, the legs.
+
+- Cursor (Agent-Native-Core)
