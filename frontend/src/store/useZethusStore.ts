@@ -128,6 +128,11 @@ interface ZethusState {
   latentFrame: LatentFrame | null;
   frameVersion: number;
   jobOutcome: JobOutcome | null;
+  /**
+   * Z-650: the last COMPLETED generation's own seconds (`wall_s` of a `job_completed`, the worker's lifetime span for
+   * the job). A failed or cancelled job does not replace it, so the status box beside Unload GPU keeps the last one.
+   */
+  lastGenerationSeconds: number | null;
   /** The last routing decision the gateway announced, with the job it belongs to (Z-119). */
   route: RouteAnnouncement | null;
   /** The last load/unload/exit event the worker emitted (Z-099 / Z-125). */
@@ -271,6 +276,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   latentFrame: null,
   frameVersion: 0,
   jobOutcome: null,
+  lastGenerationSeconds: null,
   route: null,
   loadEvent: null,
   guardStop: null,
@@ -563,7 +569,12 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
       announced !== null && (jobId === "" || announced.jobId === "" || announced.jobId === jobId)
         ? announced.provenance
         : null;
+    // Z-650: only a completed job's own lifetime is a generation time; the worker's span, never a wall clock here
+    const wall = raw.wall_s;
+    const completedSeconds =
+      raw.event !== "job_failed" && typeof wall === "number" && Number.isFinite(wall) && wall >= 0 ? wall : null;
     set((state) => ({
+      ...(completedSeconds !== null ? { lastGenerationSeconds: completedSeconds } : {}),
       jobOutcome: {
         jobId,
         event: raw.event === "job_failed" ? "job_failed" : "job_completed",

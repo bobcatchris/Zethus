@@ -59,6 +59,7 @@ await esbuild.build({
       'export * from "@/lib/engineProvenance";',
       'export * from "@/lib/enhancedPrompt";',
       'export * from "@/lib/unloadOutcome";',
+      'export * from "@/lib/lastGeneration";',
       'export * from "@/lib/startFrame";',
       'export * from "@/lib/samplingChoice";',
       'export * from "@/lib/stepCache";',
@@ -1378,6 +1379,25 @@ check(
   "the engine's 5 s ack wait is shorter than the studio's floor (a slow revival is not cut off by the studio)",
   /UNLOAD_ACK_TIMEOUT_S\s*=\s*5\.0\b/.test(mainPySrc) && 5000 < 90000
 );
+// Z-650: the last completed generation, from the job's own finished event (job_completed.wall_s)
+console.log("\n== last generation (Z-650) ==");
+check("no generation yet reads as none yet", lib.lastGenerationText(null) === "Last generation: none yet");
+check("an unset or non-finite time reads as none yet", lib.lastGenerationText(undefined) === "Last generation: none yet"
+  && lib.lastGenerationText(Number.NaN) === "Last generation: none yet" && lib.lastGenerationText(-1) === "Last generation: none yet");
+check("a completed job quotes its own seconds to one decimal", lib.lastGenerationText(12.345) === "Last generation: 12.3 s");
+check("a sub-second job keeps three decimals", lib.lastGenerationText(0.0781) === "Last generation: 0.078 s");
+check(
+  "the store keeps the last COMPLETED span: only job_completed writes it, a failure does not replace it",
+  /lastGenerationSeconds:\s*completedSeconds/.test(readSrc(path.join(frontend, "src", "store", "useZethusStore.ts")))
+    && /raw\.event !== "job_failed"/.test(readSrc(path.join(frontend, "src", "store", "useZethusStore.ts")))
+);
+check(
+  "the box sits beside Unload GPU in the same row, sourced from the store",
+  /lastGenerationSeconds = useZethusStore\(\(s\) => s\.lastGenerationSeconds\)/.test(dockSrc)
+    && /lastGenerationText\(lastGenerationSeconds\)/.test(dockSrc)
+    && dockSrc.indexOf('aria-label="Unload GPU"') < dockSrc.indexOf("hw-last-gen")
+);
+
 check("both panels use the same rules", /unloadOutcome\(res\)/.test(dockSrc) && /unloadOutcome\(res\)/.test(hardwareSrc));
 check(
   "neither panel hardcodes a success sentence",

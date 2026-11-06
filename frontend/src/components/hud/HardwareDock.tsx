@@ -2,6 +2,7 @@ import { useState } from "react";
 import { PowerOff } from "lucide-react";
 import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
 import { dispatchUnloadGpu } from "@/lib/gateway";
+import { lastGenerationText } from "@/lib/lastGeneration";
 import { unloadOutcome, type UnloadOutcome } from "@/lib/unloadOutcome";
 import { isRunningStatus } from "@/lib/telemetryPhase";
 import { useEngineStore } from "@/store/useEngineStore";
@@ -20,6 +21,7 @@ export function HardwareDock() {
   // not name, and while one runs the Unload button must not be offered - it would release the pipeline the
   // job is using.
   const isGenerating = isRunningStatus(telemetry?.status);
+  const lastGenerationSeconds = useZethusStore((s) => s.lastGenerationSeconds);
 
   const [isUnloading, setIsUnloading] = useState(false);
   const [unload, setUnload] = useState<UnloadOutcome | null>(null);
@@ -64,6 +66,14 @@ export function HardwareDock() {
           <PowerOff className="size-3" aria-hidden="true" />
           <span>{isUnloading ? "Unloading..." : "Unload GPU"}</span>
         </button>
+        {/* Z-650: the last completed generation's own duration, immediately to the right of Unload GPU */}
+        <span
+          className="hw-last-gen px-1 text-[10px] leading-tight text-[var(--text-3)] tabular-nums"
+          data-last-generation={lastGenerationSeconds ?? ""}
+          title="The last completed generation's time, from the job's own finished event (Z-650)"
+        >
+          {lastGenerationText(lastGenerationSeconds)}
+        </span>
       </div>
       {/* What the click established, on its own line so the sentence wraps in the 240 px sidebar
           (`index.css --sidebar-w`) instead of being truncated to an ellipsis. */}
