@@ -1054,7 +1054,10 @@ class EngineWorker:
         is refreshed only while a job runs and by the idle sample, so an exit armed on it reads a stale figure in either
         direction. None when the counter cannot be read: no reading is not a zero."""
         from . import rocm_pacing
+        failures_before = rocm_pacing._shared_probe_failures
         rocm_pacing._gpu_memory_counters()
+        if rocm_pacing._shared_probe_failures != failures_before:
+            return None                 # the query failed and rocm_pacing kept the previous figure: that is not a fresh reading
         return rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
 
     def _arm_post_unload_exit(self, fresh_mb: float | None) -> bool:

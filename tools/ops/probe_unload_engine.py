@@ -681,6 +681,12 @@ def endpoint_problems(src: str) -> list[str]:
     for g in guard_on("active_job_id") + guard_on("unloading"):
         if isinstance(g.test, ast.Constant):
             probs.append("a 409 guard tests a constant")
+    for g in guard_on("active_job_id"):
+        # G1: generate claims active_job_id before its pre-job recycle, which leaves no live worker for up to ~30 s on a native or
+        # hybrid route; a running-job guard that also asks "is the worker alive" lets the stop reach the core under that job
+        if any((isinstance(x, ast.Name) and x.id == "alive") or (isinstance(x, ast.Attribute) and x.attr == "worker_alive")
+               for x in ast.walk(g.test)):
+            probs.append("the running-job 409 depends on the worker being alive (a job in its pre-job recycle has no live worker)")
     timeouts = [kw for n in ast.walk(fn) if isinstance(n, ast.Call) for kw in n.keywords if kw.arg == "timeout"]
     if not any(isinstance(kw.value, ast.Name) and kw.value.id == "UNLOAD_ACK_TIMEOUT_S" for kw in timeouts):
         probs.append("the ack wait does not use UNLOAD_ACK_TIMEOUT_S")
@@ -719,7 +725,7 @@ def endpoint_problems(src: str) -> list[str]:
 
 
 # -- mutants ----------------------------------------------------------------------------------------------------
-GUARD = ('    if alive and state.active_job_id is not None:\n'
+GUARD = ('    if state.active_job_id is not None:\n'
          '        raise HTTPException(status_code=409, detail=f"Cannot unload GPU while job {state.active_job_id} is running")\n')
 RET = '        return await core_process.release_engine(worker_unload, worker_alive=alive)'
 
@@ -790,6 +796,8 @@ STATIC_CORE_MUTANTS = [
 ]
 ENDPOINT_MUTANTS = [
     ("E1 the running-job 409 removed", lambda s: s.replace(GUARD, "")),
+    ("E8 the running-job 409 only while the worker is alive (the pre-job recycle slips through)",
+     lambda s: s.replace(GUARD, GUARD.replace("    if state.active_job_id", "    if alive and state.active_job_id"))),
     ("E2 the endpoint answers unloaded true", lambda s: s.replace(
         RET, "        r = await core_process.release_engine(worker_unload, worker_alive=alive)\n"
              "        return {**r, \"unloaded\": True}")),
@@ -830,6 +838,24 @@ def endpoint_runtime() -> list[tuple[str, bool, str]]:
         r = client.post("/api/v1/system/unload")
         out.append(("I a running job refuses the unload first: 409 naming the job",
                     r.status_code == 409 and "job_probe_1" in str(r.json().get("detail")) and st.unloading is False, f"{r.status_code}"))
+    sent: list[str] = []
+
+    def rec_precheck(*_a, **_k):
+        sent.append("precheck")
+        return {"state": "running", "pid": 4242, "exe": "x", "backend": "hip"}
+
+    def rec_shutdown(*_a, **_k):
+        sent.append("shutdown")
+        return {"status": "unreachable", "pid": 4242, "reason": "recorder: nothing was sent to any core"}
+
+    # G1: generate claims active_job_id BEFORE its pre-job recycle (native and hybrid routes), which leaves no live worker for up to ~30 s
+    with Patch(st, unloading=False, active_job_id="job_probe_2", recycling=True), Patch(st, worker_alive=lambda: False), \
+            Patch(CP, precheck_release=rec_precheck, shutdown_core=rec_shutdown,
+                  respawn_core=lambda *a, **k: (_ for _ in ()).throw(AssertionError("no respawn expected"))):
+        r = client.post("/api/v1/system/unload")
+        out.append(("I a job claimed inside its pre-job recycle (no live worker) refuses the unload: 409 naming the job, no stop sent",
+                    r.status_code == 409 and "job_probe_2" in str(r.json().get("detail")) and "shutdown" not in sent
+                    and st.unloading is False, f"{r.status_code} steps {sent}"))
     with Patch(st, unloading=False, active_job_id=None), Patch(st, worker_alive=lambda: False), \
             Patch(CP, precheck_release=lambda *a, **k: {"state": "not_running", "reason": "fake"},
                   shutdown_core=lambda *a, **k: {"status": "not_running", "reason": "fake"},

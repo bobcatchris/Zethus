@@ -1444,7 +1444,10 @@ async def manual_unload():
     ``unloaded`` is True only for status "unloaded" (the worker acknowledged and the core is not running or was respawned).
     An unacknowledged worker unload is "unload_pending" and a core left running is "partial"; both carry ``unloaded: null``."""
     alive = state.worker_alive()
-    if alive and state.active_job_id is not None:
+    # The claim, not the worker, says a job needs the core: generate claims active_job_id BEFORE its pre-job recycle, and that recycle
+    # (native and hybrid routes only) leaves no live worker for up to ~30 s. A guard that also asked "is the worker alive" would let
+    # this click stop the core under the job that is about to run on it.
+    if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"Cannot unload GPU while job {state.active_job_id} is running")
     if state.unloading:
         raise HTTPException(status_code=409, detail="an unload is already running; retry when it finishes")

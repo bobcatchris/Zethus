@@ -212,6 +212,22 @@ try:
     w = make_worker()
     check(w._fresh_dedicated_mb() == 777.0, "E the fresh read returns the sampler's new value (777), not the cached 1.0")
 
+    # -- E2: a counter query that fails keeps the previous figure in rocm_pacing; that is not a fresh reading ----
+    def failing_counters():
+        RP._shared_probe_failures += 1                   # exactly what the real sampler's except path does: count it, keep the last values
+        return RP.last_process_dedicated_mb, 0.0, 0.0
+
+    RP.last_process_dedicated_mb = 3570.0
+    RP.dedicated_sampled = True
+    RP._gpu_memory_counters = failing_counters
+    w = make_worker()
+    check(w._fresh_dedicated_mb() is None,
+          "E2 a failed counter query is no reading (None), not the previous 3570 MB passed off as fresh")
+    w._manual_unload()
+    check(not armed(w) and event(w, "manual_unload")["vram_after_os_mb"] is None,
+          "E2 the manual unload on a failed query arms no exit and reports no OS figure (the pre-job gate reads the worker live)")
+    RP._gpu_memory_counters = fake_counters
+
     # -- F: mutants, each must be caught by the check that judges it ------------------------------------------
     # F1 stale read: the arming reads the cache, not a sample
     LIVE["mb"] = 500.0
@@ -247,6 +263,15 @@ try:
     w._cancel_pending_exit({"cmd": "generate"})
     w._after_job_teardown({"job_id": "j5"})
     check(not armed(w), "F4 mutant: a cancel that is not marked leaves no re-arm (D's teardown check goes red)")
+
+    # F5 a failed query passed off as fresh: the read returns whatever rocm_pacing kept
+    RP.last_process_dedicated_mb = 3570.0
+    RP._gpu_memory_counters = failing_counters
+    w = make_worker()
+    w._fresh_dedicated_mb = lambda: (RP._gpu_memory_counters(), RP.last_process_dedicated_mb if RP.dedicated_sampled else None)[1]
+    check(w._fresh_dedicated_mb() is not None,
+          "F5 mutant: the read that ignores a failed query returns the old 3570 MB (E2's first check goes red)")
+    RP._gpu_memory_counters = fake_counters
 finally:
     RP._gpu_memory_counters = _real_counters
     if not had_slot_module:
