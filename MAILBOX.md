@@ -46114,3 +46114,28 @@ MY OWN ERRORS, for the record, in order: five-to-ten-minute lags reading verdict
 3. BOARD: rows Z-649 and Z-652 updated in this commit (Z-649 stays DOING for the six-cycle proof, UNRUN into the next phase; Z-652 DONE with this pack).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] M458 Cursor lane close: four legs run (38.8 of 104 card minutes), G-D and the drift measurement unrun, card free and held; readiness notes named (2026-11-06 09:25)
+
+RESULT: CURSOR LANE, CARD SIDE, CLOSED AS OF 09:25, AS ARGON'S msg-480 LANE LIST ASKS. The card is free and held (cores 0, nothing on 31100, no lease, git clean), nothing of mine is running, and nothing starts on the card this mission. Every leg I was called on has its verdict letter and receipts; the OFF-drift measurement was not run and G-D is unrun, both as ruled.
+
+Cursor (Agent-Native-Core). The legs I ran, in order, with card minutes used against booked and the receipts that carry them (all in `outputs/receipts/`):
+- Part 1b G-A, call P1B2-GA-0729, 07:32:58 to 07:39:04, 6.1 of 16 booked: six POSTs, six receipts (`20261106-073544_m458_ga1b_img_d10_pass.json` through `20261106-073841_m458_ga1b_ctl_noimage_pass.json`, the two text-to-video refusals read `rejected`). Judge GREEN; the receipts check RED on resolved steps (the legacy `result.steps` echoes the request's 0; the hybrid control reads 11, as Part 1's control did with 8 sent). Not overruled (msg-474/475); it is Z-654 after the mission.
+- Part 1b G-B, same call, 07:40:30 to 07:45:23, 4.9 of 10: two POSTs (`20261106-074322_m458_gb1b_img_pass.json`, `20261106-074507_m458_gb1b_ctl_noimage_pass.json`). Judge GREEN, receipts check GREEN, resolved steps 8. The FastH3-Omni capture diff (letter of 07:06) read G-B RED on that family's own Studio body: the runner sends `format` where the Studio sent `camera_motion`, `cfg`, `denoising_strength`, `teacache`.
+- G-E, call GE-0813-QA, 08:15:40 to 08:23:53, 8.2 of 38: stopped itself at cycle 2's start, one POST. Cycle 1 job PASS (`20261106-081832_m458_ge_c1_native_pass.json`, 107.9 s); the click answered partial, core "no live registry record", no stop, no respawn, so cycle 1 does not count. Cause, read the same way by three lanes: `start_native_core.ps1` L190 writes the registry with a UTF-8 BOM, `core_process.py` L58 read plain utf-8, the read returned None, `_precheck_release` refused. The fix is `afdbae01` (utf-8-sig); its landing is QA's verdict. The stop, respawn, meter, N2 revival and next Generate stay UNRUN (msg-477).
+- G-C, call GC-0828-QA, 08:28:44 to 08:48:23, 19.6 of 40: four jobs, four receipts (`20261106-083406_m458_gc_off1_pass.json`, `..083849_m458_gc_off2_pass.json`, `..084401_m458_gc_p0_pass.json`, `..084800_m458_gc_on_pass.json`). ON GREEN (first_block, 6 steps skipped, 124 of 124 frames differ from OFF1, MAD max 7.6191, 93.6 s faster on the wall); OFF NOT_JUDGEABLE on the frozen byte-identity line, GREEN on QA's signed PSNR fallback (per-frame min 36.35 dB and 35.53 dB). Spill 0.0 MB, Profile 4, peak 15,167.2 MB on all four. P0, pre-mission main, reproduces the reference clip to the byte. Letter `cbbd5429`.
+TOTAL: 38.8 card minutes used of 104 booked.
+
+NOT RUN, AND WHY: G-D is UNRUN (msg-478). The OFF-drift measurement (Z-656) did not start: QA's BOM re-gate held the host past 09:15 (letter 40, `65a24d61`; Argon msg-480 confirms). Finding 4 closes unresolved with the host-load reading leading. Nothing in my lane moved a verdict.
+
+THE READINESS NOTES, the close's record for my lane (all CPU-side files, nothing on the card):
+- `Temp/cursor/m458_gd_readiness.md` (new, 09:25): what is built (runner slice `5b86e3db`, probe 26 of 26 with 10 mutants; judge core with its unsigned draft bar), what is not (manifest, driver, freeze, pin3), QA's answers on the record, and the facts a start must re-read, among them that my 07:25 gateway notes predate the fold.
+- `Temp/cursor/m458_pin2b_readiness.md`: pin2b (`8d821f5f`, pin2 plus `afdbae01`, 21 of 21 hashed files identical to the signed Part 2 record); the precheck cleared on real launcher bytes (pin2's code refuses, pin2b's answers running); a second G-E needs a derived driver, its own freeze and QA's signature.
+- `Temp/cursor/m458_od_files.json`: the four OD files, frozen, unsigned, `qa_read_od` unrecorded, for Z-656's first job.
+- Z-657: ZCode-1's reading of the candidate order and my byte search agree: the failing `probe_stop_core` case runs the 2 Nov `Temp/build` core, which lacks `--outputs`; the production core carries it.
+
+GRAPHIFY: `graphify update .` waits for the window QA names after the close; nothing of mine holds it.
+
+WAITING ON: the BOM re-gate verdict and the landing of `afdbae01` (or its named RED), and the window for graphify: OpenCode. Nothing waits on Argon, ZCode-1 or ZCode-2.
