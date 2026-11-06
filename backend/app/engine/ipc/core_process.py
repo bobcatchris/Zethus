@@ -200,6 +200,12 @@ def precheck_release(pipe_base: str | None = None) -> dict:
         if running:
             return _refused(f"zethus-core.exe pid(s) {running} with no live registry record; not stopped (a hand-started core, "
                             "or another stack's)")
+        if rec is not None and pid is not None and str(rec.get("pipe_base") or pipe) == P.PIPE_BASE \
+                and not _pid_alive(pid) and stack_lease_held():
+            # N2 (Argon msg-465): a click on a dead registry revives the core under the held lease, through respawn_core. No
+            # registry, a live pid that is not a core, another pipe base, or no lease is today's answer: not_running, nothing started.
+            return {"state": "revive", "dead_pid": pid,
+                    "reason": f"the registry names pid {pid}, which is not running; the stack's lease is held and no core runs"}
         return {"state": "not_running", "reason": "no core process"}
     rec_pipe = str(rec.get("pipe_base") or pipe)
     if rec_pipe != P.PIPE_BASE:
@@ -361,7 +367,9 @@ async def release_engine(worker_unload, *, worker_alive: bool, settle_s: float =
     and returns its manual_unload event, or None when the ack does not come in time.
 
     The steps default to this module's functions, looked up at call time, so a probe that patches them is the one that runs.
-    ``unloaded`` is True only when the worker acknowledged AND the core is either not running or stopped and respawned."""
+    ``unloaded`` is True only when the worker acknowledged AND the core is either not running or stopped and respawned.
+    N2 (msg-465): a ``revive`` precheck (a dead registry, the lease held, no core running) skips the stop and starts the core
+    again through respawn; ``core`` reads "revived" when that succeeds, and the message says the engine was restored."""
     precheck = precheck or precheck_release
     shutdown = shutdown or shutdown_core
     respawn = respawn or respawn_core
@@ -376,6 +384,11 @@ async def release_engine(worker_unload, *, worker_alive: bool, settle_s: float =
         core_line = f"left running: {pre['reason']}"
     elif pre["state"] == "not_running":
         core_line = "not running"
+    elif pre["state"] == "revive":                          # N2 (msg-465): a dead registry's core is started again, under the lease
+        recycle = await asyncio.to_thread(respawn)
+        await asyncio.to_thread(reset_caps)                 # F3: the new core, once it has answered (or not)
+        core_line = ("revived" if recycle["status"] == "respawned"
+                     else f"not revived: {recycle.get('reason') or recycle['status']}")
     else:
         stop = await asyncio.to_thread(shutdown)
         await asyncio.to_thread(reset_caps)                 # F3: the old core is gone
@@ -395,13 +408,17 @@ async def release_engine(worker_unload, *, worker_alive: bool, settle_s: float =
     after_core = None
     if respawned:
         after_core = await asyncio.to_thread(core_mb, recycle.get("pid"))
-    core_down = core_line == "not running" or (core_line == "stopped" and respawned)
+    core_down = core_line == "not running" or (core_line in ("stopped", "revived") and respawned)
     if not worker_alive and core_line == "not running":
         status, unloaded = "no_worker", False
         message = "engine worker is not running and no native core is running"
     elif worker_alive and ack is None:
         status, unloaded = "unload_pending", None
         message = "the worker has not acknowledged the unload within 5 s; nothing is reported as released"
+    elif core_down and core_line == "revived":
+        status, unloaded = "unloaded", True
+        message = ("engine restored: the native core was not running and was started again under the stack's lease; "
+                   + ("the worker unloaded" if worker_alive else "no worker was running"))
     elif core_down:
         status, unloaded = "unloaded", True
         message = ("engine released: worker unloaded and the native core stopped and respawned idle" if respawned

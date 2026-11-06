@@ -117,6 +117,7 @@ PRE = {
     "running": lambda: {"state": "running", "pid": 4242, "exe": "x.exe", "backend": "hip"},
     "refused": lambda: {"state": "refused", "reason": "no stack lease: fake"},
     "not_running": lambda: {"state": "not_running", "reason": "fake"},
+    "revive": lambda: {"state": "revive", "dead_pid": 999991, "reason": "fake"},
 }
 SHUT = {
     "stopped": {"status": "stopped", "pid": 4242, "exit_s": 0.1},
@@ -189,6 +190,11 @@ CASES = [
     ("stopped, respawned, no worker", dict(pre="running", core="stopped", respawn="respawned", ack=True, alive=False),
      "unloaded", True, False, True),
     ("core unreachable, no worker", dict(pre="running", core="unreachable", ack=False, alive=False), "partial", None, False, False),
+    # N2 (msg-465): a dead registry revives the core under the lease; the stop is never sent for a revival
+    ("N2 revived, acked", dict(pre="revive", respawn="respawned", ack=True, alive=True), "unloaded", True, True, True),
+    ("N2 revived, no worker", dict(pre="revive", respawn="respawned", ack=True, alive=False), "unloaded", True, False, True),
+    ("N2 revived, worker never acked", dict(pre="revive", respawn="respawned", ack=False, alive=True), "unload_pending", None, True, True),
+    ("N2 revival refused, acked", dict(pre="revive", respawn="refused", ack=True, alive=True), "partial", None, True, True),
 ]
 
 
@@ -320,7 +326,7 @@ def t_precheck(mod):
     ckpts.mkdir()
     pipe = mod.P.PIPE_BASE
     reg = reg_dir / f"{pipe}.pid.json"
-    st = {"procs": [], "core": set(), "exe_now": str(exe), "lease": True, "ckpts": ckpts}
+    st = {"procs": [], "core": set(), "alive": set(), "exe_now": str(exe), "lease": True, "ckpts": ckpts}
 
     def write_reg(**over):
         body = {"pid": 4242, "exe": str(exe), "pipe_base": pipe, "backend": "hip"}
@@ -331,8 +337,8 @@ def t_precheck(mod):
         return mod.precheck_release(pipe)
 
     with Patch(mod, SCRATCH=reg_dir, LOCK=d / "gpu.lock", core_process_pids=lambda: list(st["procs"]),
-               _is_core_pid=lambda pid: pid in st["core"], _proc_exe=lambda pid: st["exe_now"],
-               stack_lease_held=lambda: st["lease"], _ckpts_root=lambda: st["ckpts"]):
+               _is_core_pid=lambda pid: pid in st["core"], _pid_alive=lambda pid: pid in st["alive"],
+               _proc_exe=lambda pid: st["exe_now"], stack_lease_held=lambda: st["lease"], _ckpts_root=lambda: st["ckpts"]):
         if reg.exists():
             reg.unlink()
         out.append(("F2 no registry and no core process: not_running", pre()["state"] == "not_running", str(pre())))
@@ -340,7 +346,9 @@ def t_precheck(mod):
         out.append(("F2 no registry but a zethus-core.exe is running: refused, not stopped", pre()["state"] == "refused", str(pre())))
         st["procs"] = []
         write_reg()
-        out.append(("F2 a registry pid that is not a live core: not_running", pre()["state"] == "not_running", str(pre())))
+        st["alive"] = {4242}                      # N2 owns the dead-pid case; this one is a live pid that is not a core
+        out.append(("F2 a registry pid alive but not a core: not_running", pre()["state"] == "not_running", str(pre())))
+        st["alive"] = set()
         write_reg(pipe_base="other-base")
         st["procs"], st["core"] = [4242], {4242}
         out.append(("F7 a registry on another pipe base: refused", pre()["state"] == "refused", str(pre())))
@@ -608,8 +616,87 @@ def t_core_mb(mod):
     return out
 
 
+def t_revive(mod):
+    """N2 (Argon msg-465): the release of a dead registry's engine. The stop is never sent; the core is started again."""
+    out = []
+    res, rec, _t = run_release(mod, pre="revive", respawn="respawned", ack=True, alive=True)
+    want = ["precheck", "respawn", "reset", "worker_unload", "core_mb:4343"]
+    out.append(("N2 a revival: precheck, respawn, reset, worker unload, core sample; no stop sent", rec == want, str(rec)))
+    out.append(("N2 a revival reports core 'revived', the respawned pid, and the engine restored",
+                res["status"] == "unloaded" and res["unloaded"] is True and res["core"] == "revived"
+                and res["core_pid"] is None and res["core_pid_after"] == 4343 and res["dedicated_mb_after"] == 512.0
+                and "restored" in res["message"], str(res.get("status"))))
+    res, rec, _t = run_release(mod, pre="revive", respawn="refused", ack=True, alive=True)
+    out.append(("N2 a refused revival reads partial, names the refusal, and samples no core",
+                res["status"] == "partial" and res["unloaded"] is None and res["core"] == "not revived: fake lease"
+                and not any(x.startswith("core_mb") for x in rec), str(res.get("core"))))
+    return out
+
+
+def t_revive_precheck(mod):
+    """N2: the precheck revives only a dead registry pid, under the lease, with no core running and the registry's pipe base."""
+    out = []
+    d = scratch_dir("revive")
+    reg_dir = d / "native_core"
+    reg_dir.mkdir()
+    exe = d / "plugin" / "zethus-core.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ-fake")
+    ckpts = d / "ckpts"
+    ckpts.mkdir()
+    pipe = mod.P.PIPE_BASE
+    reg = reg_dir / f"{pipe}.pid.json"
+    dead = dead_pid()
+    st = {"procs": [], "core": set(), "alive": set(), "exe_now": str(exe), "lease": True, "ckpts": ckpts}
+
+    def write_reg(pid, **over):
+        body = {"pid": pid, "exe": str(exe), "pipe_base": pipe, "backend": "hip"}
+        body.update(over)
+        reg.write_text(json.dumps(body), encoding="utf-8")
+
+    def pre():
+        return mod.precheck_release(pipe)
+
+    with Patch(mod, SCRATCH=reg_dir, LOCK=d / "gpu.lock", core_process_pids=lambda: list(st["procs"]),
+               _is_core_pid=lambda p: p in st["core"], _pid_alive=lambda p: p in st["alive"],
+               _proc_exe=lambda p: st["exe_now"], stack_lease_held=lambda: st["lease"], _ckpts_root=lambda: st["ckpts"]):
+        reg.unlink(missing_ok=True)
+        r = pre()
+        out.append(("N2 no registry, lease held, no core: not_running (today's answer, nothing revived)",
+                    r["state"] == "not_running", str(r)))
+        write_reg(dead)
+        r = pre()
+        out.append(("N2 a dead registry pid, lease held, no core: revive, naming the dead pid",
+                    r["state"] == "revive" and r.get("dead_pid") == dead, str(r)))
+        st["lease"] = False
+        r = pre()
+        out.append(("N2 a dead registry pid without the stack lease: not_running, nothing started",
+                    r["state"] == "not_running", str(r)))
+        st["lease"] = True
+        write_reg(4242)
+        st["alive"] = {4242}
+        r = pre()
+        out.append(("N2 a live registry pid that is not a core: not_running, no revival", r["state"] == "not_running", str(r)))
+        st["alive"] = set()
+        write_reg(dead)
+        st["procs"] = [777]
+        r = pre()
+        out.append(("N2 a dead registry pid while another zethus-core.exe runs: refused, not revived",
+                    r["state"] == "refused", str(r)))
+        st["procs"] = []
+        write_reg(dead, pipe_base="other-base")
+        r = pre()
+        out.append(("N2 a dead registry pid on another pipe base: not_running, no revival (F7 stays out of reach)",
+                    r["state"] == "not_running", str(r)))
+        write_reg(dead)
+        r = pre()
+        out.append(("N2 the dead-pid revival is back once the registry names this pipe again",
+                    r["state"] == "revive", str(r)))
+    return out
+
+
 SUITE = (t_order, t_matrix, t_f1, t_f5, t_defaults, t_settle, t_lease, t_precheck, t_paths, t_respawn, t_launcher,
-         t_shutdown, t_core_mb)
+         t_shutdown, t_core_mb, t_revive, t_revive_precheck)
 
 
 def suite(mod):
@@ -789,6 +876,24 @@ CORE_MUTANTS = [
     ("M16 the new pid not written to the registry", '    write_registry({"pid": proc.pid', '    (lambda *a, **k: None)({"pid": proc.pid'),
     ("M17 the registry folder pinned to the backend tree", 'SCRATCH = config.WORKSPACE_ROOT / "Temp" / "native_core"',
      'SCRATCH = config.BACKEND_ROOT / "Temp" / "native_core"'),
+    # N2 (msg-465): the revival and the properties it must keep
+    ("N2-M1 the revival removed: a dead registry stays not_running",
+     "and not _pid_alive(pid) and stack_lease_held():", "and False:"),
+    ("N2-M2 a revival without the stack lease", "and not _pid_alive(pid) and stack_lease_held():", "and not _pid_alive(pid):"),
+    ("N2-M3 a live registry pid revived as if dead", "and not _pid_alive(pid) and stack_lease_held():", "and stack_lease_held():"),
+    ("N2-M4 a missing registry revived", 'if rec is not None and pid is not None and str(rec.get("pipe_base") or pipe) == P.PIPE_BASE',
+     'if pid is None and str(pipe) == P.PIPE_BASE'),
+    ("N2-M5 a revival onto another pipe base (the registry's pipe base not checked)",
+     'str(rec.get("pipe_base") or pipe) == P.PIPE_BASE', "True"),
+    ("N2-M6 a revival while another zethus-core.exe runs (the refusal skipped with a registry)",
+     '        if running:\n            return _refused(f"zethus-core.exe pid(s) {running} with no live registry record',
+     '        if running and rec is None:\n            return _refused(f"zethus-core.exe pid(s) {running} with no live registry record'),
+    ("N2-M7 a revival that stops the core first", '    elif pre["state"] == "revive":', '    elif pre["state"] == "revive":\n        await asyncio.to_thread(shutdown)'),
+    ("N2-M8 a revival that never resets the route cache",
+     "        recycle = await asyncio.to_thread(respawn)\n        await asyncio.to_thread(reset_caps)",
+     "        recycle = await asyncio.to_thread(respawn)\n        pass"),
+    ("N2-M9 a refused revival reported as revived", 'core_line = ("revived" if recycle["status"] == "respawned"',
+     'core_line = ("revived" if True'),
 ]
 STATIC_CORE_MUTANTS = [
     ("S1 a handshake timeout killed", '    return {"status": "handshake_timeout", "pid": proc.pid,',
