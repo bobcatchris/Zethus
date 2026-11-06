@@ -241,8 +241,21 @@ def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool
     return IT2I_VISUAL_PROMPT if has_image else T2I_VISUAL_PROMPT
 
 
+def duration_sentence(seconds) -> str:
+    """Z-648: the clip length the writer is told, in Wan2GP's words (wgp.py): the video seconds at two decimals,
+    trailing zeros stripped, appended to the system prompt. Empty when there is no clip length to write."""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if not (0.0 < value < float("inf")):             # also refuses NaN
+        return ""
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"\n\nThe video duration is {text} seconds. Keep the described action within this duration."
+
+
 def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=None, on_progress=None,
-           video_prompt: bool = False, image_caption_model=None, image=None) -> str:
+           video_prompt: bool = False, image_caption_model=None, image=None, duration_seconds=None) -> str:
     """One rewrite on a loaded language model; returns the cleaned text.
 
     Raises :class:`PromptPlusUnavailable` for an empty answer and the engine's cancel exception when the
@@ -264,6 +277,7 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
         image_caption_model, processor, model, model._prompt_enhancer_tokenizer, [prompt], images_list,
         video_prompt=video_prompt, max_new_tokens=MAX_NEW_TOKENS, prompt_enhancer_instructions=instruction_text,
         do_sample=True, temperature=TEMPERATURE, top_p=TOP_P, seed=int(seed), thinking_enabled=False,
+        duration_instructions=duration_sentence(duration_seconds),
         generation_callbacks={"stop_requested": stop_requested,
                               "enhancement_progress": EnhancementProgress(callback=report)})
     if stop_requested():
@@ -276,7 +290,8 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
 
 
 def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=None, cutout: bool = False,
-            family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, image=None) -> dict:
+            family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, image=None,
+            duration_seconds: float | None = None) -> dict:
     """Rewrite ``prompt`` for the given family/kind. Returns ``{"text", "seconds", "load_s"}``.
 
     ``on_progress(done, total, title)`` reports the decode (tokens); ``note(message)`` reports the load;
@@ -285,6 +300,8 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     the cancel flag is seen."""
     started = time.perf_counter()
     notify = note or (lambda _message: None)
+    if kind != "video":                                  # Z-648: only a video family is told its clip length
+        duration_seconds = None
     has_image = image is not None
     model, manager, image_caption_model = None, None, None
     try:
@@ -301,7 +318,7 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
         notify("Prompt+: writing the prompt")
         text = _write(model, prompt, seed, instruction_text, cancel_flag, on_progress,
                       video_prompt=(kind == "video" or is_i2v),
-                      image_caption_model=image_caption_model, image=image)
+                      image_caption_model=image_caption_model, image=image, duration_seconds=duration_seconds)
         return {"text": text, "seconds": round(time.perf_counter() - started, 2), "load_s": round(load_s, 2)}
     except (PromptPlusUnavailable, KeyboardInterrupt):
         raise

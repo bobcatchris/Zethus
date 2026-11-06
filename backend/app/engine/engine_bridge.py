@@ -1851,6 +1851,17 @@ def camera_motion_prompt(prompt: str, motion: str | None) -> str:
     return f"{text}, {tokens}"
 
 
+def prompt_video_seconds(family: str, job: dict) -> float | None:
+    """Z-648: the clip length this job renders, in seconds, for the Prompt+ writer. The frame count the family
+    renders (snap_frames on the request, the same grid the pipeline uses) over the family's fps, so the writer
+    is told the length the video will have. None for an image family: it has no clip length to write."""
+    spec = FAMILY_SPECS.get(family, {})
+    fps = float(spec.get("fps") or 0.0)
+    if spec.get("kind") != "video" or fps <= 0:
+        return None
+    return round(snap_frames(family, job.get("frames")) / fps, 3)
+
+
 def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
                        cutout: bool = False) -> dict:
     """Run the Prompt+ stage when the job asked for it and the family has one.
@@ -1896,7 +1907,8 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
         kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
         is_i2v = bool(image is not None or job.get("image_b64") or job.get("image_path"))
         written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout,
-                                      family=family, kind=kind, is_i2v=is_i2v, image=image)
+                                      family=family, kind=kind, is_i2v=is_i2v, image=image,
+                                      duration_seconds=prompt_video_seconds(family, job))
     except prompt_plus.PromptPlusUnavailable as exc:
         outcome["notes"].append(f"Prompt+ could not run ({exc}); the original prompt was used")
         return outcome

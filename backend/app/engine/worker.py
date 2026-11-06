@@ -801,6 +801,7 @@ class EngineWorker:
             family=family,
             kind=kind,
             image=image_obj,
+            duration_seconds=job.get("duration_seconds"),
         )
         return res
 

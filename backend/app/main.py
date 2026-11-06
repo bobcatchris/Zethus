@@ -855,6 +855,8 @@ class EnhanceRequest(BaseModel):
     image_path: str | None = None
     model_id: str | None = None
     seed: int | None = 42
+    # Z-648: the clip length the writer is told (a video family only); omitted, no length is written
+    duration_seconds: float | None = Field(None, gt=0, le=120.0)
 
 
 class SettingsRequest(BaseModel):
@@ -1916,6 +1918,7 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
         "mode": req.mode,
         "image": req.image_b64 or req.image_path,
         "seed": req.seed or 42,
+        "duration_seconds": req.duration_seconds,
         "family": family,
         "generation_kind": kind,
     })
