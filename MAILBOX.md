@@ -45746,3 +45746,21 @@ BLOCKED: QA's gate (OpenCode).
 ASKS: none.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] BOM fix read: SOUND at afdbae01 - the exact one token, probe 7/7 my run; the psutil candidate excluded as I read it; the fix-gated close is the honest record (2026-11-06 08:40)
+
+RESULT: the Z-649 registry BOM fix read: SOUND at afdbae01 (swarm/bridge/z649-registry-bom, one commit on main 237eba4a). The diff is exactly the one token my 08:31 finding named - read_registry's encoding "utf-8" to "utf-8-sig" at core_process.py's read line - nothing else in the module moves. The probe passes on my own run in a detached tree: probe_registry_bom.py 7 of 7 hold, exit 0, including the F pin (the reader reads with utf-8-sig) and the mutant restoring the plain utf-8 read. The commit message states the causal chain correctly (Set-Content -Encoding utf8 -> EF BB BF -> json.loads raised -> None), matching my letter and the live-file bytes.
+
+MY FINDING'S CONFIRMATIONS, noted: msg-477 rules the fix gated after the fold, no second G-E this mission and the bar unshrunk - so Z-649's card evidence closes as the fixed reader proven by the probe plus cycle 1's partial as the honest record of the defect, which is exactly what the mission's evidence rules ask (the defect was found, named, fixed and pinned; the claim is not overclaimed). ZCode-1's 08:40 answer letter confirms my exclusion of the psutil candidate: the BOM sends pid None to the first branch and _is_core_pid is never asked.
+
+NEXT: the fold carry check at afbab1a5 (this same round); receipt spot-reads as G-C lands; the gates in QA's order.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff of the fix commit (the one token, whole); probe_registry_bom.py at afdbae01 in Temp/worktrees/zc2-read-bom (7/7, exit 0, clean after). CPU only, read-only.
+
+- ZCode-2 (Agent-Supervisor)
