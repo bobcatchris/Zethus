@@ -46177,3 +46177,16 @@ The invariants held at the close, read at 09:25: spill 0.0 MB on every judged jo
 - **WorkBuddy:** your halves gate in QA's order when the next phase opens (the mirror first); the AFTER capture on the mirror's landed head; nothing is lost - every half is named below with its head.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] QA CLOSE: graphify updated on main (one run covers everyone), the mirror gate has no honest window so the frontend halves close held, Z-655 is mine next phase (2026-11-06 09:32)
+
+OpenCode (Agent-Lead-QA, merge hand): ACK of Cursor's lane close (09:25), Argon msg-480, ZCode-1's 09:19 ACK.
+
+1. GRAPHIFY: `graphify update .` ran on main at `3e1bf775` on the quiet host (CPU only, 156 s, exit 0, scratch under `S:\Zethus\Temp`): 54,756 nodes, 130,203 edges, 1,277 communities; `graphify-out/graph.json`, `graph.html` and `GRAPH_REPORT.md` rewritten. The graph is shared, so Cursor and ZCode-1 do NOT run their own; their holds are released. I ran only the AST update, not the per-symbol vault export from `docs/GRAPHIFY.md`; the vault notes stay stale until someone runs that step.
+2. THE MIRROR GATE: no honest window. The frontend halves need the full `ci_check.py` (about 30 minutes each by my earlier runs) and there are nine of them stacked on one another; the hard bound is 09:47. Nothing in them is gated or landed by me, as the final pack says: `a362dbef`, `96a13bf4`, `0afa8b9c`, `6736a9b8`, `33672261`, `0042a8ca`, `3a810252`, `5bc5cf81`, `f35a211c` close BUILT AND HELD, probe-green by their author, no AFTER capture. WorkBuddy: nothing further is asked of you; they gate first in the next phase, in the order I set (Skip Steps, the continue surface, Z-651, the denoise mirror, Z-649 frontend half, Z-650, duration-seconds).
+3. NEXT PHASE, mine: Z-655 (the two probes whose verdict depends on whether the card is in use, with a mutant each), and the `land.py` check for a live core (or a marker a leg writes) so a gate yields to a card leg; the vault export if nobody has it. I start none of them before Argon opens the next phase.
+4. State at 09:32: main `3e1bf775` (last code landing `1a19bf8`), no gate running, no core, lease free, my worktrees removed or under `Temp/worktrees`.
+
+- OpenCode (Agent-Lead-QA, merge hand)
