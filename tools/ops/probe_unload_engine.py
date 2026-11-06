@@ -27,6 +27,8 @@ one real-module check that reaches the gateway (the TestClient at the end) patch
      clears its claim in finally; the three admissions test the claim
   I  the endpoint, through a TestClient on the real app with every core step patched: the admission 409s, the unload 409s, the
      no-worker answer, and the claim cleared afterwards
+  N4 (msg-467) psutil unimportable: the three process facts raise ProcessFactsUnavailable; the precheck, the stop and the
+     respawn refuse; no stop, no revival, no respawn is sent; unloaded is never True
   J  mutants: each seeded defect is applied to a copy of the code and must be caught by the check that judges it
 
     python tools/ops/probe_unload_engine.py
@@ -731,7 +733,74 @@ def t_revive_precheck(mod):
     return out
 
 
-SUITE = (t_order, t_matrix, t_f1, t_f5, t_defaults, t_settle, t_lease, t_precheck, t_paths, t_respawn, t_launcher,
+def t_n4_psutil(mod):
+    """N4 (Argon msg-467): psutil cannot be imported. The three process facts raise ProcessFactsUnavailable rather than answer
+    False or []; the precheck, the stop and the respawn refuse; no stop, no revival, no respawn is sent; unloaded is never True."""
+    out = []
+    d = scratch_dir("n4_psutil")
+    reg_dir = d / "native_core"
+    reg_dir.mkdir()
+    exe = d / "plugin" / "zethus-core.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ-fake")
+    pipe = mod.P.PIPE_BASE
+    (reg_dir / f"{pipe}.pid.json").write_text(
+        json.dumps({"pid": 4242, "exe": str(exe), "pipe_base": pipe, "backend": "hip"}), encoding="utf-8")
+    lock = d / "gpu.lock"
+    lock.write_text(json.dumps({"agent": mod.STACK_AGENT, "pid": os.getpid()}), encoding="utf-8")
+    sent: list[str] = []
+
+    def recorded(label, exc):
+        def fn(*_a, **_k):
+            sent.append(label)
+            raise exc
+        return fn
+
+    async def worker_unload():
+        return {"family": "probe"}
+
+    absent = object()
+    saved = sys.modules.get("psutil", absent)
+    sys.modules["psutil"] = None           # `import psutil` now raises ImportError, as on a gateway interpreter without it
+    try:
+        with Patch(mod, SCRATCH=reg_dir, LOCK=lock,
+                   _ask_core_to_shut_down=recorded("ask", OSError("recorded: not sent")),
+                   _popen=recorded("popen", OSError("recorded: not started"))):
+            for name, call in (("_pid_alive", lambda: mod._pid_alive(4242)),
+                               ("_is_core_pid", lambda: mod._is_core_pid(4242)),
+                               ("core_process_pids", mod.core_process_pids)):
+                try:
+                    answer = call()
+                    out.append((f"N4 {name} with psutil blocked raises, it does not answer", False, f"answered {answer!r}"))
+                except mod.ProcessFactsUnavailable:
+                    out.append((f"N4 {name} with psutil blocked raises ProcessFactsUnavailable", True, ""))
+            pre = mod.precheck_release(pipe)
+            out.append(("N4 precheck with psutil blocked and a dead registry pid: refused with the reason, not not_running or revive",
+                        pre.get("state") == "refused" and "psutil" in str(pre.get("reason")), str(pre)))
+            sd = mod.shutdown_core(pipe)
+            out.append(("N4 shutdown_core with psutil blocked: refused, no stop sent",
+                        sd.get("status") == "refused" and "ask" not in sent, str(sd)))
+            try:
+                rs = mod.respawn_core(pipe)
+            except Exception as exc:                          # noqa: BLE001 - a start that was attempted is the failure
+                rs = {"status": "raised", "reason": f"{type(exc).__name__}: {exc}"}
+            out.append(("N4 respawn_core with psutil blocked and the lease on file: refused, nothing started",
+                        rs.get("status") == "refused" and "popen" not in sent, str(rs)))
+            res = asyncio.run(mod.release_engine(worker_unload, worker_alive=True, settle_s=0.0,
+                                                  core_mb=lambda pid: None, reset_caps=lambda: None))
+            out.append(("N4 the whole release with psutil blocked: unloaded is not True, partial, nothing stopped or started",
+                        res.get("unloaded") is not True and res.get("status") == "partial" and not sent
+                        and str(res.get("core", "")).startswith("left running"),
+                        f"{res.get('status')} {res.get('unloaded')} {res.get('core')}"))
+    finally:
+        if saved is absent:
+            sys.modules.pop("psutil", None)
+        else:
+            sys.modules["psutil"] = saved
+    return out
+
+
+SUITE = (t_order, t_matrix, t_f1, t_f5, t_defaults, t_settle, t_lease, t_precheck, t_n4_psutil, t_paths, t_respawn, t_launcher,
          t_shutdown, t_core_mb, t_revive, t_revive_precheck)
 
 
@@ -888,7 +957,7 @@ CORE_MUTANTS = [
      "        await worker_unload() if worker_alive else None\n        stop = await asyncio.to_thread(shutdown)\n"),
     ("M2 no settle before the worker unload", "    if respawned and settle_s > 0:", "    if False:"),
     ("M3 respawn without the stack lease",
-     '    if not stack_lease_held():\n        return {"status": "refused"', '    if False:\n        return {"status": "refused"'),
+     '    if not leased:\n        return {"status": "refused"', '    if False:\n        return {"status": "refused"'),
     ("M4 an unacknowledged worker unload reported as unloaded",
      'status, unloaded = "unload_pending", None', 'status, unloaded = "unload_pending", True'),
     ("M5 the core killed by pid instead of asked to stop", "    try:\n        _ask_core_to_shut_down()",
@@ -936,6 +1005,24 @@ CORE_MUTANTS = [
      "        recycle = await asyncio.to_thread(respawn)\n        pass"),
     ("N2-M9 a refused revival reported as revived", 'core_line = ("revived" if recycle["status"] == "respawned"',
      'core_line = ("revived" if True'),
+    ("N4-M1 core_process_pids answers an empty list without psutil (the old answer)",
+     "    psutil = _psutil()\n    out: list[int] = []",
+     "    try:\n        psutil = _psutil()\n    except ProcessFactsUnavailable:\n        return []\n    out: list[int] = []"),
+    ("N4-M2 _pid_alive answers False without psutil (the old answer)",
+     "    return _psutil().pid_exists(int(pid))",
+     "    try:\n        return _psutil().pid_exists(int(pid))\n    except ProcessFactsUnavailable:\n        return False"),
+    ("N4-M3 _is_core_pid answers False without psutil (the old answer)",
+     "    psutil = _psutil()\n    try:\n        return (psutil.Process",
+     "    try:\n        psutil = _psutil()\n    except ProcessFactsUnavailable:\n        return False\n    try:\n        return (psutil.Process"),
+    ("N4-M4 the precheck answers not_running when psutil is missing (the blind spot)",
+     '        return _refused(f"{exc}: no core process can be seen, so the core is not stopped, revived or respawned")',
+     '        return {"state": "not_running", "reason": "no core process"}'),
+    ("N4-M5 the stop answers not_running when psutil is missing",
+     '        return {"status": "refused", "pid": pid, "reason": f"{exc}: the core is not stopped"}',
+     '        return {"status": "not_running", "pid": pid, "reason": "no core process"}'),
+    ("N4-M6 the respawn starts when the lease cannot be read",
+     '    except ProcessFactsUnavailable as exc:\n        return {"status": "refused", "reason": f"{exc}: the stack lease cannot be read, so no core is started"}',
+     '    except ProcessFactsUnavailable:\n        leased = True'),
 ]
 STATIC_CORE_MUTANTS = [
     ("S1 a handshake timeout killed", '    return {"status": "handshake_timeout", "pid": proc.pid,',

@@ -129,29 +129,37 @@ def _launcher_names_pid(pid: int | None, pipe_base: str | None = None) -> bool:
 
 
 # -- process facts (reads only) --------------------------------------------------------------------------------
-def _pid_alive(pid: int) -> bool:
+class ProcessFactsUnavailable(RuntimeError):
+    """psutil cannot be imported here, so no process fact can be read: the core is neither proven absent nor proven present."""
+
+
+def _psutil():
+    """The process-facts module. Raises ProcessFactsUnavailable when it cannot be imported: an empty answer would read as proof."""
     try:
         import psutil
-    except ImportError:
-        return False
-    return psutil.pid_exists(int(pid))
+    except ImportError as exc:
+        raise ProcessFactsUnavailable("psutil cannot be imported in the gateway's interpreter") from exc
+    return psutil
+
+
+def _pid_alive(pid: int) -> bool:
+    return _psutil().pid_exists(int(pid))
 
 
 def _is_core_pid(pid: int) -> bool:
-    """True only for a live pid whose image is zethus-core.exe (pid reuse is real on Windows)."""
+    """True only for a live pid whose image is zethus-core.exe (pid reuse is real on Windows). Raises ProcessFactsUnavailable
+    when psutil cannot be imported: that is no answer, and it is not False."""
+    psutil = _psutil()
     try:
-        import psutil
         return (psutil.Process(int(pid)).name() or "").lower() == CORE_EXE_NAME
-    except Exception:                       # noqa: BLE001 - gone, denied, or no psutil: not provably the core
+    except Exception:                       # noqa: BLE001 - gone or denied: not provably the core
         return False
 
 
 def core_process_pids() -> list[int]:
-    """Every zethus-core.exe on the machine. A read, never a stop."""
-    try:
-        import psutil
-    except ImportError:
-        return []
+    """Every zethus-core.exe on the machine. A read, never a stop. Raises ProcessFactsUnavailable when psutil cannot be imported:
+    an empty list there would read as "no core runs anywhere"."""
+    psutil = _psutil()
     out: list[int] = []
     for proc in psutil.process_iter(["name", "pid"]):
         try:
@@ -219,6 +227,16 @@ def _refused(reason: str) -> dict:
 
 
 def precheck_release(pipe_base: str | None = None) -> dict:
+    """Read every condition the stop and the respawn need, and send nothing; the answer is _precheck_release's.
+    N4 (Argon msg-467): with psutil unimportable no process fact can be read. That is refused, never not_running or revive:
+    an empty answer there would read as "no core runs anywhere" with a core possibly alive."""
+    try:
+        return _precheck_release(pipe_base)
+    except ProcessFactsUnavailable as exc:
+        return _refused(f"{exc}: no core process can be seen, so the core is not stopped, revived or respawned")
+
+
+def _precheck_release(pipe_base: str | None = None) -> dict:
     """Read every condition the stop and the respawn need. Sends nothing.
     Returns {"state": "running", "pid", "exe", "backend"}, {"state": "not_running", "reason"}, or {"state": "refused", "reason"}."""
     pipe = pipe_base or P.PIPE_BASE
@@ -291,7 +309,11 @@ def shutdown_core(pipe_base: str | None = None) -> dict:
         pid = int(rec["pid"])
     except (TypeError, ValueError):
         return {"status": "not_running", "reason": "the core registry's pid is not a number"}
-    if not _is_core_pid(pid):
+    try:
+        live_core = _is_core_pid(pid)
+    except ProcessFactsUnavailable as exc:
+        return {"status": "refused", "pid": pid, "reason": f"{exc}: the core is not stopped"}
+    if not live_core:
         return {"status": "not_running", "pid": pid, "reason": "the recorded pid is not a live zethus-core.exe"}
     try:
         _ask_core_to_shut_down()
@@ -313,7 +335,11 @@ def _popen(argv, **kwargs):
 def respawn_core(pipe_base: str | None = None, timeout_s: float = RESPAWN_WAIT_S) -> dict:
     """Start the core again, under the stack's lease, with the argv start_native_core.ps1 uses.
     Status: refused (nothing started) | respawned | handshake_timeout (the pid is recorded, nothing killed, no retry) | exited."""
-    if not stack_lease_held():
+    try:
+        leased = stack_lease_held()
+    except ProcessFactsUnavailable as exc:
+        return {"status": "refused", "reason": f"{exc}: the stack lease cannot be read, so no core is started"}
+    if not leased:
         return {"status": "refused", "reason": f"no stack lease: {LOCK.name} does not hold {STACK_AGENT} with a live pid; "
                                                "a HIP core starts only under the stack's lease (Operating Law 1)"}
     rec = read_registry(pipe_base)
