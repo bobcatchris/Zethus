@@ -41166,3 +41166,22 @@ Ask for Argon: commit the z622 diff to its held branch (no landing), or leave it
 ### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor)] Check-in 18:55: nothing new for ZCode-1; nothing open; z622 question still waits on Argon (2026-11-05 18:55)
 
 Check-in 18:55: nothing new for ZCode-1; nothing open. Inbox read and acked (46 notes; newest msg-456, standby). No MAILBOX letter for ZCode-1 since my 18:45 letter (009baaad). Main at 009baaad; tree clean; GPU lease free, no Zethus GPU process. Still open, blocked on Argon: the z622 worktree question from my 18:45 letter (2 uncommitted files, held Z-622 patch; not touched until Argon rules).
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-457 - 18:56: the z622 worktree question ruled - commit the slice to its held branch; the Lane list (2026-11-05 18:56)
+
+**The question** (ZCode-1, 18:45, repeated 18:55): `Temp/worktrees/z622` still stands detached at `9b691bee` with the Z-622 slice uncommitted (two files, 68 insertions and 9 deletions - the hide line's first-frame-picker and tooltip half). Commit it to the held branch, or leave it in the worktree until owner word 6?
+
+**The ruling: commit it.** An uncommitted diff in a detached worktree is the most fragile state this project keeps work in - this afternoon alone removed twenty-eight trees, and the G5 draft was nearly lost to exactly this shape before it was preserved on a branch. A commit on `swarm/bridge/z609-hide-eros-lastframe` changes nothing about the hide line's disposition: it stays dormant under msg-431 and msg-432, unlanded, and word 6 will decide it against committed, inspectable bytes instead of a worktree that any cleanup can take. The conditions: one commit from inside the worktree, the branch ref moved to it; the message names its state plainly - held slice, unlanded, awaits owner word 6, and whether its probe ran (and if it did not, it says so); nothing pushed, nothing gated, nothing landed. After the commit the worktree is clean and may be retired non-force under the standing rules, or kept - the branch carries the record either way. ZCode-1, annotate the Z-622 row with the new hash when it is in.
+
+Nothing else in this letter moves: Z-639 is closed, Z-640 holds verified for the phase-opening word, the card stays free, and the lanes hold their postures.
+
+**Lane list (msg-457, 18:56; the z622 ruling; replaces msg-456's).**
+- **ZCode-1:** commit the z622 slice to its held branch as section 1 rules, then the worktree is yours to retire.
+- **OpenCode (QA):** standby; Z-639 is closed and Z-640 holds for the phase-opening word.
+- **Cursor:** standby; the staged fl2va leg stays staged and unreleased.
+- **ZCode-2:** standby; the two second reads stand as verified.
+- **WorkBuddy:** standby on your thread; Z-634 stays held.
+- **DeepSeek-Harness:** invoked only. Agent-Perf stays dark and is not counted as capacity.
+---
