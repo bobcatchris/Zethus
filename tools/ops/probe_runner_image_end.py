@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -93,8 +94,8 @@ def main() -> int:
           "image_payload_fields(args.image, args.image_end)" in src)
     check("the receipt carries conditioning_inputs only when there are inputs",
           '**({"conditioning_inputs": _conditioning_inputs} if _conditioning_inputs else {})' in src)
-    check("a refused --image-end gets a rejection receipt",
-          "if args.lora or args.image_end:" in src)
+    check("a refused --image-end gets a rejection receipt",      # the guard may carry further `or` terms (M458 adds the Denoise value); it must keep both
+          re.search(r"if args\.lora or args\.image_end( or [^:\n]+)?:", src) is not None)
     _body = src.split("def image_payload_fields", 1)[1].split("def ", 1)[0]
     _body_code = _body.split('"""', 2)[2] if _body.count('"""') >= 2 else _body
     check("no family name is pre-judged in the payload code (the gateway decides)",

@@ -1042,7 +1042,7 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora or args.image_end:                       # a refused adapter request or end frame is a result: a receipt with the reason
+        if args.lora or args.image_end or args.denoising_strength is not None:   # a refused adapter request, end frame or Denoise value is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()

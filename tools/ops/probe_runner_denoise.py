@@ -14,18 +14,28 @@ No gateway, no GPU, no model. Run it with the project interpreter, because group
   W  the wiring in the source: the flag, its default, the payload line sits after the payload is built and BEFORE the receipt's
      `shown` copy is taken (so the receipt names what was sent)
   C  the CLI refuses 2, -0.1, nan, abc with exit 2 before anything is sent
-  M  mutants: each wrong runner below must fail at least one check of P, F or W, or the probe is not testing what it claims
+  H  the runner's own main() on a command line with every wire call stubbed (nothing leaves the process, nothing is written outside a
+     scratch folder): the POST body carries `denoising_strength` as sent (0.0 included), a run without the flag carries no such key and
+     writes no receipt on a refusal (what it always did), and a refused request that carried a Denoise value leaves a `*_rejected.json`
+     receipt that names the value, the 422 and the picture's hash (a text-to-video refusal is a result, not a silent exit 3)
+  M  mutants: each wrong runner below must fail at least one check of P, F, W or H, or the probe is not testing what it claims
        M1 the bound widened to 2      M2 a missing flag sends 1.0      M3 the helper drops a zero      M4 the payload line moved after `shown`
+       M5 a refused request that only carries a Denoise value leaves no receipt
 
 Exit: 0 all green, 1 any failure.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -131,6 +141,84 @@ def group_c() -> None:
     check("C1 the CLI refuses each bad value with exit 2 before anything is sent, naming the flag", all(rc == 2 and named for _, rc, named in rows), str(rows))
 
 
+FAKE_HEALTH = {"status": "ok", "gpu": "probe stub", "active_job_id": None, "limits": {"vram_dedicated_cap_mb": 24560.0, "vram_shared_limit_mb": 0.0}}
+REFUSAL = json.dumps({"detail": "denoising_strength below 1.0 needs an input image on this model"}).encode()
+
+
+def capture(R, argv: list[str], outputs: Path, reply: bytes = REFUSAL, status: int = 422) -> dict:
+    """The runner's own ``main()`` on ``argv`` with every wire call stubbed. Returns the exit code, what it POSTed to the
+    gateway (url, body), the receipts it wrote under ``outputs`` and what it printed. Also the way Temp/cursor/m458_keydiff.py
+    reads the request a leg would send, before the leg runs."""
+    posts: list[tuple[str, dict]] = []
+
+    def fake_http(method, url, payload=None, headers=None, timeout=30.0, read=True):
+        if method == "POST":
+            posts.append((url, payload))
+            return status, {}, reply
+        return 200, {}, json.dumps(FAKE_HEALTH).encode()
+
+    async def fake_collect(ws_url, events, ready, stop):
+        ready.set()
+        await stop.wait()
+
+    printed = io.StringIO()
+    with contextlib.ExitStack() as stack:
+        for patch in (mock.patch.object(R, "http", fake_http), mock.patch.object(R, "get_json", lambda url, timeout=15.0: dict(FAKE_HEALTH)),
+                      mock.patch.object(R, "collect", fake_collect), mock.patch.object(R, "adapter_counters", lambda: {}),
+                      mock.patch.object(R, "host_ram", lambda: {}), mock.patch.object(R, "OUTPUTS", outputs),
+                      mock.patch.object(R, "CPU_BASELINE_S", 0.0),
+                      mock.patch.dict(sys.modules, {"cpu_load": types.ModuleType("cpu_load")}),      # the sampler is optional: its import fails soft
+                      mock.patch.object(sys, "argv", ["run_generation_test.py", *argv]),
+                      contextlib.redirect_stdout(printed)):
+            stack.enter_context(patch)
+        code = R.main()
+    receipts = sorted((outputs / "receipts").glob("*.json")) if (outputs / "receipts").is_dir() else []
+    return {"code": code, "posts": posts, "receipts": receipts, "stdout": printed.getvalue()}
+
+
+def group_h(R, tag="") -> list[bool]:
+    base = ["--model", "ltx25_uncensored_v1.1-Q6_K", "--resolution", "832x512", "--frames", "17", "--steps", "8", "--seed", "424242"]
+    with tempfile.TemporaryDirectory(prefix="probe_runner_denoise_") as tmp:
+        tmp = Path(tmp)
+        picture = tmp / "first_frame.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)))
+
+        def case(name: str, extra: list[str]) -> dict:
+            out = tmp / name
+            return capture(R, base + extra + ["--tag", name], out)
+
+        t2v = case("h1", ["--denoising-strength", "0.5"])
+        plain = case("h2", [])
+        img = case("h3", ["--denoising-strength", "0.5", "--image", str(picture)])
+        zero = case("h4", ["--denoising-strength", "0.0"])
+
+        def body(c): return c["posts"][0][1] if len(c["posts"]) == 1 else {}
+        def receipt(c): return json.loads(c["receipts"][0].read_text(encoding="utf-8")) if len(c["receipts"]) == 1 else {}
+
+        ok1 = check(f"{tag}H1 the POST carries the value as sent: one POST to /api/v1/generate with denoising_strength 0.5, exit 3 on the refusal",
+                    len(t2v["posts"]) == 1 and t2v["posts"][0][0].endswith("/api/v1/generate") and body(t2v).get("denoising_strength") == 0.5 and t2v["code"] == 3,
+                    f"posts={[(u, sorted(p)) for u, p in t2v['posts']]} code={t2v['code']}")
+        r = receipt(t2v)
+        ok2 = check(f"{tag}H2 a refused text-to-video request that carried a Denoise value leaves one *_rejected.json receipt naming the value and the 422",
+                    len(t2v["receipts"]) == 1 and t2v["receipts"][0].name.endswith("_h1_rejected.json") and r.get("outcome") == "dispatch_rejected"
+                    and (r.get("http") or {}).get("status") == 422 and "denoising_strength" in str((r.get("http") or {}).get("reason"))
+                    and (r.get("request") or {}).get("denoising_strength") == 0.5 and r.get("verdict") == "FAIL",
+                    f"receipts={[p.name for p in t2v['receipts']]} outcome={r.get('outcome')} http={r.get('http')} request.denoising_strength={(r.get('request') or {}).get('denoising_strength')}")
+        ok3 = check(f"{tag}H3 a run WITHOUT the flag sends no denoising_strength key and writes no receipt on a refusal (what it always did)",
+                    len(plain["posts"]) == 1 and "denoising_strength" not in body(plain) and plain["receipts"] == [] and plain["code"] == 3,
+                    f"keys={sorted(body(plain))} receipts={[p.name for p in plain['receipts']]} code={plain['code']}")
+        r = receipt(img)
+        shown = (r.get("request") or {}).get("image_b64", "")
+        ok4 = check(f"{tag}H4 an image job: the body carries the picture as a data URL, the receipt shows it by name, size and sha256 and records it under conditioning_inputs",
+                    str(body(img).get("image_b64", "")).startswith("data:image/png;base64,") and shown.startswith("<first_frame.png: ") and "sha256" in shown
+                    and ((r.get("conditioning_inputs") or {}).get("image_start") or {}).get("sent_as") == "image_b64" and body(img).get("denoising_strength") == 0.5,
+                    f"body keys={sorted(body(img))} shown={shown!r}")
+        ok5 = check(f"{tag}H5 a Denoise of 0.0 is sent as 0.0 and its refusal still leaves a receipt (zero is a value, not an absent flag)",
+                    body(zero).get("denoising_strength") == 0.0 and len(zero["receipts"]) == 1 and receipt(zero).get("request", {}).get("denoising_strength") == 0.0,
+                    f"body={body(zero).get('denoising_strength')!r} receipts={[p.name for p in zero['receipts']]}")
+        return [ok1, ok2, ok3, ok4, ok5]
+
+
 def run_mutants(src: str) -> None:
     global QUIET
     mutants = {
@@ -140,6 +228,8 @@ def run_mutants(src: str) -> None:
         "M3 the helper drops a zero": ('return {} if value is None else {"denoising_strength": float(value)}',
                                        'return {} if not value else {"denoising_strength": float(value)}'),
         "M4 the payload line moved after `shown`": ("    payload.update(denoise_payload_fields(args.denoising_strength))\n", ""),
+        "M5 a refused request that only carries a Denoise value leaves no receipt": ("if args.lora or args.image_end or args.denoising_strength is not None:",
+                                                                                    "if args.lora or args.image_end:"),
     }
     for name, (old, new) in mutants.items():
         if old not in src:
@@ -152,7 +242,7 @@ def run_mutants(src: str) -> None:
         mod = load_from_source(msrc, "mutant")
         QUIET = True
         try:
-            outcomes = group_p(mod, "mutant ") + group_f(mod, "mutant ") + group_w(msrc, "mutant ")
+            outcomes = group_p(mod, "mutant ") + group_f(mod, "mutant ") + group_w(msrc, "mutant ") + group_h(mod, "mutant ")
         finally:
             QUIET = False
         del RESULTS[before:]
@@ -167,6 +257,7 @@ def main() -> int:
     group_f(R)
     group_g(R)
     group_w(src)
+    group_h(R)
     group_c()
     run_mutants(src)
     failed = [n for n, ok, _ in RESULTS if not ok]
