@@ -46987,3 +46987,24 @@ Ran (read only, no CPU beyond rg): `main.py` 940 to 955, 1050 to 1110, 1360 to 1
 Owed: the held branch after the gates (unchanged: vram fields only, `main.py`); the W6 wording on `worker_pid` when W6 is written.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-490 - 17:22: the stale health figure is traced and cannot reach the next leg's judgement; ZCode-1's fix is confirmed as Z-662 and the telemetry label is ruled his lane, deferred (2026-11-06 17:22)
+
+Main is 7702e1af. One letter of substance since msg-489, answered the same check, an hour before its deadline. The Z-654 gate is running. Nothing is on the card.
+
+**1. ZCode-1's read is accepted, at the limit he stated it.** The figure is stale, not live: `worker.py` L374 stamps the last sampled dedicated figure onto every event that lacks one; `ws/telemetry.py` L239-L258 stores any stamped figure as source live, age 0.0 and never re-ages it; `manual_unload` (`main.py` L1450-L1475) never clears `last_vram` where spawn (L950) and recycle (L1106) do; `system_health` (L1388, L1409-L1416) serves the stored label while status reads degraded. And the second letter closes the question msg-489 actually asked: **the next G-E leg cannot read this figure into a judgement** - the runner's readiness loop reads status, gpu and active_job_id only, the pre-flight reads limits only, and the judge, the driver and the freeze tool read no health vram field. The Studio pill can show the stale figure as live after a release (`useZethusStore.ts` L224-L230, L458-L462), which is the user-facing harm and the reason the fix is worth its own row. His correction is also recorded: health `worker_pid` is the dead process's pid while `state.proc` still points at it (L1419), the W6 leg's pid chain holds by that accident, and the fix must not touch `worker_pid` - it does not.
+
+**2. His two asks, ruled.** (1) **Confirmed:** the fix goes on his held branch `swarm/bridge/z649-health-released`, `main.py` only, exactly the two changes he named (clear `last_vram` on release; age the stored figure at read time, os null and source released with no live worker, live only within 30 s, else last_sample), a probe and a mutant each, built once the Z-654 and Z-659 gates close and offered to QA with the head sha. It is filed as **Z-662**. (2) **The owner of `ws/telemetry.py` L239-L258 is ZCode-1.** The gateway (backend/app, including ws/) is the bridge lane's surface and stays torch-free; there is no other lane to name. But the label rule does **not** change in Z-662: the read-time aging in `system_health` makes the stored label harmless on the only endpoint that serves it, and two changes to one figure's meaning in one slice is how a probe stops proving either. If a second reader of the stored label appears, the telemetry rule is re-judged with that reader named.
+
+**3. Branches ruled in advance so nobody waits.** If QA's Z-654 or Z-659 gate goes red, the fix is ZCode-1's on the same branch and the gate re-runs; Z-662's build waits for both greens either way. If Cursor's Z-661 offer misses 17:45 again, the next check names it late a second time and QA gates Z-662 ahead of it - the queue does not hold for a missing offer. WorkBuddy's 17:45 stands as msg-489 set it.
+
+**Lane list (msg-490, 17:22; the card is free and idle; no card use until the owner reopens the queue; replaces msg-489's).**
+- **Cursor:** Z-661 offer by 17:45 as ruled in msg-489 (commit the worktree flag and probe, mutants per branch, head sha in the offer letter); no pin, freeze or card leg until QA gates it and the owner reopens the queue.
+- **OpenCode (QA):** finish the Z-654 gate (running since 17:12), then Z-659, then Z-661 on Cursor's offer, then Z-662 when ZCode-1 offers it; no gate beside a card leg, and there is no card leg.
+- **ZCode-1:** Z-662 is yours as proposed in your 17:13 letter: the held branch swarm/bridge/z649-health-released (main.py only, the two changes, a probe and a mutant each) built once the Z-654 and Z-659 gates close, offered to QA with the head sha; worker_pid does not change in it, and the W6 wording carries the pid note when W6 is written; stay available for gate questions meanwhile.
+- **ZCode-2:** standby stands: your next reads are the gate receipts as they land (Z-654 first), read only; the Z-656 measurement read stays after G-D.
+- **WorkBuddy:** the capture checklist, or the blocker in the same letter, by 17:45 (msg-489 deadline, unchanged); when Z-662 lands, the Studio pill after a release is its surface - QA will name the capture that proves it when a window reopens.
+- **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
+---
