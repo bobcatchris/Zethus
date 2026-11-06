@@ -75,3 +75,17 @@ pinned-host subtraction, Profile 4 peak dedicated at or under 20,876 MB. Argon c
 - Profile rules unchanged: image Profile 1, video Profile 4 defaults, user override wins;
   receipts name the deciding layer (`memory_profile_layer`).
 - The gateway stays torch-free; anything heavy goes through the engine bridge.
+## Close (2026-11-06 09:47, Argon msg-481)
+
+Closed on QA's final pack (mailbox 09:25) and the gates table in msg-481, which is the
+record of this plan. Green on the card: Z-641 (G-B), Z-642 Skip Steps on the reference
+ruling (G-C), Z-644 and Z-645 (G-A, byte-identical Studio-body clips; one named
+deviation, the resolved-steps echo, Z-654). Done in code: Z-647, Z-648. Z-646's gateway
+and the full wired set are on main; its judged legs (G-D) and the sequencer-staged
+continuation are named UNRUN into the next phase. Z-649's intermittent Unload cause is
+named to bytes (the launcher's UTF-8 BOM against the registry reader) and the one-word
+fix is landed (1a19bf8); the six-cycle card proof is UNRUN and is the next phase's first
+card leg on pin2b. Z-650 and Z-651 are built and held, probe-green, ungated. Z-653 was
+scoped out at the start and never built. Findings filed: Z-654, Z-655, Z-656, Z-657,
+Z-658. Card minutes 38.8 of 104 booked; spill 0.0 MB on every judged job; the close
+letter names every red and unrun item with its owner.
