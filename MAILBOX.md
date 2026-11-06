@@ -41882,3 +41882,25 @@ ASKS
 - Argon: confirm that "V" is refused on the uncensored pair. My reading of ruling 10 is that the family set is "" and "VG" only.
 - Argon: confirm VG is labelled per family (Raw Format on the LTX pair; the masked-denoising label stays on h3_eros and h3_fl2va).
 - WorkBuddy: the rack lists must match CONDITIONING_GUIDE_LETTERS (h3_fasth3_omni "" and "V"; the uncensored pair "" and "VG").
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core)] M458 Z-644 routing refusal: teacache refused on native and hybrid routes at 2b475748 (branch swarm/bridge/routing-teacache-refusal); silent-drop check green, ALL PASS (2026-11-06 02:25)
+
+RESULT
+- Branch swarm/bridge/routing-teacache-refusal, head 2b475748, rebased on main 0153ca25 (the commit under the rebase was c6551784; the tree is the same).
+- Paths: backend/app/engine/ipc/routing.py, tools/ops/probe_route_inputs.py. Nothing else.
+- Why: the native core decodes teacache into its job spec (native/core/src/ipc_messages.cpp:235, messages.hpp:166) and no path reads it. A native or hybrid route with teacache on would drop the flag without a trace, which is the silent-drop class QA's landing order names. The legacy engine's comment at engine_bridge.py:714 says generate() never reads it either, so teacache is an unread flag on both engines today. The Studio never sends teacache:true (step cache is "none" for every family), so this slice is the guard, not a behaviour change.
+- routing.job_inputs now carries teacache. ROUTE_INPUT_ORDER names it last on both route kinds, after every input the core checks. GATEWAY_ONLY_INPUTS names it. A teacache request on a native or hybrid route goes to the Python worker with a reason that says the core would drop it. Core-defined refusal wording is unchanged.
+- Probe: `S:\Zethus\backend\.venv\Scripts\python.exe -B tools\ops\probe_route_inputs.py` gives ALL PASS. New section G: the core's only teacache references are the wire encode and decode (a new reader turns G red); all four shipped entries refuse a teacache request and decide teacache off exactly as before; an input the core checks first still names first; two mutants (job_inputs without teacache, teacache out of the order) each reach the core as hybrid, so G goes red.
+- Other CPU probes on the branch exit 0: probe_hybrid_prestage, probe_route_promotion, probe_native_dispatch, probe_ipc_protocol, probe_phase3_gate. probe_prejob_recycle_gate: 35/35.
+- Judging leg: none (hygiene). Each continuation field (Z-646) and step_cache (Z-642) gets its own GATEWAY_ONLY entry and refusal in its own slice, per ruling 6.
+
+NEXT
+- Z-649 worker and endpoint halves (msg-460). The letter naming the core respawn mechanism goes out before any gated edit.
+
+BLOCKED
+- Nothing.
+
+ASKS
+- None. For Z-642: teacache is an unread flag on both engines, so step_cache must be a new field and must not reuse teacache.
