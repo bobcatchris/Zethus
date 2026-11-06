@@ -1092,7 +1092,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
     repository does not claim yet."""
     if pictures:
         text_route = "core"
-        numerics = numerics or "w8a8"
+        numerics = numerics or ("w8a16" if backend == "hip" else "w8a8")
     core_text = text_route == "core"
     repo = tmp / "repo"
     (repo / "tools" / "baselines").mkdir(parents=True)
@@ -1111,7 +1111,7 @@ def synthetic(tmp: Path, text_route: str = "worker", text_env: str | None = None
         base["stage_claims"] = ["text.gemma4"]
     if pictures:
         # the shipped image-to-video baseline itself (its workloads, plan, pictures and bars), so that this self-test guards the file the session will run
-        base = json.loads((REPO / "tools" / "baselines" / "ltx25_i2v_sm120_v1.json").read_text(encoding="utf-8"))
+        base = json.loads((REPO / "tools" / "baselines" / ("ltx25_i2v_gfx1201_v1.json" if backend == "hip" else "ltx25_i2v_sm120_v1.json")).read_text(encoding="utf-8"))
         if backend == "hip":
             base["backend"], base["cell"] = "hip", "linux+gfx1201"
         for work in base["workloads"].values():
@@ -2675,6 +2675,115 @@ def self_test_amd(scratch: Path) -> tuple[int, int]:
                 print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict.failed][:4]})")
             else:
                 print(f"  caught: {name}")
+    # ---- image to video on the AMD cell: the picture plan's own baseline file (ltx25_i2v_gfx1201_v1.json) as a synthetic session, the stage claims named for the cell. The picture checks
+    # are the one set of group 11 the NVIDIA self-test guards; what this block adds is that they hold on the hip profile (the claim files' names, the cell, the numerics, the
+    # amdgpu figures, the guard's verdicts) and that a stage claim that is not this cell's is refused.
+    real_decode = globals()["decode_rgb"]
+
+    def fake_decode(path, frame=None):
+        return FAKE_PIXELS.get((str(path), frame))
+
+    def pic_build(tmp_dir: str, on_repo: bool):
+        legs_p, refs_p, clips_p, session_p, repo_p = synthetic(Path(tmp_dir), pictures=True, backend="hip")
+        if on_repo:
+            repo_mode(legs_p, session_p)
+        return legs_p, refs_p, clips_p, session_p, repo_p
+
+    def edit_pic_claim(s, name, edit):
+        path = s.parent / "repo" / "native" / "qualification" / "stages" / f"{name}_hip_linux_gfx1201.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        edit(doc)
+        path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+    def mut_pic_low(l, r, s):
+        edit_pic_claim(s, "ltx_first_frame", lambda d: d.__setitem__("state", "build_verified"))
+
+    def mut_pic_other_cell(l, r, s):
+        edit_pic_claim(s, "ltx_last_frame", lambda d: d.__setitem__("cell", "windows+gfx1100"))
+
+    def mut_pic_cuda_backend(l, r, s):
+        edit_pic_claim(s, "ltx_first_frame", lambda d: d.__setitem__("backend", "cuda"))
+
+    def mut_pic_no_receipts(l, r, s):
+        edit_pic_claim(s, "ltx_last_frame", lambda d: d.__setitem__("receipts", []))
+
+    def mut_pic_gone(l, r, s):
+        (s.parent / "repo" / "native" / "qualification" / "stages" / "ltx_last_frame_hip_linux_gfx1201.json").unlink()
+
+    def mut_pic_cuda_named(l, r, s):
+        stages = s.parent / "repo" / "native" / "qualification" / "stages"
+        (stages / "ltx_first_frame_hip_linux_gfx1201.json").rename(stages / "ltx_first_frame_cuda.json")
+
+    def mut_pic_session_claim_cuda_named(l, r, s):
+        stages = s / "qualifications" / "stages"
+        (stages / "ltx_first_frame_hip_linux_gfx1201.json").rename(stages / "ltx_first_frame_cuda.json")
+
+    def mut_pic_ready_unsaid(l, r, s):
+        log = s / "core_stderr.log"
+        log.write_text(log.read_text(encoding="utf-8").replace(', "ltx.first_frame": "e2e_verified"', ""), encoding="utf-8")
+
+    def mut_pic_held_wrong(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["conditioning"]["first_frame"]["held_at_latent_frame"] = 1
+
+    def mut_pic_w8a8_under_w8a16(l, r, s):
+        job_of(l, "c1")["final_event"]["result"]["ltx_layers"] = {"int8_rows": 7000, "decoded": 1400}
+
+    pic_faults = [
+        ("a repository first-frame stage claim below the minimum (AMD picture session)", mut_pic_low, "carries the core's ltx.first_frame stage claim", True),
+        ("a repository last-frame stage claim for the Windows cell (AMD picture session)", mut_pic_other_cell, "carries the core's ltx.last_frame stage claim", True),
+        ("a repository first-frame stage claim for the CUDA backend under the AMD cell's name", mut_pic_cuda_backend, "carries the core's ltx.first_frame stage claim", True),
+        ("a repository last-frame stage claim that cites no receipt (AMD picture session)", mut_pic_no_receipts, "carries the core's ltx.last_frame stage claim", True),
+        ("no repository last-frame stage claim file for the AMD cell", mut_pic_gone, "carries the core's ltx.last_frame stage claim", True),
+        ("a repository first-frame stage claim file named for CUDA only", mut_pic_cuda_named, "carries the core's ltx.first_frame stage claim", True),
+        ("a session-local first-frame stage claim named for CUDA only", mut_pic_session_claim_cuda_named, "ltx.first_frame stage", False),
+        ("a core whose ready line says nothing of ltx.first_frame (AMD picture session)", mut_pic_ready_unsaid, "ltx.first_frame stage is at or above", False),
+        ("a first frame held at latent frame 1 (AMD picture session)", mut_pic_held_wrong, "latent frame 0", False),
+        ("int8 rows held under the AMD picture baseline's w8a16", mut_pic_w8a8_under_w8a16, "decoded weights (W8A16)", False),
+    ]
+    globals()["decode_rgb"] = fake_decode
+    try:
+        for label, on_repo in (("the session's own stage claims", False), ("the repository's committed stage claims", True)):
+            with tempfile.TemporaryDirectory(prefix="linux_cell_amdpic_", dir=scratch) as tmp:
+                legs, refs, clips, session, repo = pic_build(tmp, on_repo)
+                verdict, _ = judge(legs, session, refs, clips, repo)
+                if verdict.failed:
+                    missed += 1
+                    print(f"SELF-TEST FAIL: the clean AMD image-to-video session on {label} does not pass:")
+                    for c in verdict.failed:
+                        print(f"  [{c['group']}] {c['name']}: {c['detail']}")
+                else:
+                    print(f"clean AMD image-to-video session (hip, linux+gfx1201, the plan's eight jobs, W8A16) on {label}: PASS ({len(verdict.checks)} checks)")
+        for name, mutate, needle, on_repo in pic_faults:
+            tried += 1
+            with tempfile.TemporaryDirectory(prefix="linux_cell_amdpicmut_", dir=scratch) as tmp:
+                legs, refs, clips, session, repo = pic_build(tmp, on_repo)
+                mutate(legs, refs, session)
+                verdict, _ = judge(legs, session, refs, clips, repo)
+                hit = [c for c in verdict.failed if needle.lower() in c["name"].lower()]
+                if not verdict.failed or not hit:
+                    missed += 1
+                    print(f"  NOT CAUGHT: {name} (wanted a failed check naming '{needle}'; failed: {[c['name'][:50] for c in verdict.failed][:4]})")
+                else:
+                    print(f"  caught: {name}")
+    finally:
+        globals()["decode_rgb"] = real_decode
+    # The AMD picture baseline is the NVIDIA picture plan's file with this cell's own backend, cell and numerics: the workloads (prompt, pictures, sizes, seed), the plan, the stage
+    # claims, the text route and the bounds other than the PSNR bars (which this card's own clips set) are the same, so the two cells' picture sessions compare job for job.
+    tried += 1
+    pic_nv = json.loads((REPO / "tools" / "baselines" / "ltx25_i2v_sm120_v1.json").read_text(encoding="utf-8"))
+    pic_amd = json.loads((REPO / "tools" / "baselines" / "ltx25_i2v_gfx1201_v1.json").read_text(encoding="utf-8"))
+
+    def shared_pic(doc: dict) -> dict:
+        out = {k: val for k, val in doc.items() if k not in ("version", "what", "reference", "numerics", "cell", "backend", "bounds")}
+        out["bounds"] = {k: val for k, val in doc["bounds"].items() if k not in ("first_frame_psnr_db", "last_frame_psnr_db", "psnr_note")}
+        return out
+    if (shared_pic(pic_nv) != shared_pic(pic_amd) or pic_amd.get("numerics") != {"ltx_linear": "w8a16"} or pic_amd.get("cell") != "linux+gfx1201" or pic_amd.get("backend") != "hip"
+            or pic_amd.get("stage_claims") != ["ltx.first_frame", "ltx.last_frame"] or pic_amd.get("text_route") != "core" or pic_amd.get("version") != 1
+            or not all(isinstance((pic_amd.get("bounds") or {}).get(k), (int, float)) for k in ("first_frame_psnr_db", "last_frame_psnr_db"))):
+        missed += 1
+        print("  NOT CAUGHT: the AMD picture baseline is not the NVIDIA picture plan's workloads, plan, stage claims and bounds with this cell's own backend, numerics and PSNR bars")
+    else:
+        print("  helper ok: the AMD picture baseline is the NVIDIA picture plan's workloads, plan, stage claims and bounds, with the hip backend, the linux+gfx1201 cell, W8A16 and its own PSNR bars")
     # The AMD cell's baseline is the NVIDIA cell's version 4 on this card: the plan, the workloads, the bounds and the route are the same file's, so the two cells' sessions
     # are comparable job for job; the backend, the cell, the numerics (this card's own default) and the stage claim it earns are its own.
     tried += 1
