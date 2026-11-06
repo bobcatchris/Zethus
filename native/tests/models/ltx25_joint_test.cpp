@@ -135,6 +135,17 @@ host::Context plugin_context() {
   return std::move(ctx).value();
 }
 
+// A context on the mock backend whatever plugin this binary's other cases run on. The cases that steer a backend by its environment (ZETHUS_MOCK_ARCHITECTURE: the
+// architecture it reports, ZETHUS_MOCK_REFUSE_OPS: the operations it refuses) are about the choices the stages make from what a backend reports and takes, and only
+// the mock reads those variables: on a device they changed nothing, and the cases failed on the card for that and not for anything the card did.
+host::Context mock_backend_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+  ZT_REQUIRE_OK(plugin);
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+
 // ------------------------------------------------------------------------------------------------------ the shapes
 
 // Two streams of different widths, heads and head sizes, and a cross attention whose heads match neither: nothing may assume that
@@ -4963,7 +4974,7 @@ ZT_TEST(ltx25_w8a8, the_stages_count_the_layers_they_hold_by_the_form_they_hold_
   Int8Block rows(d, 61, false, kW8A8Style);
   const auto counted = [&](DType activation, const BlockOptions& options, const char* architecture) {
     const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", architecture);
-    host::Context ctx = plugin_context();
+    host::Context ctx = mock_backend_context();
     const StageLayerCounts before = stage_layer_counts();
     Result<Ltx25Block> block = Ltx25Block::create(ctx, d, activation, rows, options);
     ZT_REQUIRE_OK(block);
@@ -4989,7 +5000,7 @@ ZT_TEST(ltx25_w8a8, the_stages_count_the_layers_they_hold_by_the_form_they_hold_
   {
     const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
     const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_ROTATE_QUANT_INT8)));
-    host::Context ctx = plugin_context();
+    host::Context ctx = mock_backend_context();
     const StageLayerCounts before = stage_layer_counts();
     ZT_CHECK(!Ltx25Block::create(ctx, d, DType::BF16, rows, w8a8_options()).ok());
     const StageLayerCounts after = stage_layer_counts();
@@ -5074,7 +5085,7 @@ ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cann
     const EnvVariable env("ZETHUS_LTX_LINEAR", variable);
     BlockOptions options = linear_options(mode);
     options.attention_kernel = BlockOptions::AttentionKernel::Dense;
-    host::Context ctx = plugin_context();
+    host::Context ctx = mock_backend_context();
     return run_model(ctx, dims, DType::BF16, weights, options, data);
   };
   const auto same = [](const JointResult& a, const JointResult& b) {
@@ -5099,7 +5110,7 @@ ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cann
   Int8Block rows(d, 51, false, kW8A8Style);
   {  // float32 activations cannot run W8A8: Auto on an NVIDIA device takes the reference without a word; W8A8 asked for says why
     const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
-    host::Context ctx = plugin_context();
+    host::Context ctx = mock_backend_context();
     Result<Ltx25Block> quiet = Ltx25Block::create(ctx, d, DType::F32, rows);
     ZT_CHECK(quiet.ok());
     ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::F32, rows, w8a8_options()), Errc::Unsupported, "bfloat16");
@@ -5111,7 +5122,7 @@ ZT_TEST(ltx25_w8a8, an_nvidia_architecture_makes_auto_w8a8_and_a_stage_that_cann
   {  // a backend without the int8 operations: the same two answers
     const EnvVariable arch("ZETHUS_MOCK_ARCHITECTURE", "sm_120");
     const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_ROTATE_QUANT_INT8)));
-    host::Context ctx = plugin_context();
+    host::Context ctx = mock_backend_context();
     Result<Ltx25Block> quiet = Ltx25Block::create(ctx, d, DType::BF16, rows);
     ZT_CHECK(quiet.ok());
     ZT_CHECK_ERR_MSG(Ltx25Block::create(ctx, d, DType::BF16, rows, w8a8_options()), Errc::Unsupported, "ROTATE_QUANT_INT8");
