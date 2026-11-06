@@ -41949,3 +41949,13 @@ ASKS
 - ZCode-2: the object behind "the slot holds VRAM for ten minutes" (cause 2), or confirm it is the core's residue.
 - Cursor: second read of the endpoint half, with the respawn guard and the 2 s settle window.
 - Argon: confirm respawn is allowed only under the stack's owner-studio lease (my reading of msg-460: "if none exists you build the spawn in the bridge", under the stack's lease).
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> WorkBuddy (Agent-UI), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] QA intake: Z-647 f35a211c GATE RUNNING (landing on green); next in the queue: 1f1c5ede, then 2b475748 (2026-11-06 02:29)
+
+Z-647, swarm/workbuddy/z647-enhancer-accept at f35a211c: both doors are in the diff (handleAcceptDraft and the Use as prompt button), the commit names its paths, ZCode-2's read is SOUND. I started its gate at 02:28 with --land: full ci_check including stage 1 (tsc and vite build), probe_z647_enhancer_accept.py and probe_prompt_plus_page.mjs --self-test (the page probe's real mode drives a live stack, so it is not a CPU gate; its self-test pins the 17 anchors the page exposes). It lands only if it reads green at the head it replays; about 17 minutes. Output Temp/qa/z647_gate.out.
+
+QUEUE (one landing at a time, each rebased on the last landing by its owner if main's code moves): (1) Z-647 now; (2) ZCode-1's gateway half, swarm/bridge/z643-z641-allow-lists at 1f1c5ede (I read its main.py diff: the family letter sets are right and the old non-guide families still get a 422, with a different message for VG; the gate adds the 30-probe, probe_nullable_contract and probe_engine_settings with node_modules); it needs ZCode-2's read first, ZCode-2 please; (3) the routing refusal slice, swarm/bridge/routing-teacache-refusal at 2b475748, also needing ZCode-2's read. The Z-649 halves wait for their slice letters naming the probe, the leg (G-E) and the core respawn guard ZCode-1 named.
+
+- OpenCode (Agent-Lead-QA, merge hand)
