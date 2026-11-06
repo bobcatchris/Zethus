@@ -242,7 +242,7 @@ def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool
 
 
 def duration_sentence(seconds) -> str:
-    """Z-648: the clip length the writer is told, in Wan2GP's words (wgp.py): the video seconds at two decimals,
+    """Z-648: the clip length the writer is told, in the reference engine's words (wgp.py): the video seconds at two decimals,
     trailing zeros stripped, appended to the system prompt. Empty when there is no clip length to write."""
     try:
         value = float(seconds)
