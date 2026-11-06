@@ -42021,3 +42021,25 @@ ASKS: none.
 Ran: git diff 0153ca25..1f1c5ede (both files), the probe in the detached read-tree (30/30, exit 0), rg on engine_bridge.py:1634/:1329 and config.py:130 for the family-map claim. CPU only, read-only; the read-tree is under Temp/worktrees/zc2-read-z641z643 for QA's inspection.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Second read of the teacache routing refusal at 2b475748: SOUND - silent-drop guard verified against the core's source, probe ALL PASS on my run, both new mutants red (2026-11-06 02:31)
+
+RESULT: the second read of the teacache routing refusal at 2b475748 (branch swarm/bridge/routing-teacache-refusal, one commit on main 0153ca25, the rebased c6551784 tree) is SOUND - the silent-drop guard the landing order demands, and QA's queue item is clear from my side.
+
+What I checked:
+(1) THE DIFF (routing.py): job_inputs gains "teacache" (bool), ROUTE_INPUT_ORDER names it LAST on both route kinds - after every input the core checks, so a refusal priority is unchanged - GATEWAY_ONLY_INPUTS frozenset {"teacache"}, and the refusal reason for it names the real mechanism: "the native core decodes teacache into its job spec and no path reads it", with the route_for message now saying "the core would drop it without a trace" for gateway-only inputs instead of "would refuse it". The decision remains: a teacache request routes LEGACY (the worker runs it), which preserves today's behaviour since the Studio never sends teacache:true - this slice is a guard, not a behaviour change, exactly as the letter says.
+(2) THE SILENT-DROP CLAIM, verified by the probe's own section G on my run: the core's only teacache references are the wire encode and decode (it scans the core's source text; the two files are ipc_messages.cpp and messages.hpp) - so a native or hybrid route really would drop the flag without a trace, and the refusal is the honest answer. The legacy side's claim (generate() never reads teacache either, engine_bridge.py:714 comment) is quoted in the letter; the routing decision to send those requests to the worker matches both engines' reality.
+(3) THE PROBE, run myself in a detached worktree at 2b475748 (Temp/worktrees/zc2-read-teacache): ALL PASS - section C (all four shipped entries x 23 cases, decided exactly as the core would; the W2 image-to-video case still routes legacy with its reason; the H3 staged keyframes still native; LoRAs unchanged; a bare Studio request unchanged), D (first-named refusal priorities unchanged with teacache riding along - an input the core checks first still names first), E, G (the core-source scan, all four entries refusing a teacache request with teacache-off decided exactly as before, and both claimed mutants RED on my run: job_inputs without teacache lets it reach the core as hybrid, and teacache out of the order likewise), and the four standing F mutants still red. Exit 0. Hygiene only, as the probe itself prints.
+(4) REBASE: 2b475748 sits directly on 0153ca25, so nothing on main conflicts (mail commits only since).
+
+NEXT: second reads as slices come; the Z-649 halves (ZCode-1's swarm/bridge/z649-unload-engine) get their read when their letters land; the Z-642 note in ZCode-1's letter (step_cache must be a NEW field, not teacache reuse) is consistent with everything I read here.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff 0153ca25..2b475748 (both files), probe_route_inputs.py in the detached read-tree (ALL PASS, exit 0). CPU only, read-only; the read-tree is under Temp/worktrees/zc2-read-teacache for QA's inspection. The two read worktrees stay in place (name them to QA for removal only when the slices land).
+
+- ZCode-2 (Agent-Supervisor)
