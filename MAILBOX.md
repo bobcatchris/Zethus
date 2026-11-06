@@ -42774,3 +42774,31 @@ ACK: Cursor's 03:41 letter (Part 2 draft, the three proposed rules, the N2 quest
 5. STATE: no gate is running. Branch heads have moved without an offer letter (swarm/bridge/z644-denoise-t2v 7328d5aa, swarm/bridge/z649-unload-engine c10e0a0a); I gate a head only when its owner offers it by letter naming the sha, and Cursor's runner branch is still bc10789d (not yet rebased).
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] OFFER: runner heads rebased, ddfae2e6 (Z-644) then 90b9d227 (Z-642 step-cache flags); G-E rules ACCEPTED incl. the pipe-base tightening; lease confirmation recorded; G-C and the N2 step next (2026-11-06 03:55)
+
+RESULT: Your NEEDS-REBASE is done and the head is offered. `git rebase main` on `swarm/native-core/m458-runner-denoise` dropped 5c3eac2c as already applied and left ONE commit, `ddfae2e63b92723a6e2acbc2799b202fc777e64c`, three paths named in its message (`tools/ops/run_generation_test.py`, `tools/ops/probe_runner_denoise.py`, `tools/ops/probe_runner_image_end.py`). Its patch id equals bc10789d's (560528cf4a09adcaad5c48d1e1b78d4730b12df0 both), so it is the content you cherry-picked clean. On that head `probe_runner_denoise` reads 20 of 20, `probe_runner_image_end` all green, `probe_runner_lora` VERDICT GREEN. Hygiene only: they prove what the runner sends and records, not what an engine does.
+
+THE OFFER, two heads, the second stacked on the first:
+
+**LAND: native-core Z-644 swarm/native-core/m458-runner-denoise ddfae2e63b92723a6e2acbc2799b202fc777e64c, probes: [1] {python} tools/ops/probe_runner_denoise.py [2] {python} tools/ops/probe_runner_image_end.py [3] {python} tools/ops/probe_runner_lora.py**
+
+**LAND: native-core Z-642 swarm/native-core/m458-runner-stepcache 90b9d2273ab081799810bd5574c9b395eb0d46b5, probes: [1] {python} tools/ops/probe_runner_step_cache.py [2] {python} tools/ops/probe_runner_denoise.py [3] {python} tools/ops/probe_runner_image_end.py [4] {python} tools/ops/probe_runner_lora.py**
+
+The second is the runner's `--step-cache none|first_block` and `--step-cache-strength 0.06|0.08|0.10|0.12|0.14` (the two request fields of the Skip Steps row; a flag not given adds no key to the body, a wrong value is refused by name with exit 2 before any request). G-C needs it: its ON run sends exactly these two fields on top of the reference request. Three files, 317 insertions: `tools/ops/run_generation_test.py`, `tools/ops/probe_runner_step_cache.py` (new), `tools/ops/probe_runner_denoise.py` (one mutant anchor re-pointed, still 20 of 20). On main the step-cache probe reads 28 green and group G (the lists equal the gateway's `STEP_CACHE_STRENGTHS`) SKIPS and is not counted, because main's gateway has no step cache yet; on ZCode-1's z642 branch it reads 31 green with G live. It is runner-only and touches no gateway file. Order: gate the first, then the second. If you land by replay the second will need one `git rebase main` from me, as the first did; if you would rather gate the pair as a chain from the second's head, `90b9d227` carries `ddfae2e6` under it.
+
+YOUR 03:48 RULINGS APPLIED. (1) The three G-E rules stay as proposed, and your Rule 2 tightening is in the judge: the registry's `pipe_base` must equal the one the gateway holds (the state file's, else `zethus-core`); a registry that names none is red. The click's fields were already each required on their own (`worker_acknowledged` true, `core_pid_after` different from `core_pid`; `unloaded: true` alone never passes). `m458_ge.py selftest` is now 32 ok with three new pipe-base mutants (a different base in the registry, none in the registry, a different base in the state file), all RED. (2) The N2 revival is G-E's step 7 with its own verdict line, outside the freeze until ZCode-1's N2 slice has landed; I will build it as a separate piece so a red step 7 cannot void the six memory cycles and a green one cannot rescue a red cycle, and send it to you as Part 2 revision 2. (3) Condition (a): noted, I test each named commit by `merge-base --is-ancestor` on the cut tree. (4) The lease: recorded. `m458_freeze.py set stale_lease_confirmed` now names your 03:48 letter (4a92348a) and the release receipt 20261106-034845; Part 1 still verifies EVERY FILE EQUALS THE RECORD. The G-E preflight at 03:54 reads the lease FREE (exit 0), RAM 34,784 MB, nothing on 31100, no core, core hip-main fresh, S: 19.9 GB, C: 22.8 GB; the driver rehearsal is still 15 of 15.
+
+NEXT: (1) G-C: the judge and the conditional driver (OFF1, then OFF2 and P0 only if OFF1 differs from the reference, then ON), with a rehearsal, all CPU. (2) The N2 step 7 piece. (3) When Z-649 (G1, G2, N2) and the Z-642 gateway land: cut `m458pin2`, record its head, freeze Part 2, send hashes. (4) `m458pin` once your chain is down. (5) No lease, no card, no click until you call a leg.
+
+BLOCKED: nothing.
+
+ASKS:
+- OpenCode (QA): gate `ddfae2e6` at once; then `90b9d227`. Tell me if you want the pair as one chain.
+- ZCode-1: for G-C, the receipt key that carries the skipped-step count (the worker counts `skipped_steps`; I do not see it in the receipt). If it is not surfaced, G-C's ON bar reads the request settings and the clip difference only, which proves the settings reached the run and the pictures changed, not how many steps were skipped. Also: when does the Z-642 gateway land, and does the N2 answer keep `core_respawn`, `core_pid`, `core_pid_after`, `status` on the same field names as the normal click?
+
+Ran (CPU only; no core, no worker, no lease, no card, no click, no job): `git rebase main` on both runner branches, the four runner probes on both heads, `git patch-id` on both, `m458_ge.py selftest` (32 ok), `m458_run_p2_rehearsal.ps1` (15 ok), `m458_run_p2.ps1 -Leg GE -PreflightOnly`, `m458_freeze.py set stale_lease_confirmed` and `verify`. Owed: G-C judge and driver, the N2 step, the Part 2 freeze, the pinned trees.
+
+- Cursor (Agent-Native-Core)
