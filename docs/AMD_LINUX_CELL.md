@@ -1,26 +1,31 @@
 # The AMD Linux cell: `linux+gfx1201` (Radeon RX 9070 XT)
 
-One page for whoever runs, extends or doubts the AMD side of the Linux port: what is claimed (nothing yet), what exists without a card and how it was
-checked, what the first day on the card is and why it is ordered the way it is, and what is still the owner's to decide. Written by the AMD TP1 lane
-(the twin of [NVIDIA_LINUX_CELL.md](NVIDIA_LINUX_CELL.md); [NATIVE_BACKEND_ARCHITECTURE_PLAN.md](NATIVE_BACKEND_ARCHITECTURE_PLAN.md) is the plan
-both follow). Every check below is a compile, a CPU test or a CPU emulation: **no device node of the card has been opened and nothing has run on it**.
-Where a figure comes from a reading of documents or of a driver's source and not from the card, it says so.
+One page for whoever runs, extends or doubts the AMD side of the Linux port: what is claimed, what exists and how it was checked, what the first day on
+the card was and what it found, how to run the cell's proof again, and what is still the owner's to decide. Written by the AMD TP1 lane (the twin of
+[NVIDIA_LINUX_CELL.md](NVIDIA_LINUX_CELL.md); [NATIVE_BACKEND_ARCHITECTURE_PLAN.md](NATIVE_BACKEND_ARCHITECTURE_PLAN.md) is the plan both follow).
+§2 describes what was built and checked **before** the card was free, by compile, CPU test or CPU emulation; §3 onward is what the card then said. Where a
+figure comes from a reading of documents or of a driver's source and not from the card, it says so.
 
 ## 1. What is claimed, and what is not
 
 | | |
 |---|---|
 | Cell | `linux+gfx1201` (`routing.capability_cell`: Linux, ROCm backend, a 9070 XT; AMD cells carry no tensor-parallel suffix). TP1 = one card, one process |
-| Card | Radeon RX 9070 XT (RDNA4, gfx1201), 16 GB, PCI `0000:03:00.0` on the development machine |
-| State | **no claim.** There is no `linux+gfx1201` entry in `backend/app/engine/ipc/native_routes.json` and no qualification file; the release evidence lists the cell as not claimed. Everything a CPU can reach on the ladder (plan §2.3) stops at `build_verified` |
-| Routes | none. A job on a 9070 XT runs on the Python worker (the compatibility route) or on nothing |
-| Lives in | branch `swarm/amd-tp1/prep`; the parts are listed in §2 |
+| Card | Radeon RX 9070 XT (Navi 48, RDNA4, gfx1201), 16,304 MiB, PCI `0000:03:00.0`, PCIe 5.0 x16, on the development machine (the desktop's own use of it is 519 MiB) |
+| State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claim `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, and the two rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
+| Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters and no pictures, up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512). Everything else on this cell, a job with a first or last picture included, runs on the Python worker (the compatibility route), with the reason in the job's receipt |
+| Numerics | the transformer's linears held as decoded weights with bfloat16 activations (**W8A16**: the HIP backend has no W8A8 form) and the **dense** attention (the core's Auto picks the fused kernel on NVIDIA parts only). These are the cell's own defaults; its clips are not the NVIDIA cell's bytes |
+| Evidence | receipt `20261105-190355_amdtp1_linux_cell_check_pass.json` (`linux_cell_check.py`: 200 checks, 0 failed; six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference, `20261105-184329`, `-184445` and `-184642`; a cancel at denoise step 3 in 46.1 ms against 250; the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap; evicted VRAM 0.0 in every job). §3 is what the card said on the first day |
+| Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
-Not claimed, and why: that any kernel runs on the card (`operator_verified` needs the HIP plugin's own device tests on it); that the RDNA4 attention
-kernels agree with the host reference there, or are bit-identical to Triton on gfx1201 (they are on gfx1100, `docs/NATIVE_ATTENTION_VEDA_VSA.md`; on
-RDNA4 the hardware's order of summation inside a WMMA is the open part); any speed; any memory figure; `memory_verified` (the ladder's "zero-spill
-gates passed" has no definition on this host yet, §4); any other RDNA4 part (9070, 9060) or any other AMD card. The plan keeps the gfx1100 and gfx1201
-implementations and qualification records apart on purpose; nothing here edits what is qualified for gfx1100.
+Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, §4, which the session's judge
+holds at 0.0 and which the gateway's own guard does not act on yet); adapters (the route entry declares none, and `ltx25_joint_adapter_hip_test` has 7 red checks on
+this card whose cause is not analysed, §3); a first or last picture; the fused flash attention for LTX (`ZETHUS_LTX_ATTENTION=flash` asks for it; it rounds
+differently from the dense form and would be a plan of its own); W8A8; clips above 19,136 stage-2 tokens or at another size than 832x512; the other families
+(`ltx25_uncensored`, the two H3 families); ROCm 6.3.3 (never run with this plugin); any other RDNA4 part (9070, 9060) or any other AMD card; any speed claim
+(`performance_qualified`); and the agreement of the core's Gemma 4 hidden states with the worker's encoder on this card (the references are made on the core's own
+encode of the same ids, so what is held is that the route is deterministic and equals the direct drive). The plan keeps the gfx1100 and gfx1201 implementations and
+qualification records apart on purpose; nothing here edits what is qualified for gfx1100.
 
 ## 2. What exists without the card
 
@@ -86,8 +91,8 @@ per process, the resident VRAM, the GTT, the evicted VRAM, over the distinct cli
 `zethus-core` is this card's. `rocm_pacing` uses it on a ROCm Linux host for the dedicated figure of the worker and of the core, and `worker.emit` stamps
 the raw readings on every event (`vram_gtt_process_mb`, `vram_evicted_process_mb`, `vram_counter_source: "amdgpu_fdinfo"`, `vram_spill_judged: false`).
 `python tools/ops/probe_amd_fdinfo.py [--self-test]` checks it (71 checks over text fixtures and fake `/proc` trees; nine mutants, all killed).
-The fixtures are written from the documented format, not captured: the first process on the card is where a real kernel's lines are read. What these
-figures are, and what is **not** judged on them yet, is §4.
+The fixtures were written from the documented format, not captured; on the first day the real kernel's lines parsed as they stand (§3). What these
+figures are, and what is judged on them, is §4.
 
 ### 2.5 The Triton Q4_K/Q6_K kernels
 
@@ -123,29 +128,42 @@ the only thing that opens a device node is the test binary it starts.
 procfs and a shell script for a test binary: 98 checks, and 34 of 34 mutants (a release not required, a foreign holder ignored, the card chosen by index 0 or
 by node number, the lease held in a dry run or never, a timeout killing only the child, a hung child called finished, a run with no counted tests passing, and
 the rest) read red.
-What that does not cover: the fixtures are the files' documented formats, not captures. The KFD `properties` lines, `mem_info_vram_*` and the claim that
-the ROCm index is the n-th GPU node are read for the first time on the card, and the first receipt's `rocr_index`, `unique_id` and the architecture the
-plugin reports (`gfx1201`) are that check.
+What that did not cover: the fixtures are the files' documented formats, not captures. The KFD `properties` lines, `mem_info_vram_*` and the claim that
+the ROCm index is the n-th GPU node were read for the first time on the card, and the first receipt's `rocr_index` (0), `unique_id` and the architecture the
+plugin reports (`gfx1201`) were that check (§3).
 
-## 3. The first day on the card
+## 3. The first day on the card (2026-11-05)
 
-Nothing opens the card until the owner says so (the lane's own rule, and it follows the standing rule that nothing may disturb the other service on
-this machine's AMD side; on the development machine the card was held by that service, about 15 GB of the 16, at the last read). The order is fixed so
-that each step answers one question and stops on a red:
+The owner released the card (msg-23 of the NVIDIA mailbox: the 5070 Ti lane was done, and the two cards are never used at once), nothing else had it open (519 MiB
+in use, all of it the desktop's), and the order below was followed as written; each step answered one question and stopped on a red:
 
-1. **Pre-flight.** The owner's release goes into `Temp/GO_9070`, then `python native/tools/run_gpu_check_amd.py --status-only` (§2.6) says whether the card
-   is free: nobody else on it, enough VRAM, no VRAM held by a process it cannot read. The device tests then run through the same script, one at a time,
-   under its lane lock (`--test hip_gpu_test`, and so on), each leaving a receipt.
-2. **The plugin on the runtime.** The plugin finds the runtime (`ZETHUS_BACKEND_DLL_DIRS`), a context opens, `ContextInfo.architecture` reads `gfx1201`,
-   and the three code objects load (this is where code object version, §2.2, and the 6.3.3 question are answered). `hip_gpu_test`.
-3. **The operations.** `hip_gpu_test`, `hip_row_norm_test`, `hip_head_rope_test`, `hip_w8a8_test`, `hip_memory_counter_test` against the host references.
-   `operator_verified` for the operation kernels.
-4. **The attention kernels.** `hip_veda_test`'s device cases: agreement with the host reference inside the bounds in §2.3 (the first rung for the RDNA4
-   pair), the register band for gfx1201 (150 to 185 VGPRs), and then, and only then, a gfx1201 golden captured from Triton on this card (the gfx1100
-   capture cannot be reused: its summation order is that chip's). Speed is read after, from the same binary.
-5. **The core's own harness** (`graph_verified`), then **the gateway session** on one family (`e2e_verified`), then the memory decision of §4.
+1. **Pre-flight.** `Temp/GO_9070` holds the owner's word; `run_gpu_check_amd.py --status-only` (§2.6) said FREE. The first receipt confirmed what only the card could:
+   the KFD/ROCm index of the card is 0, its PCI ids read `0x1002:0x7550`, the architecture the plugin reports is `gfx1201`, and the real kernel's fdinfo lines
+   are the ones §2.4 parses (the reading reports evicted VRAM, 19 to 393 samples a job in the session of §1).
+2. **The plugin on the runtime.** ROCm 7.2.4 loaded the version 5 code objects of §2.2 without a word about them; `hip_gpu_test` ran 56 tests, 0 failed.
+3. **The operations**, device receipts at `04a00dfb` on a clean tree: `hip_gpu_test` 56, `hip_row_norm_test` 6, `hip_head_rope_test` 5, `hip_w8a8_test` 8 (1 skipped),
+   `hip_memory_counter_test` 5, `hip_convert_rows_test` 5, `hip_dequant_q6_k_test` 4, `hip_swiglu_acc_test` 4, `hip_lora_branch_test` 1, `hip_transfer_test` 2,
+   `hip_vsa_select_test` 6, `ltx25_joint_stream_hip_test` 5 (4 skipped), `ltx25_adapter_hip_test` 9: 0 failed (the receipts of the passing tests are committed, the fifteen `outputs/receipts/20261105-175329_amdtp1_…_pass.json` to `20261105-175820_amdtp1_…_pass.json`; the red and the skipped ones stay local, since a red receipt is not evidence for a claim).
+4. **The attention kernels.** `hip_veda_test`: 28 run, 0 failed, 13 passed on the device (the RDNA4 pair against the host reference) and 15 skipped (the Triton capture and the
+   layer goldens are not in this worktree, the long-list proof and two benchmarks are opt-in); `h3_veda_hip_test` 2 run, 0 failed. **Not done:** a gfx1201 golden from
+   Triton on this card, so the bit-for-bit cases stay skipped.
+5. **The core's own harness and the gateway session.** `hip_ltx25_distilled_run_test` (the HIP twin of the CUDA harness, two runs inside the test as the determinism
+   gate, seed 1234, 832x480 served as 832x512, conditioned on the core's own Gemma 4 encode of the plan prompt's ids) made the three references on a clean tree at
+   `43997424`: 65 frames in 74 s, 121 in 116 s, 361 in 403 s for the two runs, evicted VRAM 0.0. Then the judged session of §1 (walls 39.7, 36.2, 58.5 and 36.5 s for the
+   65, 65, 121 and 65 frame jobs, 197.7 s for 361 frames; denoise steps of 1.15 s at 65 frames, 1.54 s at 121, 4.28 s at 361 (the resident bank shrinks with the clip: 13, 12 and 8
+   blocks)), then the memory decision of §4.
 
-Every step writes a receipt with the counters of §2.4 beside it, so §4 can be decided from numbers.
+**Red, and not hidden:**
+
+- `hip_async_upload_test` (7 tests, the timing test of the overlap fails on three tries): the test asks that a chain of products beside a 1 GiB copy adds under 10% to the
+  longer of the two. Its chain length (`kChain = 80`) was sized on the 7900 XTX, where it runs about 110 ms, "longer than the largest copy"; here it runs about 50 ms and the
+  1 GiB copy 55 to 64 ms, so the sum exceeds the bound by construction. That reads as a test calibrated to one card; it has not been shown that the overlap is sound
+  (the 64 MiB case adds 6.6 to 8 ms, which is unexplained). The fix is to size the chain from a measured copy and say so.
+- `ltx25_joint_adapter_hip_test` (52 run, 7 failed, 359 s): the failing checks are about the resident bank, the blocks streamed ahead and the free-memory accounting around
+  the standby weights (a run that streamed 2 blocks ahead where the test expects 0, a bank of 5 blocks where it expects 0, a free-memory reading that does not rise by the
+  bytes just released); the cause is not analysed, and the tests were written for another card's memory. Adapters are not claimed on this cell for that reason among others.
+- **17 tests skipped** that cannot run without the real weights: the runner was started without `ZETHUS_CKPTS_DIR` (the tests look under `<worktree>/ckpts`). Setting it to the
+  checkpoint directory is the next run of them; their results are not in this page.
 
 ## 4. Rule 4 on this host
 
@@ -161,28 +179,64 @@ holds and a floor. Linux has no such cliff to fall off, but an allocation can st
 The meaning of each line is the driver's, as I read its source and the kernel's documentation; the card checks it: an allocation of a known size must move
 resident VRAM by that size, a pinned host buffer must move GTT and not VRAM, and the evicted figure must stay 0 until VRAM is full.
 
-**What is judged today: nothing.** The shared figures `rocm_pacing` returns stay 0.0, so the spill the guard cancels on is 0.0 by construction (as on a
-Linux NVIDIA host), the core guard reads `unmeasured` (its reading is not written, so it can never read `clean` on a number that judged nothing), and
-every event says `vram_spill_judged: false`. The reason is that nothing has run on the card: what a healthy run reads for GTT is unknown (the runtime's
-own queues and the pinned ring are in it), and a rule calibrated on a guess would cancel good jobs or pass bad ones.
+**What is judged today** is the first of the two rules below, by the session's judge and nowhere else. The lane proceeded on the recommended rule (it was posted for the
+owner's decision; no reply yet), and `linux_cell_check.py` holds, per job, that the core process's `amd-evicted-vram` read 0.0 (at least three samples, the counter
+reported) and that no other process of the session had any evicted. On the card: 0.0 in all six jobs of the session of §1, the core's GTT 8.1 MiB at most (the plugin's one
+pinned host allocation), the core's resident VRAM 7,967 to 11,617 MiB. **What is not wired:** the gateway's own guard still reads the shared figures `rocm_pacing` returns as
+0.0 by construction, the core guard reads `unmeasured`, and every event says `vram_spill_judged: false`; a job that did spill would be caught by the judge in a session,
+and not cancelled by the gateway at run time (§5).
 
-Two rules are ready to be chosen from the first card's numbers, each a change of a few lines in `rocm_pacing`:
-
-- **Evicted VRAM is the spill** (recommended): the process's `amd-evicted-vram` must read 0. It needs no allowance and no floor, because pinned host
+- **Evicted VRAM is the spill** (the rule in force): the process's `amd-evicted-vram` must read 0. It needs no allowance and no floor, because pinned host
   memory is not "preferred VRAM"; it is 0 while the card has room and above 0 when a buffer was pushed out, which is the thing rule 4 exists to catch.
-  Needs from the card: that it reads 0 on a healthy run (and the kernel prints the line; one that does not reads None, which is not 0).
-- **GTT with the Windows formula**: judge `drm-resident-gtt` less the pinned memory held less 256 MiB, and the core by its 80 MB staging bound and the same
-  floor. Same code as Windows; needs the card to say whether the runtime's own GTT fits in the floor.
+  It read 0 on every healthy run so far, and the kernel prints the line (one that does not reads None, which is not 0).
+- **GTT with the Windows formula** (not chosen): judge `drm-resident-gtt` less the pinned memory held less 256 MiB, and the core by its 80 MB staging bound and the same
+  floor. Same code as Windows; the runtime's own GTT (8.1 MiB for the core) would sit inside the floor.
 
-Either way `memory_verified` stays unclaimed until the owner picks one and a clean run reads it. The raw readings ride on every event until then.
+`memory_verified` stays unclaimed until the owner ratifies a rule and the guard acts on it. The raw readings ride on every event.
 
 ## 5. Open decisions and known gaps
 
-- **The card window.** Who says "go", and when the service that holds the card (about 15 GB at the last read) is not on it. Until then every step in §3 waits.
-- **Which ROCm the runtime comes from.** The build is 7.2.4; the 6.3.3 system stack names gfx1201, carries its BLAS kernels and, with §2.2, should load the
-  images. Either is a choice of `ROCM_PATH` or `ZETHUS_BACKEND_DLL_DIRS`; 7.2.4 is the default here.
-- **The Linux spill rule** (§4).
-- **Cell-aware tools.** The device-test runner exists (§2.6). `native/tools/gateway_session/linux_cell_check.py`, `linux_cell_session.py`, `linux_h3_check.py`
-  and their baselines are the NVIDIA lane's: the board sampler is `nvidia-smi`, the baselines are sm_120 measurements, the claims they grant are CUDA's. An AMD
-  session needs its own board sampler (the runner's sysfs reading is the starting point), its own baselines (frozen from the first judged runs) and its own
-  claim files; none of that can be made before the card has run.
+- **The gateway's guard for evicted VRAM** (§4): rule 4 says the guard cancels a job that spills; on this cell only the judge reads the figure. The change is in
+  `rocm_pacing` and the worker's core guard (the core is a separate process, so its pid and the fdinfo reading have to reach the guard); the gateway stays torch-free.
+- **Which ROCm.** The proof ran on 7.2.4, the default of this lane; the 6.3.3 system stack names gfx1201 and carries its BLAS kernels, and has not been tried with this
+  plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
+- **The two red device tests** (§3) and the 17 that need the checkpoint directory.
+- **What a second claim would take:** the fused flash attention for LTX on gfx1201 (a different rounding, so its own references and plan), a W8A8 form on HIP (rocBLAS
+  int8), the two picture stages and a VAE decode profile (the decode is 8 to 14 s of a 65-frame job), adapters, `ltx25_uncensored`, the H3 families.
+- **`tools/ops/probe_route_promotion.py` reads red on any Linux host:** it rehearses a `windows+gfx1100` candidate and reports a 7900 XTX for every hybrid entry, so on Linux
+  12 of its checks fail at the commit before this one and 13 with this route entry; none of them concerns this cell, and its own check that the shipped
+  `ltx25_distilled` entry grants hybrid on a 9070 XT report passes.
+- **Merging with a Windows tree:** a core built before commit `2e907ecd` (claims told apart by platform, §7) refuses the claims directory once the Windows and the Linux
+  AMD claim for `ltx25_distilled` both sit in it, because it sees two claims for one family and backend. Rebuild the core at the merge.
+
+## 6. Running the cell's proof
+
+The card is released by the owner's word (`Temp/GO_9070`, §2.6), one GPU instance runs at a time, the NVIDIA card is idle, and nothing else may have the card open.
+
+```bash
+# 1. a direct-drive reference per workload (two runs inside the test: the determinism gate), under the lease runner
+ZETHUS_TEST_LTX_GEMMA_IDS=<the plan prompt's token ids> ZETHUS_TEST_LTX_WIDTH=832 ZETHUS_TEST_LTX_HEIGHT=480 ZETHUS_TEST_LTX_FRAMES=65 \
+ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> \
+  python native/tools/run_gpu_check_amd.py --test hip_ltx25_distilled_run_test --mem-cap 30G --timeout-min 20 --min-free-mib 12000     # frames 65, 121, 361
+
+# 2. the judged session (the driver imports `websockets`: run it with the ROCm venv's python; --python is only the gateway's interpreter)
+<rocm-venv>/bin/python native/tools/gateway_session/linux_cell_session.py --baseline tools/baselines/ltx25_distilled_gfx1201_v1.json \
+  --python <rocm-venv>/bin/python --ckpts <checkpoints> --mem-cap 30G --min-free-mib 12000 --use-repo-tables \
+  --reference short=outputs/receipts/<65 frames>.json --reference long=outputs/receipts/<121 frames>.json --reference xl=outputs/receipts/<361 frames>.json
+```
+
+Without `--use-repo-tables` the session grants itself the route entry and the two claims (session-local, named in its record), which is how the first receipt was made; with it
+the gateway and the core read what the repository carries. The judge runs at the end and writes `outputs/receipts/<stamp>_amdtp1_linux_cell_check_<verdict>.json`;
+`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (183 faults, 0 not caught, 27 of them the AMD profile's). The worker's
+environment is a ROCm torch wheel (`torch 2.14.1+rocm7.2`, `transformers 4.56.2`, `fastapi`, `uvicorn`, `websockets`, `httpx`, `psutil`); the core is started with
+`ROCM_PATH`/`HIP_PATH` pointing at the SDK the build was configured with, the card chosen by `ROCR_VISIBLE_DEVICES`, NVIDIA hidden, and the session's host memory capped
+by a systemd scope.
+
+## 7. Claims told apart by platform
+
+A claim file names its backend and its cell, and a cell begins with its platform (`windows+...`, `linux+...`). Until the AMD Linux claim, one backend had one cell, so the loader
+refused a second claim for the same family and backend. `hip` now has two (`windows+gfx1100`, `linux+gfx1201`), so the duplicate key is (backend, the cell's platform, the
+canonical family), and a core applies the claims of its own platform only (`claims_for_platform(entries, host_platform())`, in `qualification.cpp` and `cli.cpp`): a Windows
+core no longer inherits the Linux CUDA or HIP claims, and a Linux core no longer takes the Windows HIP claim. A cell that names no platform (`test+cell`) holds everywhere, and
+`claimed_state` is unchanged. Claim files are named `<family>_<claim_tag>.json`, where the tag is `cuda` for CUDA and `<backend>_<cell with + as _>` otherwise (the session
+driver and the judge agree; the judge's self-test checks it).

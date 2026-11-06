@@ -1,0 +1,141 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-175410",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_transfer_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_transfer_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 2,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 29.164,
+    "started": "2026-11-05T17:54:10-05:00"
+  },
+  "code": {
+    "commit": "04a00dfbbb6b85f4e3770d3d5122dba094853688",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "0ef708fec32e7b43aa9db801ededc8cff5243a4232bcdd425e3b415e3936ba0e",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 314,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 1298,
+    "board_peak_over_baseline_mib": 779,
+    "board_vram_free_min_mib": 15005,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 27.115,
+    "board_samples_during_run": 293,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 720.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 290,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-175410/hip_transfer_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-175410/gpu_memory_timeline.csv",
+    "tail": [
+      "[     OK ] hip_transfer.transfers_are_exact_around_the_piece_boundaries",
+      "[ RUN    ] hip_transfer.bulk_transfers_for_the_memory_timeline",
+      "  bulk transfers (sampled from outside every 100 ms; the pause between phases is 700 ms):",
+      "     1 MiB  upload 15546 x   13.58 GB/s [t   0.70 ..   1.90 s]   download 14286 x   12.48 GB/s [t   2.60 ..   3.80 s]",
+      "     8 MiB  upload 3815 x   26.67 GB/s [t   4.50 ..   5.70 s]   download 3576 x   25.00 GB/s [t   6.40 ..   7.60 s]",
+      "    16 MiB  upload 1982 x   27.70 GB/s [t   8.31 ..   9.51 s]   download 1894 x   26.47 GB/s [t  10.22 ..  11.42 s]",
+      "    32 MiB  upload 991 x   27.70 GB/s [t  12.12 ..  13.33 s]   download 947 x   26.46 GB/s [t  14.04 ..  15.24 s]",
+      "    64 MiB  upload 495 x   27.65 GB/s [t  15.99 ..  17.20 s]   download 474 x   26.47 GB/s [t  17.93 ..  19.13 s]",
+      "   256 MiB  upload 124 x   27.60 GB/s [t  19.99 ..  21.19 s]   download 122 x   27.20 GB/s [t  22.02 ..  23.22 s]",
+      "   576 MiB  upload  55 x   27.25 GB/s [t  24.28 ..  25.50 s]   download  54 x   27.12 GB/s [t  26.48 ..  27.68 s]",
+      "[     OK ] hip_transfer.bulk_transfers_for_the_memory_timeline",
+      "2 tests run, 0 failed, 0 skipped (29.12 s)"
+    ]
+  }
+}

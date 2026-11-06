@@ -65,7 +65,7 @@ kernels'; what changes is the matrix core's lane layout:
 
 The launch contract (`zethus_attn_args.h`: 256 threads, K stride 272, V^T stride 80, 45 KB of LDS, 2048 descriptors) is the same, so the host code did not change.
 
-What is established, and what is not (cell `linux+gfx1201`, ladder rung `build_verified` at most):
+What is established, and what is not (cell `linux+gfx1201`: built and run on the CPU emulator before the card was free, run on the card on 2026-11-05; `docs/AMD_LINUX_CELL.md` has the cell's page):
 
 - **Built and compiled** with the project's flags (`-O3 -ffp-contract=off -Wall -Wextra -Werror`, ROCm 7.2.4 clang) for gfx1201; the gfx1100 image's
   `.text`, kernel descriptors (`.rodata`) and metadata (`.note`) are byte-identical to the tree before the change (only the `__hip_cuid_` symbol, a hash of the
@@ -77,10 +77,17 @@ What is established, and what is not (cell `linux+gfx1201`, ladder rung `build_v
   forward 1.9e-3 to 2.9e-3 (bound 1e-2). ASan and UBSan report nothing on the cases they were run on. That is a statement about the lane and LDS index
   arithmetic and the barrier structure, not about the card: the emulator does not model the schedule, the register allocation, the order the hardware sums the
   16 products of one instruction in, or time.
-- **Not claimed:** that the kernels run on a card, that they are bit-identical to Triton on gfx1201 (on gfx1100 they are: 0 differing bits; on gfx12 the
-  instruction's internal summation order and Triton's own row-sum order over this accumulator layout can differ, and only the card can say), their speed (the
-  occupancy attributes are the RDNA3 kernels', untuned; 167 VGPRs leaves room for more resident waves), or any route: `native_routes.json` has no
-  `linux+gfx1201` entry. `hip_veda_test` skips the Triton-capture and throughput cases on a device that is not gfx1100 (a capture and a clock are
+- **Run on the card** (Radeon RX 9070 XT, ROCm 7.2.4, `hip_veda_test`: 28 run, 0 failed, 13 passed, 15 skipped; the lane's receipt `20261105-175603_amdtp1_hip_veda_test_pass.json`,
+  clean tree at `04a00dfb`): the Veda forward agrees with the host reference to relative L2 1.0e-4, 1.1e-4 and 6.0e-5 on the three
+  random cases (bound 5e-4; the emulator had predicted 8.1e-5, 9.3e-5 and 4.5e-5), with 0 differing bits on the integer case, and the dense flash to 2.9e-3 (bound 1e-2); through
+  the C ABI the Veda operation is bit-identical to the direct kernel call (bound 0, 0 differing bits) and a dense flash of two sequences agrees to 1.5e-4; the image holds 167
+  VGPRs and no spill. `hip_vsa_select_test` (6 tests) and `h3_veda_hip_test` (2) pass; a 224-token VSA selection kept the host's 64 tiles in 2 chunks, 0.19 ms on the card
+  against 65 ms on the host.
+- **Not claimed:** that the kernels are bit-identical to Triton on gfx1201 (the Triton capture is not in the lane's worktree, so those cases skipped; on gfx1100 they are: 0 differing
+  bits; on gfx12 the instruction's internal summation order and Triton's own row-sum order over this accumulator layout can differ, and only a capture made on this card can say),
+  their speed (the occupancy attributes are the RDNA3 kernels', untuned; 167 VGPRs leaves room for more resident waves; the throughput floor was measured on gfx1100 and its test skips
+  on gfx1201), or any route that uses them: `native_routes.json` carries one entry for `linux+gfx1201`, `ltx25_distilled`, which runs the dense attention of the LTX path (the core's
+  Auto choice off NVIDIA) and not these kernels. `hip_veda_test` skips the Triton-capture and throughput cases on a device that is not gfx1100 (a capture and a clock are
   measurements of one architecture) and judges gfx1201 by the host reference and the dense-forward agreement; the code-object case holds the gfx1201 Veda
   forward to its own register band (150-185) and no spill.
 

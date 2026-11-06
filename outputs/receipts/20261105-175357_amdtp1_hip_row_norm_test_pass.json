@@ -1,0 +1,141 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-175357",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_row_norm_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_row_norm_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 6,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 1.115,
+    "started": "2026-11-05T17:53:58-05:00"
+  },
+  "code": {
+    "commit": "04a00dfbbb6b85f4e3770d3d5122dba094853688",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "ee6a90ae6183b943bf3f116c00e4f0e41eaad809340f57445390383aae57f9eb",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "suspended"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 309,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 1006,
+    "board_peak_over_baseline_mib": 487,
+    "board_vram_free_min_mib": 15297,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 1.004,
+    "board_samples_during_run": 14,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 428.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 7,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-175357/hip_row_norm_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-175357/gpu_memory_timeline.csv",
+    "tail": [
+      "[     OK ] hip_row_norm.the_norm_in_place_is_the_same_as_the_norm_from_one_buffer_to_another",
+      "[ RUN    ] hip_row_norm.the_silu_is_the_same_arithmetic_in_the_narrow_and_the_wide_kernel",
+      "    [hip_row_norm] SILU, bf16: 0 of 38400 words differ between the 128-column and the 384-column launch",
+      "    [hip_row_norm] SILU, f32: 0 of 38400 words differ between the 128-column and the 384-column launch",
+      "[     OK ] hip_row_norm.the_silu_is_the_same_arithmetic_in_the_narrow_and_the_wide_kernel",
+      "[ RUN    ] hip_row_norm.rows_at_an_odd_offset_of_the_buffers_are_the_same_rows",
+      "[     OK ] hip_row_norm.rows_at_an_odd_offset_of_the_buffers_are_the_same_rows",
+      "[ RUN    ] hip_row_norm.what_the_norms_cost_at_the_shapes_of_a_fasth3_step",
+      "    ROW_NORM q/k (RMS, weight, in place)   1170624 rows x 128      1.837 ms     326.3 GB/s   per FastH3 step (100 calls)  0.184 s",
+      "    ROW_NORM modulation (all five flags)   20904 rows x 5376     2.325 ms     193.4 GB/s   per FastH3 step (100 calls)  0.232 s",
+      "[     OK ] hip_row_norm.what_the_norms_cost_at_the_shapes_of_a_fasth3_step",
+      "6 tests run, 0 failed, 0 skipped (1.06 s)"
+    ]
+  }
+}

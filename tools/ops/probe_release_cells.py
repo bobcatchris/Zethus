@@ -9,7 +9,8 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled` and `h3_fasth3_omni` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA); each is e2e_verified and nothing more, and the release owner ratifies the rows (the
+RTX 5070 Ti, CUDA) and `ltx25_distilled` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each
+is e2e_verified and nothing more, and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
 
@@ -92,6 +93,13 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                           "worker), latents inside the ratified VSA envelope against the legacy worker's own run on this card, no memory_verified (Linux "
                           "has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipt 20261104-043128_nvtp1_linux_h3_check_pass.json",
     },
+    "linux+gfx1201": {
+        "ltx25_distilled": "int8_convrot transformer held as decoded weights (W8A16: the HIP backend has no W8A8 form), dense attention (the core's Auto choice off NVIDIA; the fused "
+                           "kernel is asked for by ZETHUS_LTX_ATTENTION=flash and is not claimed), hybrid (text encoder in the worker's slot, the core's own Gemma 4 stage by default), e2e_verified only: clips up to 19,136 stage-2 tokens (361 frames, 15 s, at "
+                           "832x512), no adapters, no first or last picture (such a job runs on the worker), no memory_verified (Linux has no shared-GPU-memory counter; "
+                           "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and not yet acted on by the gateway's guard), ROCm "
+                           "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt 20261105-190355_amdtp1_linux_cell_check_pass.json",
+    },
 }
 
 # Every cell the tree claims and the families claimed on each.
@@ -121,6 +129,13 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                           "picture is 19,552 stage-2 tokens and runs on the worker), the picture's ENCODE stays in the worker and is not claimed, strength 1 only, no "
                           "memory_verified (Linux has no shared-GPU-memory counter); NVIDIA TP1 lane, RTX 5070 Ti, receipts 20261105-173550_nvtp1_linux_cell_check_pass.json (these claims) and 20261105-172414_nvtp1_linux_cell_check_pass.json (session-local claims)",
     },
+    "linux+gfx1201": {
+        "text.gemma4": "the LTX 2.5 families' Gemma 4 text encoder run by the core's HIP backend from the prompt's token ids (IPC 1.4) - the product's default text route on this "
+                       "cell (ZETHUS_GEMMA_CORE=0 keeps the worker's encoder, =1 forces the stage at any state), e2e_verified only: the stage is deterministic and a job on it equals "
+                       "the direct drive's bytes, but its hidden states are not compared with the worker's encoder on this card (a clip made on it is the same prompt's clip, not "
+                       "necessarily the worker route's clip), the core keeps no text between jobs, no memory_verified (Linux has no shared-GPU-memory counter), no other family; "
+                       "AMD TP1 lane, Radeon RX 9070 XT, receipt 20261105-190355_amdtp1_linux_cell_check_pass.json",
+    },
 }
 
 # The one diagnostic route, exempt by id. Never consulted for production (Z-072).
@@ -130,7 +145,6 @@ DIAGNOSTIC_ROUTE_IDS = {"mock-differential-v1"}
 UNCLAIMED_CELLS: list[tuple[str, str, str]] = [
     ("linux+gfx1100", "not claimed", "no receipts on this release: every card run behind Z-250 to Z-253 is Windows"),
     ("windows+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
-    ("linux+gfx1201", "not claimed", "no such card in the release's evidence, and no receipt names it"),
     ("windows+sm120+single", "not claimed", "no receipts: nothing ran on an sm120 part under Windows; the one sm120 claim is the Linux cell above"),
     ("linux+sm120+tp2", "deferred", "Z-192: two-card tensor parallel, last in the order, honest debt until a second GPU arrives"),
 ]

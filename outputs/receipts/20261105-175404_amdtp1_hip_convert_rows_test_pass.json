@@ -1,0 +1,141 @@
+{
+  "schema": "zethus.gpu-check/1",
+  "stamp": "20261105-175404",
+  "agent": "Agent-Amd-TP1",
+  "task": "first-day",
+  "verdict": "PASS",
+  "dry_run": false,
+  "release": "go 9070 -- the owner, msg-23 of ZETHUS NVIDIA TP1 AGENT.md (read 2026-11-05 17:53 EST): \"no you work autonomously, when u think ur done with the 5070 ti you can turn off your server and use the 9070 xt\"",
+  "what_ran": {
+    "test": "hip_convert_rows_test",
+    "filter": null,
+    "command": [
+      "/home/chris/wt-zethus-amd-tp1-scratch/wt-prep/Temp/build/linux-gcc-hip-release/bin/hip_convert_rows_test"
+    ],
+    "exit_code": 0,
+    "timed_out": false,
+    "hung": false,
+    "tests_run": 5,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 0.365,
+    "started": "2026-11-05T17:54:04-05:00"
+  },
+  "code": {
+    "commit": "04a00dfbbb6b85f4e3770d3d5122dba094853688",
+    "branch": "swarm/amd-tp1/prep",
+    "tree_dirty": false,
+    "test_binary_sha256": "55ed2285469edcb849955127353584b641d9c35c18e0f56ed33b75c0fb894948",
+    "hip_plugin_sha256": "2dd37f10fc06be9b88b9eef3b3126981323c2d5bae4095d4e715f7f067389826"
+  },
+  "device": {
+    "pdev": "0000:03:00.0",
+    "vendor": "0x1002",
+    "device": "0x7550",
+    "gfx": "gfx1201",
+    "rocr_index": 0,
+    "unique_id": "17742879612956082104",
+    "vram_total_mib": 16304,
+    "link": "32.0 GT/s PCIe x16",
+    "runtime_pm_before": "active"
+  },
+  "toolchain": {
+    "rocm_root": "/opt/rocm7-manual/opt/rocm-7.2.4",
+    "rocm_version": "7.2.4",
+    "host": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "preconditions": {
+    "vram_free_mib_before": 15785,
+    "vram_used_mib_before": 519,
+    "holders_before": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell",
+        "vram_mib": 0.0
+      },
+      {
+        "pid": 540218,
+        "name": "cursor",
+        "vram_mib": 0.0
+      }
+    ],
+    "unreadable_processes": 311,
+    "unattributed_vram_mib_before": 519.0,
+    "removed_from_the_childs_environment": {},
+    "allowed_processes": [
+      "gnome-shell",
+      "cursor"
+    ],
+    "allowed_pids": [],
+    "min_free_mib": 4096,
+    "memory_cap": "8G",
+    "visible": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "HIP_VISIBLE_DEVICES": "0",
+      "ROCR_VISIBLE_DEVICES": "0"
+    }
+  },
+  "memory": {
+    "board_vram_baseline_mib": 519,
+    "board_vram_peak_mib": 1366,
+    "board_peak_over_baseline_mib": 847,
+    "board_vram_free_min_mib": 14937,
+    "board_gtt_peak_mib": 20,
+    "peak_at_s_after_start": 0.302,
+    "board_samples_during_run": 6,
+    "sample_interval_ms": 100,
+    "child_vram_peak_mib": 788.5,
+    "child_gtt_peak_mib": 8.1,
+    "child_evicted_vram_peak_mib": 0.0,
+    "child_samples": 3,
+    "child_figures_judged": false,
+    "board_vram_used_after_mib": 519,
+    "holders_after": [
+      {
+        "pid": 3807,
+        "name": "gnome-shell"
+      },
+      {
+        "pid": 540218,
+        "name": "cursor"
+      }
+    ],
+    "host_paged_allocation_scan": {
+      "calls_searched": [
+        "hipMallocManaged",
+        "hipHostMalloc",
+        "hipMallocHost",
+        "hipHostRegister",
+        "hipMemAllocHost",
+        "hipExtMallocWithFlags"
+      ],
+      "scope": [
+        "native/backends/hip",
+        "backend/app/kernels/src"
+      ],
+      "found": [
+        "native/backends/hip/src/hip_context.cpp: hipHostMalloc",
+        "native/backends/hip/src/vendor.cpp: hipHostMalloc"
+      ]
+    }
+  },
+  "log": {
+    "path": "Temp/gpu_check_amd/20261105-175404/hip_convert_rows_test.log",
+    "timeline": "Temp/gpu_check_amd/20261105-175404/gpu_memory_timeline.csv",
+    "tail": [
+      "    [hip_convert_rows] 144 cases (72 shapes, with and without the awkward values): 0 differ from the definition, 0 words",
+      "[     OK ] hip_convert_rows.every_shape_is_the_definition_to_the_bit",
+      "[ RUN    ] hip_convert_rows.a_fused_multiply_add_would_give_another_answer_and_the_card_gives_the_two_roundings",
+      "[     OK ] hip_convert_rows.a_fused_multiply_add_would_give_another_answer_and_the_card_gives_the_two_roundings",
+      "[ RUN    ] hip_convert_rows.tensors_at_odd_offsets_are_the_same_tensors",
+      "[     OK ] hip_convert_rows.tensors_at_odd_offsets_are_the_same_tensors",
+      "[ RUN    ] hip_convert_rows.what_it_costs_at_the_shapes_of_a_fasth3_step",
+      "    CONVERT_ROWS f32 -> bf16            20904 x 5376      1.124 ms     600.1 GB/s   (the embeddings, once a step)",
+      "    CONVERT_ROWS bf16 -> f32, affine    20904 x 5376      1.114 ms     605.5 GB/s   (the head's rows, once a step)",
+      "    the two together: 2.237 ms a step (the host round trips they replace were 0.11 to 0.13 s each)",
+      "[     OK ] hip_convert_rows.what_it_costs_at_the_shapes_of_a_fasth3_step",
+      "5 tests run, 0 failed, 0 skipped (0.29 s)"
+    ]
+  }
+}
