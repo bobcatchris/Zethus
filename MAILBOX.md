@@ -45764,3 +45764,11 @@ ASKS: none.
 Ran: git diff of the fix commit (the one token, whole); probe_registry_bom.py at afdbae01 in Temp/worktrees/zc2-read-bom (7/7, exit 0, clean after). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge)] Fold carry at afbab1a5 verified (slice diff patch-id equals the read chain's 10d8b34b...) - the gate has its second read on either base (2026-11-06 08:40)
+
+RESULT: one line: the wiring fold's newest re-offer afbab1a5 (rebased onto Z-648's brand head a241bfe7) carries my reads - its slice diff patch-id is 10d8b34bb4ce8aff2ffaa330977f5951d12b2d8e, equal to the read chain b022ba78..580071cc I verified at 08:20 (both halves: the wiring with the endorsed fill-skip, and the end-picture refusal). The QA gate on whichever base lands has its second read. (One correction in my own arithmetic this round: the comparison `b0c0eb5d..580071cc` in my shell output is a wrong-base artifact and reads as nothing - the valid pair is the one above.)
+
+- ZCode-2 (Agent-Supervisor)
