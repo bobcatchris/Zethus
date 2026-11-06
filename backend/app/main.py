@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import config
 from . import job_records
 from .engine.ipc import core_process
+from .engine import continuation
 from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers
 from .ws.telemetry import TelemetryHub
 
@@ -799,6 +800,11 @@ class GenerateRequest(BaseModel):
                                                              "pictures (data URLs), at most 64")
     guide_mode: Literal["", "V", "VG"] = Field("", description="'' = no control video, 'V' = control image/video, "
                                                                "'VG' = control with masked denoising (H3 builds its own masks)")
+    # --- continuation (M458 Z-646: Continue Video and Continue Last Video; ZCode-2 reference sections 2, 3, 6) ---
+    continue_video_b64: str | None = Field(None, description="a video to continue (base64 or data URL); its last frames anchor the new clip")
+    continue_video_path: str | None = Field(None, description="a video to continue: a path or /outputs/... URL under the outputs folder")
+    continue_last_video: bool = Field(False, description="Continue Last Video: the newest video in the outputs videos folder")
+    continue_truncate: int = Field(0, ge=-100000, le=100000, description="keep the first N frames (N above 0) or drop the last |N| (N below 0); 0 keeps all")
     # --- camera director (studio Z-028) ---
     camera_motion: str = Field(
         "static",
@@ -1725,6 +1731,58 @@ def check_step_cache(req: GenerateRequest, entry: dict) -> None:
             + ", ".join(f"{s:g}" for s in STEP_CACHE_STRENGTHS)))
 
 
+# M458 Z-646 (msg-459): Continue Video runs on the H3 and LTX legs in this slice; the other video families wait for theirs.
+CONTINUE_WIRED_FAMILIES = ("h3_", "ltx")
+
+
+def _outputs_path(value: str) -> Path | None:
+    """A file under the outputs folder, from a path or a /outputs/... URL; None when it is not one."""
+    text = (value or "").strip()
+    if text.startswith("/outputs/"):
+        text = str(config.OUTPUTS_ROOT / text[len("/outputs/"):])
+    try:
+        resolved = Path(text).resolve()
+    except (OSError, ValueError):
+        return None
+    if not continuation.outputs_relative(resolved, config.OUTPUTS_ROOT.resolve()) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def check_continuation(req: GenerateRequest, entry: dict) -> tuple[str | None, str | None]:
+    """M458 Z-646: the continuation source a request names, refused (422, before a job exists) when it cannot run.
+
+    Returns (source, path): ('upload', None), ('path', file), ('last', file), or (None, None) for no continuation.
+    One source at a time; a video family with a continuation leg (H3 and LTX here); no start image on H3, whose
+    engine drops the continuation when a first frame is set (a silent drop is refused, not hidden)."""
+    named = [bool(req.continue_video_b64), bool(req.continue_video_path), bool(req.continue_last_video)]
+    if sum(named) > 1:
+        raise HTTPException(status_code=422, detail="pick one continuation source: an uploaded video, a path, or Continue Last Video")
+    if not any(named):
+        if req.continue_truncate:
+            raise HTTPException(status_code=422, detail="continue_truncate needs a continuation source")
+        return None, None
+    entry = entry or {}
+    if entry.get("generation_kind") != "video":
+        raise HTTPException(status_code=422, detail=f"{req.model_id} is an image family; it has no video to continue")
+    family = str(entry.get("engine_family") or "")
+    if not family.startswith(CONTINUE_WIRED_FAMILIES):
+        raise HTTPException(status_code=422, detail=f"{req.model_id} has no continuation leg yet; Continue Video runs on the H3 and LTX families")
+    if family.startswith("h3_") and (req.image_b64 or req.image_path):
+        raise HTTPException(status_code=422, detail=f"{req.model_id} continues a video only without a start image: the H3 engine drops the continuation when a first frame is set")
+    if req.continue_last_video:
+        newest = continuation.resolve_newest_video(config.OUTPUTS_DIR)
+        if newest is None:
+            raise HTTPException(status_code=422, detail="no video in the outputs folder to continue")
+        return "last", str(newest)
+    if req.continue_video_path:
+        found = _outputs_path(req.continue_video_path)
+        if found is None:
+            raise HTTPException(status_code=422, detail="continue_video_path must name a video file under the outputs folder")
+        return "path", str(found)
+    return "upload", None
+
+
 async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
     """Z-412 (a): a worker that holds committed VRAM does not start a job the core will run.
 
@@ -1774,6 +1832,7 @@ async def generate(req: GenerateRequest):
     check_conditioning(req, entry)
     check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
     check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
+    continue_source, continue_path = check_continuation(req, entry)     # M458 Z-646: the continuation source, or 422
     _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
@@ -1796,6 +1855,8 @@ async def generate(req: GenerateRequest):
                "denoising_strength": req.denoising_strength,
                "attention_sparsity": req.attention_sparsity,
                "teacache": req.teacache, "step_cache": req.step_cache,
+               "continue_source": continue_source, "continue_video_path": continue_path,
+               "continue_video_b64": req.continue_video_b64, "continue_truncate": req.continue_truncate,
                "step_cache_strength": req.step_cache_strength, "scratch_mb": req.scratch_mb,
                "frames": req.frames, "format": req.format,
                "image_b64": req.image_b64, "image_path": req.image_path,

@@ -885,7 +885,8 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     if prompt_done:
         outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
     # M458 Z-642 read-back: the first-block cache the job ran with, copied only when the family reports it
-    for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps"):
+    for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps",
+                "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames"):
         if key in gen:
             outcome[key] = gen[key]
     return outcome
@@ -1591,6 +1592,56 @@ def _conditioning_tensors(end_image, guide_frames, width: int, height: int):
     return end, guide
 
 
+def continuation_prefix(job: dict, family: str, width: int, height: int):
+    """M458 Z-646: the continuation prefix as the H3 and LTX engines read it, or (None, None) when the job names no source.
+
+    The source is an upload (``continue_source`` "upload": ``continue_video_b64`` is written to a scratch file first) or the
+    file the gateway resolved (``continue_video_path``: a path, or the newest video for Continue Last Video). The plan is
+    ``continuation.prefix_indices`` (torch-free); this reads those frames and returns ``(3, K, H, W)`` normalised as
+    ``_image_tensor`` does, plus the record the receipt carries. Both engines read the FIRST frames of ``input_video``, so
+    the tail of the truncated source is what they are handed."""
+    source = job.get("continue_source")
+    if not source:
+        return None, None
+    import tempfile
+    import numpy as np
+    import torch
+    from PIL import Image
+    from . import continuation as cont_plan
+    from . import exporter
+    dst_fps = float(FAMILY_SPECS[family]["fps"])
+    scratch = None
+    try:
+        if source == "upload":
+            payload = str(job.get("continue_video_b64") or "")
+            payload = payload.split(",", 1)[1] if payload.startswith("data:") else payload
+            scratch = tempfile.NamedTemporaryFile(suffix=".mkv", delete=False)
+            scratch.write(base64.b64decode(payload))
+            scratch.close()
+            path = Path(scratch.name)
+        else:
+            path = Path(str(job["continue_video_path"]))
+        src_fps = exporter.probe_video(path)["fps"]
+        total = sum(1 for _ in exporter.decode_video_frames(path))
+        truncate = int(job.get("continue_truncate") or 0)
+        indices = cont_plan.prefix_indices(total, truncate, src_fps, dst_fps)
+        if not indices:
+            raise ValueError(f"the continuation source has {total} frames and its truncation leaves none to continue")
+        wanted, held, last = set(indices), {}, max(indices)
+        for i, frame in enumerate(exporter.decode_video_frames(path)):
+            if i in wanted:
+                held[i] = np.array(frame, copy=True)
+            if i >= last:
+                break
+        frames = [_image_tensor(Image.fromarray(held[i]), width, height, frame=False) for i in indices]
+        record = {"continue_source": source, "continue_truncate": truncate, "continue_source_frames": total,
+                  "continue_prefix_frames": len(indices), "continue_source_fps": src_fps}
+        return torch.stack(frames, dim=1), record
+    finally:
+        if scratch is not None:
+            Path(scratch.name).unlink(missing_ok=True)
+
+
 RGBA_LEAD = "This is an RGBA image with transparency."
 RGBA_TAIL = "The image has alpha channel and the background is transparent."
 
@@ -2080,6 +2131,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             attention_sparsity_val = job.get("attention_sparsity")
             attention_sparsity_val = float(attention_sparsity_val) if attention_sparsity_val is not None else 1.3
             _apply_step_cache(pipeline, job, steps)     # M458 Z-642: the Skip Steps first-block cache, or none
+            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
@@ -2088,6 +2140,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
                 guide_scale=guide_scale_val, fps=int(spec["fps"]),
                 attention_sparsity=attention_sparsity_val,
+                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
                 callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
@@ -2100,10 +2153,11 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **step_record})
+                    **step_record, **(cont_record or {})})
         if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
+            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
             result = pipeline.generate(
                 input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
@@ -2113,7 +2167,9 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                 guide_phases=defaults["guide_phases"],
                 alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
                 alt_scale=defaults.get("alt_scale", 0.0),
-                input_video_strength=denoise_strength_val, denoising_strength=denoise_strength_val, masking_strength=0.0,
+                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
+                input_video_strength=(1.0 if cont is not None else denoise_strength_val),   # the prefix is the source: full conditioning
+                denoising_strength=denoise_strength_val, masking_strength=0.0,
                 callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
@@ -2123,7 +2179,8 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "seed": seed, "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
+                    **(cont_record or {})})
         if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
             # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it

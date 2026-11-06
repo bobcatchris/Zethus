@@ -227,7 +227,7 @@ def read_back_pins(engine: str) -> dict:
         "the H3 branch reads the cache object after its generate":
             engine.count('step_cache_record(getattr(pipeline.transformer, "cache", None))') == 1,
         "the H3 result carries the read-back":
-            engine.count('"notes": list(stage.get("notes") or []),\n                    **step_record})') == 1,
+            engine.count('"notes": list(stage.get("notes") or []),\n                    **step_record, **(cont_record or {})})') == 1,
         "feature_outcome copies the read-back keys when a family reports them":
             engine.count("        if key in gen:\n            outcome[key] = gen[key]") == 1,
     }
@@ -310,7 +310,7 @@ mutant("G7 the catalogue publishes first_block for every family",
 
 # G8 the H3 result drops the read-back
 mutant("G8 the H3 result drops the read-back",
-       all(read_back_pins(ENGINE_SRC.replace('\n                    **step_record})', '})')).values()))
+       all(read_back_pins(ENGINE_SRC.replace('\n                    **step_record, **(cont_record or {})})', '\n                    **(cont_record or {})})')).values()))
 
 # G9 feature_outcome drops the copy
 mutant("G9 feature_outcome drops the read-back copy",

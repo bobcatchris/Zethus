@@ -42,7 +42,7 @@ MAIN_SRC = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
 BRIDGE_SRC = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
 LTX2_SRC = (ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx2.py").read_text(encoding="utf-8")
 
-BRIDGE_LTX_CALL = "input_video_strength=denoise_strength_val, denoising_strength=denoise_strength_val, masking_strength=0.0,"
+BRIDGE_LTX_CALL = "input_video_strength=(1.0 if cont is not None else denoise_strength_val),   # the prefix is the source: full conditioning\n                denoising_strength=denoise_strength_val, masking_strength=0.0,"
 LTX2_FIRST_FRAME = 'entry = (image_start, _to_latent_index(0, latent_stride), input_video_strength, "lanczos")'
 LTX2_FORCE = '        if "G" not in video_prompt_type:\n            denoising_strength = 1.0\n'
 
@@ -176,8 +176,9 @@ mutant("H3 the picture guard removed", compiled(source.replace(ANCHOR_IMAGE, "")
 mutant("H4 the threshold moved from >= 1.0 to > 1.0",
        compiled(source.replace(ANCHOR_THRESHOLD, "req.denoising_strength > 1.0")))
 
+assert BRIDGE_SRC.count(BRIDGE_LTX_CALL) == 1, "anchor not unique in engine_bridge: the ltx call"
 pins_h5 = chain_pins(BRIDGE_SRC.replace(BRIDGE_LTX_CALL, BRIDGE_LTX_CALL.replace(
-    "input_video_strength=denoise_strength_val", "input_video_strength=1.0")), LTX2_SRC)
+    "input_video_strength=(1.0 if cont is not None else denoise_strength_val)", "input_video_strength=1.0")), LTX2_SRC)
 check(not all(pins_h5.values()), "H mutant H5 engine_bridge passes 1.0 to input_video_strength: caught",
       str(pins_h5))
 pins_h6 = chain_pins(BRIDGE_SRC, LTX2_SRC.replace(LTX2_FORCE, LTX2_FORCE + "            input_video_strength = 1.0\n"))
