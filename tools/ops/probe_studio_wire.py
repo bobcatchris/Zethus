@@ -61,8 +61,8 @@ def num(v) -> bool:
 
 
 # ---------------------------------------------------------------------------------------- mutants
-_BUSY_409 = ('        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "\n'
-             '                                                    "ZethusHardwareLock allows strictly one run at a time")\n')
+# Z-649 (b): the three admissions raise through _admission_detail() (a string: the running job, or the release in progress)
+_BUSY_409 = '        raise HTTPException(status_code=409, detail=_admission_detail())\n'
 _BUSY_409_OBJ = '        raise HTTPException(status_code=409, detail={"busy": state.active_job_id})\n'
 MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
     "step_progress not forwarded": (
@@ -94,7 +94,11 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], list[str], str]] = {
         ["W4"], "the 'Not started' shot gets no sentence (the Studio shows only a string or a list of msg)"),
     "unload answer drops its timing": (
         "backend/app/main.py",
-        [('        "unload_s": ack.get("unload_s"),\n', '        "unload_s": None,\n')],
+        # Z-649 (b): the answer is release_engine's dict, built in core_process; the gateway returns it as is
+        [("        return await core_process.release_engine(worker_unload, worker_alive=alive)\n",
+          '        r = await core_process.release_engine(worker_unload, worker_alive=alive)\n'
+          '        r["unload_s"] = None\n'
+          '        return r\n')],
         ["W5"], "Free memory says it freed memory and never says how long it took"),
 }
 pf.MUTANTS.update({k: v for k, v in MUTANTS.items()})        # `load_gateway` reads its edits from there
