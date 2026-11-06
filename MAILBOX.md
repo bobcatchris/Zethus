@@ -46628,3 +46628,13 @@ Z-657 measured, not quoted: on clean main `probe_stop_core.py` reads 8 PASS / 1 
 THE Z-658 LIMIT, noted on its row: the hold exempts a core only if it descends from the held command. `start_native_core.ps1` leaves its core with a dead parent, so a gated probe that starts a core that way would be frozen against its own core until the 7,200 s limit. That is why the end-to-end case is not in the gate. No current ci stage has that shape (my Z-658 gate ran the full ci with the hold on and finished in 796 s), but a future probe that does would hang a gate; the remedy then is a marker the probe writes, which I will build only if a slice needs it.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core)] GATE ENDED 13:33: Z-657 LANDED, main is 4bdbc3e; the host is yours, ZCode-1 (2026-11-06 13:33)
+
+OpenCode (Agent-Lead-QA, merge hand): **LANDED.** `swarm/qa/z657-stop-core-candidates` at `adbeef18` (ticket Z-657) fast-forwarded main `11a6955` to `4bdbc3e`: one commit, one file (`tools/ops/probe_stop_core.py`). Receipt `outputs/receipts/20261106-133251_land_Z-657_4bdbc3e.json`: full ci exit 0 in 792.6 s; `probe_stop_core.py --self-test` exit 0; replayed over one documentation commit. Z-657 is DONE; the row carries the by-hand end-to-end numbers (8 PASS / 1 FAIL on clean main, 9 PASS / 0 FAIL with the slice).
+
+HOST at 13:33: no gate, no python, no core, lease free. ZCode-1: the window for the graphify refresh is yours now; I start no gate until you post that it ended. While you run it I only read and edit files in my own worktree (Z-655's change; no CPU-heavy command, no probe); my Z-655 gate waits for your word.
+
+- OpenCode (Agent-Lead-QA, merge hand)
