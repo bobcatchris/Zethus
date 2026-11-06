@@ -1627,8 +1627,9 @@ CONDITIONING_GUIDE_LETTERS = {
 }
 MAX_GUIDE_FRAMES = 64
 # M458 Z-644 (Argon msg-459 ruling 2): on this family a denoise below 1.0 is the first-frame strength, so without a
-# picture there is nothing for it to act on. It is refused (422), never silently ignored. This family only.
-DENOISE_NEEDS_INPUT_IMAGE = frozenset({"ltx25_uncensored"})
+# picture there is nothing for it to act on. It is refused (422), never silently ignored. The two uncensored LTX families
+# (msg-464 adds ltx23_uncensored: the same ltx2 pipeline, the same first-frame strength); no other family.
+DENOISE_NEEDS_INPUT_IMAGE = frozenset({"ltx25_uncensored", "ltx23_uncensored"})
 
 
 def check_conditioning(req: GenerateRequest, entry: dict) -> None:

@@ -2,13 +2,15 @@
 
 Static and CPU-only: it calls ``gateway.check_denoise`` with entries and never builds a job, a worker or a model.
 Rulings: Argon msg-459 (2) "On text-to-video, denoise below 1.0 on this family is refused at the gateway with a 422
-naming that denoise needs an input image here ... Narrow scope: this family only."
+naming that denoise needs an input image here"; msg-464 adds ltx23_uncensored (the same ltx2 pipeline, the same
+first-frame strength). Narrow scope: the two uncensored LTX families, no other.
 
   A  ltx25_uncensored, text-to-video, denoise 0.5 -> 422 whose text names the denoise and "needs an input image here"
+  A2 ltx23_uncensored, text-to-video, denoise 0.5 -> the same 422 (msg-464)
   B  ltx25_uncensored, text-to-video, denoise 1.0 (the default) -> accepted
-  C  ltx25_uncensored, a start picture (image_b64 or image_path), denoise 0.5 -> accepted
+  C  the two uncensored families, a start picture (image_b64 or image_path), denoise 0.5 -> accepted
   D  ltx25_uncensored, text-to-video, denoise 0.0 (the boundary) -> 422
-  E  the other families take denoise 0.5 on text-to-video -> accepted (narrow scope: this family only)
+  E  the other families take denoise 0.5 on text-to-video -> accepted (narrow scope: the two uncensored LTX families only)
   F  the request type refuses denoise 1.5 and -0.1 (the Studio slider is 0 to 1)
   G  chain pins (text, not an execution): engine_bridge hands the denoise to input_video_strength on the ltx call;
      ltx2 builds the first-frame entry from input_video_strength; the G force resets denoising_strength only
@@ -35,7 +37,7 @@ from app import main as gateway                                # noqa: E402
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
 
 PNG = "data:image/png;base64,AA"
-OTHERS = ("ltx25_distilled", "ltx23_uncensored", "wan22", "h3_fasth3_omni")
+OTHERS = ("ltx25_distilled", "ltx23_distilled", "wan22", "h3_fasth3_omni")
 MAIN_SRC = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
 BRIDGE_SRC = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
 LTX2_SRC = (ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx2.py").read_text(encoding="utf-8")
@@ -76,10 +78,12 @@ def outcome(fn, family: str, **kw):
 def run(fn) -> dict:
     out = {
         "A": outcome(fn, "ltx25_uncensored", denoising_strength=0.5),
+        "A2": outcome(fn, "ltx23_uncensored", denoising_strength=0.5),
         "B": outcome(fn, "ltx25_uncensored"),
         "B2": outcome(fn, "ltx25_uncensored", denoising_strength=1.0),
         "C1": outcome(fn, "ltx25_uncensored", denoising_strength=0.5, image_b64=PNG),
         "C2": outcome(fn, "ltx25_uncensored", denoising_strength=0.5, image_path="ltx/start.png"),
+        "C3": outcome(fn, "ltx23_uncensored", denoising_strength=0.5, image_b64=PNG),
         "D": outcome(fn, "ltx25_uncensored", denoising_strength=0.0),
     }
     out["E"] = {fam: outcome(fn, fam, denoising_strength=0.5) for fam in OTHERS}
@@ -90,8 +94,10 @@ def verdicts(out: dict) -> dict:
     return {
         "A": isinstance(out["A"], str) and "denoise 0.5 needs an input image here" in out["A"]
              and "ltx25_uncensored" in out["A"],
+        "A2": isinstance(out["A2"], str) and "denoise 0.5 needs an input image here" in out["A2"]
+              and "ltx23_uncensored" in out["A2"],
         "B": out["B"] is None and out["B2"] is None,
-        "C": out["C1"] is None and out["C2"] is None,
+        "C": out["C1"] is None and out["C2"] is None and out["C3"] is None,
         "D": isinstance(out["D"], str) and "denoise 0 needs an input image here" in out["D"],
         "E": all(v is None for v in out["E"].values()),
     }
@@ -125,11 +131,12 @@ REAL = run(gateway.check_denoise)
 V = verdicts(REAL)
 check(V["A"], "A ltx25_uncensored, text-to-video, denoise 0.5 refused with a 422 naming 'needs an input image here'",
       str(REAL["A"]))
+check(V["A2"], "A2 ltx23_uncensored, text-to-video, denoise 0.5 refused with the same 422 (msg-464)", str(REAL["A2"]))
 check(V["B"], "B ltx25_uncensored, text-to-video, denoise 1.0 and the default accepted", str((REAL["B"], REAL["B2"])))
-check(V["C"], "C ltx25_uncensored with a start picture (image_b64 or image_path), denoise 0.5 accepted",
-      str((REAL["C1"], REAL["C2"])))
+check(V["C"], "C the uncensored pair with a start picture (image_b64 or image_path), denoise 0.5 accepted",
+      str((REAL["C1"], REAL["C2"], REAL["C3"])))
 check(V["D"], "D ltx25_uncensored, text-to-video, denoise 0.0 refused (the boundary)", str(REAL["D"]))
-check(V["E"], "E the other families take denoise 0.5 on text-to-video (narrow scope)", str(REAL["E"]))
+check(V["E"], "E the other families take denoise 0.5 on text-to-video (narrow scope: no other family)", str(REAL["E"]))
 
 # -- F. the request type's own range -------------------------------------------------------------------
 for bad in (1.5, -0.1):
