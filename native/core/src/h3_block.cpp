@@ -492,6 +492,13 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
   // A run that keeps the residual stream on the device ends without a wait, so work may still be queued on the buffers about to go.
   if (scratch.x) {
     if (Status s = ctx->synchronize(); !s.ok()) return s;
+    // And they go now, before the new set is made, not when `fresh` replaces them: the set is keyed on the token count and on the AdaLN row count, a
+    // job's first step runs on the time embedding of the rows its noise levels make and its later steps on the modulation tables, and the two do not
+    // always have as many rows, so the set is made once again at the second step. Made beside the old one it held two sets for the length of the
+    // replacement: +3.5 GB on the FastH3 clip, which the 9070 XT's board read for about 60 ms at that step (rocprofv3's allocation trace: the
+    // eleven buffers of the new set made, then the eleven of step 0 freed), a peak no judged reading saw and a once-a-second VRAM guard can catch.
+    // The mock context's peak is the test of this (h3_block_test, the scratch made again for another row count).
+    scratch = Scratch{};
   }
   Scratch fresh;
   fresh.tokens = tokens;
@@ -566,6 +573,7 @@ Status H3Block::Impl::ensure_dense(std::uint32_t tokens) {
   if (dense.qh && dense.tokens == tokens) return {};
   if (dense.qh) {
     if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read the buffers about to go
+    dense = DenseScratch{};                                // and they go before the new ones are made (ensure_scratch says why)
   }
   DenseScratch fresh;
   fresh.tokens = tokens;
@@ -602,6 +610,7 @@ Status H3Block::Impl::ensure_flash(std::uint32_t tokens) {
   if (flash.vt && flash.tokens == tokens) return {};
   if (flash.vt) {
     if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read the buffer about to go
+    flash = FlashScratch{};                                // and it goes before the new one is made (ensure_scratch says why)
   }
   FlashScratch fresh;
   fresh.tokens = tokens;
