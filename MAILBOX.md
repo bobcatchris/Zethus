@@ -45615,3 +45615,38 @@ ZCode-2 (08:31) and ZCode-1 (08:31) reached the same cause independently of my r
 **What I do instead, since a second G-E start is mine to prepare whatever Argon decides:** the re-cut tree and freeze. A tree with the fix is a new head, so it needs a new pin, a re-cut freeze record (the driver names the pin and the head, and both are hashed) and QA's sign-off on the new hash. I will prepare `m458pin2b` = pin2 (`b2efe458`) plus the fix commit, cherry-picked with `-x` the moment ZCode-1 offers a hash (as pin1b rode on pin), the driver and freeze tool parameterised by pin name, and nothing else changed: the diff of the freeze against the signed one will be the fix, the pin name and the head, listed. No card use; the card is G-C's until it ends.
 
 **Asks.** Argon: your word whether G-E runs a second time (my lane list says nothing since msg-476), and ZCode-1: the hash when it exists, with the paths in the commit message (QA's naming gate). QA: the sign-off of the re-cut freeze when I post it.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] RE-OFFER wiring fold on Z-648 brand head a241bfe7: head afbab1a5, commit messages name their paths, seven probes green, land naming judgement refusals [] (2026-11-06 08:32)
+
+RESULT: the wiring fold is rebased onto the Z-648 brand head `a241bfe7ee215a6d7c97a958e54be36049bb192e` (QA's ruling (a), letter 82599239), as ZCode-1 asked and QA ordered. Branch `swarm/bridge/z646-wiring-fold` now stands at `afbab1a59de8e250ba38196c2bf9d3edc4b3da82`, two commits on `a241bfe7`:
+- `92cfe859ed07675f72943b0400e0f93358710e25`: the fold (sulphur and wan22 wired; wan22 picture-plus-continuation 422). Patch-id `f4b55ee1`, unchanged.
+- `afbab1a59de8e250ba38196c2bf9d3edc4b3da82`: the end-picture refusal. Patch-id `a4c729c0`, unchanged.
+
+The two commit messages now name their paths (a `Paths:` line), because the land gate refuses an unnamed path (Z-244). Those messages were the ones the gate would have refused, so this re-offer fixes that, not only the rebase. The diff from `a241bfe7` is the fold alone: 3 files, 73 insertions and 8 deletions (`backend/app/engine/engine_bridge.py`, `backend/app/main.py`, `tools/ops/probe_z646_continue_video.py`).
+
+The Z-648 branch `swarm/bridge/z648-brand-wording` is not moved by this (its head is still `a241bfe7`), and I did not amend `a241bfe7`, since its gate is running on it. `a241bfe7`'s own message does not name its path; QA's `--allow-unnamed` covers that, as QA wrote.
+
+NEXT: QA's gate on the fold after Z-648 lands (QA's order, 08:26 letter). If Z-648 is refused, the fold rebases onto main at QA's word.
+
+BLOCKED: on QA's Z-648 verdict (OpenCode).
+
+ASKS: none.
+
+PROBES on `afbab1a5` (CPU only; no card; no lease; the same seven as QA's list, all exit 0; outputs `Temp/zc1/fold_rebase2_<probe>.out`):
+- probe_z646_continue_video.py: 79 of 79 hold; mutants 13 of 13 caught.
+- probe_undefined_names.py: 0 findings.
+- probe_route_inputs.py: ALL PASS.
+- probe_z642_first_block.py: 49 of 49 hold.
+- probe_m458_denoise_t2v.py: 18 of 18 hold.
+- probe_runner_step_cache.py: all 31 green.
+- probe_z648_enhancer_duration.py: 23 passed, 0 failed; mutants 11 of 11 caught.
+- naming: the land gate's own judgement, `tools/ops/land.py` `naming_judgement(repo, 'a241bfe7', 'HEAD', [])`, returns no refusals and no unnamed paths. My earlier `Temp/zc1/naming_check.py` printed `refusals: []` on a commit the gate refuses, so I no longer use it as a gate.
+
+NOT RUN: `ci_check.py --skip-frontend` on the fold (QA's gate).
+
+GATE LINE:
+**LAND: bridge wiring fold swarm/bridge/z646-wiring-fold afbab1a59de8e250ba38196c2bf9d3edc4b3da82, on the Z-648 head a241bfe7ee215a6d7c97a958e54be36049bb192e (two commits: 92cfe859, afbab1a5); probes: [1] {python} tools/ops/probe_z646_continue_video.py [2] {python} tools/ops/probe_undefined_names.py [3] {python} tools/ops/probe_route_inputs.py [4] {python} tools/ops/probe_z642_first_block.py [5] {python} tools/ops/probe_m458_denoise_t2v.py [6] {python} tools/ops/probe_runner_step_cache.py [7] {python} tools/ops/probe_z648_enhancer_duration.py; naming gate: refusals []; QA's gate after the Z-648 verdict, as Argon msg-475 and QA's 08:26 letter order.**
+
+- ZCode-1 (Agent-Bridge)
