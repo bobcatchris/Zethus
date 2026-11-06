@@ -1249,6 +1249,8 @@ console.log("\n== manual unload GPU action (Z-164) ==");
 const dockSrc = readSrc(path.join(frontend, "src", "components", "hud", "HardwareDock.tsx"));
 const pillSrc = readSrc(path.join(frontend, "src", "components", "hud", "HardwareStatusPill.tsx"));
 const mainPySrc = readSrc(path.join(root, "backend", "app", "main.py"));
+// Z-649 (b): the release, and so the status words the route answers with, live in core_process.release_engine.
+const coreProcSrc = readSrc(path.join(root, "backend", "app", "engine", "ipc", "core_process.py"));
 const workerPySrc = readSrc(path.join(root, "backend", "app", "engine", "worker.py"));
 
 check("gateway defines POST /api/v1/system/unload", /@app\.post\("\/api\/v1\/system\/unload"\)/.test(mainPySrc));
@@ -1266,12 +1268,14 @@ check("useEngineStore recognises manual_unload event", /event\.event === "manual
 // engine's own vocabulary, read out of main.py, rather than against the strings the panel happens to use.
 console.log("\n== what the unload click established (Z-167) ==");
 check(
-  "the engine still distinguishes no_worker from a release",
-  /"status":\s*"no_worker",\s*"unloaded":\s*False/.test(mainPySrc)
+  "the engine still distinguishes no_worker from a release (Z-649: release_engine, returned by the route)",
+  /status,\s*unloaded\s*=\s*"no_worker",\s*False/.test(coreProcSrc) && /core_process\.release_engine\(/.test(mainPySrc)
 );
 check(
-  "the engine still reports an unconfirmed dispatch separately",
-  /"status":\s*"unload_dispatched"/.test(mainPySrc) && /await_unload_ack\(fut,\s*timeout=5\.0\)/.test(mainPySrc)
+  "the engine still reports an unconfirmed dispatch separately (Z-649: unload_pending, unloaded null, the 5 s ack)",
+  /status,\s*unloaded\s*=\s*"unload_pending",\s*None/.test(coreProcSrc) &&
+    /await_unload_ack\(fut,\s*timeout=UNLOAD_ACK_TIMEOUT_S\)/.test(mainPySrc) &&
+    /UNLOAD_ACK_TIMEOUT_S\s*=\s*5\.0\b/.test(mainPySrc)
 );
 check(
   "a 200 with unloaded:false is not success",
@@ -1285,6 +1289,10 @@ check(
 check(
   "an unconfirmed dispatch is not a release",
   lib.unloadOutcome({ ok: true, status: "unload_dispatched", unloaded: true }).tone === "dispatched"
+);
+check(
+  "a worker that never acked (Z-649 unload_pending, unloaded null) is sent, not released",
+  lib.unloadOutcome({ ok: true, status: "unload_pending", unloaded: null }).tone === "dispatched"
 );
 const released = lib.unloadOutcome({
   ok: true,

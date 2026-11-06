@@ -57,7 +57,8 @@ async def run_unload_test():
         res = await manual_unload()
         dt = time.monotonic() - t0
 
-        assert res.get("status") in ("unloaded", "unload_dispatched"), f"expected unloaded, got {res}"
+        # Z-649 (b): the no-ack answer is "unload_pending" (unloaded null); "unload_dispatched" is the retired spelling of it.
+        assert res.get("status") in ("unloaded", "unload_dispatched", "unload_pending"), f"expected unloaded, got {res}"
         print(f"PASS  POST /api/v1/system/unload succeeded in {dt:.3f}s: {res}")
 
         # Check telemetry event
