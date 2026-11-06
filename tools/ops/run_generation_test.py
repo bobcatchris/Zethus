@@ -995,6 +995,28 @@ def host_ram() -> dict:
 CPU_BASELINE_S = 3.0        # Z-200: the machine is watched this long before the POST, so the load before the job is on the receipt
 
 
+def gateway_ready(health, accept_released_worker: bool = False) -> str | None:
+    """Z-661: how the readiness wait reads one health payload: ``"ok"``, ``"released_worker"`` or ``None`` (keep waiting).
+
+    The gateway reports ``degraded`` whenever no worker process is alive (``backend/app/main.py``: ``"ok" if state.worker_alive() else
+    "degraded"``). That is the designed reading after the Studio's Unload click (Z-649): the click releases the worker, and the next
+    generate respawns one itself (``ensure_worker``). A runner that waits for ``ok`` before it posts that generate can therefore never
+    start a job after a click. ``accept_released_worker`` (the opt-in ``--accept-released-worker``, default off) lets the wait take that one
+    reading and no other: ``degraded`` with no job active and the native core connected. Everything else, and everything without the
+    flag, is judged exactly as before: ``ok`` with a known GPU. The GPU clause is the one clause both readings share (a gateway whose
+    worker never started reports ``unknown`` and is not ready either way)."""
+    if not isinstance(health, dict) or health.get("gpu") in (None, "unknown"):
+        return None
+    status = health.get("status")
+    if status == "ok":
+        return "ok"
+    if accept_released_worker and status == "degraded" and not health.get("active_job_id"):
+        native = health.get("native_core")
+        if isinstance(native, dict) and native.get("connected") is True:
+            return "released_worker"
+    return None
+
+
 # -------------------------------------------------------------------------------- the run
 async def run(args) -> int:
     base = args.base.rstrip("/")
@@ -1012,11 +1034,13 @@ async def run(args) -> int:
 
     # ---- readiness + Rule 1 pre-flight
     deadline = time.time() + args.wait_ready
-    health = None
+    accept_released = bool(getattr(args, "accept_released_worker", False))      # Z-661: absent on an args object built before the flag existed = off
+    health, ready_how = None, None
     while time.time() < deadline:
         try:
             health = get_json(f"{base}/api/v1/system/health")
-            if health.get("status") == "ok" and health.get("gpu") not in (None, "unknown"):
+            ready_how = gateway_ready(health, accept_released)
+            if ready_how:
                 break
         except Exception:
             pass
@@ -1027,6 +1051,15 @@ async def run(args) -> int:
     if health.get("active_job_id"):
         print(f"[FAIL] Rule 1: gateway reports an active job ({health['active_job_id']}); refusing to dispatch")
         return 3
+    readiness = None
+    if accept_released:                       # Z-661: only a run that asked for the flag carries the record; every other receipt is as it was
+        native = health.get("native_core")
+        readiness = {"flag": "--accept-released-worker", "accepted_as": ready_how, "health_status": health.get("status"),
+                     "active_job_id": health.get("active_job_id"),
+                     "native_core_connected": native.get("connected") if isinstance(native, dict) else None}
+        if ready_how == "released_worker":
+            print("[ready] the gateway reads 'degraded' (no live worker) and --accept-released-worker takes it: no active job, native core connected; "
+                  "the generate respawns the worker")
     cap = float(health["limits"]["vram_dedicated_cap_mb"])
     shared_limit = float(health["limits"]["vram_shared_limit_mb"])
     baseline = adapter_counters()
@@ -1086,7 +1119,7 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora or args.image_end or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value or step cache is a result: a receipt with the reason
+        if args.lora or args.image_end or accept_released or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value, step cache or post-click dispatch (Z-661) is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()
@@ -1095,6 +1128,8 @@ async def run(args) -> int:
             refused = rejection_receipt(base, health, shown, status, body, cpu_stamp)
             if _conditioning_inputs:
                 refused["conditioning_inputs"] = _conditioning_inputs
+            if readiness:
+                refused["readiness"] = readiness
             receipts_dir = OUTPUTS / "receipts"
             receipts_dir.mkdir(parents=True, exist_ok=True)
             path = receipts_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_rejected.json"
@@ -1300,6 +1335,7 @@ async def run(args) -> int:
         "base": base, "gpu": health.get("gpu"), "torch": health.get("torch"), "rocm_hip": health.get("rocm_hip"),
         "request": shown, "job_id": job_id,
         **({"conditioning_inputs": _conditioning_inputs} if _conditioning_inputs else {}),
+        **({"readiness": readiness} if readiness else {}),
         "outcome": terminal["event"] if terminal else "timeout",
         "error": (terminal or {}).get("error"),
         "timing": {
@@ -1673,6 +1709,10 @@ def main() -> int:
     ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
     ap.add_argument("--timeout", type=float, default=2700.0, help="seconds from dispatch to a terminal event")
     ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")
+    ap.add_argument("--accept-released-worker", action="store_true",
+                    help="Z-661: let the readiness wait take a gateway that reads 'degraded' because its worker was released (the Studio's Unload "
+                         "click, Z-649) when no job is active and the native core is connected; the generate then respawns the worker. "
+                         "Default off: without it the wait takes only 'ok'. The receipt of a run with the flag carries a `readiness` record")
     ap.add_argument("--preset", default="", help="ask for a Studio preset ('fast' / 'quality', Z-247): the word is sent in the request "
                          "and the receipt judges the gateway's preset record against the recipe table's own expansion "
                          "(steps 0 says the request has no step opinion, as the gateway reads it)")
