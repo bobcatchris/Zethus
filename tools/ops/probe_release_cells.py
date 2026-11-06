@@ -156,7 +156,7 @@ ADDED_STAGE_CLAIMS: dict[str, dict[str, str]] = {
                               "route's ceiling of 19,136 stage-2 tokens), first frame 34.7 to 35.1 dB and last frame 23.5 and 26.0 dB against the picture (bars 30 and 20), the stage 0.43 s for one "
                               "picture (the worker's child: 5.4 to 6.0 s to load, then 0.4 to 0.8 s), byte-identical to the direct drive's clips, pictures of this plan's size and strength 1 "
                               "only, the core's latents are not the worker's (another padding), W8A16, no memory_verified (the spill rule is amdgpu's evicted-VRAM figure and the rung is the "
-                              "owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipt 20261106-073548_amdtp1_linux_cell_check_pass.json (session-local claims, 378 checks)",
+                              "owner's to ratify); AMD TP1 lane, Radeon RX 9070 XT, receipts 20261106-075246_amdtp1_linux_cell_check_pass.json (these claims, 379 checks) and 20261106-073548_amdtp1_linux_cell_check_pass.json (session-local claims, 378 checks)",
     },
 }
 
