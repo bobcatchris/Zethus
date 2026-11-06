@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { boundedFetch, CATALOGUE_TIMEOUT_MS, timeoutSentence } from "@/lib/boundedFetch";
+import { setItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
 
 export interface OutputEntry {
@@ -64,6 +65,9 @@ function OutputTile({
     <button
       type="button"
       onClick={onSelect}
+      // Z-651: a gallery tile is a drag source; a control input reads it as a file would
+      draggable
+      onDragStart={(e) => setItemDrag(e.dataTransfer, { url: entry.url, type: entry.type === "video" ? "video" : "image", name: entry.name })}
       title={entry.name}
       className={cn(
         "group relative aspect-video cursor-pointer overflow-hidden rounded-lg border bg-[var(--canvas-matte)] transition-colors",

@@ -5,6 +5,7 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import { CAMERA_MOTION_LABELS } from "@/types/canvas";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { cn } from "@/lib/utils";
+import { setItemDrag } from "@/lib/itemDrag";
 
 /**
  * Session Timeline: the filmstrip rail docked along the bottom edge of the
@@ -105,6 +106,12 @@ function TimelineFrame({
           role="option"
           aria-selected={active}
           onClick={onSelect}
+          // Z-651: a finished stage thumbnail is a drag source; a control input reads it as a file would
+          draggable={item.status === "completed" && Boolean(item.url)}
+          onDragStart={(e) => {
+            if (item.status !== "completed" || !item.url) return;
+            setItemDrag(e.dataTransfer, { url: item.url, type: item.type === "video" ? "video" : "image", name: item.id });
+          }}
           title={`${item.prompt || item.type} - ${item.status === "completed" ? "ready" : item.status}${motionLabel ? ` - ${motionLabel}` : ""}`}
           className="frame-img"
         >

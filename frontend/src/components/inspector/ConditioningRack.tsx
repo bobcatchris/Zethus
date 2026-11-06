@@ -33,6 +33,7 @@ import { GUIDES_REFUSAL, imagesRefusal, routeRefusesGuides, routeRefusesImages }
 import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
+import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
 
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
@@ -136,6 +137,15 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const dropOn = (slot: "start" | "end") => (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    // Z-651: a gallery or stage thumbnail is read the same way as an OS file (the same picture rule below)
+    const dropped = readItemDrag(event.dataTransfer);
+    if (dropped) {
+      void fileFromItemDrag(dropped).then((file) => {
+        if (!file || !takesFrames || !isStillImage(file)) return;
+        readPicture(file, slot === "start" ? setStart : setEnd);
+      });
+      return;
+    }
     const file = event.dataTransfer.files?.[0];
     // Same permission the button beside it carries (its disabled prop reads takesFrames): a drop is not a way
     // around it.
@@ -146,6 +156,14 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const dropControl = (event: ReactDragEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    // Z-651: a gallery or stage item fills the control slot as a file would (readClip keeps the family's guide rule)
+    const dropped = readItemDrag(event.dataTransfer);
+    if (dropped) {
+      void fileFromItemDrag(dropped).then((file) => {
+        if (file) void readClip(file);
+      });
+      return;
+    }
     const file = event.dataTransfer.files?.[0];
     if (!file) return;
     void readClip(file);

@@ -13,6 +13,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Camera, Image as ImageIcon, Link2, Link2Off, Sliders, Trash2 } from "lucide-react";
 import { CollapsibleSection } from "@/components/common/CollapsibleSection";
+import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import {
   CAMERA_POV_PRESETS,
   applyCameraTokens,
@@ -229,6 +230,12 @@ export function ControlImagePanel({
             onDrop={(e) => {
               e.preventDefault();
               setIsDragging(false);
+              // Z-651: a gallery or stage item is read as a file, and acceptFile's own picture checks still apply
+              const dropped = readItemDrag(e.dataTransfer);
+              if (dropped) {
+                void fileFromItemDrag(dropped).then((file) => acceptFile(file));
+                return;
+              }
               acceptFile(e.dataTransfer.files[0]);
             }}
             className={`border-2 border-dashed rounded-md p-6 text-center cursor-pointer transition-colors bg-secondary/30 ${
