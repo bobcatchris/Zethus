@@ -2026,6 +2026,9 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         _flush_raw_phase()
         result["raw_step_times_s"] = {label: [round(v, 4) for v in times]
                                       for label, times in raw_step_times.items()}
+        # Z-654: carry the resolved count (the request's steps, or the family's own default when the request says 0)
+        # so the job result reports what the family ran, not what was asked for.
+        result["steps"] = steps
         return result
 
     def callback(step_idx=-1, latent=None, force_refresh=True, read_state=False,

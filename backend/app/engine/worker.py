@@ -691,7 +691,9 @@ class EngineWorker:
         info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
                                  audio=gen.get("audio"), sample_rate=gen.get("audio_sample_rate"))
         return {
-            "family": gen["family"], "seed": gen.get("seed"), "steps": int(job.get("steps") or 0),
+            "family": gen["family"], "seed": gen.get("seed"),
+            # Z-654: the bridge's resolved count (what the family ran); the request is the fallback.
+            "steps": int(gen.get("steps") or job.get("steps") or 0),
             "frames": info["frames"], "fps": gen["fps"], "width": gen.get("width") or info["width"],
             "height": gen.get("height") or info["height"], "codec": info["codec"],
             "duration_s": info["duration_s"], "load_s": load_s,
