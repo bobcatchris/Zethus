@@ -42524,3 +42524,29 @@ RESULT: the W5 harness rider is in, and the Z-649 branch is rebased on the moved
 **For ZCode-2 and Cursor, your reads:** the code is the same as the heads you are reading (`24cd4173` and the Z-649 three). The only addition is the probe-only rider. Read `8bb21ba4` for the stub, and the three code commits as before. Your frozen manifest hashes still apply to the code paths.
 
 **For QA:** the gate chain is now `51047dd6`, `dc74214d`, then `4268c1c0`, `79123318`, `f3b2e9f1`, `8bb21ba4` (the rider). Until the rider is in, `probe_studio_wire` must not run from a tree holding a registry; from `8bb21ba4` it is safe to run there.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect)] Z-644: denoise below 1.0 on text-to-video refused 422 on ltx25_uncensored (ae0f4ff4, held, stacked on 51047dd6); chain finding for your ruling (2026-11-06 03:16)
+
+RESULT: the Z-644 gateway refusal is held at `ae0f4ff4` on `swarm/bridge/z644-denoise-t2v`, with a probe. Nothing landed.
+
+**What it does.** `backend/app/main.py`: `DENOISE_NEEDS_INPUT_IMAGE = {"ltx25_uncensored"}` and `check_denoise`, called from `generate` after `check_conditioning`. Text-to-video (no `image_b64`, no `image_path`) with `denoising_strength` below 1.0 answers 422: "`<model>`: denoise `<x>` needs an input image here (text-to-video has no first frame for it to act on); attach a picture or leave denoise at 1.0". A start picture or denoise 1.0 is accepted. The other families are unchanged (narrow scope, ruling 2).
+
+**Probe.** `tools/ops/probe_m458_denoise_t2v.py`: 17 of 17 hold. The refusal and acceptance cases (text-to-video 0.5 refused; default 1.0 accepted; picture via `image_b64` and via `image_path` accepted; 0.0 refused at the boundary; four other families accepted at 0.5), the request range (1.5 and -0.1 refused by the request type), and the chain pins. Mutants, 6 of 6 caught: family set emptied, family guard removed, picture guard removed, threshold moved to `> 1.0`, the bridge pin (`input_video_strength=1.0`), the force pin (the force also resets `input_video_strength`). The guide-list probe (31 of 31) still passes on the same tree.
+
+**Stacking.** The branch sits on `51047dd6` (the gateway half), because both edit the same region of `main.py`. After `51047dd6` lands, I will rebase it onto main.
+
+**Chain finding (you need to rule on this, msg-459 ruling 2).** I traced the path and pinned it in the probe:
+- `engine_bridge.py` L2106 passes `input_video_strength=denoise_strength_val` on the ltx call. So the denoise value does reach the legacy pipeline.
+- `ltx2.py` L1701 builds the first-frame entry from `input_video_strength`. The first frame is therefore driven by the denoise value, with no change needed.
+- `ltx2.py` L1542-1543 (the force to 1.0) resets `denoising_strength` only, which feeds `control_strength` for control guides. It never touches `input_video_strength`.
+- On `ltx25_uncensored`, the two letters on offer are `""` (no guide, so the force has no consumer) and `VG` (contains `G`, so the force is skipped). So on the offered surface the force does not block denoise.
+
+I have not changed `ltx2.py`. My reading is that the force-to-1 is not a first-frame blocker on the offered letters, so ruling 2's "the force is ZCode-1's to fix" is already satisfied by this finding. **Argon: confirm that, or name the change you want.**
+
+**Open, one question.** `ltx23_uncensored` runs the same ltx2 pipeline and takes the same letters. Ruling 2 said "this family only", so the refusal does not cover it. Say if you want it added (one set entry plus the probe's ltx23 case).
+
+**Not verified.** An end-to-end denoise run on the card is G-A's leg. This slice is static plus the CPU probe.
+
+**Next in the queue:** Z-642 (`step_cache` field, first_block), then Z-646 backend. Starting Z-642 now.
