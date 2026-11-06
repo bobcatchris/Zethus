@@ -357,6 +357,7 @@ class EngineWorker:
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
         self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
         self._post_unload_exit_deadline: float | None = None  # Z-412 (c): grace exit deadline after unload
+        self._exit_cancelled_by_job = False     # Z-649 (a): a job arrived inside the grace and cancelled it; re-arm at its teardown
 
 
     # ---- plumbing ---------------------------------------------------------
@@ -1026,14 +1027,8 @@ class EngineWorker:
                    "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
-        from . import rocm_pacing
-        after_os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
-        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
-        grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
-        if self._pipeline_cache.key is None and (after_os_mb or 0.0) > threshold and grace_s > 0:
-            self._post_unload_exit_deadline = time.monotonic() + grace_s
-        else:
-            self._post_unload_exit_deadline = None
+        after_os_mb = self._fresh_dedicated_mb()        # Z-649 (a): a fresh reading, not the cached figure
+        self._arm_post_unload_exit(after_os_mb)
 
 
     def _maybe_evict_hybrid_slot(self, idle_s: float) -> None:
@@ -1053,6 +1048,58 @@ class EngineWorker:
                 except Exception:               # noqa: BLE001 - an idle evict must never kill the loop
                     pass
                 return
+
+    def _fresh_dedicated_mb(self) -> float | None:
+        """Z-649 (a): this process's dedicated commit as the OS books it, sampled now. ``rocm_pacing.last_process_dedicated_mb``
+        is refreshed only while a job runs and by the idle sample, so an exit armed on it reads a stale figure in either
+        direction. None when the counter cannot be read: no reading is not a zero."""
+        from . import rocm_pacing
+        rocm_pacing._gpu_memory_counters()
+        return rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
+
+    def _arm_post_unload_exit(self, fresh_mb: float | None) -> bool:
+        """Z-412 (c) arming, one rule for the idle unload, the manual unload and a job's teardown: the grace exit is armed
+        only when nothing is resident and the fresh OS figure is over the recycle threshold. Returns whether it armed."""
+        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
+        grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
+        armed = self._pipeline_cache.key is None and (fresh_mb or 0.0) > threshold and grace_s > 0
+        self._post_unload_exit_deadline = time.monotonic() + grace_s if armed else None
+        return armed
+
+    def _cancel_pending_exit(self, cmd: dict) -> None:
+        """Z-412 (c): a job or command arriving inside the grace cancels the exit (an unload does not). Z-649 (a): a job
+        that cancels a pending exit is marked, and its teardown re-arms it on a fresh reading."""
+        if cmd.get("cmd") != "unload":
+            if self._post_unload_exit_deadline is not None:
+                self._exit_cancelled_by_job = True
+            self._post_unload_exit_deadline = None
+
+    def _after_job_teardown(self, job: dict) -> None:
+        """Z-649 (a): the teardown of a job that cancelled a pending exit re-arms it, judged on a fresh reading. A job that
+        cancelled nothing arms nothing here, so a native or hybrid job does not turn every worker into a one-job worker."""
+        if not self._exit_cancelled_by_job:
+            return
+        self._exit_cancelled_by_job = False
+        armed = self._arm_post_unload_exit(self._fresh_dedicated_mb())
+        self.emit({"event": "post_unload_exit_rearm", "job_id": job.get("job_id"), "armed": armed})
+
+    def _evict_hybrid_slot_now(self) -> str:
+        """Z-649 (a): the manual unload evicts the hybrid pre-stage slot through the same module lookup the idle clock uses
+        (_maybe_evict_hybrid_slot), with no idle clock in front of it. The slot's contract is an ``evict()`` hook. Returns
+        what happened: "evicted"; "absent" when no slot is defined (on this tree HYBRID_SLOT does not exist, Z-198 is
+        deferred, so this is a named no-op); or "error: <type>". Never raises: a slot that cannot evict is reported and
+        the pipeline release still runs."""
+        for mod_name in ("h3_hybrid", "engine_bridge"):
+            mod = sys.modules.get(f"app.engine.{mod_name}")
+            slot = getattr(mod, "HYBRID_SLOT", None) if mod is not None else None
+            if slot is None:
+                continue
+            try:
+                slot.evict()
+            except Exception as exc:                   # noqa: BLE001 - a failed evict is named in the event, the unload goes on
+                return f"error: {type(exc).__name__}"
+            return "evicted"
+        return "absent"
 
     def _idle_demote(self, idle_s: float) -> None:
         """Z-189/D6 stage 1, repaired per plan v4 erratum E4 (Z-199): demote through the cache's
@@ -1134,6 +1181,7 @@ class EngineWorker:
         except Exception:
             before_mb = None
         self._pipeline_cache.release()
+        hybrid_slot = self._evict_hybrid_slot_now()     # Z-649 (a): the same slot the idle clock evicts, now
         gc.collect()
         try:
             torch = self.torch()
@@ -1147,8 +1195,7 @@ class EngineWorker:
             after_mb, _shared = self._vram_sample()
         except Exception:
             after_mb = None
-        from . import rocm_pacing
-        after_os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else None
+        after_os_mb = self._fresh_dedicated_mb()        # Z-649 (a): sampled after the release, not the cached figure
         self._last_active_time = time.monotonic()
         self._idle_demoted = False                      # Z-189/D6: nothing resident after a manual unload
         unload_s = round(time.perf_counter() - t0, 3)
@@ -1159,15 +1206,11 @@ class EngineWorker:
             "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
             "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
             "vram_after_os_mb": round(after_os_mb, 1) if after_os_mb is not None else None,
+            "hybrid_slot": hybrid_slot,
         })
         # Z-412 (c): when an unload leaves nothing resident and OS dedicated memory > threshold,
         # exit after a grace period (default 30s) unless a new job cancels it.
-        threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
-        grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
-        if self._pipeline_cache.key is None and (after_os_mb or 0.0) > threshold and grace_s > 0:
-            self._post_unload_exit_deadline = time.monotonic() + grace_s
-        else:
-            self._post_unload_exit_deadline = None
+        self._arm_post_unload_exit(after_os_mb)
 
 
 
@@ -1427,8 +1470,7 @@ class EngineWorker:
                     if (self._post_unload_exit_deadline is not None
                             and time.monotonic() >= self._post_unload_exit_deadline):
                         # Ensure nothing resident and still over threshold
-                        from . import rocm_pacing
-                        os_mb = rocm_pacing.last_process_dedicated_mb if rocm_pacing.dedicated_sampled else 0.0
+                        os_mb = self._fresh_dedicated_mb() or 0.0      # Z-649 (a): the expiry judges a fresh reading
                         threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
                         if self._pipeline_cache.key is None and os_mb > threshold:
                             self.emit({
@@ -1443,9 +1485,7 @@ class EngineWorker:
                     self._maybe_idle_vram_sample()      # keep the honest VRAM figures fresh while idle
                     self._maybe_idle_unload(stop)       # Z-034/Z-095: idle unload, then worker exit past the longer timeout
                     continue
-                # A job or command arriving inside the grace cancels the exit
-                if cmd.get("cmd") != "unload":
-                    self._post_unload_exit_deadline = None
+                self._cancel_pending_exit(cmd)
                 if cmd.get("cmd") == "unload":
                     self._manual_unload()
                     continue
@@ -1462,6 +1502,7 @@ class EngineWorker:
                 job.setdefault("job_id", self.new_job_id())
                 job["dispatch_ms"] = (time.perf_counter() - cmd["sent_at"]) * 1000 if "sent_at" in cmd else 0.0
                 self.run_job(job)
+                self._after_job_teardown(job)
         finally:
             stop.set()
             # Z-425: the listener sits in cmd_q.get(timeout=0.25) holding the queue's cross-process read lock for almost all of its
