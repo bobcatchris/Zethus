@@ -674,7 +674,14 @@ def check_hybrid_prestage():
         return False
     tail = [line for line in ((res.stdout or "") + (res.stderr or "")).splitlines() if line.strip()]
     if res.returncode != 0:
-        log(f"probe_hybrid_prestage.py: exit {res.returncode}", ok=False)
+        # Z-655: the probe refuses to run beside a live core or a held lease (exit 2, a "[refused]" line). That is a statement about the
+        # host, not the code: the stage is UNJUDGED, and the run is still not green (a gate never lands on a stage that did not run).
+        refused = res.returncode == 2 and any(line.startswith("[refused]") for line in tail)
+        if refused:
+            log("probe_hybrid_prestage.py: NOT RUN - refused beside a live card (exit 2); this says nothing about the slice, the stage "
+                "is unjudged and the run is not green; run it again when no zethus-core is running (land.py waits for that itself, Z-658)", ok=False)
+        else:
+            log(f"probe_hybrid_prestage.py: exit {res.returncode}", ok=False)
         for line in tail[-12:]:
             print(f"       {line}")
         return False

@@ -96,17 +96,24 @@ class _State:
         return True
 
 
-def enqueue(gw, req) -> dict:
-    """Run the real `generate()` route and return the job dict it queued for the worker."""
-    saved = (gw.state, gw._runnable_entry, gw.check_conditioning)
+def enqueue(gw, req, *, pin_core: bool = True) -> dict:
+    """Run the real `generate()` route and return the job dict it queued for the worker.
+
+    Z-655: `generate()` reads the gateway's cached view of the host's native core (`_core_probe_now`). With a core alive the cache holds
+    its capabilities and the route goes on to `state.hub`, which this stand-in state does not have, so the same probe read PASS on an idle
+    host and an AttributeError beside a leg. The documented "no answer yet" value (`_UNKNOWN`) is no decision and no recycle, so the
+    stand-in pins it: the probe judges the contract it is about, whatever the host is running. `pin_core=False` is the old shape."""
+    saved = (gw.state, gw._runnable_entry, gw.check_conditioning, gw._core_probe_now)
     gw.state = _State()
     gw._runnable_entry = lambda _mid: {"engine_family": "wan22", "generation_kind": "video"}
     gw.check_conditioning = lambda _req, _entry: None
+    if pin_core:
+        gw._core_probe_now = lambda: gw._UNKNOWN
     try:
         asyncio.run(gw.generate(req))
         return gw.state.cmd_q.get_nowait()
     finally:
-        gw.state, gw._runnable_entry, gw.check_conditioning = saved
+        gw.state, gw._runnable_entry, gw.check_conditioning, gw._core_probe_now = saved
 
 
 def main() -> int:
@@ -148,6 +155,23 @@ def main() -> int:
           job_zero["steps"] == 0 and job_zero["cfg"] == 0.0, f"({job_zero['steps']},{job_zero['cfg']})")
     check("A7 generate() hands the worker a real override unchanged",
           job_real["steps"] == 12 and job_real["cfg"] == 3.5, f"({job_real['steps']},{job_real['cfg']})")
+    # Z-655: the same route with the gateway's cache poisoned to look like a live core (capabilities known, fresh for a day)
+    poisoned = dict(gw._core_probe)
+    gw._core_probe.update(caps={"live": True}, known=True, checked_at=time.monotonic() + 86400.0, refreshing=False)
+    try:
+        job_live = enqueue(gw, real)
+        check("A8 the judged route does not depend on the host's cores: with a live core's capabilities cached it queues the same job",
+              job_live["steps"] == 12 and job_live["cfg"] == 3.5, f"({job_live['steps']},{job_live['cfg']})")
+        try:
+            enqueue(gw, real, pin_core=False)
+            unpinned = "queued"
+        except AttributeError as exc:
+            unpinned = f"AttributeError: {exc}"
+        check("A9 the failure the pin removes is real: unpinned beside cached core capabilities the stand-in state has no hub",
+              unpinned.startswith("AttributeError") and "hub" in unpinned, unpinned)
+    finally:
+        gw._core_probe.clear()
+        gw._core_probe.update(poisoned)
 
     # --- B. the Python route: the engine's own expressions, executed ---------------------------------------
     print("\n# B. the Python route (engine_bridge's own resolution, executed)")
