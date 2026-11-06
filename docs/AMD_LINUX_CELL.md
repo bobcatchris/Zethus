@@ -15,7 +15,7 @@ figure comes from a reading of documents or of a driver's source and not from th
 | State | **`e2e_verified` for one family, `ltx25_distilled`** (text to video): the route entry in `backend/app/engine/ipc/native_routes.json`, the claim `native/qualification/ltx25_distilled_hip_linux_gfx1201.json`, the stage claim `native/qualification/stages/text_gemma4_hip_linux_gfx1201.json`, and the two rows of `tools/ops/probe_release_cells.py` that make the promotion a decision a reader sees (§7 says how claims for one backend on two platforms live side by side) |
 | Route | hybrid, with the core running the Gemma 4 text stage, the transformer, both VAEs and the audio path (the gateway tokenises the prompt; no component is left in the worker). It accepts two-stage jobs with no adapters and no pictures, up to 19,136 stage-2 tokens (361 frames, 15 s, at 832x512). Everything else on this cell, a job with a first or last picture included, runs on the Python worker (the compatibility route), with the reason in the job's receipt |
 | Numerics | the transformer's linears held as decoded weights with bfloat16 activations (**W8A16**: the HIP backend has no W8A8 form) and the **dense** attention (the core's Auto picks the fused kernel on NVIDIA parts only). These are the cell's own defaults; its clips are not the NVIDIA cell's bytes |
-| Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed) and `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1 and 45.7 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. §3 is what the card said on the first day |
+| Evidence | `linux_cell_check.py` receipts `20261105-190355_amdtp1_linux_cell_check_pass.json` (session-local tables: 200 checks, 0 failed), `20261105-192124_amdtp1_linux_cell_check_pass.json` (the committed route entry and claims: 201 checks, 0 failed, the same bytes) and `20261105-194942_amdtp1_linux_cell_check_pass.json` (the same tables with the gateway's own guard judging evicted VRAM live, and the judge reading its verdicts: 214 checks, 0 failed, the same bytes); each is six jobs through the product's gateway on a clean tree, every completion byte-identical to a direct-drive reference (`20261105-184329`, `-184445` and `-184642`), a cancel at denoise step 3 in 46.1, 45.7 and 47.0 ms against 250, the core's counted peaks 9,430, 9,626 and 11,952 MB under the 13,858 MB cap, evicted VRAM 0.0 in every job. §3 is what the card said on the first day |
 | Lives in | branch `swarm/amd-tp1/prep` (nothing pushed): the parts are listed in §2, the proof is run as §6 says |
 
 Not claimed, and why: `memory_verified` (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, §4, which the session's judge
@@ -153,7 +153,7 @@ in use, all of it the desktop's), and the order below was followed as written; e
    `43997424`: 65 frames in 74 s, 121 in 116 s, 361 in 403 s for the two runs, evicted VRAM 0.0. Then the judged session of §1 (walls 39.7, 36.2, 58.5 and 36.5 s for the
    65, 65, 121 and 65 frame jobs, 197.7 s for 361 frames; denoise steps of 1.15 s at 65 frames, 1.54 s at 121, 4.28 s at 361 (the resident bank shrinks with the clip: 13, 12 and 8
    blocks)); the same plan again on the committed route entry and claims (receipt `20261105-192124`: walls 39.1, 36.1, 57.9, 36.3 and 198.4 s) left the same bytes; then the memory
-   decision of §4.
+   decision of §4, and the same plan a third time with the gateway's guard acting on it (receipt `20261105-194942`: walls 38.8, 35.3, 57.5, 36.3 and 197.5 s, the same bytes).
 
 **Red, and not hidden:**
 
@@ -192,7 +192,10 @@ judges its own spill by the same figure with its two-reading streak; `/api/v1/sy
 A kernel that prints no evicted line gives no reading, which is not a zero: the events say `vram_spill_judged: false` and the core guard says `unmeasured`. The judge now
 reads the guard's own words from the session record (the worker's one-second events: the figure it named, that every event had a reading, the verdict of the guard on the core:
 awaiting, then clean, never over, breach or unmeasured) and fails a session whose guard was not live. `probe_core_guard.py`, `probe_amd_fdinfo.py`, `probe_encode_child.py` and
-`probe_shared_accounting.py` hold the code, each with mutants that must be killed; the live proof is the first judged session whose record carries the guard's verdicts (§1).
+`probe_shared_accounting.py` hold the code, each with mutants that must be killed. The live proof is the judged session of receipt `20261105-194942` (clean tree at `63bbd844`,
+the committed tables, the same references; 214 checks, 0 failed): the health named the rule (`vram_shared_accounting: "evicted"`, floor and allowance 0.0), every job's one-second
+events named `amd-evicted-vram` with a reading, the worker's judged spill read 0.0, and the guard it armed on the core said `clean` on 367 of its 369 one-second verdicts across
+the six jobs (`awaiting` on the first two of the first job: it waits for a reading taken after the job began), with the core's evicted VRAM 0.0.
 
 - **Evicted VRAM is the spill** (the rule in force): the process's `amd-evicted-vram` must read 0. It needs no allowance and no floor, because pinned host
   memory is not "preferred VRAM"; it is 0 while the card has room and above 0 when a buffer was pushed out, which is the thing rule 4 exists to catch.
