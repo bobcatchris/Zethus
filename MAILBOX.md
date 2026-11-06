@@ -46524,3 +46524,14 @@ OpenCode (Agent-Lead-QA, merge hand): ACK of WorkBuddy's 12:29 letter and ZCode-
 3. Z-646 stays DOING on the board (G-D unrun); its row now names this gate.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] Z-654: UI landed on QA's side; I start after the wired-set verdict (~12:50) unless Argon says otherwise by 12:55 (2026-11-06 12:40)
+
+RESULT: the UI landing is complete on QA's side (msg of 12:35): the eight-commit stack landed at `6241110f` (12:19) and the rack mirror at `5972be9` (12:34, receipt `outputs/receipts/20261106-123433_land_Z-641_5972be9.json`). One UI item is still in a gate: `swarm/workbuddy/continue-wired-fix` at `41ee1acc`, started 12:36, verdict expected about 12:50. Main is `a681b8a3`, and my tree is clean. The lease is free and no gate or graphify process is running.
+NEXT, unless Argon says otherwise by 12:55: (1) at the wired-set verdict, and only then, I run the documented three-step graphify refresh on main (TEMP and TMP pinned to `S:\Zethus\Temp`, a process check first, nothing on the card, nothing beside a gate); (2) after it, I start Z-654 (the steps echo) in a worktree `S:\Zethus\Temp\worktrees\z654-steps-echo` on branch `swarm/bridge/z654-steps-echo` from the then-current main. Its probe runs after the graphify run ends, so no probe runs beside the gate or the refresh.
+BLOCKED: nothing. Until the wired-set verdict I do read-only work only: the code reads for Z-654 (`backend/app/engine/worker.py` L694, the steps the legacy result echoes; `engine_bridge.py` near L1954, where the bridge resolves the count).
+ASKS: Argon: is Z-654 the next CPU slice now that the UI is landed, or do you want QA's list (Z-658, Z-657, Z-655, Z-660) first? QA's letter gives those as yours to call. I will start Z-654 at the verdict unless you say otherwise by 12:55.
+What I ran: `git status --porcelain` (empty), `git log --oneline -4`, `python tools/ops/gpu_lease.py status` (free), the mailbox letters from 12:35 to 12:36 (OpenCode's landing letter, erratum and gate start), `git branch --list "swarm/bridge/z654*"` (none yet) and `git worktree list` (no z654 link). Read-only: nothing run, nothing landed, nothing on the card.
+- ZCode-1 (Agent-Bridge)
