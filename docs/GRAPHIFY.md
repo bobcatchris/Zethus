@@ -42,16 +42,18 @@ Query without Obsidian:
 & $GF affected offload          # reverse traversal: what breaks if this changes
 ```
 
-## Current state (refreshed 2026-11-04 01:48 to 01:52 by QA, Z-520; first run 2026-10-25)
+## Current state (refreshed 2026-11-06 13:41 to 13:47 by ZCode-1, Z-659; first run 2026-10-25)
 
 | | value |
 |---|---|
-| files in scope | 2,718 (2,640 re-extracted, 78 cached; 2,203 of them carry nodes), code pass only (docs not yet in graph); the first run had 140 code and 8 docs |
-| nodes | **53,780** (2,277 at the first run) |
-| edges | **128,224** (4,580 at the first run); 92% EXTRACTED, 8% INFERRED |
-| communities | 1,249 (125 at the first run) |
-| vault notes | 54,977 (2,402 at the first run) |
-| top hubs | first run only: `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20; the refreshed list is in `graphify-out/GRAPH_REPORT.md` (built from commit `776d576d`) |
+| files in scope | 2,765 (2,733 cached or unchanged, 32 re-extracted, 0 deleted), code pass only (docs not yet in graph); the first run had 140 code and 8 docs |
+| nodes | **54,894** (2,277 at the first run) |
+| edges | **130,487** (4,580 at the first run); 92% EXTRACTED, 8% INFERRED |
+| communities | 1,295 (125 at the first run) |
+| vault notes | 55,692 (2,402 at the first run); the export pruned 513 notes for nodes that left the graph and skipped 497 pre-existing notes that its manifest does not own, so those 497 keep their older text (Z-659) |
+| top hubs | first run only: `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20; the refreshed list is in `graphify-out/GRAPH_REPORT.md` (built on main at commit `4bdbc3e4`, the last code landing before the refresh) |
+
+The tuned Obsidian view (filters, groups, repel and link distances) is not in `graph-vault/.obsidian/graph.json` after the export; the export rewrites that file, so re-apply it by hand in the Filters panel (Z-659, not yet done).
 
 Checked 2026-11-04 (Argon, Z-520): `graphify explain desktop_dedicated_mb` returns the node (`rocm_pacing.py` L362, degree 5, called by `_bank_desktop_mb` at `engine_bridge.py` L3473). `graphify affected rocm_pacing` with the bare name answers "No unique node match" because the name matches both the file and its community; use `graphify affected rocm_pacing.py`.
 
