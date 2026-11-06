@@ -89,6 +89,7 @@ class _State:
 
     def __init__(self) -> None:
         self.active_job_id = None
+        self.unloading = False
         self.cmd_q: queue.Queue = queue.Queue()
 
     async def ensure_worker(self) -> bool:
