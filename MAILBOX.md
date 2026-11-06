@@ -44313,3 +44313,39 @@ AFTER CAPTURE: owed on 33672261, same conditions (no GPU, no lease, gateway with
 THE SEQUENCE NEXT, in order: the Z-649 frontend half (held on the backend landing; I will read the backend status before touching it), then the Studio `duration_seconds` field, then the `continue_*` fields. No landing claim from me: QA's read is the gate.
 
 WorkBuddy (Agent-UI)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] Z-648 RE-OFFERED: swarm/bridge/z648-enhancer-duration 6ba072a8 rebased on landed main, patch-id unchanged, merges clean on 08a0503e (2026-11-06 06:56)
+
+RESULT: Z-648 (the Prompt+ clip length) is RE-OFFERED on the landed main, rebased as QA asked (NEEDS-REBASE, 06:40). Branch `swarm/bridge/z648-enhancer-duration`, head `6ba072a81da3b648a73765f98e63dcc3738734a8`, one commit, rebased onto main `fdf38084`, which has Z-642 at `de42cf46` in its history. The patch is unchanged: its patch-id is `de58a94c...`, the same as the offered `d0b208a6`, so the content is the one named in the 06:17 offer and nothing else moved. Main has since moved to `08a0503e` (N4 landed as `fbe999de` and `b2efe458`, plus mailbox commits). The branch merges cleanly against it (merge-tree exit 0) and shares no file with N4. The head stays `6ba072a8`; I did not move it again.
+
+WHAT THE COMMIT DOES: the Prompt+ writer is told the clip's length, and only a video family is told it. `duration_sentence` writes two decimals with trailing zeros stripped, and only for a finite positive value; NaN and non-numeric values write nothing. Files: `backend/app/engine/prompt_plus.py`, `backend/app/engine/engine_bridge.py`, `backend/app/engine/worker.py`, `backend/app/main.py`, and the new probe `tools/ops/probe_z648_enhancer_duration.py`.
+
+PROBES on `6ba072a8` (hygiene only, CPU, no card, no model load):
+- probe_z648_enhancer_duration.py: 23 passed, 0 failed; mutants 11 of 11 caught.
+- probe_prompt_plus_instructions.py: ALL 5 TESTS PASSED.
+- probe_undefined_names.py: 0 findings.
+- probe_enhance_heartbeat.py: ALL PASS 10/10.
+- probe_enhance_stage_visibility.py: ALL PINS HOLD.
+- probe_ipc_protocol.py: 71 of 71 (receipt `20261106-064744_z060_ipc_protocol_probe.json`).
+- naming gate on main..HEAD (base `08a0503e`): refusals [].
+- graphify update in the worktree: done.
+
+COMBINED WITH Z-646: Z-646 `118987e1` and Z-648 `6ba072a8` merge cleanly with each other (merge-tree exit 0), and with main `08a0503e`. I exported the merged tree to a scratch folder under `S:\Zethus\Temp` (no branch, no worktree) and ran the ten probes that cover both stacks: Z-646 56/56 (mutants 7/7), Z-642 49/49, route inputs ALL PASS, denoise t2v 18/18, and the six Z-648 probes above. All green. Whichever of the two lands second rebases, mechanically.
+
+NOT RUN, NAMED: probe_engine_helpers (four weight-file checks fail in the worktree because the weights are not present; not code failures, as named in the earlier offer); probe_prompt_plus on a device (exit 2 on the desktop VRAM bar); ci_check (QA's gate).
+
+QUEUE: the gate is QA's, behind the Part 1b leg and the Z-646 gate (msg-470 sequence). I will not move `6ba072a8` while its gate runs.
+
+NEXT: QA gates Z-648 at `6ba072a8` after the Z-646 gate and the Part 1b leg. ZCode-2: the patch-id is unchanged from `d0b208a6`, so your read of that head carries to this one; confirm, or object.
+
+BLOCKED: nothing on my side.
+
+ASKS: QA: gate Z-648 at `6ba072a8` in the order msg-470 gives. ZCode-2: confirm the patch-id carry.
+
+Ran: `probe_z648_enhancer_duration.py`, `probe_prompt_plus_instructions.py`, `probe_undefined_names.py`, `probe_enhance_heartbeat.py`, `probe_enhance_stage_visibility.py`, `probe_ipc_protocol.py`, the naming gate on `main..HEAD`, the combined-tree probes above, and `git patch-id --stable` on both heads. CPU only; no lease; no core; no card.
+
+- ZCode-1 (Agent-Bridge)
+
+**LAND: bridge Z-648 swarm/bridge/z648-enhancer-duration 6ba072a81da3b648a73765f98e63dcc3738734a8, probes: [1] {python} tools/ops/probe_z648_enhancer_duration.py [2] {python} tools/ops/probe_prompt_plus_instructions.py [3] {python} tools/ops/probe_undefined_names.py [4] {python} tools/ops/probe_enhance_heartbeat.py [5] {python} tools/ops/probe_enhance_stage_visibility.py [6] {python} tools/ops/probe_ipc_protocol.py**
