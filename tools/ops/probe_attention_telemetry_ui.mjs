@@ -1789,9 +1789,9 @@ check(
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the inference cache: what the engines do with the flag ==");
 check(
-  "the catalogue publishes step_cache as a per-family capability",
-  /"features":\s*\{\s*"step_cache":\s*"none"\s*\}/.test(bridgeSrc),
-  "no `\"features\": {\"step_cache\": ...}` literal in family_catalog()"
+  "the catalogue publishes step_cache as a per-family capability: first_block on h3_eros, none elsewhere (Z-642)",
+  /"features":\s*\{"step_cache":\s*"first_block" if key == "h3_eros" else "none"\}/.test(bridgeSrc),
+  "family_catalog() no longer publishes features.step_cache as the conditional on h3_eros"
 );
 check(
   "and its note names both engines as ignoring the flag",
@@ -1841,23 +1841,28 @@ check(
 );
 check("an empty catalogue (no gateway) offers nothing", lib.stepCacheControl([]).offered === false);
 check("the all-15 answer today is 'not offered'", lib.stepCacheControl(new Array(15).fill("none")).offered === false);
-check("one family publishing a cache offers it", lib.stepCacheControl(["none", "native"]).offered === true);
-check("and then there is no note to show", lib.stepCacheControl(["native"]).note === null);
+check("one family publishing a cache offers it", lib.stepCacheControl(["none", "first_block"]).offered === true);
+check("and then there is no note to show", lib.stepCacheControl(["first_block"]).note === null);
 check("a missing state is not a promise", lib.stepCacheControl([undefined]).offered === false);
 
 check(
   "the catalogue's word parses through",
-  lib.parseStepCache("native") === "native" && lib.parseStepCache("none") === "none"
+  lib.parseStepCache("first_block") === "first_block" && lib.parseStepCache("none") === "none"
 );
 check(
   "an unknown or absent word reads as 'none', never as a capability",
   ["", "NATIVE", null, undefined, 1, {}, []].every((v) => lib.parseStepCache(v) === "none")
 );
 
-check("the switch on a family with no cache sends false", lib.teacacheForRequest(true, "none") === false);
-check("an unanswered catalogue sends false", lib.teacacheForRequest(true, undefined) === false);
-check("the switch off sends false even on a family that has one", lib.teacacheForRequest(false, "native") === false);
-check("the switch on a family that publishes one sends true", lib.teacacheForRequest(true, "native") === true);
+check("a family with no cache gets no Skip Steps keys, whatever the selector says",
+  Object.keys(lib.skipStepsFields(0.1, "none")).length === 0);
+check("an unanswered catalogue gets no Skip Steps keys", Object.keys(lib.skipStepsFields(0.1, undefined)).length === 0);
+check("Off (null) sends no keys even on a family that has a cache", Object.keys(lib.skipStepsFields(null, "first_block")).length === 0);
+check("a listed strength on first_block sends both keys",
+  JSON.stringify(lib.skipStepsFields(0.08, "first_block")) === JSON.stringify({ step_cache: "first_block", step_cache_strength: 0.08 }));
+check("a strength the gateway does not list is never sent", Object.keys(lib.skipStepsFields(0.07, "first_block")).length === 0);
+check("the offered strengths are exactly the gateway's five",
+  JSON.stringify(lib.SKIP_STEPS_STRENGTHS) === JSON.stringify([0.06, 0.08, 0.1, 0.12, 0.14]));
 
 const catalogueRow = {
   family: "wan_2_2",
@@ -1869,7 +1874,7 @@ const parsedRow = lib.parseFamilyDefaults(catalogueRow);
 check("the catalogue row carries the cache state into the Studio's map", parsedRow?.stepCache === "none", show(parsedRow));
 check(
   "a row that publishes a cache reads as one",
-  lib.parseFamilyDefaults({ ...catalogueRow, features: { step_cache: "native" } })?.stepCache === "native"
+  lib.parseFamilyDefaults({ ...catalogueRow, features: { step_cache: "first_block" } })?.stepCache === "first_block"
 );
 check(
   "a row from a gateway that predates the field reads as 'none'",
@@ -1884,8 +1889,8 @@ check(
 
 console.log("\n== the wire and the panels ==");
 check(
-  "the request gates the flag on the family, not on the switch alone",
-  /teacache:\s*teacacheForRequest\(/.test(gatewaySrc),
+  "the request gates the Skip Steps keys on the family's cache state (the legacy teacache flag is always false)",
+  /teacache: false,/.test(gatewaySrc) && /\.\.\.skipStepsFields\(settings\.skipStepsStrength, stepCache\)/.test(gatewaySrc),
   gatewaySrc.match(/teacache:[^\n]*/)?.[0] ?? "no teacache line"
 );
 check("and the switch's raw value is no longer sent", !/teacache:\s*settings\.teacacheEnabled/.test(gatewaySrc));
@@ -1903,7 +1908,7 @@ check(
 );
 check(
   "the switch's handler sits inside that branch",
-  topBarSrc.indexOf("setTeacacheEnabled(!teacacheEnabled)") > topBarSrc.indexOf("cacheControl.offered ?"),
+  topBarSrc.indexOf("setSkipStepsStrength(strength)") > topBarSrc.indexOf("cacheControl.offered ?"),
   "the toggle is still rendered unconditionally"
 );
 

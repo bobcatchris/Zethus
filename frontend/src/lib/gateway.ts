@@ -18,7 +18,7 @@ import type { ContinuationFields } from "@/lib/continuation";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
-import { stepCacheStateFor, teacacheForRequest } from "@/lib/stepCache";
+import { skipStepsFields, stepCacheStateFor } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -260,9 +260,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     // the core's pinned 1.0 arrives as `call.cfg`; otherwise the user's scale, or 0 = the family's guidance
     cfg: cfgForRequest(call.cfg ?? settings.cfgScale),
     denoising_strength: call.denoisingStrength ?? settings.denoisingStrength ?? 1.0,
-    // false unless the family publishes a step cache: the flag reaches both engines and neither reads it
-    // (Z-193/Z-201), so sending the switch's own value would claim a capability on every family.
-    teacache: teacacheForRequest(settings.teacacheEnabled, stepCache),
+    // the legacy flag is never read by an engine (Z-193/Z-201): always false. The Skip Steps keys (Z-642) below
+    // are the cache that does run, and travel only for a family that publishes one.
+    teacache: false,
+    ...skipStepsFields(settings.skipStepsStrength, stepCache),
     // Z-278: omitted entirely when off, so the default request is byte-identical to the one this Studio sent
     // before the option existed - not "present and false", which would change every payload on the wire and make
     // the backend's own default-payload probe compare against something nobody sends.

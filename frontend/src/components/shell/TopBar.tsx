@@ -11,7 +11,7 @@ import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { cfgReadout, stepsReadout } from "@/lib/samplingChoice";
 import { sessionTitle } from "@/lib/sessions";
-import { stepCacheControl } from "@/lib/stepCache";
+import { SKIP_STEPS_STRENGTHS, stepCacheControl } from "@/lib/stepCache";
 import { useShellMode } from "@/lib/useShell";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -68,7 +68,7 @@ export function TopBar() {
 
   const steps = useSettingsStore((s) => s.steps);
   const cfgScale = useSettingsStore((s) => s.cfgScale);
-  const teacacheEnabled = useSettingsStore((s) => s.teacacheEnabled);
+  const skipStepsStrength = useSettingsStore((s) => s.skipStepsStrength);
   const setSteps = useSettingsStore((s) => s.setSteps);
   const setCfgScale = useSettingsStore((s) => s.setCfgScale);
   // The popover has no model context, so it cannot name a family's own count (the inspector can, from the
@@ -76,7 +76,7 @@ export function TopBar() {
   // parks at the gateway's own default rather than at a number the run will not use (Z-184, samplingChoice.ts).
   const stepsShown = stepsReadout(steps, null);
   const cfgShown = cfgReadout(cfgScale);
-  const setTeacacheEnabled = useSettingsStore((s) => s.setTeacacheEnabled);
+  const setSkipStepsStrength = useSettingsStore((s) => s.setSkipStepsStrength);
   // The inference cache is a capability, not a preference: the catalogue publishes `features.step_cache` per
   // family and says "none" for all 15, because neither engine reads the flag the switch sets (Z-201,
   // lib/stepCache.ts). Offering the switch anyway would promise a speed-up on every family and deliver none,
@@ -205,31 +205,29 @@ export function TopBar() {
               />
 
               {cacheControl.offered ? (
-                <button
-                  type="button"
-                  onClick={() => setTeacacheEnabled(!teacacheEnabled)}
-                  aria-pressed={teacacheEnabled}
-                  className="flex w-full cursor-pointer items-center justify-between"
-                >
+                <div className="flex flex-col gap-1.5">
                   <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-                    Inference Cache
+                    Skip Steps
                   </span>
-                  <span
-                    className={cn(
-                      "flex h-5 w-9 items-center rounded-full border px-0.5 transition-colors",
-                      teacacheEnabled
-                        ? "justify-end border-primary/60 bg-primary/25"
-                        : "justify-start border-border bg-secondary"
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "size-3.5 rounded-full transition-colors",
-                        teacacheEnabled ? "bg-primary" : "bg-muted-foreground/60"
-                      )}
-                    />
-                  </span>
-                </button>
+                  {/* Z-642: the first-block cache's strength, or Off. Sent only to a family that publishes one. */}
+                  <div role="radiogroup" aria-label="Skip Steps" className="flex flex-wrap gap-1">
+                    {[null, ...SKIP_STEPS_STRENGTHS].map((strength) => (
+                      <button
+                        key={strength === null ? "off" : strength}
+                        type="button"
+                        role="radio"
+                        aria-checked={skipStepsStrength === strength}
+                        onClick={() => setSkipStepsStrength(strength)}
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 text-[10px] tabular-nums",
+                          skipStepsStrength === strength ? "border-primary/60 bg-primary/25" : "border-border bg-secondary"
+                        )}
+                      >
+                        {strength === null ? "Off" : strength.toFixed(2)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : (
                 <p className="text-[10px] leading-snug text-muted-foreground/80">{cacheControl.note}</p>
               )}

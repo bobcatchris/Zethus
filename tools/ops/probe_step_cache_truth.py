@@ -115,16 +115,20 @@ def node_gate(states: dict) -> dict:
     script = (
         f"import * as m from {json.dumps(gate)};"
         "const raw = JSON.parse(process.env.STEP_STATES);"
-        "const hostile = [\"native\", \"NATIVE\", \"native \", \"teacache\", \"magcache\", \"none\", \"\", null, true, 1, [\"native\"]];"
+        "const hostile = [\"first_block\", \"FIRST_BLOCK\", \"first_block \", \"native\", \"teacache\", \"magcache\", \"none\", \"\", null, true, 1, [\"first_block\"]];"
         "const parsed = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, m.parseStepCache(v)]));"
         "const byFamily = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, {stepCache: v}]));"
         "const keys = Object.keys(raw);"
+        "const carries = (strength, state) => Object.keys(m.skipStepsFields(strength, state)).length > 0;"
         "console.log(JSON.stringify({exports: Object.keys(m).sort(), parsed,"
-        " requestOn: Object.fromEntries(keys.map(k => [k, m.teacacheForRequest(true, m.stepCacheStateFor(byFamily, k))])),"
-        " requestOff: Object.fromEntries(keys.map(k => [k, m.teacacheForRequest(false, m.stepCacheStateFor(byFamily, k))])),"
+        " requestOn: Object.fromEntries(keys.map(k => [k, carries(0.08, m.stepCacheStateFor(byFamily, k))])),"
+        " requestOff: Object.fromEntries(keys.map(k => [k, carries(null, m.stepCacheStateFor(byFamily, k))])),"
+        " sample: m.skipStepsFields(0.08, \"first_block\"),"
+        " strengths: m.SKIP_STEPS_STRENGTHS,"
         " control: m.stepCacheControl(Object.values(parsed)),"
-        " unknownFamily: m.teacacheForRequest(true, m.stepCacheStateFor(byFamily, \"no-such-family\")),"
-        " noCatalogue: m.teacacheForRequest(true, m.stepCacheStateFor(undefined, \"x\")),"
+        " noneControl: m.stepCacheControl([\"none\", \"none\"]),"
+        " unknownFamily: carries(0.08, m.stepCacheStateFor(byFamily, \"no-such-family\")),"
+        " noCatalogue: carries(0.08, m.stepCacheStateFor(undefined, \"x\")),"
         " hostile: hostile.map(v => m.parseStepCache(v))}));"
     )
     done = subprocess.run([shutil.which("node") or "node", "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],
@@ -150,8 +154,11 @@ def main() -> int:
     states = {row["family"]: (row.get("features") or {}).get("step_cache", "<missing>") for row in rows}
     check("A1 every family in FAMILY_SPECS is in the catalogue",
           set(states) == set(eb.FAMILY_SPECS), f"{len(states)} rows, {len(eb.FAMILY_SPECS)} specs")
-    check("A2 every family says step_cache == \"none\"", all(v == "none" for v in states.values()),
-          json.dumps(sorted({v for v in states.values()})) + f" over {len(states)} families")
+    # Z-642 (backend on main): h3_eros is the one family with a first-block cache the engine actually applies
+    # (`engine_bridge._apply_step_cache`, the vendored `models/minimax_h3/step_cache.py`). Every other family stays "none".
+    expected_states = {family: ("first_block" if family == "h3_eros" else "none") for family in states}
+    check("A2 only h3_eros says step_cache == \"first_block\" (Z-642, the vendored first-block cache) and every other family says \"none\"",
+          states == expected_states, json.dumps({k: v for k, v in states.items() if v != "none"}) + f" over {len(states)} families")
 
     # --- B. the wire ---------------------------------------------------------------------------------------------
     print("\n# B. the wire carries the flag")
@@ -195,8 +202,14 @@ def main() -> int:
     bridge_hits = [(line, text) for line, text in code_tokens_py(bridge)
                    if re.search(r"tea_?cache|mag_?cache|skip_?steps|first_?block|spectrum_?cache|cache_?threshold",
                                 text, re.I)]
-    check("D1 `engine_bridge.py` names no step cache in code (comments and docstrings are prose)",
-          not bridge_hits, json.dumps(bridge_hits[:3]) if bridge_hits else "no code token")
+    # Z-642 names exactly these tokens in the bridge: the catalogue's conditional on h3_eros (line ~722), the
+    # read-back key names of the step record (~888), and the "first_block" branch of step_cache_record (~2490).
+    # Any other cache token (TeaCache, MagCache, spectrum, a new threshold name) is still a failure.
+    z642_bridge_tokens = {'"first_block"', '"step_cache_threshold"'}
+    stray_bridge = [(line, text) for line, text in bridge_hits if text not in z642_bridge_tokens]
+    check("D1 `engine_bridge.py` names no step cache in code except the Z-642 first-block tokens (comments and docstrings are prose)",
+          not stray_bridge, json.dumps(stray_bridge[:3]) if stray_bridge else
+          f"{len(bridge_hits)} code tokens, all Z-642 first-block names: {sorted({t for _, t in bridge_hits})}")
     creators: list[str] = []
     readers: set[str] = set()
     parsed = 0
@@ -231,9 +244,15 @@ def main() -> int:
                                 creators.append(f"{relative}:{stmt.lineno} (class attribute cache_type in {node.name})")
                 if isinstance(node, ast.Attribute) and node.attr == "cache_type" and isinstance(node.ctx, ast.Load):
                     readers.add(relative)
-    check("D2 nothing in `backend/` creates a step-cache object (no `.cache_type` assignment, no class attribute, "
-          "no `cache_type=` argument)", not creators,
-          f"{parsed} files mention cache_type; {len(readers)} read it; " + (json.dumps(creators[:3]) if creators else "0 creators"))
+    # Z-642 makes the vendored `models/minimax_h3/step_cache.py` the one creator (its FirstBlockStepCache class and
+    # build_step_cache, called only by engine_bridge._apply_step_cache for a job that asked for first_block).
+    # Any creator in another file is a new cache door and fails.
+    z642_creator_file = "backend/engine/models/minimax_h3/step_cache.py"
+    stray_creators = [c for c in creators if not c.startswith(z642_creator_file + ":")]
+    check("D2 nothing in `backend/` outside the vendored Z-642 `step_cache.py` creates a step-cache object (no `.cache_type` assignment, "
+          "no class attribute, no `cache_type=` argument)", not stray_creators,
+          f"{parsed} files mention cache_type; {len(readers)} read it; "
+          + (json.dumps(stray_creators[:3]) if stray_creators else f"creators only in {z642_creator_file} ({len(creators)} sites)"))
     check("D3 the pipelines that read a cache object are exactly the vendored ones (a reader outside "
           "`backend/engine/models` would be new engine code to look at)",
           all(r.startswith("backend/engine/models/") for r in readers), ", ".join(sorted(readers)[:6]))
@@ -244,38 +263,46 @@ def main() -> int:
     raw_states = {row["family"]: (row.get("features") or {}).get("step_cache") for row in rows}
     try:
         live = node_gate(raw_states)
-        flipped_family = sorted(raw_states)[0]
-        flipped = node_gate({**raw_states, flipped_family: "native"})
+        # the flip target is a family that today publishes "none" (h3_eros already publishes first_block)
+        flipped_family = next(k for k, v in sorted(raw_states.items()) if v == "none")
+        flipped = node_gate({**raw_states, flipped_family: "first_block"})
         gate_error = ""
     except Exception as exc:                                   # noqa: BLE001 - a missing node is a failed check, named
         live = flipped = {}
         flipped_family = ""
         gate_error = f"{type(exc).__name__}: {exc}"
-    wanted = {"parseStepCache", "stepCacheControl", "stepCacheStateFor", "teacacheForRequest", "STEP_CACHE_ABSENT_NOTE"}
-    check("E1 the gate exists: `lib/stepCache.ts` exports the parser, the control decision, the per-request flag and the lookup",
+    # Z-642 (Studio half): the Skip Steps selector replaces the TeaCache switch. The gate is `skipStepsFields` (the
+    # Skip Steps keys, only for a family that publishes first_block and a listed strength) and `stepCacheControl`.
+    wanted = {"parseStepCache", "stepCacheControl", "stepCacheStateFor", "skipStepsFields", "SKIP_STEPS_STRENGTHS", "STEP_CACHE_ABSENT_NOTE"}
+    check("E1 the gate exists: `lib/stepCache.ts` exports the parser, the control decision, the per-request keys, the lookup and the strengths",
           wanted <= set(live.get("exports", [])), gate_error or json.dumps(live.get("exports")))
-    hostile_in = ["native", "NATIVE", "native ", "teacache", "magcache", "none", "", None, True, 1, ["native"]]
-    check("E2 the parser accepts exactly the catalogue's word `native` and reads every other value (case, padding, a cache's own name, null, "
-          "booleans, numbers, arrays) as `none`",
-          live.get("hostile") == ["native"] + ["none"] * (len(hostile_in) - 1), json.dumps(live.get("hostile")))
-    check("E3 with the user's switch ON, no family of the live catalogue gets `teacache` on its request (and none with it off)",
-          bool(live) and len(live["requestOn"]) == len(raw_states) and not any(live["requestOn"].values()) and not any(live["requestOff"].values()),
-          gate_error or f"{sum(live['requestOn'].values())} of {len(raw_states)} families carry it with the switch on")
-    check("E4 the control is offered only when some family publishes a cache: not offered, with the catalogue's own note, for the live catalogue",
-          bool(live) and live["control"]["offered"] is False and bool(live["control"]["note"]), json.dumps(live.get("control")))
-    others_off = bool(flipped) and all(not v for k, v in flipped["requestOn"].items() if k != flipped_family)
-    check(f"E5 the gate is data, not a hard-coded no: flip one family ({flipped_family}) to `native` and the control is offered, that family's "
-          "request carries the flag with the switch on and not with it off, and the other families still do not",
+    hostile_in = ["first_block", "FIRST_BLOCK", "first_block ", "native", "teacache", "magcache", "none", "", None, True, 1, ["first_block"]]
+    check("E2 the parser accepts exactly the word `first_block` and reads every other value (case, padding, the retired `native` word, a cache's own name, "
+          "null, booleans, numbers, arrays) as `none`",
+          live.get("hostile") == ["first_block"] + ["none"] * (len(hostile_in) - 1), json.dumps(live.get("hostile")))
+    expected_on = sorted(k for k, v in raw_states.items() if v == "first_block")
+    on_keys = sorted(k for k, v in live.get("requestOn", {}).items() if v)
+    check("E3 with the user's Skip Steps set to a strength, exactly the families that publish first_block get the keys, and with Off none do",
+          bool(live) and on_keys == expected_on and not any(live["requestOff"].values()) and live.get("sample") == {"step_cache": "first_block", "step_cache_strength": 0.08},
+          gate_error or f"keys on: {on_keys}; expected {expected_on}; sample {json.dumps(live.get('sample'))}")
+    check("E4 the control is offered when some family publishes first_block (live: h3_eros, no note) and withheld with the catalogue's note when none does",
+          bool(live) and live["control"]["offered"] is True and live["control"]["note"] is None
+          and live["noneControl"]["offered"] is False and bool(live["noneControl"]["note"]), json.dumps(live.get("control")))
+    others_match = bool(flipped) and all(flipped["requestOn"][k] == (raw_states[k] == "first_block") for k in raw_states if k != flipped_family)
+    check(f"E5 the gate is data, not a hard-coded no: flip one family ({flipped_family}) to first_block and the control is offered, that family's "
+          "request carries the keys with a strength and not with Off, and every other family keeps its own answer",
           bool(flipped) and flipped["control"]["offered"] is True and flipped["control"]["note"] is None and flipped["requestOn"].get(flipped_family) is True
-          and flipped["requestOff"].get(flipped_family) is False and others_off, json.dumps(flipped.get("control")) if flipped else gate_error)
-    check("E6 a family the catalogue did not name, and a catalogue that has not answered, withhold the flag",
+          and flipped["requestOff"].get(flipped_family) is False and others_match, json.dumps(flipped.get("control")) if flipped else gate_error)
+    check("E6 a family the catalogue did not name, and a catalogue that has not answered, withhold the keys",
           bool(live) and live["unknownFamily"] is False and live["noCatalogue"] is False, gate_error or f"{live.get('unknownFamily')}, {live.get('noCatalogue')}")
 
     gateway_text = (frontend / "lib" / "gateway.ts").read_text(encoding="utf-8", errors="replace")
     raw_senders = [p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
                    if re.search(r"teacache:\s*(settings\.|state\.|s\.)?teacacheEnabled", p.read_text(encoding="utf-8", errors="replace"))]
-    check("E7 the wire flag leaves the Studio through the gate: `gateway.ts` builds `teacache:` with `teacacheForRequest(...)` and no file sends the raw setting",
-          re.search(r"teacache:\s*teacacheForRequest\(", gateway_text) is not None and not raw_senders, f"raw senders: {raw_senders or 'none'}")
+    check("E7 the Skip Steps keys leave the Studio through the gate: `gateway.ts` spreads `skipStepsFields(settings.skipStepsStrength, stepCache)`, "
+          "the legacy `teacache` flag is the constant false, and no file sends the raw TeaCache setting",
+          re.search(r"\.\.\.skipStepsFields\(settings\.skipStepsStrength,\s*stepCache\)", gateway_text) is not None
+          and re.search(r"teacache:\s*false,", gateway_text) is not None and not raw_senders, f"raw senders: {raw_senders or 'none'}")
 
     topbar_lines = (frontend / "components" / "shell" / "TopBar.tsx").read_text(encoding="utf-8", errors="replace").splitlines()
 
@@ -283,7 +310,7 @@ def main() -> int:
         return next((i for i in range(start_at, len(topbar_lines)) if needle in topbar_lines[i]), -1)
 
     offered_at = line_of("cacheControl.offered ? (")
-    toggle_at = line_of("setTeacacheEnabled(!teacacheEnabled)", max(offered_at, 0))
+    toggle_at = line_of("setSkipStepsStrength(strength)", max(offered_at, 0))
     else_at = line_of(") : (", max(toggle_at, 0))
     note_at = line_of("cacheControl.note", max(else_at, 0))
     check("E8 in the popover the switch sits in the `cacheControl.offered` branch and the other branch prints the gate's note (in that order, close together)",

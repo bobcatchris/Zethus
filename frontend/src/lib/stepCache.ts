@@ -1,65 +1,68 @@
 /**
- * Whether the Studio may offer an inference cache at all (Z-201).
+ * The Skip Steps selector (Z-642): the Studio's half of the first-block step cache.
  *
- * The control exists (the TopBar popover's "Inference Cache"), the setting persists, and the wire carries it:
- * `teacache: bool` on `GenerateRequest` (`backend/app/main.py:173`), forwarded to the core as field tag 12 "B"
- * (`backend/app/engine/ipc/messages.py:81`). What no route does is apply it.
+ * The engine side is `_apply_step_cache` in `backend/app/engine/engine_bridge.py` and the gate `check_step_cache` in
+ * `backend/app/main.py`. The catalogue (`GET /api/v1/families`, `engine_bridge.family_catalog`) publishes
+ * `features.step_cache` per family: `"first_block"` on 10Eros (`h3_eros`, the only family the cache is wired to), and
+ * `"none"` everywhere else. A request carries `step_cache: "first_block"` and `step_cache_strength` only for a family
+ * that publishes it and only when the user chose a strength; every other request carries neither, and the gateway's
+ * default is `"none"`.
  *
- *   - The core decodes tag 12 into `bool teacache{false}` (`native/core/src/ipc_messages.cpp:199` writes it,
- *     `:235` reads it back) and no other file under `native/core/src/` names the field, so the value stops at
- *     the decoder.
- *   - The legacy worker never reads `job["teacache"]` (`engine_bridge.py`, the note beside
- *     `features.step_cache`), which is why the catalogue publishes the capability rather than assuming it.
- *   - `family_catalog()` therefore publishes `features.step_cache: "none"` for all 15 families (Z-193).
+ * The older `teacache` flag is not a capability any engine reads (Z-193/Z-201): it is sent as `false`, always.
  *
- * A switch offered on every family that changes nothing on any of them is the same defect class as the
- * attention notes (Z-152/Z-156/Z-158) and the LoRA refusal (Z-179): the panel promising a capability the
- * engine does not have. So the control is data-driven - it appears only when the catalogue names a family that
- * publishes a cache, and a request only carries the flag for that family.
- *
- * The value is read from `GET /api/v1/families` (`engine_bridge.family_catalog`), not from `ModelInfo.features`:
- * that block is `/api/v1/models`' own vocabulary (`"prompt_enhancer" | "rgba" | "inpaint"`) and does not carry
- * this field. Adding it there would have typed a field the models endpoint never sends.
+ * Unknown or absent catalogue words read as `"none"`: a value this build does not know is not a promise.
  */
 
-/** The catalogue's word for a family's step cache. */
-export type StepCacheState = "none" | "native";
+/** The catalogue's words for a family's step cache. */
+export type StepCacheState = "none" | "first_block";
+
+/** The strengths the gateway accepts (`STEP_CACHE_STRENGTHS` in backend/app/main.py). Nothing else is ever sent. */
+export const SKIP_STEPS_STRENGTHS: readonly number[] = [0.06, 0.08, 0.1, 0.12, 0.14];
+
+/** What the selector means when a family is chosen but the user has not picked a strength: the gateway's own default. */
+export const SKIP_STEPS_DEFAULT_STRENGTH = 0.08;
 
 /**
- * One family's published state. Anything that is not the catalogue's "native" reads as "none": an unpublished,
- * misspelled or future value is not a promise, and the conservative direction here is to withhold the control.
+ * The catalogue's word for one family, read through: exactly `first_block` is a cache, anything else is `none`.
  */
 export function parseStepCache(value: unknown): StepCacheState {
-  return value === "native" ? "native" : "none";
+  return value === "first_block" ? "first_block" : "none";
 }
 
 export interface StepCacheControl {
-  /** True when at least one family in the catalogue publishes a cache, so the switch has something to switch. */
+  /** True when at least one family in the catalogue publishes a cache, so the selector has something to select for. */
   offered: boolean;
-  /** What the panel says in the switch's place; null while the switch is offered. */
+  /** What the panel says in the selector's place; null while the selector is offered. */
   note: string | null;
 }
 
-/** Said where the switch would be. Short enough for the 288 px popover content box (w-80 minus p-4). */
+/** Said where the selector would be. Short enough for the 288 px popover content box (w-80 minus p-4). */
 export const STEP_CACHE_ABSENT_NOTE =
   "No family publishes a step cache — the engine carries the flag and applies nothing.";
 
 /**
- * The panel's decision for the catalogue as a whole, because the setting is global: it is one persisted value
- * sent on every job, not a per-model control. A single family publishing a cache is enough to offer it.
+ * The panel's decision for the catalogue as a whole, because the selector is one persisted value sent on every job.
+ * A single family publishing a cache is enough to offer it.
  */
 export function stepCacheControl(states: readonly (StepCacheState | undefined)[]): StepCacheControl {
-  const offered = states.some((state) => state === "native");
+  const offered = states.some((state) => state === "first_block");
   return { offered, note: offered ? null : STEP_CACHE_ABSENT_NOTE };
 }
 
 /**
- * Whether one job's request carries the flag. The switch is the user's opinion; the family is the engine's
- * answer, and a family that publishes no cache gets `false` whatever the switch says - including a value left
- * in storage from before this gate existed.
+ * The Skip Steps fields one job's request carries. Empty unless the family publishes a cache AND the user chose a
+ * listed strength: a family without a cache gets nothing, whatever the selector says (including a value left in
+ * storage). A chosen value the gateway does not list is not sent either.
  */
-export function teacacheForRequest(enabled: boolean, state: StepCacheState | undefined): boolean {
-  return enabled === true && state === "native";
+export function skipStepsFields(
+  strength: number | null | undefined,
+  state: StepCacheState | undefined,
+): { step_cache?: "first_block"; step_cache_strength?: number } {
+  if (state !== "first_block") return {};
+  if (strength === null || strength === undefined) return {};
+  const listed = SKIP_STEPS_STRENGTHS.some((s) => Math.abs(s - strength) < 1e-9);
+  if (!listed) return {};
+  return { step_cache: "first_block", step_cache_strength: strength };
 }
 
 /** One family's state out of the catalogue map, or undefined when the catalogue has not answered. */

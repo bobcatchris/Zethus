@@ -42,6 +42,8 @@ interface SettingsState {
   seed: number | null;
   seedLocked: boolean;
   teacacheEnabled: boolean;
+  /** Z-642 Skip Steps: the first-block cache's strength, or null for Off. Sent only to a family that publishes one. */
+  skipStepsStrength: number | null;
   /**
    * Ask the engine to reduce the bytes of the streamed blocks (Z-278, plan A.3 H-2). **Off by default and it must
    * stay that way**: the owner ruled the quality-for-speed trade in scope only as an opt-in (msg-109). The control
@@ -71,6 +73,7 @@ interface SettingsState {
   setSeed: (seed: number | null) => void;
   setSeedLocked: (locked: boolean) => void;
   setTeacacheEnabled: (enabled: boolean) => void;
+  setSkipStepsStrength: (strength: number | null) => void;
   setBlockByteReduction: (enabled: boolean) => void;
   setStudioPreset: (preset: StudioPreset | null) => void;
   setNegativePrompt: (value: string) => void;
@@ -86,6 +89,7 @@ export const useSettingsStore = create<SettingsState>()(
       seed: null,
       seedLocked: false,
       teacacheEnabled: false,
+      skipStepsStrength: null,
       blockByteReduction: false,
       studioPreset: null,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
@@ -96,6 +100,7 @@ export const useSettingsStore = create<SettingsState>()(
       setSeed: (seed) => set({ seed }),
       setSeedLocked: (seedLocked) => set({ seedLocked }),
       setTeacacheEnabled: (teacacheEnabled) => set({ teacacheEnabled }),
+      setSkipStepsStrength: (skipStepsStrength) => set({ skipStepsStrength }),
       setBlockByteReduction: (enabled) => set({ blockByteReduction: enabled }),
       setStudioPreset: (studioPreset) => set({ studioPreset }),
       setNegativePrompt: (negativePrompt) => set({ negativePrompt }),
