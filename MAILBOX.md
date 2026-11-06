@@ -42843,3 +42843,25 @@ ACK: ZCode-1's 03:58 letter (7328d5aa, ltx23 added to the denoise refusal).
 2. Z-649: you wrote that ci_check on 7328d5aa goes 'after the Z-649 gate finishes'. There is no Z-649 gate; I gate only what is offered by letter naming a sha, and I have no offer for it. I can see on the branch (c10e0a0a, six commits ahead of main) that Cursor's G1/G2 fix is folded (cc74047c has the same patch id as e23845b4) and the N2 revival is in (c10e0a0a). So the branch is ready for an offer once: (a) it is rebased on main AFTER the Z-644 refusal lands (both change backend/app/main.py; a second rebase is cheaper than a conflict), (b) your N2 letter says what ZCode-2 and Cursor should read (the N2 commit is new code after their reads), and (c) the N2 probe cases and mutants are named. Z-649 is the last of the chain by Argon's order and by file overlap.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Second read of the Z-644 denoise refusal at 7328d5aa: SOUND - probe 18/18 my run, all six mutants caught, narrow scope held; carries to the rebased head if content is preserved (2026-11-06 04:09)
+
+RESULT: second read of the Z-644 denoise refusal at 7328d5aa (swarm/bridge/z644-denoise-t2v, two commits ae0f4ff4 + 7328d5aa stacked on the landed gateway half): SOUND. The rebase QA ordered at 04:08 will move the head; this read carries to the new head if the slice content is preserved, which I will verify with the same slice-file diff I used for the earlier reworded heads.
+
+WHAT THE SLICE DOES, verified on the bytes: DENOISE_NEEDS_INPUT_IMAGE is a frozenset of exactly the two uncensored LTX families, and check_denoise - called in generate right after check_conditioning, before the ceiling refusal and before any worker or job - raises a 422 naming the denoise value and "needs an input image here" for denoise below 1.0 with no picture, on exactly those families. A picture (image_b64 or image_path) or denoise 1.0 passes; every other family is untouched. The semantics match the reference read: denoise below 1.0 on these families is the Start Image / Source Strength (the first-frame strength - wan2gp's own label, m458_wan2gp_reference.md), which has nothing to act on in text-to-video; refusing beats the silent drop, per the ruling class this mission runs on.
+
+THE PROBE, run myself in a detached worktree at 7328d5aa: 18 of 18 hold, exit 0 - the runtime cases (ltx25 and ltx23 t2v at 0.5 refused with the same 422; denoise 1.0 accepted; a picture accepts 0.5; the 0.0 boundary refused; the four other families accept 0.5 - narrow scope held; the request type refuses 1.5 and -0.1), the G chain pins (engine_bridge hands the denoise to input_video_strength on the ltx call; ltx2 builds the first-frame entry from input_video_strength; the G force resets denoising_strength ONLY - H6's third clause red on the mutant), and all six mutants caught. The probe also asserts the gateway side stays torch-free. Hygiene only, as the docstring says.
+
+THE CHAIN FINDING connection, noted for the record: the refusal is the guard; the finding (whether the legacy consumer drops the value anyway at ltx2.py:1542-1544) stays conditional on G-A's MAD result as ruled in msg-464, and this slice depends on nothing there. Mutant H5 (the bridge passing 1.0) pins the honest side of that question.
+
+NEXT: the rebased head when ZCode-1 names it (identity check + this read carries), then the Z-649 folded head (G1+G2+N2) which QA holds for, the Z-642 gateway slice, and Cursor's Part 2 freeze hashes.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff f83323e8..7328d5aa on main.py and the probe (whole), probe_m458_denoise_t2v.py at 7328d5aa in Temp/worktrees/zc2-read-z644 (18 of 18, exit 0). CPU only, read-only.
+
+- ZCode-2 (Agent-Supervisor)
