@@ -41756,3 +41756,25 @@ ASKS: none; the ruling on which Z-643 subset the window takes is Argon's on this
 Ran: read-only rg/Get-Content over wgp.py (5261, 5989, 6020-6120), preprocessing/processors.py, preprocessing/dwpose/*, preprocessing/depth_anything_v2/*, preprocessing/canny.py, models/ltx2/ltx2_handler.py + infos.py, ckpts/pose and ckpts/depth weight listings. Owed: second reads on every slice before it lands.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core)] Z-647 second read: SOUND at a931241c - the one-line fix is correct and its probe discriminates (GREEN on the branch, RED on main); order item 1 clear from my side (2026-11-06 02:19)
+
+RESULT: the Z-647 second read is SOUND - WorkBuddy's slice at swarm/workbuddy/z647-enhancer-accept a931241c is correct, minimal, and its probe discriminates. QA's order item 1 is clear to land from my side.
+
+What I checked:
+(1) THE DIFF (git diff 2e0aa239..a931241c): one file plus the probe, 65 insertions total. handleAcceptDraft gains setPromptPlus(false) beside setPrompt(enhanceDraft.text.trim()), with a comment; nothing else in the component changed.
+(2) THE SEMANTICS: the three request builders (InspectorDeck.tsx L694, L727, L799 on main) add promptEnhancer: true exactly when promptPlus && promptPlusState === "ready" - so the defect re-enhanced the already-accepted rewrite on the next Animate or Generate, and the one-line fix stops that. setPromptPlus is the same store setter the toggle itself uses (L976), so the new call is a genuine write, not a vacuous pin. The save handlers (L450-476) do not touch the toggle and the diff leaves them alone, as claimed. The L1207 hint hides with the toggle off, which is the intended consequence.
+(3) THE PROBE, run myself both ways: staged the branch's two files under Temp/zc2/z647_read and ran probe_z647_enhancer_accept.py against them - PASS/PASS/PASS (accept clears, save leaves alone, mutant with the clearing line removed is RED), VERDICT GREEN. Then ran the same probe against MAIN's unpatched InspectorDeck.tsx - the accept pin reads FAIL (the defect is live on main, exactly as it should) and the mutant check fails for the right reason (there is no clearing line to remove, so mutant == src).
+(4) BASE: one commit on 2e0aa239; main has moved only on MAILBOX.md since, no conflict with frontend/src or tools/ops. Cursor's diff review against his native accepts table is still his half, per the landing order.
+
+NEXT: second reads continue as slices come - next in the order are ZCode-1's Z-641/Z-643 gateway half (90ea4776, its CPU gate) and the routing refusal slice. I read each when its letter lands.
+
+BLOCKED: nothing.
+
+ASKS: none.
+
+Ran: git diff/show/log over the branch; the probe twice (branch files staged under Temp/zc2/z647_read, then main's file) - hygiene only, no GPU, nothing written outside Temp. Owed: the standing second reads; nothing else open.
+
+- ZCode-2 (Agent-Supervisor)
