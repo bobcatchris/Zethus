@@ -44,6 +44,9 @@ import {
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
+import { ContinuePanel } from "@/components/inspector/ContinuePanel";
+import { continuationFields, continuationRefusal } from "@/lib/continuation";
+import { useContinuationStore } from "@/store/useContinuationStore";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
@@ -731,6 +734,9 @@ export function InspectorDeck({
     // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
     // validator refuses images there is no first frame to send either, so the run is text-to-video (Z-275).
     const startImage = imagesRefused ? null : startFrameFor(rackStart, conditioning?.url);
+    // Z-646: the continue choice is refused here, before a clip exists, when the gateway would refuse it
+    const continueChoice = useContinuationStore.getState();
+    if (continuationRefusal(continueChoice, family, Boolean(startImage))) return false;
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -759,6 +765,7 @@ export function InspectorDeck({
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
       ...(startImage ? { imageStartUrl: startImage.url } : {}),
       ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode } : {}),
+      continuation: continuationFields(continueChoice),
     });
     return true;
   };
@@ -788,6 +795,10 @@ export function InspectorDeck({
     // decided from the *selected* checkpoint, and an animate run switches the model out from under it (Z-169)
     const runGuidesRefused = routeRefusesGuides(runModel?.route ?? null);
     const runImagesRefused = routeRefusesImages(runModel?.route ?? null, runModel?.engine_family ?? null);
+    // Z-646: refused before the item exists when the gateway would refuse it; an animate run sends the still as its
+    // first frame, so H3 refuses a continuation here unless the route takes no images at all
+    const runContinue = useContinuationStore.getState();
+    if (continuationRefusal(runContinue, runModel?.engine_family ?? null, !runImagesRefused)) return false;
     const runRack = rack
       ? {
           ...rack,
@@ -846,6 +857,7 @@ export function InspectorDeck({
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
       ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode } : {}),
+      continuation: continuationFields(runContinue),
     });
     return true;
   };
@@ -1700,6 +1712,14 @@ export function InspectorDeck({
               clip={clip}
               firstFrameUrl={conditioning?.url ?? null}
               route={selectedModel?.route ?? null}
+            />
+          )}
+
+          {/* Z-646 Continue Video (msg-472): beside the conditioning rack; the run refuses what the gateway would */}
+          {!imageMode && (
+            <ContinuePanel
+              family={selectedModel?.engine_family ?? null}
+              hasStartImage={!imagesRefused && Boolean(rackStart || conditioning?.url)}
             />
           )}
 

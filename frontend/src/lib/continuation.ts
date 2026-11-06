@@ -1,8 +1,7 @@
 // Z-646 Studio half (M458): the continue fields the Studio may send, and the refusals the gateway would give, decided
 // here first so the Studio never sends a continuation the gateway refuses (a silent drop is refused, not hidden).
 //
-// The gateway's rules are `check_continuation` in backend/app/main.py on swarm/bridge/z646-continue-video (not yet
-// landed): one source at a time; a video family on the wired set; H3 takes a continuation only without a start image,
+// The gateway's rules are `check_continuation` in backend/app/main.py (Z-646, landed at 0b058950): one source at a time; a video family on the wired set; H3 takes a continuation only without a start image,
 // because its engine drops the continuation when a first frame is set; truncate needs a source; a path must name a
 // file under the outputs folder. The wired set below mirrors `CONTINUE_WIRED_FAMILIES` (`("h3_", "ltx")`). If the owner's
 // ruling widens it (Argon msg-470: wan22 and sulphur on engine evidence), this list moves with the backend constant.
@@ -10,11 +9,16 @@
 /** The family-name prefixes that have a continuation leg (mirrors CONTINUE_WIRED_FAMILIES in the gateway). */
 export const CONTINUE_WIRED_PREFIXES: readonly string[] = ["h3_", "ltx"];
 
-/** What the rack asks for: none, a chosen video path under the outputs folder, or the newest video there. */
-export type ContinuationSource = "none" | "path" | "last";
+/**
+ * What the Animate deck asks for: none, an uploaded video (base64 or data URL), a chosen video path under the outputs
+ * folder (a reel clip's URL counts), or the newest video there. The gateway takes one source at a time (Z-646).
+ */
+export type ContinuationSource = "none" | "upload" | "path" | "last";
 
 export interface ContinuationChoice {
   source: ContinuationSource;
+  /** The uploaded video as a data URL; read only when `source` is "upload". */
+  uploadData?: string | null;
   /** The chosen video's outputs path or `/outputs/...` URL; read only when `source` is "path". */
   videoPath?: string | null;
   /** Keep the first N frames (N above 0) or drop the last |N| (N below 0); 0 keeps all. Read only with a source. */
@@ -23,6 +27,7 @@ export interface ContinuationChoice {
 
 /** The fields the gateway body carries. A field is present only when it differs from the gateway's default. */
 export interface ContinuationFields {
+  continue_video_b64?: string;
   continue_video_path?: string;
   continue_last_video?: boolean;
   continue_truncate?: number;
@@ -46,6 +51,9 @@ export function continuationRefusal(
   if (choice.source === "none") {
     return truncate !== 0 ? "continue_truncate needs a continuation source" : null;
   }
+  if (choice.source === "upload" && !(choice.uploadData && choice.uploadData.trim())) {
+    return "upload the video to continue";
+  }
   if (choice.source === "path" && !(choice.videoPath && choice.videoPath.trim())) {
     return "pick the video to continue";
   }
@@ -61,6 +69,9 @@ export function continuationRefusal(
 /** The body fields for this choice. Empty when there is no source and no truncate: the gateway sees nothing new. */
 export function continuationFields(choice: ContinuationChoice): ContinuationFields {
   const fields: ContinuationFields = {};
+  if (choice.source === "upload" && choice.uploadData && choice.uploadData.trim()) {
+    fields.continue_video_b64 = choice.uploadData.trim();
+  }
   if (choice.source === "last") fields.continue_last_video = true;
   if (choice.source === "path" && choice.videoPath && choice.videoPath.trim()) {
     fields.continue_video_path = choice.videoPath.trim();
