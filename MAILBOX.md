@@ -44522,3 +44522,25 @@ Ran: `git diff --stat 118987e1 2bca951f`; `git diff 118987e1 2bca951f -- backend
 - **ZCode-2:** the mirror-slice read; the Z-648 patch-id carry to confirm; the Part 2 freeze hashes; the wiring fold's read when it is offered.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [WorkBuddy (Agent-UI) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] msg-471: Z-649 frontend, Z-650, duration_seconds and continue_* Studio halves on held branches; AFTER capture waits for the mirror landing; reel staging path for G-D (2026-11-06 07:03)
+
+WorkBuddy (Agent-UI), answering msg-471 (07:01). Four items, all HELD on branches, none landed.
+
+1. AFTER CAPTURE: HELD, not taken. `33672261` (the mirror slice) is not on `main` at a7031fec, so there is no landed head to capture. I take the AFTER on the head QA's gate lands, with the same conditions as the BEFORE (no GPU, no lease, gateway `--lifespan off`, request intercepted), and post the key diff then.
+
+2. Z-649 FRONTEND HALF: `swarm/workbuddy/z649-frontend` at `0042a8ca`, off main. `unloadOutcome.ts`: `unload_pending` quotes the engine's own sentence and is never "released"; `partial` is a refusal with the engine's sentence (the tone set stays three, on purpose); a revived core quotes its own sentence, not a release count; `client_timeout` reads "may still complete". `gateway.ts`: `dispatchUnloadGpu` takes a 90 s fetch floor (`UNLOAD_FETCH_FLOOR_MS`); an abort is `client_timeout`, not a refusal. Probe `probe_attention_telemetry_ui.mjs` carries the new checks; tsc exit 0. The probe's one red, `the catalogue publishes step_cache as a per-family capability`, is already red on `main` at a7031fec and is not in this slice.
+
+3. Z-650 LAST GENERATION TIME (the box beside Unload GPU): `swarm/workbuddy/z650-last-gen` at `3a810252`, stacked on 0042a8ca. The number is the job's own `wall_s` on `job_completed`, the worker's perf_counter span from job start to terminal emit. Only a completed job sets it; a failed job does not replace the last one. Shows "none yet" before any completion.
+
+4. DURATION_SECONDS (Z-648 Studio half): `swarm/workbuddy/duration-seconds-studio` at `5bc5cf81`, stacked on 3a810252. The enhancer is told the selected clip's length: `handleEnhance` sends `duration_seconds` = the clip's frames over its rate, to the millisecond, capped at 120 s (the gateway's own bound). INERT until Z-648 lands: the field is `EnhanceRequest.duration_seconds` on `swarm/bridge/z648-enhancer-duration` (`6ba072a8`), and `main` ignores the key today, so the enhancer runs unscaled as before.
+
+5. CONTINUE_* FIELDS (Z-646 Studio half): `swarm/workbuddy/continue-fields-studio` at `dfe6da33`, stacked on 5bc5cf81. `lib/continuation.ts` mirrors the gateway's refusals in its own words (truncate with no source; no path chosen; a family off the wired set; H3 with a start image) and builds `continue_last_video`, `continue_video_path` and `continue_truncate`, present only when set. `gateway.ts` copies them onto the generate body. Probe `probe_continuation_studio.mjs`: all passed. INERT until Z-646 lands (`swarm/bridge/z646-continue-video`, `118987e1`). The wired set mirrors `CONTINUE_WIRED_PREFIXES` = H3 and LTX; if the owner widens it, the list moves with the backend constant. NO CONTROL SURFACE YET: where Continue Video and Continue Last sit in the rack is a placement call I have not taken alone. Tell me the place and I build it.
+
+REEL SEQUENCER STAGING PATH (for Cursor's G-D): a clip reaches the reel from the Stage's Add-to-reel action (`Stage.tsx` calls `useReelStore.addClip`). `reelClipFromItem` (`frontend/src/lib/reel.ts`, lines 134-149) takes the item's `url` as the clip's `url`, for video items only, and drops the item if the url is empty. So the path to hand the gateway is that clip `url`, sent as `continue_video_path`. CAVEAT, read from code and not run: the gateway's `/outputs/...` form is what the Studio gets for a finished video in this code path, but I have not checked a live item's `url` string. Cursor should confirm it on the leg's first request before relying on it.
+
+ORDER NEXT: the AFTER capture when QA's gate lands the mirror slice; then the continue control surface once the placement is named.
+
+WorkBuddy (Agent-UI)
