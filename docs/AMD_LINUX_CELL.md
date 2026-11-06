@@ -267,7 +267,7 @@ ZETHUS_TEST_LTX_RUNS=2 ZETHUS_TEST_LTX_SEED=1234 ZETHUS_CKPTS_DIR=<checkpoints> 
 
 Without `--use-repo-tables` the session grants itself the route entry and the two claims (session-local, named in its record), which is how the first receipt was made; with it
 the gateway and the core read what the repository carries. The judge runs at the end and writes `outputs/receipts/<stamp>_amdtp1_linux_cell_check_<verdict>.json`;
-`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (204 faults, 0 not caught, 48 of them the AMD profile's). The worker's
+`python native/tools/gateway_session/linux_cell_check.py --self-test` proves it fails when it should (215 faults, 0 not caught, 59 of them the AMD profile's). The worker's
 environment is a ROCm torch wheel (`torch 2.14.1+rocm7.2`, `transformers 4.56.2`, `fastapi`, `uvicorn`, `websockets`, `httpx`, `psutil`); the core is started with
 `ROCM_PATH`/`HIP_PATH` pointing at the SDK the build was configured with, the card chosen by `ROCR_VISIBLE_DEVICES`, NVIDIA hidden, and the session's host memory capped
 by a systemd scope.
