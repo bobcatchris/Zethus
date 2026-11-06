@@ -228,8 +228,8 @@ def run_mutants(src: str) -> None:
         "M3 the helper drops a zero": ('return {} if value is None else {"denoising_strength": float(value)}',
                                        'return {} if not value else {"denoising_strength": float(value)}'),
         "M4 the payload line moved after `shown`": ("    payload.update(denoise_payload_fields(args.denoising_strength))\n", ""),
-        "M5 a refused request that only carries a Denoise value leaves no receipt": ("if args.lora or args.image_end or args.denoising_strength is not None:",
-                                                                                    "if args.lora or args.image_end:"),
+        # anchored on the Denoise clause alone, so it holds whatever other clauses the receipt condition has gained (a step cache, Z-642)
+        "M5 a refused request that only carries a Denoise value leaves no receipt": ("or args.denoising_strength is not None", "or False"),
     }
     for name, (old, new) in mutants.items():
         if old not in src:

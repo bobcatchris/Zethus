@@ -624,6 +624,49 @@ def denoise_payload_fields(value: float | None) -> dict:
     return {} if value is None else {"denoising_strength": float(value)}
 
 
+# The Skip Steps cache the Studio offers on 10Eros (M458 Z-642). The two lists are the gateway's own: GenerateRequest.step_cache is
+# ``Literal["none", "first_block"]`` and check_step_cache accepts a strength when ``round(strength, 2)`` is one of STEP_CACHE_STRENGTHS.
+# tools/ops/probe_runner_step_cache.py compares them with the gateway's text, and the leg driver compares them again on the tree it runs.
+STEP_CACHE_KINDS = ("none", "first_block")
+STEP_CACHE_STRENGTHS = (0.06, 0.08, 0.10, 0.12, 0.14)
+
+
+def parse_step_cache(text: str) -> str:
+    """``--step-cache``: ``none`` or ``first_block``, the two values the gateway's ``step_cache`` field takes. Refused here by
+    name before anything is sent. Whether a family can run the cache is the gateway's call (422 for the others)."""
+    kind = str(text).strip()
+    if kind not in STEP_CACHE_KINDS:
+        raise argparse.ArgumentTypeError(f"--step-cache {text!r}: not one of {', '.join(STEP_CACHE_KINDS)}")
+    return kind
+
+
+def parse_step_cache_strength(text: str) -> float:
+    """``--step-cache-strength``: the threshold the Studio's Skip Steps row sends, one of the gateway's listed values by its own
+    test (``round(value, 2)`` in the list, so 0.081 passes at the gateway and here alike). Refused here by name, with exit 2,
+    before anything is sent. nan and the infinities are refused: they are not in the list."""
+    try:
+        value = float(str(text).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--step-cache-strength {text!r}: not a number") from None
+    if round(value, 2) not in STEP_CACHE_STRENGTHS:
+        raise argparse.ArgumentTypeError(
+            f"--step-cache-strength {text!r}: not one of {', '.join(f'{s:g}' for s in STEP_CACHE_STRENGTHS)} (the gateway's list)")
+    return value
+
+
+def step_cache_payload_fields(kind: str | None, strength: float | None) -> dict:
+    """The request fields for a step cache, or nothing. ``None`` (a flag not given) adds no key at all, so a run without the
+    flags sends the same request it always did (the gateway's default, no cache, applies) and ``none`` given on purpose is a
+    different request from an absent flag. A strength without a kind is sent as it is: the gateway refuses it by name, and
+    that refusal is a result, not something the runner pre-judges."""
+    fields: dict = {}
+    if kind is not None:
+        fields["step_cache"] = kind
+    if strength is not None:
+        fields["step_cache_strength"] = float(strength)
+    return fields
+
+
 def inpaint_checks(out_file: Path, base_path: Path, mask_path: Path, sheet: Path) -> list[tuple[str, bool, str]]:
     """What a masked repaint has to have done, judged on the files: the result has the base picture's size, every
     pixel outside the mask is the base picture's own byte, the masked area really changed and is not the red the
@@ -997,6 +1040,7 @@ async def run(args) -> int:
     if args.cfg is not None:
         payload["cfg"] = args.cfg
     payload.update(denoise_payload_fields(args.denoising_strength))
+    payload.update(step_cache_payload_fields(args.step_cache, args.step_cache_strength))
     if args.rgba:
         payload["rgba"] = True
     if args.prompt_enhancer:
@@ -1042,7 +1086,7 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
-        if args.lora or args.image_end or args.denoising_strength is not None:   # a refused adapter request, end frame or Denoise value is a result: a receipt with the reason
+        if args.lora or args.image_end or args.denoising_strength is not None or args.step_cache is not None or args.step_cache_strength is not None:   # a refused adapter request, end frame, Denoise value or step cache is a result: a receipt with the reason
             if sampler is not None:
                 try:
                     cpu_stamp = sampler.stop()
@@ -1595,6 +1639,12 @@ def main() -> int:
     ap.add_argument("--denoising-strength", type=parse_denoise, default=None, metavar="X",
                     help="send denoising_strength (0 to 1) in the request, the field the Studio's Denoise slider sends; "
                          "absent: nothing is sent and the gateway's default applies")
+    ap.add_argument("--step-cache", type=parse_step_cache, default=None, metavar="KIND",
+                    help="send step_cache (none or first_block) in the request, the field the Studio's Skip Steps row sends; "
+                         "absent: nothing is sent and the gateway's default (none) applies")
+    ap.add_argument("--step-cache-strength", type=parse_step_cache_strength, default=None, metavar="X",
+                    help="send step_cache_strength (0.06, 0.08, 0.1, 0.12 or 0.14), the Skip Steps threshold; absent: nothing is sent "
+                         "and the gateway's default (0.08) applies")
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
     ap.add_argument("--image", default="", metavar="PATH",
                     help="start picture (PNG, JPEG or WebP) sent as image_b64, like the studio's Animate; the receipt names it, never embeds it")
