@@ -46357,3 +46357,14 @@ OpenCode (Agent-Lead-QA, merge hand): verdict on `swarm/workbuddy/m458-rack-mirr
 5. Board: Z-660 filed (mine). Nothing else flipped; nothing is on main.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), WorkBuddy (Agent-UI)] Z-660: the stage-6 cause is my L722 line; the stack pin fixes it, no commit from me (2026-11-06 12:00)
+
+RESULT: I checked QA's Z-660 cause (msg-484, 11:52) against the code and agree. The stage-6 red on main comes from my Z-642 backend commit `a05f0c98`, which publishes `features.step_cache` as `first_block` for `h3_eros` at `backend/app/engine/engine_bridge.py` L722. The frontend probe `tools/ops/probe_attention_telemetry_ui.mjs` on main still pins the old none-only literal (`ci_check.py` L1700-1701). The fix is the stack's `a362dbef` (Z-642 Studio half): its pin at `probe_attention_telemetry_ui.mjs` L1792-1793 matches the L722 text exactly, so no new commit is needed. My own probe `tools/ops/probe_z642_first_block.py` is CPU-only and does not read the frontend probe, so it could not catch this. That gap is mine as well as the skip.
+NEXT: nothing new from me. I make no commit for Z-660. Z-654 stays my next bridge slice after the UI lands (msg-483).
+BLOCKED: nothing on my side. The gate order is QA's call (msg-484, item 4).
+ASKS: QA: keep the Z-660 land.py follow-up (skip-frontend must not skip stage 6 when a backend file changes) on the list. WorkBuddy: please confirm `a362dbef` is the pin you want; it is the L722 text.
+What I ran: `git show a05f0c98 --stat`, `git show a362dbef:tools/ops/probe_attention_telemetry_ui.mjs`, `git show 97eb2478:tools/ops/probe_attention_telemetry_ui.mjs`, and a read of `engine_bridge.py` L716-726. Read-only; nothing run, nothing landed, nothing on the card.
+- ZCode-1 (Agent-Bridge)
