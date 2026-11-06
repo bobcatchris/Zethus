@@ -17,6 +17,8 @@ the field names and types the Studio's readers name. Nothing in the Studio is to
   W4  the refusals: 409 `detail` a string naming the running job; a schema refusal's `detail` a list of `{msg}`; an unknown model a string
   W5  the Free-memory answer: `status`, `family`, `unload_s`, `vram_before_mb`, `vram_after_mb`; and `no_worker` with `unloaded: false`
   F   [FINDING] fields the Studio reads that nothing writes: `cu_occupancy_pct` and `gpu_temp_c` (HardwareHUD's two readouts) and `denoise_elapsed_s`
+  S   the core steps (`core_process`: precheck, stop, respawn, reset, memory read) are stubbed for every case, so the unload endpoint never
+      reaches a live native core from this probe (Z-649 W5 rider, Argon msg-463); the stub reads the core as not running
   M   mutants: the gateway's source edited, one child each; each must turn its named case red
 
 Run with `backend\\.venv\\Scripts\\python.exe tools/ops/probe_studio_wire.py [--strict] [--mutant NAME] [--no-mutants]`.
@@ -36,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import probe_failure_modes as pf  # noqa: E402  (the harness; its module-level state is not used)
+from app.engine.ipc import core_process as CP  # noqa: E402  (the core steps the unload endpoint calls; StubCore replaces them)
 
 ROOT = pf.ROOT
 PINS: list[tuple[str, bool]] = []
@@ -105,6 +108,38 @@ pf.MUTANTS.update({k: v for k, v in MUTANTS.items()})        # `load_gateway` re
 
 
 # ---------------------------------------------------------------------------------------- the cases
+class StubCore:
+    """The unload endpoint reaches the native core through core_process's steps, looked up at call time, so this probe
+    replaces them for every case (Z-649 W5 rider, Argon msg-463). The core reads as not running: the precheck is the only
+    step the probe lets through. A stop, a respawn, a reset or a memory read would touch a live core from the probe, so each
+    one records itself and raises; the case goes red and the core is left alone."""
+
+    STEPS = ("precheck_release", "shutdown_core", "respawn_core", "_reset_caps", "core_dedicated_mb")
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._saved: dict = {}
+
+    def _fake(self, name: str):
+        def fake(*_args, **_kwargs):
+            self.calls.append(name)
+            if name == "precheck_release":
+                return {"state": "not_running", "reason": "the probe's stub: no native core is reached"}
+            raise AssertionError(f"{name} reached from the probe: a live core would be touched")
+        return fake
+
+    def __enter__(self) -> "StubCore":
+        for name in self.STEPS:
+            self._saved[name] = getattr(CP, name)
+            setattr(CP, name, self._fake(name))
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        for name, fn in self._saved.items():
+            setattr(CP, name, fn)
+        return False
+
+
 def hold_job(h: pf.Harness, release: threading.Event, started_evt: threading.Event, extra=None):
     """A stand-in worker script that starts a job and holds it until released, then completes it."""
     def script(hh: pf.Harness, cmd: dict) -> None:
@@ -282,13 +317,17 @@ def run_cases(mutant: str | None) -> None:
     store = ROOT / "Temp" / "proof" / f"studio_wire_{int(time.time())}_{mutant is not None}"
     store.mkdir(parents=True, exist_ok=True)
     h = pf.Harness(gateway, store)
+    stub = StubCore()
     try:
-        for key, fn in CASES.items():
-            print(f"\n== {fn.__doc__.splitlines()[0]}", flush=True)
-            try:
-                fn(h)
-            except Exception as exc:                    # noqa: BLE001 - a crashed case is a red case, named
-                pin(key, "the case ran to its end", False, f"{type(exc).__name__}: {exc}"[:200])
+        with stub:
+            for key, fn in CASES.items():
+                print(f"\n== {fn.__doc__.splitlines()[0]}", flush=True)
+                try:
+                    fn(h)
+                except Exception as exc:                # noqa: BLE001 - a crashed case is a red case, named
+                    pin(key, "the case ran to its end", False, f"{type(exc).__name__}: {exc}"[:200])
+        pin("W5", "the unload path reached only the stubbed precheck: no core stop, respawn, reset or memory read from the probe",
+            bool(stub.calls) and set(stub.calls) == {"precheck_release"}, str(stub.calls)[:160])
     finally:
         h.close()
         shutil.rmtree(store, ignore_errors=True)
