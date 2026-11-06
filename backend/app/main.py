@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import config
 from . import job_records
+from .engine.ipc import core_process
 from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers
 from .ws.telemetry import TelemetryHub
 
@@ -389,9 +390,17 @@ def _gateway_busy() -> bool:
     running job"). Read defensively: the filler must never be the reason a request fails."""
     try:
         state = globals().get("state")
-        return bool(getattr(state, "active_job_id", None))
+        return bool(getattr(state, "active_job_id", None)) or bool(getattr(state, "unloading", False))
     except Exception:
         return False
+
+
+def _admission_detail() -> str:
+    """The 409 text for a refused admission: the running job, or the unload that holds the gate (Z-649 (b), F4)."""
+    if state.active_job_id is None and state.unloading:
+        return "the engine is being released (Unload GPU); retry when it finishes"
+    return (f"a job is already running ({state.active_job_id}); "
+            "ZethusHardwareLock allows strictly one run at a time")
 
 
 def _filler_loop() -> None:
@@ -882,6 +891,9 @@ class GatewayState:
         self.hub = TelemetryHub()
         self.lock = ZethusHardwareLock()
         self.active_job_id: str | None = None
+        # Z-649 (b) / F4: held for the whole of an Unload GPU click (its stop, respawn and ack can run to ~47 s). Admissions
+        # refuse with 409 while it is set; it is a claim of the gate, not a job, so nothing that reads active_job_id sees it.
+        self.unloading: bool = False
         self.pending_enhancements: dict[str, asyncio.Future] = {}
         self.pending_probes: dict[str, asyncio.Future] = {}   # Z-412: probe_id -> the worker's live reading
         self.recycling = False                      # Z-412: a pre-job recycle is stopping and replacing the worker
@@ -1418,26 +1430,34 @@ async def system_health():
     }
 
 
+# The worker's manual_unload ack, as the 02:26 letter names it. The click's whole window is built on it (F4): ack 5 s + core exit
+# 10 s + handshake 30 s + settle 2 s, about 47 s, which the frontend's fetch must outlast.
+UNLOAD_ACK_TIMEOUT_S = 5.0
+
+
 @app.post("/api/v1/system/unload")
 async def manual_unload():
-    """Release any resident model pipeline and empty VRAM caches on demand (Z-164)."""
-    if not state.worker_alive():
-        return {"status": "no_worker", "unloaded": False, "message": "engine worker is not running"}
-    if state.active_job_id is not None:
+    """Release the whole engine on demand (Z-164, Z-649): the worker's pipeline and hybrid slot, then the native core, stopped
+    and respawned idle under the stack's lease. A running job, or another unload, is refused first (409), before anything is
+    released. While the click runs, admissions are refused (state.unloading, F4).
+
+    ``unloaded`` is True only for status "unloaded" (the worker acknowledged and the core is not running or was respawned).
+    An unacknowledged worker unload is "unload_pending" and a core left running is "partial"; both carry ``unloaded: null``."""
+    alive = state.worker_alive()
+    if alive and state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"Cannot unload GPU while job {state.active_job_id} is running")
-    fut = state.hub.prepare_unload_ack()
-    state.cmd_q.put({"cmd": "unload", "sent_at": time.perf_counter()})
-    ack = await state.hub.await_unload_ack(fut, timeout=5.0)
-    if ack is None:
-        return {"status": "unload_dispatched", "unloaded": True}
-    return {
-        "status": "unloaded",
-        "family": ack.get("family"),
-        "unload_s": ack.get("unload_s"),
-        "vram_before_mb": ack.get("vram_before_mb"),
-        "vram_after_mb": ack.get("vram_after_mb"),
-        "vram_after_os_mb": ack.get("vram_after_os_mb"),
-    }
+    if state.unloading:
+        raise HTTPException(status_code=409, detail="an unload is already running; retry when it finishes")
+    state.unloading = True                                 # no await between the checks and the claim: the claim is atomic
+    try:
+        async def worker_unload():
+            fut = state.hub.prepare_unload_ack()
+            state.cmd_q.put({"cmd": "unload", "sent_at": time.perf_counter()})
+            return await state.hub.await_unload_ack(fut, timeout=UNLOAD_ACK_TIMEOUT_S)
+
+        return await core_process.release_engine(worker_unload, worker_alive=alive)
+    finally:
+        state.unloading = False
 
 
 
@@ -1735,9 +1755,8 @@ async def generate(req: GenerateRequest):
             raise HTTPException(status_code=422, detail=f"loras: {exc}") from None
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail=state.unavailable_detail())
-    if state.active_job_id is not None:
-        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
-                                                    "ZethusHardwareLock allows strictly one run at a time")
+    if state.active_job_id is not None or state.unloading:
+        raise HTTPException(status_code=409, detail=_admission_detail())
     job_id = config.JOB_ID_PREFIX + f"{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
     state.active_job_id = job_id            # Z-412: claimed before the pre-job recycle, whose waits run to 30 s
     try:
@@ -1778,9 +1797,8 @@ ENHANCE_CEILING_S = 900.0
 async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail=state.unavailable_detail())
-    if state.active_job_id is not None:
-        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
-                                                    "ZethusHardwareLock allows strictly one run at a time")
+    if state.active_job_id is not None or state.unloading:
+        raise HTTPException(status_code=409, detail=_admission_detail())
     job_id = config.JOB_ID_PREFIX + f"enh_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:4]
     state.active_job_id = job_id
     loop = asyncio.get_running_loop()
@@ -1887,9 +1905,8 @@ async def upscale(req: UpscaleRequest):
     input_path, image_path = plan_upscale(req, state.hub.job_status.get(req.job_id) if req.job_id else None)
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail=state.unavailable_detail())
-    if state.active_job_id is not None:
-        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
-                                                    "ZethusHardwareLock allows strictly one run at a time")
+    if state.active_job_id is not None or state.unloading:
+        raise HTTPException(status_code=409, detail=_admission_detail())
     job_id = config.JOB_ID_PREFIX + f"up_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
     state.active_job_id = job_id
     state.cmd_q.put({"cmd": "upscale", "kind": "upscale", "sent_at": time.perf_counter(), "job_id": job_id,
