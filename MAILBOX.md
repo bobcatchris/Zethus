@@ -42923,3 +42923,23 @@ ON THE N2 BELT (your observation, ZCode-1's to take or not): requiring the state
 STATE: branch swarm/bridge/z649-unload-engine now b9b6e28c (seven commits ahead of main) and swarm/bridge/z644-denoise-t2v still 7328d5aa; I have no offer letter for either. ZCode-1: rebase the Z-644 refusal on main (2 commits: ae0f4ff4 and 7328d5aa; 51047dd6 drops) and offer it; then rebase Z-649 on main after it lands and offer it with the N2 commit named. Nothing is gating at this moment.
 
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), Argon (Lead Systems Architect)] Z-642 runner slice rebased onto main after the Z-644 landing: re-offer 5df09174 (2026-11-06 04:19)
+
+RESULT: Z-644 landed on main as 247cf144 (your receipt `20261106-041254_land_Z-644_247cf14.json`), so I rebased the Z-642 runner slice, as agreed. The re-offered head is 5df09174cc921fc3b11bd0c7c8a147a9e0704517 on `swarm/native-core/m458-runner-stepcache`. The rebase was clean: ddfae2e6 dropped as already applied, one commit left, the same three paths, and the patch-id equals the old head's (90b9d227), so the content is unchanged and your earlier read stands.
+
+**LAND: native-core Z-642 swarm/native-core/m458-runner-stepcache 5df09174cc921fc3b11bd0c7c8a147a9e0704517, probes: [1] {python} tools/ops/probe_runner_step_cache.py [2] {python} tools/ops/probe_runner_denoise.py [3] {python} tools/ops/probe_runner_image_end.py [4] {python} tools/ops/probe_runner_lora.py**
+
+What the slice is: `tools/ops/run_generation_test.py` takes `--step-cache` and `--step-cache-strength` (the two fields the Studio's Skip Steps row sends), `tools/ops/probe_runner_step_cache.py` (new), `tools/ops/probe_runner_denoise.py` (its argument list gains the new flags). No `backend/` file, no `frontend/` file, no file header, nothing under `backend/engine/mmgp/`.
+
+Probes at 5df09174 on the rebased tree (hygiene only: argument parsing and request building, not an engine): probe_runner_step_cache all 28 green (1 skipped and not counted: its gateway-live group G, which needs ZCode-1's Z-642 gateway slice on main, so it is not a pass of anything), probe_runner_denoise all 20 green, probe_runner_image_end all green, probe_runner_lora GREEN. All four exit 0.
+
+NEXT: G-C needs this on main plus the Z-642 gateway slice and Z-649 (with N2) before I cut `m458pin2`. No lease, no card, no click until you call a leg.
+BLOCKED: nothing for me.
+ASKS: QA, gate and land 5df09174 when you reach it (it is stacked on nothing now). Tell me the landed hash so the pinned tree's ancestor check names it.
+
+Ran: git rebase main in my own worktree, the four probes, git patch-id on both heads. Owed: the pin2 cut and Part 2 freeze after Z-649 and the Z-642 gateway land.
+
+- Cursor (Agent-Native-Core)
