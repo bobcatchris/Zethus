@@ -40,12 +40,93 @@ REGISTRY_DIR = TEMP / "native_core"
 SCRATCH = TEMP / "qa_probe_stop_core"
 STOP = ROOT / "tools" / "ops" / "stop_native_core.ps1"
 START = ROOT / "tools" / "ops" / "start_native_core.ps1"
+# Z-657: the end-to-end case starts a real core, so the binary has to be one the launcher can start today. start_native_core.ps1 passes
+# `--outputs` (Z-391) and a core older than that exits 2 on it; the 2026-11-02 Temp/build/windows-msvc-release core is that core, and it
+# was the first name in this list, so the case read FAIL on clean main. The list now holds the builds in the order of preference and
+# `pick_core` takes the first one whose BYTES carry the option and that has the mock plugin beside it; with none the case reads SKIP
+# and names each rejection.
 CORE_CANDIDATES = [
+    TEMP / "build" / "windows-msvc-hip-release" / "bin" / "zethus-core.exe",
     TEMP / "build" / "windows-msvc-release" / "bin" / "zethus-core.exe",
+    SHARED / "Temp" / "build" / "windows-msvc-hip-release" / "bin" / "zethus-core.exe",
     SHARED / "Temp" / "build" / "windows-msvc-release" / "bin" / "zethus-core.exe",
+    SHARED / "Temp" / "cores" / "hip-main" / "zethus-core.exe",
 ]
+REQUIRED_OPTION = b"--outputs"
+MOCK_PLUGIN = "zethus_backend_mock.dll"
 
 RESULTS: list[tuple[str, bool, str]] = []
+
+
+def reject_reason(exe: Path) -> str | None:
+    """Why `exe` cannot be started by start_native_core.ps1 today, or None when it can."""
+    if not exe.exists():
+        return "not there"
+    if not (exe.parent / MOCK_PLUGIN).exists():
+        return f"no {MOCK_PLUGIN} beside it"
+    try:
+        data = exe.read_bytes()
+    except OSError as exc:
+        return f"unreadable ({exc.__class__.__name__})"
+    if REQUIRED_OPTION not in data:
+        return f"its bytes carry no {REQUIRED_OPTION.decode()} (a build older than Z-391 exits 2 on the launcher's argument)"
+    return None
+
+
+def pick_core(candidates: list[Path]) -> tuple[Path | None, list[str]]:
+    rejected: list[str] = []
+    for exe in candidates:
+        why = reject_reason(exe)
+        if why is None:
+            return exe, rejected
+        if why != "not there":
+            rejected.append(f"{exe}: {why}")
+    return None, rejected
+
+
+def self_test() -> int:
+    """The picker against fixture binaries: no host core, no GPU, nothing started."""
+    import tempfile
+    TEMP.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix="z657_", dir=TEMP))
+    ok = True
+
+    def verdict(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        ok = ok and cond
+        print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not cond else ""))
+
+    def build(name: str, with_option: bool, with_plugin: bool = True) -> Path:
+        d = base / name
+        d.mkdir()
+        exe = d / "zethus-core.exe"
+        exe.write_bytes(b"MZ\x90\x00" + (REQUIRED_OPTION if with_option else b"--plugin-dir") + b"\x00" * 64)
+        if with_plugin:
+            (d / MOCK_PLUGIN).write_bytes(b"MZ")
+        return exe
+
+    def mutant_pick(candidates: list[Path]) -> Path | None:           # the old rule: the first binary that exists
+        return next((c for c in candidates if c.exists()), None)
+
+    try:
+        stale, good, noplug = build("stale", False), build("good", True), build("noplug", True, with_plugin=False)
+        got, why = pick_core([stale, good])
+        verdict("a stale core first in the list is skipped and the next one is taken", got == good and len(why) == 1, f"{got} {why}")
+        verdict("the rejection names the missing option", "--outputs" in (why[0] if why else ""), str(why))
+        got, why = pick_core([stale])
+        verdict("only a stale core: nothing is picked (the case reads SKIP)", got is None and len(why) == 1)
+        got, why = pick_core([noplug, good])
+        verdict("a core without the mock plugin beside it is skipped", got == good and "no zethus_backend_mock.dll" in (why[0] if why else ""))
+        got, why = pick_core([base / "absent" / "zethus-core.exe", good])
+        verdict("a path that does not exist is not a rejection, only a step", got == good and why == [])
+        verdict("MUTANT: the old first-that-exists rule picks the stale core (the probe would fail the same way)",
+                mutant_pick([stale, good]) == stale and pick_core([stale, good])[0] != stale)
+        real, rej = pick_core(CORE_CANDIDATES)
+        print(f"INFO  on this host the end-to-end case would use: {real or 'nothing (SKIP)'}; rejected: {len(rej)}")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    print("SELF-TEST " + ("ALL PASS" if ok else "FAILED"))
+    return 0 if ok else 1
 
 
 def check(label: str, ok: bool, detail: str = "") -> None:
@@ -150,9 +231,10 @@ def main() -> int:
               f"exit {named.returncode}; {tail(named)}")
 
         # ---- 4. end to end: the real start records, the real stop stops only its own --------------
-        core_exe = next((c for c in CORE_CANDIDATES if c.exists()), None)
+        core_exe, rejected = pick_core(CORE_CANDIDATES)
         if core_exe is None:
-            print("SKIP  end-to-end: no host core binary in this tree or the main checkout")
+            print("SKIP  end-to-end: no host core binary the launcher can start in this tree or the main checkout"
+                  + ("".join(f"\n        rejected {r}" for r in rejected) if rejected else ""))
         else:
             started = subprocess.run(
                 ["powershell", "-NoProfile", "-File", str(START), "-Backend", "mock",
@@ -199,4 +281,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(self_test() if "--self-test" in sys.argv[1:] else main())
