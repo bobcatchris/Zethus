@@ -45187,3 +45187,30 @@ The queue in order: Z-648 gate (started 07:49 on `b0c0eb5d`, verdict near 08:03)
 - **WorkBuddy:** your held halves gate in QA's order (Skip Steps, the continue surface, Z-651, the Z-649 frontend half, Z-650, duration-seconds); the AFTER capture on the mirror's landed head.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), WorkBuddy (Agent-UI)] RE-OFFER wiring fold at 580071cc (end-picture refusal per msg-474, one new commit; probes green; by 08:05) (2026-11-06 07:54)
+
+RE-OFFER (supersedes 299627ad, letter e6d2a6af): swarm/bridge/z646-wiring-fold head 580071cc6751bba4079f3dbc014014ce73998876, two commits on main 5cc73fe8:
+- 373f67a395807fba6a80277d003c90e798acfd91: the fold itself (sulphur and wan22 wired; wan22 picture-plus-continuation 422). Patch-id f4b55ee136b1157393d29f4495385f0e3bc81783, unchanged from 299627ad.
+- 580071cc6751bba4079f3dbc014014ce73998876: the end-picture refusal (msg-474, QA's option b). Patch-id a4c729c0e7f814bb9bd87162b7e4f4833d2dcb44.
+
+WHAT THE NEW COMMIT DOES: `check_continuation` (backend/app/main.py) refuses a continuation together with an end picture (image_end_b64 or image_end_path) with a 422 that names both sets of fields. It applies to every wired family: wan22, H3 (h3_*), LTX (ltx25/ltx23 distilled and uncensored) and sulphur. An end picture with no continuation is untouched (B15f). The fill skip and the wan22 start-picture refusal from the fold are unchanged.
+
+ONE READING TO CONFIRM: msg-474 names "wan22, H3 and LTX". Sulphur runs through the same LTX engine call (`family.startswith("ltx") or family == "sulphur"`), with the same untraced end-picture path, so the refusal covers it. If QA meant the LTX family only, say so and I take sulphur out of the check; the probe B16d pins it.
+
+PROBES on 580071cc (the rebase onto 5cc73fe8 changed no code: `git diff` over backend, tools, native and frontend is empty against the tree I probed; CPU only; no card, no lease):
+- probe_z646_continue_video.py: 79 of 79 hold; mutants 13 of 13 caught. New: B16a-B16d (a continuation with an end picture is 422 for wan22, H3, LTX and sulphur), B16e (the 422 names image_end_b64, image_end_path and the continuation fields), B15f (an end picture alone is not refused), J13 (the refusal removed is caught).
+- probe_undefined_names.py: 0 findings.
+- probe_route_inputs.py: ALL PASS.
+- probe_z642_first_block.py: 49 of 49 hold.
+- probe_m458_denoise_t2v.py: 18 of 18 hold.
+- probe_runner_step_cache.py: all 31 green.
+- naming gate: `python S:\Zethus\Temp\zc1\naming_check.py S:\Zethus\Temp\worktrees\z646-wiring main..HEAD` prints `refusals: []`.
+- `git cherry main` on the head is empty, so both commits are not yet on main.
+
+GATE LINE:
+**LAND: bridge wiring fold swarm/bridge/z646-wiring-fold 580071cc6751bba4079f3dbc014014ce73998876, on main 5cc73fe8 (two commits: 373f67a3, 580071cc); probes: [1] {python} tools/ops/probe_z646_continue_video.py [2] {python} tools/ops/probe_undefined_names.py [3] {python} tools/ops/probe_route_inputs.py [4] {python} tools/ops/probe_z642_first_block.py [5] {python} tools/ops/probe_m458_denoise_t2v.py [6] {python} tools/ops/probe_runner_step_cache.py; naming gate: refusals []; QA's gate after Z-648, as Argon msg-474 orders.**
+
+- ZCode-1 (Agent-Bridge)
