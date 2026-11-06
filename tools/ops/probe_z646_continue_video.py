@@ -212,6 +212,13 @@ def b_checks(check, gw) -> list[tuple[str, bool, str]]:
             ("B13 Continue Last answers ('last', the newest video; the .txt is ignored)", req(continue_last_video=True), H3,
              ("last", clip)),
             ("B14 no source and no truncation: no continuation", req(), H3, (None, None)),
+            # B15: the new 422s never touch a request that carries no continuation field, on any family the Studio sends
+            ("B15a no continuation field on wan22: no refusal", req(), WAN, (None, None)),
+            ("B15b no continuation field on LTX: no refusal", req(), LTX, (None, None)),
+            ("B15c no continuation field on an image family: no refusal", req(), IMG, (None, None)),
+            ("B15d explicit empty continuation fields on LTX: no refusal",
+             req(continue_video_b64="", continue_video_path="", continue_last_video=False, continue_truncate=0), LTX, (None, None)),
+            ("B15e an explicit truncate of 0 with no source on H3: no refusal", req(continue_truncate=0), H3, (None, None)),
         ]
         for label, r, entry, want in valid:
             got = run(r, entry)

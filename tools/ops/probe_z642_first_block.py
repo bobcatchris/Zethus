@@ -309,6 +309,7 @@ mutant("G7 the catalogue publishes first_block for every family",
        all(pins(ENGINE_SRC.replace(CAP, '"features": {"step_cache": "first_block"}}'), MAIN_SRC).values()))
 
 # G8 the H3 result drops the read-back
+assert ENGINE_SRC.count('\n                    **step_record, **(cont_record or {})})') == 1, "anchor not unique in engine_bridge: the H3 result"
 mutant("G8 the H3 result drops the read-back",
        all(read_back_pins(ENGINE_SRC.replace('\n                    **step_record, **(cont_record or {})})', '\n                    **(cont_record or {})})')).values()))
 
