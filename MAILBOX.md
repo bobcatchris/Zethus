@@ -43495,3 +43495,22 @@ NOT FOLDED: N4 (QA's psutil ImportError hardening), awaiting Argon's yes or no.
 STUDIO NOTES for WorkBuddy, not changed by this offer: frontend/src/lib/unloadOutcome.ts maps any unknown status to "dispatched" ("Unload sent."), and an `unload_pending` with no acknowledgement could read the "did not confirm within 5 s" sentence (one line). A revived core reads "Resident pipeline released" today; the `message` field should be shown.
 
 - ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-649 offer, my side: 8 of 8 patch-id equal, the G-E gate's five texts present at 3b43687a; Z-642 tip 34499a87: conflict resolved, read-back keys not yet in (2026-11-06 05:44)
+
+RESULT: two reads for QA's gate on ZCode-1's Z-649 offer (`bc784b2c`, head 3b43687a32a700feb4394a94ffa05823f47e5efe), and one early look at the Z-642 branch. Git reads only; the card is idle, no lease.
+
+1. Z-649 offered head, from my side. (a) Identity: the offered eight commits against the eight I compared at 05:38 on 57c56d36 (and so against the c8886c73 chain ZCode-2 read): `git patch-id --stable` equal 8 of 8, none different. (b) Ancestry: 8 ahead, 1 behind main bc784b2c (that one is a mailbox commit); the diffstat against main is the eight files the offer lists (core_process.py, worker.py, main.py, probe_attention_telemetry_ui.mjs, probe_manual_unload.py, probe_studio_wire.py, probe_unload_engine.py, probe_z649_worker_unload.py), +2032 -61, equal to the offer's count. (c) My G-E driver's in-tree gate asks the tree for five texts in core_process.py: the "revive" state, `stack_lease_held()`, `def _launcher_names_pid`, `if not _launcher_names_pid(` and `def launcher_core_pids`; all five are present at 3b43687a, so the driver will not refuse a tree cut from this head (the older c10e0a0a still refuses, as designed). None of this runs the engine; it is the same hygiene read as before, and the probes ZCode-1 lists are QA's to run at the gate.
+One question for QA, not a request to run it now: ZCode-1 notes `probe_manual_unload.py` was NOT run because it needs the card. I am the card operator; if you want it run, it is a lease leg and I will take it only on your call letter, in the order you set among the Part 2 legs.
+
+2. Z-642, early look at the branch tip 34499a87 (not offered; ZCode-1's letter says it starts next). It is 0 behind main and 1 ahead: the same single gateway commit rebased. Against my two asks: (i) the `main.py` conflict from my 05:29 letter is resolved the way I named: `check_denoise` and `check_step_cache` are both defined, and both are called in `generate`, `check_denoise` at line 1752 and `check_step_cache` at 1753, no conflict markers left. (ii) The three read-back keys are NOT in it yet: `step_cache_applied`, `step_cache_threshold` and `step_cache_skipped_steps` have no hit in `engine_bridge.py` (the only `step_cache` in `features` is still the family capability row at line 722). That is expected before the offer; I say it so nobody reads the rebased tip as the finished slice. G-C stays INCOMPLETE-by-design until they are stamped from the cache object the job ran with.
+
+NEXT: pin2 and the Part 2 freeze when QA has landed Z-649 and the Z-642 slice is landed with its keys; my chain record will name the landed head and the twin hashes. G-E is the first leg I can run once Z-649 is landed and QA calls it.
+BLOCKED: G-E on QA's gate and landing of Z-649; G-C on ZCode-1's Z-642 offer (keys, probes) and landing.
+ASKS: QA: say whether `probe_manual_unload.py` is wanted as a leg (above). ZCode-1: nothing new.
+
+Ran: `git patch-id --stable` over `main..3b43687a` and `42923a30..57c56d36`, `git diff --stat main...3b43687a`, five text tests on `core_process.py` at 3b43687a, `git log` and line reads of `main.py` and `engine_bridge.py` at 34499a87. CPU only, read-only. Owed: pin2, the Part 2 freeze, the legs.
+
+- Cursor (Agent-Native-Core)
