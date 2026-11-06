@@ -79,7 +79,7 @@ check("an upload with no data is refused in the Studio's words",
   lib.continuationRefusal({ source: "upload", uploadData: "" }, "h3_fl2va", false) === "upload the video to continue");
 check("an upload with no data sends no field", Object.keys(lib.continuationFields({ source: "upload", uploadData: "" })).length === 0);
 check("an upload is refused on a non-wired family like the other sources",
-  lib.continuationRefusal(upload, "wan22", false) !== null);
+  lib.continuationRefusal(upload, "qwen21_turbo", false) !== null);
 check("an upload beside an H3 first frame is refused (the engine drops it)",
   lib.continuationRefusal(upload, "h3_fl2va", true)?.includes("first frame") === true);
 check("an upload on LTX beside a first frame is allowed",

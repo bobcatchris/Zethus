@@ -3,11 +3,11 @@
 //
 // The gateway's rules are `check_continuation` in backend/app/main.py (Z-646, landed at 0b058950): one source at a time; a video family on the wired set; H3 takes a continuation only without a start image,
 // because its engine drops the continuation when a first frame is set; truncate needs a source; a path must name a
-// file under the outputs folder. The wired set below mirrors `CONTINUE_WIRED_FAMILIES` (`("h3_", "ltx")`). If the owner's
-// ruling widens it (Argon msg-470: wan22 and sulphur on engine evidence), this list moves with the backend constant.
+// file under the outputs folder. The wired set below mirrors `CONTINUE_WIRED_FAMILIES` (`("h3_", "ltx", "sulphur", "wan22")`,
+// main.py:1738, the fold's widening). The list moves with the backend constant; probe_continuation_studio pins the equality.
 
 /** The family-name prefixes that have a continuation leg (mirrors CONTINUE_WIRED_FAMILIES in the gateway). */
-export const CONTINUE_WIRED_PREFIXES: readonly string[] = ["h3_", "ltx"];
+export const CONTINUE_WIRED_PREFIXES: readonly string[] = ["h3_", "ltx", "sulphur", "wan22"];
 
 /**
  * What the Animate deck asks for: none, an uploaded video (base64 or data URL), a chosen video path under the outputs
@@ -58,7 +58,7 @@ export function continuationRefusal(
     return "pick the video to continue";
   }
   if (!continueWired(family)) {
-    return "this family has no continuation leg yet; Continue Video runs on the H3 and LTX families";
+    return "this family has no continuation leg yet; Continue Video runs on the H3, LTX, sulphur and wan22 families";
   }
   if ((family ?? "").startsWith("h3_") && hasStartImage) {
     return "the H3 engine drops the continuation when a first frame is set: clear the first frame to continue a video";

@@ -49,7 +49,15 @@ const show = (v) => JSON.stringify(v);
 
 console.log("\n# the wired set (mirrors the gateway's CONTINUE_WIRED_FAMILIES)");
 check("H3 and LTX families are wired", lib.continueWired("h3_fasth3_omni") && lib.continueWired("h3_fl2va") && lib.continueWired("ltx25_distilled") && lib.continueWired("ltx25_uncensored"));
-check("wan22 and sulphur are NOT wired yet (Argon msg-470: the list moves only with the backend constant)", !lib.continueWired("wan22") && !lib.continueWired("sulphur"));
+// ZCode-2's second read (12:22): the gateway's fold widened the set to sulphur and wan22 (backend/app/main.py:1738).
+// The Studio's prefixes must equal that tuple, read from the gateway itself, not from a memory of an old ruling.
+const gatewayWired = (() => {
+  const m = readSrc(path.join(root, "backend", "app", "main.py")).match(/^CONTINUE_WIRED_FAMILIES = \(([^)]*)\)/m);
+  return m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : null;
+})();
+check("the Studio's wired prefixes equal the gateway's CONTINUE_WIRED_FAMILIES (main.py), in order",
+  gatewayWired !== null && show(lib.CONTINUE_WIRED_PREFIXES) === show(gatewayWired), `studio ${show(lib.CONTINUE_WIRED_PREFIXES)} gateway ${show(gatewayWired)}`);
+check("sulphur and wan22 are wired (the fold's widening, landed)", lib.continueWired("sulphur") && lib.continueWired("wan22") && lib.continueWired("sulphur_firstlast"));
 check("an image family and no family are not wired", !lib.continueWired("qwen21_turbo") && !lib.continueWired(null) && !lib.continueWired(undefined));
 
 console.log("\n# refusals (the gateway's own rules)");
@@ -58,7 +66,7 @@ check("a truncate with no source is refused, in the gateway's words",
   lib.continuationRefusal({ source: "none", truncate: -5 }, "h3_fl2va", false) === "continue_truncate needs a continuation source");
 check("a path with no path is refused", lib.continuationRefusal({ source: "path", videoPath: "  " }, "h3_fl2va", false) === "pick the video to continue");
 check("a non-wired family is refused with the wired families named",
-  /H3 and LTX/.test(lib.continuationRefusal({ source: "last" }, "wan22", false) ?? ""));
+  /H3, LTX, sulphur and wan22/.test(lib.continuationRefusal({ source: "last" }, "qwen21_turbo", false) ?? ""));
 check("H3 with a start image is refused (its engine drops the continuation)",
   /drops the continuation/.test(lib.continuationRefusal({ source: "last" }, "h3_fasth3_omni", true) ?? ""));
 check("H3 without a start image is allowed", lib.continuationRefusal({ source: "last" }, "h3_fasth3_omni", false) === null);
