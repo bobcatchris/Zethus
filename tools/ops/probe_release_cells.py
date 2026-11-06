@@ -9,7 +9,7 @@ A cell promoted after that matrix was written is a row of `ADDED_CLAIMS`: the ce
 and the route's limits, written here so the promotion is a decision a reader sees and not a JSON
 edit. The probe refuses an added claim whose qualification file names no receipt. The added
 claims so far are `ltx25_distilled` and `h3_fasth3_omni` on `linux+sm120+single` (the NVIDIA TP1 lane,
-RTX 5070 Ti, CUDA) and `ltx25_distilled` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each
+RTX 5070 Ti, CUDA) and `ltx25_distilled` and `h3_fasth3_omni` on `linux+gfx1201` (the AMD TP1 lane, Radeon RX 9070 XT, HIP); each
 is e2e_verified and nothing more, and the release owner ratifies the rows (the
 wording of the matrix is his; the entries are this file's). To withdraw one: delete its entry here and
 the route entry and claim file it names, or set the claim file's state to build_verified.
@@ -100,6 +100,11 @@ ADDED_CLAIMS: dict[str, dict[str, str]] = {
                            "this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge and live by the gateway's own guard), ROCm "
                            "7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipts 20261105-190355_amdtp1_linux_cell_check_pass.json, (on the committed tables) 20261105-192124_amdtp1_linux_cell_check_pass.json and (the gateway's guard live) "
                            "20261105-194942_amdtp1_linux_cell_check_pass.json",
+        "h3_fasth3_omni": "int8_convrot transformer, VSA sparse attention (hip.vsa; the family ships no Veda predictor), hybrid (text encoder and both VAEs in the worker), e2e_verified only: "
+                          "the one qualified clip, 175 frames (7.3 s) at 832x480 = 20,874 video and audio tokens (a longer or larger clip runs on the worker), latents inside the "
+                          "ratified VSA envelope against the legacy worker's own run on this card (video cosine 0.7663, audio 0.9943, std deviation 0.77% and 0.99%), no "
+                          "memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure, judged 0.0 by the session's judge "
+                          "and live by the gateway's own guard), ROCm 7.2.4 only; AMD TP1 lane, Radeon RX 9070 XT, receipt 20261106-164221_amdtp1_linux_h3_check_pass.json",
     },
 }
 

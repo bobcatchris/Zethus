@@ -108,6 +108,21 @@
       "ceiling_reason": "the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_sm120.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,244 MB core peak under the 13,458 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure (the core's peak grows with the token count: 22 frames, 2,814 tokens, peaked at 3.1 GB, and a smaller card has a smaller cap)",
       "memory_model": {"tokens": "h3_tokens", "margin": 1.08, "core_peak_mb": [[2814, 3411.9], [4820, 4451.9], [6826, 5499.9], [8834, 6413.9], [10840, 7325.9], [12846, 8245.9], [14854, 9103.9], [16860, 9873.9], [18866, 10635.9], [20874, 11399.9]], "measured": "what the core's own peak counters read on the RTX 5070 Ti (16,303 MiB, driver 595.99.02, CUDA 13.2.86), one hybrid job per point at 832x480, 8 steps, memory profile 4, 2026-11-03 (bench curve1, frames 22 to 175 in steps of 17): the board's total minus free dedicated memory at its peak, so it includes what the desktop held (about 1.1 GB), which makes the rule conservative by that much against a cap that already leaves the desktop 2 GB. The curve is the 16 GB board's: another card's rule is built by construction, not hardware-qualified; the margin covers the card-to-card differences this one run cannot show"},
       "reason": "FastH3 Omni 8-step on the RTX 5070 Ti (linux+sm120+single, CUDA 13.2.86, driver 595.99.02): hybrid gateway session on a clean tree, linux_h3_check 99 checks and 0 failed on the frozen 175 frame workload at 832x480; c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job on this card (video cosine 0.7695, audio cosine 0.9950, std deviation 0.65%), cancel at denoise step 3 in 50.4 ms against the 250 ms bound, core peak 11,244 MB under the 13,458 MB cap (receipt 20261104-043128_nvtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_cuda.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter), no performance gate, one clip qualified"
+    },
+    {
+      "family": "h3_fasth3_omni",
+      "capability_cell": "linux+gfx1201",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "accepts": {"kind": "h3_staged"},
+      "qualification": "e2e_verified",
+      "max_h3_tokens": 20874,
+      "ceiling_reason": "the one clip the cell's gateway session qualifies (baseline h3_fasth3_omni_gfx1201.json): 175 frames (7.3 s) at 832x480 is 20,874 video and audio tokens (52 latent frames x 15 x 26 patched cells + 2 x 297 audio latents; the core's packed_tokens, 20,904, is that plus the prompt's 30), judged PASS with an 11,756 MB core peak under the 13,858 MB cap. Nothing above it is claimed, so a longer or larger clip runs on the Python worker until a baseline leg qualifies it; this is an unqualified range, not a measured failure. No smaller clip has run on this card's core yet and the entry carries no memory_model for the cell, so this ceiling is the only gate it applies",
+      "reason": "FastH3 Omni 8-step on the Radeon RX 9070 XT (linux+gfx1201, ROCm 7.2.4, HIP core): hybrid gateway session on a clean tree, linux_h3_check 113 checks and 0 failed on the frozen 175 frame workload at 832x480; c1 and c3 byte-identical, the output latents inside the ratified VSA envelope against the legacy worker's own run of the job on this card (video cosine 0.7663, audio cosine 0.9943, std deviation 0.77% and 0.99%), cancel at denoise step 3 in 35.3 ms against the 250 ms bound, core peak 11,756 MB under the 13,858 MB cap, evicted VRAM 0.0 (receipt 20261106-164221_amdtp1_linux_h3_check_pass.json; claim native/qualification/h3_fasth3_omni_hip_linux_gfx1201.json). e2e_verified only: no memory_verified (Linux has no shared-GPU-memory counter; this cell's spill rule is amdgpu's evicted-VRAM figure and the rung is the owner's to ratify), no performance gate, one clip qualified"
     }
   ],
   "diagnostic_routes": [
