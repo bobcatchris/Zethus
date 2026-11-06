@@ -588,7 +588,7 @@ def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict, pytho
                     creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     if gate is not None:
         held = gate["module"].run_held(argv, temp=gate["temp"], poll=gate["poll"], max_wait=gate["max_wait"], timeout_s=timeout_s,
-                                       log=gate.get("log"), **popen_kw)
+                                       log=gate.get("log"), hold_for_core=gate.get("hold_for_core", False), **popen_kw)
         out = held["stdout"]
         result.update(exit=held["exit"], timed_out=held["timed_out"], seconds=held["seconds"], wall_s=held["wall_s"],
                       pauses=held["pauses"], paused_s=held["paused_s"])
@@ -725,7 +725,7 @@ def land(args: argparse.Namespace) -> int:
                                    "for it (Z-228); install psutil for this interpreter, or pass --no-yield to run the checks unguarded "
                                    "(the receipt says so)", 2, write=False)
         queue_temp = Path(args.yield_temp) if args.yield_temp else gy.shared_temp(repo)
-        gate = {"module": gy, "temp": queue_temp, "poll": args.yield_poll, "max_wait": args.yield_max_wait,
+        gate = {"module": gy, "temp": queue_temp, "poll": args.yield_poll, "max_wait": args.yield_max_wait, "hold_for_core": True,
                 "log": lambda msg: print(f"[yield] {datetime.now().strftime('%H:%M:%S')} {msg}", flush=True)}
         receipt["yield"] = {"enabled": True, "temp": str(queue_temp), "poll_s": args.yield_poll, "max_wait_s": args.yield_max_wait,
                             "pauses": 0, "paused_s": 0.0}

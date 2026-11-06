@@ -120,8 +120,43 @@ def lease_is_live(lease: dict, lock: Path, is_own) -> bool:
     return True if age is None else age <= ttl_s
 
 
-def busy_reason(temp: Path, is_own=lambda pid: False) -> str | None:
-    """Why the machine belongs to the GPU queue right now, or None."""
+CORE_PROCESS_PREFIX = "zethus-core"   # the native core's image name (zethus-core.exe on Windows)
+
+
+def live_cores(is_own=lambda pid: False) -> list[int]:
+    """Pids of running native cores that are not the guarded command's own (Z-658).
+
+    A card leg's stack holds its lease in its own run tree and starts its core outside the shared `Temp/`, so neither the lease
+    nor the queue shows it. The process image name does: `zethus-core*`. A core the guarded command started itself (a probe that
+    spawns one) is the command's own and is not a reason to hold it."""
+    found: list[int] = []
+    if psutil is None:
+        return found
+    for proc in psutil.process_iter(["name"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if name.startswith(CORE_PROCESS_PREFIX) and not is_own(proc.pid):
+                found.append(proc.pid)
+        except psutil.Error:
+            continue
+    return sorted(found)
+
+
+def busy_reason(temp: Path, is_own=lambda pid: False, hold_for_core: bool = False) -> str | None:
+    """Why the machine belongs to the GPU queue right now, or None.
+
+    `hold_for_core` (Z-658, off by default: the card runners and `ci_check.py` start cores of their own) adds a third reason: a
+    native core that is not the command's own is running, so a check that reads the card's state would be judged beside it."""
+    reason = _queue_reason(temp, is_own)
+    if reason is None and hold_for_core:
+        cores = live_cores(is_own)
+        if cores:
+            extra = f" and {len(cores) - 1} more" if len(cores) > 1 else ""
+            return f"zethus-core running (pid {cores[0]}{extra})"
+    return reason
+
+
+def _queue_reason(temp: Path, is_own) -> str | None:
     lock = temp / "gpu.lock"
     lease = read_lease(lock)
     if lease is not None and lease_is_live(lease, lock, is_own):
@@ -162,11 +197,13 @@ class Yielder:
         summary = y.finish()                                        # always leaves the tree running
     """
 
-    def __init__(self, temp: Path, *, poll: float = DEFAULT_POLL_S, max_wait: float | None = DEFAULT_MAX_WAIT_S, log=None):
+    def __init__(self, temp: Path, *, poll: float = DEFAULT_POLL_S, max_wait: float | None = DEFAULT_MAX_WAIT_S, log=None,
+                 hold_for_core: bool = False):
         self.temp = Path(temp)
         self.poll = max(0.05, float(poll))
         self.max_wait = max_wait
         self.log = log or (lambda msg: None)
+        self.hold_for_core = bool(hold_for_core)           # Z-658: a live native core is a reason to hold, like a lease
         self.proc: subprocess.Popen | None = None
         self._mutex = threading.RLock()
         self._held: dict[tuple, object] = {}     # processes this object has suspended (or created suspended), by (pid, create time)
@@ -215,12 +252,12 @@ class Yielder:
                     pass
                 self._paused_at, self._counted = time.monotonic(), False
         else:
-            while busy_reason(self.temp) is not None:      # no portable start-held on POSIX: wait for a free queue, then start
+            while busy_reason(self.temp, hold_for_core=self.hold_for_core) is not None:      # no portable start-held on POSIX: wait for a free queue, then start
                 with self._mutex:
                     if self._paused_at is None:
                         self._paused_at, self._counted = time.monotonic(), True
                         self._pauses += 1
-                        self._reasons.append(busy_reason(self.temp) or "busy")
+                        self._reasons.append(busy_reason(self.temp, hold_for_core=self.hold_for_core) or "busy")
                 time.sleep(self.poll)
             with self._mutex:
                 if self._paused_at is not None:
@@ -256,7 +293,7 @@ class Yielder:
 
     def _tick(self) -> None:
         with self._mutex:
-            reason = busy_reason(self.temp, self._is_own)
+            reason = busy_reason(self.temp, self._is_own, self.hold_for_core)
             if reason and self._paused_at is None:
                 self._begin(reason)
             elif reason and not self._counted:             # the hold at launch met a busy queue: it is a pause from the launch on
@@ -355,7 +392,7 @@ class Yielder:
 
 # ------------------------------------------------------------------------------------------------- the library call
 def run_held(argv, *, temp: Path, poll: float = DEFAULT_POLL_S, max_wait: float | None = DEFAULT_MAX_WAIT_S,
-             timeout_s: float | None = None, log=None, **popen_kw) -> dict:
+             timeout_s: float | None = None, log=None, hold_for_core: bool = False, **popen_kw) -> dict:
     """One command, held back while the GPU queue is busy, with its timeout counted in the seconds it was allowed to run.
 
     `land.py` runs every check through this and `run_probes.py` every probe. `argv` and `popen_kw` are `subprocess.Popen`'s (the
@@ -375,7 +412,7 @@ def run_held(argv, *, temp: Path, poll: float = DEFAULT_POLL_S, max_wait: float 
     Whatever ends the call (an answer, an exception, a Ctrl-C) leaves no suspended process behind."""
     result: dict = {"started": False, "error": None, "exit": None, "timed_out": False, "expired": False, "stdout": None,
                     "stderr": None, "seconds": 0.0, "wall_s": 0.0, "paused_s": 0.0, "pauses": 0, "reasons": []}
-    guard = Yielder(temp, poll=poll, max_wait=max_wait, log=log)
+    guard = Yielder(temp, poll=poll, max_wait=max_wait, log=log, hold_for_core=hold_for_core)
     t0 = time.monotonic()
     try:
         proc = guard.launch(argv, **popen_kw)
