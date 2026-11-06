@@ -231,6 +231,21 @@ What had to change for a 16 GB CUDA card, none of it touching ROCm or a 24 GB ca
   at most once a second). Without a reading the gateway's pre-job gate treated every worker as unclean and restarted it before every core job (a cost of several seconds
   each); the vram events also had `vram_dedicated_os_mb` at 0.0. A Linux ROCm card still reads nothing, as before.
 
+What a clip is served as, and what a cancel says, on the worker route (the Studio runs a job there when the core does not take it: FL2VA, a clip above FastH3 Omni's ceiling,
+a family the core does not carry). Three things were different from the core route and are the same now, found in the owner's Studio session of 2026-11-05 (CPU only; proven
+against the real packing function and stand-in answers by `tools/ops/probe_engine_helpers.py`, not yet on the card):
+
+- **Size.** Both H3 models pack the video latent in 2x2 patches of a 16x-compressed grid, so a clip's pixel size has to be a multiple of 32. The core route has always rounded
+  H3 up to that grid (`CORE_SIZE_SNAP`: 1280x720 is served 1280x736, Z-272); the worker route snapped to 16 px, so 1280x720 gave 45 odd latent rows and the transformer failed in
+  `patchify_video_latents` ("shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400") with or without a start picture. The three H3 specs now carry
+  `size_grid: 32` and `engine_bridge.served_size` rounds each side up to it (1280x720 is served 1280x736, 1920x1080 is served 1920x1088, 832x480 and 1344x768 are unchanged).
+  Every other family keeps its own `size_snap` exactly. The result's `geometry` record is still the core's alone, so the page's "Asked for ... served ..." line does not appear
+  for a worker-route H3 clip; the clip's own size is the served one.
+- **Cancel.** The H3, LTX and Krea pipelines return `None` when the job is interrupted. The worker-route branches handed that to code that expected frames and the job failed with
+  a `TypeError` in `_to_frame_list` instead of ending cancelled; `pipeline_output` now raises `GenerationCancelled` for it, as the Wan and Qwen branches already did.
+- **The label.** A job's `attention_resolved` names what ran: a Sage pick on LTX reads `sdpa` (Sage is not installed, the platform's dense kernel ran), FastH3 Omni reads `vsa`,
+  Veda on an FL2VA or Eros job reads `veda` (`config.attention_ran`), so a receipt no longer repeats the chip that was lit.
+
 To run FL2VA on the core for yourself (an experiment: the route and the claim exist only inside that session, and nothing in the repository changes), give the driver a
 baseline that names the family (FastH3 Omni needs none now: the committed entry is read). It must live under the repository (the record names it relative to it); `Temp/` is ignored:
 
