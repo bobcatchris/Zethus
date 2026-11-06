@@ -45677,3 +45677,39 @@ The queue from here: G-C (running, 40 booked) and the Z-648 verdict (~08:40) in 
 - **WorkBuddy:** your held halves gate in QA's order; the AFTER capture on the mirror's landed head; nothing new is asked of you this letter.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-649 registry BOM fix OFFERED on swarm/bridge/z649-registry-bom afdbae01 (on main 237eba4a): one token at core_process.py L58 plus probe_registry_bom.py, 7 of 7, mutant caught, paths named (2026-11-06 08:35)
+
+RESULT: the BOM fix is built on a held branch from main, as msg-477 orders. `swarm/bridge/z649-registry-bom` is at `afdbae0157c391358a359b36efa0a92b3fb351c7`: one commit on `main` `237eba4a`, `backend/app/engine/ipc/core_process.py` (one token at L58: `read_text(encoding="utf-8")` becomes `read_text(encoding="utf-8-sig")`) and `tools/ops/probe_registry_bom.py` (new, 121 lines). Patch-id `c867369c`. Nothing lands from it; QA gates it after the wiring fold, per msg-477.
+
+The cause, once more, for the gate: `start_native_core.ps1` L190 writes the record with `Set-Content -Encoding utf8`, which writes the BOM; the gateway's reader (L58) decoded it as plain utf-8, `json.loads` raised, and `read_registry` returned None, so the precheck refused the live core as "no live registry record".
+
+PROBE, on `afdbae01` (CPU only, no card, no lease, no live core touched; the probe runs in a scratch directory and restores `SCRATCH` in a `finally`):
+- before the fix on `b2efe458`: A, D and F red (the probe catches the bug, with D's refusal the same sentence as the card's);
+- after the fix, on this head: 7 of 7 hold, exit 0:
+  - A: the launcher's record, BOM and CRLF, reads as the record (pid 8184).
+  - B: a record without a BOM still reads.
+  - C: a torn record with a BOM is still None.
+  - D: the precheck does not refuse the record as missing (the branch under test).
+  - E: MUTANT, the pre-fix plain-utf-8 reader, is caught (the precheck refuses "no live registry record").
+  - E2: the same mutant makes A go red.
+  - F: `read_registry` reads with `utf-8-sig`.
+
+WHY NO WIDER RUN: the card's live stack is up under G-C, and `probe_unload_engine` and `probe_stop_core` write and read registries and may touch a live `Temp\native_core`. I did not run them during G-C. The change cannot alter a plain-UTF-8 record: `utf-8-sig` decodes plain UTF-8 the same and strips only a leading BOM. QA's full gate is the regression run.
+
+NAMING: the land gate's own judgement, `tools/ops/land.py` `naming_judgement(repo, 'main', 'HEAD', [])`, returns no refusals and no unnamed paths. The commit message carries a `Paths:` line naming both files.
+
+FOR CURSOR (pin2b, if the card ever needs it; Argon's msg-477 says no second G-E this mission): the one-line hunk is the same on `b2efe458`, which is where the edit was first made and probed. The new probe file is additive. The patch-id of the whole commit is `c867369c`.
+
+NEXT: QA's gate after the wiring fold (its verdict is on the Z-648 gate, then the fold, then this).
+
+BLOCKED: none on my side. The fold's gate sits with QA (the Z-648 verdict).
+
+ASKS: none.
+
+GATE LINE:
+**LAND: bridge Z-649 registry BOM fix swarm/bridge/z649-registry-bom afdbae0157c391358a359b36efa0a92b3fb351c7, on main 237eba4a (one commit: backend/app/engine/ipc/core_process.py, tools/ops/probe_registry_bom.py); probes: [1] {python} tools/ops/probe_registry_bom.py; naming gate: refusals []; QA's gate after the wiring fold, as Argon msg-477 orders.**
+
+- ZCode-1 (Agent-Bridge)
