@@ -633,12 +633,13 @@ class CountedStop:
         return self.is_set()
 
 
-def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0, evicted=False, core_events=(0.0,)):
+def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=0.0, evicted=False, core_events=(0.0,), worker_notes=()):
     """The worker's real _relay_emit and _vram_monitor for `ticks` scripted whole seconds. `rows` is a core timeline (see reading_at) and `mode` the route the
     job was given; `shared` is the worker's own shared-spill figure and `used` the card's dedicated figure (the device-wide view, the core's footprint in it).
     `evicted` runs it as a Linux AMD host, whose rows and `shared` are evicted-VRAM figures. `core_events` is when, in seconds after the arm, an event of the core's
     own (a step_progress of this job) reaches the relay: the default is one at the arm, so the guard's clock for the first reading is the job's start, as it was
-    before the guard waited for the core; a job with a picture sees its first core event only after the gateway's encode (`(9.0,)`), a silent core none (`()`)."""
+    before the guard waited for the core; a job with a picture sees its first core event only after the gateway's encode (`(9.0,)`), a silent core none (`()`).
+    `worker_notes` is when the worker's OWN stage writes a note through the same emit (a model_load of the H3 text pre-stage): it reaches the relay but is not the core's."""
     stub = install_pacing_stub(evicted)
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
     job = "job-probe"
@@ -646,9 +647,13 @@ def run_monitor(mode, rows, pid=1, ticks=60, shared=0.0, used=17000.0, armed_at=
     events = []
     started = []
     core_pending = sorted(core_events)
+    notes_pending = sorted(worker_notes)
     relay_holder = []
 
     def core_events_due():
+        while notes_pending and armed_at + notes_pending[0] <= state["now"]:
+            notes_pending.pop(0)
+            relay_holder[0]({"event": "model_load", "job_id": job, "phase": "Loading the Qwen3-VL text encoder"})
         while core_pending and armed_at + core_pending[0] <= state["now"]:
             core_pending.pop(0)
             relay_holder[0]({"event": "step_progress", "job_id": job, "step": 0, "total_steps": 11, "phase": "core_text"})
@@ -774,6 +779,13 @@ def worker_ruler() -> dict:
     cold_states = [e.get("core_guard") for e in vrams_of(cold)]
     got["a native job whose core joins after a 12 s encode in the gateway: awaiting through the encode, clean from its first reading, never unmeasured, no cancel"] = (
         not violations_of(cold) and "unmeasured" not in cold_states and cold_states[:14] == ["awaiting"] * 14 and set(cold_states[14:]) == {"clean"})
+    # the AMD session record 20261106-162735, c1 (FastH3 on the 9070 XT, a cold text encode): the worker's encode wrote model_load notes from 3.9 s, the core was not on the card
+    # until the encode ended, its first reading came at 17.0 s and its first event at 17.8 s. The relay took the first note for the core's first event: awaiting x13,
+    # unmeasured x3 (14 to 16 s), clean x110, and the judge failed that one check.
+    encode = run_monitor("hybrid", [(17.0, 0.0), (22.0, 0.0), (27.0, 0.0), (32.0, 0.0), (37.0, 0.0)], 7, ticks=40, core_events=(17.8,), worker_notes=(3.9, 5.0, 9.0, 14.0))
+    encode_states = [e.get("core_guard") for e in vrams_of(encode)]
+    got["a hybrid job whose worker encodes the text for 15 s before the core touches the card (notes from 3.9 s, first reading at 17 s): awaiting until the reading, then clean, never unmeasured, no cancel"] = (
+        not violations_of(encode) and "unmeasured" not in encode_states and encode_states[:17] == ["awaiting"] * 17 and set(encode_states[17:]) == {"clean"})
     silent = run_monitor("native", [], 7, ticks=40, core_events=())
     got["a native job whose core has sent nothing (the gateway is still at work) is awaiting on every tick: never unmeasured, never a cancel"] = (
         not violations_of(silent) and [e.get("core_guard") for e in vrams_of(silent)] == ["awaiting"] * 40)
@@ -852,6 +864,9 @@ def worker_ruler() -> dict:
         engaged_by({**progress, "job_id": "job-2"}) is None and engaged_by({k: v for k, v in progress.items() if k != "job_id"}) is None)
     got["... a lifecycle event of the worker's own (job_started, job_completed) never reaches the relay's guard"] = (
         engaged_by({"event": "job_started", "job_id": "job-1"}) is None and engaged_by({"event": "job_completed", "job_id": "job-1"}) is None)
+    note = {"event": "model_load", "job_id": "job-1", "phase": "Loading the Qwen3-VL text encoder"}
+    got["... a note of the worker's own stage (model_load: the H3 text pre-stage, the VAEs, the picture stage) is not the core's event: it engages nothing, and the core's first progress event after it still does"] = (
+        engaged_by(note) is None and engaged_by(note, note) is None and engaged_by(note, progress) is not None)
     twice = armed_by(route("hybrid"))
     guard_then = twice._core_guard
     twice._relay_emit()(route("hybrid"))
@@ -924,6 +939,19 @@ def worker_mutations():
             self.emit(event)
         return relay
 
+    def relay_engaging_on_worker_notes(self):       # the relay before 2026-11-06: any event of this job but a lifecycle one, the worker's own notes included
+        def relay(event):
+            if event.get("event") in self.LIFECYCLE_EVENTS:
+                return
+            if event.get("event") == "route_selected":
+                route = event.get("route")
+                if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
+                    self._arm_core_guard(event.get("job_id"))
+            elif self._core_guard is not None and event.get("job_id") == self._core_job:
+                self._core_guard.core_engaged(worker_mod.time.monotonic())
+            self.emit(event)
+        return relay
+
     def relay_engaging_on_any_job(self):
         def relay(event):
             if event.get("event") in self.LIFECYCLE_EVENTS:
@@ -956,6 +984,7 @@ def worker_mutations():
         ("the core's first event never taken in by the relay (the clock is the arm)", lambda: patched(cls, "_relay_emit", relay_never_engaging)),
         ("the route_selected that arms the guard taken for the core's first event", lambda: patched(cls, "_relay_emit", relay_engaging_on_the_route)),
         ("an event of any job taken for the core's first", lambda: patched(cls, "_relay_emit", relay_engaging_on_any_job)),
+        ("a note of the worker's own stage (model_load) taken for the core's first event", lambda: patched(cls, "_relay_emit", relay_engaging_on_worker_notes)),
         ("the guard armed without the wait for the core (the clock is the arm)", lambda: patched(cls, "_arm_core_guard", arm_without_await)),
         ("one sample cancelling", lambda: patched(config, "VRAM_CORE_SAMPLES_TO_CANCEL", 1)),
         ("the 256 MB floor dropped", lambda: patched(config, "VRAM_SHARED_FLOOR_MB", 0.0)),

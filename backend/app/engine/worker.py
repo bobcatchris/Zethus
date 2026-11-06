@@ -1173,6 +1173,11 @@ class EngineWorker:
     LIFECYCLE_EVENTS = frozenset((
         "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     ))
+    # The notes the worker's OWN stages write through the same emit while they run (the H3 text pre-stage's model-load lines, the post-stage's, the picture and text
+    # stages'): they are the worker's work and never the core's first event, so they do not start the core guard's clock for its first reading. Found on the 9070 XT
+    # 2026-11-06: the cold H3 text encode (15 s) wrote its first note 4 s into the job, the 10 s window ran out while the encode was still going and the core was not on
+    # the card yet, and the guard said `unmeasured` three times before the first reading (a judged session failed its one check on it).
+    WORKER_STAGE_EVENTS = frozenset(("model_load",))
 
     def _relay_emit(self):
         """The emit handed to the native handoff: the core's progress events pass through, its
@@ -1186,9 +1191,10 @@ class EngineWorker:
                 route = event.get("route")
                 if isinstance(route, dict) and route.get("mode") in ("native", "hybrid"):
                     self._arm_core_guard(event.get("job_id"))        # Z-298: the core holds the memory on this job, so the guard reads it too
-            elif self._core_guard is not None and event.get("job_id") == self._core_job:
+            elif (self._core_guard is not None and event.get("job_id") == self._core_job
+                  and event.get("event") not in self.WORKER_STAGE_EVENTS):
                 # the core's first event of this job: it has the job now, so the first counter query is awaited from here and not from the route (a picture's
-                # encode in the gateway fills the first seconds of a job whose core is not yet on the card)
+                # encode in the gateway fills the first seconds of a job whose core is not yet on the card). A note of the worker's own stage is not the core's event
                 self._core_guard.core_engaged(time.monotonic())
             self.emit(event)
         return relay
