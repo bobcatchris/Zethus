@@ -170,8 +170,51 @@ host's, not the route's:
   architecture names with and without the `:sramecc:xnack` suffix, the mode on stand-in torch builds, the worker's rule) and 7 more wrong implementations (supported on every
   card or none, any `gfx1x` name, name order, the old flash-on-any-ROCm rule, an unreadable card sent to flash, the override dropped but the kernel left on) bring it to 14, each caught.
   What is still not looked at: `SAGE_ROCM`, `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`, the MIOpen switches and the Triton tunings (`WGP_PAGED_DECODE_TRITON`, `WGP_H3_ROCM_TUNING`)
-  are the RDNA3 box's too and have not been run for gfx1201; no job of the claimed route uses them and the picture encode runs the video VAE and needed none of them. A smoke
-  of the worker route on the card (SDPA with and without AOTriton, one short clip) is the next step for that part, and no claim rests on it.
+  are the RDNA3 box's too and have not been run for gfx1201; no job of the claimed route uses them and the picture encode runs the video VAE and needed none of them. No
+  claim rests on any of it.
+
+  **The worker route has run on the card since.** Two jobs through the gateway with no route entry for the family, so each went to the worker: LTX 2.5 distilled at
+  832x480, seed 1234, the default attention (`auto`, which is `sdpa` on this card by the rule above), memory profile 4, execution mode `legacy`. 17 frames took 48.66 s
+  (load 7.0 s) and 65 frames 40.17 s (load 6.8 s); the 17-frame job ran first and was the slower of the two, and the run did not separate what a first job pays (kernel
+  builds, cold files) from the rest. Both clips decode (`ffprobe`: 17 and 65 frames of h264 at 832x480 and AAC audio). The worker process held 5,291 and 5,385 MiB of
+  the card at its peak and the board's own peak was 5,898 and 5,991 MiB (519 MiB in use before the job); GTT peaked at 8.1 MiB and evicted VRAM read 0.0 MiB on every
+  sample, with the guard judging the evicted figure (`vram_spill_figure: amd-evicted-vram`, `vram_spill_judged: true`). The records are in
+  `Temp/linux_cell/20261105-221913` and `20261105-222230` (untracked). What it does not show: the clips' quality (nothing was compared with anything), 361 frames, a
+  picture job on the worker route, SDPA with and without AOTriton (the comparison this section called the next step) or any figure for attention speed.
+
+### 2.8 The video encoder in the core, and the padding the picture path encodes with
+
+The checkpoint's own config says `spatial_padding_mode: zeros`. The worker's route builds the video VAE's encoder and its decoder with `reflect` instead (`ltx2.py` and
+the encode child), and the core's decoder pads with zeros, because the backend ABI's CONV operation has zero padding and nothing else. A claimed picture job therefore
+stages a latent that the engine's encoder made with one padding and the core decodes with the other. `tools/ops/probe_vae_padding.py` (CPU, the real weights in float32,
+the two baseline pictures at 832x512, about two minutes, not part of `ci_check`) measures what that costs, as the PSNR of the picture against itself after a round trip
+through its own latent:
+
+| encode, then decode | `i2v_bicycle_first` | `i2v_bicycle_last` | border ring (16 px), first / last |
+|---|---|---|---|
+| reflect, reflect (the worker route end to end) | 35.92 dB | 35.23 dB | 31.48 / 30.21 dB |
+| reflect, zeros (what a claimed route ships today) | 34.13 dB | 33.73 dB | 27.46 / 27.06 dB |
+| zeros, zeros (the checkpoint's own padding) | 37.59 dB | 37.18 dB | 40.52 / 38.78 dB |
+
+The two encoders' latents differ by 0.44 and 0.41 (relative L2) on the latent's border ring and by 0.041 and 0.039 inside it: padding is a border effect, and the border
+is where the shipped pair loses (12 to 13 dB on the ring, 3.5 dB over the whole picture). The probe's bounds are what a reader may rely on (zeros then zeros is at least 2
+dB over what ships, at least 1 dB over reflect at both ends, at least 6 dB over it on the ring, and at least 36 dB itself); the measurements sit well above them. The
+picture claims' bars (30 dB for the clip's first frame, 20 dB for its last, against the picture file) are met by the shipped pair (33.0 to 33.2 dB and 23.4 to 26.0 dB in
+the judged sessions), so this is about fidelity at the picture's border and not about a red judge.
+
+`ltx25::VideoEncoder` (`native/core/include/zethus/core/ltx25_video_encoder.hpp`) is the engine's encoder built from the core's own pieces, with the checkpoint's
+padding: patchify (channel = c*16 + width offset*4 + height offset), `conv_in`, nine blocks (residual 4, down (1,2,2), residual 6, down (2,1,1), residual 4, down
+(2,2,2), residual 2, down (2,2,2), residual 2), PixelNorm and SiLU, `conv_out`, and the 128 means normalised by the checkpoint's own statistics (the 129th channel, the
+log-variance, is dropped). The downsample's space-to-depth and its channel-group mean are depthwise strided CONV calls with one-hot and 1/G weights, and the repeated
+first frame is the CONV's own `pad_before[0]` with `REPLICATE_AXIS0`, so the ABI did not change; the VAE kit's `ConvCall` gained `stride` and `groups`, and `cut_conv`
+leaves such a call whole (a strided or grouped call is not cut in time). The weights are 0.64 GB (608 MiB) in bfloat16, the activations float32 or bfloat16.
+
+What is proved, on the host reference and no card: 27 unit tests against an independent float64 oracle (worst relative L2 1.3 to 2.3e-7 in float32 and 6.4e-3 to 8.7e-3
+in bfloat16; 13 mutants of the encoder, each caught by a test), and the real weights against the engine's own encoder with the checkpoint's padding, on a 9-frame 64x96
+clip and a single 96x64 picture (`native/tools/ltx_video_encoder_golden.py`, `native/tests/data/ltx25_video_encoder_golden.json`): in float32 each step run alone from
+the engine's own input is at most 1.7e-6 (relative L2) and the free-running latent at most 2e-6; in bfloat16 the latent is 6 to 7e-3 off the float32 one, which is the
+engine's own bfloat16 noise. The device test `ltx25_video_encoder_hip_test` is registered and has not been run on a card. Nothing calls the encoder yet: the picture
+stage of a job still runs in the worker's child (§2.7, §5).
 
 ## 3. The first day on the card (2026-11-05)
 
@@ -286,7 +329,7 @@ readings ride on every event.
   plugin. `--rocm-root` chooses it for a session, `ZETHUS_BACKEND_DLL_DIRS` or `ROCM_PATH` for a bare run. Say "rocm 6.3.3" or "both" to have it proven too.
 - **The two red device tests** (§3) and the 17 that need the checkpoint directory.
 - **What a second claim would take:** the fused flash attention for LTX on gfx1201 (a different rounding, so its own references and plan), a W8A8 form on HIP (rocBLAS
-  int8), the picture's encode in the core (it is 5.4 to 6.0 s of load in a short worker child on a cold job, then a cache hit), a VAE decode profile (the decode is 8 to 14 s of a
+  int8), the picture's encode in the core (the encoder exists, §2.8, and is not called yet; the picture stage still runs in a short worker child, 5.4 to 6.0 s of load on a cold job, then a cache hit), a VAE decode profile (the decode is 8 to 14 s of a
   65-frame job), adapters, `ltx25_uncensored`, the H3 families.
 - **`tools/ops/probe_route_promotion.py` reads red on any Linux host:** it rehearses a `windows+gfx1100` candidate and reports a 7900 XTX for every hybrid entry, so on Linux
   12 of its checks fail at the commit before this one and 13 with this route entry; none of them concerns this cell, and its own check that the shipped
