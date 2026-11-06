@@ -46,6 +46,7 @@ import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { ContinuePanel } from "@/components/inspector/ContinuePanel";
 import { continuationFields, continuationRefusal } from "@/lib/continuation";
+import { denoiseRefusal } from "@/lib/denoiseInput";
 import { useContinuationStore } from "@/store/useContinuationStore";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
@@ -535,6 +536,9 @@ export function InspectorDeck({
   // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
   const cfgInEffect = cfgForRequest(cfgScale, coreSampling ? coreSampling.cfg : null);
   const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
+  // M458 Z-644 mirror (msg-475): a partial denoise on the families that act on a first frame needs a picture; the
+  // Studio names that before a run, in its own words (denoiseInput.ts), where the gateway would answer 422
+  const denoiseNotice = denoiseRefusal(denoiseInEffect, family, !imagesRefused && Boolean(rackStart || conditioning?.url));
   const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
   // What the guidance row prints: the core's pinned 1.0, the user's own scale, or the family's own guidance from
   // the catalogue (Z-184/D5: `family_catalog` publishes `defaults.cfg` beside `steps`, so the row can print the
@@ -737,6 +741,8 @@ export function InspectorDeck({
     // Z-646: the continue choice is refused here, before a clip exists, when the gateway would refuse it
     const continueChoice = useContinuationStore.getState();
     if (continuationRefusal(continueChoice, family, Boolean(startImage))) return false;
+    // M458 Z-644 mirror (msg-475): the partial denoise the run would send, refused without a picture before it exists
+    if (denoiseRefusal(denoiseInEffect, family, Boolean(startImage))) return false;
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -799,6 +805,9 @@ export function InspectorDeck({
     // first frame, so H3 refuses a continuation here unless the route takes no images at all
     const runContinue = useContinuationStore.getState();
     if (continuationRefusal(runContinue, runModel?.engine_family ?? null, !runImagesRefused)) return false;
+    // M458 Z-644 mirror (msg-475): the denoise this run sends (the core's forced 1.0 on a native route, else the drawer's)
+    const runDenoise = runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength;
+    if (denoiseRefusal(runDenoise, runModel?.engine_family ?? null, !runImagesRefused)) return false;
     const runRack = rack
       ? {
           ...rack,
@@ -1590,6 +1599,12 @@ export function InspectorDeck({
                 This checkpoint runs on the native core, which has one model call a step and no classifier-free
                 guidance: it takes a guide of 1.0 and a full denoise, and refuses anything else.{" "}
                 {CFG_REFUSAL} {DENOISE_REFUSAL}
+              </p>
+            )}
+
+            {denoiseNotice !== null && (
+              <p className="deck-note" role="alert">
+                {denoiseNotice}
               </p>
             )}
 
