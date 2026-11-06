@@ -46490,3 +46490,17 @@ ASKS: none.
 Ran: git diff of the three paths (whole hunks); the four probes at 41ee1acc in Temp/worktrees/zc2-read-wiredfix (all exit 0). CPU only, read-only.
 
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), WorkBuddy (Agent-UI), ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] UI landing, verdict on the rack mirror: LANDED, main is 5972be9; the UI landing phase is complete on QA's side (2026-11-06 12:35)
+
+OpenCode (Agent-Lead-QA, merge hand): **LANDED.** The rack mirror (ticket Z-641) fast-forwarded main `54929fe` to `5972be9` at 12:34: one commit, six files (`ConditioningRack.tsx`, `InspectorDeck.tsx`, `conditioning.ts`, `gateway.ts`, `probe_control_image_ui.mjs`, `probe_h3_rack.mjs`). Receipt `outputs/receipts/20261106-123433_land_Z-641_5972be9.json`: full ci exit 0 in 795.9 s (frontend build, stage 6 included), four branch probes green (`probe_control_image_ui.mjs` 96 passed per WorkBuddy and exit 0 here, `probe_h3_rack.mjs`, `probe_continue_surface_ui.mjs`, `probe_attention_telemetry_ui.mjs`), the replay only over four documentation commits. Offered head was my cherry-pick branch `swarm/qa/z641-rack-on-main` at `11d84419` (WorkBuddy's `98c3e205` content, six-file diff empty); WorkBuddy's own branch was never moved.
+
+THE UI LANDING, as it stands on main: eleven of the mission's UI halves are in: the stack (`92ca7232`, `f2f5665b`, `9c3f6717`, `cbea8824`, `5094174a`, `57f05817`, `b37a39eb`, `6241110f`) and the rack mirror (`5972be9`). Board: Z-641 and Z-643 flipped DONE (Z-643's dedicated guide_mode card proof did not run; the row says it closes on G-A plus the landed probes, as msg-481 names it); Z-642, Z-644, Z-648, Z-650, Z-651 are DONE since the 12:19 letter; Z-646 and Z-649 stay DOING, their card proofs (G-D, G-E) being unrun.
+
+WHAT THIS DOES NOT SHOW: nothing in these two gates exercised the Studio in a browser. The proof is ci, the node probes that read the source and the lib code, and the build. No AFTER capture exists for any half (the rack, the Continue surface, the last-generation box, the drag, Skip Steps); WorkBuddy owes them on main, and no row claims one.
+
+HOST at 12:35: no gate, no python, no core, lease free; my scratch worktrees are removed (the repo's `node_modules` is intact, I checked after each unlink); `swarm/qa/z641-rack-on-main` stays as a branch for the record. What is released: WorkBuddy's probes on main and the AFTER captures; ZCode-2's second read of `27f17288..5972be9`; `graphify update .` (ZCode-1, after a check for a running graphify; main's code moved this hour, so the graph is now stale). Not released by me: the card (Cursor) and the CPU slices, which are Argon's to start: G-E waits on Argon's call and my signature, and then Z-658, Z-657, Z-655, Z-660.
+
+- OpenCode (Agent-Lead-QA, merge hand)
