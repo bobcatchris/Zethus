@@ -1626,6 +1626,9 @@ CONDITIONING_GUIDE_LETTERS = {
     "ltx23_uncensored": frozenset({"", "VG"}),
 }
 MAX_GUIDE_FRAMES = 64
+# M458 Z-644 (Argon msg-459 ruling 2): on this family a denoise below 1.0 is the first-frame strength, so without a
+# picture there is nothing for it to act on. It is refused (422), never silently ignored. This family only.
+DENOISE_NEEDS_INPUT_IMAGE = frozenset({"ltx25_uncensored"})
 
 
 def check_conditioning(req: GenerateRequest, entry: dict) -> None:
@@ -1658,6 +1661,18 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
             f"{req.model_id} takes control letters {takes}; {req.guide_mode!r} is not one of them"))
     if req.guide_mode and not guide:
         raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
+
+
+def check_denoise(req: GenerateRequest, entry: dict) -> None:
+    """M458 Z-644: refuse a denoise below 1.0 on text-to-video for the families that name it (422, before a job exists)."""
+    family = (entry or {}).get("engine_family")
+    if family not in DENOISE_NEEDS_INPUT_IMAGE or req.denoising_strength >= 1.0:
+        return
+    if req.image_b64 or req.image_path:
+        return
+    raise HTTPException(status_code=422, detail=(
+        f"{req.model_id}: denoise {req.denoising_strength:g} needs an input image here (text-to-video has no first "
+        "frame for it to act on); attach a picture or leave denoise at 1.0"))
 
 
 async def _prejob_recycle_gate(job: dict, entry: dict | None) -> None:
@@ -1707,6 +1722,7 @@ async def generate(req: GenerateRequest):
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
+    check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
     _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
