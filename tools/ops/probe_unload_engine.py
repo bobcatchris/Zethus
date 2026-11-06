@@ -634,11 +634,14 @@ def t_revive(mod):
 
 
 def t_revive_precheck(mod):
-    """N2: the precheck revives only a dead registry pid, under the lease, with no core running and the registry's pipe base."""
+    """N2 (msg-465) and the belt (msg-466): the precheck revives only a dead registry pid, under the lease, with no core running,
+    on this pipe base, and only when the launcher's state file for this pipe names the same pid (every such file agreeing)."""
     out = []
     d = scratch_dir("revive")
     reg_dir = d / "native_core"
     reg_dir.mkdir()
+    lroot = d / "Temp"                     # the launcher's state files live here; the real Temp is never read
+    lroot.mkdir()
     exe = d / "plugin" / "zethus-core.exe"
     exe.parent.mkdir()
     exe.write_bytes(b"MZ-fake")
@@ -647,6 +650,7 @@ def t_revive_precheck(mod):
     pipe = mod.P.PIPE_BASE
     reg = reg_dir / f"{pipe}.pid.json"
     dead = dead_pid()
+    other = dead - 1                       # a different pid, not a core: the launcher may name it, the registry does not
     st = {"procs": [], "core": set(), "alive": set(), "exe_now": str(exe), "lease": True, "ckpts": ckpts}
 
     def write_reg(pid, **over):
@@ -654,31 +658,63 @@ def t_revive_precheck(mod):
         body.update(over)
         reg.write_text(json.dumps(body), encoding="utf-8")
 
+    def write_launcher(name, core_pid, pipe_base=pipe):
+        (lroot / name).write_text(json.dumps({"core_pid": core_pid, "pipe_base": pipe_base}), encoding="utf-8")
+
+    def clear_launcher():
+        for f in lroot.glob("start_zethus.*.state.json"):
+            f.unlink()
+
     def pre():
         return mod.precheck_release(pipe)
 
     with Patch(mod, SCRATCH=reg_dir, LOCK=d / "gpu.lock", core_process_pids=lambda: list(st["procs"]),
                _is_core_pid=lambda p: p in st["core"], _pid_alive=lambda p: p in st["alive"],
-               _proc_exe=lambda p: st["exe_now"], stack_lease_held=lambda: st["lease"], _ckpts_root=lambda: st["ckpts"]):
+               _proc_exe=lambda p: st["exe_now"], stack_lease_held=lambda: st["lease"], _ckpts_root=lambda: st["ckpts"],
+               _launcher_root=lambda: lroot):
         reg.unlink(missing_ok=True)
+        clear_launcher()
         r = pre()
-        out.append(("N2 no registry, lease held, no core: not_running (today's answer, nothing revived)",
+        out.append(("N2 no registry, no launcher file, lease held, no core: not_running (today's answer, nothing revived)",
                     r["state"] == "not_running", str(r)))
         write_reg(dead)
         r = pre()
-        out.append(("N2 a dead registry pid, lease held, no core: revive, naming the dead pid",
+        out.append(("belt a dead registry pid with no launcher state file: not_running (no record, no revival)",
+                    r["state"] == "not_running", str(r)))
+        write_launcher("start_zethus.7001.state.json", dead)
+        r = pre()
+        out.append(("N2 + belt a dead registry pid that the launcher's state file names, lease held, no core: revive, naming it",
                     r["state"] == "revive" and r.get("dead_pid") == dead, str(r)))
         st["lease"] = False
         r = pre()
         out.append(("N2 a dead registry pid without the stack lease: not_running, nothing started",
                     r["state"] == "not_running", str(r)))
         st["lease"] = True
+        clear_launcher()
+        write_launcher("start_zethus.7001.state.json", other)
+        r = pre()
+        out.append(("belt the launcher's state file names a different pid: not_running, no revival",
+                    r["state"] == "not_running", str(r)))
+        write_launcher("start_zethus.7002.state.json", dead)
+        r = pre()
+        out.append(("belt one file names the dead pid and another a different one: not_running (every file must agree)",
+                    r["state"] == "not_running", str(r)))
+        clear_launcher()
+        write_launcher("start_zethus.7003.state.json", dead, pipe_base="other-base")
+        r = pre()
+        out.append(("belt the dead pid is named only on another pipe base: not_running (another stack's file is not read)",
+                    r["state"] == "not_running", str(r)))
+        clear_launcher()
         write_reg(4242)
         st["alive"] = {4242}
+        write_launcher("start_zethus.7004.state.json", 4242)     # the belt is satisfied: only the liveness guard can refuse it
         r = pre()
-        out.append(("N2 a live registry pid that is not a core: not_running, no revival", r["state"] == "not_running", str(r)))
+        out.append(("N2 a live registry pid that is not a core, even when the launcher names it: not_running, no revival",
+                    r["state"] == "not_running", str(r)))
         st["alive"] = set()
+        clear_launcher()
         write_reg(dead)
+        write_launcher("start_zethus.7001.state.json", dead)
         st["procs"] = [777]
         r = pre()
         out.append(("N2 a dead registry pid while another zethus-core.exe runs: refused, not revived",
@@ -690,7 +726,7 @@ def t_revive_precheck(mod):
                     r["state"] == "not_running", str(r)))
         write_reg(dead)
         r = pre()
-        out.append(("N2 the dead-pid revival is back once the registry names this pipe again",
+        out.append(("N2 the dead-pid revival is back once the registry names this pipe and the launcher names the same pid",
                     r["state"] == "revive", str(r)))
     return out
 
@@ -881,8 +917,14 @@ CORE_MUTANTS = [
      "and not _pid_alive(pid) and stack_lease_held():", "and False:"),
     ("N2-M2 a revival without the stack lease", "and not _pid_alive(pid) and stack_lease_held():", "and not _pid_alive(pid):"),
     ("N2-M3 a live registry pid revived as if dead", "and not _pid_alive(pid) and stack_lease_held():", "and stack_lease_held():"),
-    ("N2-M4 a missing registry revived", 'if rec is not None and pid is not None and str(rec.get("pipe_base") or pipe) == P.PIPE_BASE',
-     'if pid is None and str(pipe) == P.PIPE_BASE'),
+    # N2-M4 (a missing registry revived) is retired with the msg-466 belt: with no registry there is no pid for the launcher's
+    # state file to name, so the belt refuses it and the mutant is equivalent by construction. The belt has its own mutants below.
+    ("N2-B1 the launcher belt removed: a dead registry revives without the state file naming it",
+     "            if not _launcher_names_pid(pid, P.PIPE_BASE):", "            if False:"),
+    ("N2-B2 the launcher belt reads another stack's state file (the pipe base not checked)",
+     '        if not isinstance(st, dict) or st.get("pipe_base") != pipe:', "        if not isinstance(st, dict):"),
+    ("N2-B3 the launcher belt accepts one agreeing file beside a disagreeing one (any, not every)",
+     "    return bool(pids) and all(p == int(pid) for p in pids)", "    return bool(pids) and any(p == int(pid) for p in pids)"),
     ("N2-M5 a revival onto another pipe base (the registry's pipe base not checked)",
      'str(rec.get("pipe_base") or pipe) == P.PIPE_BASE', "True"),
     ("N2-M6 a revival while another zethus-core.exe runs (the refusal skipped with a registry)",

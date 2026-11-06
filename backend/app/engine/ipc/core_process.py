@@ -94,6 +94,40 @@ def record_launcher_core_pid(old_pid: int, new_pid: int, pipe_base: str, temp_ro
     return done
 
 
+def _launcher_root() -> Path:
+    """Where start_zethus.ps1 writes its state files: Temp/ under the tree root."""
+    return config.WORKSPACE_ROOT / "Temp"
+
+
+def launcher_core_pids(pipe_base: str | None = None, temp_root: Path | None = None) -> list[int]:
+    """msg-466 (the belt): the core pid each of the launcher's state files on this pipe base names, one entry per file (0 when a
+    file has no usable core_pid). Files for another pipe base are not read, and a file that does not parse is not counted."""
+    pipe = pipe_base or P.PIPE_BASE
+    root = Path(temp_root) if temp_root else _launcher_root()
+    pids: list[int] = []
+    for path in sorted(root.glob("start_zethus.*.state.json")):
+        try:
+            st = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(st, dict) or st.get("pipe_base") != pipe:
+            continue
+        try:
+            pids.append(int(st.get("core_pid") or 0))
+        except (TypeError, ValueError):
+            pids.append(0)
+    return pids
+
+
+def _launcher_names_pid(pid: int | None, pipe_base: str | None = None) -> bool:
+    """msg-466: True only when a launcher state file for this pipe base names this pid and every such file agrees. No file, a
+    file naming another pid, or no pid at all: False, and the revival is refused (today's answer)."""
+    if pid is None:
+        return False
+    pids = launcher_core_pids(pipe_base)
+    return bool(pids) and all(p == int(pid) for p in pids)
+
+
 # -- process facts (reads only) --------------------------------------------------------------------------------
 def _pid_alive(pid: int) -> bool:
     try:
@@ -204,8 +238,13 @@ def precheck_release(pipe_base: str | None = None) -> dict:
                 and not _pid_alive(pid) and stack_lease_held():
             # N2 (Argon msg-465): a click on a dead registry revives the core under the held lease, through respawn_core. No
             # registry, a live pid that is not a core, another pipe base, or no lease is today's answer: not_running, nothing started.
+            # msg-466 (the belt): the launcher's state file for this pipe must name the same dead pid. A leftover registry beside a
+            # live lease cannot revive a core this stack never started; without the launcher's record it is today's answer too.
+            if not _launcher_names_pid(pid, P.PIPE_BASE):
+                return {"state": "not_running", "reason": "no core process"}
             return {"state": "revive", "dead_pid": pid,
-                    "reason": f"the registry names pid {pid}, which is not running; the stack's lease is held and no core runs"}
+                    "reason": f"the registry names pid {pid}, which is not running; the stack's lease is held, no core runs, and "
+                              "the launcher's state file names the same pid"}
         return {"state": "not_running", "reason": "no core process"}
     rec_pipe = str(rec.get("pipe_base") or pipe)
     if rec_pipe != P.PIPE_BASE:
