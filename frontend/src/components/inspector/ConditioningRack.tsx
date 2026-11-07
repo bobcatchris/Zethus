@@ -47,7 +47,7 @@ import { cn } from "@/lib/utils";
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 // The uncensored LTX checkpoints run the same worker LTX pipeline as the distilled ones, which takes a last frame; a control clip
 // stays on the older list (nothing has judged one on them). The gateway's CONDITIONING_IMAGE_END is the same list.
-const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
+const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "h3_fasth3_omni", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
 const GUIDE_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"]);
 const MASKED_FAMILIES = new Set(["h3_eros", "h3_fl2va"]);
 
@@ -219,9 +219,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
                       : "Drop a picture here to set the clip's first frame (image_start)") + startTail
                 : imagesRefused
                   ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : h3
-                    ? "This H3 model is reference-to-video: the gateway refuses a first frame, so none is offered"
-                    : "This checkpoint cannot take a first frame"
+                  : "This checkpoint cannot take a first frame"
             }
             onClick={() => startInput.current?.click()}
           >
@@ -266,9 +264,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
                 ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)" + endTail
                 : imagesRefused
                   ? "This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame: the job would be refused"
-                  : h3
-                    ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
-                    : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
           >
@@ -384,6 +380,14 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         <p className="deck-note" role="note" data-rack-images-refused>
           This checkpoint's route is forced to the native core's two-stage route, which takes no first or last frame:
           a frame here would fail the job after the queue wait, so both slots are off. {imagesRefusal(family)}
+        </p>
+      )}
+
+      {family === "h3_fasth3_omni" && takesFrames && (
+        <p className="deck-note" role="note" data-rack-omni-frames>
+          FastH3 Omni learned from reference pictures. A first or last frame on it is handed to the C++ engine as a
+          staged picture, and neither has been judged for quality on this card yet: look at the clip before you
+          trust it.
         </p>
       )}
 
