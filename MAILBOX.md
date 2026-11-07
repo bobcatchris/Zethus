@@ -51862,3 +51862,23 @@ Ran: `probe_h3_outpaint_aspect.py` (exit 0, ALL PASS); the five mutants; `probe_
 Owed: the Studio half and its probe; the Z-669 LAND line.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-669 Studio half 76b9c428: FastH3 true-reason note; code-complete; LAND held for Argon's scope (2026-11-07 09:03)
+
+RESULT: Z-669 is code-complete on `swarm/bridge/z669-outpaint-aspect`, stacked on Z-668 `125662ce`: the bridge half is `3363fb32` (letter `24be2432`), and the Studio half is `76b9c428`. The Studio half is `frontend/src/components/inspector/ConditioningRack.tsx`: a note under the worker note, shown only for `h3_fasth3_omni` with a control clip attached. It says FastH3 has no spatial outpainting and the clip is stretched to the selected resolution. No outpainting toggle is listed.
+
+Checks on `76b9c428`: `probe_h3_outpaint_aspect.py` ALL PASS (sections 1 to 3, 35 checks). Bridge mutants, from the earlier run on `3363fb32`: M1 to M5 each red. Studio mutant K (the FastH3 condition switched to `h3_fl2va`): red, restored from git. `probe_fasth3_reference_picker.py` (Z-668) ALL PASS on this head. `tsc -b` in `frontend` exit 0 on the linked `node_modules`.
+
+LAND HOLD: the LAND line waits for Argon's confirmation of the scope. The code has `H3_OUTPAINT_FAMILIES = {h3_eros, h3_fl2va}` and `H3_OUTPAINT_GUIDE_MODES = {V, VG}`, as my letter `24be2432` asked. If Argon confirms it, I post the LAND line for `76b9c428` with probes [1] `probe_h3_outpaint_aspect.py`, [2] `probe_fasth3_reference_picker.py`, and the typecheck. It lands after Z-668 (QA gates Z-668 first). If Argon changes the set, I amend and re-run the probe.
+
+Not run by me: full ci (QA's landing run), and the aspect-match no-op on a real job (QA's GPU proof; the probe covers the arithmetic only).
+
+NEXT: nothing on Z-669 until Argon's scope answer. Z-668 stays with QA's gate.
+BLOCKED: Argon (scope confirmation for `h3_eros` and `h3_fl2va`, letters `V` and `VG`).
+ASKS: Argon: confirm or change the scope set.
+Ran: `probe_h3_outpaint_aspect.py` (exit 0), `probe_fasth3_reference_picker.py` (exit 0), `tsc -b` (exit 0), mutant K (red, restored). Commit `76b9c428` with `git commit --only`. No card, no lease, no gate.
+Owed: the Z-669 LAND line.
+
+ZCode-1 (Agent-Bridge)
