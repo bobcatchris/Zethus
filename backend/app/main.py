@@ -1617,8 +1617,11 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
 # Conditioning the rack may send (Z-051), and the families whose pipeline actually takes it. A family that
 # would silently ignore a last frame or a control clip refuses the request instead: a control that looks
 # accepted and does nothing is worse than one that says which checkpoints can use it.
-CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
 CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+# The uncensored LTX checkpoints (2.5 and 2.3) run the same worker LTX pipeline as the distilled ones, which reads `image_end`
+# (engine_bridge: every `ltx*` family is handed the end picture), so they take a last frame too; they were left off the list when
+# it was written (owner msg-35). A control clip stays on the older list: nothing has judged one on them.
+CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"}
 CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path
 MAX_GUIDE_FRAMES = 64
 
