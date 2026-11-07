@@ -1595,17 +1595,61 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     return arr.unsqueeze(1) if frame else arr
 
 
-def _conditioning_tensors(end_image, guide_frames, width: int, height: int, guide_stride: int | None = None):
+H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
+H3_OUTPAINT_GUIDE_MODES = frozenset({"V", "VG"})             # the H3 control letters the Studio sends with a clip
+
+
+def _h3_outpaint_placement(guide_frames, family: str, guide_mode: str, width: int, height: int):
+    """Z-669: where a control clip sits on the spatial-outpainting canvas, or None when nothing is expanded.
+
+    Spatial outpainting is always on for the FL2VA-block families with a control clip. The clip keeps its own aspect
+    inside a canvas of the selected resolution: the margins are ``resolve_outpainting_dims`` (the arithmetic that turns
+    a target ratio into margins), and the inner box is ``get_outpainting_frame_location`` with the pipeline's own
+    quantisation (``pipeline._outpainting_frame_location``), so the bridge and the pipeline agree on every pixel.
+    None when the family or the letter is not on the list, when there is no clip, or when the clip already has the
+    target aspect: then the job is exactly what it was before Z-669."""
+    from shared.utils.utils import get_outpainting_frame_location, resolve_outpainting_dims
+    if family not in H3_OUTPAINT_FAMILIES or guide_mode not in H3_OUTPAINT_GUIDE_MODES or not guide_frames:
+        return None
+    source_width, source_height = guide_frames[0].size
+    dims = [float(v) for v in resolve_outpainting_dims(source_height, source_width, [0.0, 0.0, 0.0, 0.0], f"{width}:{height}")]
+    if not any(dims):
+        return None
+    inner_height, inner_width, top, left = get_outpainting_frame_location(height, width, dims, 1, quantize_margins=32)
+    return {"dims": dims, "inner": (inner_height, inner_width), "top": top, "left": left}
+
+
+def _h3_canvas_tensor(picture, width: int, height: int, placement):
+    """Z-669: one picture as (3, H, W) on the outpainting canvas: the source resized into the inner box, grey (127.5,
+    which is 0.0 after normalisation) around it. The border is the area the outpainting mask makes editable."""
+    import numpy as np
+    import torch
+    inner_height, inner_width = placement["inner"]
+    top, left = placement["top"], placement["left"]
+    canvas = np.full((height, width, 3), 127.5, dtype=np.float32)
+    canvas[top:top + inner_height, left:left + inner_width] = np.asarray(
+        picture.convert("RGB").resize((inner_width, inner_height)), dtype=np.float32)
+    return (torch.from_numpy(canvas) / 127.5 - 1.0).permute(2, 0, 1)
+
+
+def _conditioning_tensors(end_image, guide_frames, width: int, height: int, guide_stride: int | None = None,
+                          placement=None):
     """The rack's extra conditioning as the pipelines take it: a last frame (3, H, W) and a guide clip
     (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`).
 
     ``guide_stride`` (Z-665): when given, the clip is cut to the largest 1 + stride*k pictures and the kept pictures are
     picked evenly, first and last included (``guide_clip``). The LTX video encoder takes only 1 + 8k frames."""
     import torch
-    end = _image_tensor(end_image, width, height, frame=False) if end_image is not None else None
+
+    def picture(image):     # Z-669: on the outpainting canvas when the H3 placement gives one; plain otherwise (unchanged)
+        if placement is None:
+            return _image_tensor(image, width, height, frame=False)
+        return _h3_canvas_tensor(image, width, height, placement)
+
+    end = picture(end_image) if end_image is not None else None
     # Z-438: each picture is (3, H, W); stacking them on dimension 1 gives (3, T, H, W). The old call stacked pictures that were
     # already (3, 1, H, W) and produced (3, T, 1, H, W), which the pipelines' video reader rejects.
-    guide = (torch.stack([_image_tensor(frame, width, height, frame=False) for frame in guide_frames], dim=1)
+    guide = (torch.stack([picture(frame) for frame in guide_frames], dim=1)
              if guide_frames else None)
     if guide is not None and guide_stride:
         sent = guide.shape[1]
@@ -2205,8 +2249,11 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
                     "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
                     **(cont_record or {})})
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
-            start = _image_tensor(image, width, height, frame=False) if image is not None else None
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
+            placement = _h3_outpaint_placement(guide_frames, family, guide_mode, width, height)     # Z-669: always-on expansion, or none
+            start = None
+            if image is not None:
+                start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height, placement=placement)
             ref_images, ref_size = _h3_reference_inputs(job, family)     # Z-668: FastH3 reference pictures, or none
             # Z-627: the H3 sparse-attention tau travels with the job; when the field is omitted
             # the H3 profile's own default 1.3 runs, and the result records the tau that actually
@@ -2218,6 +2265,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
+                outpainting_dims=placement["dims"] if placement is not None else None,     # Z-669: the margins; None = no expansion
                 input_ref_images=ref_images, image_refs_relative_size=ref_size,     # Z-668: FastH3 only; None and 100 elsewhere
                 frame_num=snap_frames(family, frames_requested), height=height, width=width,
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
