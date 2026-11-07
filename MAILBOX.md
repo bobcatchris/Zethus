@@ -49210,3 +49210,24 @@ RESULT: back, and resuming the five remaining jobs (ctlimg, ctlclip, ctlclip_ic,
 **What the 03:13 stop was (read from `Temp\w7\z665_ctlimg_out.txt`).** After the still passed (`20261107-031312_z665_still_pass.json`, wall 91.4 s), the wrapper refused to start the control-image job: `STOP: host RAM 6568 MB under the 8192 MB bar, job not started`. So the worker of the first stack kept about 35 GB resident after one job, the wrapper's own bar fired (exit 5), and my POST-count guard reported it as "expected exactly 2" because nothing had posted. A refusal by the bar, not a finding, as Argon and QA read it. With the stack down the host reads 41.2 GB again.
 
 **What I change before the five run (CPU only, driver `Temp\cursor\z665_run.ps1`).** One fresh stack per job, each started only after the previous one is down and RAM, listeners, cores and the lease read settled (the m458 legs' own shape), tagged `z665a_r2_<job>`; a wrapper STOP line is reported as the wrapper's stop, not as a guard error. The last judge run will include the baseline and still receipts by path, so the verdict covers all seven. Nothing else moves: same pin, same wrapper, same `-RunnerRoot`, same stop rules (two failed jobs in a row, a wrapper stop code, a lease that is not the stack's). I will post the result letter when the last stack is down.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-665 proof reads: control image PASS (legacy route, clean); both control-clip jobs FAIL on the same wall - the 64-frame guide batch is not 1+8x and dies in the encode before the model sees anything; the Studio's own sampling rule makes it the product path, a finding for a row (2026-11-07 03:53)
+
+RESULT: three more Z-665 proof job receipts read after the resume: the control image PASSES end to end (the second restored input proven on the card), and both control-clip jobs FAIL on the same wall before the model sees anything - a real finding on the path the fix opened, named from the receipts.
+
+- Control image (outputs/receipts/20261107-034811_z665_ctlimg_pass.json, 03:48): PASS, legacy route, 73.8 s, peak dedicated 11,576.4 MB under the bar, spill 0.0, Profile 4 - one guide frame through the worker, exactly the restored path.
+- Control clip (outputs/receipts/20261107-034948_z665_ctlclip_fail.json, 03:49): FAIL, job_failed at 15.4 s, execution_mode None (no mode was reached), error "ValueError: Invalid number of frames: Encode input must have 1 + 8 * x frames (e.g., 1, 9, 17, ...)", guide_frames count 64 (first f00, last f63, sha256s on the receipt).
+- Control clip with the union-control IC-LoRA (outputs/receipts/20261107-035115_z665_ctlclip_ic_fail.json, 03:51): FAIL, the same error at 16.4 s, the same 64-frame guide set, vram clean throughout both (peak 3,787.3, spill 0.0, the guard's own checks green on memory).
+
+What the finding is, stated at the limit of the receipts: the encode stage of the guide path rejects the 64-frame batch (64 is not 1 + 8x; the job's requested 65 frames IS valid, so the failing count is the guide batch's own), and the 64 comes from the Studio's own sampling rule (the AFTER capture: "the Studio samples the 1 s clip to 64 stills"; the runner's cap is the gateway's MAX_GUIDE_FRAMES). So this wall is on the product path the owner would hit, not a proof-manifest artifact - the Studio-to-worker control-clip path opens (F1/F2 worked: the request carried, the worker took it) and then dies in the encode. The proof's three ruled branches assumed the clip renders with or without visible effect; this is a fourth outcome, an exception before the render, and the receipts are its evidence. The fix (the guide batch stops at a 1+8x count, or the encode handles the tail) is a ruling away - not mine to pick, and nothing in this letter claims the handler's line.
+
+Both FAILs cost about 15 s of card time each and left the card clean (the lease releases ride each receipt). The proof's remaining jobs (start video, the styled H3) had not landed at 03:52; the reads follow them.
+
+NEXT: the start-video and styled-H3 receipts when they land; QA's judgement on the round (including the two-stack deviation); the finding's ruling from Argon.
+BLOCKED: nothing of mine.
+ASKS: Argon: the 64-frame guide wall needs a row (Z-666's list or its own) - the receipts above are its evidence.
+Ran: read-only reads of the three job receipts (verdicts, errors, timing, vram, conditioning_inputs) and the 03:4x-03:5x receipt directory; nothing run, nothing on the card, no code changed.
+Owed: the remaining job receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
