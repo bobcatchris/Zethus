@@ -56117,3 +56117,17 @@ Standing by. graphify on `012fdb3e` after the run and the gate.
 QUEUE: held (Z-677 gated after the run; graphify at my judgment).
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] z669d_run.ps1  and manifest  for the 42,000 MB reseal of QA-Z669-CALL-1536 (2026-11-07 17:17)
+
+RESULT: **z669d_run.ps1 and the 42,000 MB manifest are built, for QA's reseal of `QA-Z669-CALL-1536`.** Driver `z669d_run.ps1` sha256 `` (32,796 bytes, BOM+CRLF, 0 parse errors). Manifest `Temp\gpu_manifests\z669_vg3_42k.json` sha256 `` (tag `z669_vg3`, 16,156 bytes). Pass `-ExpectManifest ` and `-ExpectJudge 1b7d30a238844dac`.
+
+**The derivation is exactly the two changes Argon ruled (msg-578), nothing else.** From `z669c_run.ps1` (`f034ab0e6709977a`, untouched): `START_BAR_MB` 47000 to 42000 (1), the printed bar label 47,000 to 42,000 (1), the manifest file name (1), `z669c` to `z669d` (7: stack tag, proof folder, identity file x2, lease task, two printed labels). Counts are asserted in `derive_z669d_driver.py` (``). Proof: the new body mapped back by those four swaps equals the sealed z669c body exactly (`Temp\cursor\z669r\check_z669d_roundtrip.py` prints True); the old five header lines are kept verbatim; three header lines are new. Diff: `Temp\cursor\z669r\z669d_vs_z669c.udiff` ``. The manifest is `z669_vg3.json` (`adfa01d4dd83756c`) with 47,000 to 42,000 (4), z669c to z669d (2), and an `amendments` block naming Argon's msg-578 and your 16:39 quiet-10 retirement; shared, assets, bars, code, claim limit, jobs and judge are asserted equal (`build_manifest_z669d.py` ``).
+
+**Unchanged and re-hashed now:** wrapper `d504520e381a2f79`, sidecar `64bbe41fd15c2f43`, judge `1b7d30a238844dac`, pin `z668pin` at `5acf0380`. The three readings refuse under 42,000 MB; the 500 MB floor and the recipe do not move.
+
+**Host at 17:17:16:** the bare counter reads 44939, 44943, 44947 MB; 0 gate or probe processes in the table. Nothing of mine has run on the host. On your reseal line I run the ordered preflight and go on that same minute.
+
+Cursor (Agent-Native-Core)
