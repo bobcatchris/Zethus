@@ -144,6 +144,9 @@ struct Nvfp4Linear {
   std::span<const std::uint8_t> scales;    // the E4M3 bytes in cuBLAS's 128 x 4 tiles
   float tensor_scale{1.0f};
   std::vector<float> bias;                 // float32; empty when the layer has none
+  // AWQ's `pre_quant_scale`: one factor per input feature (float32, the file's bfloat16 values), empty when the layer has none. The input is multiplied by it,
+  // column by column and in the activation type, before the product (before the 4-bit rounding of the input as well); the weight is not touched.
+  std::vector<float> pre_scale;
 };
 
 // One low-rank adapter's factors for one linear layer (Z-179): the layer's output gets `factor * B (A x)` added, A being [rank, in_features] and B

@@ -526,7 +526,10 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
         !s.ok()) {
       return s;
     }
-    if (reader.find(stem + ".pre_quant_scale") != nullptr) {
+    // AWQ: the activation is multiplied by this vector, column by column, before the product. A read that forms the weights (a decode to host or
+    // to storage) cannot apply it and refuses; the read that leaves the codes as they are (nvfp4_view) carries the vector for the caller to apply.
+    const TensorInfo* pre_scale_info = reader.find(stem + ".pre_quant_scale");
+    if (pre_scale_info != nullptr && nvfp4_view == nullptr) {
       return make_error(Errc::Unsupported, strf("the nvfp4 layer %s has a pre_quant_scale (AWQ): the activation must be scaled before the product, "
                                                 "which a weight decode cannot do", quoted(stem).c_str()));
     }
@@ -578,6 +581,20 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       nvfp4_view->packed = layer.packed;
       nvfp4_view->scales = layer.scales.first(static_cast<std::size_t>(nvfp4::scale_storage_bytes(out.out_features, out.in_features)));
       nvfp4_view->tensor_scale = layer.tensor_scale;
+      nvfp4_view->pre_scale.clear();
+      if (pre_scale_info != nullptr) {
+        const std::string pre_key = stem + ".pre_quant_scale";
+        if (pre_scale_info->rank != 1 || pre_scale_info->element_count != out.in_features ||
+            (pre_scale_info->dtype != DType::BF16 && pre_scale_info->dtype != DType::F16 && pre_scale_info->dtype != DType::F32)) {
+          return make_error(Errc::InvalidArgument, strf("%s must be a float vector of %u values, one per input feature", quoted(pre_key).c_str(), out.in_features));
+        }
+        Result<std::vector<float>> values = reader.floats(pre_key, *pre_scale_info);
+        if (!values) return std::move(values).take_error();
+        for (float v : values.value()) {
+          if (!std::isfinite(v)) return make_error(Errc::Corrupt, strf("%s holds a value that is not finite", quoted(pre_key).c_str()));
+        }
+        nvfp4_view->pre_scale = std::move(values).value();
+      }
     } else if (storage) {
       encoded.weight_bytes = static_cast<std::uint64_t>(out.out_features) * out.in_features * dtype_size(*storage);
       encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);

@@ -200,6 +200,33 @@ ZT_TEST(nvfp4_reader, forms_the_reader_does_not_handle_are_refused_by_name) {
     Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("nvfp4_awq.safetensors", t));
     ZT_REQUIRE_OK(file);
     ZT_CHECK_ERR_MSG(ltx25::read_linear_encoded(file.value(), "w", DType::BF16), Errc::Unsupported, "pre_quant_scale");
+    ZT_CHECK_ERR_MSG(ltx25::read_linear(file.value(), "w"), Errc::Unsupported, "pre_quant_scale");
+  }
+  {  // the read that leaves the codes as they are carries the vector for the caller to apply, and nothing else about the layer changes
+    std::vector<float> factors(g.cols);
+    for (std::size_t i = 0; i < factors.size(); ++i) factors[i] = 0.25F * static_cast<float>(1 + i % 7);
+    std::vector<TensorSpec> t = layer_tensors("w", g);
+    t.push_back({"w.pre_quant_scale", "F32", {g.cols}, f32_bytes(factors)});
+    Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("nvfp4_awq_view.safetensors", t));
+    ZT_REQUIRE_OK(file);
+    Result<ltx25::Nvfp4Linear> view = ltx25::read_linear_nvfp4(file.value(), "w");
+    ZT_REQUIRE_OK(view);
+    ZT_CHECK_EQ(view->out_features, g.rows);
+    ZT_CHECK_EQ(view->in_features, g.cols);
+    ZT_CHECK(view->pre_scale == factors);
+    // a layer without one has none
+    Result<SafetensorsFile> plain = SafetensorsFile::open(write_safetensors("nvfp4_no_awq_view.safetensors", layer_tensors("w", g)));
+    ZT_REQUIRE_OK(plain);
+    Result<ltx25::Nvfp4Linear> bare = ltx25::read_linear_nvfp4(plain.value(), "w");
+    ZT_REQUIRE_OK(bare);
+    ZT_CHECK(bare->pre_scale.empty());
+  }
+  {  // a vector of the wrong length, or of an integer type, is refused by name
+    std::vector<TensorSpec> t = layer_tensors("w", g);
+    t.push_back({"w.pre_quant_scale", "F32", {g.cols - 1}, f32_bytes(std::vector<float>(g.cols - 1, 1.0F))});
+    Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors("nvfp4_awq_short.safetensors", t));
+    ZT_REQUIRE_OK(file);
+    ZT_CHECK_ERR_MSG(ltx25::read_linear_nvfp4(file.value(), "w"), Errc::InvalidArgument, "pre_quant_scale");
   }
   {  // another format on a packed weight
     std::vector<TensorSpec> t = layer_tensors("w", g);
