@@ -278,6 +278,7 @@ class StageOps {
   } q6k_stats;
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
+  bool q6k_cache_budget_named = false;  // the budget came from ZETHUS_Q6K_CACHE_MB (settled with it): the card's ceiling then does not apply
   // The cache index of these blocks, when they are already resident.
   std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
   // Where cache entry `index` sits on the device.

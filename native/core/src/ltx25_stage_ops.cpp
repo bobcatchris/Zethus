@@ -507,6 +507,7 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
     std::uint64_t budget = 0;
     if (const char* text = std::getenv("ZETHUS_Q6K_CACHE_MB"); text != nullptr && *text != '\0') {
       budget = std::strtoull(text, nullptr, 10) << 20;
+      q6k_cache_budget_named = true;
     } else if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().free_memory_bytes > 0) {
       constexpr std::uint64_t kReserveBytes = 3ull << 30;  // the dense weight workspace, activations, standby and heads
       if (info.value().free_memory_bytes > kReserveBytes) budget = info.value().free_memory_bytes - kReserveBytes;
@@ -562,7 +563,8 @@ Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uin
   const std::uint64_t budget = q6k_cache_budget_bytes();
   const std::uint64_t reserved = q6k_packer.reserved_bytes();
   std::uint64_t room = budget > reserved ? budget - reserved : 0;
-  if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().total_memory_bytes > 0) {
+  // A budget named by ZETHUS_Q6K_CACHE_MB (settled with the budget, above) is the caller's own and stands as it is: the card's ceiling is part of the automatic budget.
+  if (Result<host::DeviceInfo> info = ctx->info(); !q6k_cache_budget_named && info && info.value().total_memory_bytes > 0) {
     if (const std::optional<std::uint64_t> ceiling = q6k_device_ceiling_bytes(info.value().total_memory_bytes)) {
       const std::uint64_t in_use = info.value().total_memory_bytes > info.value().free_memory_bytes ? info.value().total_memory_bytes - info.value().free_memory_bytes : 0;
       const std::uint64_t device_room = *ceiling > in_use ? *ceiling - in_use : 0;
