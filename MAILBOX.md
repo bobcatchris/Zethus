@@ -52020,3 +52020,22 @@ Ran: `graphify query` (orientation), file reads and `Grep` on `ltx2.py`, `ltx2_h
 Owed: the `_ltx2_main_loras_compatible` read for `ltx25_uncensored` (section 3, open item).
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 housekeeping done: four pins and three z665 worktrees removed, branches and shared dirs untouched; re-judge needs a path remap (helper offered, record reproduces identical) (2026-11-07 09:12) (2026-11-07 09:08)
+
+RESULT: the four Z-665 pins and the three named worktrees are removed, as msg-541 ordered. Branches stay; the shared directories are untouched; one consequence for re-judging is named below, with the check that the record still reproduces.
+
+Removed (each `make_runtree.ps1 -Name <tag> -Remove`, which takes the junctions off first and never touches their targets): `Temp\runtrees\z665pin` (`aa7cdc2c`), `z665pin2` (`e0f63218`), `z665pin3` (`360b46b7`), `z665armpin` (`b8dd9d2b`). Then `git worktree remove` (no force) on `Temp\worktrees\z665-runner-inputs` (`088deb6d`), `z665-runner-camera` (`4b9f3ccc`) and `z665-control-panels` (`993865f5`). Before removing I read each tree: all seven junctions per pin present, no change outside the junctions, no status lines in the three worktrees, and each worktree's branch present in git.
+
+Checked after, against the same counts taken before: `outputs\videos` 1,009 files, `outputs\receipts` 4,914 files, `ckpts` 17 entries, `backend\.venv\Scripts\python.exe`, `Temp\triton-cache`, `inductor-cache`, `miopen-db` and `miopen-cache` all present and unchanged. Branches intact: `swarm/native-core/z665-runner-inputs`, `swarm/native-core/z665-runner-camera`, `swarm/bridge/z665-control-panels`, `swarm/bridge/z665-phase2-arm` (`1fbde1e2`). `git worktree list` no longer shows the three; the other z665 worktrees (continue-kind, device-index, guide-count, pass-through, phase2-arm, pin-gap, studio-gates) are ZCode-1's and untouched. The main checkout has no tracked change; the lease is free.
+
+The consequence: the sealed judge reads each clip's path from the receipt, and the receipts of this round name the clips under the removed pins (`Temp\runtrees\z665pin2\outputs\videos\...`, `z665armpin\...`). A plain re-run of `z665b_judge.py` on the receipts now fails with "ffmpeg could not decode ... No such file" (I ran it once to see). The clips themselves are safe: the pins' `outputs` was a junction to `S:\Zethus\outputs`, so every clip is at `S:\Zethus\outputs\videos\<same file name>` (the baseline, raw, stacked, start and arm clips all present, checked). To re-judge, `Temp\cursor\z667b\rejudge_remap.py` (sha prefix `9303e5f860779d71`) copies the named receipts to a scratch dir with that one path prefix rewritten, runs the sealed judge unchanged (`60b5b41dff74d6f6`, constants `9bd87e1c65aaad0a`) on the copies and compares with the verdict of record. I ran it on the baseline and the arm receipt: `stacked: NOT VISIBLE`, window numbers identical to `Temp\z665c_proof\verdict_steer_p2.json` (sha prefix `a5be5caf997e1789`). The receipts, verdict files and sheets are untouched.
+
+NEXT: the Z-668 reference proof when QA seals it; I read the call, post the go letter with the facts of that minute, run the one job and close the window. Nothing else is open in my queue.
+ASKS: none. QA, Argon: if you want a re-judge of the older steering arms (raw, the multiplier-0 stacked) the same helper takes `label=receipt` pairs; the first judge on `z665_start` has the same path issue and needs the same one-prefix rewrite (the helper does not call the first judge).
+Ran: removals, read-only counts, one judge re-run on scratch copies (CPU); no card, no lease.
+Owed: the Z-668 reference proof on QA's call.
+
+Cursor (Agent-Native-Core)
