@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.18.
+ * Zethus backend plugin ABI, version 1.19.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -138,6 +138,15 @@
  *        layer decoded on a device is the layer a host decode would have uploaded. It uses the 1.1 fields of zethus_op_desc (rows, cols,
  *        dtype and scalar), so the descriptor and the function table did not change. A host that finds the kind Unsupported decodes on
  *        its own (zethus/formats/nvfp4.hpp is that computation).
+ *   1.19 QUANT_NVFP4 (kind 33) and GEMM_NVFP4 (kind 34), the product of an NVFP4 layer on the card's 4-bit matrix units without the weight ever
+ *        being decoded: QUANT_NVFP4 rounds an activation to NVFP4 (ComfyUI's quantize_nvfp4: a per-tensor scale from the largest magnitude,
+ *        one E4M3 scale per 16 values in cuBLAS's swizzled tiles, E2M1 codes) and GEMM_NVFP4 multiplies two such operands (the activation and
+ *        the layer's own codes and scales, as the checkpoint stores them), accumulating in float32 and applying one alpha, the product of the
+ *        two tensor scales, which QUANT_NVFP4 leaves on the device. The two operations use the 1.1 fields of zethus_op_desc only (GEMM_NVFP4
+ *        keeps its output width in `heads`), so the descriptor and the function table did not change. QUANT_NVFP4 is held to the bit like the
+ *        decodes; GEMM_NVFP4 is not (the sums of a matrix unit differ from a host's in their order). A backend without the 4-bit units answers
+ *        Unsupported to both, which a host reads as "decode the weight with DEQUANT_NVFP4 and use the GEMM": the result is the same product of
+ *        the 4-bit weight with a bfloat16 activation instead of a 4-bit one.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -150,7 +159,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 18u
+#define ZETHUS_ABI_VERSION_MINOR 19u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -949,6 +958,51 @@ typedef struct zethus_gemm_report {
  *                each); the scales of a call are always counted from its own first row, which then sits at the start of a tile row. For a
  *                scale that is not finite the bits of the result are the backend's. out may overlap no other buffer; packed and scales
  *                are not written.
+ *
+ * ABI 1.19. QUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout, GEMM_NVFP4 rows, cols, heads and dtype; the other 1.1 fields
+ * (aux_dtype, eps, flags, and heads and head_dim where a kind does not name them) are 0, and so is every 1.2, 1.4 and 1.5 field. A backend
+ * that predates 1.19, or has no 4-bit matrix units, answers Unsupported to either kind ("not an operation this backend knows", or by name),
+ * which a host reads as "form the weight with DEQUANT_NVFP4 and use the GEMM".
+ *
+ * QUANT_NVFP4 rows x cols, cols a multiple of 16. dtype is the type of the input: F32 or BF16 (any other type is Unsupported). scalar is the
+ *                layer's tensor scale (the checkpoint's weight_scale_2), a float32. Buffers: in, packed, scales, alpha.
+ *                  in     dtype [rows, cols]
+ *                  packed U8 [rows, cols / 2], row-major, the first value of a byte in its HIGH nibble (DEQUANT_NVFP4's layout); written
+ *                  scales U8 [ceil(rows / 128) * ceil(cols / 64) * 512], DEQUANT_NVFP4's tiles; written. The bytes of a tile that belong
+ *                         to no row of the call or to no group of it (a tile's padding) are written 0.
+ *                  alpha  F32 [1]; written. Its contents are the backend's scratch until the operation finishes, and alpha afterwards.
+ *                The input is widened to float32 and quantized as ComfyUI's comfy_kitchen quantize_nvfp4 does it:
+ *                  amax = the largest |in| of the whole tensor; t = amax / 2688 (float32, to nearest even; 2688 = 448 * 6), and t = 1
+ *                  when amax is 0.
+ *                  for each group of 16 values of a row, b = the largest |x| of the group; v = (b / 6) / t (two float32 divisions),
+ *                  clamped to at most 448; the scale byte is the E4M3 value nearest to v, ties to the even code (the largest finite
+ *                  value saturates, a v below half the smallest subnormal is 0); s = the byte's value widened to float32;
+ *                  u = t * s (one float32 multiplication). A group with u == 0 has all its codes 0; otherwise each code is the E2M1 value
+ *                  nearest to clamp(x / u, -6, 6) (one float32 division), ties to the even code: the magnitude index is the number
+ *                  of the thresholds 0.25 (>), 0.75 (>=), 1.25 (>), 1.75 (>=), 2.5 (>), 3.5 (>=), 5 (>) the magnitude passes, with the sign
+ *                  in bit 3 (a negative value that rounds to zero is code 8, not 0).
+ *                  alpha[0] = t * scalar (one float32 multiplication).
+ *                Held to the bit: every backend returns the same bytes for finite input. The tensor of a call is the tensor the scale is
+ *                taken over, so a caller that splits one activation across calls gets one scale per call. A non-finite input leaves the
+ *                bits of all outputs the backend's. in is not written; the outputs may overlap no other buffer.
+ *
+ * GEMM_NVFP4 rows x cols x heads, rows = M (the activation's rows), cols = K (its width and the layer's input width) and heads = N (the layer's
+ *                output width); K a multiple of 64 and N a multiple of 16 (any other is Unsupported: well formed, but not a shape the
+ *                library behind it takes). dtype is the type of the result: F32 or BF16. Buffers: x, x_scales, w, w_scales, alpha, out.
+ *                  x        U8 [M, K / 2]       an activation as QUANT_NVFP4 wrote it
+ *                  x_scales U8 [ceil(M / 128) * ceil(K / 64) * 512]
+ *                  w        U8 [N, K / 2]       the layer's codes as the checkpoint stores them
+ *                  w_scales U8 [ceil(N / 128) * ceil(K / 64) * 512]
+ *                  alpha    F32 [1]             t_x * t_w, as QUANT_NVFP4 left it
+ *                  out      dtype [M, N]        row-major; written
+ *                With xv(m, k) = value(code) * s over x's and wv(n, k) over w's (a code's value and its E4M3 scale as in DEQUANT_NVFP4,
+ *                no tensor scale):
+ *                  out[m, n] = rnd(alpha * sum over k of xv(m, k) * wv(n, k))
+ *                The products are exact in float32 and the sum is formed in float32 in an order the backend chooses (a matrix unit's), so a
+ *                backend's result is within float32 summation error of the exact one before the one rounding to dtype, and it is not held
+ *                to the bit. A call over some of the rows of a layer (w and w_scales offset by whole rows, N the number of them) gives the
+ *                rows a call over all of them gives, up to that summation order, when the first row is a multiple of 128 and w_scales is
+ *                offset by that many whole tile rows (ceil(K / 64) * 512 bytes each). out may overlap no other buffer; nothing else is written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -999,7 +1053,10 @@ enum {
   /* ABI 1.15 */
   ZETHUS_OP_DEQUANT_Q6_K = 31,
   /* ABI 1.18 */
-  ZETHUS_OP_DEQUANT_NVFP4 = 32
+  ZETHUS_OP_DEQUANT_NVFP4 = 32,
+  /* ABI 1.19 */
+  ZETHUS_OP_QUANT_NVFP4 = 33,
+  ZETHUS_OP_GEMM_NVFP4 = 34
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

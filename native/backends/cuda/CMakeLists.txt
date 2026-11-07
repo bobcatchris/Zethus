@@ -169,6 +169,7 @@ add_library(zethus_backend_cuda SHARED
     "${_zethus_kernels_src}/zethus_ops_cuda.cpp"
     "${_zethus_kernels_src}/zethus_veda_cuda.cpp"
     "${_zethus_kernels_src}/zethus_attn_cuda.cpp"
+    "${_zethus_kernels_src}/zethus_nvfp4_cuda.cpp"
     "${ZETHUS_CUDA_OPS_IMAGES_CPP}"
     "${ZETHUS_CUDA_VEDA_IMAGES_CPP}"
     "${ZETHUS_CUDA_ATTN_IMAGES_CPP}")

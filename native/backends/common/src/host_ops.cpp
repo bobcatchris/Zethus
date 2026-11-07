@@ -536,6 +536,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) {  // ABI 1.19: F32 or BF16 (validate_op_desc checked); the host reference is the definition
+    return {};
+  }
   if (p.kind == OpKind::RotateQuantInt8 || p.kind == OpKind::DequantAcc) {  // ABI 1.9: bf16 and int8 over float32 scales; int32 accumulators
     return {};
   }
@@ -734,6 +737,65 @@ Status run_dequant_nvfp4(const OpProblem& p, const OpOperands& o) {
     default: return make_error(Errc::Unsupported, "DEQUANT_NVFP4 writes F32, BF16 or F16");
   }
   return nvfp4::decode_rows(layer, 0, layer.out_features, output, static_cast<std::byte*>(o.ptr[2]));
+}
+
+// QUANT_NVFP4 (ABI 1.19): the activation widened to float32 and quantized by formats/nvfp4's quantize_rows (the definition the header writes),
+// the layer's tensor scale folded into alpha with the one float32 multiplication the header gives.
+Status run_quant_nvfp4(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t rows = p.rows, cols = p.cols;
+  std::vector<float> values(static_cast<std::size_t>(rows * cols));
+  if (p.dtype == DType::F32) {
+    std::memcpy(values.data(), o.ptr[0], values.size() * sizeof(float));
+  } else if (p.dtype == DType::BF16) {
+    const auto* in = static_cast<const std::uint16_t*>(o.ptr[0]);
+    for (std::size_t i = 0; i < values.size(); ++i) values[i] = bf16_to_f32(in[i]);
+  } else {
+    return make_error(Errc::Unsupported, "QUANT_NVFP4 reads F32 or BF16");
+  }
+  const float t = nvfp4::quantize_rows(values.data(), static_cast<std::uint32_t>(rows), static_cast<std::uint32_t>(cols),
+                                       static_cast<std::uint8_t*>(o.ptr[1]), static_cast<std::uint8_t*>(o.ptr[2]));
+  const float alpha = t * p.scalar;
+  std::memcpy(o.ptr[3], &alpha, sizeof alpha);
+  return {};
+}
+
+// GEMM_NVFP4 (ABI 1.19): the two operands decoded to float32 values (code value times E4M3 scale, exact), the products summed in double and
+// scaled by alpha, rounded once to the result's type. The sums of a matrix unit differ from this in their order only.
+Status run_gemm_nvfp4(const OpProblem& p, const OpOperands& o) {
+  const std::uint32_t m = static_cast<std::uint32_t>(p.rows), k = static_cast<std::uint32_t>(p.cols), n = static_cast<std::uint32_t>(p.heads);
+  const auto decode = [k](const void* codes, const void* scales, std::uint32_t rows) {
+    nvfp4::Layer layer;
+    layer.out_features = rows;
+    layer.in_features = k;
+    layer.packed = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(codes), static_cast<std::size_t>(rows) * (k / 2));
+    layer.scales = std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(scales),
+                                                 static_cast<std::size_t>(nvfp4::scale_storage_bytes(rows, k)));
+    layer.tensor_scale = 1.0F;
+    std::vector<float> values(static_cast<std::size_t>(rows) * k);
+    (void)nvfp4::decode_rows(layer, 0, rows, nvfp4::Output::F32, reinterpret_cast<std::byte*>(values.data()));
+    return values;
+  };
+  const std::vector<float> x = decode(o.ptr[0], o.ptr[1], m);
+  const std::vector<float> w = decode(o.ptr[2], o.ptr[3], n);
+  float alpha;
+  std::memcpy(&alpha, o.ptr[4], sizeof alpha);
+  auto* out_f32 = static_cast<float*>(o.ptr[5]);
+  auto* out_bf16 = static_cast<std::uint16_t*>(o.ptr[5]);
+  for (std::uint32_t row = 0; row < m; ++row) {
+    const float* xr = x.data() + static_cast<std::size_t>(row) * k;
+    for (std::uint32_t col = 0; col < n; ++col) {
+      const float* wr = w.data() + static_cast<std::size_t>(col) * k;
+      double sum = 0.0;
+      for (std::uint32_t i = 0; i < k; ++i) sum += static_cast<double>(xr[i]) * static_cast<double>(wr[i]);
+      const float value = static_cast<float>(sum * static_cast<double>(alpha));
+      if (p.dtype == DType::F32) {
+        out_f32[static_cast<std::size_t>(row) * n + col] = value;
+      } else {
+        out_bf16[static_cast<std::size_t>(row) * n + col] = f32_to_bf16(value);
+      }
+    }
+  }
+  return {};
 }
 
 // The ConvRot rotation of one group of 256 values (ABI 1.9, ROTATE_QUANT_INT8), in place: four radix-4 stages over the digits of the
@@ -1030,6 +1092,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
+    case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);
+    case OpKind::GemmNvfp4: return run_gemm_nvfp4(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);
     case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
     case OpKind::DequantAcc: return run_dequant_acc(p, o);

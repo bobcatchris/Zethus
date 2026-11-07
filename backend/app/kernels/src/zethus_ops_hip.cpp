@@ -141,7 +141,9 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::ScatterTiles:
     case OpKind::ScatterGated:
     case OpKind::TripPool:
-    case OpKind::TileScores: break;  // the attention and Veda code objects name their own kernels
+    case OpKind::TileScores:
+    case OpKind::QuantNvfp4:  // ABI 1.19: the FP4 matrix units are NVIDIA's; plan() answers Unsupported before a kernel is asked for
+    case OpKind::GemmNvfp4: break;  // the attention and Veda code objects name their own kernels
   }
   return {};
 }
@@ -389,7 +391,9 @@ class HipOpRunner final : public backend::OpRunner {
       case OpKind::TripPool:
       case OpKind::TileScores:
       case OpKind::ScatterGated:
-        break;  // the attention and Veda code objects' runners take these before this one is asked
+      case OpKind::QuantNvfp4:
+      case OpKind::GemmNvfp4:
+        break;  // the attention and Veda code objects' runners take these before this one is asked; the FP4 kinds never get here (plan())
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }
@@ -400,6 +404,11 @@ class HipOpRunner final : public backend::OpRunner {
   // Everything static that decides whether the kernels cover the request, and the operation's buffers (so run() can
   // check the operand count it was given against them).
   static Result<std::vector<backend::OpBuffer>> plan(const OpProblem& p) {
+    if (p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) {
+      return make_error(Errc::Unsupported, strf("the HIP plugin has no FP4 matrix units to run %s on: a host decodes the weight with DEQUANT_NVFP4 and uses "
+                                                "the bfloat16 GEMM",
+                                                describe_op_text(p).c_str()));
+    }
     if (storage_name(p.dtype) == nullptr) {
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store tensors as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",

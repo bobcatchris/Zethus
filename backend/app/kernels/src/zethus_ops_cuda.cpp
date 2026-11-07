@@ -151,7 +151,8 @@ bool has_kernel(OpKind kind) noexcept {
     case OpKind::ScatterTiles:
     case OpKind::ScatterGated:
     case OpKind::TripPool:
-    case OpKind::TileScores: return false;
+    case OpKind::TileScores:
+    case OpKind::GemmNvfp4: return false;  // GEMM_NVFP4 is cuBLASLt's (zethus_nvfp4_cuda.cpp)
     default: return true;
   }
 }
@@ -200,6 +201,7 @@ std::string kernel_name(const OpProblem& p, bool matrix_cores = false, bool dept
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
     case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
+    case OpKind::QuantNvfp4: return strf("zethus_quant_nvfp4_%s_f32", activation);      // ABI 1.19: the activation in, bytes out (four launches: see run())
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
     case OpKind::VsaSelect: return "zethus_vsa_select_f32";                            // ABI 1.13: F32 scores and I32 tables, one kernel
@@ -215,7 +217,8 @@ std::string kernel_name(const OpProblem& p, bool matrix_cores = false, bool dept
     case OpKind::ScatterTiles:
     case OpKind::ScatterGated:
     case OpKind::TripPool:
-    case OpKind::TileScores: break;  // the attention and Veda code objects name their own kernels
+    case OpKind::TileScores:
+    case OpKind::GemmNvfp4: break;  // the attention and Veda code objects, and cuBLASLt, name their own kernels
   }
   return {};
 }
@@ -425,6 +428,33 @@ class CudaOpRunner final : public backend::OpRunner {
         // kernel's grid-stride loop covers the rest either way)
         return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]),
                        static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols, p.scalar);
+      case OpKind::QuantNvfp4: {
+        // in, packed, scales, alpha: four launches on the stream (begin, amax, quantize, finish; see zethus_ops_kernels.cu). The amax pass takes a grid
+        // of a few thousand blocks at most, so the atomics that gather the maximum are a few thousand; the quantize pass is a thread to a byte of the
+        // swizzled scale storage.
+        const std::string amax_name = strf("zethus_quant_nvfp4_amax_%s", storage_name(p.dtype));
+        auto begin = ctx.kernel(ops_device_images(), "zethus_quant_nvfp4_begin");
+        if (!begin) return std::move(begin).take_error();
+        auto amax = ctx.kernel(ops_device_images(), amax_name);
+        if (!amax) return std::move(amax).take_error();
+        auto finish = ctx.kernel(ops_device_images(), "zethus_quant_nvfp4_finish");
+        if (!finish) return std::move(finish).take_error();
+        void* alpha = o.ptr[3];
+        void* begin_params[] = {static_cast<void*>(&alpha)};
+        if (Status st = ctx.launch(begin.value(), 1, 1, 1, 1, 0, begin_params); !st.ok()) return st;
+        constexpr std::uint64_t kAmaxMaxBlocks = 4096;
+        const std::uint32_t amax_blocks = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(ceil_div(elements, std::uint64_t{kThreads} * 4), 1, kAmaxMaxBlocks));
+        if (Status st = enqueue(ctx, amax.value(), amax_blocks, static_cast<const void*>(o.ptr[0]), alpha, elements); !st.ok()) return st;
+        const std::uint64_t scale_bytes = ceil_div(rows, 128) * ceil_div(cols, 64) * 512;
+        if (Status st = enqueue(ctx, function.value(), blocks_for(scale_bytes), static_cast<const void*>(o.ptr[0]), o.ptr[1], o.ptr[2],
+                                static_cast<const void*>(alpha), rows, cols);
+            !st.ok()) {
+          return st;
+        }
+        const float tensor_scale = p.scalar;
+        void* finish_params[] = {static_cast<void*>(&alpha), const_cast<float*>(&tensor_scale)};
+        return ctx.launch(finish.value(), 1, 1, 1, 1, 0, finish_params);
+      }
       case OpKind::DequantAcc:
         // acc, row_scale, col_scale, out: one block per row, as DEQUANT_INT8
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
@@ -482,7 +512,8 @@ class CudaOpRunner final : public backend::OpRunner {
       case OpKind::TripPool:
       case OpKind::TileScores:
       case OpKind::ScatterGated:
-        break;  // the attention and Veda code objects' runners take these before this one is asked
+      case OpKind::GemmNvfp4:
+        break;  // the attention and Veda code objects' runners, and the cuBLASLt one, take these before this one is asked
     }
     return make_error(Errc::Unsupported, strf("the CUDA plugin has no kernel for %s", describe_op_text(p).c_str()));
   }

@@ -181,9 +181,9 @@ ZT_TEST(dequant_nvfp4, what_the_kernels_do_not_compute_is_unsupported_not_malfor
     d.dtype = type;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "DEQUANT_NVFP4");
   }
-  // The kind past DEQUANT_NVFP4 is not assigned yet.
+  // The kind past GEMM_NVFP4 (34, ABI 1.19) is not assigned yet.
   zethus_op_desc d = nvfp4_desc(2, 64, DType::F32);
-  d.kind = 33;
+  d.kind = 35;
   ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "not an operation this backend knows");
 }
 

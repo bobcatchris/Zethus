@@ -613,6 +613,129 @@ __device__ __forceinline__ void dequant_nvfp4(const void* packed, const void* sc
   }
 }
 
+// ABI 1.19, QUANT_NVFP4: an activation rounded to NVFP4 the way ComfyUI's quantize_nvfp4 does it, and the way formats/nvfp4's quantize_rows does on the host
+// (the definition is in the header; the bytes are the host's). Four launches on the stream, in order:
+//   begin   alpha[0] = 0 (the scratch the largest magnitude is gathered in)
+//   amax    the largest |x| of the tensor: a thread's own maximum, a warp's by shuffles, one atomicMax of the bits per warp (a magnitude is not negative,
+//           so the order of its bits is the order of the floats; the grid is capped so that the atomics are few)
+//   quant   one thread per byte of the swizzled scale storage (so the scale stores are one run of bytes, and the padding of a tile is written 0): the
+//           thread of a real (row, group) reads its 16 values, forms b = their largest magnitude, v = (b / 6) / t clamped to 448, the E4M3 byte nearest to
+//           v (ties to the even code; formed from the bits, so nothing depends on a conversion instruction), u = t * s, and the E2M1 codes of x / u
+//   finish  alpha[0] = t * tensor_scale
+// Every division and product is one rounded float32 operation (__fdiv_rn, __fmul_rn), nothing is fused, and t is amax / 2688 (1 when amax is 0).
+__device__ __forceinline__ float nvfp4_tensor_scale(uint32_t amax_bits) {
+  const float amax = __uint_as_float(amax_bits);
+  return amax == 0.0f ? 1.0f : __fdiv_rn(amax, 2688.0f);
+}
+
+// The E4M3 byte nearest to v in [0, 448], a tie to the even code. Below 2^-6 the values are m * 2^-9 and the nearest m is a round to nearest even of
+// v * 512 (exact: a power of two); from 2^-6 up the byte is the float's exponent and its top three mantissa bits, rounded to nearest even by the
+// usual addition (a carry out of the mantissa is the next exponent, which is the next code), and the largest finite value, 448, is code 126.
+__device__ __forceinline__ uint32_t nvfp4_encode_e4m3(float v) {
+  if (!(v > 0.0f)) return 0u;
+  if (v < 0.015625f) return static_cast<uint32_t>(__float2int_rn(v * 512.0f));
+  const uint32_t bits = __float_as_uint(v);
+  const uint32_t rounded = bits + 0x7ffffu + ((bits >> 20) & 1u);
+  const uint32_t code = (rounded >> 20) - (120u << 3);
+  return code > 126u ? 126u : code;
+}
+
+// The E2M1 code of x in [-6, 6]: the number of thresholds the magnitude passes (ties to the even code: 0.25, 1.25, 2.5 and 5 are not passed by a tie,
+// 0.75, 1.75 and 3.5 are), the sign in bit 3.
+__device__ __forceinline__ uint32_t nvfp4_encode_e2m1(float x) {
+  const float m = fabsf(x);
+  uint32_t index = 0u;
+  index += m > 0.25f ? 1u : 0u;
+  index += m >= 0.75f ? 1u : 0u;
+  index += m > 1.25f ? 1u : 0u;
+  index += m >= 1.75f ? 1u : 0u;
+  index += m > 2.5f ? 1u : 0u;
+  index += m >= 3.5f ? 1u : 0u;
+  index += m > 5.0f ? 1u : 0u;
+  return index | ((__float_as_uint(x) >> 28) & 8u);
+}
+
+template <class A>
+__device__ __forceinline__ void quant_nvfp4_amax(const void* in, void* alpha, uint32_t count) {
+  float peak = 0.0f;
+  const uint32_t stride = gridDim.x * kThreads;
+  if ((reinterpret_cast<uintptr_t>(in) & 15u) == 0u) {
+    for (uint32_t quad = blockIdx.x * kThreads + threadIdx.x; quad < count / 4u; quad += stride) {
+      const float4 v = A::load_quad(in, quad * 4u);
+      peak = fmaxf(peak, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
+    }
+  } else {
+    for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) peak = fmaxf(peak, fabsf(A::load(in, i)));
+  }
+  for (uint32_t offset = kLanes / 2; offset > 0; offset >>= 1) peak = fmaxf(peak, __shfl_xor_sync(kFullWarp, peak, offset));
+  if ((threadIdx.x & (kLanes - 1u)) == 0u) atomicMax(static_cast<uint32_t*>(alpha), __float_as_uint(peak));
+}
+
+template <class A>
+__device__ __forceinline__ void quant_nvfp4(const void* in, void* packed, void* scales, const void* alpha, uint32_t rows, uint32_t cols) {
+  const float t = nvfp4_tensor_scale(*static_cast<const uint32_t*>(alpha));
+  const uint32_t groups = cols / 16u;
+  const uint32_t k_tiles = (cols + 63u) / 64u;
+  const uint32_t scale_bytes = ((rows + 127u) / 128u) * k_tiles * 512u;
+  uint8_t* scale_out = static_cast<uint8_t*>(scales);
+  const bool vector_loads = (reinterpret_cast<uintptr_t>(in) & 15u) == 0u;
+  const bool vector_stores = (reinterpret_cast<uintptr_t>(packed) & 7u) == 0u;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < scale_bytes; i += gridDim.x * kThreads) {
+    // the inverse of the swizzle: i = ((tile * 32 + row % 32) * 16) + (row / 32 % 4) * 4 + group % 4, tile = tile_row * k_tiles + k_tile
+    const uint32_t tile = i >> 9;
+    const uint32_t within = i & 511u;
+    const uint32_t row = (tile / k_tiles) * 128u + ((within >> 2) & 3u) * 32u + (within >> 4);
+    const uint32_t group = (tile % k_tiles) * 4u + (within & 3u);
+    if (row >= rows || group >= groups) {
+      scale_out[i] = 0u;
+      continue;
+    }
+    const uint32_t first = row * cols + group * 16u;
+    float v[16];
+    if (vector_loads) {
+#pragma unroll
+      for (uint32_t q = 0; q < 4u; ++q) {
+        const float4 w = A::load_quad(in, first + q * 4u);
+        v[q * 4u + 0u] = w.x;
+        v[q * 4u + 1u] = w.y;
+        v[q * 4u + 2u] = w.z;
+        v[q * 4u + 3u] = w.w;
+      }
+    } else {
+#pragma unroll
+      for (uint32_t j = 0; j < 16u; ++j) v[j] = A::load(in, first + j);
+    }
+    float b = 0.0f;
+#pragma unroll
+    for (uint32_t j = 0; j < 16u; ++j) b = fmaxf(b, fabsf(v[j]));
+    float scaled = __fdiv_rn(__fdiv_rn(b, 6.0f), t);
+    scaled = fminf(scaled, 448.0f);
+    const uint32_t byte = nvfp4_encode_e4m3(scaled);
+    scale_out[i] = static_cast<uint8_t>(byte);
+    const float u = __fmul_rn(t, nvfp4_e4m3(byte));
+    uint32_t codes[16];
+#pragma unroll
+    for (uint32_t j = 0; j < 16u; ++j) {
+      codes[j] = u != 0.0f ? nvfp4_encode_e2m1(fminf(fmaxf(__fdiv_rn(v[j], u), -6.0f), 6.0f)) : 0u;
+    }
+    uint32_t words[2];
+#pragma unroll
+    for (uint32_t w = 0; w < 2u; ++w) {
+      uint32_t word = 0u;
+#pragma unroll
+      for (uint32_t j = 0; j < 4u; ++j) word |= ((codes[w * 8u + j * 2u] << 4) | codes[w * 8u + j * 2u + 1u]) << (8u * j);
+      words[w] = word;
+    }
+    uint8_t* destination = static_cast<uint8_t*>(packed) + (first >> 1);
+    if (vector_stores) {
+      *reinterpret_cast<uint2*>(destination) = make_uint2(words[0], words[1]);
+    } else {
+#pragma unroll
+      for (uint32_t j = 0; j < 8u; ++j) destination[j] = static_cast<uint8_t>(words[j >> 2] >> (8u * (j & 3u)));
+    }
+  }
+}
+
 // ABI 1.9, DEQUANT_ACC: out[r, c] = (float(acc[r, c]) * row_scale[r]) * col_scale[c]. One block per row, as DEQUANT_INT8 (the row's scale
 // is one load, the column scales are read by every row and stay in the cache). Two float32 multiplications in the order the header gives and
 // nothing to be fused into; the store rounds to the output type. The integer-to-float conversion is to nearest even, as the host's.
@@ -1062,6 +1185,23 @@ ZETHUS_DEQUANT_Q6_K(BF16, bf16)
 
 ZETHUS_DEQUANT_NVFP4(F32, f32)
 ZETHUS_DEQUANT_NVFP4(BF16, bf16)
+
+// ABI 1.19: QUANT_NVFP4, its four launches (the first, the third's inputs and the last do not depend on the activation's type; the second and the third do).
+extern "C" __global__ __launch_bounds__(1) void zethus_quant_nvfp4_begin(void* alpha) { *static_cast<uint32_t*>(alpha) = 0u; }
+extern "C" __global__ __launch_bounds__(1) void zethus_quant_nvfp4_finish(void* alpha, float tensor_scale) {
+  *static_cast<float*>(alpha) = __fmul_rn(nvfp4_tensor_scale(*static_cast<const uint32_t*>(alpha)), tensor_scale);
+}
+#define ZETHUS_QUANT_NVFP4(A, an)                                                                                          \
+  ZETHUS_KERNEL void zethus_quant_nvfp4_amax_##an(const void* in, void* alpha, uint32_t count) {                           \
+    quant_nvfp4_amax<A>(in, alpha, count);                                                                                 \
+  }                                                                                                                        \
+  ZETHUS_KERNEL void zethus_quant_nvfp4_##an##_f32(const void* in, void* packed, void* scales, const void* alpha,          \
+                                                   uint32_t rows, uint32_t cols) {                                         \
+    quant_nvfp4<A>(in, packed, scales, alpha, rows, cols);                                                                 \
+  }
+
+ZETHUS_QUANT_NVFP4(F32, f32)
+ZETHUS_QUANT_NVFP4(BF16, bf16)
 
 // ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
 #define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \

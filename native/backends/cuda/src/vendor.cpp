@@ -18,10 +18,12 @@ namespace {
 constexpr char kPathListSeparator = ';';
 constexpr const char* kCudaRuntimeNames[] = {"cudart64_13.dll", "cudart64_12.dll", "cudart64_110.dll"};
 constexpr const char* kCublasNames[] = {"cublas64_13.dll", "cublas64_12.dll", "cublas64_11.dll"};
+constexpr const char* kCublasLtNames[] = {"cublasLt64_13.dll", "cublasLt64_12.dll", "cublasLt64_11.dll"};
 #else
 constexpr char kPathListSeparator = ':';
 constexpr const char* kCudaRuntimeNames[] = {"libcudart.so.13", "libcudart.so.12", "libcudart.so.11.0", "libcudart.so"};
 constexpr const char* kCublasNames[] = {"libcublas.so.13", "libcublas.so.12", "libcublas.so.11", "libcublas.so"};
+constexpr const char* kCublasLtNames[] = {"libcublasLt.so.13", "libcublasLt.so.12", "libcublasLt.so.11", "libcublasLt.so"};
 #endif
 
 std::mutex g_mutex;
@@ -30,6 +32,7 @@ std::mutex g_mutex;
 CudaRuntime* g_cuda = nullptr;
 CudaDriver* g_driver = nullptr;
 CublasApi* g_cublas = nullptr;
+CublasLtApi* g_cublaslt = nullptr;
 
 void add_unique(std::vector<std::filesystem::path>& dirs, const std::filesystem::path& dir) {
   if (dir.empty() || !dir.is_absolute()) return;
@@ -233,6 +236,34 @@ Result<const CublasApi*> load_cublas() {
   return static_cast<const CublasApi*>(g_cublas);
 }
 
+Result<const CublasLtApi*> load_cublaslt() {
+  auto runtime = load_cuda_runtime();
+  if (!runtime) return std::move(runtime).take_error();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_cublaslt != nullptr) return static_cast<const CublasLtApi*>(g_cublaslt);
+  auto path = find_library("cuBLASLt", kCublasLtNames);
+  if (!path) return std::move(path).take_error();
+  auto lib = DynLib::open(path.value());
+  if (!lib) return std::move(lib).take_error();
+  auto table = std::make_unique<CublasLtApi>();
+  table->library = std::move(lib).value();
+  ZETHUS_RESOLVE(*table, create, "cublasLtCreate");
+  ZETHUS_RESOLVE(*table, destroy, "cublasLtDestroy");
+  ZETHUS_RESOLVE(*table, get_version, "cublasLtGetVersion");
+  ZETHUS_RESOLVE(*table, matmul_desc_create, "cublasLtMatmulDescCreate");
+  ZETHUS_RESOLVE(*table, matmul_desc_destroy, "cublasLtMatmulDescDestroy");
+  ZETHUS_RESOLVE(*table, matmul_desc_set_attribute, "cublasLtMatmulDescSetAttribute");
+  ZETHUS_RESOLVE(*table, layout_create, "cublasLtMatrixLayoutCreate");
+  ZETHUS_RESOLVE(*table, layout_destroy, "cublasLtMatrixLayoutDestroy");
+  ZETHUS_RESOLVE(*table, preference_create, "cublasLtMatmulPreferenceCreate");
+  ZETHUS_RESOLVE(*table, preference_destroy, "cublasLtMatmulPreferenceDestroy");
+  ZETHUS_RESOLVE(*table, preference_set_attribute, "cublasLtMatmulPreferenceSetAttribute");
+  ZETHUS_RESOLVE(*table, algo_get_heuristic, "cublasLtMatmulAlgoGetHeuristic");
+  ZETHUS_RESOLVE(*table, matmul, "cublasLtMatmul");
+  g_cublaslt = table.release();
+  return static_cast<const CublasLtApi*>(g_cublaslt);
+}
+
 Error cuda_failure(const CudaRuntime& api, cudaError_t code, const char* entry_point) {
   Error e;
   e.code = code == cudaErrorMemoryAllocation ? Errc::OutOfMemory : Errc::Device;
@@ -279,6 +310,8 @@ Error cublas_failure(const CublasApi& api, cublasStatus_t code, const char* entr
   e.vendor_code = static_cast<long long>(code);
   return e;
 }
+
+Error cublaslt_failure(const CublasApi& api, cublasStatus_t code, const char* entry_point) { return cublas_failure(api, code, entry_point); }
 
 std::string format_cuda_version(int version) {
   if (version <= 0) return "unknown";

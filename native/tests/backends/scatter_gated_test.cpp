@@ -396,7 +396,7 @@ ZT_TEST(scatter_gated, the_first_kind_nothing_owns_is_32) {
   gelu.rows = 2;
   gelu.cols = 8;
   ZT_CHECK_OK(validate_op_desc(&gelu));
-  gelu.kind = ZETHUS_OP_DEQUANT_NVFP4 + 1;
+  gelu.kind = ZETHUS_OP_GEMM_NVFP4 + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");
   gelu.kind = 99;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");

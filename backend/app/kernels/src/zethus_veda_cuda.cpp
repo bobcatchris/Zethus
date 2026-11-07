@@ -303,7 +303,7 @@ Status CudaVedaRunner::tile_scores(CudaContext& ctx, std::int64_t heads, std::in
 }
 
 std::unique_ptr<backend::OpRunner> make_cuda_op_runner_all() {
-  return std::make_unique<CudaVedaOpRunnerWithAttention>(make_cuda_op_runner_with_attention());
+  return make_cuda_op_runner_with_nvfp4_gemm(std::make_unique<CudaVedaOpRunnerWithAttention>(make_cuda_op_runner_with_attention()));
 }
 
 }  // namespace zethus::cuda

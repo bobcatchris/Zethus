@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include <cublasLt.h>
 #include <cublas_v2.h>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
@@ -108,10 +109,31 @@ struct CublasApi {
   CublasGemmStridedBatchedExFn gemm_strided_batched_ex = nullptr;
 };
 
+// cuBLASLt, the library behind GEMM_NVFP4 (ABI 1.19): the block-scaled FP4 matrix product has no cublasGemmEx form. Named after the vendor's entry points
+// without the prefix (cublasLtMatmulDescCreate is matmul_desc_create).
+struct CublasLtApi {
+  DynLib library;
+  decltype(&cublasLtCreate) create = nullptr;
+  decltype(&cublasLtDestroy) destroy = nullptr;
+  decltype(&cublasLtGetVersion) get_version = nullptr;
+  decltype(&cublasLtMatmulDescCreate) matmul_desc_create = nullptr;
+  decltype(&cublasLtMatmulDescDestroy) matmul_desc_destroy = nullptr;
+  decltype(&cublasLtMatmulDescSetAttribute) matmul_desc_set_attribute = nullptr;
+  decltype(&cublasLtMatrixLayoutCreate) layout_create = nullptr;
+  decltype(&cublasLtMatrixLayoutDestroy) layout_destroy = nullptr;
+  decltype(&cublasLtMatmulPreferenceCreate) preference_create = nullptr;
+  decltype(&cublasLtMatmulPreferenceDestroy) preference_destroy = nullptr;
+  decltype(&cublasLtMatmulPreferenceSetAttribute) preference_set_attribute = nullptr;
+  decltype(&cublasLtMatmulAlgoGetHeuristic) algo_get_heuristic = nullptr;
+  decltype(&cublasLtMatmul) matmul = nullptr;
+};
+
 // Each loads its library on first use and returns the process-wide table afterwards. A failure is not
 // cached: the next call tries again. The libraries are never unloaded.
 Result<const CudaRuntime*> load_cuda_runtime();
 Result<const CublasApi*> load_cublas();
+// cuBLASLt (libcublasLt next to libcublas in the toolkit), loaded on first use like the others; a missing library or entry point is an error that names it.
+Result<const CublasLtApi*> load_cublaslt();
 // The driver entry points above, fetched through the runtime (which this loads first). Needs no context: nothing is called.
 Result<const CudaDriver*> load_cuda_driver();
 
@@ -125,6 +147,8 @@ std::vector<std::filesystem::path> vendor_search_directories();
 // Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.
 Error cuda_failure(const CudaRuntime& api, cudaError_t code, const char* entry_point);
 Error cublas_failure(const CublasApi& api, cublasStatus_t code, const char* entry_point);
+// The same for cuBLASLt's own calls (a cuBLAS status; the names come from the cuBLAS table, which cuBLASLt's statuses belong to).
+Error cublaslt_failure(const CublasApi& api, cublasStatus_t code, const char* entry_point);
 Error driver_failure(const CudaDriver& api, CUresult code, const char* entry_point);
 
 // "12.4" from the integer cudaRuntimeGetVersion() returns (12040).

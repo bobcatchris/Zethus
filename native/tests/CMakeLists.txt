@@ -296,6 +296,13 @@ zethus_add_test(dequant_nvfp4_test
     SOURCES backends/dequant_nvfp4_test.cpp
     LIBS zethus_backend_kit)
 
+# QUANT_NVFP4 and GEMM_NVFP4 (ABI 1.19), the product of an NVFP4 layer on the card's 4-bit units: the descriptor rules, the buffer lists, the
+# quantizer's two roundings held to a brute-force search, the quantized activation held to the definition written again and the product to the
+# dequantized operands multiplied. CPU only, no plugin, no lease.
+zethus_add_test(quant_gemm_nvfp4_test
+    SOURCES backends/quant_gemm_nvfp4_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
@@ -844,6 +851,16 @@ if(ZETHUS_ENABLE_CUDA)
   zethus_add_test(cuda_dequant_nvfp4_test
       SOURCES backends/cuda_dequant_nvfp4_test.cpp
       LIBS zethus_backend_host zethus_formats zethus_ltx25
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+
+  # QUANT_NVFP4 and GEMM_NVFP4 (ABI 1.19) on the card: the activation's rounding to NVFP4 held to the host reference bit for bit (including on every tie of
+  # its two roundings), the 4-bit matrix product held to the decoded operands multiplied, the two as the W4A4 chain, alignment, a tile row of the layer, and
+  # what they cost at an Eros block. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(cuda_gemm_nvfp4_test
+      SOURCES backends/cuda_gemm_nvfp4_test.cpp
+      LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_cuda
       GPU
       TIMEOUT 900)

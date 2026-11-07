@@ -135,4 +135,75 @@ Status decode_rows(const Layer& layer, std::uint32_t row_begin, std::uint32_t ro
   return {};
 }
 
+std::uint8_t e4m3_encode(float value) noexcept {
+  if (std::isnan(value)) return 0x7F;
+  if (!(value > 0.0F)) return 0;
+  if (value >= 448.0F) return 0x7E;  // the largest finite value, and everything above it
+  // The positive finite values are codes 0 to 126, increasing: find the greatest one at or below `value`, then take the nearer of it and the next
+  // (a tie goes to the even code). All of them are dyadic with a 4-bit significand, so every difference below is exact in double.
+  const std::array<float, 256>& table = e4m3_table();
+  unsigned lo = 0, hi = 126;
+  while (lo < hi) {
+    const unsigned mid = (lo + hi + 1) / 2;
+    if (table[mid] <= value) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (lo == 126) return 0x7E;
+  const double below = static_cast<double>(value) - static_cast<double>(table[lo]);
+  const double above = static_cast<double>(table[lo + 1]) - static_cast<double>(value);
+  if (below < above) return static_cast<std::uint8_t>(lo);
+  if (above < below) return static_cast<std::uint8_t>(lo + 1);
+  return static_cast<std::uint8_t>(lo % 2 == 0 ? lo : lo + 1);
+}
+
+unsigned e2m1_code(float x) noexcept {
+  const float magnitude = std::fabs(x);
+  unsigned index = 0;
+  index += magnitude > 0.25F ? 1u : 0u;
+  index += magnitude >= 0.75F ? 1u : 0u;
+  index += magnitude > 1.25F ? 1u : 0u;
+  index += magnitude >= 1.75F ? 1u : 0u;
+  index += magnitude > 2.5F ? 1u : 0u;
+  index += magnitude >= 3.5F ? 1u : 0u;
+  index += magnitude > 5.0F ? 1u : 0u;
+  return index | (std::signbit(x) ? 8u : 0u);
+}
+
+float quantize_rows(const float* x, std::uint32_t rows, std::uint32_t cols, std::uint8_t* packed, std::uint8_t* scales) noexcept {
+  const std::uint64_t count = static_cast<std::uint64_t>(rows) * cols;
+  float amax = 0.0F;
+  for (std::uint64_t i = 0; i < count; ++i) amax = std::fmax(amax, std::fabs(x[i]));
+  const float t = amax == 0.0F ? 1.0F : amax / 2688.0F;
+  std::memset(packed, 0, static_cast<std::size_t>(rows) * (cols / 2));
+  std::memset(scales, 0, static_cast<std::size_t>(scale_storage_bytes(rows, cols)));
+  const std::uint32_t k_tiles = scale_k_tiles(cols);
+  const std::uint32_t groups = cols / kGroup;
+  const std::array<float, 256>& table = e4m3_table();
+  for (std::uint32_t row = 0; row < rows; ++row) {
+    const float* in = x + static_cast<std::size_t>(row) * cols;
+    std::uint8_t* out = packed + static_cast<std::size_t>(row) * (cols / 2);
+    for (std::uint32_t group = 0; group < groups; ++group) {
+      float b = 0.0F;
+      for (std::uint32_t i = 0; i < kGroup; ++i) b = std::fmax(b, std::fabs(in[group * kGroup + i]));
+      float v = (b / 6.0F) / t;
+      if (v > 448.0F) v = 448.0F;
+      const std::uint8_t byte = e4m3_encode(v);
+      scales[scale_offset(row, group, k_tiles)] = byte;
+      const float u = t * table[byte];
+      if (u == 0.0F) continue;  // every code of the group stays 0
+      for (std::uint32_t i = 0; i < kGroup; ++i) {
+        float q = in[group * kGroup + i] / u;
+        q = std::fmin(std::fmax(q, -6.0F), 6.0F);
+        const unsigned code = e2m1_code(q);
+        const std::uint32_t column = group * kGroup + i;
+        out[column / 2] = static_cast<std::uint8_t>(out[column / 2] | (column % 2 == 0 ? code << 4 : code));
+      }
+    }
+  }
+  return t;
+}
+
 }  // namespace zethus::nvfp4

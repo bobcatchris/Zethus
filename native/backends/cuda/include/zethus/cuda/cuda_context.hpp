@@ -64,6 +64,11 @@ class CudaContext final : public backend::DeviceContext {
   // Created on first use (the first call that loads cuBLAS) and bound to stream().
   Result<CublasHandle> cublas();
 
+  // ABI 1.19 (GEMM_NVFP4): what the cuBLASLt runner keeps per context (its handle, its workspace and the matmul descriptors it has planned), owned by
+  // the context so that it goes down with it, before the stream and the memory counts do. The runner (zethus_nvfp4_cuda.cpp) defines the type behind
+  // the pointer and creates it on its first call; the context only holds it and lets go of it first when it is destroyed.
+  std::shared_ptr<void>& nvfp4_state() noexcept { return nvfp4_state_; }
+
   // For the operation runner: a kernel of the plugin's own device code. The image for this device's architecture ("sm_120": the
   // compute capability, exactly) is loaded into the device's primary context the first time any of its kernels is asked for, and
   // each kernel is looked up by name once. `images` is one of the plugin's embedded lists (ops_device_images()); a context keeps one
@@ -144,6 +149,7 @@ class CudaContext final : public backend::DeviceContext {
   cudaEvent_t tail_event_{nullptr};   // an event for a mark the context has forgotten: everything queued so far
   MarkEvent mark_events_[kMarkMemory];  // indexed by token % kMarkMemory
   CublasHandle cublas_{};
+  std::shared_ptr<void> nvfp4_state_;  // see nvfp4_state(); destroyed first (it may hold device memory)
   const CudaDriver* driver_{nullptr};               // set with the first loaded image
   std::string architecture_;
   std::unordered_map<const void*, LoadedImage> images_;

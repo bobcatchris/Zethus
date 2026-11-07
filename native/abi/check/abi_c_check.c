@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 18u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 19u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -208,6 +208,11 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not gr
    field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_NVFP4 == 32 && ZETHUS_OP_DEQUANT_NVFP4 == ZETHUS_OP_DEQUANT_Q6_K + 1);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the table did not grow */
+
+/* ---- 1.19 additions: QUANT_NVFP4 and GEMM_NVFP4 take the two kinds after DEQUANT_NVFP4 and no flag; they read the 1.1 fields only (GEMM_NVFP4
+   keeps its output width in heads), so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_QUANT_NVFP4 == 33 && ZETHUS_OP_QUANT_NVFP4 == ZETHUS_OP_DEQUANT_NVFP4 + 1);
+ZT_ABI_ASSERT(ZETHUS_OP_GEMM_NVFP4 == 34 && ZETHUS_OP_GEMM_NVFP4 == ZETHUS_OP_QUANT_NVFP4 + 1);
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

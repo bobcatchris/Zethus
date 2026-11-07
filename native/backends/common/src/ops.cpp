@@ -74,6 +74,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
+    case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
+    case OpKind::GemmNvfp4: return false;
     case OpKind::VsaSelect: return true;    // ABI 1.13: the region table and the selection table are I32
     case OpKind::ConvertRows: return true;  // ABI 1.14: the type of the source (dtype is the type of the result)
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
@@ -493,6 +495,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::ConvertRows: return "CONVERT_ROWS";
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
+    case OpKind::QuantNvfp4: return "QUANT_NVFP4";
+    case OpKind::GemmNvfp4: return "GEMM_NVFP4";
   }
   return "unknown";
 }
@@ -516,8 +520,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
-  // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15 and 32 DEQUANT_NVFP4 since 1.18. Nothing above 32 is assigned.
-  if (desc->kind > ZETHUS_OP_DEQUANT_NVFP4) {
+  // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15 32 DEQUANT_NVFP4 since 1.18, and 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since 1.19. Nothing above 34 is assigned.
+  if (desc->kind > ZETHUS_OP_GEMM_NVFP4) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -597,6 +601,14 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (p.kind == OpKind::DequantNvfp4) {
     if (p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
       return make_error(Errc::Unsupported, strf("op: DEQUANT_NVFP4 writes F32, BF16 or F16; %s is not something its kernels produce",
+                                                dtype_name(p.dtype)));
+    }
+  }
+  // QUANT_NVFP4 reads an activation in F32 or BF16 and GEMM_NVFP4 writes its result in F32 or BF16 (ABI 1.19); a well formed descriptor with another
+  // type is Unsupported, not malformed.
+  if (p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) {
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: %s works in F32 or BF16; %s is not something its kernels read or produce", kind_name,
                                                 dtype_name(p.dtype)));
     }
   }
@@ -681,7 +693,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     bool used;
   } extents[] = {{"rows", desc->rows, rows_used},
                  {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope || vsa_select},
-                 {"heads", desc->heads, heads_op},
+                 {"heads", desc->heads, heads_op || p.kind == OpKind::GemmNvfp4},  // GEMM_NVFP4 keeps N in heads (ABI 1.19)
                  {"head_dim", desc->head_dim, heads_op && !vsa_select}};
   for (const auto& e : extents) {
     if (e.used && e.value < 1) {
@@ -721,6 +733,17 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     return invalid(strf("op: DEQUANT_NVFP4 decodes whole groups of 16 columns; cols %lld is not a multiple of 16", static_cast<long long>(p.cols)));
   }
 
+  // QUANT_NVFP4 (ABI 1.19) works on whole groups of 16 values; GEMM_NVFP4's contraction width is a whole number of them too (malformed when not),
+  // and the library behind it takes K in multiples of 64 and N in multiples of 16 (well formed otherwise, so Unsupported).
+  if ((p.kind == OpKind::QuantNvfp4 || p.kind == OpKind::GemmNvfp4) && p.cols % 16 != 0) {
+    return invalid(strf("op: %s works on whole groups of 16 columns; cols %lld is not a multiple of 16", kind_name, static_cast<long long>(p.cols)));
+  }
+  if (p.kind == OpKind::GemmNvfp4 && (p.cols % 64 != 0 || p.heads % 16 != 0)) {
+    return make_error(Errc::Unsupported, strf("op: GEMM_NVFP4 takes K (cols) in multiples of 64 and N (heads) in multiples of 16; %lld x %lld is not something its "
+                                              "kernels compute",
+                                              static_cast<long long>(p.cols), static_cast<long long>(p.heads)));
+  }
+
   // VSA_SELECT (ABI 1.13) keeps a key tile's row in LDS: a call of more tiles than the limit is a well formed request nothing computes.
   if (vsa_select && p.cols > static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES)) {
     return make_error(Errc::Unsupported, strf("op: VSA_SELECT selects among at most %u tiles; cols %lld is not something its kernels compute",
@@ -737,7 +760,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool clamp = p.kind == OpKind::Clamp;
   const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
-  const bool nvfp4 = p.kind == OpKind::DequantNvfp4;  // scalar is the tensor scale
+  const bool nvfp4 = p.kind == OpKind::DequantNvfp4 || p.kind == OpKind::QuantNvfp4;  // scalar is the tensor scale
   const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
                             rotate_quant || nvfp4;
   if (p.kind == OpKind::RowNorm) {
@@ -1058,6 +1081,28 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::QuantNvfp4: {
+      // the activation in; the packed codes, the block scales in their tiles and the one float32 alpha out. Nothing is in place (the result is
+      // smaller than the operand, and alpha is scratch while the operation runs).
+      const std::int64_t scale_bytes = ((rows + 127) / 128) * ((cols + 63) / 64) * 512;
+      if (Status s = add(buffer("in", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("packed", DType::U8, {rows, cols / 2}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("scales", DType::U8, {scale_bytes}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("alpha", DType::F32, {1}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::GemmNvfp4: {
+      // rows = M, cols = K, heads = N: the activation's codes and scales, the layer's, alpha, and the [M, N] result
+      const std::int64_t x_scale_bytes = ((rows + 127) / 128) * ((cols + 63) / 64) * 512;
+      const std::int64_t w_scale_bytes = ((heads + 127) / 128) * ((cols + 63) / 64) * 512;
+      if (Status s = add(buffer("x", DType::U8, {rows, cols / 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x_scales", DType::U8, {x_scale_bytes}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("w", DType::U8, {heads, cols / 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("w_scales", DType::U8, {w_scale_bytes}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("alpha", DType::F32, {1}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, heads}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
     case OpKind::RotateQuantInt8: {
       // the activation in, the int8 rows and one float32 scale per row out; nothing is in place (the result is not the operand's type)
       if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
@@ -1262,6 +1307,8 @@ std::string describe_op(const OpProblem& p) {
     text += strf(" rows=%lld cols=%lld", static_cast<long long>(p.rows), static_cast<long long>(p.cols));
     if (p.kind == OpKind::RotateQuantInt8) text += strf(" group=%g", static_cast<double>(p.scalar));
     if (p.kind == OpKind::DequantNvfp4) text += strf(" tensor_scale=%g", static_cast<double>(p.scalar));
+    if (p.kind == OpKind::QuantNvfp4) text += strf(" tensor_scale=%g", static_cast<double>(p.scalar));
+    if (p.kind == OpKind::GemmNvfp4) text += strf(" n=%lld", static_cast<long long>(p.heads));
   }
   if (!flags.empty()) text += " flags=" + flags;
   return text;

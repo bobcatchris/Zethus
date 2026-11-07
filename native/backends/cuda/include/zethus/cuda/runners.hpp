@@ -6,6 +6,7 @@
 //   zethus_veda_cuda.cpp     the Veda tile-order operations (gather, scatter, gated scatter, TripPool, tile scores), launched from
 //                            zethus_veda_kernels.cu
 //   zethus_attn_cuda.cpp     the attention operations of ABI 1.4 (the dense flash forward), launched from zethus_attn_kernels.cu
+//   zethus_nvfp4_cuda.cpp    GEMM_NVFP4 of ABI 1.19, the FP4 matrix product, on cuBLASLt
 #pragma once
 
 #include <cstddef>
@@ -32,6 +33,10 @@ std::unique_ptr<backend::OpRunner> make_cuda_op_runner_with_attention();
 // The plugin's actual runner, the one CudaBackend::op_runner() returns: the Veda tile-order operations (ABI 1.5, 1.7, 1.8; zethus_veda_cuda.cpp)
 // first, then the attention runner above. Each kind the first claims is validated and run by it alone; nothing falls through.
 std::unique_ptr<backend::OpRunner> make_cuda_op_runner_all();
+
+// The runner above behind GEMM_NVFP4 (ABI 1.19, zethus_nvfp4_cuda.cpp): the block-scaled FP4 matrix product on cuBLASLt. That one kind is claimed and run
+// there; every other kind goes to `inner`, which never sees it. (QUANT_NVFP4, its other half, is an ordinary kernel of the operation runner.)
+std::unique_ptr<backend::OpRunner> make_cuda_op_runner_with_nvfp4_gemm(std::unique_ptr<backend::OpRunner> inner);
 
 // One compiled image of the plugin's own device code, for one GPU architecture ("sm_120"). The build compiles
 // zethus_ops_kernels.cu with nvcc once per architecture in ZETHUS_CUDA_OFFLOAD_ARCH into a cubin (native code for exactly

@@ -50,6 +50,7 @@ CudaContext::~CudaContext() {
   if (stream_ == nullptr) return;
   (void)cuda_.set_device(ordinal_);
   (void)cuda_.stream_synchronize(stream_);  // a loaded module may not be unloaded under a kernel that is still running
+  nvfp4_state_.reset();                     // the cuBLASLt runner's descriptors and workspace (device memory, given back through release())
   destroy_copy_path();                      // waits for every copy still in flight first (ABI 1.10: context_destroy waits for every copy)
   destroy_mark_events();
   if (driver_ != nullptr) {

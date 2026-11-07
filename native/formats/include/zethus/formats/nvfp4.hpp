@@ -64,4 +64,23 @@ enum class Output : std::uint8_t { F32, BF16, F16 };
 // (row_end - row_begin) * in_features * element size bytes). Rows are independent, so any split of the rows across threads gives the same bytes.
 Status decode_rows(const Layer& layer, std::uint32_t row_begin, std::uint32_t row_end, Output output, std::byte* dst);
 
+// ---------------------------------------------------------------------------------------------------------- activations (ABI 1.19)
+//
+// The quantization of an activation to NVFP4, as ComfyUI's comfy_kitchen quantize_nvfp4 does it and as QUANT_NVFP4's definition in
+// zethus/abi/backend.h writes it. Held here so that the host reference of the operation, the tests' fixtures and any caller that needs the bytes
+// without a device share one implementation (a device kernel is held to it bit for bit).
+
+// The E4M3 byte nearest to `value` (>= 0): ties go to the even code, the largest finite value (448, byte 0x7E) saturates, and a value below half the
+// smallest subnormal (2^-9) is 0. NaN gives 0x7F.
+std::uint8_t e4m3_encode(float value) noexcept;
+
+// The E2M1 code of `x`, clamped to [-6, 6]: the magnitude index is the number of the thresholds 0.25 (>), 0.75 (>=), 1.25 (>), 1.75 (>=), 2.5 (>),
+// 3.5 (>=), 5 (>) it passes (ties to the even code), the sign is bit 3 (so a negative value that rounds to zero is code 8).
+unsigned e2m1_code(float x) noexcept;
+
+// Quantizes `rows` x `cols` float32 values (`cols` a multiple of 16): writes the packed codes ([rows, cols / 2], the first value in the high nibble)
+// and the swizzled block scales (scale_storage_bytes(rows, cols) bytes, the padding of a tile written 0), and returns the tensor scale t
+// (amax / 2688 in float32, or 1 when every value is 0). `packed` and `scales` must have those sizes.
+float quantize_rows(const float* x, std::uint32_t rows, std::uint32_t cols, std::uint8_t* packed, std::uint8_t* scales) noexcept;
+
 }  // namespace zethus::nvfp4
