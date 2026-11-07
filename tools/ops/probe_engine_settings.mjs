@@ -103,5 +103,26 @@ check("the summary names what is held",
     && lib.rackSummary("data:x", [], "") === "last frame"
     && lib.rackSummary(null, [], "") === "nothing but the prompt");
 
+// Z-668: the FastH3 reference picker's fields (Argon msg-528/530)
+const refsIn = ["data:image/png;base64,AA", "https://x/y.png", "data:image/jpeg;base64,B"];
+check("a family that takes no reference pictures sends none",
+  Object.keys(lib.referenceFields("h3_eros", refsIn, 150, false)).length === 0);
+check("a route that refuses images sends no reference fields",
+  Object.keys(lib.referenceFields("h3_fasth3_omni", refsIn, 150, true)).length === 0);
+const fasth3Refs = lib.referenceFields("h3_fasth3_omni", refsIn, 150, false);
+check("FastH3 keeps the picture data URLs only, and the given size",
+  JSON.stringify(fasth3Refs.imageRefs) === JSON.stringify(["data:image/png;base64,AA", "data:image/jpeg;base64,B"])
+    && fasth3Refs.imageRefsRelativeSize === 150);
+check("FastH3 with no pictures still sends the size, and no list",
+  lib.referenceFields("h3_fasth3_omni", [], 100, false).imageRefs === null
+    && lib.referenceFields("h3_fasth3_omni", [], 100, false).imageRefsRelativeSize === 100);
+check("the size is clamped to 50..400 and rounded to a whole percent",
+  lib.referenceFields("h3_fasth3_omni", [], 900, false).imageRefsRelativeSize === 400
+    && lib.referenceFields("h3_fasth3_omni", [], 10, false).imageRefsRelativeSize === 50
+    && lib.referenceFields("h3_fasth3_omni", [], 120.6, false).imageRefsRelativeSize === 121);
+check("a missing size is the handler's 100", lib.referenceFields("h3_fasth3_omni", [], NaN, false).imageRefsRelativeSize === 100);
+check("at most nine pictures travel",
+  lib.referenceFields("h3_fasth3_omni", Array.from({ length: 12 }, (_, i) => `data:image/png;base64,${i}`), 100, false).imageRefs.length === 9);
+
 console.log(failures === 0 ? "node side: all passed" : `node side: ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

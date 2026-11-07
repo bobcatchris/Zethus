@@ -35,6 +35,7 @@ import { routeRefusesGuides, routeRefusesImages, workerRouteNote } from "@/lib/r
 import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
+import { ReferencePicker } from "./ReferencePicker";
 import { fileFromItemDrag, readItemDrag } from "@/lib/itemDrag";
 import { cn } from "@/lib/utils";
 
@@ -394,6 +395,9 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           );
         })}
       </div>
+
+      {/* Z-668: FastH3's reference pictures (its own picker; it shows for that family alone) */}
+      <ReferencePicker family={family} disabled={imagesRefused} />
 
       {workerNote !== null && (
         <p className="deck-note" role="note" data-rack-worker-route>

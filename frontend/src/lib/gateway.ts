@@ -121,6 +121,10 @@ export interface GenerateCall {
    * under "" or "VG" as chosen, never under the control-image letter "V" that the other families take.
    */
   guideRaw?: boolean;
+  /** FastH3 reference picker (Z-668): the reference pictures as data URLs, at most 9. Absent on every other family. */
+  imageRefs?: string[] | null;
+  /** FastH3 reference picker (Z-668): the pictures' size as a percent of the output, 50 to 400 (100 by default). */
+  imageRefsRelativeSize?: number;
   /**
    * The Director's camera move for this run (Z-028): "static", "pan_left", "zoom_in", "roll_cw", ...
    * The engine turns it into prompt tokens / conditioning for the family that can follow it.
@@ -322,6 +326,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
       ? (call.guideMode === "VG" ? "VG" : "")
       : (call.guideMode === "VG" ? "VG" : "V");
   }
+
+  // the FastH3 reference picker (Z-668): the pictures travel as data URLs, and the size travels on every FastH3 job
+  if (call.imageRefs && call.imageRefs.length > 0) body.image_refs = call.imageRefs;
+  if (call.imageRefsRelativeSize !== undefined) body.image_refs_relative_size = call.imageRefsRelativeSize;
 
   if (call.continuation) Object.assign(body, call.continuation);
   return postJob("/api/v1/generate", body, call.itemId);

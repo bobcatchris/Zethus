@@ -50,7 +50,7 @@ import { denoiseRefusal } from "@/lib/denoiseInput";
 import { useContinuationStore } from "@/store/useContinuationStore";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
-import { isRawGuideFamily, rackPayload } from "@/lib/conditioning";
+import { isRawGuideFamily, rackPayload, referenceFields } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
 import {
   cfgForRequest,
@@ -254,6 +254,10 @@ export function InspectorDeck({
   const setRackFrames = useRackStore((s) => s.setFrames);
   const setRackShape = useRackStore((s) => s.setShape);
   const rack = rackPayload(rackEnd, rackGuide, rackMode);
+  // FastH3 reference pictures (Z-668). Read apart from the rack: a run with pictures and no end frame or clip has no
+  // rack payload (rackPayload is null), and its pictures must still travel.
+  const rackRefs = useRackStore((s) => s.refImages);
+  const rackRefSize = useRackStore((s) => s.refSize);
 
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
@@ -779,6 +783,7 @@ export function InspectorDeck({
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
       ...(startImage ? { imageStartUrl: startImage.url } : {}),
       ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode, guideRaw: isRawGuideFamily(family) } : {}),
+      ...referenceFields(selectedModel?.engine_family ?? null, rackRefs, rackRefSize, imagesRefused),
       continuation: continuationFields(continueChoice),
     });
     return true;
@@ -871,6 +876,7 @@ export function InspectorDeck({
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
       ...(runRack ? { imageEndUrl: runRack.imageEndUrl, guideFrames: runRack.guideFrames, guideMode: runRack.guideMode, guideRaw: isRawGuideFamily(runModel?.engine_family) } : {}),
+      ...referenceFields(runModel?.engine_family ?? null, rackRefs, rackRefSize, runImagesRefused),
       continuation: continuationFields(runContinue),
     });
     return true;

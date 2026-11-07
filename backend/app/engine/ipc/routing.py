@@ -79,6 +79,7 @@ INPUT_LABELS = {
     "mask": "a mask",
     "base_image": "a base image",
     "guide_frames": "guide frames",
+    "image_refs": "reference pictures (image_refs)",
     "loras": "LoRAs",
     "negative": "a negative conditioning (negative_prompt)",
     "cfg": "a cfg",
@@ -101,7 +102,7 @@ ROUTE_INPUT_ORDER = {
 }
 # M458 Z-642: step_cache is not in the core's wire message at all (a first-block cache runs on the legacy H3 path only),
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
-GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache", "continue_video", "continue_truncate"})
+GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache", "continue_video", "continue_truncate", "image_refs"})
 # H3 conditions on the first and last frame through the latents the gateway stages after the route is decided
 # (hybrid_prestage), so those two inputs are the route's own and it never refuses them.
 _CONDITIONING = ("image_start", "image_end", "mask", "base_image", "guide_frames", "loras")
@@ -127,6 +128,8 @@ def job_inputs(job: dict | None) -> dict | None:
         "mask": bool(job.get("mask_png")),
         "base_image": bool(job.get("base_image_url")),
         "guide_frames": bool(job.get("guide_frames")),
+        # Z-668: the FastH3 reference pictures are not a core field (see _refused_input)
+        "image_refs": bool(job.get("image_refs")),
         "loras": bool(job.get("loras")),
         # Z-665 (msg-512): the H3 validator refuses any non-empty negative (ipc_engine.cpp:541); the pre-stage encodes it
         # as negative_text_hidden_states whenever negative_prompt is non-empty (engine_bridge.py, the negative_pair path).
@@ -146,6 +149,11 @@ def _refused_input(entry: dict, inputs: dict) -> tuple[str, str, str] | None:
     """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
 
     An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker."""
+    # Z-668 (Argon msg-528/530): the FastH3 reference pictures are not a field of any core validator, so no native or hybrid
+    # route can take them. The core would drop them without a trace, so the job runs on the worker instead. Named first:
+    # the core never reads the field, so there is no core order to follow.
+    if inputs.get("image_refs"):
+        return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
     accepts = entry.get("accepts") or {}
     kind = accepts.get("kind")
     order = ROUTE_INPUT_ORDER.get(kind) or ROUTE_INPUT_ORDER["two_stage"]

@@ -44,6 +44,10 @@ interface RackState {
   shape: string | null;
   /** H3 frame count from the 17n + 5 lattice, or null to leave the inspector's own length alone. */
   frames: number | null;
+  /** FastH3 reference pictures as data URLs, at most 9 (Z-668; the reference picker, not the control clip). */
+  refImages: string[];
+  /** The reference pictures' size as a percent of the output, 50 to 400; 100 is the handler's own default (Z-668). */
+  refSize: number;
   setStart: (url: string | null) => void;
   setEnd: (url: string | null) => void;
   /** Exchange the two ends. Neither file is re-read; the slots just trade places. */
@@ -57,6 +61,8 @@ interface RackState {
   setShape: (id: string | null) => void;
   /** Pick an H3 length; null clears the choice. */
   setFrames: (frames: number | null) => void;
+  setRefImages: (urls: string[]) => void;
+  setRefSize: (size: number) => void;
   clear: () => void;
 }
 
@@ -82,6 +88,8 @@ export const useRackStore = create<RackState>()((set, get) => ({
   sampling: false,
   shape: null,
   frames: null,
+  refImages: [],
+  refSize: 100,
   setStart: (startUrl) => set({ startUrl }),
   setEnd: (endUrl) => set({ endUrl }),
   swap: () => {
@@ -97,6 +105,8 @@ export const useRackStore = create<RackState>()((set, get) => ({
   setSampling: (sampling) => set({ sampling }),
   setShape: (shape) => set({ shape }),
   setFrames: (frames) => set({ frames }),
+  setRefImages: (refImages) => set({ refImages }),
+  setRefSize: (refSize) => set({ refSize }),
   clear: () =>
     set({
       startUrl: null,
@@ -107,5 +117,7 @@ export const useRackStore = create<RackState>()((set, get) => ({
       sampling: false,
       shape: null,
       frames: null,
+      refImages: [],
+      refSize: 100,
     }),
 }));

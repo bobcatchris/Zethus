@@ -81,6 +81,50 @@ export function sampleCountFor(seconds: number, fps: number): number {
   return clampSampleCount(frames);
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// The FastH3 reference picker (Z-668; Argon msg-528/530)
+//
+// FastH3 Omni is the one family whose handler takes reference pictures ("Use Reference Images"). The picker sends
+// them as `image_refs`, and their size as `image_refs_relative_size` on every FastH3 job, so a run never leans on
+// the handler's silent default. The gateway mirrors these limits (main.py REFERENCE_FAMILIES, MAX_IMAGE_REFS).
+// -----------------------------------------------------------------------------------------------------------
+
+/** The families whose handler takes reference pictures. Mirrors the gateway's REFERENCE_FAMILIES. */
+export const REFERENCE_FAMILIES: ReadonlySet<string> = new Set(["h3_fasth3_omni"]);
+/** At most this many reference pictures: the H3 pipeline's own limit. Mirrors the gateway's MAX_IMAGE_REFS. */
+export const MAX_IMAGE_REFS = 9;
+/** The handler's declared range for the picture size, as a percent of the output. */
+export const REFERENCE_SIZE_MIN = 50;
+export const REFERENCE_SIZE_MAX = 400;
+/** The handler's own default; the studio sends it explicitly on every FastH3 job. */
+export const REFERENCE_SIZE_DEFAULT = 100;
+/** The longest side a reference picture is sent at. A phone photo is far larger than any output, and the engine scales it down. */
+export const REFERENCE_LONG_SIDE_PX = 1536;
+
+/** Does this checkpoint take reference pictures? */
+export function takesReferencePictures(family: string | null | undefined): boolean {
+  return typeof family === "string" && REFERENCE_FAMILIES.has(family);
+}
+
+/**
+ * The reference fields a run sends (Z-668): none unless the family takes reference pictures and the route does not
+ * refuse images. On FastH3 the size always travels, so the default 100 is said, not assumed. The pictures travel only
+ * when there are some, capped at MAX_IMAGE_REFS and kept to picture data URLs.
+ */
+export function referenceFields(
+  family: string | null | undefined,
+  refs: readonly string[],
+  size: number,
+  refused: boolean
+): { imageRefs?: string[] | null; imageRefsRelativeSize?: number } {
+  if (refused || !takesReferencePictures(family)) return {};
+  const pictures = refs.filter((r) => typeof r === "string" && r.startsWith("data:image/")).slice(0, MAX_IMAGE_REFS);
+  const clamped = Number.isFinite(size)
+    ? Math.round(Math.min(REFERENCE_SIZE_MAX, Math.max(REFERENCE_SIZE_MIN, size)))
+    : REFERENCE_SIZE_DEFAULT;
+  return { imageRefs: pictures.length > 0 ? pictures : null, imageRefsRelativeSize: clamped };
+}
+
 /** What the rack will send, or null when it is empty. */
 export interface RackPayload {
   imageEndUrl: string | null;

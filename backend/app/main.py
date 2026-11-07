@@ -800,6 +800,11 @@ class GenerateRequest(BaseModel):
                                                              "pictures (data URLs), at most 64")
     guide_mode: Literal["", "V", "VG"] = Field("", description="'' = no control video, 'V' = control image/video, "
                                                                "'VG' = control with masked denoising (H3 builds its own masks)")
+    # --- FastH3 reference picker (Z-668): the pictures its Ref2VA handler takes ("Use Reference Images"), and their size as a
+    # percent of the output (the handler's own range, 50 to 400; 100 is its default). FastH3 only; any other family is a 422. ---
+    image_refs: list[str] | None = Field(None, description="FastH3 reference pictures (data URLs), at most 9")
+    image_refs_relative_size: int | None = Field(None, ge=50, le=400, description="the reference pictures' size as a percent "
+                                                                                  "of the output, 50 to 400; the studio sends 100 on every FastH3 job")
     # --- continuation (M458 Z-646: Continue Video and Continue Last Video; ZCode-2 reference sections 2, 3, 6) ---
     continue_video_b64: str | None = Field(None, description="a video to continue (base64 or data URL); its last frames anchor the new clip")
     continue_video_path: str | None = Field(None, description="a video to continue: a path or /outputs/... URL under the outputs folder")
@@ -1694,6 +1699,10 @@ CONDITIONING_GUIDE_LETTERS = {
     "ltx23_uncensored": frozenset({"", "VG"}),
 }
 MAX_GUIDE_FRAMES = 64
+# Z-668 (Argon msg-528/530): FastH3 is the one family whose handler loads reference_mode=True (minimax_h3_ref2va_pruned, the
+# pdd Ref2VA student). The pipeline takes at most 9 reference pictures (pipeline.py: 9 images, 3 videos, 3 audio clips).
+REFERENCE_FAMILIES = frozenset({"h3_fasth3_omni"})
+MAX_IMAGE_REFS = 9
 # M458 Z-644 (Argon msg-459 ruling 2): on this family a denoise below 1.0 is the first-frame strength, so without a
 # picture there is nothing for it to act on. It is refused (422), never silently ignored. The two uncensored LTX families
 # (msg-464 adds ltx23_uncensored: the same ltx2 pipeline, the same first-frame strength); no other family.
@@ -1730,6 +1739,23 @@ def check_conditioning(req: GenerateRequest, entry: dict) -> None:
             f"{req.model_id} takes control letters {takes}; {req.guide_mode!r} is not one of them"))
     if req.guide_mode and not guide:
         raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
+
+
+def check_image_refs(req: GenerateRequest, entry: dict) -> None:
+    """Refuse a FastH3 reference picker payload on any other family, or a malformed picture list (422, before a job exists)."""
+    family = (entry or {}).get("engine_family")
+    if not req.image_refs and req.image_refs_relative_size is None:
+        return
+    if family not in REFERENCE_FAMILIES:
+        able = sorted(REFERENCE_FAMILIES)
+        raise HTTPException(status_code=422, detail=(
+            f"{req.model_id} takes no reference pictures; pick one of: {', '.join(able)}"))
+    refs = req.image_refs or []
+    if len(refs) > MAX_IMAGE_REFS:
+        raise HTTPException(status_code=422, detail=(
+            f"FastH3 takes at most {MAX_IMAGE_REFS} reference pictures, got {len(refs)}"))
+    if any(not picture.startswith("data:image/") for picture in refs):
+        raise HTTPException(status_code=422, detail="a reference picture travels as an image data URL (data:image/...)")
 
 
 def check_denoise(req: GenerateRequest, entry: dict) -> None:
@@ -1873,6 +1899,7 @@ async def generate(req: GenerateRequest):
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
+    check_image_refs(req, entry)                        # Z-668: the FastH3 reference picker is FastH3 only (422 elsewhere)
     check_denoise(req, entry)                           # M458 Z-644: text-to-video denoise below 1.0 is a 422 here
     check_step_cache(req, entry)                        # M458 Z-642: first_block on 10Eros only, a listed strength
     continue_source, continue_path = check_continuation(req, entry)     # M458 Z-646: the continuation source, or 422
@@ -1908,6 +1935,8 @@ async def generate(req: GenerateRequest):
                # conditioning rack (Z-051)
                "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
                "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
+                # FastH3 reference picker (Z-668)
+                "image_refs": req.image_refs, "image_refs_relative_size": req.image_refs_relative_size,
                # camera director (Z-028)
                "camera_motion": req.camera_motion,
                # multi-lora stacking drawer (Z-031)

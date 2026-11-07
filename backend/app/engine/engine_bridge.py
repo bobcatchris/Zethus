@@ -1551,6 +1551,18 @@ def snap_frames(family: str, requested: int | None) -> int:
     return max(clip["min_frames"], offset + step * steps)
 
 
+def _h3_reference_inputs(job: dict, family: str):
+    """Z-668 (Argon msg-528/530): the FastH3 reference picker. Returns the reference pictures the Ref2VA pipeline takes as
+    ``input_ref_images`` and their rescale (``image_refs_relative_size``, 50 to 400; 100 when the job omits it). Every other
+    family gets ``(None, 100)``, the pipeline's own defaults, so their call is the same as before this picker."""
+    if family != "h3_fasth3_omni":
+        return None, 100
+    pictures = [picture for picture in (_load_image_bytes(payload, None) for payload in (job.get("image_refs") or []))
+                if picture is not None]
+    size = job.get("image_refs_relative_size")
+    return (pictures or None), (int(size) if size is not None else 100)
+
+
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):
     """Decode an optional conditioning image into a PIL image (RGB; RGBA when ``keep_alpha`` and the
     picture has transparency). ``image_b64`` is plain base64 or a ``data:...;base64,`` URL, which is
@@ -2195,6 +2207,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
+            ref_images, ref_size = _h3_reference_inputs(job, family)     # Z-668: FastH3 reference pictures, or none
             # Z-627: the H3 sparse-attention tau travels with the job; when the field is omitted
             # the H3 profile's own default 1.3 runs, and the result records the tau that actually
             # ran, so a receipt proves the schedule rather than the pipeline's 1.0 fallback.
@@ -2205,6 +2218,7 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             result = pipeline.generate(
                 input_prompt=prompt, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
+                input_ref_images=ref_images, image_refs_relative_size=ref_size,     # Z-668: FastH3 only; None and 100 elsewhere
                 frame_num=snap_frames(family, frames_requested), height=height, width=width,
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
                 sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
