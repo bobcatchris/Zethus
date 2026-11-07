@@ -15,6 +15,7 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_weight_load.hpp"
+#include "zethus/core/nvfp4.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -331,6 +332,65 @@ void dequantize_parallel(const std::int8_t* q, const float* scales, std::size_t 
   for (std::thread& helper : helpers) helper.join();
 }
 
+// The quantization record of a U8 weight: {"format": "nvfp4"} is the one format read here.
+Status check_nvfp4_record(const std::string& record_key, std::string_view text) {
+  Result<json::Value> parsed = json::parse(text);
+  if (!parsed) return make_error(Errc::Corrupt, quoted(record_key) + ": the quantization record is not valid JSON: " + parsed.error().message);
+  if (!parsed->is_object()) return make_error(Errc::Corrupt, quoted(record_key) + ": the quantization record is not a JSON object");
+  const json::Value* format = parsed->find("format");
+  if (format == nullptr || !format->is_string()) {
+    return make_error(Errc::Corrupt, quoted(record_key) + ": the quantization record has no string field 'format'");
+  }
+  if (format->as_string() != "nvfp4") {
+    return make_error(Errc::Unsupported, strf("%s: quantization format '%s' on a packed U8 weight is not supported (only nvfp4)",
+                                              quoted(record_key).c_str(), format->as_string().c_str()));
+  }
+  return {};
+}
+
+// A whole NVFP4 layer into `dst` (row-major `output` values), across the cores, in slices of about weight_block_elements() weights when a cancel
+// is in scope (the rows are independent, so the bytes are those of the one call).
+Status decode_nvfp4_layer(const nvfp4::Layer& layer, nvfp4::Output output, std::byte* dst) {
+  const std::size_t value_bytes = output == nvfp4::Output::F32 ? sizeof(float) : sizeof(std::uint16_t);
+  const std::size_t row_bytes = static_cast<std::size_t>(layer.in_features) * value_bytes;
+  const std::uint32_t slice_rows =
+      detail::current_decode_cancel.cancel == nullptr
+          ? layer.out_features
+          : static_cast<std::uint32_t>(std::min<std::uint64_t>(layer.out_features, detail::rows_per_block(layer.in_features, detail::weight_block_elements())));
+  for (std::uint32_t row = 0; row < layer.out_features; row += slice_rows) {
+    if (row != 0) {
+      if (Status asked = detail::ask_decode(); !asked.ok()) return asked;
+    }
+    const std::uint32_t count = std::min<std::uint32_t>(slice_rows, layer.out_features - row);
+    std::byte* base = dst + static_cast<std::size_t>(row) * row_bytes;
+    const unsigned workers = decode_workers(static_cast<std::uint64_t>(count) * layer.in_features);
+    if (workers <= 1 || count < 2) {
+      if (Status s = nvfp4::decode_rows(layer, row, row + count, output, base); !s.ok()) return s;
+      continue;
+    }
+    const std::uint32_t per = (count + workers - 1) / workers;
+    std::vector<std::thread> helpers;
+    helpers.reserve(workers - 1);
+    for (unsigned t = 1; t < workers; ++t) {
+      const std::uint32_t begin = std::min(count, t * per);
+      const std::uint32_t end = std::min(count, begin + per);
+      if (begin >= end) break;
+      auto run = [&layer, output, base, row_bytes, row, begin, end] {
+        (void)nvfp4::decode_rows(layer, row + begin, row + end, output, base + static_cast<std::size_t>(begin) * row_bytes);
+      };
+      try {
+        helpers.emplace_back(run);
+      } catch (...) {
+        run();  // a thread that cannot be started leaves its rows to this one
+      }
+    }
+    const Status first = nvfp4::decode_rows(layer, row, row + std::min(count, per), output, base);
+    for (std::thread& helper : helpers) helper.join();
+    if (!first.ok()) return first;
+  }
+  return {};
+}
+
 // The one reader of a layer, for all of its forms: float32 values in `plain` (`storage` empty), the weights already stored in `storage`
 // in `encoded`, or, when `view` is set, the quantized rows left as the checkpoint stores them (an int8 layer only). The checks are the
 // same whichever, so the forms cannot disagree about what a valid layer is.
@@ -435,6 +495,79 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
         float* dst = out.weight.data() + row * out.in_features;
         for (std::size_t col = 0; col < out.in_features; ++col) dst[col] = static_cast<float>(src[col]) * s;
       }
+    }
+  } else if (winfo.dtype == DType::U8) {
+    // NVFP4 (ComfyUI `comfy_quant` {"format": "nvfp4"}): two E2M1 codes per byte, an E4M3 scale per 16 values in swizzled tiles, one tensor scale.
+    const std::string scale2_key = stem + ".weight_scale_2";
+    if (record == nullptr) {
+      return make_error(Errc::Unsupported, strf("the packed U8 weight %s has no quantization record %s; only nvfp4 weights are read",
+                                                quoted(weight_key).c_str(), quoted(record_key).c_str()));
+    }
+    if (record->dtype != DType::U8 || record->rank != 1 || record->element_count == 0 || record->element_count > 4096) {
+      return make_error(Errc::InvalidArgument, strf("%s must be a short U8 tensor holding JSON", quoted(record_key).c_str()));
+    }
+    Result<std::span<const std::byte>> record_bytes = reader.bytes(*record);
+    if (!record_bytes) return std::move(record_bytes).take_error();
+    if (Status s = check_nvfp4_record(record_key, std::string_view(reinterpret_cast<const char*>(record_bytes.value().data()),
+                                                                    record_bytes.value().size()));
+        !s.ok()) {
+      return s;
+    }
+    if (reader.find(stem + ".pre_quant_scale") != nullptr) {
+      return make_error(Errc::Unsupported, strf("the nvfp4 layer %s has a pre_quant_scale (AWQ): the activation must be scaled before the product, "
+                                                "which a weight decode cannot do", quoted(stem).c_str()));
+    }
+    if (view != nullptr) {
+      return make_error(Errc::Unsupported, strf("the weight %s is nvfp4, not int8: it is decoded on the host", quoted(weight_key).c_str()));
+    }
+    if (winfo.dims[1] > std::numeric_limits<std::uint32_t>::max() / 2) {
+      return make_error(Errc::LimitExceeded, strf("tensor %s has an extent outside what a block layer may have", quoted(weight_key).c_str()));
+    }
+    out.in_features = static_cast<std::uint32_t>(winfo.dims[1] * 2);
+    if (static_cast<std::uint64_t>(out.out_features) * out.in_features > kMaxLayerElements) {
+      return make_error(Errc::LimitExceeded, strf("tensor %s unpacks to more elements than a block layer may have", quoted(weight_key).c_str()));
+    }
+    if (out.in_features % nvfp4::kGroup != 0) {
+      return make_error(Errc::InvalidArgument, strf("%s unpacks to %u input features, not a multiple of %u", quoted(weight_key).c_str(),
+                                                    out.in_features, nvfp4::kGroup));
+    }
+    Result<const TensorInfo*> scale_info = reader.need(scale_key);
+    if (!scale_info) return std::move(scale_info).take_error();
+    Result<const TensorInfo*> scale2_info = reader.need(scale2_key);
+    if (!scale2_info) return std::move(scale2_info).take_error();
+    if (scale_info.value()->dtype != DType::F8E4M3 || scale_info.value()->rank != 2 ||
+        scale_info.value()->element_count < nvfp4::scale_storage_bytes(out.out_features, out.in_features)) {
+      return make_error(Errc::InvalidArgument, strf("%s must be F8_E4M3 with %llu swizzled block scales for a %u x %u layer", quoted(scale_key).c_str(),
+                                                    static_cast<unsigned long long>(nvfp4::scale_storage_bytes(out.out_features, out.in_features)),
+                                                    out.out_features, out.in_features));
+    }
+    if (scale2_info.value()->dtype != DType::F32 || scale2_info.value()->element_count != 1) {
+      return make_error(Errc::InvalidArgument, strf("%s must be one F32 value", quoted(scale2_key).c_str()));
+    }
+    Result<std::span<const std::byte>> packed = reader.bytes(winfo);
+    if (!packed) return std::move(packed).take_error();
+    Result<std::span<const std::byte>> block_scales = reader.bytes(*scale_info.value());
+    if (!block_scales) return std::move(block_scales).take_error();
+    Result<std::vector<float>> tensor_scale = reader.floats(scale2_key, *scale2_info.value());
+    if (!tensor_scale) return std::move(tensor_scale).take_error();
+
+    nvfp4::Layer layer;
+    layer.out_features = out.out_features;
+    layer.in_features = out.in_features;
+    layer.packed = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(packed.value().data()), packed.value().size());
+    layer.scales = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(block_scales.value().data()), block_scales.value().size());
+    layer.tensor_scale = tensor_scale.value().front();
+    if (Status s = nvfp4::check(layer); !s.ok()) return std::move(s).take_error();
+    out.rotation_group = 0;  // NVFP4 weights are not rotated
+
+    if (storage) {
+      encoded.weight_bytes = static_cast<std::uint64_t>(out.out_features) * out.in_features * dtype_size(*storage);
+      encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
+      const nvfp4::Output form = *storage == DType::F32 ? nvfp4::Output::F32 : *storage == DType::BF16 ? nvfp4::Output::BF16 : nvfp4::Output::F16;
+      if (Status s = decode_nvfp4_layer(layer, form, encoded.weight.get()); !s.ok()) return s;
+    } else {
+      out.weight.resize(static_cast<std::size_t>(out.out_features) * out.in_features);
+      if (Status s = decode_nvfp4_layer(layer, nvfp4::Output::F32, reinterpret_cast<std::byte*>(out.weight.data())); !s.ok()) return s;
     }
   } else {
     if (scale != nullptr || record != nullptr) {

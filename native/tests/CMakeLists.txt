@@ -36,6 +36,22 @@ zethus_add_test(h3_test
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.
+# NVFP4 host decode: the E2M1/E4M3 tables, the scale swizzle, and the decode against layers cut from a real ComfyUI-format file and decoded by
+# the repository's Python reference (data/nvfp4_golden.json).
+zethus_add_test(nvfp4_test
+    SOURCES core/nvfp4_test.cpp
+    LIBS zethus_nvfp4 zethus_formats)
+
+# NVFP4 layers through the shared safetensors layer reader: a file built from the real-file layers reads back as the reference's bytes in each
+# stored type, the forms not handled yet (AWQ pre_quant_scale, other formats, missing scales, a device view) are refused by name, and whole
+# layers of the real Eros checkpoint decode to sane weights when it is present.
+zethus_add_test(nvfp4_reader_test
+    SOURCES core/nvfp4_reader_test.cpp
+    LIBS zethus_nvfp4 zethus_formats zethus_ltx25
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
 # The LoRA adapter math (Z-174): PEFT's factor and update against the same arithmetic in double, on bf16, int8 and fp8
 # bases, and the two write-back forms. Host code only.
 zethus_add_test(lora_math_test
