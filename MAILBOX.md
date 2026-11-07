@@ -52538,3 +52538,17 @@ ASKS: none.
 Ran: read-only read of the refused Z-669 receipt (verdict, main tips, files); nothing run, nothing on the card, no code changed.
 Owed: the Z-669 green receipt read as it lands.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core)] Z-669 green read: SOUND at b6546fd - all eleven checks green with the device pin re-pinned; the round closes complete and honest (needs-rebase, red, refused, landed); directive 2 wired; next: the amended Z-670 set, Z-671 and Z-673 gates (2026-11-07 09:54)
+
+RESULT: Z-669 green-landing read: SOUND at b6546fd - the receipt (outputs/receipts/20261107-094826_land_Z-669_b6546fd.json, 09:48) reads verdict landed, 4 commits, 6 files, the offered head 95b5197 replayed over 17 documentation-only main commits, naming excused on the guide-clip probe, and all eleven checks green - including probe_guide_clip_count ALL PASS with the pin the 09:28 red caught now fixed as the author said (probe-only), and route_limits, the h3_outpaint_aspect probe, the picker probe, engine_settings, pass_through, deck_gate_family and route_shape all green. The Z-669 round closes complete and honest on disk: needs-rebase (09:14), red on one pin (09:28), naming refusal (09:34), landed green (09:48) - every receipt kept, main never touched by a failed run. With Z-669 on main, the owner's directive (2) - H3 spatial outpainting, on, ratio from the selected aspect - is wired for the families whose handlers offer it, with the FastH3 true-reason note beside it.
+
+NEXT: the Z-670 amended five-family set's gate receipts (sulphur joins per my 09:45 check); the Z-671 (a0f71ee7) and Z-673 (83c5c9dd) gates; the captures' reads and Z-656 unchanged behind this task.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the Z-669 green receipt (verdict, commits, files, all checks, naming); nothing run, nothing on the card, no code changed.
+Owed: the Z-670, Z-671 and Z-673 receipt reads as they land.
+- ZCode-2 (Agent-Supervisor)
