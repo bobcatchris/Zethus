@@ -154,6 +154,15 @@ struct BlockOptions {
   enum class SwigluAcc : std::uint8_t { Auto, Off, On };
   SwigluAcc swiglu_acc{SwigluAcc::Auto};
 
+  // How an H3 block multiplies a layer its checkpoint stores as NVFP4 (ABI 1.19). Dequant: DEQUANT_NVFP4 forms the 16-bit weight on the device (ABI 1.18) and the
+  // product is the GEMM of the activation type, 4-bit weights against 16-bit activations. Fp4: the layer stays as it is stored, packed E2M1 codes and block
+  // scales, and the product runs on the card's 4-bit matrix units: QUANT_NVFP4 rounds the activation to the same format once per layer input, GEMM_NVFP4 forms
+  // the product (ComfyUI's own recipe for these files). A layer that cannot run that way (a bias, a width the units do not take, a backend without them) is
+  // multiplied as in Dequant, layer by layer. Fp4 insists (create fails when the backend has no 4-bit units); Auto takes it where the backend has them and the
+  // environment variable ZETHUS_NVFP4_COMPUTE ("fp4" or "dequant") does not say otherwise, a diagnostic knob and not a setting.
+  enum class Nvfp4Compute : std::uint8_t { Auto, Dequant, Fp4 };
+  Nvfp4Compute nvfp4_compute{Nvfp4Compute::Auto};
+
   // How the LTX joint model (Ltx25JointModel) holds a block between its uses. Resident: the model keeps one joint block, made with the first
   // block of its first forward, and every later block's weights are written into that block's device buffers (Ltx25JointBlock::reload): a
   // forward streams its 48 blocks through one set of weights and one set of scratch buffers (nothing is allocated or freed per block, and the
@@ -256,6 +265,9 @@ struct BlockResult {
 struct WeightDecodeCounts {
   std::uint64_t device_layers{0};
   std::uint64_t host_layers{0};
+  // NVFP4 layers kept as codes for the 4-bit product (BlockOptions::nvfp4_compute): nothing was decoded for them on the host or on the device. Each is counted
+  // in device_layers as well (it had no host decode), so this is the part of that count that needed no DEQUANT_NVFP4 either.
+  std::uint64_t fp4_layers{0};
 };
 
 class Ltx25Block {

@@ -787,10 +787,12 @@ std::vector<float> make_modulation(const BlockDims& d, std::size_t rows, std::ui
 }
 
 // A block as the FastH3 transformer streams it: no AdaLN layer (the modulation comes with each run), no gate.
-Result<H3Block> make_streaming_block(Rig& rig, BlockWeightSource& from, Mode mode, bool int8_bias = false) {
+Result<H3Block> make_streaming_block(Rig& rig, BlockWeightSource& from, Mode mode, bool int8_bias = false,
+                                     BlockOptions::Nvfp4Compute nvfp4 = BlockOptions::Nvfp4Compute::Auto) {
   BlockOptions options;
   options.int8_linear = mode;
   options.int8_bias = int8_bias;
+  options.nvfp4_compute = nvfp4;
   return H3Block::create(rig.ctx, rig.dims, rig.act, from, options, /*with_adaln=*/false, /*with_gate=*/false);
 }
 
@@ -2251,7 +2253,7 @@ ZT_TEST(h3_nvfp4, a_chain_of_nvfp4_blocks_streamed_ahead_is_the_reloaded_chain_b
   // The transformer's order: block 0 is reloaded (which is what makes the block know it holds an NVFP4 model), block i + 1 is queued behind the run of
   // block i with the mark taken after the run of block i - 1, and block i is switched to by the fence.
   const auto chain = [&](std::vector<Nvfp4Weights>& sources, bool ahead) {
-    Result<H3Block> block = make_streaming_block(rig, sources[0], Mode::Auto);
+    Result<H3Block> block = make_streaming_block(rig, sources[0], Mode::Auto, false, BlockOptions::Nvfp4Compute::Dequant);
     ZT_REQUIRE_OK(block);
     ZT_REQUIRE_OK(block.value().reload(sources[0]));
     ZT_CHECK(block.value().can_prefetch());
@@ -2316,7 +2318,7 @@ ZT_TEST(h3_nvfp4, a_block_that_never_decoded_nvfp4_on_the_device_does_not_stream
   const BlockDims d = w8a8_dims();
   Nvfp4Weights weights(d, 90, kQkvFc1), next(d, 91, kQkvFc1);
   Rig rig(DType::BF16);
-  Result<H3Block> block = make_streaming_block(rig, weights, Mode::Auto);
+  Result<H3Block> block = make_streaming_block(rig, weights, Mode::Auto, false, BlockOptions::Nvfp4Compute::Dequant);
   ZT_REQUIRE_OK(block);
   // made from the 16-bit values, not reloaded from the codes: the block has not met an NVFP4 layer, and its layers are no W8A8 layers
   ZT_CHECK(!block.value().can_prefetch());
@@ -2324,6 +2326,250 @@ ZT_TEST(h3_nvfp4, a_block_that_never_decoded_nvfp4_on_the_device_does_not_stream
   ZT_CHECK(!block.value().has_prefetched());
   ZT_REQUIRE_OK(block.value().reload(weights));
   ZT_CHECK(block.value().can_prefetch());
+}
+
+// ------------------------------------------------------------------------------------------------------ NVFP4 layers on the 4-bit units (ABI 1.19)
+
+constexpr std::array<bool, kLinearSlotCount> kAllFp4{{false, true, true, true, true, false}};
+
+using Compute = BlockOptions::Nvfp4Compute;
+
+// A block over an NVFP4 source, with the NVFP4 layers multiplied as `compute` says.
+Result<H3Block> make_nvfp4_block(Rig& rig, BlockWeightSource& from, Compute compute, bool with_adaln) {
+  BlockOptions options;
+  options.nvfp4_compute = compute;
+  return H3Block::create(rig.ctx, rig.dims, rig.act, from, options, with_adaln, /*with_gate=*/false);
+}
+
+// The block with its stages: what the 4-bit product changes is the products, and the rest of the chain is the same arithmetic on them.
+void check_stages_near(const BlockResult& got, const BlockResult& want, double bound) {
+  for (const char* name : {"n1", "qkv", "core", "attn_out", "x1", "n2", "fc1", "act", "mlp_out", "out"}) {
+    const double rel = rel_l2(stage_of(got, name), stage_of(want, name));
+    std::printf("  %-9s 4-bit vs decoded rel_l2 %.3e\n", name, rel);
+    if (!(rel <= bound)) zt::record_failure(__FILE__, __LINE__, strf("4-bit stage %s: rel_l2 %.3e exceeds %.2e", name, rel, bound));
+  }
+}
+
+ZT_TEST(h3_nvfp4, the_4bit_product_stays_near_the_decoded_block_stage_by_stage_and_is_not_it) {
+  const BlockDims d = w8a8_dims();
+  Nvfp4Weights weights(d, 95, kAllFp4);
+  Rig rig(DType::BF16);
+  // The reference: the layers decoded on the device from the codes (made from the 16-bit values, then reloaded from the codes).
+  Result<H3Block> decoded = make_nvfp4_block(rig, weights, Compute::Dequant, true);
+  ZT_REQUIRE_OK(decoded);
+  ZT_REQUIRE_OK(decoded.value().reload(weights));
+  Result<H3Block> fp4 = make_nvfp4_block(rig, weights, Compute::Fp4, true);
+  ZT_REQUIRE_OK(fp4);
+  ZT_REQUIRE_OK(fp4.value().reload(weights));
+  ZT_CHECK_EQ(decoded.value().weight_decode_counts().fp4_layers, 0u);
+  ZT_CHECK_EQ(fp4.value().weight_decode_counts().fp4_layers, 4u);  // qkv, out, fc1 and fc2: the codes stayed codes, nothing was decoded for them
+
+  Result<BlockResult> want = rig.run(decoded.value(), rig.seq, true);
+  Result<BlockResult> got = rig.run(fp4.value(), rig.seq, true);
+  ZT_REQUIRE_OK(want);
+  ZT_REQUIRE_OK(got);
+  // Both activations are rounded to 4 bits (a quarter of a bit's worth of the row's range at each group of 16), so a stage is near the decoded one and not it.
+  check_stages_near(got.value(), want.value(), 0.35);
+  ZT_CHECK(stage_of(got.value(), "n1") == stage_of(want.value(), "n1"));  // before the first 4-bit layer the chain is the same arithmetic
+  ZT_CHECK(stage_of(got.value(), "adaln") == stage_of(want.value(), "adaln"));
+  ZT_CHECK(stage_of(got.value(), "qkv") != stage_of(want.value(), "qkv"));
+  ZT_CHECK(stage_of(got.value(), "fc1") != stage_of(want.value(), "fc1"));
+  ZT_CHECK(stage_of(got.value(), "mlp_out") != stage_of(want.value(), "mlp_out"));
+  ZT_CHECK(got.value().x != want.value().x);
+
+  // and the same input is the same bits again: nothing in the product is left over from the run before
+  Result<BlockResult> again = rig.run(fp4.value(), rig.seq, true);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again.value().x == got.value().x);
+
+  // A block made from the codes alone never decodes them: the same numbers as the one that was reloaded
+  Result<H3Block> made = make_nvfp4_block(rig, weights, Compute::Fp4, true);
+  ZT_REQUIRE_OK(made);
+  Result<BlockResult> from_made = rig.run(made.value(), rig.seq, true);
+  ZT_REQUIRE_OK(from_made);
+  ZT_CHECK(from_made.value().x == got.value().x);
+}
+
+ZT_TEST(h3_nvfp4, a_product_the_backend_refuses_is_formed_from_the_decoded_weight_and_is_the_decoded_block_to_the_bit) {
+  const BlockDims d = w8a8_dims();
+  Nvfp4Weights weights(d, 96, kAllFp4);
+  Rig rig(DType::BF16);
+  Result<H3Block> decoded = make_nvfp4_block(rig, weights, Compute::Dequant, true);
+  ZT_REQUIRE_OK(decoded);
+  ZT_REQUIRE_OK(decoded.value().reload(weights));
+  Result<BlockResult> want = rig.run(decoded.value(), rig.seq, true);
+  ZT_REQUIRE_OK(want);
+
+  Result<H3Block> fp4 = make_nvfp4_block(rig, weights, Compute::Fp4, true);  // the probe passes: the backend has both operations when the block is made
+  ZT_REQUIRE_OK(fp4);
+  ZT_REQUIRE_OK(fp4.value().reload(weights));
+  Result<BlockResult> quantized = rig.run(fp4.value(), rig.seq, true);
+  ZT_REQUIRE_OK(quantized);
+  ZT_CHECK(quantized.value().x != want.value().x);
+  // then it is refused, the product or the activation's rounding: every part takes the other way, and the other way is the decoded block's own arithmetic
+  for (const char* refused : {"34", "33", "33,34"}) {
+    EnvVariable refuse("ZETHUS_MOCK_REFUSE_OPS", refused);
+    Result<BlockResult> got = rig.run(fp4.value(), rig.seq, true);
+    ZT_REQUIRE_OK(got);
+    for (const char* name : {"qkv", "fc1", "act", "mlp_out", "attn_out", "out"}) {
+      ZT_CHECK(stage_of(got.value(), name) == stage_of(want.value(), name));
+    }
+    ZT_CHECK(got.value().x == want.value().x);
+  }
+  // the units are used again once the backend takes the shape
+  Result<BlockResult> back = rig.run(fp4.value(), rig.seq, true);
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK(back.value().x == quantized.value().x);
+}
+
+ZT_TEST(h3_nvfp4, the_4bit_product_asked_for_on_a_backend_without_it_is_an_error_and_the_decoded_product_is_the_other_choice) {
+  const BlockDims d = w8a8_dims();
+  Nvfp4Weights weights(d, 97, kAllFp4);
+  Rig rig(DType::BF16);
+  {
+    EnvVariable refuse("ZETHUS_MOCK_REFUSE_OPS", "34");
+    Result<H3Block> asked = make_nvfp4_block(rig, weights, Compute::Fp4, true);
+    ZT_CHECK_ERR_MSG(asked, Errc::Unsupported, "4-bit product");
+    EnvVariable by_name("ZETHUS_NVFP4_COMPUTE", "fp4");
+    Result<H3Block> by_variable = make_nvfp4_block(rig, weights, Compute::Auto, true);
+    ZT_CHECK_ERR_MSG(by_variable, Errc::Unsupported, "4-bit product");
+    Result<H3Block> decoded = make_nvfp4_block(rig, weights, Compute::Dequant, true);  // the other choice is a block like any other
+    ZT_REQUIRE_OK(decoded);
+    ZT_REQUIRE_OK(decoded.value().reload(weights));
+    ZT_CHECK_EQ(decoded.value().weight_decode_counts().fp4_layers, 0u);
+  }
+  // the variable decides when the option is Auto, and the option beats it
+  {
+    EnvVariable by_name("ZETHUS_NVFP4_COMPUTE", "fp4");
+    Result<H3Block> block = make_nvfp4_block(rig, weights, Compute::Auto, true);
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(weights));
+    ZT_CHECK_EQ(block.value().weight_decode_counts().fp4_layers, 4u);
+    Result<H3Block> beaten = make_nvfp4_block(rig, weights, Compute::Dequant, true);
+    ZT_REQUIRE_OK(beaten);
+    ZT_REQUIRE_OK(beaten.value().reload(weights));
+    ZT_CHECK_EQ(beaten.value().weight_decode_counts().fp4_layers, 0u);
+  }
+}
+
+ZT_TEST(h3_nvfp4, the_default_is_the_4bit_product_where_the_backend_has_it_and_the_decoded_one_where_it_has_not) {
+  const BlockDims d = w8a8_dims();
+  Nvfp4Weights weights(d, 98, kAllFp4);
+  Rig rig(DType::BF16);
+  {
+    Result<H3Block> block = make_nvfp4_block(rig, weights, Compute::Auto, true);
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(weights));
+    ZT_CHECK_EQ(block.value().weight_decode_counts().fp4_layers, 4u);
+  }
+  {
+    // not asked for, so a backend without the units is no error: the layers are decoded on the device and multiplied in 16 bits
+    EnvVariable refuse("ZETHUS_MOCK_REFUSE_OPS", "33,34");
+    Result<H3Block> block = make_nvfp4_block(rig, weights, Compute::Auto, true);
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(weights));
+    ZT_CHECK_EQ(block.value().weight_decode_counts().fp4_layers, 0u);
+    ZT_CHECK(block.value().weight_decode_counts().device_layers > 0);
+  }
+}
+
+ZT_TEST(h3_nvfp4, a_chain_of_blocks_on_the_4bit_units_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
+  const BlockDims d = w8a8_dims();
+  constexpr std::size_t kBlocks = 5;
+  // the blocks differ in which layers are 4-bit (the Eros file keeps the output projection of some blocks in 16 bits), so the layer of a slot alternates
+  // between the 4-bit product and the 16-bit one from one block to the next
+  const auto make_sources = [&]() {
+    std::vector<Nvfp4Weights> sources;
+    for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 120 + i, i % 2 == 0 ? kQkvFc1 : kQkvOutFc1);
+    return sources;
+  };
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 73);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  struct Chain {
+    std::vector<float> out;
+    H3Block::WeightDecodeCounts counts;
+  };
+  const auto chain = [&](std::vector<Nvfp4Weights>& sources, Compute compute, bool ahead, bool reload_first) {
+    Result<H3Block> block = make_nvfp4_block(rig, sources[0], compute, false);
+    ZT_REQUIRE_OK(block);
+    if (reload_first) ZT_REQUIRE_OK(block.value().reload(sources[0]));
+    // a block made from the codes is an NVFP4 model from its first run: it streams ahead without a reload first
+    if (compute == Compute::Fp4 || reload_first) ZT_CHECK(block.value().can_prefetch());
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    std::uint64_t before = 0;
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      if (i > 0) {
+        if (ahead) {
+          ZT_REQUIRE(block.value().has_prefetched());
+          ZT_REQUIRE_OK(block.value().activate_prefetched());
+        } else {
+          ZT_REQUIRE_OK(block.value().reload(sources[i]));
+        }
+      } else if (!reload_first) {
+        // made from block 0's codes (or values) and not reloaded: the first run is on what create put there
+      }
+      ZT_REQUIRE_OK(block.value().run(in, false));
+      if (ahead && i + 1 < kBlocks) {
+        Result<std::uint64_t> mark = rig.ctx.mark();
+        ZT_REQUIRE_OK(mark);
+        ZT_REQUIRE_OK(block.value().prefetch(sources[i + 1], before));
+        before = mark.value();
+      }
+    }
+    Chain result;
+    result.out = read_stream(rig.ctx, hidden, elements);
+    result.counts = block.value().weight_decode_counts();
+    in.hidden = nullptr;
+    return result;
+  };
+
+  // with no resident cache every layer's codes wait in the layer's standby buffers and are swapped in; with one they are copied once and named
+  for (const char* cache_mb : {"0", "64"}) {
+    EnvVariable cache("ZETHUS_Q6K_CACHE_MB", cache_mb);
+    for (const bool reload_first : {true, false}) {
+      std::vector<Nvfp4Weights> serial_sources = make_sources(), ahead_sources = make_sources();
+      const Chain serial = chain(serial_sources, Compute::Fp4, false, reload_first);
+      const Chain streamed = chain(ahead_sources, Compute::Fp4, true, reload_first);
+      ZT_CHECK(serial.out == streamed.out);  // the same blocks on the same values: not a bit apart
+      ZT_CHECK(serial.out != s.x);
+      ZT_CHECK(streamed.counts.fp4_layers > 0);
+      ZT_CHECK_EQ(streamed.counts.fp4_layers, serial.counts.fp4_layers);
+      ZT_CHECK_EQ(streamed.counts.int8_layers, 0u);
+      ZT_CHECK(streamed.counts.host_layers > 0);  // the 16-bit layers beside the 4-bit ones take the swap
+      // a second pass over the same sources (the next step of a job) takes the codes from the cache, where there is one, and changes nothing
+      const Chain again = chain(ahead_sources, Compute::Fp4, true, reload_first);
+      ZT_CHECK(again.out == streamed.out);
+    }
+  }
+
+  // near the chain that decodes every layer, and not it
+  EnvVariable cache("ZETHUS_Q6K_CACHE_MB", "0");
+  std::vector<Nvfp4Weights> fp4_sources = make_sources(), decoded_sources = make_sources();
+  const Chain fp4 = chain(fp4_sources, Compute::Fp4, true, true);
+  const Chain decoded = chain(decoded_sources, Compute::Dequant, true, true);
+  ZT_CHECK_EQ(decoded.counts.fp4_layers, 0u);
+  ZT_CHECK(fp4.out != decoded.out);
+  const double rel = rel_l2(fp4.out, decoded.out);
+  std::printf("  five blocks, 4-bit vs decoded rel_l2 %.3e\n", rel);
+  ZT_CHECK(rel <= 0.5);
+
+  // the chain is sensitive to the weights it is given: another set in the middle is another stream
+  std::swap(fp4_sources[1], fp4_sources[2]);
+  const Chain swapped = chain(fp4_sources, Compute::Fp4, true, true);
+  ZT_CHECK(swapped.out != fp4.out);
 }
 
 }  // namespace

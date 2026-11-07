@@ -292,6 +292,9 @@ class H3Block {
     // the device. Each is counted in device_layers too (it had no host decode), so int8_layers is the part of that count that needed no
     // DEQUANT_INT8 either.
     std::uint64_t int8_layers{0};
+    // NVFP4 layers kept as codes for the 4-bit product (BlockOptions::nvfp4_compute): counted in device_layers too, and the part of that count that needed no
+    // DEQUANT_NVFP4.
+    std::uint64_t fp4_layers{0};
   };
   WeightDecodeCounts weight_decode_counts() const noexcept;
 

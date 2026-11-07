@@ -93,6 +93,12 @@ void StageOps::release_activation_scratch() {
   acc.reset();
   acc2.reset();
   qact_bytes = qscale_bytes = acc_bytes = acc2_bytes = 0;
+  fp4_x_codes.reset();
+  fp4_x_scales.reset();
+  fp4_alpha.reset();
+  fp4_dense.reset();
+  fp4_x_codes_bytes = fp4_x_scales_bytes = fp4_dense_bytes = 0;
+  fp4_x_ok = false;
   branch_t.reset();
 }
 
@@ -268,6 +274,8 @@ Status StageOps::prefetch_branches(LinearDevice& device, const std::string& what
 }
 
 Status StageOps::linear_product(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  // A layer kept as NVFP4 codes (it has no rotation and no bias): the 4-bit product, the activation read as it is
+  if (layer.fp4.active) return fp4_product(layer, BufferRef{&src, 0}, rows, BufferRef{&dst, 0}, dst_type);
   Result<BufferRef> input = input_for(layer, src, rows);
   if (!input) return std::move(input).take_error();
   if (layer.int8) return int8_product(layer, input.value(), rows, 0, layer.out, {&dst, 0}, dst_type);
@@ -386,6 +394,7 @@ Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& w
                                       std::uint32_t want_in) {
   if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -434,6 +443,7 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
   const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
   if (Status s = check_quantized_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -684,6 +694,7 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
   }
   if (Status s = check_blockquant_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -745,12 +756,14 @@ static Status check_nvfp4_shape(const std::string& what, const Nvfp4Linear& w, s
 }
 
 Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
-                                    std::uint32_t want_in) {
+                                    std::uint32_t want_in, bool as_fp4) {
+  if (as_fp4) return refill_nvfp4_fp4(device, what, w, want_out, want_in);
   if (nvfp4_decode == DeviceDecode::No) {
     return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
   }
   if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
   if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  device.fp4.active = false;  // written another way: the layer's product reads `weight` (ABI 1.19)
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -793,6 +806,212 @@ Status StageOps::refill_nvfp4_layer(LinearDevice& device, const std::string& wha
       if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
     }
   }
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ the 4-bit product (ABI 1.19)
+
+Status StageOps::probe_fp4() {
+  if (fp4_support != Fp4Support::Unknown) return {};
+  fp4_support = Fp4Support::No;
+  if (act != DType::BF16 && act != DType::F32) return {};
+
+  // A product of 16 x 64 x 16, the smallest shape the units take, on zeroed scratch (an all-zero activation and weight quantize and multiply to zeros, and
+  // no scale byte is a NaN). What is asked is what the backend accepts; the conformance suites hold what it computes.
+  constexpr std::uint64_t kRows = 16, kIn = 64, kOut = 16;
+  const auto make = [this](std::uint64_t bytes) -> Result<host::Buffer> {
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(bytes, 16));
+    if (!buffer) return buffer;
+    const std::vector<std::byte> zeros(static_cast<std::size_t>(std::max<std::uint64_t>(bytes, 16)));
+    if (Status s = ctx->upload(buffer.value(), 0, zeros); !s.ok()) return std::move(s).take_error();
+    return buffer;
+  };
+  Result<host::Buffer> x = make(kRows * kIn * act_bytes()), xq = make(kRows * kIn / 2), xs = make(fp4_scale_bytes(kRows, kIn)), alpha = make(16),
+                       w = make(kOut * kIn / 2), ws = make(fp4_scale_bytes(kOut, kIn)), out = make(kRows * kOut * act_bytes());
+  for (const Result<host::Buffer>* buffer : {&x, &xq, &xs, &alpha, &w, &ws, &out}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  zethus_op_desc quant = op_desc(ZETHUS_OP_QUANT_NVFP4, act, kRows, kIn);
+  quant.scalar = 1.0;
+  if (run_op(quant, {{&x.value(), 0}, {&xq.value(), 0}, {&xs.value(), 0}, {&alpha.value(), 0}}).ok()) {
+    zethus_op_desc product = op_desc(ZETHUS_OP_GEMM_NVFP4, act, kRows, kIn);
+    product.heads = static_cast<std::uint32_t>(kOut);
+    if (run_op(product, {{&xq.value(), 0}, {&xs.value(), 0}, {&w.value(), 0}, {&ws.value(), 0}, {&alpha.value(), 0}, {&out.value(), 0}}).ok()) {
+      fp4_support = Fp4Support::Yes;
+    }
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
+Status StageOps::ensure_fp4_act(std::uint64_t rows, std::uint64_t cols) {
+  const std::uint64_t codes_need = std::max<std::uint64_t>(rows * cols / 2, 16);
+  const std::uint64_t scales_need = std::max<std::uint64_t>(fp4_scale_bytes(rows, cols), 16);
+  if (fp4_x_codes && fp4_x_scales && fp4_alpha && fp4_x_codes_bytes >= codes_need && fp4_x_scales_bytes >= scales_need) return {};
+  // queued work may still read the buffers about to go (a run that keeps the residual stream on the device ends without a wait)
+  if (fp4_x_codes || fp4_x_scales) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;
+  }
+  fp4_x_ok = false;
+  if (!fp4_x_codes || fp4_x_codes_bytes < codes_need) {
+    Result<host::Buffer> buffer = ctx->allocate(codes_need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_x_codes.emplace(std::move(buffer).value());
+    fp4_x_codes_bytes = codes_need;
+  }
+  if (!fp4_x_scales || fp4_x_scales_bytes < scales_need) {
+    Result<host::Buffer> buffer = ctx->allocate(scales_need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_x_scales.emplace(std::move(buffer).value());
+    fp4_x_scales_bytes = scales_need;
+  }
+  if (!fp4_alpha) {
+    Result<host::Buffer> buffer = ctx->allocate(16);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_alpha.emplace(std::move(buffer).value());
+  }
+  return {};
+}
+
+Result<BufferRef> StageOps::fp4_bytes(const LinearDevice& layer, bool scales) const {
+  const std::optional<std::size_t>& cached = scales ? layer.fp4.scales_cache : layer.fp4.codes_cache;
+  const std::optional<host::Buffer>& own = scales ? layer.fp4.scales : layer.fp4.codes;
+  if (cached) {
+    if (*cached >= q6k_cache.size()) return make_error(Errc::Internal, strf("%s: an NVFP4 layer names a resident cache entry that is gone", label));
+    return q6k_cache_ref(*cached);
+  }
+  if (own) return BufferRef{&*own, 0};
+  return make_error(Errc::Internal, strf("%s: an NVFP4 layer is active and holds no %s", label, scales ? "block scales" : "codes"));
+}
+
+Status StageOps::fp4_quantize(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows) {
+  if (!layer.fp4.active) return make_error(Errc::Internal, strf("%s: fp4_quantize was asked of a layer that is not kept as NVFP4 codes", label));
+  if (Status s = ensure_fp4_act(rows, layer.in); !s.ok()) return s;
+  zethus_op_desc d = op_desc(ZETHUS_OP_QUANT_NVFP4, act, rows, layer.in);
+  d.scalar = layer.fp4.scalar;
+  const Status ran = run_op(d, {input, {&*fp4_x_codes, 0}, {&*fp4_x_scales, 0}, {&*fp4_alpha, 0}});
+  fp4_x_ok = ran.ok();
+  // a shape the backend refuses sends the parts the other way (fp4_part); any other failure is the run's
+  if (!ran.ok() && ran.error().code != Errc::Unsupported) return ran;
+  return {};
+}
+
+Status StageOps::fp4_part(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                          const BufferRef& dst, DType dst_type) {
+  if (!layer.fp4.active) return make_error(Errc::Internal, strf("%s: fp4_part was asked of a layer that is not kept as NVFP4 codes", label));
+  if (part_row0 + part_rows > layer.out || part_rows % 16 != 0 || (part_row0 != 0 && part_row0 % 128 != 0) || layer.in % 64 != 0) {
+    return make_error(Errc::Internal, strf("%s: rows %llu to %llu of an NVFP4 layer of [%u, %u] are not a part the 4-bit product takes", label,
+                                           static_cast<unsigned long long>(part_row0), static_cast<unsigned long long>(part_row0 + part_rows), layer.out,
+                                           layer.in));
+  }
+  if (fp4_x_ok) {
+    Result<BufferRef> codes = fp4_bytes(layer, false);
+    if (!codes) return std::move(codes).take_error();
+    Result<BufferRef> block_scales = fp4_bytes(layer, true);
+    if (!block_scales) return std::move(block_scales).take_error();
+    const std::uint64_t k = layer.in;
+    zethus_op_desc d = op_desc(ZETHUS_OP_GEMM_NVFP4, dst_type, rows, k);
+    d.heads = static_cast<std::uint32_t>(part_rows);
+    const Status ran = run_op(d, {{&*fp4_x_codes, 0},
+                                  {&*fp4_x_scales, 0},
+                                  {codes.value().buffer, codes.value().offset_bytes + part_row0 * (k / 2)},
+                                  {block_scales.value().buffer, block_scales.value().offset_bytes + (part_row0 / 128) * ((k + 63) / 64) * 512},
+                                  {&*fp4_alpha, 0},
+                                  {dst.buffer, dst.offset_bytes}});
+    if (ran.ok() || ran.error().code != Errc::Unsupported) return ran;
+  }
+  return fp4_part_dense(layer, input, rows, part_row0, part_rows, dst, dst_type);
+}
+
+Status StageOps::fp4_part_dense(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                                const BufferRef& dst, DType dst_type) {
+  if (fp4_fallbacks++ == 0) {
+    std::fprintf(stderr, "[nvfp4] %s: the backend refused the 4-bit product for a part of [%llu, %u] over %llu rows; those parts take DEQUANT_NVFP4 and the GEMM of the activation type\n",
+                 label, static_cast<unsigned long long>(part_rows), layer.in, static_cast<unsigned long long>(rows));
+    std::fflush(stderr);
+  }
+  Result<BufferRef> codes = fp4_bytes(layer, false);
+  if (!codes) return std::move(codes).take_error();
+  Result<BufferRef> block_scales = fp4_bytes(layer, true);
+  if (!block_scales) return std::move(block_scales).take_error();
+  const std::uint64_t k = layer.in;
+  const std::uint64_t need = std::max<std::uint64_t>(part_rows * k * act_bytes(), 16);
+  if (!fp4_dense || fp4_dense_bytes < need) {
+    if (fp4_dense) {
+      if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read it
+    }
+    Result<host::Buffer> buffer = ctx->allocate(need);
+    if (!buffer) return std::move(buffer).take_error();
+    fp4_dense.emplace(std::move(buffer).value());
+    fp4_dense_bytes = need;
+  }
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_NVFP4, act, part_rows, k);
+  d.scalar = layer.fp4.scalar;
+  if (Status s = run_op(d, {{codes.value().buffer, codes.value().offset_bytes + part_row0 * (k / 2)},
+                            {block_scales.value().buffer, block_scales.value().offset_bytes + (part_row0 / 128) * ((k + 63) / 64) * 512},
+                            {&*fp4_dense, 0}});
+      !s.ok()) {
+    return s;
+  }
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(rows);
+  g.n = static_cast<std::int64_t>(part_rows);
+  g.k = static_cast<std::int64_t>(k);
+  g.trans_b = true;
+  g.a = g.b = act;
+  g.c = dst_type;
+  g.lda = g.ldb = static_cast<std::int64_t>(k);
+  g.ldc = static_cast<std::int64_t>(part_rows);
+  return gemm(g, input, {&*fp4_dense, 0}, dst);
+}
+
+Status StageOps::fp4_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, const BufferRef& dst, DType dst_type) {
+  if (Status s = fp4_quantize(layer, input, rows); !s.ok()) return s;
+  return fp4_part(layer, input, rows, 0, layer.out, dst, dst_type);
+}
+
+Status StageOps::refill_nvfp4_fp4(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (fp4_support != Fp4Support::Yes) {
+    return make_error(Errc::Unsupported, "the backend has no QUANT_NVFP4 and GEMM_NVFP4 for this stage's activation type");
+  }
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": an NVFP4 layer with a bias is multiplied as a decoded weight; the 4-bit product has no place for it");
+  }
+  if (Status s = check_nvfp4_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (!fp4_shape_ok(w.out_features, w.in_features, w.out_features)) {
+    return make_error(Errc::Unsupported, strf("%s is [%u, %u], which the 4-bit product does not take (columns a multiple of 64, rows a multiple of 16)",
+                                              what.c_str(), w.out_features, w.in_features));
+  }
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, false); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  // Each run of bytes lies in the resident cache where it is there (or fits in now: the cache the Q6_K path introduced, with its budget and its ceiling), so a
+  // layer that stays resident is not copied over the bus at the next step; what does not fit goes into a buffer of the layer's own, which the product reads
+  // and no later layer's staging overwrites (the layers of a block are applied after all of them were written).
+  const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& own, std::optional<std::size_t>& cached) -> Status {
+    Result<BufferRef> resident = q6k_cache_stage(bytes);
+    if (!resident) return Status(std::move(resident).take_error());
+    if (resident.value().buffer != nullptr) {
+      cached = q6k_cache_find(bytes);
+      return {};
+    }
+    cached.reset();
+    if (!own || own->size_bytes() < bytes.size()) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(bytes.size(), 16));
+      if (!made) return Status(std::move(made).take_error());
+      own.emplace(std::move(made).value());
+    }
+    return ctx->upload(*own, 0, bytes);
+  };
+  LinearDevice::Fp4& fp4 = device.fp4;
+  fp4.active = false;  // not usable until both runs are in place
+  if (Status s = stage(std::as_bytes(w.packed), fp4.codes, fp4.codes_cache); !s.ok()) return fail(std::move(s));
+  if (Status s = stage(std::as_bytes(w.scales), fp4.scales, fp4.scales_cache); !s.ok()) return fail(std::move(s));
+  fp4.scalar = static_cast<double>(w.tensor_scale);
+  fp4.active = true;
   return {};
 }
 
@@ -1164,8 +1383,16 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
 }
 
 Status StageOps::prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out,
-                                      std::uint32_t want_in, std::uint64_t after_mark) {
-  if (nvfp4_decode == DeviceDecode::No) {
+                                      std::uint32_t want_in, std::uint64_t after_mark, bool as_fp4, std::optional<std::uint64_t> arena_mark) {
+  if (as_fp4) {
+    if (fp4_support != Fp4Support::Yes) {
+      return make_error(Errc::Unsupported, "the backend has no QUANT_NVFP4 and GEMM_NVFP4 for this stage's activation type");
+    }
+    if (!fp4_shape_ok(w.out_features, w.in_features, w.out_features)) {
+      return make_error(Errc::Unsupported, strf("%s is [%u, %u], which the 4-bit product does not take (columns a multiple of 64, rows a multiple of 16)",
+                                                what.c_str(), w.out_features, w.in_features));
+    }
+  } else if (nvfp4_decode == DeviceDecode::No) {
     return make_error(Errc::Unsupported, "the backend has no DEQUANT_NVFP4 for this stage's activation type");
   }
   if (!w.bias.empty() || device.bias) {
@@ -1184,7 +1411,7 @@ Status StageOps::prefetch_nvfp4_layer(LinearDevice& device, const std::string& w
   // else into the standby buffer of the layer, which the first prefetch makes and a larger layer replaces. The buffer is read by the DEQUANT_NVFP4
   // of the activation, so the mark the caller gives is the one taken after that activation (see the declaration).
   const auto stage = [&](std::span<const std::byte> bytes, std::optional<host::Buffer>& buffer, std::optional<std::size_t>& cached) -> Status {
-    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, after_mark);
+    Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(bytes, arena_mark.value_or(after_mark));
     if (!resident) return Status(std::move(resident).take_error());
     if (resident.value().has_value()) {
       cached = resident.value();
@@ -1201,6 +1428,7 @@ Status StageOps::prefetch_nvfp4_layer(LinearDevice& device, const std::string& w
   if (Status s = stage(std::as_bytes(w.packed), standby.nvfp4_codes, standby.nvfp4_codes_cache); !s.ok()) return fail(std::move(s));
   if (Status s = stage(std::as_bytes(w.scales), standby.nvfp4_scales, standby.nvfp4_scales_cache); !s.ok()) return fail(std::move(s));
   standby.nvfp4_scalar = static_cast<double>(w.tensor_scale);
+  standby.nvfp4_fp4 = as_fp4;
   standby.kind = LinearDevice::Standby::Kind::Nvfp4;
   return {};
 }
@@ -1218,6 +1446,7 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   if (keep && standby.kind == LinearDevice::Standby::Kind::Nvfp4) {
     return make_error(Errc::Internal, what + ": a layer waiting as NVFP4 codes cannot be kept by the resident bank");
   }
+  device.fp4.active = false;  // whatever the layer was, the set that follows is applied through `weight` unless it is NVFP4 codes kept for the 4-bit product
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
       return make_error(Errc::Internal, what + ": the layer was activated and nothing had been prefetched into it");
@@ -1249,6 +1478,25 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       break;
     }
     case LinearDevice::Standby::Kind::Nvfp4: {
+      if (standby.nvfp4_fp4) {
+        // Kept as codes for the 4-bit product: nothing is decoded, the standby's buffers (or the cache entries that name them) become the layer's, and the
+        // layer's own go to the standby, to be filled by the prefetch after next once the run that reads them is over (the caller's mark).
+        if ((!standby.nvfp4_codes && !standby.nvfp4_codes_cache) || (!standby.nvfp4_scales && !standby.nvfp4_scales_cache)) {
+          return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no NVFP4 codes or scales");
+        }
+        std::swap(device.fp4.codes, standby.nvfp4_codes);
+        std::swap(device.fp4.scales, standby.nvfp4_scales);
+        device.fp4.codes_cache = standby.nvfp4_codes_cache;
+        device.fp4.scales_cache = standby.nvfp4_scales_cache;
+        standby.nvfp4_codes_cache.reset();
+        standby.nvfp4_scales_cache.reset();
+        device.fp4.scalar = standby.nvfp4_scalar;
+        device.fp4.active = true;
+        standby.nvfp4_fp4 = false;
+        ++counts.device_layers;
+        ++counts.fp4_layers;
+        break;
+      }
       // The codes and the block scales sit in the standby buffers or in the resident cache; the weight is formed in the layer's own buffer.
       const auto place = [](const std::optional<host::Buffer>& buffer, const std::optional<std::size_t>& cached, const StageOps& ops) {
         if (cached) return ops.q6k_cache_ref(*cached);

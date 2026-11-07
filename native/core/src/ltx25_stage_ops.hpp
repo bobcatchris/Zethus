@@ -66,6 +66,7 @@ struct LinearDevice {
     std::optional<host::Buffer> nvfp4_scales;  // Nvfp4: the swizzled E4M3 block scales, scale_storage_bytes(out, in)
     std::optional<std::size_t> nvfp4_codes_cache, nvfp4_scales_cache;  // Nvfp4: the cache entries, for the part that already sits in the resident cache
     double nvfp4_scalar{0.0};                  // Nvfp4: the tensor scale
+    bool nvfp4_fp4{false};                     // Nvfp4: the layer is activated as codes for the 4-bit product (LinearDevice::Fp4) and nothing is decoded
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized and Int8: the rows' float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it; Int8: the int8 rows, as `weight` holds them
@@ -79,6 +80,18 @@ struct LinearDevice {
 
   // The adapters beside the layer now, in stack order; none for a layer no adapter addresses.
   std::vector<Branch> branches{};
+
+  // ABI 1.19 (BlockOptions::nvfp4_compute): a layer an NVFP4 checkpoint stores, kept as it is stored for the card's 4-bit product (StageOps::fp4_product). While
+  // `active` the layer's product reads these, not `weight`: the packed E2M1 codes, [out, in / 2] bytes, and the swizzled E4M3 block scales (the layer's own
+  // buffers, which streaming swaps with the standby's, or entries of the resident cache), and `scalar`, the tensor scale that joins the product's alpha. `weight`
+  // keeps its size beside them, because the next block may bring this layer in 16 bits, and a layer that is not active is multiplied through `weight` as it always
+  // was. Every function that writes the layer another way clears `active`.
+  struct Fp4 {
+    bool active{false};
+    std::optional<host::Buffer> codes, scales;
+    std::optional<std::size_t> codes_cache, scales_cache;  // StageOps::q6k_cache indices, when the bytes sit in the resident cache instead
+    double scalar{0.0};
+  } fp4{};
 };
 
 class StageOps {
@@ -241,7 +254,10 @@ class StageOps {
   // (ABI 1.18) forms the weight in the activation type, in the weight buffer of the layer it replaces: the same bytes the host decode would have
   // uploaded. The checks are refill_quantized_layer's. Errc::Unsupported, with nothing written, means the backend has no such operation for this
   // activation type (it is remembered: the next calls answer at once); the caller decodes that layer on the host.
-  Status refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // `as_fp4` keeps the codes for the 4-bit product instead (LinearDevice::Fp4: no decode, the layer's product reads the codes); Errc::Unsupported, with nothing
+  // written, when the backend has no 4-bit units (fp4_support) or the layer has a bias.
+  Status refill_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
+                            bool as_fp4 = false);
   // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
   enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
   DeviceDecode device_decode{DeviceDecode::Unknown};
@@ -372,8 +388,14 @@ class StageOps {
   // before and before the block that follows. The standby buffers are read by that operation, so the caller's `after_mark` for them must be a mark
   // taken after the activation was queued (H3Block::prefetch takes the later of its caller's and its own). Unsupported where the backend has no
   // DEQUANT_NVFP4 for this stage's activation type, or for a layer with a bias.
+  // `as_fp4`: the activation keeps the codes for the 4-bit product instead of decoding them, by swapping the standby's buffers with the layer's
+  // (LinearDevice::Fp4), so the standby buffers the next prefetch fills are the ones the block before last read: the caller's `after_mark` is then the mark
+  // taken after that block's run, as for a W8A8 layer, and no activation mark is needed. The resident cache's arenas are different: one buffer holds many layers,
+  // and a run reads them for as long as it lasts (not for the length of a decode), so a copy that places a new entry in an arena has to wait for the latest run
+  // that read it: `arena_mark` (default: `after_mark`) is a mark taken after that run was queued. An entry already in the cache costs no copy, so the wait is
+  // paid by the pass that fills the cache and by no other.
   Status prefetch_nvfp4_layer(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in,
-                              std::uint64_t after_mark);
+                              std::uint64_t after_mark, bool as_fp4 = false, std::optional<std::uint64_t> arena_mark = std::nullopt);
   // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
   // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
   // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks
@@ -400,6 +422,51 @@ class StageOps {
   // whether there is a bias must be those of the layer the buffers belong to.
   Status check_target(const LinearDevice& device, const std::string& what, std::uint32_t out, std::uint32_t in, std::uint32_t group,
                       bool has_bias) const;
+
+  // ------------------------------------------------------------------------------------------ the 4-bit product (ABI 1.19)
+  // A layer kept as NVFP4 codes (LinearDevice::Fp4) is applied the way ComfyUI applies these files on a card with 4-bit matrix units: QUANT_NVFP4 rounds the
+  // activation to the same format (one tensor scale, a block scale per 16 values, E2M1 codes; the alpha it writes holds the layer's tensor scale too), and
+  // GEMM_NVFP4 forms `dst = alpha * (activation codes . weight codes)` for rows part_row0 .. part_row0 + part_rows of the layer, in float32 sums and one
+  // rounding to `dst_type`. A layer that is applied in parts (qkv, fc1) quantizes its input once.
+  //
+  // Whether the backend has the two operations for this activation type: unknown until probe_fp4 has asked. It runs one small product on scratch buffers and
+  // never fails because something is missing, only when the scratch cannot be allocated.
+  enum class Fp4Support : std::uint8_t { Unknown, Yes, No };
+  Fp4Support fp4_support{Fp4Support::Unknown};
+  Status probe_fp4();
+  // The quantized activation [rows, cols]: its packed codes, its swizzled block scales and its alpha (float32, one); grown to the largest asked for.
+  std::optional<host::Buffer> fp4_x_codes, fp4_x_scales, fp4_alpha;
+  std::uint64_t fp4_x_codes_bytes{0}, fp4_x_scales_bytes{0};
+  Status ensure_fp4_act(std::uint64_t rows, std::uint64_t cols);
+  static std::uint64_t fp4_scale_bytes(std::uint64_t rows, std::uint64_t cols) noexcept {
+    return ((rows + 127) / 128) * ((cols + 63) / 64) * 512;
+  }
+  // Whether a layer of `out` rows and `in` columns, applied in parts of `part_rows` rows (out for a layer applied whole), is one the 4-bit product takes: the
+  // columns a multiple of 64, the rows of a part a multiple of 16 and, when the layer is cut into parts, of 128 (a part after the first is a run of whole scale
+  // tiles of the layer).
+  static bool fp4_shape_ok(std::uint64_t out, std::uint64_t in, std::uint64_t part_rows) noexcept {
+    return in != 0 && in % 64 == 0 && part_rows != 0 && part_rows % 16 == 0 && out % part_rows == 0 && (part_rows == out || part_rows % 128 == 0);
+  }
+  bool fp4_x_ok{false};  // the scratch above holds the last fp4_quantize's result (false: the backend refused the quantization, and the parts go the other way)
+  // The activation `input` ([rows, layer.in], the layer's own input) rounded to NVFP4 in the scratch above, with the layer's tensor scale in the alpha.
+  Status fp4_quantize(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows);
+  // One part of the layer against the activation fp4_quantize just rounded. Where the backend refuses the product for this shape (Errc::Unsupported) the
+  // part is formed the other way instead (DEQUANT_NVFP4 of those rows into a scratch, then the GEMM of the activation type on `input`), once said on stderr,
+  // so a shape the units do not take costs time and not the job.
+  Status fp4_part(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                  const BufferRef& dst, DType dst_type);
+  // fp4_quantize and fp4_part for the layer whole: what linear_product does for an active layer.
+  Status fp4_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, const BufferRef& dst, DType dst_type);
+  // The codes or the block scales of an active layer, wherever they are (the layer's own buffer or the resident cache).
+  Result<BufferRef> fp4_bytes(const LinearDevice& layer, bool scales) const;
+  std::uint64_t fp4_fallbacks{0};  // the parts that took the DEQUANT_NVFP4 and GEMM way because the 4-bit product was refused
+  std::optional<host::Buffer> fp4_dense;  // the scratch of that way: [part rows, in] in the activation type, grown to the largest part
+  std::uint64_t fp4_dense_bytes{0};
+  Status fp4_part_dense(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                        const BufferRef& dst, DType dst_type);
+  // refill_nvfp4_layer's way for `as_fp4`: the codes and the block scales go into the layer's own buffers (or the resident cache's entries) as they are, and
+  // the layer is active.
+  Status refill_nvfp4_fp4(LinearDevice& device, const std::string& what, const Nvfp4Linear& w, std::uint32_t want_out, std::uint32_t want_in);
 
   // ------------------------------------------------------------------------------------------ W8A8 (ABI 1.9)
   // A linear layer the way the engine's int8 layers run it: the weight stays int8 on the device, ROTATE_QUANT_INT8 rotates and quantizes the

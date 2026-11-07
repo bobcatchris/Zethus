@@ -45,6 +45,11 @@ constexpr std::array<const char*, kVectorSlotCount> kVectorNames = {"norm1.weigh
 constexpr std::size_t index_of(LinearSlot s) noexcept { return static_cast<std::size_t>(s); }
 constexpr std::size_t index_of(VectorSlot s) noexcept { return static_cast<std::size_t>(s); }
 
+// What BlockOptions::nvfp4_compute Auto means where the environment variable does not say. Fp4 multiplies on the 4-bit units where the backend has them (ComfyUI's
+// own recipe for these files: the activation is rounded to NVFP4 as well); Dequant keeps the 16-bit product, 4-bit weights against 16-bit activations, which
+// the layers fall back to where the backend has no 4-bit units.
+constexpr BlockOptions::Nvfp4Compute kAutoNvfp4Compute = BlockOptions::Nvfp4Compute::Fp4;
+
 struct LayerShape {
   std::uint32_t out;
   std::uint32_t in;
@@ -320,6 +325,16 @@ struct H3Block::Impl : StageOps {
   // mark after the run before).
   bool nvfp4_model{false};
   std::uint64_t activation_mark{0};
+  // The layers an NVFP4 checkpoint stores are kept as codes and multiplied on the card's 4-bit units (BlockOptions::nvfp4_compute, ABI 1.19), decided at
+  // create where the backend has them; fp4_slot says which layers of a block it takes (the others, and a layer a block brings in 16 bits, are multiplied as
+  // decoded weights, one layer at a time).
+  // `fp4_wanted`: the option (or its default) is the 4-bit product, so a layer stored as NVFP4 is looked at; `fp4_asked`: the option said so explicitly, so a
+  // backend without the units is an error; `fp4_mode`: the first NVFP4 layer was found and the backend's probe passed. A model that is not NVFP4 never probes.
+  bool fp4_wanted{false};
+  bool fp4_asked{false};
+  bool fp4_probed{false};
+  bool fp4_mode{false};
+  bool fp4_slot(LinearSlot slot, const LayerShape& shape) const;
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
   Status activate_prefetched();
   // The first layer a prefetch would have to refuse: one that is not a W8A8 layer (the AdaLN layer is passed over while it is skipped).
@@ -340,6 +355,15 @@ struct H3Block::Impl : StageOps {
   // Where the layers of the reloads were decoded (H3Block::weight_decode_counts).
   H3Block::WeightDecodeCounts decoded;
 };
+
+bool H3Block::Impl::fp4_slot(LinearSlot slot, const LayerShape& shape) const {
+  if (!fp4_mode) return false;
+  // qkv is applied in three row blocks of `inner` rows and fc1 in two of `ffn`; the others whole
+  std::uint64_t part = shape.out;
+  if (slot == LinearSlot::Qkv) part = shape.out / 3;
+  if (slot == LinearSlot::Fc1) part = shape.out / 2;
+  return fp4_shape_ok(shape.out, shape.in, part);
+}
 
 Status H3Block::Impl::modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk,
                                         std::uint32_t shift_chunk) {
@@ -456,6 +480,14 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
     }
     return {};
   }
+  if (qkv.fp4.active) {
+    // NVFP4 codes: the normalised input is rounded to NVFP4 once and the three row blocks of the layer are one 4-bit product each
+    if (Status s = fp4_quantize(qkv, input, tokens); !s.ok()) return s;
+    for (std::uint64_t part = 0; part < 3; ++part) {
+      if (Status s = fp4_part(qkv, input, tokens, part * in, in, {outputs[part], 0}, act); !s.ok()) return s;
+    }
+    return {};
+  }
   GemmShape g;
   g.m = static_cast<std::int64_t>(tokens);
   g.n = static_cast<std::int64_t>(in);
@@ -477,6 +509,13 @@ Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) 
   if (fc1.int8) {
     for (std::uint64_t part = 0; part < 2; ++part) {
       if (Status s = int8_product(fc1, input, tokens, part * F, F, {outputs[part], 0}, act); !s.ok()) return s;
+    }
+    return {};
+  }
+  if (fc1.fp4.active) {
+    if (Status s = fp4_quantize(fc1, input, tokens); !s.ok()) return s;
+    for (std::uint64_t part = 0; part < 2; ++part) {
+      if (Status s = fp4_part(fc1, input, tokens, part * F, F, {outputs[part], 0}, act); !s.ok()) return s;
     }
     return {};
   }
@@ -569,6 +608,14 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
   }
   if (dense_rotation || !any_int8) {
     if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  }
+  if (fp4_mode) {
+    // the activation of a layer kept as NVFP4 codes, rounded to NVFP4: codes, block scales and the alpha, for the widest input any layer reads
+    std::uint64_t widest = 0;
+    for (const std::optional<LinearDevice>& l : linears) {
+      if (l) widest = std::max<std::uint64_t>(widest, l->in);
+    }
+    if (Status s = ensure_fp4_act(T, widest); !s.ok()) return s;
   }
   if (any_int8) {
     const std::uint64_t chunk_rows = int8_chunk_rows == 0 ? T : std::min<std::uint64_t>(T, int8_chunk_rows);
@@ -1157,9 +1204,11 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
         Result<Nvfp4Linear> nvfp4 = weights.linear_nvfp4(slot);
         if (nvfp4.ok()) {
           nvfp4_layer = true;
-          Status placed = refill_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in);
+          const bool as_fp4 = fp4_slot(slot, shape) && nvfp4.value().bias.empty();
+          Status placed = refill_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in, as_fp4);
           if (placed.ok()) {
             ++decoded.device_layers;
+            if (as_fp4) ++decoded.fp4_layers;
             nvfp4_model = true;
             continue;
           }
@@ -1289,6 +1338,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     }
   }
 
+  std::optional<std::uint64_t> run_mark;  // taken after the work queued so far, once, by the first layer kept as codes that needs it
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     if (!linears[i] || adaln_left_alone(i)) continue;
     const auto slot = static_cast<LinearSlot>(i);
@@ -1299,7 +1349,24 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
       // of the activation read the standby buffers), or the 16-bit weight goes up into the layer's standby, to be swapped in.
       Result<Nvfp4Linear> nvfp4 = weights.linear_nvfp4(slot);
       if (nvfp4.ok()) {
-        if (Status s = prefetch_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in, std::max(after_mark, activation_mark)); !s.ok()) return s;
+        // as 4-bit codes the layer is swapped in and nothing is decoded: its copies wait for the mark after the run that read the buffers (after_mark) and
+        // for no activation (the decodes of the other layers read buffers of their own)
+        const bool as_fp4 = fp4_slot(slot, shape) && nvfp4.value().bias.empty();
+        std::optional<std::uint64_t> arena_mark;
+        if (as_fp4) {
+          // the cache's arenas are read by the runs themselves (the 4-bit product), so a new entry waits for the latest run queued: one mark for the whole call
+          if (!run_mark) {
+            Result<std::uint64_t> taken = ctx->mark();
+            if (!taken) return stage_error("prefetch", std::move(taken).take_error());
+            run_mark = taken.value();
+          }
+          arena_mark = *run_mark;
+        }
+        if (Status s = prefetch_nvfp4_layer(*linears[i], what, nvfp4.value(), shape.out, shape.in, as_fp4 ? after_mark : std::max(after_mark, activation_mark), as_fp4,
+                                            arena_mark);
+            !s.ok()) {
+          return s;
+        }
         continue;
       }
       if (nvfp4.error().code != Errc::Unsupported) {
@@ -1358,7 +1425,7 @@ Status H3Block::Impl::activate_prefetched() {
     const std::string what = strf("layer '%s'", linear_slot_name(static_cast<LinearSlot>(i)));
     if (Status s = activate_layer(*linears[i], what, plain); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
   }
-  if (plain.device_layers != 0) {
+  if (plain.device_layers > plain.fp4_layers) {
     // the decodes are queued: this mark is what the next prefetch's copies into the codes' buffers wait for
     Result<std::uint64_t> mark = ctx->mark();
     if (!mark) return stage_error("activate_prefetched", std::move(mark).take_error());
@@ -1375,6 +1442,7 @@ Status H3Block::Impl::activate_prefetched() {
   }
   decoded.device_layers += layers + plain.device_layers;  // the same count a reload gives a block of W8A8 layers
   decoded.int8_layers += layers;
+  decoded.fp4_layers += plain.fp4_layers;
   decoded.host_layers += plain.host_layers;
   return {};
 }
@@ -1521,6 +1589,24 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     }
   }
 
+  // The layers an NVFP4 checkpoint stores, on the card's 4-bit units (ABI 1.19): the option, else the diagnostic environment variable, else the default
+  // below, where the backend has QUANT_NVFP4 and GEMM_NVFP4 for this activation type (a probe asks, once, at the first layer the source stores as NVFP4, so
+  // a model that is not NVFP4 never probes). The bytes on the device differ (codes, not a decoded weight), so it is decided once, here.
+  {
+    using Mode = BlockOptions::Nvfp4Compute;
+    Mode mode = impl->options.nvfp4_compute;
+    if (mode == Mode::Auto) {
+      if (const char* text = std::getenv("ZETHUS_NVFP4_COMPUTE"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "fp4") mode = Mode::Fp4;
+        if (named == "dequant") mode = Mode::Dequant;
+      }
+    }
+    impl->fp4_asked = mode == Mode::Fp4;
+    if (mode == Mode::Auto) mode = kAutoNvfp4Compute;
+    impl->fp4_wanted = mode == Mode::Fp4;
+  }
+
   // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
@@ -1531,6 +1617,43 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     }
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape want = expected_shape(slot, dims);
+    if (impl->fp4_wanted) {
+      // a layer the source stores as NVFP4 codes and the 4-bit product takes is kept as codes, with a weight buffer beside them for the blocks that bring this
+      // layer in 16 bits (nothing is decoded on the host: the codes go up as they are)
+      Result<Nvfp4Linear> nvfp4 = weights.linear_nvfp4(slot);
+      if (nvfp4.ok() && !impl->fp4_probed) {
+        // the first layer the source stores as NVFP4: ask the backend (once) whether it has the 4-bit units for this activation type
+        impl->fp4_probed = true;
+        if (Status s = impl->probe_fp4(); !s.ok()) return std::move(s).take_error();
+        impl->fp4_mode = impl->fp4_support == StageOps::Fp4Support::Yes;
+        if (!impl->fp4_mode && impl->fp4_asked) {
+          return make_error(Errc::Unsupported, strf("H3 block: the 4-bit product was asked for, and the backend has no QUANT_NVFP4 and GEMM_NVFP4 for %s activations",
+                                                    dtype_name(activation)));
+        }
+      }
+      if (nvfp4.ok() && impl->fp4_mode) {
+        if (impl->fp4_slot(slot, want) && nvfp4.value().bias.empty()) {
+          Result<host::Buffer> weight = context.allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(want.out) * want.in * dtype_size(activation), 16));
+          if (!weight) {
+            Error e = std::move(weight).take_error();
+            e.message = what + ": " + e.message;
+            return e;
+          }
+          LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, want.out, want.in, 0};
+          Status placed = impl->refill_nvfp4_layer(device, what, nvfp4.value(), want.out, want.in, true);
+          if (placed.ok()) {
+            impl->nvfp4_model = true;
+            impl->linears.push_back(std::move(device));
+            continue;
+          }
+          if (placed.error().code != Errc::Unsupported) return std::move(placed).take_error();
+        }
+      } else if (!nvfp4.ok() && nvfp4.error().code != Errc::Unsupported) {
+        Error e = std::move(nvfp4).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+    }
     if (int8_layers && slot != LinearSlot::Adaln) {
       // the int8 rows as the checkpoint stores them, uploaded as they are; a layer the source or the operations cannot take runs W8A16
       Result<QuantizedLinear> quantized = weights.linear_quantized(slot);

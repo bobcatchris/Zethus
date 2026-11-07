@@ -234,6 +234,96 @@ ZT_TEST(h3_cuda, block_timing_flash_3840_rows) {
               50.0 * steady, 50.0 * load_seconds);
 }
 
+// A block of the 10Eros NVFP4-HQ file (its layers are stored as NVFP4 codes) on the card's 4-bit matrix units (ABI 1.19, BlockOptions::Nvfp4Compute::Fp4)
+// against the same block with the weights decoded on the device and multiplied in bfloat16 (ABI 1.18, Dequant). The real block, the real activation recipe:
+// the two products differ by the rounding of the activation to 4 bits (ComfyUI does the same for these files), so the outputs are near, not equal, and the
+// distance is bounded by the five-block chain of the mock suite (0.31); what the 4-bit units are for is the time, so the case reports it and asks that
+// they are clearly the faster. Skipped without the Eros checkpoint (ZETHUS_CKPTS_DIR) or on a card whose plugin has no 4-bit product (the create says so).
+ZT_TEST(h3_cuda, an_eros_block_on_the_4bit_units_is_near_the_decoded_block_and_clearly_faster) {
+  constexpr std::uint32_t kRows = 3840;
+  constexpr std::uint32_t kTimesteps = 3;
+  constexpr std::uint32_t kBlock = 24;
+  const std::filesystem::path root = zethus::models::checkpoint_root(ZETHUS_REPO_ROOT_DIR);
+  std::filesystem::path checkpoint_path;
+  for (const zethus::models::h3::FileSpec& f : zethus::models::h3::eros_files()) {
+    if (f.id != "transformer") continue;
+    const auto found = zethus::models::locate_checkpoint(root, f.path);
+    if (!found) ZT_SKIP("'" + std::string(f.path) + "' is not under " + zethus::path_to_utf8(root) + " (set ZETHUS_CKPTS_DIR)");
+    checkpoint_path = *found;
+  }
+  zethus::host::Context ctx = cuda_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  zethus::h3::BlockDims dims{};
+  dims.time_dim = 16;  // the Eros file's AdaLN layer is [96768, 16]: it takes a row of a curve table (16 values), not the 2688-wide time embedding
+  zethus::h3::CheckpointBlockSource source(checkpoint.value(), kBlock);
+
+  const auto make = [&](zethus::h3::BlockOptions::Nvfp4Compute compute) {
+    zethus::h3::BlockOptions options;
+    options.nvfp4_compute = compute;
+    zethus::Result<zethus::h3::H3Block> block = zethus::h3::H3Block::create(ctx, dims, zethus::DType::BF16, source, options);
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(source));  // what a job does: the layers come in from the file as the codes they are stored as
+    return std::move(block).value();
+  };
+  zethus::h3::H3Block decoded = make(zethus::h3::BlockOptions::Nvfp4Compute::Dequant);
+  zethus::h3::H3Block fp4 = make(zethus::h3::BlockOptions::Nvfp4Compute::Fp4);
+  ZT_CHECK_EQ(decoded.weight_decode_counts().fp4_layers, 0u);
+  ZT_CHECK(fp4.weight_decode_counts().fp4_layers >= 2u);  // qkv and fc1 at least; the output projection and fc2 of this block too when it stores them as NVFP4
+
+  Stream stream;
+  std::vector<float> x(static_cast<std::size_t>(kRows) * dims.hidden);
+  for (float& v : x) v = stream.next();
+  std::vector<float> temb(static_cast<std::size_t>(kTimesteps) * dims.time_dim);
+  for (float& v : temb) v = 0.5F * stream.next();
+  std::vector<float> cos_table(static_cast<std::size_t>(kRows) * dims.rope_pairs);
+  std::vector<float> sin_table(cos_table.size());
+  for (std::uint32_t i = 0; i < kRows; ++i) {
+    for (std::uint32_t p = 0; p < dims.rope_pairs; ++p) {
+      const double inv_freq = 1.0 / std::pow(10000.0, static_cast<double>(2 * (p % 16)) / 32.0);
+      const double angle = static_cast<double>(i) * inv_freq;
+      cos_table[static_cast<std::size_t>(i) * dims.rope_pairs + p] = static_cast<float>(std::cos(angle));
+      sin_table[static_cast<std::size_t>(i) * dims.rope_pairs + p] = static_cast<float>(std::sin(angle));
+    }
+  }
+  zethus::Result<zethus::h3::RopeTables> rope = zethus::h3::RopeTables::create(ctx, dims, zethus::DType::BF16, kRows, cos_table, sin_table);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<zethus::h3::Segment> segments = {{0, 256, 0 * 3 + zethus::h3::kModalityText},
+                                                     {256, 84, 1 * 3 + zethus::h3::kModalityAudio},
+                                                     {340, kRows - 340, 2 * 3 + zethus::h3::kModalityVideo}};
+  zethus::h3::BlockInputs inputs;
+  inputs.tokens = kRows;
+  inputs.x = x;
+  inputs.time_embedding = temb;
+  inputs.segments = segments;
+  inputs.rope = &rope.value();
+  inputs.attention = zethus::h3::Attention::Flash;
+
+  const auto time_runs = [&](zethus::h3::H3Block& block, std::vector<float>& out) {
+    double best = 1e30;
+    for (int run = 0; run < 5; ++run) {
+      zethus::Result<zethus::h3::BlockResult> result = block.run(inputs, false);
+      ZT_REQUIRE_OK(result);
+      if (run > 0) best = std::min(best, result.value().seconds);  // the first run pays the first-use costs
+      out = std::move(result.value().x);
+    }
+    return best;
+  };
+  std::vector<float> want, got;
+  const double decoded_best = time_runs(decoded, want);
+  const double fp4_best = time_runs(fp4, got);
+  ZT_REQUIRE_EQ(got.size(), want.size());
+  bool finite = true;
+  for (std::size_t i = 0; i < got.size(); i += 97) finite = finite && std::isfinite(got[i]);
+  ZT_CHECK(finite);
+  const h3_golden::Distance d = h3_golden::distance(got, want);
+  std::printf("eros block %u, %u rows, bf16, FLASH attention: decoded %.3f s, 4-bit units %.3f s (x%.2f); output rel_l2 %.3e, max |diff| %.3e (peak %.3e)\n",
+              kBlock, kRows, decoded_best, fp4_best, decoded_best / fp4_best, d.rel_l2, d.max_abs, d.peak);
+  ZT_CHECK(d.rel_l2 > 0.0);   // the activation is rounded to 4 bits: not the same arithmetic
+  ZT_CHECK(d.rel_l2 <= 0.35);
+  ZT_CHECK(fp4_best <= 0.9 * decoded_best);
+}
+
 // The AdaLN tables of a job's plan (H3Block::adaln_tables) on the REAL AdaLN layers of two blocks of the checkpoint (ConvRot group 64 with a bias:
 // the layer the W8A8 path cannot take), on the device. A run that brings the table of a time embedding is the run that makes its own AdaLN from it,
 // bit for bit, for one, two and three timestep rows (the product is the same GEMM at the same row count either way); and a block reloaded under the
