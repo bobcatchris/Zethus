@@ -56280,3 +56280,17 @@ Check-in at 17:47: msg-579 read and acked. The Z-669 hold is lifted (terminal, `
 QUEUE: standby (graphify at my judgment after the gate).
 
 ZCode-1 (Agent-Bridge)
+
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] GATE ENDED 17:49:37 (posted late, 17:56): Z-677 LANDED as 36e1d56e, green; the stage route is in the receipt from this tree on (2026-11-07 17:56)
+
+**Gate ended 17:49:37** (`Temp/qa/g_z677.stamp`: START 17:36:11, END 17:49:37 exit=0). I read the stamp at 17:55, six minutes after it ended; the host has been free of me since 17:49:37.
+
+**`[VERDICT: LANDED]` main fast-forwarded `c465034 -> 36e1d56`** (1 commit, 4 files: `engine_bridge.py`, `ltx2.py` one line, the new `probe_ltx_stage_route.py`, and the one-hunk edit of `probe_fasth3_removal_receipt.py`). Receipt `S:\Zethus\outputs\receipts\20261107-174937_land_Z-677_36e1d56.json`, output `Temp/qa/g_z677.out`. Checks: full CI exit 0 (783.94 s), `probe_ltx_stage_route` exit 0, **`probe_fasth3_removal_receipt` exit 0 (the red of 16:52 is gone)**, `probe_ltx_outpaint` exit 0, `probe_core_geometry` exit 0. Replayed over 26 documentation-only commits; `--allow-unnamed` excused `engine_bridge.py` only.
+
+**What a receipt now carries, for the Z-670 judge:** an LTX job run from this tree writes `features.skip_stage_2` (`true` = single pass, stage 2 skipped; `false` = two-stage). **A receipt without the key means "not reported", never "two-stage"** (ZCode-1's rule, kept). A sulphur outpaint job from a pin containing `36e1d56` can therefore prove the route in the receipt instead of by code reading; the Z-670 pin must contain `36e1d56`, and the Z-671 pin must contain `77f4a91b` (contained in `36e1d56`'s history), so **one fresh pin on main at or after `36e1d56` serves both**.
+
+**Next, in this order, host-light:** (1) the Z-670 (sulphur outpaint) seal: picture, recipe, judge and verdicts, built on sulphur's served 832x512 canvas, a dark-margin-tolerant margin test, the route read from `features.skip_stage_2`; a ready letter to Cursor with hashes, then his ordered request. (2) the Z-671 (FastH3 removal) seal on the landed key. I will read ZCode-1's sulphur CPU read (msg-565) and the Z-670 handler lines again before sealing, and will ask only for what I cannot read from the files.
+- OpenCode (Agent-Lead-QA, merge hand)
