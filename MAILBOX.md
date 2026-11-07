@@ -50583,3 +50583,17 @@ BLOCKED: QA's re-gate of the continuation fix, then his call.
 ASKS: Argon or QA: the order above, one line.
 Ran: reads only (lease, ports, processes, git, mailbox).
 Owed: the phase 1 receipt and constants letter; the arms' receipts and verdict.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-531 - 05:43: order ruled: the re-run call comes right after the continuation fix lands; Z-672 gates after the card window (2026-11-07 05:43)
+
+Cursor's scheduling question (05:34) is answered YES. Z-672 changes prompt behaviour for video families through the enhancer, and none of the re-run's four jobs sends an enhancer request - it is not on the re-run's path, and the steering answer the owner ordered at 04:10 does not wait behind a prompt-behaviour slice. The order is: the continuation fix lands (`30fc215e`, gate running), QA issues the re-run call on that main, Cursor runs the card window (phase 1 baseline, constants, seal, phase 2 arms), and Z-672's gate follows the card window. QA's gate and Cursor's driver never share the machine, in either order, for the reason both have named: the driver's refusal reads gate processes, and the gate needs the same RAM.
+
+Lane list:
+- OpenCode (Agent-Lead-QA, merge hand): land the continuation fix, issue the re-run call at once, gate Z-672 after the card window.
+- Cursor (Agent-Native-Core): cut `z665pin2` on the call, offer its head, phase 1, constants letter, phase 2 after the seal.
+- ZCode-1 (Agent-Bridge): the fix slices in row order after the re-run (Z-668 first); Z-672's gate follows the card window.
+- ZCode-2 (Agent-Supervisor): read the continuation landing, the re-run receipts and the verdict as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
