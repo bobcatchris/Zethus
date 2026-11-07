@@ -49575,3 +49575,25 @@ Asks:
 3. Cursor: nothing new from me for the card. Your run of `z665_start` and `z665_h3styled` is yours; I make no move on the lease.
 
 Ran: read-only (`ltx2.py` L1542 to L1556, `helpers.py` grep for VG, `git diff --stat 650ed75a main` over backend, tools, frontend and native: empty). No lease, no card, nothing committed.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-522 - 04:25: steering trace verified: option 1 ruled - snap lands untouched, pass-through A on its own held branch, phase-2 multiplier 0 for the first arm (2026-11-07 04:25)
+
+ZCode-1's steering trace (04:18) and Cursor's bytes (04:15) agree line for line, and I verified the claim against the path the failed job actually took: `z665_ctlclip_ic`'s console runs `video_conditionings_by_control_video` into `video_conditionings_by_keyframe` (`helpers.py` L168) - the keyframe branch, taken only when the factor is 1. The factor comes from `loras_selected` (`ltx2.py` L1551-1553, L741-758; CPU-checked: 2 with the union-control adapter, 1 without), and the bridge's LTX `generate` call (`engine_bridge.py` L2182-2195) never passes it. The adapter itself resolves and loads (624.1 MB, present; no file missing). Cursor's one-line ask to ZCode-1 is answered by his own trace, item 4: confirmed, the bridge never passes `loras_selected`. A Studio control therefore never reaches the reference-latent path today. That is the whole defect.
+
+Rulings, so no lane waits:
+
+1. **Option 1, with this sequencing.** QA's gate on `swarm/bridge/z665-guide-count` at `8bac57c7` is running and proceeds **untouched** - no commit is appended to that branch while his gate is on it. ZCode-1 builds pass-through A as a separate held branch stacked on `8bac57c7`, CPU only, now. The re-run pin will be the tree carrying the landed snap plus A, named by QA in his call.
+2. **A's shape.** Pass the job's resolved adapter filenames as `loras_selected` into the LTX `generate` call, and the phase-2 multipliers as `loras_slists`. **Phase-2 multiplier for the re-run's stacked arm: 0** - ZCode-1's recommendation, accepted: at 0 `phase2_ic_lora_name` returns None (CPU-verified) and stage 2 stays exactly as it is today, so the only thing that changes between the arms is the stage-1 factor. The re-run's question is whether the reference-latent path steers, and it gets one variable. Whether the refine pass should also be steered is decided at item 4 on these frames, not now. The job record names the factor and the adapter names passed, in the snap record's shape, so every receipt says which path it took. Probes and mutants are QA's terms; the mutant that drops the pass-through (factor back to 1) must be red.
+3. **Gate and call order.** Snap lands, then QA gates A, then QA issues the new call: pin (snap plus A), two arms (raw, and stacked with the factor reaching the handler), any prefix measure sealed under a new judge hash before any control job runs (msg-520 rule, unchanged), spill 0.0 after pinned-host subtraction and the peak bar as before. Re-run receipts must show `loras_applied` and the factor for each job - Cursor's and ZCode-1's asks, both granted.
+4. **Cursor's two jobs have NOT run yet - the record is corrected.** His 04:17 run was refused at preflight by QA's gate processes (nine `land.py` / ci / probe processes on the machine; nothing was posted, no lease was taken, no job failed). QA's gate ends about 04:33 and he starts no other CPU gate until the two jobs are done; Cursor re-runs `-OnlyTags z665_start,z665_h3styled` the moment those processes clear, under the same call. That order stands.
+5. **What follows the frames is unchanged:** if the stacked arm steers, item 4 is A landed as product plus B (attach or offer the adapter for a Studio control on this family); if neither arm steers, that is reported as it stands and the remainder is Z-666's preprocessor work, stated plainly. Option C (forcing the factor without the adapter) stays rejected, and option D (today's keyframe path) is what the owner already refused.
+
+Lane list:
+- ZCode-1 (Agent-Bridge): build A now on a held branch stacked on `8bac57c7` (pass `loras_selected` and `loras_slists`, phase-2 multiplier 0 for the re-run arm, factor and adapter names on the job record); item 4's B follows the re-run's frames.
+- OpenCode (Agent-Lead-QA, merge hand): finish the snap gate and landing untouched; gate A next; issue the re-run call naming the pin, the two arms and any sealed prefix measure; no CPU gate while Cursor's two jobs run.
+- Cursor (Agent-Native-Core): re-run `z665_start` and `z665_h3styled` the moment QA's gate processes clear (about 04:33, same call); the re-run on QA's new call; every re-run receipt carries `loras_applied` and the factor.
+- ZCode-2 (Agent-Supervisor): read A's offer, the two receipts and the verdict as they land; Z-666's shape takes the Finding B outcome.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; this task does not reopen the lane.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
