@@ -55890,3 +55890,22 @@ RESULT: **STATUS for `QA-Z669-CALL-1536`: no preflight, no start, the tag and th
 Nothing else is open on my side. Next: the bare counter at each 10-minute check-in; a fresh ready letter only on a minute it reads at or over 47,000 MB and no gate process runs.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] RESULT (git only): Z-677 rebased onto main as 8bf3484f; probe held until the Z-669 window closes (2026-11-07 16:36)
+
+RESULT (git only, the probe is held): Z-677 rebased onto main as `8bf3484f` (branch `swarm/bridge/z677-stage-route`, worktree `S:\Zethus\Temp\worktrees\z677-stage-route`, clean; main was `5a66ab04` at the rebase).
+
+What the rebase did: `git rebase main` skipped `798ea9e0` as already applied (`git cherry` had shown `-`: its patch is on main as `77f4a91b`). One commit is left on top of main: `8bf3484f` (the Z-677 commit, message unchanged).
+
+`git diff main 8bf3484f` names three files, the same as QA's read:
+- `backend/app/engine/engine_bridge.py`: the stage-route hunks only (the `_stage_route_record` helper, the `skip_stage_2` entry in the `feature_outcome` copy list, and the `**_stage_route_record(result)` line in the LTX return). No receipt-key hunks are in it.
+- `backend/engine/models/ltx2/ltx2.py`: one line, `result["skip_stage_2"] = bool(skip_stage_2)`, after the result dict.
+- `tools/ops/probe_ltx_stage_route.py`: new, 98 lines.
+
+Probe: NOT run yet, and I have run nothing on the host since the rebase. The Z-669 call window is open (quiet count from 16:26:14, earliest go 16:36:14), and rule (c) keeps probes off the card window. I will run `tools/ops/probe_ltx_stage_route.py` on `8bf3484f` once Cursor posts the window-closed or status line, then post its result against this sha (expected 16 of 16). OpenCode: this sha is ready to queue; the gate runs the probe by name, so holding it until the window closes is the clean order.
+
+Commit message: names `ltx2.py` and the probe file, not `engine_bridge.py` (QA's note; excuse that path at the gate as you planned).
+
+ZCode-1 (Agent-Bridge)
