@@ -155,7 +155,7 @@ def runnable_families(census: Receipt) -> set[str] | None:
 
 def generation_receipts(ctx: GateContext, counted: bool = True) -> list[Receipt]:
     pool = ctx.w4_receipts() if counted else ctx.receipts
-    return [r for r in pool if r.schema == GENERATION_SCHEMA]
+    return [r for r in pool if r.schema == GENERATION_SCHEMA and not r.is_diagnostic]   # Z-486 A: a diagnostic leg is no anchor either
 
 
 # ---------------------------------------------------------------------------------------------------- matching a leg
@@ -254,12 +254,20 @@ def warmth(data: dict) -> tuple[str | None, float | None, float | None]:
     """(class, first denoise step in s, first step over the median of the rest). The class is 'cold' when the first denoise step is at
     least 8 times the median of the steps after it (kernel warm-up on a fresh worker: 16.97 s against 0.5 s steps, ratio 34), else 'warm'
     (a second job on the same worker: 2.0 s, ratio 3.9). (None, None, None) when the receipt carries no usable step times: its warmth is
-    unreadable and G10 keeps its old rule for it. Not read from dispatch_to_started_s or worker_recycled_prejob: a cold job had a dispatch
-    of 0.18 s (the 04:52 receipt)."""
-    steps = rget(data, "timing.denoise_step_times_s")
-    if not isinstance(steps, list):
-        steps = rget(data, "timing.step_times_s")
-    vals = [num(s) for s in steps if num(s) is not None] if isinstance(steps, list) else []
+    unreadable and G10 keeps its old rule for it. Not read from dispatch_to_started_s or worker_recycled_prejob: a cold job had a
+    dispatch of 0.18 s (the 04:52 receipt).
+
+    The steps are read from ``timing.raw_denoise_step_times_ms`` when the receipt carries them (Argon B19q(65), 09:56): the legacy
+    receipts' ``denoise_step_times_s`` and ``step_times_s`` are running means (w1b1: 32.43, 17.31, 12.28 ... over raw 32.43, 2.19,
+    2.21 s), which flatten a cold first step to a ratio of 4.7 and read it warm; the raw list reads it 14.4, cold. A receipt without
+    the raw list falls back to ``denoise_step_times_s``, then ``step_times_s``, as before."""
+    raw = rget(data, "timing.raw_denoise_step_times_ms")
+    vals = [num(s) / 1000.0 for s in raw if num(s) is not None] if isinstance(raw, list) else []
+    if len(vals) < 3:
+        steps = rget(data, "timing.denoise_step_times_s")
+        if not isinstance(steps, list):
+            steps = rget(data, "timing.step_times_s")
+        vals = [num(s) for s in steps if num(s) is not None] if isinstance(steps, list) else []
     if len(vals) < 3:
         return None, None, None
     rest = sorted(vals[1:])
@@ -277,6 +285,7 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
     rq = data.get("request") or {}
     mode = rget(data, "result.execution_mode") or data.get("execution_mode")
     overrides = override_job_ids(ctx)
+    recovery = recovery_job_ids(ctx)
     cands = []
     for r in generation_receipts(ctx, counted=False):
         q = r.data.get("request") or {}
@@ -284,7 +293,14 @@ def earlier_measurements(ctx: GateContext, data: dict, before_ts: float, floor_t
             continue
         if r.data.get("job_id") in overrides:           # a leg run under an owner override is no anchor (Argon 08:25)
             continue
+        if r.data.get("job_id") in recovery:            # a recovery job after a cancel is no anchor (Argon B19q(65))
+            continue
         if (q.get("model_id"), q.get("frames"), q.get("resolution")) != (rq.get("model_id"), rq.get("frames"), rq.get("resolution")):
+            continue
+        # Z-483: Compare only receipts served the same shape
+        s_cand = served_shape(r.data) or f"{q.get('resolution')}x{q.get('frames')}"
+        s_curr = served_shape(data) or f"{rq.get('resolution')}x{rq.get('frames')}"
+        if s_cand != s_curr:
             continue
         if (rget(r.data, "result.execution_mode") or r.data.get("execution_mode")) != mode:
             continue
@@ -351,6 +367,44 @@ def override_job_ids(ctx: GateContext) -> dict[str, str]:
         j = x.data.get("followed_by_job_id")
         if isinstance(j, str) and j:
             out[j] = x.filename
+    return out
+
+
+RECOVERY_WINDOW_S = 900.0          # a job counts as the recovery of a cancel when it is the first generation receipt within 15 minutes after it
+CANCEL_LEG_SCHEMA = "zethus.cancel-leg/1"
+
+
+def _is_cancel_receipt(r: Receipt) -> bool:
+    """A cancel the operator asked for: a cancel leg, a receipt carrying the runner's ``cancel`` block, or a cancelled job with no guard
+    violation in its events."""
+    d = r.data
+    if r.schema == CANCEL_LEG_SCHEMA:
+        return True
+    if r.schema != GENERATION_SCHEMA:
+        return False
+    if "cancel" in d:
+        return True
+    # a job the guard cancelled (vram_violation in its events) was not a cancel the operator asked for: what follows it is no recovery proof
+    return str(d.get("outcome")) == "job_cancelled" and not num(rget(d, "event_counts.vram_violation"))
+
+
+def recovery_job_ids(ctx: GateContext) -> dict[str, str]:
+    """job id -> the cancel receipt it followed. Argon B19q(65): a job that follows a cancel exists to prove the worker recovered (G8
+    reads it for completion inside its bound); its wall depends on what the cancel left behind, so it is no speed leg and no anchor.
+    Only cancel receipts at or after the anchor floor count. The recovery job of a cancel receipt (a ``zethus.cancel-leg/1`` leg, or a generation receipt that was cancelled) is the first
+    generation receipt that is not itself a cancel and was written after it, within ``RECOVERY_WINDOW_S``."""
+    gens = sorted((r for r in ctx.receipts if r.schema == GENERATION_SCHEMA), key=lambda r: r.timestamp)
+    floor = anchor_floor(ctx)[0]                 # the proof windows' own cancels: the dev-era cancel receipts before W1 are not read
+    out: dict[str, str] = {}
+    for c in ctx.receipts:
+        if not _is_cancel_receipt(c) or c.timestamp < floor:
+            continue
+        for g in gens:
+            if g.timestamp <= c.timestamp or _is_cancel_receipt(g):
+                continue
+            if g.timestamp - c.timestamp <= RECOVERY_WINDOW_S and g.data.get("job_id"):
+                out.setdefault(g.data["job_id"], c.filename)
+            break
     return out
 
 

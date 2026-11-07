@@ -62,9 +62,15 @@ def _model_id(r) -> str:
     return str((r.data.get("request") or {}).get("model_id") or "")
 
 
+# Z-486 F: the core's own phase names. A file-step cancel is requested as `export:<n>` (receipt 20261103-180730_d1_z480_export_cancel_721_bank3332_pass.json,
+# `cancel.requested` "export:0"); the matrix row is the mux row. The judge used to look for the text `mux` only, so no export leg could ever read.
+STAGE_ALIASES = {"export": "mux"}
+
+
 def _stage(r) -> str:
     req = str((r.data.get("cancel") or {}).get("requested") or "")
-    return req.split(":", 1)[0]
+    stage = req.split(":", 1)[0]
+    return STAGE_ALIASES.get(stage, stage)
 
 
 def _step_bound(r) -> float | None:
@@ -76,11 +82,22 @@ def _step_bound(r) -> float | None:
     return max(times) if times else None
 
 
-def _gen_after(receipts, at: float):
-    """The first job_completed generation receipt after `at`."""
+RECOVERY_WINDOW_S = 900.0     # Z-486 C: the next job starts within 15 minutes of the cancel (bridge_support.RECOVERY_WINDOW_S, G10's rule)
+
+
+def _start_ts(r) -> float:
+    """When the job started: its receipt is stamped at the end, `timing.end_to_end_s` earlier."""
+    e2e = (r.data.get("timing") or {}).get("end_to_end_s")
+    return r.timestamp - (float(e2e) if isinstance(e2e, (int, float)) else 0.0)
+
+
+def _gen_after(receipts, at: float, base=None):
+    """The first job_completed generation receipt that STARTED after `at` and within RECOVERY_WINDOW_S of it, on the cancel's gateway base
+    (Z-486 C: a job that finished 24 to 56 minutes later, on another stack, is no recovery proof)."""
     for r in sorted(receipts, key=lambda x: x.timestamp):
-        if r.timestamp > at and r.data.get("outcome") == "job_completed" \
-                and not r.is_failed:
+        st = _start_ts(r)
+        if st > at and st - at <= RECOVERY_WINDOW_S and r.data.get("outcome") == "job_completed" \
+                and not r.is_failed and (base is None or r.data.get("base") in (None, base)):
             return r
     return None
 
@@ -106,10 +123,13 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
                   "legacy denoise": ("unc", "step2"),
                   "VAE decode": ("decode",),
                   "cold load": ("cold",),
-                  "mux": ("mux",)}
+                  "mux": ("mux|export",)}      # Z-486 F: a token may name alternatives, `a|b`
     tokens = leg_tokens.get(kind, ())
-    idle = next((i for i in idles
-                 if all(t in str(i.data.get("leg") or "") for t in tokens)
+    # Z-486 audit: the idle receipt of THIS cancel is the first matching one written at or after it. Taking the first matching receipt on disk
+    # read W4's 08:46 idle for a W6 cancel (and would never show a W6 idle that read RED).
+    idle = next((i for i in sorted(idles, key=lambda x: x.timestamp)
+                 if i.timestamp >= r.timestamp
+                 and all(any(a in str(i.data.get("leg") or "") for a in t.split("|")) for t in tokens)
                  and tokens), None)
     mem_name = f"After the {kind} cancel: memory back at idle within 15 s"
     if idle is None:
@@ -128,12 +148,12 @@ def _rows_for_cancel(ctx, r, kind: str, bar_s: float | None,
             else "RED",
             idle.filename, "Read from the leg's idle receipt"))
     # Recovery: the next job on the same gateway completes.
-    follow = _gen_after(gens, r.timestamp)
+    follow = _gen_after(gens, r.timestamp, r.data.get("base"))
     rec_name = f"After the {kind} cancel: the next job completes"
     if follow is None:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
                               None, "NO RECEIPT", r.filename,
-                              "No job completes after this cancel on disk"))
+                              "No job completes within 15 minutes after this cancel on its base (Z-486 C)"))
     else:
         rows.append(Criterion(rec_name, "a job_completed receipt after it",
                               f"{follow.filename} (outcome "
@@ -201,8 +221,9 @@ def judge(ctx: GateContext) -> dict:
                                       None, "NO RECEIPT", None,
                                       "No W4 cancel receipt during VAE decode (Z-351 leg)"))
 
-    # -- cold load (derived receipt counts for latency and memory only) --
-    cold = derived[-1] if derived else (coldload_gen[-1] if coldload_gen else None)
+    # -- cold load: the newest cold-load leg receipt speaks -----------------
+    leg_pool = sorted(derived + coldload_gen, key=lambda r: r.timestamp)
+    cold = leg_pool[-1] if leg_pool else None
     if cold is None:
         for name in ("Cancel during cold load: terminal event latency",
                      "After the cold load cancel: memory back at idle within 15 s",
@@ -214,29 +235,42 @@ def judge(ctx: GateContext) -> dict:
         d = cold.data
         bound = d.get("bound_s")
         term = d.get("request_to_terminal_s")
+        is_derived = d.get("derived") is True
+        marker = "derived: true; " if is_derived else ""
         criteria.append(Criterion(
             "Cancel during cold load: terminal event latency",
             f"request to terminal at most {bound} s",
-            f"derived: true; request_to_terminal_s={term}, bound_s={bound}, "
+            f"{marker}request_to_terminal_s={term}, bound_s={bound}, "
             f"terminal_event={d.get('terminal_event')}",
             "GREEN" if isinstance(term, (int, float))
             and isinstance(bound, (int, float)) and term <= bound else "RED",
             cold.filename,
-            "The derived receipt counts for this row (B19l(44))"))
+            "The leg receipt counts for this row (B19l(44))"))
         criteria.append(Criterion(
             "After the cold load cancel: memory back at idle within 15 s",
             f"delta at most {IDLE_BAR_MB:.0f} MB",
-            f"derived: true; idle_before={d.get('idle_before_mb')}, "
+            f"{marker}idle_before={d.get('idle_before_mb')}, "
             f"after_15s={d.get('after_15s_mb')}, delta_mb={d.get('delta_mb')}",
             "GREEN" if isinstance(d.get("delta_mb"), (int, float))
             and d["delta_mb"] <= IDLE_BAR_MB else "RED",
-            cold.filename, "Worker dedicated memory from the leg log"))
-        criteria.append(Criterion(
-            "After the cold load cancel: the next job completes",
-            "a job_completed receipt after it on the same gateway session",
-            None, "NO RECEIPT", cold.filename,
-            "The derived receipt's next-job row stays open until Cursor's "
-            "redo puts a follow-up job right after it (B19l(44))"))
+            cold.filename, "Worker dedicated memory from the leg"))
+        if is_derived:
+            criteria.append(Criterion(
+                "After the cold load cancel: the next job completes",
+                "a job_completed receipt after it on the same gateway session",
+                None, "NO RECEIPT", cold.filename,
+                "The derived receipt's next-job row stays open until the "
+                "redo puts a follow-up job right after it (B19l(44))"))
+        else:
+            follow = _gen_after(gens, cold.timestamp)
+            criteria.append(Criterion(
+                "After the cold load cancel: the next job completes",
+                "a job_completed receipt after it on the same gateway session",
+                f"{follow.filename} (outcome "
+                f"{follow.data.get('outcome')})" if follow else None,
+                "GREEN" if follow else "NO RECEIPT",
+                follow.filename if follow else cold.filename,
+                "The redo leg's own follow-up job, completed after it"))
     else:
         criteria += _rows_for_cancel(
             ctx, cold, "cold load", COLDLOAD_TERMINAL_BAR_S,
@@ -411,4 +445,107 @@ FIXTURES: list[dict[str, Any]] = [
         "expected_verdict": "NO RECEIPT",
         "description": "The real W4 shape: the derived cold-load receipt counts for latency and memory, its next-job row stays NO RECEIPT, and the mux cancel is absent (NOT RUN)",
     },
+    {
+        "name": "green_redo_cold_leg_with_followup",
+        "since": FREEZE_STAMP,
+        "receipts": [r for r in GREEN_SET
+                     if r["filename"] != "20261103-085132_w4_cancel_cold_load_leg.json"]
+        + [{
+            "filename": "20261103-093905_w4_cancel_cold_load_leg.json",
+            "created": "2026-11-03T09:39:05Z", "receipt": "zethus.cancel-leg/1",
+            "leg": "cold_load", "request_to_terminal_s": 1.438, "bound_s": 5,
+            "terminal_event": "job_cancelled", "idle_before_mb": 195.8,
+            "after_15s_mb": 195.8, "delta_mb": 0.0,
+        }, {
+            "filename": "20261103-093939_w4_cancel_cold_followup_pass.json",
+            "created": "2026-11-03T09:39:39Z",
+            "receipt": "zethus.generation-proof/v1",
+            "outcome": "job_completed", "execution_mode": "hybrid",
+            "job_id": "job_redo_follow",
+        }],
+        "expected_verdict": "GREEN",
+        "description": "The 09:39 redo shape: a measured (not derived) cold-load leg supersedes the derived one and its follow-up completes",
+    },
 ]
+
+# Z-486 C: a job that finishes 40 minutes after the cancel is no recovery proof.
+def _late_followup():
+    import copy
+    base = next(f for f in FIXTURES if f["name"] == "green_redo_cold_leg_with_followup")
+    f = copy.deepcopy(base)
+    for r in f["receipts"]:
+        if r["filename"] == "20261103-093939_w4_cancel_cold_followup_pass.json":
+            r["created"] = "2026-11-03T10:19:39Z"
+    f["name"] = "no_receipt_next_job_forty_minutes_after_the_cancel"
+    f["expected_verdict"] = "NO RECEIPT"
+    f["description"] = "The cold-load cancel's only later completed job is stamped 40 minutes after it: outside the 15-minute window, so its next-job row has no receipt"
+    return f
+
+
+FIXTURES.append(_late_followup())
+
+
+# Z-486 F: the Z-480 export cancel, in the shape of the real receipt (cancel.requested "export:0", a `trigger` block, request.frames 721, 0.212 s to the
+# terminal event), its idle receipt and a follow-up job, under a counted (not d1_) name. The mux row must read it, GREEN.
+def _export_cancel_world():
+    base = next(f for f in FIXTURES if f["name"] == "green_valid_w4")
+    rs = [r for r in base["receipts"] if "mux" not in r["filename"]]
+    rs += _cancel("20261103-180730_w4_z480_export_cancel_721_pass.json", "2026-11-03T18:07:30Z", LTX, "export:0", 0.212, "z480_export_cancel_721",
+                  frames=721, follow_created="2026-11-03T18:09:00Z")
+    rs[-3]["cancel"]["trigger"] = {"status": "export", "step": 11, "total_steps": 11, "phase": "export"}
+    return rs
+
+
+FIXTURES.append({
+    "name": "green_the_core_export_cancel_is_the_mux_row",
+    "since": FREEZE_STAMP,
+    "receipts": _export_cancel_world(),
+    "expected_verdict": "GREEN",
+    "expected_text": ["Cancel during mux: terminal event latency", "After the mux cancel: memory back at idle within 15 s"],
+    "description": "Z-486 F: cancel.requested 'export:0' at 721 frames, 0.212 s to the terminal event, an idle receipt named z480_export_cancel_721: the mux rows read it (NO RECEIPT before the map)",
+})
+
+
+# Z-486 audit: the four W6 cancel legs under the leg ids Temp/gpu_manifests/proof_w6.proposed.json names (judge_rows, G8), each with the runner's own
+# `--cancel-at` string (denoise:2, denoise:2, export:0, cold_load:0). The idle receipts are written by hand under those ids, so the idle tokens
+# (`ltx`+`step2`, `unc`+`step2`, `mux|export`, `cold`) must find them; one idle row each, and the follow-up job inside the window.
+def _w6_world():
+    def at(h, m, sec=0):
+        return f"2026-11-03T{h:02d}:{m:02d}:{sec:02d}Z"
+    rs = []
+    rs += _cancel("20261103-200000_w4_w6_cancel_ltx_step2_pass.json", at(20, 0), LTX, "denoise:2", 0.067, "w6_cancel_ltx_step2",
+                  follow_created=at(20, 1))
+    rs += _cancel("20261103-200300_w4_w6_cancel_unc_step2_pass.json", at(20, 3), UNC, "denoise:2", 0.089, "w6_cancel_unc_step2",
+                  follow_created=at(20, 4))
+    rs += _cancel("20261103-200600_w4_w6_cancel_decode_121_pass.json", at(20, 6), LTX, "vae_decode:0", 0.042, "cancel_decode_121",
+                  frames=121, follow_created=at(20, 7))
+    rs += _cancel("20261103-200900_w4_w6_cancel_mux_export_721_pass.json", at(20, 9), LTX, "export:0", 0.212, "w6_cancel_mux_export_721",
+                  frames=721, follow_created=at(20, 11))
+    rs += _cancel("20261103-201300_w4_w6_z351b_cold_load_pass.json", at(20, 13), LTX, "cold_load:0", 0.137, "w6_z351b_cold_load",
+                  follow_created=at(20, 14))
+    return rs
+
+
+FIXTURES.append({
+    "name": "green_the_w6_leg_ids_find_their_idle_rows",
+    "since": FREEZE_STAMP,
+    "receipts": _w6_world(),
+    "expected_verdict": "GREEN",
+    "expected_text": ["After the native denoise cancel: memory back at idle within 15 s",
+                      "After the legacy denoise cancel: memory back at idle within 15 s",
+                      "After the mux cancel: memory back at idle within 15 s",
+                      "After the cold load cancel: memory back at idle within 15 s"],
+    "description": "Z-486 audit: idle receipts under the W6 manifest's leg ids (w6_cancel_ltx_step2, w6_cancel_unc_step2, w6_cancel_mux_export_721, w6_z351b_cold_load) are found by their rows",
+})
+
+
+# Z-486 audit: a W6 native cancel whose idle receipt reads 450 MB over, beside W4's older idle receipt of the same leg shape (delta 0.0): the W6 one speaks.
+FIXTURES.append({
+    "name": "red_the_cancels_own_idle_receipt_not_an_older_windows",
+    "since": FREEZE_STAMP,
+    "receipts": GREEN_SET + _cancel("20261103-200000_w4_w6_cancel_ltx_step2_pass.json", "2026-11-03T20:00:00Z", LTX, "denoise:2", 0.067,
+                                    "w6_cancel_ltx_step2", delta=450.0, follow_created="2026-11-03T20:01:00Z"),
+    "expected_verdict": "RED",
+    "expected_text": ["delta_mb=450.0"],
+    "description": "Z-486 audit: the W6 native cancel's own idle receipt (450 MB over) is read, not W4's older 08:46 idle receipt for the same leg shape",
+})

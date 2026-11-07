@@ -473,6 +473,23 @@ def judge(ctx: GateContext) -> dict:
                 "GREEN" if delta is not None and delta <= VRAM_RETURN_BAR_MB else "RED",
                 r.filename, "Z-412 part (c) makes the return a worker exit"))
 
+    # Note row (not a failing bar) for the latest with-clip page probe (msg-249 / B19l(47))
+    latest_clip_probe = [r for r in page if r.data.get("with_clip") is True]
+    if latest_clip_probe:
+        lcp = latest_clip_probe[-1]
+        lcp_checks = lcp.data.get("checks") or []
+        lcp_bad = [c for c in lcp_checks if isinstance(c, dict) and c.get("ok") is False]
+        lcp_ok_count = len([c for c in lcp_checks if isinstance(c, dict) and c.get("ok") is True])
+        bad_desc = "; ".join(f"'{c.get('name')}' <- {c.get('detail')}" for c in lcp_bad) if lcp_bad else "all ok"
+        criteria.append(Criterion(
+            "Note: latest with-clip page probe checks",
+            "informational note (no bar)",
+            f"{lcp_ok_count} of {len(lcp_checks)} ok ({bad_desc})",
+            "GREEN",
+            lcp.filename,
+            "Latest with-clip probe note (hand-receipt 409 refusal satisfies the gate)",
+        ))
+
     verdict = compute_gate_verdict(criteria)
     reds = [c.name for c in criteria if c.verdict == "RED"]
     missing = [c.name for c in criteria if c.verdict == "NO RECEIPT"]

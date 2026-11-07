@@ -101,6 +101,12 @@ zethus_add_test(cli_test
     LIBS zethus_cli
     DEPENDS zethus_backend_mock)
 
+# Z-350: the sliced process wait, with a seeded child - an exit on the first check, an exit after a few, a wedge that a cancel ends between
+# slices, a wedge that ends at the limit, and the old unbounded shape still returning on an exit. CPU only, no process started.
+zethus_add_test(process_wait_test
+    SOURCES core/process_wait_test.cpp
+    LIBS zethus_ltx25)
+
 # ---- the gateway <-> core protocol ---------------------------------------------------------------
 # Wire codec and messages, against the gateway's own golden frames. Portable: the same test runs on every
 # platform and under every sanitizer.

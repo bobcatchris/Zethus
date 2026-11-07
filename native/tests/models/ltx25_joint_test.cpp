@@ -29,6 +29,7 @@
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_model.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/gguf.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
@@ -2111,6 +2112,49 @@ ZT_TEST(ltx25_joint, a_model_that_cannot_be_built_or_run_says_why) {
     Result<Ltx25JointModel> cross_model = Ltx25JointModel::create(ctx, dims, DType::F32, failing_cross);
     ZT_REQUIRE_OK(cross_model);
     ZT_CHECK_ERR_MSG(cross_model.value().run(good.view(), false), Errc::Io, "block 0");
+  }
+}
+
+// Z-351: a model's create asks the job's cancel before every layer it reads, and a yes ends it where it was asked. The create is the head's eight layers of each
+// stream and the six cross AdaLN head layers of each, all of them read and uploaded in turn, and it was one stretch of a job with no ask in it (6.8 s on a cold
+// load). A create that is never told yes asks exactly once before each layer, every ask named for the joint model's load; a yes at the k-th ask ends it with the
+// cancel at that ask, for every k, and nothing is asked after it; a create with no cancel to ask makes the model it always made.
+ZT_TEST(ltx25_joint, creating_the_model_asks_before_every_layer_and_a_yes_ends_it_where_it_was_asked) {
+  const JointDims dims = small_joint();
+  host::Context ctx = plugin_context();
+  const std::uint32_t layers = static_cast<std::uint32_t>(2 * kHeadLinearCount + 2 * kCrossHeadLinearCount);
+
+  {
+    RandomJoint weights(dims, 351);
+    std::uint32_t asked = 0;
+    std::vector<std::string> places;
+    const JointCancelFn never = [&] {
+      ++asked;
+      places.emplace_back(host::current_poll_site != nullptr ? host::current_poll_site : "");
+      return false;
+    };
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights, {}, &never);
+    ZT_REQUIRE_OK(model);
+    ZT_CHECK_EQ(asked, layers);
+    for (const std::string& place : places) ZT_CHECK_EQ(place, std::string("while the joint model's weights load"));
+  }
+  for (std::uint32_t k = 1; k <= layers; ++k) {
+    RandomJoint weights(dims, 351);
+    std::uint32_t asked = 0;
+    const JointCancelFn yes_at_k = [&asked, k] { return ++asked == k; };
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights, {}, &yes_at_k);
+    ZT_CHECK_ERR_MSG(model, Errc::Cancelled, "while the joint model's weights load");
+    ZT_CHECK_EQ(asked, k);  // nothing was asked after the yes
+  }
+  {
+    // no cancel to ask: the same model, the same bytes
+    RandomJoint a(dims, 352), b(dims, 352);
+    const JointCancelFn never = [] { return false; };
+    Result<Ltx25JointModel> asked_model = Ltx25JointModel::create(ctx, dims, DType::F32, a, {}, &never);
+    Result<Ltx25JointModel> bare_model = Ltx25JointModel::create(ctx, dims, DType::F32, b);
+    ZT_REQUIRE_OK(asked_model);
+    ZT_REQUIRE_OK(bare_model);
+    ZT_CHECK_EQ(asked_model.value().bank_blocks(), bare_model.value().bank_blocks());
   }
 }
 

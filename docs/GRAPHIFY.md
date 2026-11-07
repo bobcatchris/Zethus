@@ -42,16 +42,18 @@ Query without Obsidian:
 & $GF affected offload          # reverse traversal: what breaks if this changes
 ```
 
-## Current state (first run, 2026-10-25)
+## Current state (refreshed 2026-11-04 01:48 to 01:52 by QA, Z-520; first run 2026-10-25)
 
 | | value |
 |---|---|
-| files in scope | 140 code, 8 docs (docs not yet in graph) |
-| nodes | **2,277** |
-| edges | **4,580** |
-| communities | 125 |
-| vault notes | 2,402 |
-| top hubs | `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20 |
+| files in scope | 2,718 (2,640 re-extracted, 78 cached; 2,203 of them carry nodes), code pass only (docs not yet in graph); the first run had 140 code and 8 docs |
+| nodes | **53,780** (2,277 at the first run) |
+| edges | **128,224** (4,580 at the first run); 92% EXTRACTED, 8% INFERRED |
+| communities | 1,249 (125 at the first run) |
+| vault notes | 54,977 (2,402 at the first run) |
+| top hubs | first run only: `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20; the refreshed list is in `graphify-out/GRAPH_REPORT.md` (built from commit `776d576d`) |
+
+Checked 2026-11-04 (Argon, Z-520): `graphify explain desktop_dedicated_mb` returns the node (`rocm_pacing.py` L362, degree 5, called by `_bank_desktop_mb` at `engine_bridge.py` L3473). `graphify affected rocm_pacing` with the bare name answers "No unique node match" because the name matches both the file and its community; use `graphify affected rocm_pacing.py`.
 
 Excluded by `.graphifyignore`: `ckpts/` (150 GB of weights), the vendored
 `kokon_bench/rocm/` + `kokon_bench/vulkan/` binary bundles (24 DLLs, EXEs, HIP
@@ -76,7 +78,7 @@ excluded.
 
   Plus `showOrphans: false`, `hideUnresolved: true`, `repelStrength: 12`,
   `linkDistance: 180`.
-- The vault is 2,402 notes — the note list is noisy (one note per symbol). Use the
+- The vault is 54,977 notes (2,402 at the first run) — the note list is noisy (one note per symbol). Use the
   **graph view** and the Canvas (`graph.canvas`) rather than browsing files.
 - Hand-written vault folders that exports do **not** touch: `architecture/`,
   `logs/`, `inbox/`, `permanent/`, `templates/`.

@@ -56,6 +56,7 @@ class WindowState:
     failures: list[str] = field(default_factory=list)
     host_ram_available_mb: float | None = None       # Z-400: the figure the plan's stop rule reads
     results: list = field(default_factory=list)      # one row per job the window ran or skipped
+    jobs_walked: int = 0                             # Z-460: a --dry-run counts the jobs it READ here, never as jobs_done
 
 
 def should_yield(state: WindowState, now: float | None = None) -> tuple[bool, str]:
@@ -104,10 +105,18 @@ def should_stop(state: WindowState, rules: dict, now: float | None = None) -> tu
     return False, ""
 
 
-def window_receipt(manifest: dict, state: WindowState, stop_reason: str, yield_reason: str = "") -> dict:
-    """One receipt per window: what ran, why it ended, and which rules were in force."""
+DRY_RUN_STOP_REASON = "dry run: the manifest was read and walked, nothing was started, leased or run"
+
+
+def window_receipt(manifest: dict, state: WindowState, stop_reason: str, yield_reason: str = "", *, dry_run: bool = False) -> dict:
+    """One receipt per window: what ran, why it ended, and which rules were in force.
+
+    Z-460: ``dry_run`` is on every receipt, true or false, so no reader takes a walk of the manifest for a window. A dry run's
+    ``jobs_done`` stays 0 (nothing ran); the jobs it read are ``jobs_walked``."""
     return {
         "manifest": manifest.get("manifest"),
+        "dry_run": bool(dry_run),
+        **({"jobs_walked": state.jobs_walked} if dry_run else {}),
         "agent": LEADER,
         "ended_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "jobs_done": state.jobs_done,
@@ -184,7 +193,7 @@ def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, slee
         state.job_budget_s = float(job.get("budget_s") or rules.get("wall_budget_s_default") or 0)
         state.started = now()
         if dry_run:
-            state.jobs_done += 1
+            state.jobs_walked += 1
             continue
         job_id = _submit(submit, job)
         while True:
@@ -211,7 +220,26 @@ def run(manifest: dict, *, start_stack, take_lease, submit, poll, state_of, slee
             return window_receipt(manifest, state, "a job failed: " + state.failures[-1])
         state.jobs_done += 1
 
+    if dry_run:
+        return window_receipt(manifest, state, DRY_RUN_STOP_REASON, dry_run=True)
     return window_receipt(manifest, state, "every job finished")
+
+
+def receipt_path(root: Path, dry_run: bool, manifest_name, stamp: str) -> Path:
+    """Z-460: where a run's receipt goes. A window's stays in ``outputs/receipts/`` beside every judged receipt; a dry run's goes under
+    ``Temp/proof/dryrun/`` (gitignored scratch, never read by a gate) and its name says so."""
+    if dry_run:
+        return Path(root) / "Temp" / "proof" / "dryrun" / f"{stamp}_dryrun_train_{manifest_name}.json"
+    return Path(root) / "outputs" / "receipts" / f"{stamp}_train_{manifest_name}.json"
+
+
+def write_receipt(receipt: dict, *, root: Path, dry_run: bool, stamp: str | None = None) -> Path:
+    """Write the receipt (``dry_run`` set on it first, so the file and its directory cannot disagree) and return its path."""
+    receipt["dry_run"] = bool(dry_run)
+    path = receipt_path(root, dry_run, receipt.get("manifest"), stamp or time.strftime("%Y%m%d-%H%M%S"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def _parse_utc(text: str) -> float:
@@ -260,11 +288,8 @@ def main(argv: list[str] | None = None) -> int:
             receipt = {"manifest": manifest.get("manifest"), "agent": LEADER, "jobs_done": 0,
                        "jobs_total": len(manifest["jobs"]), "stop_reason": str(exc), "yield_reason": ""}
         receipt = live.finish(receipt)
+    path = write_receipt(receipt, root=ROOT, dry_run=bool(args.dry_run))
     print(json.dumps(receipt, indent=2))
-    out = ROOT / "outputs" / "receipts"
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{time.strftime('%Y%m%d-%H%M%S')}_train_{manifest.get('manifest')}.json"
-    path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"receipt: {path}")
     return 0
 

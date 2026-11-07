@@ -534,6 +534,40 @@ def _amd_linux_core_memory(pid):
     return last_core_dedicated_mb, last_core_shared_mb
 
 
+# Z-478: the desktop's share of the card at a job's start, for the native bank's plan (config.native_bank_live_cap_mb). The adapter's dedicated total is every process
+# together (gpu_lease.adapter_dedicated_mb, Z-336); this process's and the core's own rows are taken off it, so what is left is what is not ours: the compositor, the browser,
+# whatever else holds the card. One PowerShell round trip (about 1.5 s), run once per native job of a family that has a demand curve. Single backslashes in the counter
+# paths and no variable named `$pid` (see _SHARED_QUERY).
+_DESKTOP_QUERY = (
+    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; "
+    r"$o = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
+    r"Where-Object { $_.InstanceName -match '^pid_(__PIDS__)_' } | Measure-Object -Property CookedValue -Sum; "
+    r"'{0} {1}' -f ($a.Sum + 0), ($o.Sum + 0)"
+)
+
+
+def desktop_dedicated_mb():
+    """MiB of the card's dedicated memory held by everything but this process and the native core, read now; None when it cannot be read (a non-Windows host, a counter
+    that fails or answers nothing): the caller (engine_bridge._bank_desktop_mb) then fails closed on Windows, and says so. Never a guess."""
+    if os.name != "nt":
+        return None
+    pids = [os.getpid()]
+    core = core_pid()
+    if core is not None:
+        pids.append(core)
+    try:
+        import subprocess
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", _DESKTOP_QUERY.replace("__PIDS__", "|".join(str(p) for p in pids))],
+                             capture_output=True, text=True, timeout=15)
+        adapter_bytes, own_bytes = (float(token) for token in out.stdout.split()[:2])
+    except Exception as exc:                                    # noqa: BLE001 - a counter that cannot be read must not stop a job
+        _note("desktop_probe", f"adapter dedicated counter unreadable ({type(exc).__name__}: {exc}); the bridge plans the bank as if the desktop held its fail-closed figure")
+        return None
+    if adapter_bytes <= 0:
+        return None                                             # the adapter counter answered nothing: that is no reading, not a desktop of 0 MB
+    return round(max(0.0, adapter_bytes - own_bytes) / (1024 * 1024), 1)
+
+
 def core_pid():
     """The live ``zethus-core.exe`` pid, cached and re-verified by name (pid reuse is real on Windows);
     None while no core is running. psutil when present, else the cached guess stands. On a Linux AMD host the core is found by

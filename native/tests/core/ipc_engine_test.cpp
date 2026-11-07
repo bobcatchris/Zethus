@@ -10,8 +10,10 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1259,23 +1261,33 @@ ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_
            std::find(names.begin(), names.end(), "job_failed") != names.end();
   };
 
-  // Z-319: the door lets through what the whole decode cannot hold when a tiling of it can, so the two sizes Z-318 refused at 481 and 1025 frames are
-  // refused only with ZETHUS_DECODE_TILED=0 (the process reads the gate once, and so does this test; ltx25_pipeline_test holds the tiled admissions).
+  // Z-454 (stale since Z-319, 8b8c7c72): the door admits a pair the whole decode cannot hold when a tiling of it can (check_decode_fits, the answer the decode call
+  // acts on), so the pairs Z-318 refused here (1024x576 at 481 frames, 512x512 at 1025) now go through, and what this test keeps refusing is a pair no tiling holds.
+  // ZETHUS_DECODE_TILED=0 turns the gate the other way, which is Z-318's refusal at those pairs again; the pipeline reads the gate once per process and so does this.
   const char* const gate = std::getenv("ZETHUS_DECODE_TILED");
   const bool tiled_on = gate == nullptr || *gate == '\0' || std::strcmp(gate, "0") != 0;
-  // 1024x576 at 481 frames: a decoder tensor of 2,269,642,752 elements against the 2,147,483,647 the operations index. Refused whole, at the door,
-  // with the figures that say why, and not after a denoise that would have taken most of an hour.
-  {
+
+  // 1024x576 at 481 frames: a decoder tensor of 2,269,642,752 elements against the 2,147,483,647 the operations index. With the gate on, a tiling holds it and the
+  // door lets it in. With the gate off it is Z-318's case: refused whole, at the door, with the figures that say why, and not after a denoise that would have taken
+  // most of an hour.
+  if (tiled_on) {
+    ZT_CHECK(let_in(run(1024, 576, 481).second));
+  } else {
     const auto [id, names] = run(1024, 576, 481);
-    if (tiled_on) {
-      ZT_CHECK(let_in(names));
-    } else {
-      ZT_CHECK_EQ(names, refused);
-      const std::optional<Event> rejected = f.sink.find("job_rejected", id);
-      ZT_REQUIRE(rejected.has_value());
-      ZT_CHECK(contains(rejected->reason, "a 1024x576 video of 481 frames does not fit one decode"));
-      ZT_CHECK(contains(rejected->reason, "2269642752") && contains(rejected->reason, "2147483647"));
-    }
+    ZT_CHECK_EQ(names, refused);
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "a 1024x576 video of 481 frames does not fit one decode"));
+    ZT_CHECK(contains(rejected->reason, "2269642752") && contains(rejected->reason, "2147483647"));
+  }
+  // 1024x1024 at 481 frames: 4,034,920,448 elements, and no tiling the chooser makes holds it either, so it is refused whole at the door with the gate on or off.
+  {
+    const auto [id, names] = run(1024, 1024, 481);
+    ZT_CHECK_EQ(names, refused);
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "a 1024x1024 video of 481 frames does not fit one decode"));
+    ZT_CHECK(contains(rejected->reason, "4034920448") && contains(rejected->reason, "2147483647"));
   }
   // A job that names no frame count runs with the family's minimum, 17; at the largest side a request may take, that is still too much.
   {
@@ -1285,7 +1297,8 @@ ZT_TEST(ipc_engine, a_family_job_the_decoder_cannot_hold_is_refused_at_the_door_
     ZT_REQUIRE(rejected.has_value());
     ZT_CHECK(contains(rejected->reason, "a 16384x16384 video of 17 frames does not fit one decode"));
   }
-  // What the decoder holds goes through: 832x512 at 481 frames (76.3% of the limit) and the longest 512x512 job (1017 frames); one length more is refused.
+  // What the decoder holds goes through: 832x512 at 481 frames (76.3% of the limit) and the longest 512x512 job (1017 frames); one length more (1025) is Z-318's
+  // refusal with the gate off, and with it on a tiling holds it and the door lets it in.
   ZT_CHECK(let_in(run(832, 512, 481).second));
   ZT_CHECK(let_in(run(512, 512, 1017).second));
   if (tiled_on) {
@@ -2328,4 +2341,118 @@ ZT_TEST(ipc_engine, a_queued_resident_budget_applies_to_the_next_job_only_and_is
   const json::Value* alone = zt::rig::at_path(started_3, {"settings_applied", "resident_budget_mb"});
   ZT_REQUIRE(alone != nullptr && alone->is_number());
   ZT_CHECK_EQ(alone->as_number().u64, 4096u);
+}
+
+// Z-465 clause (Argon msg-278 item 4a), the other half of the row: the FIELDS a card reads were covered by my
+// `the_result_fields_a_card_reads_are_the_ones_the_run_measured` case on the pipeline result, and this covers the WIRE:
+// the 79 keys the native route's `job_completed` writer emits (`native/core/src/ipc_engine.cpp` lines 1646 to 1781). Until
+// this case, ten of those keys were read by no test in the suite at all, so a renamed or dropped key would have gone
+// unnoticed - which is exactly the Z-464 class one layer up.
+//
+// The design is not "all 79 required", and the reason is measured rather than cautious: SIX of the keys are written only
+// under a guard, so requiring them would fail on a valid job. This very test's neighbour above asserts three of them are
+// ABSENT for a `vsa` job (`pdd_plans`, `tau_start`, `auto_reason` at lines 1313 and 1315 and 1321), which is what a
+// literal 79-key assert would have contradicted:
+//   pdd_plans          only when the job planned a PDD sequence            (line 1663)
+//   tau_start          only when the attention is not VSA (`if (!vsa)`)     (line 1687)
+//   auto_reason        only when the request was `auto` AND a note was left (line 1692)
+//   auto_budget_tiles  only when the sparse budget chose tiles (> 0)        (line 1697)
+//   sparse             only when the sparse module produced a report        (line 1699)
+//   vram_shared_mb     only when the backend reports no device              (line 1734)
+// So: the 73 unconditional keys are REQUIRED BY NAME, and the six are required to be absent-or-well-typed. Both halves are
+// load-bearing - dropping a required key fails, and a conditional key that appears with the wrong type fails.
+ZT_TEST(ipc_engine, the_native_routes_job_completed_carries_every_key_a_card_reads) {
+  H3Rig rig = fasth3_rig("fh3_keyset");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 13);
+  const std::string id = "job-keyset";
+  (void)run_to_release(f, id, h3_spec(files, 8, "vsa", "h3_fasth3_omni"));
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", id), 1u);
+  const json::Value done = outcome_of(f.sink, "job_completed", id);
+
+  // Every dotted path the writer emits unconditionally. Kept flat and literal on purpose: a reader can hold this list
+  // against `ipc_engine.cpp` line by line, and a key that moves in the writer shows up here as a failure rather than as
+  // a silently missing assertion.
+  const char* const required[] = {
+      "wall_s",
+      "result", "result.family", "result.model_id", "result.seed", "result.steps", "result.steps_requested",
+      "result.frames", "result.width", "result.height", "result.execution_mode", "result.engine", "result.workload",
+      "result.grid_max_t", "result.qualification", "result.produced_media",
+      "result.backend", "result.backend.name", "result.backend.vendor", "result.backend.version", "result.backend.device",
+      "result.kernel_ids", "result.component_routes", "result.component_routes.transformer",
+      "result.component_routes.veda_predictor", "result.activation", "result.engine_call_casts",
+      "result.attention", "result.attention.requested", "result.attention.ran", "result.attention.kernel",
+      "result.timing", "result.timing.prestage_ms", "result.timing.denoise_ms", "result.timing.total_ms",
+      "result.timing.cold_load_ms", "result.timing.setup_ms", "result.timing.latent_export_ms",
+      "result.timing.step_times_s", "result.timing.embed_s", "result.timing.decode_s", "result.timing.compute_s",
+      "result.timing.head_s", "result.timing.weight_decode", "result.timing.device_decoded_layers",
+      "result.timing.host_decoded_layers",
+      "result.phases", "result.phase_ms", "result.phase_ms.cold_load", "result.phase_ms.text_encode",
+      "result.phase_ms.denoise", "result.phase_ms.export", "result.phase_ms.end_to_end",
+      "result.vram_dedicated_peak_mb",
+      "result.output_video_latent", "result.output_audio_latent", "result.latents", "result.latents.video", "result.latents.audio",
+      "result.staged", "result.staged.text_tokens", "result.staged.packed_tokens", "result.staged.keyframes",
+      "result.staged.latent_frames", "result.staged.latent_height", "result.staged.latent_width",
+      "result.staged.audio_latents",
+      "result.features", "result.features.prompt_enhancer_applied", "result.features.rgba_applied",
+      "result.features.inpaint_applied", "result.features.notes",
+  };
+  int missing = 0;
+  for (const char* const path : required) {
+    // split on '.' and walk, so a path names a nested key and not just a top-level one
+    std::vector<std::string> parts;
+    std::string current;
+    for (const char* c = path; *c != '\0'; ++c) {
+      if (*c == '.') {
+        parts.push_back(current);
+        current.clear();
+      } else {
+        current.push_back(*c);
+      }
+    }
+    parts.push_back(current);
+    const json::Value* at = &done;
+    for (const std::string& part : parts) {
+      at = at->find(part);
+      if (at == nullptr) break;
+    }
+    if (at == nullptr) {
+      ++missing;
+      std::cerr << "job_completed is missing the key '" << path << "'\n";
+    }
+  }
+  ZT_CHECK_EQ(missing, 0);
+
+  // The six conditional keys: present with the right type, or absent. `vsa` takes the road where three of them must be
+  // absent, which this case therefore pins rather than tolerates; the sparse report is present because VSA writes one.
+  const json::Value* pdd = zt::rig::at_path(done, {"result", "pdd_plans"});
+  ZT_CHECK(pdd == nullptr || pdd->is_number());
+  const json::Value* tau = zt::rig::at_path(done, {"result", "attention", "tau_start"});
+  ZT_CHECK(tau == nullptr);   // a `vsa` job has no Sol-Attn schedule, so this key must not appear
+  const json::Value* tau_end = zt::rig::at_path(done, {"result", "attention", "tau_end"});
+  ZT_CHECK(tau_end == nullptr);   // same guard as tau_start: both live inside `if (!vsa)` in the writer
+  const json::Value* reason = zt::rig::at_path(done, {"result", "attention", "auto_reason"});
+  ZT_CHECK(reason == nullptr);   // the request named `vsa`, not `auto`
+  const json::Value* tiles = zt::rig::at_path(done, {"result", "attention", "auto_budget_tiles"});
+  ZT_CHECK(tiles == nullptr || tiles->is_number());
+  const json::Value* report = zt::rig::at_path(done, {"result", "attention", "sparse"});
+  ZT_CHECK(report == nullptr || report->is_object());
+  const json::Value* shared = zt::rig::at_path(done, {"result", "vram_shared_mb"});
+  ZT_CHECK(shared == nullptr || shared->is_number());
+
+  // and the result object carries no key this list does not name: a new field added to the writer without being added
+  // here is a change to the card's contract, and it should be a deliberate edit to this list, not a silent extra.
+  // The six conditional keys are named too, because they are part of the contract even on a job that does not emit them.
+  const std::set<std::string> conditional{"pdd_plans", "tau_start", "tau_end", "auto_reason",
+                                          "auto_budget_tiles", "sparse", "vram_shared_mb"};
+  const json::Value* result = done.find("result");
+  ZT_REQUIRE(result != nullptr && result->is_object());
+  for (const json::Member& member : result->as_object()) {
+    const bool named = conditional.count(member.key) != 0 ||
+                       std::any_of(std::begin(required), std::end(required), [&member](const char* path) {
+                         return std::string(path) == std::string("result.") + member.key;
+                       });
+    if (!named) std::cerr << "job_completed.result carries the unnamed key '" << member.key << "'\n";
+    ZT_CHECK(named);
+  }
 }

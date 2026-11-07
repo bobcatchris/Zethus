@@ -98,6 +98,11 @@ except Exception:
     pass
 
 from app.engine.ipc import messages, protocol as P, staging, wire     # noqa: E402
+from app.engine.ipc import routing as _routing                         # noqa: E402
+
+# The cell of the 7900 XTX hardware block every section below hands the router: "windows+gfx1100" on the Windows host these probes were written on, and the same GPU's
+# cell on any other host (capability_cell reads sys.platform), so the probe's own manifests name the cell the router will compute instead of a literal that only one OS has.
+HOST_CELL = _routing.capability_cell({"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"})
 
 RECEIPTS = ROOT / "outputs" / "receipts"
 results: list[dict] = []
@@ -396,9 +401,10 @@ def section_order_and_dispatch() -> None:
         manifest = ROOT / "Temp" / "hybrid_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                         "routes": [{"family": "ltx25_distilled",
-                                                    "capability_cell": "windows+gfx1100",
+                                                    "capability_cell": HOST_CELL,
                                                     "mode": "hybrid",
                                                     "hybrid_components": ["text_encoder"],
+                                                    "accepts": {"kind": "two_stage", "adapters": True},   # Z-411: an entry without it takes no input
                                                     "qualification": "e2e_verified",
                                                     "reason": "probe hybrid"}]}), encoding="utf-8")
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
@@ -415,7 +421,8 @@ def section_order_and_dispatch() -> None:
             try:
                 order.clear()                      # only the dispatch call's ordering matters here
                 events: list[dict] = []
-                result = engine_bridge.dispatch_generate(job, emit=events.append,
+                # Z-411: the core defines no camera move but static on this route, so a job that carries one goes to the worker
+                result = engine_bridge.dispatch_generate({**job, "camera_motion": "static"}, emit=events.append,
                                                         hardware={"vendor": "AMD", "backend": "rocm",
                                                                   "device": "AMD Radeon RX 7900 XTX"})
                 route = next(e for e in events if e.get("event") == "route_selected")["route"]
@@ -1073,7 +1080,7 @@ def section_h3_dispatch() -> None:
     manifest = ROOT / "Temp" / "h3_hybrid_routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                     "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": "windows+gfx1100",
+                                                "capability_cell": HOST_CELL,
                                                 "mode": "hybrid",
                                                 "hybrid_components": ["text_encoder"],
                                                 "qualification": "e2e_verified",
@@ -1163,7 +1170,7 @@ def section_h3_route_components() -> None:
     manifest = ROOT / "Temp" / "h3_route_components_routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
                                     "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": "windows+gfx1100",
+                                                "capability_cell": HOST_CELL,
                                                 "mode": "hybrid",
                                                 "hybrid_components": ["text_encoder", "video_vae",
                                                                       "audio_vae"],
@@ -1372,12 +1379,14 @@ def section_z241_staging_release() -> None:
         hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
         manifest = ROOT / "Temp" / "z241_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-            "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100",
+            "routes": [{"family": "ltx25_distilled", "capability_cell": HOST_CELL,
                         "mode": "hybrid", "hybrid_components": ["text_encoder"],
+                        "accepts": {"kind": "two_stage", "adapters": True},
                         "qualification": "e2e_verified", "reason": "probe z241 ltx"},
-                       {"family": "h3_fl2va", "capability_cell": "windows+gfx1100",
+                       {"family": "h3_fl2va", "capability_cell": HOST_CELL,
                         "mode": "hybrid",
                         "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                        "accepts": {"kind": "h3_staged"},
                         "qualification": "e2e_verified", "reason": "probe z241 h3"}]}),
             encoding="utf-8")
         stage2 = staging.stage_root(scratch2)
@@ -1441,7 +1450,7 @@ def section_z241_staging_release() -> None:
                 def ltx_job(name: str, prompt: str) -> dict:
                     return {"job_id": f"{token}_{name}", "model_id": ltx_model, "prompt": prompt,
                             "negative_prompt": "blurry", "resolution": "640x384", "steps": 2,
-                            "camera_motion": "zoomin"}
+                            "camera_motion": "static"}
 
                 def run(job: dict) -> dict:
                     return engine_bridge.dispatch_generate(job, emit=lambda event: None,

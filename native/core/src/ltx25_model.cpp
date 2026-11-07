@@ -9,6 +9,7 @@
 
 #include "ltx25_dense.hpp"
 #include "ltx25_device.hpp"
+#include "ltx25_weight_load.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25 {
@@ -408,7 +409,7 @@ Result<HeadResult> Ltx25Model::output_head(std::span<const float> stream, std::s
 }
 
 Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& dims, DType activation, ModelWeightSource& weights,
-                                      BlockOptions options) {
+                                      BlockOptions options, const std::function<bool()>* cancel, const char* site) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 model: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
   }
@@ -435,9 +436,13 @@ Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& d
   impl->options = std::move(options);
   impl->source = &weights;
 
-  // the head's layers, one at a time: decode, convert, upload, drop the host copy
+  // the head's layers, one at a time: decode, convert, upload, drop the host copy. Z-351b: the cancel is also named to the decoders for the span of this create, so a
+  // layer's own decode asks it between slices (ltx25_weight_load.hpp), not only the create before each layer.
+  const detail::ScopedDecodeCancel decode_scope(cancel, site);
   impl->head.resize(kHeadLinearCount);
   for (std::size_t i = 0; i < kHeadLinearCount; ++i) {
+    // the job's cancel, before each layer is read: a layer is the biggest piece of work between two asks of a create (Z-351)
+    if (Status s = detail::ask_weights(cancel, site); !s.ok()) return std::move(s).take_error();
     const auto slot = static_cast<HeadLinear>(i);
     const std::string what = strf("layer '%s'", head_linear_name(slot));
     Result<LinearWeights> layer = weights.head_linear(slot);

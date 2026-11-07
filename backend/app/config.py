@@ -13,6 +13,13 @@ OUTPUTS_ROOT = WORKSPACE_ROOT / "outputs"                  # served at /outputs 
 OUTPUTS_DIR = OUTPUTS_ROOT / "videos"                      # generation artifacts land here
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
+
+def decode_tiled_enabled() -> bool:
+    """Whether the core tiles a decode too large for one pass (Z-319). The core's own reading of ``ZETHUS_DECODE_TILED``: unset, empty or
+    anything but ``0`` is on. Read at each call so the readout follows the environment the core was started with; torch-free."""
+    return os.environ.get("ZETHUS_DECODE_TILED", "") != "0"
+
+
 # Reference engine root for environment and runtime utilities. The engine is vendored in this repo
 # (backend/engine/, commit 57ff106); a different tree may be supplied with ZETHUS_REFERENCE_ENGINE_ROOT,
 # but no machine path is hardcoded here (brand purity scan, CI stage 3).
@@ -243,6 +250,24 @@ NATIVE_PREJOB_WORKER_RECYCLE_MB = int(os.environ.get("ZETHUS_NATIVE_PREJOB_WORKE
 PREJOB_PROBE_TIMEOUT_S = float(os.environ.get("ZETHUS_PREJOB_PROBE_TIMEOUT_S", "8.0"))
 # Z-412 (c): Grace period (seconds) before worker exits when nothing resident and OS dedicated memory > 1024 MB.
 POST_UNLOAD_WORKER_EXIT_GRACE_S = float(os.environ.get("ZETHUS_POST_UNLOAD_WORKER_EXIT_GRACE_S", "30.0"))
+# Z-418: how long a worker process may be alive without reporting ready before the gateway stops it and starts one more (once per start; a
+# second one that does not report either is left alone and every request says so by name). The budget counts from the process start, so a
+# cold start that imports the ROCm runtime on a cold file cache is inside it. 0 disables the replacement (the old behaviour: wait for the
+# process to die).
+# The default comes from the measured starts: the slowest fresh stack (launcher to READY, which contains the worker's own spawn to ready) on
+# the receipts and the mailbox is 42 s (W5's eight launches read 32 to 42 s, W4's G1 read 40.7 s, the 23:56 launch 40.2 s). The rule is the
+# slowest, doubled, rounded up to 30 s, never below 120: 42 -> 84 -> 90 -> 120. So the measurement agrees with the 120 it replaces and the
+# floor decides it; a slower measured start moves the figure only when twice it passes 120.
+WORKER_READY_SLOWEST_MEASURED_S = 42.0
+
+
+def derive_worker_ready_budget_s(slowest_s: float, floor_s: float = 120.0, step_s: float = 30.0) -> float:
+    """The ready budget from the slowest measured spawn-to-ready: doubled, rounded up to ``step_s``, never below ``floor_s``."""
+    import math
+    return max(floor_s, math.ceil(2.0 * float(slowest_s) / step_s) * step_s)
+
+
+WORKER_READY_BUDGET_S = float(os.environ.get("ZETHUS_WORKER_READY_BUDGET_S", str(derive_worker_ready_budget_s(WORKER_READY_SLOWEST_MEASURED_S))))
 
 
 
@@ -370,6 +395,16 @@ NATIVE_BANK_MARGIN_MB = 256.0            # kept between the plan and the cap
 NATIVE_BANK_COST_UP_MB = 444.0           # what one more block costs the card
 NATIVE_BANK_SAVING_DOWN_MB = NATIVE_BANK_BLOCK_MB    # what one block fewer is trusted to give back
 NATIVE_BANK_DEMAND = ((1248, 13465.4), (25376, 20780.4), (31616, 22386.1))   # (stage-2 video tokens, counted peak MB with 28 blocks held), ascending
+# Z-478 (Argon msg-278): the plan above sizes the bank against the card's FIXED cap, but what the OS can give a job is the card less what the desktop holds at that
+# minute. W4 (desktop 3,231.8 MB) and A1 (3,834.1 MB) read the same core total (dedicated plus shared, 19,518.9 MB): the core asked for the same memory and Windows had
+# less to give, and A1 spilled further (core shared peak 921.3 MB against 645.4). So a job that is given the desktop's live figure at its start plans against
+# min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - desktop). The constant is 21,300 MB (Argon msg-279): A1d, nine blocks at a desktop of 3,548 MB (core dedicated plus shared
+# 19.5 GB), is the one point run quiet, and 21,300 plans exactly those nine blocks there (8 at 3,834, 10 at 3,232, 11 at 2,990); every plan lands at or under A1d's proven
+# total. It rises only on a leg that proves a bigger bank clean. The pure plan function given no figure (desktop_mb None) is exactly what it was; the BRIDGE never hands
+# it None on Windows for a family with a demand curve: a counter that cannot be read plans as a desktop of NATIVE_BANK_DESKTOP_FAILCLOSED_MB (fail closed). The desktop share is the adapter's dedicated total less this process's and the core's own
+# (`rocm_pacing.desktop_dedicated_mb`); the plan records it (`desktop_mb`) and the cap it started from (`card_cap_mb`).
+NATIVE_BANK_LOCAL_TOTAL_MB = 21300.0
+NATIVE_BANK_DESKTOP_FAILCLOSED_MB = 4000.0   # a desktop above the 3,834 MB seen (A1): what a failed or zero live read is planned as
 
 
 def _ltx_stage2_tokens(frames, resolution) -> int:
@@ -396,17 +431,28 @@ def _bank_demand_mb(tokens: int) -> float:
     return points[i][1] + slopes[i] * (tokens - points[i][0])
 
 
-def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> dict:
+def native_bank_live_cap_mb(cap_mb, desktop_mb=None) -> float:
+    """The cap a job's bank is planned against (Z-478): the card's cap, or what is left of NATIVE_BANK_LOCAL_TOTAL_MB once the desktop's live share is taken, whichever
+    is lower. `desktop_mb` None (no reading) leaves the cap as it is; a negative or absurd reading is not trusted below 0 MB of cap, and the answer is never above `cap_mb`."""
+    cap = float(cap_mb)
+    if desktop_mb is None:
+        return cap
+    return max(0.0, min(cap, NATIVE_BANK_LOCAL_TOTAL_MB - max(0.0, float(desktop_mb))))
+
+
+def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None, desktop_mb=None) -> dict:
     """The resident bank budget for one native job and how it was reached: {"rule", "budget_mb", ...}. `rule` is "flat" (the flat figure: an explicit
-    environment value, or a family with no demand curve) or "geometry" (the job's own plan: tokens, reference_peak_mb, cap_mb, blocks, budget_mb).
-    `resolution` is the size the core serves ("WxH"); `cap_mb` defaults to the card's cap this process knows (the worker's, once it has probed the card)."""
+    environment value, or a family with no demand curve) or "geometry" (the job's own plan: tokens, reference_peak_mb, cap_mb, card_cap_mb, desktop_mb, blocks, budget_mb).
+    `resolution` is the size the core serves ("WxH"); `cap_mb` defaults to the card's cap this process knows (the worker's, once it has probed the card).
+    `desktop_mb` (Z-478) is the desktop's live share of the card at this job's start; given, the plan's `cap_mb` is native_bank_live_cap_mb of it."""
     flat = NATIVE_RESIDENT_BUDGET_MB
     if NATIVE_RESIDENT_BUDGET_PINNED:
         return {"rule": "flat", "budget_mb": flat, "why": "ZETHUS_NATIVE_RESIDENT_BUDGET_MB is set"}
     if family not in NATIVE_BANK_FAMILIES:
         return {"rule": "flat", "budget_mb": flat, "why": f"no demand curve for family {family!r}"}
     tokens = _ltx_stage2_tokens(frames, resolution)
-    cap = float(VRAM_DEDICATED_CAP_MB if cap_mb is None else cap_mb)
+    card_cap = float(VRAM_DEDICATED_CAP_MB if cap_mb is None else cap_mb)
+    cap = native_bank_live_cap_mb(card_cap, desktop_mb)
     reference = _bank_demand_mb(tokens)
     over = reference - (cap - NATIVE_BANK_MARGIN_MB)           # MB the reference bank's peak sits above the plan; negative: room
     ceiling_blocks = int(NATIVE_BANK_CEILING_MB // NATIVE_BANK_BLOCK_MB)
@@ -422,13 +468,15 @@ def native_resident_budget_plan(family: str, frames=0, resolution="", adapters: 
     why = "the job's own demand against the card's cap"
     if adapters and budget > flat:
         budget, blocks, why = flat, int(flat // NATIVE_BANK_BLOCK_MB), "the job carries adapters: never more than the flat figure"
-    return {"rule": "geometry", "family": family, "tokens": tokens, "reference_peak_mb": round(reference, 1), "cap_mb": cap,
-            "blocks": blocks, "budget_mb": int(budget), "why": why}
+    if desktop_mb is not None and cap < card_cap:
+        why += f"; the desktop holds {float(desktop_mb):.1f} MB, so the cap is {cap:.1f} of the card's {card_cap:.1f}"
+    return {"rule": "geometry", "family": family, "tokens": tokens, "reference_peak_mb": round(reference, 1), "cap_mb": cap, "card_cap_mb": card_cap,
+            "desktop_mb": None if desktop_mb is None else round(float(desktop_mb), 1), "blocks": blocks, "budget_mb": int(budget), "why": why}
 
 
-def native_resident_budget_mb(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None) -> int:
+def native_resident_budget_mb(family: str, frames=0, resolution="", adapters: bool = False, cap_mb=None, desktop_mb=None) -> int:
     """The budget, in MB, the gateway sends the core for this job (0 sends nothing). See native_resident_budget_plan."""
-    return min(max(0, int(native_resident_budget_plan(family, frames, resolution, adapters, cap_mb)["budget_mb"])), 0xFFFFFFFF)
+    return min(max(0, int(native_resident_budget_plan(family, frames, resolution, adapters, cap_mb, desktop_mb)["budget_mb"])), 0xFFFFFFFF)
 
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------

@@ -70,7 +70,7 @@ import {
   sizePresetById,
   sizePresetFor,
 } from "@/lib/clipLength";
-import { attentionChipLabel, attentionHint, attentionRefusalNote, platformAttention } from "@/lib/engineSettings";
+import { attentionChipLabel, attentionHint, attentionRefusalNote, chosenAttention, platformAttention } from "@/lib/engineSettings";
 import { enhanceWaitText, firstUseWarning } from "@/lib/enhanceProgress";
 import {
   CFG_REFUSAL,
@@ -341,7 +341,9 @@ export function InspectorDeck({
   // A picked mode this family's core has no path for is a request the engine drops (Z-390: the LTX manifests
   // declare SDPA only, and the two-stage validator never reads the field). The sentence sits under the chips
   // the pick was made on, not only in the settings drawer.
-  const attentionRefusal = attentionRefusalNote(family, engineSettings.attention);
+  // The pick, not only the applied value: a change is queued until the next job (Z-424).
+  const chosenAttentionId = chosenAttention(engineSettings);
+  const attentionRefusal = attentionRefusalNote(family, chosenAttentionId);
   const runnable = isRunnable(selectedModel);
   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
   const rgbaState = featureOfModel(selectedModel, "rgba");
@@ -1623,11 +1625,11 @@ export function InspectorDeck({
                     key={modeOpt.id}
                     type="button"
                     role="radio"
-                    aria-checked={engineSettings.attention === modeOpt.id}
+                    aria-checked={chosenAttentionId === modeOpt.id}
                     aria-label={label}
                     title={`${label} - ${attentionHint(modeOpt.id)}`}
                     onClick={() => void setAttention(modeOpt.id)}
-                    className={cn("tool sm", engineSettings.attention === modeOpt.id && "on")}
+                    className={cn("tool sm", chosenAttentionId === modeOpt.id && "on")}
                   >
                     {label}
                   </button>
@@ -1635,7 +1637,7 @@ export function InspectorDeck({
               })}
             </div>
             {attentionRefusal !== null && (
-              <p className="deck-note" role="note" data-deck-attention-refused={engineSettings.attention}>
+              <p className="deck-note" role="note" data-deck-attention-refused={chosenAttentionId}>
                 {attentionRefusal}
               </p>
             )}

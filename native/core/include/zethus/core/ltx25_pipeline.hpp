@@ -27,6 +27,7 @@
 // one run at a time, as the job engine runs them.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -304,6 +305,9 @@ struct PipelineJob {
   std::filesystem::path work_dir;     // the latent frames of this job, and the mux's two input streams until the mux has succeeded (Z-334: ZETHUS_KEEP_JOB_FRAMES=1 keeps them)
   std::filesystem::path output_file;  // the mux's destination
   std::string ffmpeg{"ffmpeg"};       // the mux program, by path or name
+  // Z-350: the longest the mux may run before ffmpeg is stopped and the job ends LimitExceeded. 0: derived from the size of the two raw streams it
+  // reads (mux_time_limit); a test sets it short.
+  std::chrono::milliseconds mux_limit{0};
   // The job's adapters (ltx25_adapters.hpp), or none. The transformer's layers carry them as low-rank branches beside their own weights for the
   // whole job, both passes; nothing of the checkpoint's weights is changed. Must outlive the run.
   const AdapterProvider* adapters{nullptr};
@@ -370,6 +374,35 @@ struct PipelineTimings {
   }
 };
 
+// Z-371: what the video decode did, for the log and the finished event: whole, or cut along which axes into how many tiles. No receipt or session log named the tiling a clip
+// decoded with, so the next composition question (where the seams are) needed a code read. A tile size is in latent units (a latent frame is 8 video frames, the first
+// standing alone; a latent row or column is 32 pixels); 0 on an axis means that axis is not cut. Everything here is read back from the choice the decode acted on.
+struct DecodeTilingFacts {
+  bool tiled{false};                        // false: the decode was one piece
+  std::uint32_t latent_frames{0};           // the latent extent decoded
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+  std::uint32_t tile_frames{0};
+  std::uint32_t overlap_frames{0};
+  std::uint32_t tile_rows{0};
+  std::uint32_t overlap_rows{0};
+  std::uint32_t tile_cols{0};
+  std::uint32_t overlap_cols{0};
+  std::uint32_t tiles{0};                   // how many tiles (1 for a decode in one piece)
+  std::uint64_t whole_peak_elements{0};     // the decoder plan's peak for the whole extent (0: not computed, the tiling gate was off)
+  std::uint64_t tile_peak_elements{0};      // the largest tile's peak (0 for a decode in one piece)
+};
+
+// The facts of the choice the decode acted on, for this latent extent.
+DecodeTilingFacts describe_decode_tiling(const DecodeChoice& choice, VideoExtent latent);
+// The axes cut, in the order frames, height, width, joined by '+': "frames", "width", "frames+width", or "none" for a decode in one piece.
+std::string decode_tiling_axes(const DecodeTilingFacts& facts);
+// The object the finished event carries as "decode_tiling" (JSON text): tiled, axis (as decode_tiling_axes), tile_size and overlap (the first cut axis's, in latent units, 0 and 0
+// for none), count, the three per-axis tile and overlap sizes, the latent extent and the two peaks. One key for each fact, and always all of them.
+std::string decode_tiling_json(const DecodeTilingFacts& facts);
+// The one log line for the session log, without the job id: "decode_tiling axis=frames tile=46 overlap=2 tiles=3 latent=91x16x26 (frames x rows x columns) ...".
+std::string decode_tiling_line(const DecodeTilingFacts& facts);
+
 struct PipelineResult {
   std::filesystem::path output_file;
   std::uint64_t file_size_bytes{0};
@@ -380,6 +413,7 @@ struct PipelineResult {
   std::uint32_t width_out{0};
   std::uint32_t height_out{0};
   std::uint32_t audio_samples{0};  // per channel, at the vocoder's output rate
+  DecodeTilingFacts decode_tiling;  // Z-371: how the video decode was cut (or not)
   PipelineTimings timings;
   double vram_dedicated_peak_mb{0.0};  // total minus free device memory, the peak the run sampled
   std::vector<std::filesystem::path> latent_frames;
@@ -412,6 +446,16 @@ VideoExtent job_latent_extent(std::uint32_t width, std::uint32_t height, std::ui
 // (check_decode_geometry), made at the door instead of after the whole denoise. LimitExceeded names the size and the tensor that does not fit;
 // nothing is read and no device is touched. `frames` is the frame count the job runs with (not 0).
 Status check_decode_fits(std::uint32_t width, std::uint32_t height, std::uint32_t frames);
+
+// Z-350: how long the mux of two raw streams of this many bytes may run before it counts as wedged, not slow: 30 s and the streams at 5 MiB/s, held between
+// 60 s and 30 min. The 721-frame clips measured 8 to 14 s for 0.7 to 0.9 GB over 398 receipts (about 65 MB/s), so the bound is about fifteen times the slowest.
+std::chrono::milliseconds mux_time_limit(std::uint64_t raw_stream_bytes);
+
+// Runs the mux program (ffmpeg) and waits for it in slices of 50 ms (zethus::detail::wait_in_slices): the job's cancel is asked between slices, and the wait ends at
+// `limit` (0: no bound). A cancel ends it Cancelled and the limit LimitExceeded, and in both the process has been stopped and has given up its files before this returns;
+// a program that cannot be started, or exits non-zero, is Io. `cancel` may be null. Public so the wait is tested against a real child.
+Status run_mux_program(const std::string& program, const std::vector<std::string>& args, const std::function<bool()>* cancel = nullptr,
+                       std::chrono::milliseconds limit = std::chrono::milliseconds{0});
 
 class Ltx25PipelineRunner {
  public:

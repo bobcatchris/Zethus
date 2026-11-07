@@ -149,6 +149,15 @@ def self_test() -> int:
             ok_neither = code == 2 and "No module named ruff" in err
         finally:
             here._run, here.ruff_binary = real_run, real_binary
+        # End-to-end verification of main(): an injected finding must cause main() to return 1
+        dirty_pkg = base / "dirty_pkg"
+        dirty_pkg.mkdir()
+        (dirty_pkg / "bad.py").write_text("def f():\n    return undefined_name_in_main\n", encoding="utf-8")
+        res_dirty = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--roots", str(dirty_pkg)],
+                                   capture_output=True, text=True, timeout=60)
+        ok_main_returns_1 = (res_dirty.returncode == 1 and "undefined_name_in_main" in res_dirty.stdout)
+        print(f"[{'PASS' if ok_main_returns_1 else 'FAIL'}] main() returns 1 end-to-end when findings exist: exit {res_dirty.returncode}")
+
         print(f"[{'PASS' if ok_module else 'FAIL'}] the module call answers and the fallback stays out of its way")
         print(f"[{'PASS' if ok_fallback else 'FAIL'}] a missing module falls back to the ruff binary and reads its finding")
         print(f"[{'PASS' if ok_neither else 'FAIL'}] neither present keeps exit 2 with the linter's words")
@@ -156,25 +165,35 @@ def self_test() -> int:
         print(f"[{'PASS' if ok_dirty else 'FAIL'}] an undefined name reads 1 and is named: {dirty_lines[:1]}")
         print(f"[{'PASS' if ok_syntax else 'FAIL'}] a file that does not parse reads 1 and is named: {syntax_lines[:1]}")
         print(f"[{'PASS' if ok_color else 'FAIL'}] a coloured environment (FORCE_COLOR, CLICOLOR_FORCE) still reads 1 and names it: {color_lines[:1]}")
-        if not (ok_clean and ok_dirty and ok_syntax and ok_color) and (dirty_err or err):
+        if not (ok_clean and ok_dirty and ok_syntax and ok_color and ok_main_returns_1) and (dirty_err or err):
             print(f"        linter said: {dirty_err or err}")
-        return 0 if (ok_clean and ok_dirty and ok_syntax and ok_color and ok_module and ok_fallback and ok_neither) else 1
+        return 0 if (ok_clean and ok_dirty and ok_syntax and ok_color and ok_module and ok_fallback and ok_neither and ok_main_returns_1) else 1
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--self-test", action="store_true", help="prove the gate can fail, on a scratch tree")
     ap.add_argument("--json", action="store_true", help="emit the findings as JSON")
+    ap.add_argument("--roots", nargs="*", default=None, help="override scan roots for testing")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
 
-    missing = [root for root in ROOTS if not (ROOT / root).is_dir()]
-    if missing:
-        print(f"[undefined-names] a first-party root is missing: {', '.join(missing)}")
-        return 2
+    if args.roots:
+        roots_to_scan = [Path(r) for r in args.roots]
+    else:
+        assert {"backend/app", "tools", "native/tools"}.issubset(set(ROOTS)), f"missing mandatory roots in ROOTS: {set(ROOTS)}"
+        missing = [root for root in ROOTS if not (ROOT / root).is_dir()]
+        if missing:
+            print(f"[undefined-names] a first-party root is missing: {', '.join(missing)}")
+            return 2
+        roots_to_scan = [ROOT / root for root in ROOTS]
+        excluded_check = [path for path, _ in EXCLUDED]
+        scanned_files = [p for r in roots_to_scan for p in r.rglob("*.py") if not any(ex in str(p).replace("\\", "/") for ex in excluded_check)]
+        assert len(scanned_files) >= 50, f"scanned file floor breached: {len(scanned_files)} < 50"
+
     excluded = [path for path, _ in EXCLUDED]
-    code, lines, err = findings([str(ROOT / root) for root in ROOTS], excluded)
+    code, lines, err = findings([str(r) for r in roots_to_scan], excluded)
     if code == 2:
         print(f"[undefined-names] the linter is not installed or did not run to a verdict, so the gate cannot judge: {err}")
         return 2

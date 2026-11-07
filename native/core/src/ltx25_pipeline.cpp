@@ -15,6 +15,7 @@
 #include "ltx25_parallel.hpp"
 #include "zethus/core/poll_gauge.hpp"
 #include "zethus/core/poll_site.hpp"
+#include "zethus/core/process_wait.hpp"
 #include "zethus/formats/dtype.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/sha256.hpp"
@@ -26,6 +27,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <cerrno>
+#include <csignal>
 
 extern char** environ;
 #endif
@@ -89,6 +93,12 @@ Result<bool> keep_job_streams() {
 // second of video = 16000 / 160 / 4 = 25.
 constexpr std::uint32_t kTimeScale = 8;
 constexpr std::uint32_t kSpaceScale = 32;
+
+// Z-480: the export's poll spacing. The conversions are polled once per frame (video) and every 16k samples (audio); the writes
+// every 32 MiB, which at the A1d leg's disk speed is a fraction of a second each. The bound the owner's law sets for a job above
+// 241 frames is 5 s between two polls, and the A1d gauge read 7,212 ms in this span with no poll at all.
+constexpr std::size_t kExportPollSamples = 1u << 14u;
+constexpr std::size_t kExportWriteChunkBytes = 32u << 20u;
 
 // The output size the phases run at: a size rounded up to a multiple of 64, as the reference pipeline rounds it (ltx2.py's spatial rounding).
 // In 64 bits, so that a request judged before its limits are looked at cannot wrap.
@@ -185,48 +195,6 @@ std::wstring widen(const std::string& text) {
 }
 #endif
 
-// Runs the mux program with the given arguments and waits for it. A program that cannot be started,
-// or that exits nonzero, is an error: there is no other mux to fall back to.
-Status run_program(const std::string& program, const std::vector<std::string>& args) {
-#ifdef _WIN32
-  std::string line = quote_arg(program);
-  for (const std::string& arg : args) line += " " + quote_arg(arg);
-  std::wstring wide = widen(line);
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
-                      &process)) {
-    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): error " +
-                                    std::to_string(GetLastError()));
-  }
-  WaitForSingleObject(process.hProcess, INFINITE);
-  DWORD code = 0;
-  GetExitCodeProcess(process.hProcess, &code);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  if (code != 0) return make_error(Errc::Io, "'" + program + "' failed with exit code " + std::to_string(code));
-  return {};
-#else
-  std::vector<char*> argv;
-  argv.push_back(const_cast<char*>(program.c_str()));
-  for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
-  argv.push_back(nullptr);
-  pid_t pid = 0;
-  if (const int rc = posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ); rc != 0) {
-    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): " + std::strerror(rc));
-  }
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0) {
-    if (errno != EINTR) return make_error(Errc::Io, "waiting for '" + program + "' failed");
-  }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    return make_error(Errc::Io, "'" + program + "' failed (status " + std::to_string(status) + ")");
-  }
-  return {};
-#endif
-}
-
 Status write_file(const std::filesystem::path& path, const void* data, std::size_t bytes) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
@@ -279,6 +247,91 @@ void normalise(std::span<float> latent, std::span<const float> std_of_means, std
 }
 
 }  // namespace
+
+// ------------------------------------------------------------------------------------ the mux wait (Z-350)
+
+std::chrono::milliseconds mux_time_limit(std::uint64_t raw_stream_bytes) {
+  constexpr double kFloorBytesPerSecond = 5.0 * 1024.0 * 1024.0;
+  const double seconds = 30.0 + static_cast<double>(raw_stream_bytes) / kFloorBytesPerSecond;
+  return std::chrono::milliseconds(std::llround(std::clamp(seconds, 60.0, 1800.0) * 1000.0));
+}
+
+// Runs the mux program with the given arguments and waits for it, in slices that ask the job's cancel (zethus::detail::wait_in_slices). A program that cannot be started,
+// or that exits nonzero, is an error: there is no other mux to fall back to. A wait that a cancel or the limit ended has not ended the program, so it is stopped here, and
+// on Windows given a few seconds to let go of the files it had open, before the caller removes the half-written MP4.
+Status run_mux_program(const std::string& program, const std::vector<std::string>& args, const std::function<bool()>* cancel,
+                       std::chrono::milliseconds limit) {
+  using zethus::detail::ProcessWaitEnd;
+  zethus::detail::ProcessWaitPolicy policy;
+  policy.limit = limit;
+  const auto stopped_error = [&program, limit](ProcessWaitEnd end) {
+    if (end == ProcessWaitEnd::Cancelled) return make_error(Errc::Cancelled, "the mux was cancelled and '" + program + "' was stopped");
+    return make_error(Errc::LimitExceeded,
+                      strf("'%s' did not finish the mux within %.1f s and was stopped", program.c_str(), static_cast<double>(limit.count()) / 1000.0));
+  };
+#ifdef _WIN32
+  std::string line = quote_arg(program);
+  for (const std::string& arg : args) line += " " + quote_arg(arg);
+  std::wstring wide = widen(line);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                      &process)) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): error " +
+                                    std::to_string(GetLastError()));
+  }
+  const std::function<std::optional<int>()> poll = [&process]() -> std::optional<int> {
+    const DWORD signalled = WaitForSingleObject(process.hProcess, 0);
+    if (signalled == WAIT_TIMEOUT) return std::nullopt;
+    DWORD code = 1;  // a wait that failed is reported as a failed program, and not waited on again
+    if (signalled == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &code);
+    return static_cast<int>(code);
+  };
+  const zethus::detail::ProcessWaitResult waited = zethus::detail::wait_in_slices(poll, cancel, policy);
+  if (waited.end != ProcessWaitEnd::Exited) {
+    TerminateProcess(process.hProcess, 1);
+    WaitForSingleObject(process.hProcess, 5000);
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  if (waited.end != ProcessWaitEnd::Exited) return stopped_error(waited.end);
+  const DWORD code = static_cast<DWORD>(waited.exit_code);
+  if (code != 0) return make_error(Errc::Io, "'" + program + "' failed with exit code " + std::to_string(code));
+  return {};
+#else
+  std::vector<char*> argv;
+  argv.push_back(const_cast<char*>(program.c_str()));
+  for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  if (const int rc = posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ); rc != 0) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): " + std::strerror(rc));
+  }
+  int status = 0;
+  bool lost = false;
+  const std::function<std::optional<int>()> poll = [pid, &status, &lost]() -> std::optional<int> {
+    pid_t got = 0;
+    do {
+      got = waitpid(pid, &status, WNOHANG);
+    } while (got < 0 && errno == EINTR);
+    if (got == 0) return std::nullopt;  // still running
+    if (got < 0) lost = true;           // not ours to wait for any more
+    return got < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0 ? 1 : 0;
+  };
+  const zethus::detail::ProcessWaitResult waited = zethus::detail::wait_in_slices(poll, cancel, policy);
+  if (waited.end != ProcessWaitEnd::Exited) {
+    kill(pid, SIGKILL);
+    int reaped = 0;
+    while (waitpid(pid, &reaped, 0) < 0 && errno == EINTR) {
+    }
+    return stopped_error(waited.end);
+  }
+  if (lost) return make_error(Errc::Io, "waiting for '" + program + "' failed");
+  if (waited.exit_code != 0) return make_error(Errc::Io, "'" + program + "' failed (status " + std::to_string(status) + ")");
+  return {};
+#endif
+}
 
 // --------------------------------------------------------------------------------------- staged text
 
@@ -763,6 +816,71 @@ Result<JobPictures> make_job_pictures(std::optional<StagedPicture> first, std::o
   return out;
 }
 
+// ------------------------------------------------------------------------------------ the decode tiling, named (Z-371)
+
+DecodeTilingFacts describe_decode_tiling(const DecodeChoice& choice, VideoExtent latent) {
+  DecodeTilingFacts facts;
+  facts.latent_frames = latent.frames;
+  facts.latent_height = latent.height;
+  facts.latent_width = latent.width;
+  facts.whole_peak_elements = choice.whole_peak;
+  facts.tiles = 1;
+  if (choice.tiling) {
+    const VideoTiling& t = *choice.tiling;
+    facts.tiled = true;
+    facts.tile_frames = t.tile_frames;
+    facts.overlap_frames = t.overlap_frames;
+    facts.tile_rows = t.tile_rows;
+    facts.overlap_rows = t.overlap_rows;
+    facts.tile_cols = t.tile_cols;
+    facts.overlap_cols = t.overlap_cols;
+    facts.tiles = choice.tiles;
+    facts.tile_peak_elements = choice.tile_peak;
+  }
+  return facts;
+}
+
+std::string decode_tiling_axes(const DecodeTilingFacts& facts) {
+  std::string axes;
+  const auto add = [&axes](const char* name) {
+    if (!axes.empty()) axes += '+';
+    axes += name;
+  };
+  if (facts.tile_frames != 0) add("frames");
+  if (facts.tile_rows != 0) add("height");
+  if (facts.tile_cols != 0) add("width");
+  return axes.empty() ? std::string("none") : axes;
+}
+
+namespace {
+// The first cut axis's tile size and overlap, in the order decode_tiling_axes names them: the pair `tile_size` and `overlap` carry (0 and 0 when no axis is cut).
+std::pair<std::uint32_t, std::uint32_t> first_cut_axis(const DecodeTilingFacts& facts) {
+  if (facts.tile_frames != 0) return {facts.tile_frames, facts.overlap_frames};
+  if (facts.tile_rows != 0) return {facts.tile_rows, facts.overlap_rows};
+  if (facts.tile_cols != 0) return {facts.tile_cols, facts.overlap_cols};
+  return {0, 0};
+}
+}  // namespace
+
+std::string decode_tiling_json(const DecodeTilingFacts& facts) {
+  const auto [size, overlap] = first_cut_axis(facts);
+  return strf(
+      "{\"tiled\":%s,\"axis\":\"%s\",\"tile_size\":%u,\"overlap\":%u,\"count\":%u,"
+      "\"tile_frames\":%u,\"overlap_frames\":%u,\"tile_rows\":%u,\"overlap_rows\":%u,\"tile_cols\":%u,\"overlap_cols\":%u,"
+      "\"latent\":{\"frames\":%u,\"height\":%u,\"width\":%u},\"whole_peak_elements\":%llu,\"tile_peak_elements\":%llu}",
+      facts.tiled ? "true" : "false", decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.tile_frames, facts.overlap_frames, facts.tile_rows,
+      facts.overlap_rows, facts.tile_cols, facts.overlap_cols, facts.latent_frames, facts.latent_height, facts.latent_width,
+      static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements));
+}
+
+std::string decode_tiling_line(const DecodeTilingFacts& facts) {
+  const auto [size, overlap] = first_cut_axis(facts);
+  return strf("decode_tiling axis=%s tile=%u overlap=%u tiles=%u latent=%ux%ux%u (frames x rows x columns) peak_whole=%llu peak_tile=%llu%s",
+              decode_tiling_axes(facts).c_str(), size, overlap, facts.tiles, facts.latent_frames, facts.latent_height, facts.latent_width,
+              static_cast<unsigned long long>(facts.whole_peak_elements), static_cast<unsigned long long>(facts.tile_peak_elements),
+              facts.tiled ? "" : " (the decode was one piece)");
+}
+
 // --------------------------------------------------------------------------------------- job evidence
 
 Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {
@@ -1155,8 +1273,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   model_options.resident_bank_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
   result.resident_budget_mb = job.resident_budget_mb;
   ExitStamp exit_stamp(context_, callbacks);  // Z-267: destroyed after the model, so it can say what freeing the model cost
-  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options);
-  if (!model) return std::move(model).take_error();
+  // Z-351: the create asks the job's cancel before each layer, so a cancel in the cold load is seen there and not at the end of it; what the create
+  // calls a cancel is the job's own, as for every component below.
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options, component_cancel);
+  if (!model) return component_error(std::move(model).take_error());
   const ExitMark exit_mark(exit_stamp);  // destroyed before the model: the clock starts here
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();
@@ -1374,6 +1494,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                                          : decoder->decode(stage_2->video_latent, latent_extent, decode_options);
     if (!ran) return component_error(std::move(ran).take_error());
     decoded = std::move(ran).value();
+    result.decode_tiling = describe_decode_tiling(decode_choice, latent_extent);  // Z-371: what was just done, for the log and the finished event
   }
   result.timings.vae_decode_ms = ms_between(video_begun, Clock::now());
   result.frames_out = decoded->extent.frames;
@@ -1413,18 +1534,35 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
                                                std::to_string(pixel_channels) + " channels");
     }
     std::vector<std::uint8_t> rgb(decoded->pixels.size());
-    // 8-bit pixels from the decoder's floats, element by element: cut across the cores (ltx25_parallel.hpp), the bytes are the single thread's.
+    // Z-480: a poll per frame, structured as an outer loop over frames and an inner one over that frame's pixels, so the check is
+    // once per frame and the hot loop carries no division (Argon, msg-281: a modulo by a run-time value on each of ~921 million
+    // pixels costs a few seconds at 721 frames, and every clip pays it). The A1d gauge read this span as part of a 7,212 ms
+    // stretch between the vocoder's poll and the mux's, over the 5 s a job above 241 frames may go.
+    //
+    // The frame count comes from the decoder's extent and the pixel count from its buffer; if they ever disagree the ceiling
+    // division rounds up, so no pixel is left over and there is no second tail path to drift from this one - at worst the loop
+    // polls slightly more often than once per frame, which is the safe direction.
+    //
+    // 8-bit pixels from the decoder's floats, element by element: each frame's pixels are cut across the cores (ltx25_parallel.hpp),
+    // the bytes are the single thread's, and the poll stays on this thread between the frames.
     std::atomic<std::size_t> non_finite_total{0};
-    detail::parallel_ranges(rgb.size(), detail::worker_count(rgb.size()), [&](std::size_t begin, std::size_t end) {
-      std::size_t non_finite_here = 0;
-      for (std::size_t i = begin; i < end; ++i) {
-        const float v = decoded->pixels[i];
-        if (!std::isfinite(v)) ++non_finite_here;
-        const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
-        rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
-      }
-      non_finite_total.fetch_add(non_finite_here, std::memory_order_relaxed);
-    });
+    const std::size_t pixel_count = rgb.size();
+    const std::size_t frame_count = std::max<std::size_t>(decoded->extent.frames, 1);
+    const std::size_t per_frame = pixel_count == 0 ? 1 : (pixel_count + frame_count - 1) / frame_count;   // ceil: no pixel left over
+    for (std::size_t start = 0; start < pixel_count; start += per_frame) {
+      if (is_cancelled("while the export converts the video frames")) return cancel_error();
+      const std::size_t frame_pixels = std::min(start + per_frame, pixel_count) - start;
+      detail::parallel_ranges(frame_pixels, detail::worker_count(frame_pixels), [&](std::size_t begin, std::size_t end) {
+        std::size_t non_finite_here = 0;
+        for (std::size_t i = start + begin; i < start + end; ++i) {
+          const float v = decoded->pixels[i];
+          if (!std::isfinite(v)) ++non_finite_here;
+          const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
+          rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
+        }
+        non_finite_total.fetch_add(non_finite_here, std::memory_order_relaxed);
+      });
+    }
     const std::size_t non_finite = non_finite_total.load(std::memory_order_relaxed);
     if (non_finite != 0) {
       return make_error(Errc::InvalidArgument, "the decoded video holds " + std::to_string(non_finite) +
@@ -1432,7 +1570,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     std::vector<std::int16_t> pcm(waveform->waveform.size());
     std::size_t bad_samples = 0;
+    // Z-480: the same per-sample check as the video's, polled every `kExportPollSamples` samples. The audio side is small at
+    // this shape (751 latent frames), so the poll is cheap and the real time is in the writes below.
     for (std::size_t i = 0; i < pcm.size(); ++i) {
+      if (i % kExportPollSamples == 0 && is_cancelled("while the export converts the audio samples")) return cancel_error();
       const float v = waveform->waveform[i];
       if (!std::isfinite(v)) ++bad_samples;
       pcm[i] = static_cast<std::int16_t>(std::clamp(v, -1.0F, 1.0F) * 32767.0F);
@@ -1443,9 +1584,58 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     }
     const std::filesystem::path frames_file = job.work_dir / "frames.rgb24";
     const std::filesystem::path audio_file = job.work_dir / "audio.s16le";
-    if (Status s = write_file(frames_file, rgb.data(), rgb.size()); !s.ok()) return std::move(s).take_error();
-    if (Status s = write_file(audio_file, pcm.data(), pcm.size() * sizeof(std::int16_t)); !s.ok()) {
-      return std::move(s).take_error();
+    // Z-480: the writes are chunked and polled, because one 921 MB `write_file` at this disk's speed can be 4 to 7 s on its own -
+    // polling only between the four statements would have left the stretch near the bound. A cancel mid-write leaves a partial
+    // stream, which no caller may take for media, so it goes (the same rule as the mux's half an MP4 at line 1209); a job the
+    // owner cancelled wants neither stream, so both go unless ZETHUS_KEEP_JOB_FRAMES=1.
+    const auto remove_partial = [](const std::filesystem::path& path) {
+      std::error_code ignored;
+      return std::filesystem::remove(path, ignored);
+    };
+    const auto write_chunked = [&](const std::filesystem::path& path, const void* data, std::size_t bytes,
+                                   const char* site) -> Status {
+      std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
+      // a cancel or a failed write removes this stream's partial, unless ZETHUS_KEEP_JOB_FRAMES=1 asked for the streams to be
+      // kept: the flag means the same thing here as it does for the mux's success path, and a writer that ignored it would
+      // delete a file the operator asked to keep.
+      const auto drop = [&](const std::filesystem::path& at) {
+        if (!keep_streams.value()) remove_partial(at);
+      };
+      const auto* bytes_at = static_cast<const char*>(data);
+      for (std::size_t at = 0; at < bytes; at += kExportWriteChunkBytes) {
+        // the job's own cancel; Result<Error> is implicit, so the lambda's Status return type takes it directly
+        if (is_cancelled(site)) {
+          out.close();
+          drop(path);
+          return make_error(Errc::Cancelled, "cancelled");
+        }
+        const std::size_t piece = std::min<std::size_t>(kExportWriteChunkBytes, bytes - at);
+        out.write(bytes_at + static_cast<std::ptrdiff_t>(at), static_cast<std::streamsize>(piece));
+        if (!out) {
+          out.close();
+          drop(path);
+          return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+        }
+      }
+      out.flush();
+      if (!out) {
+        out.close();
+        drop(path);
+        return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+      }
+      return {};
+    };
+    if (Status s = write_chunked(frames_file, rgb.data(), rgb.size(), "while the export writes the video stream"); !s.ok()) {
+      Error ended = std::move(s).take_error();
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) remove_partial(audio_file);
+      return component_error(std::move(ended));
+    }
+    if (Status s = write_chunked(audio_file, pcm.data(), pcm.size() * sizeof(std::int16_t), "while the export writes the audio stream");
+        !s.ok()) {
+      Error ended = std::move(s).take_error();
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) remove_partial(frames_file);
+      return component_error(std::move(ended));
     }
     std::string fps_text;
     if (job.fps == std::trunc(job.fps)) {
@@ -1459,7 +1649,26 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
         "-r", fps_text, "-i", frames_file.string(),
         "-f", "s16le", "-ar", std::to_string(waveform->sample_rate), "-ac", "2", "-i", audio_file.string(),
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", job.output_file.string()};
-    if (Status s = run_program(job.ffmpeg, args); !s.ok()) return std::move(s).take_error();
+    // Z-350: the mux is waited for in slices that ask the job's cancel (named for the place, for the poll gauge), and it ends at a bound drawn from the size of the
+    // streams it reads, so a cancel during the mux of a 721-frame clip reaches it within a slice and a wedged ffmpeg ends the job instead of holding it. A mux that
+    // was stopped has left half an MP4, which no caller may take for a result, so it goes; a job the owner cancelled has no use for its streams either (about a
+    // gigabyte at 721 frames), so they go with it unless ZETHUS_KEEP_JOB_FRAMES=1. A mux that was only too slow keeps them, as a failed one does.
+    const std::function<bool()> mux_cancel = [&is_cancelled] { return is_cancelled("while the mux waits for ffmpeg"); };
+    const std::chrono::milliseconds mux_limit =
+        job.mux_limit.count() > 0 ? job.mux_limit : mux_time_limit(rgb.size() + pcm.size() * sizeof(std::int16_t));
+    if (Status s = run_mux_program(job.ffmpeg, args, callbacks.cancelled ? &mux_cancel : nullptr, mux_limit); !s.ok()) {
+      Error ended = std::move(s).take_error();
+      const auto remove_quietly = [](const std::filesystem::path& path) {
+        std::error_code ignored;
+        return std::filesystem::remove(path, ignored);
+      };
+      if (ended.code == Errc::Cancelled || ended.code == Errc::LimitExceeded) remove_quietly(job.output_file);
+      if (ended.code == Errc::Cancelled && !keep_streams.value()) {
+        remove_quietly(frames_file);
+        remove_quietly(audio_file);
+      }
+      return component_error(std::move(ended));
+    }
     std::error_code size_ec;
     const std::uint64_t size = std::filesystem::file_size(job.output_file, size_ec);
     if (size_ec) return make_error(Errc::Io, "the mux wrote no file at '" + job.output_file.string() + "'");

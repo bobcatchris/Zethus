@@ -160,6 +160,39 @@ def _runnable_entry(model_id: str) -> dict | None:
     return entry
 
 
+# Z-422: raw files a family accepts by name although its files table does not list them (Argon msg-242, msg-262). The Wan low expert is in the
+# files table and needs no entry here; the older LTX 2.3 distil is not, and the owner's installs still carry it, so it stays selectable.
+_RAW_FILES_A_FAMILY_ACCEPTS = {"ltx-2.3-22b-distilled_diffusion_model_quanto_int8": "ltx23_distilled"}
+
+
+def _refuse_stray_raw(model_id: str, entry: dict) -> None:
+    """Z-422: a catalogue file of role raw that its family never loads is refused 422, naming the checkpoint the family renders with.
+
+    The id never selects a file: the worker loads the family's own ``files`` (``engine_bridge.main_checkpoint_file``). A raw file that
+    resolves to a family but is in none of its files (``krea2_turbo_openpose_controlnet`` resolves to ``krea_noct`` and rendered a plain
+    Krea Noct image under the ControlNet's name) was accepted, rendered with another checkpoint and the receipt named the stray. Exempt:
+    a file in its family's files table (the Wan low expert, which the pipeline loads beside the high one) and the named older LTX 2.3
+    distil above. Every checkpoint-role id, and a raw file no family resolves (it is not runnable: ``_runnable_entry`` ended it with 501
+    before this), is untouched. The Studio cannot send a raw id (``useModelStore.ts`` keeps and selects checkpoints only); an API caller can."""
+    from .engine import engine_bridge
+    if entry.get("role") != engine_bridge.ROLE_RAW:
+        return
+    family = entry.get("engine_family") or engine_bridge.resolve_family(model_id)
+    spec = engine_bridge.FAMILY_SPECS.get(family) if family else None
+    if spec is None:
+        return
+    if _RAW_FILES_A_FAMILY_ACCEPTS.get(model_id) == family:
+        return
+    named = Path(str(entry.get("file") or "")).name.lower()
+    if named and any(Path(str(path)).name.lower() == named for path in spec["files"].values()):
+        return
+    renders_with = Path(engine_bridge.main_checkpoint_file(family)).stem
+    raise HTTPException(
+        status_code=422,
+        detail=(f"model_id '{model_id}' is a raw weights file that the {family} pipeline does not load, so a job naming it would render "
+                f"with '{renders_with}' instead; use '{renders_with}'. Nothing was queued"))
+
+
 def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
     """Z-415: a model id that names no checkpoint and no family is refused at the door.
 
@@ -176,8 +209,9 @@ def _refuse_unknown_model(model_id: str, entry: dict | None) -> None:
     family's checkpoint under a name nobody listed. An uncatalogued id now passes only when it IS one of
     the family's own ids. A catalogued id is still accepted whatever its role (the Wan low expert and the
     older LTX distil are raw files the family claims, probe_model_list.py); a raw file of another
-    family's shape is a known defect, not changed here."""
+    family's shape is Z-422's: ``_refuse_stray_raw``."""
     if entry is not None:
+        _refuse_stray_raw(model_id, entry)
         return
     from .engine import engine_bridge
     low = model_id.strip().lower()
@@ -813,6 +847,24 @@ class SettingsRequest(BaseModel):
     attention: str | None = Field(None, description="auto (each family's own best), veda, flash, sage or sdpa")
 
 
+def worker_exit_words(proc) -> tuple[str, int | None]:
+    """Z-462: the words for a worker process that is gone, and its exit code. A negative code is a signal on POSIX
+    (``-9`` is SIGKILL); Windows gives the process's own status, shown in hex beside the decimal (``0xC0000005`` is an
+    access violation). A process whose code is not readable says so, it does not guess."""
+    base = "engine worker process exited"
+    code = getattr(proc, "exitcode", None)
+    if not isinstance(code, int):
+        return f"{base} (exit code not available)", None
+    if code < 0:
+        detail = f"killed by signal {-code}, exit code {code}"
+    elif code > 0xFFFF:
+        detail = f"exit code {code} (0x{code:08X})"
+    else:
+        detail = f"exit code {code}"
+    words = f"{base} ({detail})"
+    return words, code
+
+
 class GatewayState:
     """Everything the endpoints need: worker plumbing, hub, single-job bookkeeping."""
 
@@ -830,6 +882,11 @@ class GatewayState:
         self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
+        self._pump_retire = threading.Event()       # Z-425: set when the queues the pump reads are replaced
+        self.queue_generation = 0                   # Z-425: how many times the command and event queues were replaced
+        self.proc_started_at: float | None = None   # Z-418: time.monotonic() when the current worker process was started
+        self.unready_replacements = 0               # Z-418: workers stopped for not reporting ready since one last did
+        self.worker_note = ""                       # Z-418: the last such replacement, in words, for the 503 a request gets
         self.started_at = time.time()
 
     # ---- job bookkeeping (single active job, AGENTS.md Rule 1) --------------
@@ -854,21 +911,76 @@ class GatewayState:
     def worker_alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive()
 
+    async def _spawn_worker(self) -> None:
+        """Start a worker process on fresh queues (the body ensure_worker had inline until Z-418)."""
+        if self.proc is not None:
+            with contextlib.suppress(Exception):
+                self.proc.join(timeout=2)
+        kill_orphan_workers()
+        self.hub.state["worker"] = None
+        self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
+        if self.proc is not None:
+            await self._fresh_queues()              # Z-425: never hand a replacement the queues its predecessor died on
+        self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
+        self.proc.start()
+        self.proc_started_at = time.monotonic()
+        if self.pending_settings:                   # the dead worker's unread settings died with its queue: ask again
+            self.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **self.pending_settings})
+
+    def worker_ready_overdue(self) -> bool:
+        """Z-418: a worker process is alive, has not reported ready, and has had its whole start budget."""
+        budget = config.WORKER_READY_BUDGET_S
+        return bool(budget > 0 and self.worker_alive() and self.hub.state.get("worker") is None
+                    and self.proc_started_at is not None and time.monotonic() - self.proc_started_at >= budget)
+
+    async def replace_unready_worker(self) -> bool:
+        """Z-418: stop a worker that never reported ready and start one more. True if a replacement was started.
+
+        Once per start: a second worker that does not report inside its budget is left running and ``worker_note`` says so, because a
+        loop of kills would hide a worker that cannot start. The event line names the budget, the old pid and how long it had waited."""
+        if not self.worker_ready_overdue():
+            return False
+        if self.unready_replacements >= 1:
+            self.worker_note = (f"the engine worker did not report ready within {config.WORKER_READY_BUDGET_S:g} s and neither did the one "
+                                "that replaced it; it was left running, look at the gateway console")
+            return False
+        old = self.proc
+        waited = time.monotonic() - (self.proc_started_at or time.monotonic())
+        self.unready_replacements += 1
+        self.worker_note = (f"the engine worker (pid {old.pid}) did not report ready within {config.WORKER_READY_BUDGET_S:g} s, "
+                            "was stopped and a new one was started")
+        print(f"[worker] pid {old.pid} alive but not ready after {waited:.0f} s (budget {config.WORKER_READY_BUDGET_S:g} s): "
+              "stopped, starting one more", flush=True)
+        with contextlib.suppress(Exception):
+            old.terminate()
+            await asyncio.to_thread(old.join, 3)
+        if old.is_alive():
+            with contextlib.suppress(Exception):
+                old.kill()
+                await asyncio.to_thread(old.join, 3)
+        await self.hub.broadcast_json({"event": "worker_replaced", "reason": "not_ready", "old_pid": old.pid,
+                                       "waited_s": round(waited, 1), "budget_s": config.WORKER_READY_BUDGET_S, "ts": time.time()})
+        await self._spawn_worker()
+        return True
+
+    def unavailable_detail(self) -> str:
+        """The 503 text: the old sentence, and the reason by name when a not-ready worker was replaced (Z-418)."""
+        return "engine worker unavailable" + (f": {self.worker_note}" if self.worker_note else "")
+
     async def ensure_worker(self, timeout: float = 25.0) -> bool:
-        """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162)."""
+        """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162).
+
+        Z-418: a worker that is alive but has not reported ready within ``config.WORKER_READY_BUDGET_S`` of its start is stopped and
+        replaced once, here or in ``watch_worker``; the request that was waiting keeps waiting for the new one inside its own timeout."""
         if self.pump_task is None or self.pump_task.done():
-            self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q))
+            self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
         if self.worker_alive() and self.hub.state.get("worker") is not None:
+            self.unready_replacements, self.worker_note = 0, ""     # a worker reported ready: the next bad start gets its own retry
             return True
         if not self.worker_alive():
-            if self.proc is not None:
-                with contextlib.suppress(Exception):
-                    self.proc.join(timeout=2)
-            kill_orphan_workers()
-            self.hub.state["worker"] = None
-            self.hub.state["last_vram"] = None          # Z-412: the dead process's figure is not the new one's
-            self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
-            self.proc.start()
+            await self._spawn_worker()
+        elif self.worker_ready_overdue():
+            await self.replace_unready_worker()
 
         # Await worker_ready from the hub
         t0 = time.monotonic()
@@ -876,9 +988,38 @@ class GatewayState:
             if not self.proc.is_alive():
                 return False
             if self.hub.state.get("worker") is not None:
+                self.unready_replacements, self.worker_note = 0, ""
                 return True
+            if self.worker_ready_overdue():
+                await self.replace_unready_worker()
             await asyncio.sleep(0.05)
         return self.proc.is_alive() and self.hub.state.get("worker") is not None
+
+    async def _fresh_queues(self):
+        """Z-425: give the next worker its own command and event queues.
+
+        The two queues used to be built once and handed to every worker the gateway ever spawned. A multiprocessing queue's reader
+        takes a cross-process lock around every get(); the worker's command listener holds it almost all the time. A worker that
+        ends inside a get() (terminate(), a kill, a crash, or an exit that does not join the listener) takes the lock with it,
+        a Windows semaphore has no owner and nothing releases it, and every later worker on that queue answers worker_ready over
+        the event queue and never reads another command: settings, jobs, cancel and probes all vanish, and the claim stands
+        because the process is alive. The same holds for the event queue's write lock. A fresh pair per spawn cannot inherit
+        that. Commands the dead worker never read are dropped with its queue; a claimed job whose worker was replaced under it is
+        failed here (the pre-job recycle holds its claim on purpose and is excluded)."""
+        old_cmd = self.cmd_q
+        self._pump_retire.set()                         # the old pump delivers what the dead worker already sent, then returns
+        self._pump_retire = threading.Event()
+        self.cmd_q = self.ctx.Queue()
+        self.evt_q = self.ctx.Queue()
+        self.queue_generation += 1
+        with contextlib.suppress(Exception):
+            old_cmd.close()
+            old_cmd.cancel_join_thread()                # unread commands must not hold the gateway's exit
+        self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q, retire=self._pump_retire))
+        if self.active_job_id and not self.recycling:
+            job_id, self.active_job_id = self.active_job_id, None
+            await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id, "ts": time.time(),
+                                           "error": "engine worker was replaced before the job finished"})
 
     async def read_worker_vram_live(self, timeout_s: float | None = None) -> float | None:
         """Z-412 (a): what the worker process holds in dedicated VRAM RIGHT NOW (MB), or None.
@@ -945,8 +1086,18 @@ class GatewayState:
             await asyncio.sleep(1.0)
             if self.proc is not None and not self.proc.is_alive() and self.active_job_id and not self.recycling:
                 job_id, self.active_job_id = self.active_job_id, None
-                await self.hub.broadcast_json({"event": "job_failed", "job_id": job_id,
-                                               "error": "engine worker process exited", "ts": time.time()})
+                words, code = worker_exit_words(self.proc)
+                # Z-462: through the hub's own ingest, as every worker event goes: the job is RECORDED failed (so
+                # `GET /api/v1/jobs/{id}` agrees with the socket), written to the durable record (a restart no longer
+                # turns it into a 404), the pending enhancement waiter is released, and the socket carries it.
+                failed = {"event": "job_failed", "job_id": job_id, "error": words, "exit_code": code,
+                          "worker_pid": getattr(self.proc, "pid", None), "ts": time.time()}
+                try:
+                    await self.hub.ingest(failed)
+                except Exception:                    # the watch must outlive a bookkeeping error, and the socket must still hear it
+                    await self.hub.broadcast_json(failed)
+            if self.worker_ready_overdue() and not self.recycling:       # Z-418: no request needed to notice a worker that never starts
+                await self.replace_unready_worker()
 
 
 state = GatewayState()
@@ -963,7 +1114,7 @@ async def lifespan(app: FastAPI):
     _warm = _core_exe_cached()
     if _warm is not None:
         _core_fresh_cached(_warm)
-    state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q))
+    state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q, retire=state._pump_retire))
     await state.ensure_worker()
     state.watch_task = asyncio.create_task(state.watch_worker())
     if killed:
@@ -1076,6 +1227,51 @@ _MEASURED_AVAILABLE = {geom: value for geom, value in _MEASURED_CLIP_CEILINGS.it
 _MEASURED_MISSING = sorted(geom for geom in _MEASURED_CLIP_CEILINGS if geom not in _MEASURED_AVAILABLE)
 
 
+# Z-374 (tiling off): with ``ZETHUS_DECODE_TILED=0`` the core decodes a clip whole and refuses (Z-318) one whose largest decoder tensor passes
+# 2147483647 elements, so the longest clip with a receipt is a SHORTER number than the tiled table's. Same rule as above: cited, never computed
+# here (the core's element count comes from its decoder block walk). An entry is the longest clip with a receipt that was decoded WHOLE (the
+# receipt is from before Z-319 made tiling the default, and a 601-frame decode at 832x512 is 2,048,131,072 elements by the Z-318 table, under the
+# limit, so the decoder held it in one pass whichever way the switch stood), then the clip the core refused at that size and the
+# element count its refusal named. A size with no entry answers "none" in this state.
+_DECODER_ELEMENT_LIMIT = 2147483647
+_MEASURED_WHOLE_DECODE_CEILINGS = {
+    # geometry -> (longest clip with a whole-decode receipt, that receipt, the clip the core refused, the elements its refusal named)
+    ("ltx25", 832, 512): (601, "20261102-104155_z320_w7_1016_off_601_pass.json", 721, 2457075712),
+}
+_WHOLE_DECODE_AVAILABLE = {geom: entry for geom, entry in _MEASURED_WHOLE_DECODE_CEILINGS.items()
+                           if (config.OUTPUTS_ROOT / "receipts" / entry[1]).is_file()}
+
+
+def _refuse_over_ceiling(model_id: str, entry: dict | None, resolution: str, frames: int | None) -> None:
+    """Refuse a clip longer than the longest one this repo has a receipt for at the geometry: 422 naming the receipt.
+
+    The same table ``/api/v1/limits`` reads (``_MEASURED_AVAILABLE``), so the readout and the refusal cannot disagree. It is the
+    longest clip WITH A RECEIPT, not a proven core limit: only the four geometries in the table are refused, every other size is
+    left to the core, and an entry whose receipt is absent was dropped from the table (a worktree or a fresh clone has none), so
+    the door never refuses on a ceiling it cannot cite. It comes before a worker, a job or a queue slot exists (the same place as
+    Z-415's refusal). The Studio's own maximum is this ceiling (721 frames, 30 s at 24 fps), so nothing the Studio offers is refused.
+
+    It reads the TILED table whatever ``ZETHUS_DECODE_TILED`` says (Z-374): with tiling off the readout names a shorter number, but a clip
+    between that number and this one is the core's to refuse with its own sentence (Z-318), because the gateway has no receipt that it
+    cannot be made and a refusal here would turn away a clip nobody measured as impossible."""
+    if not frames or not _MEASURED_AVAILABLE:
+        return
+    from .engine import engine_bridge
+    family = engine_bridge.resolve_family(model_id) or (entry or {}).get("engine_family")
+    if family is None:
+        return
+    try:
+        width, height = parse_resolution(resolution, step=False)
+    except (ValueError, HTTPException):
+        return
+    for (prefix, w, h), (ceiling, receipt) in _MEASURED_AVAILABLE.items():
+        if family.startswith(prefix) and w == width and h == height and int(frames) > ceiling:
+            raise HTTPException(
+                status_code=422,
+                detail=(f"frames: {int(frames)} is above the longest clip with a receipt at {width}x{height} "
+                        f"({ceiling} frames, {receipt}); no longer clip has a receipt at this size"))
+
+
 @app.get("/api/v1/limits")
 def api_limits(model_id: str, width: int, height: int):
     """The largest frame count a family accepts at a size, with the reason and its provenance."""
@@ -1094,21 +1290,42 @@ def api_limits(model_id: str, width: int, height: int):
                 "tiling": {"enabled": False, "max_frames_tiled": None},
                 "snapped": {"width": width, "height": height}}
     snapped = {"width": int(width), "height": int(height)}
+    tiled = config.decode_tiled_enabled()
+    tiled_frames = None                       # the longest clip with a receipt when decode tiling is on, whichever state the core is in
     for (prefix, w, h), (frames, receipt) in _MEASURED_AVAILABLE.items():
         if family.startswith(prefix) and w == width and h == height:
-            return {"family": family, "width": width, "height": height, "max_frames": int(frames),
-                    "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
-                               f"frames ({receipt}); beyond it the decode is refused by the core"),
-                    "source": "measured",
-                    "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
-                    "snapped": snapped}
+            tiled_frames = int(frames)
+            if tiled:
+                return {"family": family, "width": width, "height": height, "max_frames": int(frames),
+                        "reason": (f"the largest clip with a receipt at {width}x{height} is {frames} "
+                                   f"frames ({receipt}); no longer clip has a receipt at this size"),
+                        "source": "measured",
+                        "tiling": {"enabled": True, "max_frames_tiled": int(frames)},
+                        "snapped": snapped}
+    if not tiled:
+        # ZETHUS_DECODE_TILED=0 (Z-374): the core decodes whole and refuses (Z-318) what its decoder cannot hold in one pass.
+        for (prefix, w, h), (frames, receipt, refused, elements) in _WHOLE_DECODE_AVAILABLE.items():
+            if family.startswith(prefix) and w == width and h == height:
+                return {"family": family, "width": width, "height": height, "max_frames": int(frames),
+                        "reason": (f"decode tiling is off (ZETHUS_DECODE_TILED=0); the largest clip with a receipt and a whole decode at "
+                                   f"{width}x{height} is {frames} frames ({receipt}); the core refused the {refused}-frame clip at this size "
+                                   f"({elements} elements against {_DECODER_ELEMENT_LIMIT}, Z-318), and no clip between has a receipt"),
+                        "source": "measured",
+                        "tiling": {"enabled": False, "max_frames_tiled": tiled_frames},
+                        "snapped": snapped}
+        return {"family": family, "width": width, "height": height, "max_frames": None,
+                "reason": (f"decode tiling is off (ZETHUS_DECODE_TILED=0) and no receipt exists for a whole decode at {width}x{height}, so no "
+                           f"ceiling is known; the core refuses a decode whose largest tensor passes {_DECODER_ELEMENT_LIMIT} elements (Z-318)"),
+                "source": "none",
+                "tiling": {"enabled": False, "max_frames_tiled": tiled_frames},
+                "snapped": snapped}
     # msg-193: no number is supplied when nothing measured one. A floor printed beside a size reads
     # as a ceiling, which is the one thing this endpoint exists to prevent.
     return {"family": family, "width": width, "height": height, "max_frames": None,
             "reason": (f"no core is connected and no receipt exists at {width}x{height}, so no "
                        f"ceiling is known"),
             "source": "none",
-            "tiling": {"enabled": False, "max_frames_tiled": None},
+            "tiling": {"enabled": True, "max_frames_tiled": None},
             "snapped": snapped}
 
 def _evicted_vram_rule(worker_info: dict) -> bool:
@@ -1480,6 +1697,7 @@ async def generate(req: GenerateRequest):
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
+    _refuse_over_ceiling(req.model_id, entry, req.resolution, req.frames)   # the limits readout's ceiling, before any worker or job
     # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
     # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
     if req.loras:
@@ -1489,7 +1707,7 @@ async def generate(req: GenerateRequest):
         except engine_bridge.LoraRefused as exc:
             raise HTTPException(status_code=422, detail=f"loras: {exc}") from None
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1531,7 +1749,7 @@ ENHANCE_CEILING_S = 900.0
 @app.post("/api/v1/prompt/enhance")
 async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1583,10 +1801,13 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
             "enhanced_prompt": result.get("text", ""),
             "seconds": result.get("seconds", 0.0),
             "last_stage": (state.hub.job_progress(job_id) or {}).get("stage", ""),
+            "stages": state.hub.job_stages(job_id),     # Z-463: every stage the call named, so a load that tokens followed is still named
         }
     except (RuntimeError, asyncio.TimeoutError) as exc:
         state.cmd_q.put({"cmd": "cancel", "job_id": job_id})
-        stage = (state.hub.job_progress(job_id) or {}).get("stage") or "no stage reported"
+        # Z-463: the last stage the job NAMED (`stages[-1]`), not its last event: a worker that dies or a job that is cancelled ends on a terminal
+        # event that names no stage, and the hub's progress record then reads 'job_failed'. `last_stage` on a 200 stays as it was (Argon's ruling).
+        stage = (state.hub.job_stages(job_id) or [None])[-1] or (state.hub.job_progress(job_id) or {}).get("stage") or "no stage reported"
         raise HTTPException(status_code=504,
                             detail=f"Prompt enhancement did not finish: {exc} (last stage: {stage})")
     except Exception as exc:
@@ -1637,7 +1858,7 @@ async def upscale(req: UpscaleRequest):
     (``fast4x``) of a still or a clip. Dispatches through the same one-job-at-a-time engine worker as generate."""
     input_path, image_path = plan_upscale(req, state.hub.job_status.get(req.job_id) if req.job_id else None)
     if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     if state.active_job_id is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
                                                     "ZethusHardwareLock allows strictly one run at a time")
@@ -1653,7 +1874,7 @@ async def upscale(req: UpscaleRequest):
 async def cancel(req: CancelRequest):
     t0 = time.perf_counter()
     if not state.worker_alive():
-        raise HTTPException(status_code=503, detail="engine worker unavailable")
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
     job = state.hub.job_status.get(req.job_id)
     if job is None and req.job_id != state.active_job_id:
         # hub state fills from worker events, which may not have landed yet for a just-queued
@@ -1665,6 +1886,17 @@ async def cancel(req: CancelRequest):
     ack = await state.hub.await_cancel_ack(ack_fut, timeout=1.0)
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
     if ack is None:
+        # Z-425: a worker whose command listener is alive answers a cancel in milliseconds, even mid-job. Silence for a job the
+        # worker never reported (no job_started or step event) means the job never reached it: nothing will ever end this claim,
+        # so end it here, and replace a worker that cannot hear.
+        record = state.hub.job_status.get(req.job_id) or {}
+        if req.job_id == state.active_job_id and not record.get("status"):
+            state.active_job_id = None
+            await state.hub.broadcast_json({"event": "job_cancelled", "job_id": req.job_id, "ts": time.time(),
+                                            "reason": "the worker did not acknowledge the cancel and never started the job"})
+            asyncio.create_task(state.recycle_worker("cancel: worker did not acknowledge"))
+            return {"status": "cancelled_unstarted", "job_id": req.job_id, "latency_ms": latency_ms,
+                    "detail": "the worker did not acknowledge and had not started the job; the claim is released and the worker is being replaced"}
         return {"status": "cancel_sent", "job_id": req.job_id, "latency_ms": latency_ms}
     return {"status": "cancelled", "job_id": req.job_id, "latency_ms": latency_ms,
             "flag_set_ms": ack.get("flag_set_ms")}
@@ -1754,6 +1986,11 @@ async def job_detail(job_id: str):
     # 404s, so the two answers stay distinct (ZCode-1's 19:14 read).
     recorded = job_records.recall(job_id)
     if recorded is None:
+        # Z-375: a job the store holds only as 'running' was in flight when its gateway went away: say so, which an
+        # id that never existed does not get (that one still 404s)
+        interrupted = job_records.recall_interrupted(job_id)
+        if interrupted is not None:
+            return {**interrupted, "source": "durable record"}
         raise HTTPException(status_code=404, detail=f"unknown job_id {job_id}")
     return {**recorded, "source": "durable record"}
 
