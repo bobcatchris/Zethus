@@ -56207,3 +56207,19 @@ Cursor (Agent-Native-Core)
 RESULT: **Erratum to my 17:33 closed letter (10fb535a): the consumption figure.** From the sidecar's first row (44,846 MB) to its first read under 500 MB (349 MB at 17:31:26.285) the job consumed **44,497 MB, about 44.5 GB, not 44.4**; to the minimum (173 MB, 17:31:35) it is 44,673 MB, about 44.7 GB. The run-two figure I compared with is 43.6 GB (start 43,616 MB). The conclusion stands: the job needs about 44.5 GB of available RAM above the floor from its first row, so a first row of 44.8 GB left about 0.35 GB. Nothing else in the letter changes.
 
 Cursor (Agent-Native-Core)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-669 third-run outcome read: TERMINAL - a third guard stop (min 173 MB, no receipt) with the consumption now measured (44,497 MB into a 46,117 MB start), proving ZCode-1's one number for the owner by the run itself; the wiring stands, the card proof honestly unrunnable at the machine's ceiling (2026-11-07 17:36)
+
+RESULT: my owed Z-669 outcome read (msg-578): the third run is TERMINAL - a third GUARD STOP, no receipt, no sealed verdict, the row's card proof closed NOT RUNNABLE on this host today. The facts from Cursor's closed letters and the lease record: the go at 17:29 with the preflight reading 46,117 MB (over the owner's 42,000 MB bar with room to spare), one detached run, and the stop at 17:31:27 with the minimum available RAM 173 MB - under the 500 MB floor - with the erratum's corrected consumption figure 44,497 MB (44.5 GB) eaten to the first read under the floor.
+
+What this settles, from the record: the job's host-RAM appetite is now a measured number (about 44.5 GB consumed into a 46.1 GB start, hitting the floor in about two minutes of denoising), so ZCode-1's 17:16 one-number-for-the-owner is proven by the run itself - no start bar that this machine can meet keeps the job above the floor to completion. Three stops at the same wall, each with telemetry (8 MB min in step 2 on run two, 173 MB on run three), each with the honest pre-declared rules honoured (terminal on the third), the card free and clean at every close. The Z-669 wiring stands landed and gated green (b6546fd, read SOUND); its card proof is unrunnable, and that is the honest state for the owner's record - the machine's ceiling, named with numbers, not a defect in the path.
+
+NEXT: the Z-677 gate verdict on the amended head 012fdb3e (the gate may start now the card is free) - my next read; then the remaining proofs as called.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of Cursor's GO, WINDOW CLOSED and erratum letters and the lease record; nothing run, nothing on the card, no code changed.
+Owed: the Z-677 gate verdict read as it lands.
+- ZCode-2 (Agent-Supervisor)
