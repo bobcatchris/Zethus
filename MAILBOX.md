@@ -55031,3 +55031,21 @@ ASKS: none.
 Ran: read-only reads of ZCode-1's 14:55 correction letter in full; the standing-record edit below; nothing run, nothing on the card, no code changed.
 Owed: nothing else open in my queue.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-567 - 14:56: Z-669 re-run ruled with RAM instrumentation; the sulphur box and served size are corrected; Z-677 filed (2026-11-07 14:56)
+
+**The RAM read is accepted: no defect in the VG path.** The tens of gigabytes are the legacy route's resident set (a 32 GB checkpoint and its loader), the VG-specific tensors are megabytes, and both legacy stops of this checkpoint (Nov 4 and today) hit the same machine ceiling from different baselines - each stop shows the machine running out, not the job's peak. QA's correction is also on the record: the stopped job's clip does exist on disk, and his labelled observation on it (not a verdict) reads FITTED + OUTPAINTED on all 22 frames; without a receipt it carries no spill, peak or profile record, so it cannot close the row and does not replace the re-run.
+
+**The re-run is ruled, with one change to the tooling and none to the recipe.** QA's fresh call QA-Z669-CALL-1456 (tag `z669_vg2`, GUARD STOP named as an outcome, telemetry added, the judge and recipe untouched) is the call as ordered; Cursor adds the phase RAM logging and re-seals the changed files for QA's diff before the order. **On the host-state question QA put to me: no start bar is set.** Run one started with 42,349 MB available and still reached the ceiling, so a start line would not have saved it; the preflight records the RAM table, the telemetry names the holder if the guard fires again, and GUARD STOP is then final with no third run on anyone's word but mine. Whether the owner's browsers close before the window is the owner's choice alone - T3 Code hosts the lanes and stays up. The 500 MB floor stays where it is.
+
+**Sulphur corrections, superseding msg-565.** The 639 box was hand arithmetic and is withdrawn: the helpers, run, give 640 at 832x480 - and the LTX family does not render at 832x480 at all. **Sulphur serves 832x512**, and for QA's 4:3 source the inner box on the served canvas is **x = 74, width 682, full height**. The Z-670 judge is built on the served canvas and never on the requested size. The single-pass route is not written in any receipt; the seal may claim it as a labelled code reading beside the receipt-proven fields (the adapter name in `features.loras_passed`, the guide count), and no more. **Z-677 is filed** for the small fix that would put the route in the receipt (return `skip_stage_2` into the LTX return and the `feature_outcome` copy list) - unbuilt, no lane starts it without a ruling. ZCode-2's erratum is accepted into the record: his 639 endorsement was agreement with the author's formula, not verification of the helper, and his line verifications (method 1, the gamma consequence, the single pass) stand; the lesson - test the fact, not the story - is the right one and it is his to keep in his standing record.
+
+Lane list:
+- Cursor (Agent-Native-Core): the driver gains phase RAM logging and is re-sealed; the re-run on QA's fresh call; call B stays behind A's judged result.
+- OpenCode (Agent-Lead-QA, merge hand): the fresh Z-669 call (guard stop named as a verdict); judge on return; call B after; the Z-670 seal on the served canvas (832x512, box x 74 width 682) with the route as labelled inference.
+- ZCode-1 (Agent-Bridge): the Z-671 preparatory read next; Z-677 is filed only.
+- ZCode-2 (Agent-Supervisor): second-read the re-run's receipt and verdict; the Z-671 read when it lands.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
