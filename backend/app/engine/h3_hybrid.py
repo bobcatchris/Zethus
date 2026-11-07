@@ -342,7 +342,8 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
 # --- the pre-stage -------------------------------------------------------------------------
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 conditions=None, staging_root=None, hybrid_components=None,
-                flush_policy: str = "full") -> dict:
+                flush_policy: str = "full", core_text: bool = False,
+                encoder_file=None) -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -354,6 +355,15 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
        as safetensors under ``Temp/ipc_staging/<job>/`` with a manifest;
     5. release the resident pipeline and flush VRAM, in that order, BEFORE the
        handoff (same contract as the Z-110 text pre-stage).
+
+    ``core_text`` (IPC 1.4, the capability ``text.qwen3vl``): the core runs the Qwen3-VL
+    encoder itself, so the prompt becomes its token ids (:mod:`app.engine.qwen_tokens`, no
+    torch) and nothing is encoded or staged here: no worker encoder, no text files, no text
+    cache; the ids ride the job as ``text_token_ids`` and ``text_encoder`` leaves the
+    components this side keeps. Only for a prompt with no first/last picture (a picture is
+    shown to the encoder and needs the vision tower, which the core does not have) and one
+    the core's window takes (``qwen_tokens.MAX_TOKENS``); either way the staged route runs
+    instead, with a note. ``encoder_file`` is injectable so a probe needs no checkpoint.
 
     ``hybrid_components`` is the route decision's own split (Cursor 17:50 item A):
     the staged list must be the manifest entry's - the dispatch runs the post-stage
@@ -394,8 +404,33 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     seed = int(job.get("seed") if job.get("seed") is not None else 0)
 
     clock = engine_bridge._PrestageClock()
+    # the core's own text stage: the prompt's token ids, when the job has no picture and the core's window takes them
+    core_ids = None
+    has_picture = any(job.get(key) is not None for key in
+                      ("image_b64", "image_path", "image_end_b64", "image_end_path"))
+    if core_text and (has_picture or conditions):
+        if note is not None:
+            note(f"{family}: the core's text stage is for a prompt with no picture; the worker encodes this one")
+    elif core_text:
+        from . import qwen_tokens
+        with clock.span("tokenize"):
+            if encoder_file is None:
+                named = (spec.get("files") or {}).get("text_encoder")
+                if not named:
+                    raise engine_bridge.HybridStagingRefused(
+                        f"no text encoder is known for the model {job.get('model_id')!r}: "
+                        "the core's own text stage has nothing to tokenise for")
+                encoder_file = engine_bridge._ck(named)
+            ids = qwen_tokens.prompt_token_ids(encoder_file, job.get("prompt") or "")
+        if qwen_tokens.fits(ids):
+            core_ids = ids
+        elif note is not None:
+            note(f"{family}: the prompt is {len(ids)} tokens, more than the core's window "
+                 f"({qwen_tokens.MAX_TOKENS}); the worker encodes this one")
     if conditions is not None:
         staged_conditions = conditions
+    elif core_ids is not None:
+        staged_conditions = []
     else:
         with clock.span("conditioning"):
             staged_conditions = encode_conditioning_latents(
@@ -410,7 +445,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # depend on the prompt and the conditioning presentation shown to the encoder - never
     # on the seed, steps or resolution - so a seed sweep over one prompt skips the
     # encoder entirely. The noise tapes are drawn per seed as before; only this pair caches.
-    cache_on = engine_bridge._text_cache_enabled()
+    cache_on = engine_bridge._text_cache_enabled() and core_ids is None
     cache_key = engine_bridge._text_cache_key(
         family, job.get("prompt") or "", "",
         presentations=[entry["presentation"] for entry in staged_conditions])
@@ -419,7 +454,10 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     cached = (engine_bridge._text_cache_load(cache_dir, directory,
                                              ("text_hidden_states", "text_token_tags"))
               if cache_on else None)
-    if cached is not None:
+    if core_ids is not None:
+        states = None                               # the core encodes: nothing to encode or stage here
+        context_bits = tags_array = None
+    elif cached is not None:
         if note is not None:
             note(f"{family}: staged text cache HIT {cache_key} (encoder skipped)")
         states = None                               # no encode ran; prompt rides the job
@@ -478,11 +516,20 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                                 "attention_mode": attention_mode,
                                 "attention_requested": attention_requested,
                                 "text_cache": {"hit": cached is not None, "key": cache_key}}}
+    if core_ids is not None:
+        staged["staging"]["text_cache"] = {"hit": False, "key": None, "off": "the core encodes the prompt"}
     # top-level: the dispatch merges staged into the job, and the spec builder reads
     # attention_mode from there; the manifest copies ride for the receipt
     staged["attention_mode"] = attention_mode
     staged["attention_requested"] = attention_requested
-    if cached is not None:
+    if core_ids is not None:
+        # IPC 1.4: the ids ride the job and the core makes the states and the tags itself (every tag is text)
+        staged["text_token_ids"] = core_ids
+        staged["staging"]["text_stage"] = "core_qwen3vl"
+        staged["staging"]["tokens"] = len(core_ids)
+        staged["staging"]["token_ids_sha256"] = engine_bridge.text_token_ids_digest(core_ids)
+        staged["staging"]["encoder_checkpoint"] = os.path.basename(str(encoder_file))
+    elif cached is not None:
         # Z-185 commit 2: the pair is already linked into the staging dir with its
         # recorded receipts - no encoder, no write
         staged["text_hidden_states_path"] = cached["text_hidden_states"]["path"]
@@ -541,11 +588,18 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     # dispatch runs the VAE post-stage only for the components this list names
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
                                    else ["text_encoder"])
+    if core_ids is not None:
+        # the core's encoder replaces the worker's: this side keeps only what the route leaves it besides the text
+        staged["hybrid_components"] = [c for c in staged["hybrid_components"] if c != "text_encoder"]
     staged["geometry"] = geometry
     # stage first, then free: the core is handed the job only after the VRAM is back.
     # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
     # (the probes) keeps its own signature and takes no policy
     with clock.span("flush"):
+        if core_ids is not None:
+            # the core's encoder takes the card (and its host copy of the weights): the worker's warm encoders go back first
+            engine_bridge.release_warm_encoders()
+            flush_policy = "full"
         if flush is not None:
             staged["flush"] = flush(note)
         else:

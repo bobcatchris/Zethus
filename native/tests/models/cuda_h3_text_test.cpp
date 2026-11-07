@@ -265,3 +265,37 @@ ZT_TEST(cuda_h3_text, the_real_encoder_runs_a_real_prompt_repeatably_and_stays_w
   // the beach prompt) and the product is opt-in for that reason; a row whose direction was lost would be near 1, so 0.5 still catches a wrong run
   ZT_CHECK(worst_fp4 <= 0.5);
 }
+
+// The route's seam: what a job on the core runs is encode_text_from_ids. It must give the states a direct run on a fresh encoder gives (the same bits: the same
+// layers in the same order on the same card), say where its weights were decoded, and give the card back so the transformer that follows finds it as it was; a stop is
+// a cancellation and not a failure.
+ZT_TEST(cuda_h3_text, the_stage_for_a_job_gives_the_states_of_a_direct_run_and_a_stop_is_a_cancellation) {
+  const std::filesystem::path checkpoint = need_text_encoder();
+  const std::filesystem::path golden_path = need_golden();
+  zethus::Result<zethus::SafetensorsFile> file = zethus::SafetensorsFile::open(checkpoint);
+  ZT_REQUIRE_OK(file);
+  zethus::Result<TextDims> dims = read_text_dims(checkpoint.parent_path() / "config.json", file.value());
+  ZT_REQUIRE_OK(dims);
+  const Golden golden = read_golden(golden_path, dims->hidden);
+  zethus::host::Context ctx = cuda_context();
+
+  using Compute = zethus::ltx25::BlockOptions::Nvfp4Compute;
+  const Made direct = encode(ctx, dims.value(), file.value(), golden.ids, Compute::Dequant);
+  const zethus::Result<EncodedPrompt> staged = encode_text_from_ids(ctx, checkpoint, golden.ids);
+  ZT_REQUIRE_OK(staged);
+  std::printf("  the stage for a job: %.3f s whole (the run itself %.3f s), %llu layers on the card (%llu as codes)\n", staged->seconds, staged->run.seconds,
+              static_cast<unsigned long long>(staged->decoded.device_layers), static_cast<unsigned long long>(staged->decoded.fp4_layers));
+  ZT_CHECK(same_bits(staged->run.states, direct.result.states));
+  ZT_CHECK_EQ(staged->decoded.fp4_layers, std::uint64_t{0});
+  ZT_CHECK_EQ(staged->decoded.device_layers, static_cast<std::uint64_t>(dims->layers) * kTextLinearCount);
+
+  // asked to stop before its first layer, it stops by name and the card is as free as before: a run straight after gives the same bits
+  int asked = 0;
+  const zethus::Result<EncodedPrompt> stopped = encode_text_from_ids(ctx, checkpoint, golden.ids, [&asked] { ++asked; return true; });
+  ZT_CHECK(!stopped.ok());
+  if (!stopped.ok()) ZT_CHECK(stopped.error().code == zethus::Errc::Cancelled);
+  ZT_CHECK(asked >= 1);
+  const zethus::Result<EncodedPrompt> after = encode_text_from_ids(ctx, checkpoint, golden.ids);
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(same_bits(after->run.states, direct.result.states));
+}

@@ -24,7 +24,7 @@ PROTOCOL_MINOR = 4                 # 1.1: hybrid staging fields on GenerateSpec 
                                   #      (path, rank, alpha); GenerateSpec.loras stays tag 24
                                   # 1.4: the core's own text stage: GenerateSpec tag 33 (text_token_ids,
                                   #      inline int32 ids); sent only to a core that advertises the
-                                  #      capability text.gemma4
+                                  #      capability text.gemma4 (LTX 2.5) or text.qwen3vl (H3)
                                   #      (the first-frame stage, capability ltx.first_frame, adds no field:
                                   #      the staged picture rides first_frame_latent, which is 1.2's; nor does
                                   #      the last-frame stage, capability ltx.last_frame: end_frame_latent)

@@ -163,4 +163,16 @@ class H3TextEncoder {
   std::unique_ptr<Impl> impl_;
 };
 
+// The whole stage for a job (the IPC route's seam, as ltx25::encode_text_from_ids is for the LTX families): opens the checkpoint file, reads the dimensions from the
+// config.json beside it (read_text_dims), runs the prompt's token ids through the 50 layers in the activation type the engine encodes in (bfloat16) and gives the
+// device memory back on every way out, so that the transformer that follows finds the card as it was. `cancelled` is asked before every layer; a stop is Errc::Cancelled.
+// `options` is how the layers are multiplied (nvfp4_compute: the decoded weights by default, ZETHUS_H3_TEXT_COMPUTE can ask for the 4-bit product).
+struct EncodedPrompt {
+  TextResult run;                          // the states [tokens, hidden] float32 (bfloat16 values) and the run's own times
+  ltx25::WeightDecodeCounts decoded;       // where the layers' weights were decoded and whether they were multiplied as codes
+  double seconds{0.0};                     // the stage's wall time: the file opened, the run, the memory given back
+};
+Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
+                                           const std::function<bool()>& cancelled = {}, ltx25::BlockOptions options = {});
+
 }  // namespace zethus::h3

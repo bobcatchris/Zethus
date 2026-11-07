@@ -237,6 +237,10 @@ bool has_core_text_stage(std::string_view family) {
   return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored";
 }
 
+// The families whose text encoder (the manifest's text_encoder component, Qwen3-VL) the core runs itself when a job sends token ids: the H3 families, which share
+// the one encoder (the same checkpoint file under every manifest).
+bool has_core_h3_text_stage(std::string_view family) { return is_h3_family(family); }
+
 // The families whose first frame the core holds at a staged picture: the LTX families, whose joint pass takes tokens held at a clean latent.
 bool has_core_first_frame_stage(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
@@ -389,6 +393,7 @@ Capabilities JobEngine::capabilities() const {
   add("unsupported_commands", "upscale,enhance_prompt,benchmark");
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;
+  bool core_h3_text_advertised = false;
   bool core_first_frame_advertised = false;
   bool core_last_frame_advertised = false;
   for (const models::Manifest& manifest : config_.manifests) {
@@ -404,6 +409,12 @@ Capabilities JobEngine::capabilities() const {
       // directory's `stages` directory) on this backend, else build_verified.
       add(std::string(kTextStageName), qualification_for(kTextStageName));
       core_text_advertised = true;
+    }
+    if (has_core_h3_text_stage(family) && !core_h3_text_advertised) {
+      // This core can encode an H3 prompt itself from its token ids (h3_text.hpp, the Qwen3-VL layers): the same rule, the claim named kH3TextStageName
+      // ("text.qwen3vl", a file of the claims directory's `stages` directory) on this backend, else build_verified.
+      add(std::string(kH3TextStageName), qualification_for(kH3TextStageName));
+      core_h3_text_advertised = true;
     }
     if (has_core_first_frame_stage(family) && !core_first_frame_advertised) {
       // This core holds a clip's first frame at a staged picture (ltx25::PipelineJob::conditions). The gateway stages the picture's latents and
@@ -448,12 +459,12 @@ bool staged_by_path(const std::optional<PayloadRef>& ref) { return ref && !ref->
 
 // The token ids of a job's text_token_ids (IPC 1.4): inline int32 little endian, 1 to the encoder's window of them, none negative. The first thing
 // wrong with the reference, or "".
-std::string check_text_token_ids(const PayloadRef& ref) {
+std::string check_text_token_ids(const PayloadRef& ref, std::size_t window = ltx25::kGemmaMaxTokens) {
   if (!ref.inline_bytes || !ref.path.empty() || ref.region) return "text_token_ids must carry its ids inline (int32 little endian), not as a file or a shared window";
   const std::size_t bytes = ref.inline_bytes->size();
   if (bytes == 0 || bytes % 4 != 0) return strf("text_token_ids holds %zu bytes: whole int32 ids are four bytes each, and a prompt has at least one", bytes);
   const std::size_t count = bytes / 4;
-  if (count > ltx25::kGemmaMaxTokens) return strf("text_token_ids holds %zu ids but the encoder's window is %u tokens", count, ltx25::kGemmaMaxTokens);
+  if (count > window) return strf("text_token_ids holds %zu ids but the encoder's window is %zu tokens", count, window);
   for (std::size_t i = 0; i < count; ++i) {
     std::int32_t id = 0;
     std::memcpy(&id, ref.inline_bytes->data() + 4 * i, 4);
@@ -611,9 +622,26 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     const std::optional<PayloadRef>* ref;
     const char* field;
   };
+  // The text is one of two things: the states the gateway's encoder staged (with their tags), or the prompt's token ids (IPC 1.4) which the core encodes itself.
+  const bool core_text = spec.text_token_ids.has_value();
+  if (core_text) {
+    if (!has_core_h3_text_stage(family)) return "the family '" + std::string(family) + "' has no text encoder in this core: text_token_ids is not defined for it";
+    if (spec.text_hidden_states || spec.text_token_tags) {
+      return "a job names its text once: text_token_ids (the core encodes it) and the staged text (text_hidden_states, text_token_tags) were both sent";
+    }
+    if (std::string problem = check_text_token_ids(*spec.text_token_ids, h3::kTextMaxTokens); !problem.empty()) return problem;
+    if (manifest != nullptr && manifest->find("text_encoder") == nullptr) return "the manifest of family '" + std::string(family) + "' names no text_encoder component to run";
+    // A first or last frame is shown to the encoder with the prompt (its presentation has the picture), which needs the vision tower; the core runs the
+    // language model only, so a job with a picture stages its text.
+    if (spec.image_start || spec.image_end) {
+      return "a job with a first or last frame shows its pictures to the text encoder, which needs the vision tower this core does not have: stage its text "
+             "(text_hidden_states and text_token_tags) instead of sending text_token_ids";
+    }
+  }
   for (const Required& need : {Required{&spec.text_hidden_states, "text_hidden_states"}, Required{&spec.text_token_tags, "text_token_tags"},
                                Required{&spec.initial_video_noise, "initial_video_noise"},
                                Required{&spec.initial_audio_noise, "initial_audio_noise"}}) {
+    if (core_text && (need.ref == &spec.text_hidden_states || need.ref == &spec.text_token_tags)) continue;  // the core makes them
     if (!staged_by_path(*need.ref)) {
       return strf("an %s job runs the native pipeline from its staged inputs: %s must name the staged file",
                   std::string(models::canonical_family(family)).c_str(), need.field);
@@ -630,9 +658,6 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   }
   if (spec.negative_text_hidden_states) {
     return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
-  }
-  if (spec.text_token_ids) {
-    return "text_token_ids is not defined by this route (the gateway encodes the text and stages it as text_hidden_states): this core runs no text encoder for the family";
   }
   if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
     return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
@@ -1712,10 +1737,23 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     return;
   }
   const models::ManifestFamilyFields& fields = *manifest->family_fields;
-  if (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags) || !staged_by_path(spec.initial_video_noise) ||
+  // The text is the staged pair or the prompt's ids the core encodes below (validate_h3_job: one of the two).
+  const bool core_text = spec.text_token_ids.has_value();
+  if ((!core_text && (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags))) || !staged_by_path(spec.initial_video_noise) ||
       !staged_by_path(spec.initial_audio_noise)) {
     fail("the job's staged inputs are not all named by path");  // validate() refuses this first; a job that got here has a defect
     return;
+  }
+  std::filesystem::path text_encoder_file;
+  if (core_text) {
+    const models::ManifestComponent* encoder_component = manifest->find("text_encoder");
+    std::optional<std::filesystem::path> encoder;
+    if (encoder_component != nullptr) encoder = models::locate_checkpoint(config_.checkpoint_root, encoder_component->path);
+    if (!encoder) {
+      fail("the checkpoint of component 'text_encoder' was not found under '" + config_.checkpoint_root.string() + "'");
+      return;
+    }
+    text_encoder_file = *encoder;
   }
 
   const models::ManifestComponent* component = manifest->find("transformer");
@@ -1765,8 +1803,10 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   }
 
   h3::PipelineJob pjob;
-  pjob.staged.text_hidden_states = spec.text_hidden_states->path;
-  pjob.staged.text_token_tags = spec.text_token_tags->path;
+  if (!core_text) {
+    pjob.staged.text_hidden_states = spec.text_hidden_states->path;
+    pjob.staged.text_token_tags = spec.text_token_tags->path;
+  }
   pjob.staged.video_noise = spec.initial_video_noise->path;
   pjob.staged.audio_noise = spec.initial_audio_noise->path;
   if (staged_by_path(spec.first_frame_latent)) pjob.staged.first_frame_latent = spec.first_frame_latent->path;
@@ -1881,6 +1921,41 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   };
   callbacks.cancelled = [&] { return cancelled_at().has_value(); };
 
+  // The core's own text stage (IPC 1.4): the Qwen3-VL layers over the prompt's ids, on the job's context, with the card handed back before the transformer's
+  // weights are read (h3::encode_text_from_ids releases the encoder on every way out). It reports itself as the phase "text_encode", and a cancel raised
+  // while it runs stops it between layers. Every tag is text: a prompt with a picture would have needed the vision tower and is not sent here.
+  CoreTextFacts core_text_facts;
+  if (core_text) {
+    callbacks.phase("text_encode");
+    std::vector<std::int32_t> ids(spec.text_token_ids->inline_bytes->size() / 4);
+    std::memcpy(ids.data(), spec.text_token_ids->inline_bytes->data(), ids.size() * 4);
+    const std::function<bool()> asked = callbacks.cancelled;
+    Result<h3::EncodedPrompt> encoded = config_.h3_text ? config_.h3_text(*context, text_encoder_file, ids, asked)
+                                                          : h3::encode_text_from_ids(*context, text_encoder_file, ids, asked);
+    if (!encoded) {
+      if (encoded.error().code == Errc::Cancelled) {
+        finish_cancelled(cancelled_at().value_or(Clock::now()));
+        return;
+      }
+      fail("the text encoder (the core's own) failed: " + encoded.error().message);
+      return;
+    }
+    core_text_facts.tokens = encoded->run.tokens;
+    core_text_facts.seconds = encoded->seconds;
+    core_text_facts.made_seconds = encoded->seconds - encoded->run.seconds;
+    core_text_facts.layer_load_seconds = encoded->run.layer_load_seconds;
+    core_text_facts.layer_run_seconds = encoded->run.layer_run_seconds;
+    core_text_facts.token_ids_sha256 = ltx25::text_token_ids_digest(ids);
+    h3::NativeText made;
+    made.tokens = encoded->run.tokens;
+    made.states = std::move(encoded->run.states);
+    pjob.text = std::move(made);
+    if (config_.log) {
+      config_.log(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
+                       core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
+    }
+  }
+
   Result<h3::PipelineResult> done = runner->run(pjob, callbacks);
   if (!done) {
     if (done.error().code == Errc::Cancelled) {
@@ -1893,6 +1968,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   }
 
   const double wall_s = wall();
+  // The core's own text stage is part of the job's set-up and of its pipeline clock's span though the runner's clock began after it.
+  if (core_text) {
+    done->timings.text_encode_ms += core_text_facts.seconds * 1000.0;
+    done->timings.total_ms += core_text_facts.seconds * 1000.0;
+  }
   const h3::PipelineTimings& t = done->timings;
   const bool veda = done->attention == h3::AttentionChoice::Veda;
   const bool vsa = done->attention == h3::AttentionChoice::Vsa;
@@ -1928,6 +2008,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("component_routes").begin_object();
   w.key("transformer").value("native");
   w.key("veda_predictor").value(veda ? "native" : "not_used");
+  if (core_text) w.key("text_encoder").value("native");  // IPC 1.4: the core encoded the prompt itself; a staged job has no such entry
   w.end_object();
   w.key("activation").value(pjob.activation == DType::F32 ? "f32" : "bf16");
   w.key("engine_call_casts").value(pjob.engine_call_casts && pjob.activation == DType::BF16);
@@ -1997,6 +2078,18 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("audio");
   write_latent_ref(w, done->audio);
   w.end_object();
+  if (core_text) {
+    // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
+    w.key("staged_text").begin_object();
+    w.key("source").value("core_qwen3vl");
+    w.key("encoder_tokens").value(core_text_facts.tokens);
+    w.key("token_ids_sha256").value(core_text_facts.token_ids_sha256);
+    w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
+    w.key("encoder_made_ms").raw(json_number(rounded(core_text_facts.made_seconds * 1000.0, 1000.0)));
+    w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
+    w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
+    w.end_object();
+  }
   w.key("staged").begin_object();
   w.key("text_tokens").value(done->text_tokens);
   w.key("packed_tokens").value(done->packed_tokens);
@@ -2011,8 +2104,10 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("rgba_applied").value(false);
   w.key("inpaint_applied").value(false);
   w.key("notes").begin_array();
-  w.value("the text encoder, the noise tape and the keyframe latents were staged by the gateway and the two VAEs are its post-stage; "
-          "the core ran the token refiner, the transformer and the Euler sampler");
+  w.value(core_text ? "the core encoded the prompt itself from its token ids; the noise tape was staged by the gateway and the two VAEs are its post-stage; "
+                        "the core ran the text encoder, the token refiner, the transformer and the Euler sampler"
+                      : "the text encoder, the noise tape and the keyframe latents were staged by the gateway and the two VAEs are its post-stage; "
+                        "the core ran the token refiner, the transformer and the Euler sampler");
   w.value("the core draws no random numbers in this route: the noise is the gateway's tape, drawn with the job's seed");
   if (veda) {
     w.value("attention: the learned sparse module (veda): each query tile attended to the key tiles its predictor scored highest, the budget the "

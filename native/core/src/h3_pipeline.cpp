@@ -504,28 +504,56 @@ Result<std::vector<float>> keyframe_rows(std::span<const float> latent, std::spa
   return rows;
 }
 
-Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim) {
+Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim, const NativeText* native_text) {
   StagedJob job;
   job.text_dim = text_dim;
 
   // ---- text
-  Result<FloatTensor> text = read_float_tensor(files.text_hidden_states, kTextTensor, "text hidden states");
-  if (!text) return std::move(text).take_error();
-  Result<std::vector<std::uint64_t>> text_dims = unbatched(*text, 2, "text hidden states");
-  if (!text_dims) return std::move(text_dims).take_error();
-  if ((*text_dims)[1] != text_dim) {
-    return bad(strf("the staged text hidden states are %llu wide; the model's condition projection takes %u",
-                    static_cast<unsigned long long>((*text_dims)[1]), text_dim));
-  }
-  if ((*text_dims)[0] == 0 || (*text_dims)[0] > kMaxTextTokens) {
-    return bad(strf("the staged text names %llu tokens", static_cast<unsigned long long>((*text_dims)[0])));
-  }
-  job.text_tokens = static_cast<std::uint32_t>((*text_dims)[0]);
-  job.text_states = std::move(text->values);
+  if (native_text != nullptr) {
+    // the core's own encoder made it: the same rules as the staged pair, said of what it made
+    const NativeText& made = *native_text;
+    if (made.tokens == 0 || made.tokens > kMaxTextTokens) {
+      return bad(strf("the core's text names %u tokens (a job has 1 to %llu)", made.tokens, static_cast<unsigned long long>(kMaxTextTokens)));
+    }
+    if (made.states.size() != static_cast<std::size_t>(made.tokens) * text_dim) {
+      return bad(strf("the core's text holds %zu values for %u tokens; the model's condition projection takes %u per token", made.states.size(),
+                      made.tokens, text_dim));
+    }
+    std::uint64_t non_finite = 0;
+    for (const float v : made.states) {
+      if (!(std::fabs(v) <= kFloatMax)) ++non_finite;
+    }
+    if (non_finite != 0) {
+      return bad(strf("the core's text holds %llu value(s) that are not finite (NaN or an infinity)", static_cast<unsigned long long>(non_finite)));
+    }
+    if (!made.tags.empty() && made.tags.size() != made.tokens) {
+      return bad(strf("the core's text has %zu tags for %u tokens", made.tags.size(), made.tokens));
+    }
+    for (const std::uint8_t tag : made.tags) {
+      if (tag > 2) return bad(strf("the core's text has a tag %u; the tags are 0 (video), 1 (text) or 2 (audio)", static_cast<unsigned>(tag)));
+    }
+    job.text_tokens = made.tokens;
+    job.text_states = made.states;
+    job.text_tags = made.tags.empty() ? std::vector<std::uint8_t>(made.tokens, 1) : made.tags;
+  } else {
+    Result<FloatTensor> text = read_float_tensor(files.text_hidden_states, kTextTensor, "text hidden states");
+    if (!text) return std::move(text).take_error();
+    Result<std::vector<std::uint64_t>> text_dims = unbatched(*text, 2, "text hidden states");
+    if (!text_dims) return std::move(text_dims).take_error();
+    if ((*text_dims)[1] != text_dim) {
+      return bad(strf("the staged text hidden states are %llu wide; the model's condition projection takes %u",
+                      static_cast<unsigned long long>((*text_dims)[1]), text_dim));
+    }
+    if ((*text_dims)[0] == 0 || (*text_dims)[0] > kMaxTextTokens) {
+      return bad(strf("the staged text names %llu tokens", static_cast<unsigned long long>((*text_dims)[0])));
+    }
+    job.text_tokens = static_cast<std::uint32_t>((*text_dims)[0]);
+    job.text_states = std::move(text->values);
 
-  Result<std::vector<std::uint8_t>> tags = read_tags(files.text_token_tags, job.text_tokens);
-  if (!tags) return std::move(tags).take_error();
-  job.text_tags = std::move(tags).value();
+    Result<std::vector<std::uint8_t>> tags = read_tags(files.text_token_tags, job.text_tokens);
+    if (!tags) return std::move(tags).take_error();
+    job.text_tags = std::move(tags).value();
+  }
 
   // ---- the noise tape
   Result<FloatTensor> video = read_float_tensor(files.video_noise, kVideoNoiseTensor, "video noise");
@@ -724,7 +752,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
 
   // ---- the staged inputs, all of them, before the first byte reaches a device
   const Clock::time_point staged_begun = Clock::now();
-  Result<StagedJob> staged = read_staged_job(job.staged, dims_.text_dim);
+  Result<StagedJob> staged = read_staged_job(job.staged, dims_.text_dim, job.text ? &*job.text : nullptr);
   if (!staged) return std::move(staged).take_error();
   StagedJob& input = *staged;
   if (job.height != 0 || job.width != 0) {
@@ -798,7 +826,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   const double staged_read_ms = ms_between(staged_begun, Clock::now());
 
   std::filesystem::path out_dir = job.output_dir;
-  if (out_dir.empty()) out_dir = job.staged.text_hidden_states.parent_path();
+  if (out_dir.empty()) out_dir = job.text ? job.staged.video_noise.parent_path() : job.staged.text_hidden_states.parent_path();
   if (out_dir.empty()) out_dir = ".";
   {
     std::error_code ec;

@@ -3363,7 +3363,8 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
-                    conditions=None, hybrid_components=None, flush_policy: str = "full") -> dict:
+                    conditions=None, hybrid_components=None, flush_policy: str = "full",
+                    core_text: bool = False) -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
@@ -3391,7 +3392,7 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
                                      hybrid_components=hybrid_components,
-                                     flush_policy=flush_policy)
+                                     flush_policy=flush_policy, core_text=core_text)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -3550,6 +3551,49 @@ def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | N
         from .ipc import connected_core_capabilities
         capabilities = connected_core_capabilities()
     state = (capabilities or {}).get(CORE_TEXT_CAPABILITY)
+    if not state:
+        return False
+    if setting == "on":
+        return True
+    from .ipc import routing
+    return routing.qualification_at_least(state)
+
+
+CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it when it can encode an H3 prompt itself (the Qwen3-VL layers)
+H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni")
+
+
+def core_h3_text_setting() -> str | None:
+    """The owner's word in ``ZETHUS_QWEN_CORE``: ``"on"`` (1, true, yes, on), ``"off"`` (0, false, no, off), or None when it says nothing and the
+    product's default decides (see ``core_h3_text_wanted``)."""
+    raw = os.environ.get("ZETHUS_QWEN_CORE", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "on"
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return None
+
+
+def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
+    """Whether this H3 job's text is encoded by the core (IPC 1.4, the capability ``text.qwen3vl``) in place of the worker's Qwen3-VL: an H3 family, a
+    prompt with no first/last picture (a picture is shown to the encoder, which needs the vision tower the core does not have: those jobs keep staging
+    their text), and a connected core that advertised the capability (a core that did not would refuse the ids by name, so none are sent to it). Then
+    ``ZETHUS_QWEN_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the core's is used
+    only if the core's own claim for ``text.qwen3vl`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged
+    one stays opt-in."""
+    setting = core_h3_text_setting()
+    if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
+        return False
+    job = job or {}
+    if job.get("benchmark") or job.get("strict_backend"):
+        return False
+    if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        return False
+    capabilities = core_capabilities
+    if capabilities is None:
+        from .ipc import connected_core_capabilities
+        capabilities = connected_core_capabilities()
+    state = (capabilities or {}).get(CORE_H3_TEXT_CAPABILITY)
     if not state:
         return False
     if setting == "on":
@@ -4330,9 +4374,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         else:
             policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
                                           _hybrid_last_family["family"], _free_host_ram_gb())
+            # IPC 1.4 for the H3 families (ZETHUS_QWEN_CORE=1, a core that advertises text.qwen3vl, a prompt with no picture): the prompt goes to the core as
+            # token ids and the core runs the Qwen3-VL encoder itself; the noise tape is still drawn here and the VAEs are still this side's post-stage
             staged = hybrid_prestage(job, emit=emit,
                                      hybrid_components=tuple(decision.hybrid_components) or None,
-                                     flush_policy=policy)
+                                     flush_policy=policy,
+                                     core_text=core_h3_text_wanted(family, job, core_capabilities))
         job = {**job, **staged}
     # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
     # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the

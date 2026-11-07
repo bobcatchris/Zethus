@@ -885,3 +885,50 @@ ZT_TEST(h3_text, a_file_source_reads_what_the_memory_source_holds) {
   ZT_REQUIRE_OK(empty_file);
   ZT_CHECK_ERR_MSG(read_text_dims(config_path, empty_file.value()), Errc::NotFound, "input_layernorm");
 }
+
+// The whole stage the IPC route runs (encode_text_from_ids): the checkpoint file, the config.json beside it, the run in bfloat16, the card given back. It is the
+// run of the memory source bit for bit, and each way it can go wrong is named.
+ZT_TEST(h3_text, the_whole_stage_from_a_checkpoint_file_is_the_run_of_the_memory_source_and_names_what_is_missing) {
+  const TinyModel m = make_model(7);
+  const std::filesystem::path folder = zt::scratch_dir() / "h3_text_stage";
+  std::error_code ignored;
+  std::filesystem::remove_all(folder, ignored);
+  std::filesystem::create_directories(folder);
+  const std::filesystem::path path = write_model(m, "h3_text_stage/model.safetensors", m.dims.layers);
+  const std::string config = R"({"text_config": {"attention_bias": false, "head_dim": 32, "hidden_act": "silu", "hidden_size": 128, "intermediate_size": 192,
+    "num_attention_heads": 4, "num_hidden_layers": 64, "num_key_value_heads": 2, "rms_norm_eps": 1e-06, "rope_theta": 5000000, "vocab_size": 50,
+    "rope_scaling": {"mrope_interleaved": true, "mrope_section": [8, 4, 4], "rope_type": "default"}}})";
+
+  // no config.json beside the file: named
+  host::Context ctx = mock_context();
+  ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, path, kPrompt, {}, dequant_options()), Errc::NotFound, "configuration");
+  zt::write_file(folder / "config.json", std::vector<std::uint8_t>(config.begin(), config.end()));
+
+  const Run from_memory = run_encoder(m, DType::BF16, kPrompt, dequant_options(), false);
+  Result<EncodedPrompt> staged = encode_text_from_ids(ctx, path, kPrompt, {}, dequant_options());
+  ZT_REQUIRE_OK(staged);
+  ZT_CHECK_EQ(staged->run.tokens, kPrompt.size());
+  ZT_CHECK(staged->run.states == from_memory.result.states);  // the same bits as the memory source in bfloat16
+  ZT_CHECK(staged->seconds >= staged->run.seconds);
+  ZT_CHECK(staged->seconds > 0.0);
+  ZT_CHECK_EQ(staged->decoded.device_layers + staged->decoded.host_layers, m.dims.layers * static_cast<std::uint32_t>(kTextLinearCount));
+  ZT_CHECK_EQ(staged->decoded.fp4_layers, 0u);  // the decoded weight is the default
+
+  // a second stage on the same context is the same (the first gave the card back), a cancel is asked and answered, and the stage after a cancel is whole
+  Result<EncodedPrompt> again = encode_text_from_ids(ctx, path, kPrompt, {}, dequant_options());
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(again->run.states == staged->run.states);
+  int asked = 0;
+  const auto stop_at_the_second = [&asked] { return ++asked >= 2; };
+  ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, path, kPrompt, stop_at_the_second, dequant_options()), Errc::Cancelled, "cancelled before layer");
+  ZT_CHECK(asked >= 2);
+  Result<EncodedPrompt> after = encode_text_from_ids(ctx, path, kPrompt, {}, dequant_options());
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(after->run.states == staged->run.states);
+
+  // a token outside the vocabulary, a prompt of nothing, and a checkpoint that is not there
+  const std::vector<std::int32_t> outside = {1, 50};
+  ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, path, outside, {}, dequant_options()), Errc::InvalidArgument, "vocabulary");
+  ZT_CHECK_ERR(encode_text_from_ids(ctx, path, std::span<const std::int32_t>{}, {}, dequant_options()), Errc::InvalidArgument);
+  ZT_CHECK_ERR_MSG(encode_text_from_ids(ctx, folder / "gone.safetensors", kPrompt, {}, dequant_options()), Errc::NotFound, "checkpoint");
+}

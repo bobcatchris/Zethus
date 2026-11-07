@@ -9,7 +9,8 @@
 // 1.3 is minor-additive over 1.2 (Z-175): the adapter descriptor LoraSpec gained the resolved file, the rank and the alpha
 // (fields 3 to 5). GenerateSpec.loras stays field 24; a 1.2 peer skips the new inner fields, and a 1.2 frame decodes with them unset.
 // 1.4 is minor-additive over 1.3: GenerateSpec gained text_token_ids (field 33), the prompt's token ids for a core that runs the text
-// encoder itself (the capability text.gemma4); a 1.3 peer skips the field, and a 1.3 frame decodes with it unset.
+// encoder itself (the capability text.gemma4 for the LTX 2.5 families' Gemma 4, text.qwen3vl for the H3 families' Qwen3-VL language model);
+// a 1.3 peer skips the field, and a 1.3 frame decodes with it unset.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never

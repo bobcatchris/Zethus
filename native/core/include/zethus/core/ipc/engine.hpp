@@ -42,6 +42,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -49,6 +50,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
+#include "zethus/core/h3_text.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/models/adapters.hpp"
@@ -130,6 +132,12 @@ struct EngineConfig {
   // tests (a tiny synthetic model on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's
   // file was found, so the file must exist whatever the factory does with it.
   std::function<Result<h3::H3PipelineRunner>(host::Context& context, const std::filesystem::path& transformer)> h3_runner;
+  // Encodes an H3 job's prompt (its `text_token_ids`) in place of opening the family's text_encoder checkpoint (h3::encode_text_from_ids, the Qwen3-VL layers).
+  // A seam for tests (a tiny synthetic encoder on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's file was
+  // found, so the file must exist whatever the factory does with it; `cancelled` is asked between layers.
+  std::function<Result<h3::EncodedPrompt>(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
+                                          const std::function<bool()>& cancelled)>
+      h3_text;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -159,6 +167,17 @@ inline constexpr std::string_view kTextStageName = "text.gemma4";
 // carries such a family advertises the capability kTextStageName, at the state its claim for that name on its backend gives (qualification_for), and says
 // the same state in its ready line.
 bool has_core_text_stage(std::string_view family);
+
+// IPC 1.4, for the MiniMax H3 families: the name of the core's own Qwen3-VL text encoder (h3_text.hpp), as the capability it advertises and as the name a claim for
+// it carries (a file of the claims directory's `stages` directory, like kTextStageName's). A job of a family that has it may carry `text_token_ids` (the prompt's
+// ids, inline int32 little endian) instead of `text_hidden_states` and `text_token_tags`: the core runs the 50 layers over the ids, every tag is text, and the rest
+// of the job is the staged route's (the noise tape, the sampler). A prompt that shows the encoder pictures (a first or last frame) needs the vision tower, which the
+// core does not have, so such a job keeps staging its text. A core that does not advertise it refuses the ids by name, which is why the gateway sends them only to
+// a core that advertised the capability, and by default only to one whose claim reaches the route's minimum.
+inline constexpr std::string_view kH3TextStageName = "text.qwen3vl";
+
+// Whether the core runs the text encoder of `family` itself from the prompt's token ids (the H3 families: FL2VA, Eros and FastH3 Omni share one encoder).
+bool has_core_h3_text_stage(std::string_view family);
 
 // The name of the core's own image conditioning for a first frame, as the capability it advertises and as the name a claim for it carries (a file
 // of the claims directory's `stages` directory, as the text stage's is). A job of a family that has it may carry `image_start` together with its staged latent

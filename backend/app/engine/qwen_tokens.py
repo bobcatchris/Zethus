@@ -50,8 +50,9 @@ def _load(path: str) -> QwenPromptTokenizer:
 
 
 def tokenizer_for(encoder_checkpoint: str | os.PathLike) -> QwenPromptTokenizer:
-    """The tokenizer that sits beside the encoder checkpoint (``<dir of the file>/tokenizer.json``), made once per file."""
-    return _load(str(Path(encoder_checkpoint).resolve().parent / TOKENIZER_FILE))
+    """The tokenizer that sits beside the encoder checkpoint (``<dir of the file>/tokenizer.json``), made once per file. The folder is the one the file
+    is *named* in: the checkpoint can be a link into another program's folder of models on a machine that shares them, and that folder has no tokenizer."""
+    return _load(str(Path(os.path.abspath(os.fspath(encoder_checkpoint))).parent / TOKENIZER_FILE))
 
 
 def prompt_token_ids(encoder_checkpoint: str | os.PathLike, prompt: str) -> list[int]:

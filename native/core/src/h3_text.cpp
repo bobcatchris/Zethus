@@ -40,6 +40,11 @@ using ltx25::detail::LinearDevice;
 
 constexpr const char* kLabel = "H3 text encoder";
 
+Error with_context(Error error, const std::string& prefix) {
+  error.message = prefix + ": " + error.message;
+  return error;
+}
+
 double seconds_since(std::chrono::steady_clock::time_point start) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
@@ -773,6 +778,32 @@ Result<H3TextEncoder> H3TextEncoder::create(host::Context& context, const TextDi
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
   impl->weights = &weights;
   return H3TextEncoder(std::move(impl));
+}
+
+Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
+                                           const std::function<bool()>& cancelled, BlockOptions options) {
+  const auto begun = std::chrono::steady_clock::now();
+  Result<SafetensorsFile> file = SafetensorsFile::open(checkpoint);
+  if (!file) return with_context(std::move(file).take_error(), strf("%s checkpoint '%s'", kLabel, path_to_utf8(checkpoint).c_str()));
+  const std::filesystem::path config = checkpoint.parent_path() / "config.json";
+  Result<TextDims> dims = read_text_dims(config, file.value());
+  if (!dims) return with_context(std::move(dims).take_error(), strf("%s configuration '%s'", kLabel, path_to_utf8(config).c_str()));
+  CheckpointTextSource source(file.value());
+  Result<H3TextEncoder> encoder = H3TextEncoder::create(context, dims.value(), DType::BF16, source, std::move(options));
+  if (!encoder) return std::move(encoder).take_error();
+  TextInputs inputs;
+  inputs.ids = ids;
+  inputs.cancelled = cancelled;
+  Result<TextResult> run = encoder->run(inputs);
+  // the card is given back whatever the run did (the encoder's resident layers and scratch), before the file or the encoder go
+  Status released = encoder->release();
+  if (!run) return std::move(run).take_error();
+  if (!released.ok()) return std::move(released).take_error();
+  EncodedPrompt out;
+  out.run = std::move(run).value();
+  out.decoded = encoder->weight_decode_counts();
+  out.seconds = seconds_since(begun);
+  return out;
 }
 
 }  // namespace zethus::h3

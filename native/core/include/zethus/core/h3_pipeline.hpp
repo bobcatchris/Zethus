@@ -206,11 +206,20 @@ struct StagedJob {
   std::vector<Keyframe> keyframes;
 };
 
+// The text of a job that the core made itself (h3_text.hpp: the prompt's token ids through the Qwen3-VL layers) instead of the gateway staging it:
+// what the two text files would have held, in memory. The prompt has only text, so every tag is 1 (text) and `tags` is empty to say so.
+struct NativeText {
+  std::uint32_t tokens{0};
+  std::vector<float> states;                  // [tokens, text_dim]; the values of the encoder's activation type (bfloat16 in a real run)
+  std::vector<std::uint8_t> tags;             // [tokens] or empty = all text
+};
+
 // Reads and checks the staged files against the model's `text_dim`. What it refuses, each by name: a missing file or tensor, a dtype
 // outside the list above, a shape that is not the one the other tensors imply (every spatial extent must agree and be even; the
 // audio latent has two stereo rows; the tags are as long as the text), a tag that is not 0, 1 or 2, a value that is not finite (the
 // refusal counts them), a keyframe without its noise draw (this route has no generator of its own to make one up).
-Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim);
+// With `text`, the job's text is that (the two text files are not read, and `files.text_*` may be empty); it is held to the same rules.
+Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim, const NativeText* text = nullptr);
 
 // The keyframe mix of the engine's _prepare_condition_rows: patchify(latent) * 0.999 + patchify(noise) * (1 - 0.999), rounded to
 // float32 per operation. `latent` and `noise` are [24, 1, height, width].
@@ -222,6 +231,8 @@ Result<std::vector<float>> keyframe_rows(std::span<const float> latent, std::spa
 // One job, resolved by the caller (the IPC layer fills it from the generate spec and the manifest and has validated it).
 struct PipelineJob {
   StagedFiles staged;
+  // The job's text when the core encoded it (the IPC route's `text_token_ids`): used in place of staged.text_hidden_states and staged.text_token_tags.
+  std::optional<NativeText> text;
   std::uint32_t steps{0};
   double shift{kDefaultVideoShift};
   double audio_shift{kDefaultAudioShift};
@@ -239,7 +250,7 @@ struct PipelineJob {
   // turn it off (ZETHUS_H3_ENGINE_CASTS=0, from the environment, in the core) to measure what it does; it is the engine's behaviour, so on.
   bool engine_call_casts{true};
   // The directory the two output latents are written to: the job's staging directory, where the gateway's post-stage looks for
-  // them and cleans up after. Empty: the directory of the staged text file.
+  // them and cleans up after. Empty: the directory of the staged text file, or of the staged video noise when the core made the text.
   std::filesystem::path output_dir;
   // What the request named, to be held against the staged tape (0 = not checked): the latent grid is ceil(size / size_snap) on each
   // axis, the latent frames video_latent_frames(frames) and the audio latents audio_latent_count(video_frames_aligned(frames), fps).

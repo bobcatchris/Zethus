@@ -343,6 +343,21 @@ After x264 the two served clips each sit at 38.5 dB against the raw torch frames
 not the mp4s. The route stays on the worker's VAE because the opt-in's best case is 3 s of 72 and is one clip: it needs a perceptual check on more latents and the owner's
 word before it is a default, and a route entry and a claim would need a judged session of their own. Everything above is exploratory (no receipt).
 
+### 2.4.1 The H3 text encoder on the core (`text.qwen3vl`): an opt-in, measured, not claimed
+
+The H3 families' text encoder is the first 51 layers of the Qwen3-VL-32B language model (no final norm; hidden 5120, 64 heads over 8 kv heads of 128, SwiGLU 25600, rope theta
+5e6, a per-head RMSNorm on q and k). It is written in C++ on the core (`h3_text.hpp`; the checkpoint is the NVFP4 AWQ file `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors`, read by
+the NVFP4 reader with the AWQ `pre_quant_scale` of o_proj and down_proj and int8 embedding rows) and held to the engine's own states by `cuda_h3_text_test` on the real file. IPC 1.4
+carries it: the gateway tokenizes the prompt against the tokenizer beside the checkpoint (`backend/app/engine/qwen_tokens.py`, torch-free, `tools/ops/probe_qwen_tokens.py`),
+sends the ids in `text_token_ids` (1 to 2048, no bos, no padding; an empty prompt is the one pad token) and the core encodes them in `run_h3` before it reads the transformer, so a
+job on it stages no text file and the worker never loads its encoder. The core advertises the capability `text.qwen3vl` when it carries an H3 family.
+
+In the gateway it is an opt-in: `ZETHUS_QWEN_CORE=1` (`0` keeps the worker's encoder; unset uses the stage only when the core's own claim for it reaches the route table's minimum, and
+there is no such claim yet). A job with a first or last picture keeps staging its text (the picture is shown to the encoder, which needs the vision tower, not on the core), as does
+a benchmark run or a prompt over 2048 tokens; the noise tape is still drawn by torch in the gateway. Measured on this card (beach prompt, 20 tokens): the states are 2.5e-3 from the
+engine's when the weights are decoded to bf16 (the default; the whole array, worst row 5.9e-2 against the engine's own float32 run), 1.5e-2 with the 4-bit product (opt-in with
+`ZETHUS_H3_TEXT_COMPUTE`), 1.15 s warm and 1.6 to 6.6 s cold, board peak +2.2 GB. `tools/ops/probe_h3_core_text.py` checks the gateway's side (who gets ids, what is staged).
+
 ### 2.5 Where a 121-frame LTX job's time goes, and what shortened it
 
 One 121-frame clip at 832x512 (the studio's default length) on the core route (hybrid: the text pre-stage in the worker, everything after it in the core), 48 GiB session cap, the

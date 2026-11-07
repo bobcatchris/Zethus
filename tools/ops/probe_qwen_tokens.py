@@ -104,6 +104,7 @@ def main(argv=None) -> int:
     check("fits: 1 to 2048 tokens", qwen_tokens.fits([1]) and qwen_tokens.fits([1] * 2048) and not qwen_tokens.fits([]) and not qwen_tokens.fits([1] * 2049))
     check("a missing tokenizer file is a named error", _raises(FileNotFoundError, lambda: qwen_tokens.QwenPromptTokenizer(args.dir / "no_such.json")))
     check("another family's tokenizer is refused by name", _other_tokenizer_refused())
+    check("the tokenizer is the one beside the file's NAME, not beside what a link points to", _beside_the_link(args.dir))
 
     print(f"\n{CHECKS['pass']} passed, {CHECKS['fail']} failed")
     return 0 if CHECKS["fail"] == 0 else 1
@@ -115,6 +116,32 @@ def _raises(error, call) -> bool:
     except error:
         return True
     return False
+
+
+def _beside_the_link(directory: Path) -> bool:
+    """The encoder checkpoint can be a link into another program's folder of models on a machine that shares them: that folder holds no tokenizer.json."""
+    import shutil                                                    # noqa: PLC0415
+    import tempfile                                                  # noqa: PLC0415
+
+    from app.engine import qwen_tokens                               # noqa: PLC0415
+
+    scratch = ROOT / "Temp"
+    scratch.mkdir(exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="probe_qwen_link_", dir=scratch))
+    try:
+        elsewhere = work / "elsewhere"
+        named_in = work / "named_in"
+        elsewhere.mkdir()
+        named_in.mkdir()
+        (elsewhere / "enc.safetensors").write_bytes(b"x")
+        try:
+            (named_in / "enc.safetensors").symlink_to(elsewhere / "enc.safetensors")
+            (named_in / "tokenizer.json").symlink_to(directory / "tokenizer.json")
+        except OSError:
+            return True                                              # no links on this filesystem: nothing to hold
+        return qwen_tokens.prompt_token_ids(named_in / "enc.safetensors", "a cat") == qwen_tokens.prompt_token_ids(directory / "enc.safetensors", "a cat")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _other_tokenizer_refused() -> bool:

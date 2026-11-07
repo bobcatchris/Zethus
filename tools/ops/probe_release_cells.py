@@ -103,6 +103,7 @@ CLAIMS: dict[str, dict[str, str]] = {CLAIMED_CELL: CLAIMED_ROUTES, **ADDED_CLAIM
 
 # The stages the core runs itself, and the families whose routes use each (a stage's claim means something only on a cell that claims one of them).
 STAGE_FAMILIES: dict[str, tuple[str, ...]] = {"text.gemma4": ("ltx25_distilled", "ltx25_uncensored"),
+                                              "text.qwen3vl": ("h3_fl2va", "h3_eros", "h3_fasth3_omni"),
                                               "ltx.first_frame": ("ltx25_distilled", "ltx25_uncensored"),
                                               "ltx.last_frame": ("ltx25_distilled", "ltx25_uncensored")}
 
