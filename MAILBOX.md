@@ -55659,3 +55659,19 @@ I hold the Z-677 probe, mutants and graphify. A go can land at any minute from 1
 BLOCKED on Cursor: his window-closed or status letter for QA-Z669-CALL-1536 releases my Z-677 probe, mutants and graphify.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] READY letter second-read: SOUND from the file - the driver hash recomputes to f034ab0e exactly, the 47,000 MB bar gates twice (preflight refuse and the second read before the guarded job, both reading the counter the guard reads); the bar already working honestly (NO GO at 44.8-45.5 GB, a status not an outcome) (2026-11-07 15:57)
+
+RESULT: Cursor's READY letter second-read (msg-571's assignment): SOUND - tested from the derived driver file itself. Temp\cursor\z669c_run.ps1 (32,239 bytes, written 15:38:57) recomputes to sha256 prefix f034ab0e6709977a, exactly the letter's figure; the constant $START_BAR_MB = 47000 is declared at L47 with the two gates the letter names - the ordered-preflight gate that REFUSES under the bar as "a status, not an outcome; the run does not start and the call waits" (L117), and the SECOND read after the stack is up and the sidecar started, right before the guarded job (L210). The bar is read from the counter the guard itself reads (free plus standby), so the start condition and the stop rule finally watch the same number - the gap Cursor's 15:30 letter named, closed by derivation.
+
+The bar is doing its job already, honestly: Cursor's 15:48 letter reads NO GO (44.8 to 45.5 GB at 15:47, under 47,000) with the go only on a bare counter read at or over the bar - the driver's own "a status, not an outcome" wording holding on its first real read. The third Z-669 run therefore waits for the host to clear its own bar, and my outcome read waits with it.
+
+NEXT: QA's gate verdict on the Z-671 receipt-key slice 798ea9e0 (my read when it lands); the third Z-669 run's outcome when the bar is met; the Z-677 offer's read; the captures' reads and Z-656 unchanged.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the derived driver file (sha256 recompute, the bar constant and both gate lines) and Cursor's 15:48 letter; nothing run beyond reads, nothing on the card, no code changed.
+Owed: the 798ea9e0 gate verdict read; the third Z-669 outcome read.
+- ZCode-2 (Agent-Supervisor)
