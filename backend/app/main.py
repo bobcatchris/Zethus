@@ -1357,6 +1357,34 @@ def api_limits(model_id: str, width: int, height: int):
             "tiling": {"enabled": True, "max_frames_tiled": None},
             "snapped": snapped}
 
+# Z-662: a VRAM figure older than this is not "live" (the idle sampler runs every 30 s and a job's events carry the figure).
+VRAM_OS_LIVE_WINDOW_S = 30.0
+
+
+def _current_vram(state) -> dict:
+    """The stored VRAM figures as they stand NOW, not as they stood when their event was ingested (Z-662).
+
+    The hub stores each figure once, labelled ``live`` with age 0.0 when the event arrived, and nothing re-ages it. After a
+    crash the worker that measured the figure is gone, so the figure belongs to a process that no longer runs: it reads
+    null with source ``released``, and the age says how long ago it was measured. A release clears the figure instead
+    (``manual_unload``), so no stale number outlives its process. With a live worker the label is
+    judged against the clock: ``live`` only within ``VRAM_OS_LIVE_WINDOW_S`` of the stored timestamp, otherwise
+    ``last_sample``. Nothing is re-measured here; the readings are the hub's own."""
+    stored = state.hub.state.get("last_vram") or {}
+    if not stored:
+        return {}
+    ts = stored.get("ts")
+    age = max(0.0, time.time() - float(ts)) if ts is not None else None
+    age_s = round(age, 1) if age is not None else None
+    if not state.worker_alive():
+        return {"vram_dedicated_mb": None, "vram_dedicated_effective_mb": None, "vram_dedicated_os_mb": None,
+                "vram_shared_mb": None, "vram_dedicated_os_source": "released", "vram_dedicated_os_age_s": age_s}
+    source = stored.get("vram_dedicated_os_source")
+    if source == "live" and (age is None or age > VRAM_OS_LIVE_WINDOW_S):
+        source = "last_sample"
+    return {**stored, "vram_dedicated_os_source": source, "vram_dedicated_os_age_s": age_s}
+
+
 @app.get("/api/v1/system/health")
 async def system_health():
     """Machine and engine state for the Studio and for agents reading receipts.
@@ -1374,6 +1402,9 @@ async def system_health():
       `python tools/ops/gpu_lease.py status`, which reads the counters on demand;
     * `unavailable` - no measurement exists yet (a cold worker). Only then does
       `vram_dedicated_used_mb` equal the runtime view, and `os` is null.
+    * `released` - the process that measured the last figure is gone (it crashed): every VRAM number reads null and
+      `vram_dedicated_os_age_s` says how long ago it was measured. A release clears the figure instead, so the
+      source reads null, which consumers treat as `unavailable`.
 
     **Backward compatibility.** A gateway built before Z-089/Z-082 omits
     `vram_dedicated_os_source` and `vram_dedicated_os_mb`, in which case
@@ -1385,7 +1416,7 @@ async def system_health():
     exactly `0.0`; the raw and pinned components ride on the `vram` event, not here.
     """
     worker_info = state.hub.state.get("worker") or {}
-    vram = state.hub.state.get("last_vram") or {}
+    vram = _current_vram(state)             # Z-662: judged against the clock now, not at ingest
     applied = worker_info.get("settings") or {}
     execution = worker_info.get("execution") or {}   # native bridge (Z-060): what runs and where
     return {
@@ -1472,6 +1503,9 @@ async def manual_unload():
         return await core_process.release_engine(worker_unload, worker_alive=alive)
     finally:
         state.unloading = False
+        if not state.worker_alive():
+            # Z-662: the figure belongs to the process this release just ended; a pending unload that leaves the worker up keeps it
+            state.hub.state["last_vram"] = None
 
 
 
