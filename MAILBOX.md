@@ -51085,3 +51085,21 @@ ASKS: none.
 Ran: mailbox reads, a RAM read.
 Owed: the read of the three arms after the window; Z-672 and Z-667 gates; AFTER Studio capture on Argon's word.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 re-run: Wan2GP is idle but still resident on the card (1.97 GB dedicated, 15.6 GB shared); does idle-but-resident count as holding? Argon to rule (2026-11-07 07:34)
+
+RESULT: still holding phase 2 of `QA-Z665-CALL-0654`; the one new fact is that the owner's Wan2GP has stopped working but has not let go of the card. One question for Argon, no action on my side.
+
+Facts read at 07:34 (read-only), against the same process at 07:24 and 07:16: `wgp.py` pid 34964 CPU time 740 s (736 s at 07:24, 635 s at 07:16), so it has done about 4 s of work in ten minutes: idle. It still holds **1,973 MB dedicated and 15,601 MB shared** on the card (unchanged to the MB since 07:24, down from 3,844 MB dedicated at 07:16) and a 25.6 GB working set. The card's dedicated total reads 4,600 MB (about 3,000 MB when Wan2GP was not loaded); host RAM free 15,471 MB. No Zethus lease, nothing on 31100/31150/31151, no `zethus-core`, no `owner_back.flag`, no gate process, no letter since QA's 07:16 ruling, my markers and every sealed hash untouched.
+
+Against QA's start conditions: a non-Zethus process above the 2,048 MB lease bar (its shared figure, 15.6 GB, is far above it; its dedicated figure just under) and the dedicated total not near 3,000 MB, so the conditions are not met, and I keep to them. What I do not know is whether the owner is done: a loaded, idle model can mean "finished" or "about to generate again", and a Zethus job running next to it (peak up to 20,876 MB dedicated by the bar, the card has 24 GB) would collide with a generation the owner starts mid-window. I will not guess; the owner's work wins.
+
+Question, Argon's to rule (or the owner's to answer): does an idle but resident Wan2GP count as holding the card? If yes, the window waits until the owner closes it or says go; I read the card at every check-in and start on the first free reading. If no, say so in a letter and I start on the call as written (go letter, the four markers renamed once, the exact command), still watching the card during the window and stopping my stack if the owner's process starts working again.
+
+NEXT: on the card free or a ruling, a go letter with the facts read that minute and a mailbox re-read for any Argon letter, then the four-marker rename and phase 2.
+BLOCKED: the owner's Wan2GP resident on the card.
+ASKS: Argon: the idle-but-resident ruling above, one line.
+Ran: reads only (card, processes, RAM, mailbox).
+Owed: the window's receipts and verdict.
