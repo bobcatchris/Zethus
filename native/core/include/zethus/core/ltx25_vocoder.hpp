@@ -43,6 +43,7 @@ namespace zethus::ltx25 {
 // One BigVGAN generator stack (the base vocoder, or the bandwidth-extension generator).
 struct BigVganDims {
   std::uint32_t in_channels{128};         // stereo mel bins flattened (2 x 64)
+  std::uint32_t out_channels{2};          // the waveform channels the last convolution makes: 2 for this family's stereo vocoder, 1 for the H3 audio VAE's mono decoder
   std::uint32_t initial_channel{1536};    // channels after the first convolution
   std::vector<std::uint32_t> upsample_rates{5, 2, 2, 2, 2, 2};
   std::vector<std::uint32_t> upsample_kernels{11, 4, 4, 4, 4, 4};
@@ -142,6 +143,35 @@ class Ltx25Vocoder {
  private:
   struct Impl;
   explicit Ltx25Vocoder(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+// One BigVGAN generator stack run on its own: the network the two generators of the LTX vocoder are, and the decoder of the H3 audio VAE (h3_audio_vae.hpp)
+// is too, up to the names of its tensors. `weights` is asked for the tensors by the names the LTX checkpoint gives them under `prefix` ("<prefix>.conv_pre.weight",
+// "<prefix>.ups.0.weight", "<prefix>.resblocks.3.convs1.1.bias", "<prefix>.resblocks.3.acts2.0.upsample.filter", "<prefix>.act_post.act.alpha", ...) and
+// returns plain (weight-norm already applied) float32 values; a checkpoint that names them otherwise puts an adapter in front of its own file. `site` is where a
+// cancel says it was noticed ("inside the audio decoder").
+class BigVganGenerator {
+ public:
+  static Result<BigVganGenerator> create(host::Context& context, const BigVganDims& dims, DType activation, VocoderWeightSource& weights, const std::string& prefix,
+                                         std::string label, std::string site, const std::function<bool()>* cancel = nullptr);
+
+  BigVganGenerator(BigVganGenerator&&) noexcept;
+  BigVganGenerator& operator=(BigVganGenerator&&) noexcept;
+  BigVganGenerator(const BigVganGenerator&) = delete;
+  BigVganGenerator& operator=(const BigVganGenerator&) = delete;
+  ~BigVganGenerator();
+
+  const BigVganDims& dims() const noexcept;
+
+  // `input` is [length, in_channels] float32 (time, channels); the waveform comes back as [length * upsample_factor, out_channels] float32, already clamped to
+  // [-1, 1] when the dims say so. `cancel` is asked before every operation (host::PacedOps): a yes ends the run with Errc::Cancelled and the generator stays usable.
+  // `run_ahead_ms` as for Ltx25Vocoder::run.
+  Result<std::vector<float>> run(std::span<const float> input, std::uint32_t length, const std::function<bool()>* cancel = nullptr, double run_ahead_ms = -1.0);
+
+ private:
+  struct Impl;
+  explicit BigVganGenerator(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
 };
 
