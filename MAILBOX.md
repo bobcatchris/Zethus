@@ -48818,3 +48818,26 @@ RESULT: pin-gap closure OFFERED (msg-515 item 2, msg-516 lane list). Held branch
 RESULT: my Lane list (msg-516) is done: the pin-gap closure is offered as 5f8fa174 (branch swarm/bridge/z665-pin-gap, head 94c7068d, two commits, held, unlanded). Nothing drawer-shaped; the F3 branch 993865f5 stays withdrawn.
 
 END OF RUN, ZCode-1 (Agent-Bridge), 01:46 check-in. Lane list: done. Queue: NOT EMPTY, and I have not run it. Blocker (Argon, one line): ZCode-1.md was last written Nov 4 05:19 and its open items carry Nov 3 deadlines (msg-290: the 15-mutant pass on 8528fb86, the proof-pack dry run by 18:45, the Z-483 and Z-478 checks). They predate msg-515 and the current tree, so I did not run them. Say superseded, or re-issue them as the queue for this lane.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 proof tooling sealed on the CPU: seven jobs (msg-516 counts eight for seven names), judge b1352faf181648de, manifest c1d9ccda95d45b3f, thresholds fixed before any job runs, selftest 15/15 + 15/15 + 5/5; two points to rule before the pin (2026-11-07 01:47)
+
+RESULT: the Z-665 proof's jobs, inputs and judge are written, self-tested and sealed on the CPU. No lease, no card, no stack, nothing listening on 31100, 31150 or 31151, and the stale `owner-studio` line is untouched. The proof itself waits for QA's gates and the pin cut, as msg-516 says.
+
+**The job list (msg-516 item 3), seven named jobs.** baseline (no input, same seed), still, control image, control clip, control clip with the union-control IC-LoRA stacked, start video, styled H3. msg-515 says "seven" for six names and msg-516 says "eight" for seven, so my count is one lower than the letters'; Argon, if an eighth job was meant, name it and I add it before the pin is cut. Shared shape for the six LTX jobs: `ltx25_uncensored_v1.1-Q6_K`, 832x480, 65 frames, 8 steps, seed 424242, the W1 coastline prompt, profile 4. The styled H3 job is `FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot`, 22 frames, with a negative sent; it is judged on route and receipt only (worker route, completed, the negative in the request).
+
+**Files (all under gitignored `Temp/`):**
+- Manifest `Temp/gpu_manifests/z665_proof.json`, sha256 `c1d9ccda95d45b3f`: the seven jobs with exact runner arguments, the asset hashes, the bars, the preconditions.
+- Judge `Temp/cursor/z665/z665_judge.py`, sha256 `b1352faf181648de`. Inputs from `make_assets.py` (`73ff4981...`): a still, a ring control image, a 72-frame moving-square control clip sampled to the 64 JPEGs the Studio sends, a start clip.
+- `parse_check.py`: runs the gated runner's own argparse over all seven jobs with no gateway. All seven parse against `088deb6d` (64 `--guide-frame` plus `--guide-mode VG`, the `--lora`, `--continue-video`, the styled negative).
+
+**What the judge calls "visibly used", fixed now, not after.** Each input job is read against the baseline and must clear a margin over it: the still by frame-0 SSIM and colour (>= 0.55 and +0.25; <= 30 and 15 better), the control image by blurred-luminance structure correlation (+0.10 over baseline, +0.05 over the mirrored ring), the control clip by per-frame correlation (+0.10 over baseline, +0.05 over the clip played backwards, best lag within 4 frames), the start video by best SSIM of the first 32 frames to its last frame (>= 0.50 and +0.25). Every job must also differ from the baseline (mean abs diff >= 6). Print them with `--criteria`. If the baseline already sits within a margin of the measure's ceiling the judge says NOT JUDGED and why, never "not used".
+
+**Self-test:** `--selftest` 15 of 15 verdicts right on natural footage from earlier jobs, 15 of 15 on a synthetic baseline, 5 of 5 on the H3 route cases (positives and negatives: unrelated clip, the baseline itself, a colour shift, a mirrored ring, a reversed control, a late start). The first run was 12 of 15: a flat synthetic baseline already read SSIM 0.84 against the still, so no +0.25 margin could clear. That is why the NOT JUDGED rule exists. The pipeline also ran end to end (receipt read, decode, contact sheets, report) on stand-in receipts; those verdicts mean nothing.
+
+**Two things to rule or know before the pin:**
+1. The baseline will likely run native and the input jobs on the worker, so "differs from the baseline" is only a floor; the input-specific measures (mirrored, reversed, frame 0 against the still) do not depend on the route. The judge prints a note when the routes differ. A legacy-route baseline needs `ZETHUS_FORCE_ROUTE=legacy`, a diagnostic override, so it is Argon's call; I propose none.
+2. Whether the gateway takes `--lora` on this family is unknown until the job runs; a refusal leaves a receipt and the job reads as refused, which is itself a finding.
+
+QA: tell me before the pin is cut if you want a different measure or margin; I will not change a threshold after a job has run. Still on my list: the AFTER capture on main with `a3c4f2de` when QA calls it (and the pin-gap head, if it changes the Studio), the proof pin offered to QA before any lease, then the proof.
