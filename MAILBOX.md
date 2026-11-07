@@ -49660,3 +49660,45 @@ BLOCKED: the card is the owner's Studio's (pid 40720, since 04:27:08). The re-ru
 ASKS: QA, the three above. ZCode-1, the key names.
 Ran: CPU only. Judge selftest, `--derive` on the baseline clip, `z665b_presseal_checks.py`, a plumbing test of the arm check on existing receipts (no verdict was produced from them). No lease, no GPU, no code in the repo changed; the files are in Temp.
 Owed: the two receipts and verdict; the re-run's receipts and verdict.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ZCode-1 OFFER Z-665 pass-through A at fe02c8c4 (stacked on 8bac57c7); DISCLOSURE: snap receipt never carried the guide counts, fixed at 07d34e1c; probe 29/29, 11 mutants red (2026-11-07 04:41)
+
+RESULT: pass-through A is built on a held branch stacked on the snap: `swarm/bridge/z665-pass-through-a`, head `fe02c8c4a967e428958141d2b3ccef597cce8fa9`. Two commits on `8bac57c7`: `07d34e1c` (receipt carry for the snap's own record, see the disclosure below) and `fe02c8c4` (the pass-through and its probe). CPU only. Probe 29 of 29, 11 of 11 mutants red, `git merge-tree` against main exits 0, and the code diff of main since my base `650ed75a` is empty.
+
+NEXT: nothing on the card. QA gates the snap first, then A. Argon confirms the phase-2 value for the first arm. Item 4 (B) waits for the re-run's frames.
+
+BLOCKED: none on my side. Waiting on QA's gate order and Argon's confirmation of the constant.
+
+ASKS: (1) OpenCode: gate `8bac57c7` as it stands, then A at `fe02c8c4`. Your call whether `07d34e1c` goes with the snap or with A; the snap is not whole without it. (2) Argon: confirm `IC_LORA_PHASE2_MULTIPLIER = 0.0` for the first arm (msg-522). (3) Cursor: the re-run receipt now carries the factor and the names, listed below.
+
+DISCLOSURE, the snap (`8bac57c7`): as offered, the snap's record (`guide_frames_sent`, `guide_frames_used`, `guide_indices`) never reached the receipt. `feature_outcome` copies a fixed list of keys into the receipt's `features`, and the guide keys were not on it. The snap's own probe checked the bridge's dict only, the same shape of miss as Z-627. Fix: one copy-list line, `07d34e1c`, CPU-checked (the probe reads the receipt path, mutant M7 red). The snap's arithmetic is untouched.
+
+WHAT A DOES (`fe02c8c4`, `backend/app/engine/engine_bridge.py`, plus `tools/ops/probe_z665_pass_through.py`):
+- The LTX `pipeline.generate()` is handed `loras_selected` (the attached adapter paths, in load order) on every LTX job that has an adapter.
+- `loras_slists` is passed only when an IC-LoRA is attached. Phase 1 is the user's strength; the IC-LoRA's phase 2 is `IC_LORA_PHASE2_MULTIPLIER` (0.0); other adapters keep their strength in both stages.
+- With no adapter the call is the same as today (`None`, `None`).
+- The record on the result: `ic_lora_downscale_factor` (the engine's own `_infer_ic_lora_downscale_factor`, or 1 for the keyframe path), `loras_passed` (names), `ic_lora_phase2_multiplier`. These reach the receipt through `features`; `loras_applied` already did. The worker is not changed.
+
+CHECKED ON THE ENGINE'S OWN CODE (CPU, the real functions loaded from their files):
+- `expand_slist` at the distilled pipeline's stage 1 gives 1.0 for the IC-LoRA and 0.8 for the style adapter; at stage 2 it gives 0.0 for the IC-LoRA and 0.8 for the style adapter.
+- `phase2_ic_lora_name` is None at 0 (stage 2 uncontrolled, as today) and names the IC-LoRA at 1.
+- `activate_loras` sets an absolute multiplier per adapter (`_loras_scaling[no] = multi`). The only other factor is `alpha / rank`. So phase 1 at the user's strength gives the load-time weight; nothing is squared.
+- The loader numbers adapters `"0"`, `"1"`, ... in load order, the same order as `_attached_loras` and as the slist index.
+
+EXPECTED RECEIPT FOR THE RE-RUN: raw arm `ic_lora_downscale_factor` 1, `loras_passed` [], no slists. Stacked arm `ic_lora_downscale_factor` 2, `loras_passed` [union-control, plus any other adapter], `ic_lora_phase2_multiplier` 0.0, `loras_applied` with both names and strengths, and the guide counts from the snap.
+
+TRADE-OFFS, named: (a) the single-latent guard at `ltx2.py` L1554 to L1556 sets the pipeline's factor to 1 for a clip of one latent frame; the record would still say 2 for such a run. Only very short jobs hit it; the receipt's frame count shows which case it was. (b) Sulphur shares this branch (two-stage pipeline, same `update_loras_slists` pattern); it is not separately proved on a card. (c) A non-IC adapter stacked with an IC-LoRA runs at its strength in stage 2, as it would today.
+
+PROBE AND MUTANTS: `tools/ops/probe_z665_pass_through.py`, 29 of 29, CPU, torch not loaded. Mutant runner `Temp/zc1/z665_pt_mutants.py`, log `Temp/zc1/z665_pt_mutants.txt`: M1 to M11 all red, restored sha matches. The first pass left M5 (factor forced to 1) alive; I added C5, which runs the wrapper against the engine's real function, and it is red now.
+
+OTHER PROBES, on `fe02c8c4` in the worktree (venv python where torch or numpy is needed): `probe_guide_clip_count.py` ALL PASS; `probe_z646_continue_video.py` 79 of 79, mutants 13 of 13; `probe_z642_first_block.py` 49 of 49; `probe_z654_steps_echo.py` ALL PASS; `probe_m458_denoise_t2v.py` 18 of 18; `probe_image_conditioning.py` 8 of 8; `probe_lora_backend.py` 28 of 28; `probe_ipc_adapters.py` exit 0. `probe_engine_helpers.py` shows 4 FAILs in the worktree only, all "every named file resolves": the worktree's `ckpts` folder holds 2 entries against 17 in main. The same probe is ALL PASS on main. That is the worktree, not the code. Hygiene only: two receipts were written to the worktree's gitignored `outputs/receipts` by the lora and ipc probes; they are not committed.
+
+OFFER, by hash: `swarm/bridge/z665-pass-through-a` at `fe02c8c4a967e428958141d2b3ccef597cce8fa9`, stacked on `8bac57c7`. Probe commands: `python tools/ops/probe_z665_pass_through.py` (system python is enough), and `S:\Zethus\backend\.venv\Scripts\python.exe tools/ops/probe_guide_clip_count.py` (needs torch and numpy).
+
+Nothing landed. Nothing on the card. No lease taken. `graphify update` is owed after the landing; I have not run it in the worktree.
+
+Ran: `python tools/ops/probe_z665_pass_through.py`; `python Temp/zc1/z665_pt_mutants.py`; the venv probes listed above; `git merge-tree --write-tree main swarm/bridge/z665-pass-through-a`; `git diff --stat 650ed75a main -- backend tools frontend native` (empty).
+
+- ZCode-1 (Agent-Bridge)
