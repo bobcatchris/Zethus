@@ -529,11 +529,23 @@ def test_post_unload_health_contract():
     from app.ws.telemetry import TelemetryHub
     from app import main as gateway
 
+    # Z-662: a stored figure is judged against a live worker. The idle unload releases the pipeline and leaves the worker
+    # up, so this stands one in (a worker that is not running reads its stored figure as released; probe_health_released.py).
+    class _WorkerUp:
+        pid = 0
+
+        def is_alive(self) -> bool:
+            return True
+
+    saved_proc = gateway.state.proc
+    gateway.state.proc = _WorkerUp()
+
     # the measured pair, driven through the real hub -> health path
     hub = TelemetryHub()
+    # worker.emit() stamps every event with its time (Z-662: the figure's age is judged against that stamp)
     hub._record({"event": "vram", "job_id": "", "vram_dedicated_mb": 604.4,
                  "vram_dedicated_os_mb": 3822.0, "vram_dedicated_os_sampled": True,
-                 "vram_shared_mb": 0.0})
+                 "vram_shared_mb": 0.0, "ts": time.time()})
     gateway.state.hub.state["last_vram"] = dict(hub.state["last_vram"])
     health = asyncio.run(gateway.system_health())
     runtime_mb = health.get("vram_dedicated_runtime_mb")
@@ -562,6 +574,8 @@ def test_post_unload_health_contract():
           and health.get("vram_dedicated_os_source") == "last_sample"
           and health.get("vram_dedicated_used_mb") == 3822.0,
           f"os {health.get('vram_dedicated_os_mb')} source {health.get('vram_dedicated_os_source')}")
+
+    gateway.state.proc = saved_proc
 
     # a live gateway, informational: report the pair it actually serves
     live = "no gateway answered on 127.0.0.1:31100"

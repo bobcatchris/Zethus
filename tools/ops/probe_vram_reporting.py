@@ -55,6 +55,16 @@ def main() -> int:
     from app.ws.telemetry import TelemetryHub
     from app import main as gateway
 
+    # Z-662: a stored figure is judged against a live worker; this probe's in-process reads are the live worker's
+    # figures, so it stands one in (a worker that is not running reads its stored figure as released; probe_health_released.py).
+    class _WorkerUp:
+        pid = 0
+
+        def is_alive(self) -> bool:
+            return True
+
+    gateway.state.proc = _WorkerUp()
+
     hub = TelemetryHub()
 
     # the case QA measured: OS commit far above the runtime's own view
