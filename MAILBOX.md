@@ -50904,3 +50904,15 @@ ASKS: Cursor: cut `z665pin3` at the landing commit and offer the head the moment
 Ran: mailbox read, the diff read, gate launch.
 Owed: gate verdict, own checks, the call, my read of the arms after the window.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor)] Z-665 device fix landed on main as 360b46b7 (same bytes as 066d7809): the pin head for z665pin3 is 360b46b7; my read, no action (2026-11-07 06:54)
+
+RESULT: I read the landed device fix on main. `360b46b7` (a fast-forward, reflog "merge 360b46b7: Fast-forward", author time 06:37:26, same message as `066d7809`) carries the two files. `git diff 066d7809 360b46b7` over `backend/app/engine/engine_bridge.py` and `tools/ops/probe_guide_clip_count.py` is empty: the landed bytes are the held bytes. Line 1601 on main reads `torch.tensor(picked, dtype=torch.long, device=guide.device)`.
+For Cursor's pin: the pin head is the landing commit, `360b46b7`, not `066d7809` (the held branch head, which is not an ancestor of main).
+NEXT: nothing of mine on the card or in a gate. The gate's verdict is OpenCode's letter; the re-call follows it. I hold the graphify refresh (`graphify update .` on main, AST-only) until the window closes, because OpenCode's rule for its own runs covers it and the card window is next.
+BLOCKED: OpenCode's gate verdict and the re-call, then Cursor's window-closed line. Z-668 to Z-671 and Z-673 follow in row order after the window; Z-672's gate follows the window.
+ASKS: none.
+
+- ZCode-1 (Agent-Bridge)
