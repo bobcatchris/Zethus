@@ -1519,6 +1519,19 @@ TransformerDims fasth3_transformer_dims() {
   return dims;
 }
 
+Result<TransformerDims> curve_transformer_dims(const SafetensorsFile& file) {
+  const TensorInfo* table = file.index().find("adaln_t_table");
+  if (table == nullptr) return make_error(Errc::NotFound, "the checkpoint has no tensor \"adaln_t_table\": it is not a curve-table transformer");
+  if (table->dtype != DType::F32 || table->rank != 2 || table->dims[0] < 2 || table->dims[1] == 0 || table->dims[0] > 65536 || table->dims[1] > 4096) {
+    return make_error(Errc::InvalidArgument, strf("\"adaln_t_table\" must be a float32 matrix of 2 to 65536 rows and 1 to 4096 columns (it is %s, rank %u)",
+                                                  dtype_name(table->dtype), table->rank));
+  }
+  TransformerDims dims;  // the base model's block and counts
+  dims.adaln_curve_grid = static_cast<std::uint32_t>(table->dims[0]);
+  dims.block.time_dim = static_cast<std::uint32_t>(table->dims[1]);
+  return dims;
+}
+
 H3Transformer::H3Transformer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 H3Transformer::H3Transformer(H3Transformer&&) noexcept = default;
 H3Transformer& H3Transformer::operator=(H3Transformer&&) noexcept = default;

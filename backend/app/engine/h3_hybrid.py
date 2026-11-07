@@ -41,6 +41,8 @@ import subprocess
 import time
 
 H3_FAMILY = "h3_fl2va"
+# the families whose hybrid handoff this module stages: FL2VA, the 10Eros NVFP4 export of it, and the FastH3 Omni student
+H3_HYBRID_FAMILIES = (H3_FAMILY, "h3_eros", "h3_fasth3_omni")
 
 # --- the reference engine's constants (models/minimax_h3/pipeline.py L36-L44) -----------
 AUDIO_SAMPLE_RATE = 32000
@@ -257,7 +259,7 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
 
     prompt = job.get("prompt") or ""
     cache = next((c for c in engine_bridge.PipelineCache._instances
-                  if c.key in (H3_FAMILY, "h3_fasth3_omni") and c.handle), None)
+                  if c.key in H3_HYBRID_FAMILIES and c.handle), None)
     if cache is not None:
         handle = cache.ensure(cache.key, note)
         pipeline = handle.get("pipeline") or {}
@@ -378,12 +380,12 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     directory = staging.stage_dir(root, job_id)
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    # the job's own family (h3_fl2va or h3_fasth3_omni): it decides the attention
+    # the job's own family (h3_fl2va, h3_eros or h3_fasth3_omni): it decides the attention
     # default and the manifest's family field; the staged components themselves are
-    # the same checkpoints for both (Qwen3-VL encoder, the two VAEs), so the fl2va
-    # spec's file names serve both
+    # the same checkpoints for all of them (Qwen3-VL encoder, the two VAEs), so the fl2va
+    # spec's file names serve all three
     family = engine_bridge.resolve_family(job.get("model_id") or "") or H3_FAMILY
-    if family not in (H3_FAMILY, "h3_fasth3_omni"):
+    if family not in H3_HYBRID_FAMILIES:
         family = H3_FAMILY
     spec = engine_bridge.FAMILY_SPECS.get(family) or engine_bridge.FAMILY_SPECS[H3_FAMILY]
     width, height = resolution_of(job, spec)

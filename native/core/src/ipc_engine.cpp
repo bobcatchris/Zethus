@@ -102,7 +102,12 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // and FastH3 Omni (the transformer and the sampler; the text encoder, noise tape and VAEs are the gateway's stages around them).
 bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni"; }
 
-bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family); }
+// 10Eros NVFP4-HQ: FL2VA's architecture and sampler on an NVFP4 transformer whose AdaLN is a curve table (rank 16, grid 4097).
+bool is_eros_family(std::string_view family) { return models::canonical_family(family) == "h3_eros"; }
+
+bool is_h3_family(std::string_view family) {
+  return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family) || is_eros_family(family);
+}
 
 bool has_native_pipeline(std::string_view family) {
   const std::string_view canonical = models::canonical_family(family);
@@ -1735,9 +1740,24 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   // The family decides the transformer's dimensions and which sparse attention it has: FastH3 Omni's is the VSA module and takes no file,
   // FL2VA's is the Veda module behind its predictor bundle.
   const bool fasth3 = is_fasth3_family(job->model.family);
+  h3::TransformerDims transformer_dims = fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{};
+  if (is_eros_family(job->model.family)) {
+    // the curve table's own shape says the grid and the rank of this export; the file is opened for its header only
+    Result<SafetensorsFile> header = SafetensorsFile::open(*transformer);
+    if (!header) {
+      fail("the checkpoint of component 'transformer' could not be opened: " + header.error().message);
+      return;
+    }
+    Result<h3::TransformerDims> curve = h3::curve_transformer_dims(header.value());
+    if (!curve) {
+      fail("the checkpoint of component 'transformer' is not an Eros transformer: " + curve.error().message);
+      return;
+    }
+    transformer_dims = std::move(curve).value();
+  }
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
-                        : h3::H3PipelineRunner::from_checkpoint(*context, fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{}, *transformer,
+                        : h3::H3PipelineRunner::from_checkpoint(*context, transformer_dims, *transformer,
                                                                 fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention);
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);

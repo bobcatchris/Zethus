@@ -133,6 +133,7 @@ ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni"
 ATTENTION_FAMILY_MODES = {
     "h3_fasth3_omni": ("vsa",),
     "h3_fl2va": ("sdpa", "flash", "veda"),
+    "h3_eros": ("sdpa", "flash", "veda"),
 }
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never

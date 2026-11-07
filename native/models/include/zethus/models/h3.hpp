@@ -56,6 +56,11 @@ std::span<const FileSpec> fl2va_files() noexcept;
 // Built once; the reference is valid for the life of the program.
 const KeyRule& rule_for(Component c);
 
+// MiniMax H3 FL2VA with the 10Eros NVFP4-HQ transformer (engine family "h3_eros"): FL2VA's architecture and FL2VA's other five files, the
+// transformer a ComfyUI NVFP4 export (E2M1 codes, E4M3 block scales, a tensor scale; its AdaLN is the curve table, grid 4097, rank 16, not
+// the time embedder). The six component ids and their key rules are FL2VA's: only the transformer's file differs.
+std::span<const FileSpec> eros_files() noexcept;
+
 // MiniMax H3 FastH3 Omni (engine family "h3_fasth3_omni"): the 8-step VSA student of the same architecture. Its
 // files are FL2VA's but for the transformer, and it ships no Veda predictor (VSA selects its tiles from the
 // attention's own pooled scores, so a predictor lookup would be a wrong-model load; engine_bridge.py says so beside

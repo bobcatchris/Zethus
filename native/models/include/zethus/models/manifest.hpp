@@ -110,6 +110,10 @@ ManifestFamilyFields h3_fl2va_family_fields();
 // manifest records the family and the file is what states its own training contract.
 ManifestFamilyFields h3_fasth3_omni_family_fields();
 
+// MiniMax H3 FL2VA with the 10Eros NVFP4-HQ transformer: FL2VA's declarations (schedule, grid, rates, attention modes) with the transformer's
+// quantization named nvfp4. The files and the key rules are FL2VA's but for the transformer's file (see h3.hpp, eros_files()).
+ManifestFamilyFields h3_eros_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -182,6 +186,9 @@ Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file
 // with the pruned PDD transformer.
 Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool with_file_digest,
                                      const ProgressFn& progress = {});
+
+// Measures the six MiniMax H3 Eros files under root (see h3.hpp): FL2VA's set with the NVFP4-HQ transformer.
+Result<Manifest> seed_h3_eros(const std::filesystem::path& root, bool with_file_digest, const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 

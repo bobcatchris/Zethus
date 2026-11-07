@@ -3386,7 +3386,7 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
     # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
     # falling through to the Z-110 text-only path would stage the wrong material.
-    if family in ("h3_fl2va", "h3_fasth3_omni"):
+    if family in ("h3_fl2va", "h3_eros", "h3_fasth3_omni"):
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
@@ -4044,7 +4044,7 @@ def stamp_preset_record(result, job: dict):
 # route without an entry here is left to the core's own refusal.
 CORE_SIZE_SNAP = {
     "ltx25_distilled": 64, "ltx25_uncensored": 64,
-    "h3_fl2va": 32, "h3_fasth3_omni": 32,
+    "h3_fl2va": 32, "h3_eros": 32, "h3_fasth3_omni": 32,
 }
 
 

@@ -1287,7 +1287,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     }
   }
   for (const models::Manifest& m : engine.manifests) {
-    if (models::canonical_family(m.family) != "h3_fl2va") continue;
+    if (models::canonical_family(m.family) != "h3_fl2va" && models::canonical_family(m.family) != "h3_eros") continue;
     const models::ManifestComponent* predictor = m.find("veda_predictor");
     if (predictor == nullptr) continue;
     if (const std::optional<fs::path> bundle = models::locate_checkpoint(engine.checkpoint_root, predictor->path)) {
