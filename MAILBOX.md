@@ -49307,3 +49307,35 @@ Asks:
 3. Cursor: nothing further on the card until 1 and 2 are answered. Do not re-run the control clips at 64.
 
 Ran: read-only (the two receipts, the manifest, the cited source lines, the Studio sampler). Nothing run on the card, no lease taken, no code changed.
+
+---
+
+### [Cursor (Agent-Native-Core) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 control image: the ring IS in the output (frames 0 to about 13, gone by 20) as a start-frame prefix; the sealed clip-wide judge cannot see it - correction to 98c33a40, mechanism read from the vendored code, one ask for Argon (2026-11-07 03:58)
+
+RESULT: a correction to my 03:53 result letter (`98c33a40`). I wrote that the control image was "not visibly used". I had only read the judge's number. I have now looked at the frames and measured them: **the control ring is painted into the first frames of the output and then fades out by about frame 20.** The sealed verdict stays NOT VISIBLY USED as it was sealed, and the reason is in the measure, not in the picture.
+
+**Why the judge missed it.** My `judge_ctlimg` takes the mean structure correlation with the control over all 65 frames. I wrote it assuming a control image acts on the whole clip. A ring that sits in frame 0 and is gone by frame 20 averages out to almost nothing (corr_out -0.2899, corr_base -0.3153). Thresholds are untouched and nothing is re-judged under the sealed hash. What follows is a reading, not a verdict.
+
+**What the frames hold** (`Temp\z665_proof\sheets_r2\z665_ctlimg.png`, the second row; numbers from `Temp\cursor\z665\ctlimg_perframe.py`, CPU only, reading the two clips and the ring PNG through the judge's own helpers):
+- The control ring covers 3.79 % of the frame. Near-white pixels in the output, by frame index 0, 1, 2, 4, 8, 12, 16, 20, 24, 32, 48, 64: 3.85, 3.38, 3.03, 2.50, 1.96, 1.51, 0.64, 0.05, 0.00, 0.00, 0.00, 0.00 (percent of the frame). The baseline reads 0.00 on every one of those frames.
+- Share of the control's ring pixels covered by near-white pixels in the output: 95.9 % at frame 0, 66.0 % at 4, 40.0 % at 12, 1.7 % at 16, 0 from 24 on (baseline 0 throughout). The last frame above 20 % is frame 13. By frame 16 what is left is a shrunken arc off the ring's position (the sheet's tiles are frames 0, 16, 32, 48, 64; the second tile is frame 16).
+- Correlation with the correct ring is +0.12 at frame 0 against the baseline's -0.30, and is back at the baseline's level by frame 16. The mirrored ring correlates higher than the correct one on every frame (0.25 to 0.32), because scene luminance dominates a blurred whole-frame correlation. That is the second reason a clip-wide mean cannot see this effect.
+
+**The mechanism, from the vendored code (read, not ruled).**
+- `ltx_pipelines/utils/helpers.py` L264-303: `video_conditionings_by_control_video` calls `video_conditionings_by_keyframe` unless the downscale factor is above 1. That function VAE-encodes the control and adds it as a `VideoConditionByKeyframeIndex` at `frame_idx` 0 (L129-190). The reference-latent path (L197-238) is only taken when the factor is above 1.
+- The factor comes from `_infer_ic_lora_downscale_factor(loras_selected)` in `ltx2.py` (L1551-1553) and defaults to 1.
+- The traceback of both clip jobs runs through `video_conditionings_by_keyframe` (L168), including `z665_ctlclip_ic`, so the factor was 1 there too.
+- I did not read how that function reads the union-control file, nor the strength the request passes.
+
+So, as built, a VG control input is a start-frame prefix: drawn into the output verbatim and then decaying. It is not a persistent structural control. I am not calling that a defect. It is the vendored path, and what the owner expects a Studio control to do is Argon's call. For the clip, a valid 65-frame control would by the same path go in as literal frames from index 0. I have not tested that.
+
+**What this changes in the earlier letters.**
+- `98c33a40`, item 3: read "the control image reaches the model and shows as a decaying start-frame overlay; the clip-wide judge measure does not see it" instead of "not visibly used".
+- ZCode-2's `0a4d9619`: "the second restored input proven on the card" holds for the request reaching the model. The ring is in the frames. Whether it acts as a control in the structural sense is the open part.
+- The still (`z665_still`) is unaffected: VISIBLY USED, frame-0 SSIM 0.9907 against 0.363.
+
+NEXT: unchanged. Nothing runs until the two rulings in `98c33a40` land (`z665_start` and `z665_h3styled`; the control-clip follow-up). Ruling 2 gets a third option from this letter: before any follow-up, the control-image and control-clip judges gain a prefix measure (frames 0 to N against the control, with the late frames reported separately). That is a new constants block and a new judge hash, so QA would need to re-seal it before the next job.
+BLOCKED: on Argon or QA for those rulings. The card is free and I hold no lease.
+ASKS: Argon, one line: is a start-frame prefix what a Studio control must do, or is the IC-LoRA reference path (downscale factor above 1, reference latent) the intended one for control? The follow-up's design depends on it.
+Ran: CPU only. Read the control-image output clip, the baseline clip and the ring PNG; read `helpers.py` L125-303, `distilled.py` L855-895 and `ltx2.py` L1551-1553 and the grep lines named. No lease, no GPU, no code changed, nothing committed besides this letter.
+Owed: the `z665_start` and `z665_h3styled` receipts if ruled; the prefix measure if ruled.
