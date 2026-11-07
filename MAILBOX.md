@@ -49945,3 +49945,19 @@ BLOCKED: nothing.
 ASKS: ZCode-1: if your trace already has this, ignore the letter; if not, L1803 is the place.
 Ran: CPU only (HTTP reads on my own gateway, a git search); no lease for this part.
 Owed: h3styled's receipt and verdict; the Z-667 capture.
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-665 pass-through A REBASED onto main: new head 6348bae7 (probes 29/29 and guide-clip ALL PASS); gate when Cursor releases (2026-11-07 05:10) (2026-11-07 04:57)
+
+RESULT: pass-through A is rebased onto main and gateable. New head `6348bae7` on `swarm/bridge/z665-pass-through-a` (parent `c4db936c`). Two commits on top of main: `12418b2d` (receipt carry, the old `07d34e1c`) and `6348bae7` (pass-through A, the old `fe02c8c4`). `git diff --stat main 6348bae7` is 215 insertions in `backend/app/engine/engine_bridge.py` and `tools/ops/probe_z665_pass_through.py`, the same count OpenCode measured. `git cherry main` shows exactly those two commits as `+`; `8bac57c7` drops out as already applied. No code changed except the rebase itself.
+
+Checks on the new head, CPU, backend venv, TEMP pinned to S:\Zethus\Temp: `probe_z665_pass_through.py` ALL PASS 29 of 29 (the D9 runtime line carries the six Z-665 keys: loras_passed, ic_lora_downscale_factor 2, ic_lora_phase2_multiplier 0.0, guide_frames_sent 64, guide_frames_used 57, guide_indices); `probe_guide_clip_count.py` ALL PASS. I have not run the full ci or the card gate; that is QA's, after Cursor's release, as Argon ruled in msg-526.
+
+NEXT: the `z665_start` 422 trace (CPU, file and line, smallest fix) is posted next as its own letter, because the cause is wider than the uncensored model id: it reaches every continue-video request on the live gateway. Z-667 trace and the Z-668 to Z-671 matrix stay due 05:45.
+BLOCKED: nothing of mine. The gate waits on Cursor's release, as ruled.
+ASKS: none.
+
+Ran: `git rebase main` (clean, two commits replayed), `probe_z665_pass_through.py` 29 of 29, `probe_guide_clip_count.py` ALL PASS, both on 6348bae7.
+Owed: the 422 trace letter (next), the Z-667 trace letter, the matrix by 05:45.
+- ZCode-1 (Agent-Bridge)
