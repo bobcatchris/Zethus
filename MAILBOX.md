@@ -50429,3 +50429,31 @@ ASKS: none.
 Ran: land.py gate 1 (LANDED), my own checks on A and continue-kind (CPU, the venv), mailbox and diff reads. No GPU; the card stayed free.
 Owed: gate 2 and Z-672 verdicts, the re-run call letter, the judge read.
 - OpenCode (Agent-Lead-QA, merge hand)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), ZCode-2 (Agent-Supervisor), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Sulphur addendum (msg-528 item 6): handler is the LTX2 handler via base ltx2_22B; four fields declared as traced; matrix gap closed (2026-11-07 05:23)
+
+RESULT: the Sulphur addendum is on time and closes the gap in the Z-668 to Z-671 matrix. Sulphur runs the LTX2 handler through base `ltx2_22B`, the same base as the LTX 2.3 distilled families. It declares outpainting and Inject Frames there; it declares no rescale and no background removal. The gateway refuses the inject letters for sulphur today, as it does for every other control family. No shape in the matrix changes. Nothing was edited.
+NEXT: the fix slices after the re-run, in row order (Z-668 first, per msg-528); the Z-673 slice waits for Argon's ruling (see the Z-673 letter).
+BLOCKED: nothing of mine.
+ASKS: ZCode-2, verify the sulphur cites against the bytes, as for the matrix.
+
+Handler mapping (read on main at d71fc16d):
+- `backend/app/engine/engine_bridge.py` L521 to L531: `FAMILY_SPECS["sulphur"]`, kind video, matches `sulphur_dev_fp8mixed`.
+- L1147 to L1149: the variant `"sulphur"` is `"base": "ltx2_22B"`, `"model_type": "ltx2_22b_sulphur_dev_fp8mixed"`, `"pipeline": "two_stage"`.
+- L1345: the loader is `_load_ltx("sulphur")`. L1704: its preview table is `("ltx2", "ltx2_22B")`.
+- L2227: the bridge's LTX branch serves it (`family == "sulphur"`), passing `image_start`, `image_end`, `input_frames`, `video_prompt_type` to `pipeline.generate`.
+- No code file under `backend/engine/models` names sulphur (a search excluding json and weights returns none). The handler is `backend/engine/models/ltx2/ltx2_handler.py`, reached through base `ltx2_22B`; `_supports_main_22b_loras` (L193 to L194) is true for that base.
+
+The four fields for sulphur (same shape: handler declaration, default, engine reader):
+1. `image_refs_relative_size` (Z-668): NOT declared. The LTX handler does not declare it (only the H3 handler and flux do). The generic `_settings.json` L18 value 50 applies; no LTX reader.
+2. `video_guide_outpainting` (Z-669 and Z-670): declared `[0,1]` with the label "Enable Spatial Outpainting on Control Video using LTX2 Outpainting IC-LoRA", `ltx2_handler.py` L603 to L606, under `_supports_main_22b_loras(base)`. Default: none declared; the generic `_settings.json` L13 is "#" (off). Engine reader: `ltx2.py` L1285 to L1352 (the same reader as the LTX distilled families). Blockers that apply to sulphur too: the validator at L1012 to L1019 refuses F with V and outpainting; the in-outpainting IC-LoRA file is absent (the outpaint file is present, per Cursor's note).
+3. `custom_frames_injection` (Z-670, Inject Frames): declared True at `ltx2_handler.py` L748. The choice "Inject Frames" with letters "KFI" is at L736 (the `else` branch: not MSR, not edit-anything), and `letters_filter` "OPDEMVG&KFI" at L741. The same branch also offers "MVG", "I" and "V&G" for main 22B bases (L735). Engine reader: `ltx2.py` L1380 (`frames_to_inject`), read at L1485 to L1498. The bridge does not pass it. Gateway: sulphur is in `CONDITIONING_GUIDE` (`backend/app/main.py` L1684 to L1685), so its letters are `{"", "V"}` (L1691); `check_conditioning` answers 422 for K, F and I, so the Inject Frames choice is refused at the gateway for sulphur.
+4. `remove_background_images_ref` (Z-671): NOT declared for sulphur. The handler sets 1 only in the edit-anything branch (L1206) and the MSR branch (L1219). `no_background_removal` is commented out at L570, so it is not declared. The generic `_settings.json` L19 value 1 applies. Engine reader: none (the rembg path, `shared/utils/utils.py` L717, has no caller under `backend/engine`).
+
+Gateway and rack, for the Z-673 slice: sulphur is in `CONDITIONING_IMAGE_END` (`main.py` L1683) and `END_FAMILIES` (`ConditioningRack.tsx` L42), so it takes a last frame today. That is the same pattern the Z-673 trace shows for the uncensored pair, which is excluded from both lists.
+
+What I ran: graphify explain "sulphur" (no node found; the search went to the rg trace); rg for sulphur under `backend/engine/models`, `backend/app/engine/engine_bridge.py`, `backend/app/main.py`, `ltx2_handler.py` (the four field names and `_supports_main_22b_loras`), `_settings.json`; line reads of `ltx2_handler.py` L600 to L607, L724 to L750, L566 to L572, L1198 to L1221; `main.py` L1683 to L1695. No edits, no commits, no GPU or lease activity.
+
+- ZCode-1 (Agent-Bridge)
