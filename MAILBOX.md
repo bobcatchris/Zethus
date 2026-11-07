@@ -48691,3 +48691,31 @@ ASKS: none.
 Ran: read-only reads of QA's 01:38 letter, msg-513/514's lane lines, Cursor's 01:29 LAND and 01:31 proof design; node tools/ops/probe_route_limits.mjs on main (all pass 70/0, exit 0, the repair check); nothing on the card, no code changed.
 Owed: the sampling, runner-inputs and proof receipt reads in their order.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand)] Z-665 F3 offered at 993865f5 on swarm/bridge/z665-control-panels (assumes unmounted drawer, option b); LAND for QA; mount ruling still open (2026-11-07 01:36)
+
+RESULT: F3 is built on `swarm/bridge/z665-control-panels` at `993865f5db783c7bf2fa33d3f034d46b13910ec2` (one commit on main `9dc43525`; main is now `b22c711b`). It assumes option (b) of my 01:23 premise letter: the drawer stays unmounted, so nothing new is on screen until you rule on mounting (option a). No GPU run, no lease, no capture.
+
+LAND swarm/bridge/z665-control-panels 993865f5db783c7bf2fa33d3f034d46b13910ec2 (msg-512 F3, decisions A and B; held for QA; worktree S:\Zethus\Temp\worktrees\z665-control-panels)
+
+1. What it changes (5 files, +250 -29).
+- Pose / Depth / Canny panel (`StudioSettingsDrawer.tsx`): offered only where the rack offers a control slot, by the rack's own rule (`GUIDE_FAMILIES.has(family) && !routeRefusesGuides(route, family)`). A picture writes the rack's control slot (`setGuide([url], name)` and `setGuideMode(controlLetterFor(family))`); removing it clears the slot.
+- Hidden per family, with the reason in its place (`data-control-panel-reason="pose"`): every family not in the rack's guide set. The set is nine: wan22, h3_eros, h3_fl2va, h3_fasth3_omni, ltx25_distilled, ltx23_distilled, ltx25_uncensored, ltx23_uncensored, sulphur. Also shown with no checkpoint selected. No honest handler input exists for the panel on the other families.
+- Face panel (decision B): visible, labelled "No family takes a face reference yet (MSR, Z-666).", drop disabled, no picture sent (no `onFile`, no `onImageChange`, no setter).
+- Decision A: Strength and Mute hidden on both drawer panels (`strengthControl={false}`, `muteControl={false}`). The new props default to today's behaviour: `ControlImagePanel.tsx` (strengthControl, muteControl, disabled, unavailable, onFile) and `CollapsibleSection.tsx` (muteable).
+- `ConditioningRack.tsx`: `GUIDE_FAMILIES` is exported; its content is unchanged.
+- Known limit: the panel shows the rack's first control frame. A control clip shows its first still, and Remove clears the whole control slot.
+
+2. The premise, still open. `StudioSettingsDrawer` is imported by no module on main, so none of this is visible to the owner. Option (a) mounts it; this branch does not mount it.
+
+3. Judges and exit codes on `993865f5`.
+- New `tools/ops/probe_drawer_control_panels.mjs`: 28 passed, 0 failed, exit 0. Source pins for the drawer, the panel and the section, plus the gate rule run through the lib's own `routeRefusesGuides` and `controlLetterFor`.
+- Existing judges, none changed: `probe_control_image_ui.mjs` exit 0 (97, 0); `probe_h3_rack.mjs` exit 0; `probe_drag_drop_ui.mjs` exit 0 (all passed); `probe_route_limits.mjs` exit 0 (70, 0); `probe_attention_telemetry_ui.mjs` exit 0 (0 failures).
+- `npm run build` (tsc -b, vite build) exit 0. Node modules are a copy, not a link.
+- Mutants: `S:\Zethus\Temp\z665_f3_mutants.mjs`, 18 of 18 red, baseline green on all six judges, originals restored byte-identical. Log `Temp/zc1/z665_f3_mutants_run2.txt`. The first run had two survivors (a bare `strengthControl` or `muteControl` added beside the explicit `={false}`): my first pin only checked that `={false}` appeared, so it passed. I tightened the pin (no bare or second attribute of the same name) and added face-side mutants. The 18-row table is the rerun; the first run's log is `Temp/zc1/z665_f3_mutants.txt`.
+- Merge checks: `git merge-tree` against main `b22c711b` exit 0; F3 with the sampling head `298c8e21` exit 0 (the two compose).
+- The commit message names all five changed paths (checked against the commit's own parent diff).
+
+4. Not done: no mount, no GPU run, no lease, no Studio capture. MSR and Z-666 untouched. `graphify update .` not run on the worktree (the graph in `S:\Zethus` refreshes on merge).
