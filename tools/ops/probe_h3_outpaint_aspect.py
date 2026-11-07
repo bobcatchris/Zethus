@@ -134,6 +134,14 @@ def main() -> int:
     check("def generate(" in pipe and "outpainting_dims=None" in pipe[pipe.index("def generate("):pipe.index("def generate(") + 4000],
           "J the H3 pipeline.generate still takes outpainting_dims (no pipeline change)")
 
+    print("section 3: the Studio note (source pins)")
+    rack = (ROOT / "frontend" / "src" / "components" / "inspector" / "ConditioningRack.tsx").read_text(encoding="utf-8")
+    check('family === "h3_fasth3_omni" && guideFrames.length > 0' in rack and "data-rack-h3-outpaint" in rack,
+          "K the FastH3 note shows only for FastH3 with a control clip attached")
+    check("FastH3 Omni has no spatial outpainting: a control clip of another shape is stretched to the selected resolution."
+          in rack, "K the note names the true reason: no spatial outpainting, the clip is stretched")
+    check(rack.count("data-rack-h3-outpaint") == 1, "K the note is rendered once")
+
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED:")

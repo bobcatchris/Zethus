@@ -405,6 +405,13 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         </p>
       )}
 
+      {/* Z-669: FastH3 is not declared for spatial outpainting, so its control clip is stretched to the resolution (the true reason) */}
+      {family === "h3_fasth3_omni" && guideFrames.length > 0 && (
+        <p className="deck-note" role="note" data-rack-h3-outpaint>
+          FastH3 Omni has no spatial outpainting: a control clip of another shape is stretched to the selected resolution.
+        </p>
+      )}
+
       <p className="deck-note">
         {h3
           ? "H3 takes 17n + 5 frames and sides that are multiples of 16. The frame and the length are chosen in Format and Length above; this rack conditions that frame, and 45 is not a count on this grid."
