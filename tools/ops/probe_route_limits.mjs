@@ -271,11 +271,12 @@ const noteGuide = workerRouteNote({ mode: "native" }, "h3_fl2va", { still: false
 check("a control clip on a core route says it goes to the worker, in the core's words",
   noteGuide !== null && noteGuide.includes("Python worker") && noteGuide.includes(GUIDES_REFUSAL), show(noteGuide));
 const noteBoth = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: true });
-// Z-667 wording: the second sentence of a joined note starts with a capital (the core's words, first letter raised).
-const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-check("a still and a clip together name both sentences, the second capitalised",
-  noteBoth !== null && noteBoth.includes(imagesRefusal("ltx25_uncensored")) && noteBoth.includes(capital(GUIDES_REFUSAL)) &&
-  !noteBoth.includes(". conditioning inputs"), show(noteBoth));
+// Z-669 (the Z-667 wording nit): a still and a clip together read as ONE clause, not one per input kind.
+check("a still and a clip together name one clause, the core's spelling with both inputs' lists",
+  noteBoth === "Runs on the Python worker, not the native core: conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route. The worker takes it, so nothing is stripped (Z-411).",
+  show(noteBoth));
+check("the joined note repeats 'are not defined by this route' once, not once per input kind",
+  noteBoth !== null && noteBoth.split("are not defined by this route").length === 2, show(noteBoth));
 check("the worker note leads with where the run goes, then the core's reason (Z-667)",
   noteStill !== null && noteStill.startsWith("Runs on the Python worker, not the native core: " + imagesRefusal("ltx25_uncensored")), show(noteStill));
 

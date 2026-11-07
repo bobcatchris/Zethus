@@ -252,14 +252,16 @@ export function workerRouteNote(
   carries: { still: boolean; guide: boolean }
 ): string | null {
   if (!routeIsCore(route) || family === null || family === undefined || family === "") return null;
-  const reasons: string[] = [];
-  if (carries.still && !H3_VALIDATOR_FAMILIES.has(family)) reasons.push(imagesRefusal(family));
-  if (carries.guide) reasons.push(GUIDES_REFUSAL);
-  if (reasons.length === 0) return null;
-  // The lead says where the run goes; the core's own sentence follows as its reason, verbatim after the colon. A second
-  // sentence starts with a capital, so a still and a clip together read as two sentences (Z-667 wording slice).
-  const sentences = reasons.map((r, i) => `${i === 0 ? r : r.charAt(0).toUpperCase() + r.slice(1)}.`);
-  return `Runs on the Python worker, not the native core: ${sentences.join(" ")} The worker takes it, so nothing is stripped (Z-411).`;
+  const stillRefused = carries.still && !H3_VALIDATOR_FAMILIES.has(family);
+  // One clause for a still and a clip together (Z-669, the Z-667 wording nit): the guide sentence adds "base image" to the
+  // still's list and always names LoRAs, so their union is the one sentence this run needs, in the core's spelling.
+  let reason: string | null = null;
+  if (stillRefused && carries.guide) reason = "conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route";
+  else if (stillRefused) reason = imagesRefusal(family);
+  else if (carries.guide) reason = GUIDES_REFUSAL;
+  if (reason === null) return null;
+  // The lead says where the run goes; the core's own sentence follows as its reason, verbatim after the colon.
+  return `Runs on the Python worker, not the native core: ${reason}. The worker takes it, so nothing is stripped (Z-411).`;
 }
 
 /**
