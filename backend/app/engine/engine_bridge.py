@@ -888,7 +888,8 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     # M458 Z-642 read-back: the first-block cache the job ran with, copied only when the family reports it
     for key in ("step_cache_applied", "step_cache_threshold", "step_cache_skipped_steps",
                 "continue_source", "continue_truncate", "continue_source_frames", "continue_prefix_frames",
-                "guide_frames_sent", "guide_frames_used", "guide_indices"):      # Z-665: the guide cut reaches the receipt
+                "guide_frames_sent", "guide_frames_used", "guide_indices",      # Z-665: the guide cut reaches the receipt
+                "loras_passed", "ic_lora_downscale_factor", "ic_lora_phase2_multiplier"):   # Z-665 A: what the LTX call was handed
         if key in gen:
             outcome[key] = gen[key]
     return outcome
@@ -1925,6 +1926,45 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
     return outcome
 
 
+# Z-665 pass-through (A). The LTX generate() was never told which adapters are active, so a Studio control
+# clip could not reach the reference-latent path: that path's factor comes from an IC-LoRA "-refN" name in
+# loras_selected, and the phase-2 IC-LoRA rule reads loras_slists. Stage 1 runs the strength the user set; an
+# IC-LoRA runs stage 2 at IC_LORA_PHASE2_MULTIPLIER (0 for the stacked arm of the Z-665 re-run, msg-522, so
+# stage 2 runs as it does with no adapter). Adapters that are not IC-LoRAs keep their load-time strength and
+# no slists, as before. The record names what the pipeline was handed.
+IC_LORA_PHASE2_MULTIPLIER = 0.0
+
+
+def ltx_adapter_steering(attached, phase2_multiplier: float = IC_LORA_PHASE2_MULTIPLIER):
+    """(loras_selected, loras_slists, record) the LTX generate() is handed for the attached adapters.
+
+    With no adapter the call is exactly what it was: (None, None, record). Torch-free, so the probe runs it on CPU.
+    """
+    if not attached:
+        return None, None, {"loras_passed": [], "ic_lora_phase2_multiplier": None}
+    from models.ltx2.lora_utils import is_ic_lora_filename     # worker side: the engine's own filename rule
+    paths = [str(entry["path"]) for entry in attached]
+    names = [str(entry["name"]) for entry in attached]
+    is_ic = [is_ic_lora_filename(path) for path in paths]
+    slists = None
+    phase2 = None
+    if any(is_ic):
+        phase1 = [float(entry["strength"]) for entry in attached]
+        phase2_values = [float(phase2_multiplier) if ic else value for ic, value in zip(is_ic, phase1)]
+        slists = {"phase1": phase1, "phase2": phase2_values, "phase3": list(phase2_values),
+                  "shared": [False] * len(attached)}
+        phase2 = float(phase2_multiplier)
+    return paths, slists, {"loras_passed": names, "ic_lora_phase2_multiplier": phase2}
+
+
+def _ltx_ic_factor(loras_selected) -> int:
+    """The downscale factor the pipeline will take: the engine's own rule, or 1 (the keyframe path) with no IC-LoRA."""
+    if not loras_selected:
+        return 1
+    from models.ltx2.ltx2 import _infer_ic_lora_downscale_factor     # worker side; the same function the pipeline calls
+    return _infer_ic_lora_downscale_factor(loras_selected) or 1
+
+
 def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample,
              stage: dict | None = None) -> dict:
     """Run one generation and report what the profile actually attached (Z-215, pinned
@@ -2191,11 +2231,16 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             guide_record = _guide_clip.guide_plan(len(guide_frames), _guide_clip.LTX_STRIDE) if guide_frames else {}
             cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
             cont_record = {**(cont_record or {}), **guide_record}                   # Z-665: the cut rides the job's record
+            # Z-665 pass-through: the adapters the profile attached, named to the pipeline; the record names the factor it takes
+            steer_paths, steer_slists, steer_record = ltx_adapter_steering(list(job.get("_attached_loras") or []))
+            steer_record = {**steer_record, "ic_lora_downscale_factor": _ltx_ic_factor(steer_paths)}
+            cont_record = {**cont_record, **steer_record}
             result = pipeline.generate(
                 input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end,
                 input_frames=control, video_prompt_type=guide_mode,
                 sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
                 height=height, width=width, fps=spec["fps"], seed=seed,
+                loras_selected=steer_paths, loras_slists=steer_slists,
                 sample_solver=defaults["solver"], guide_scale=guide_scale_val,
                 guide_phases=defaults["guide_phases"],
                 alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
