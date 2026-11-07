@@ -50765,3 +50765,23 @@ NEXT: three receipts and the verdict, then the window-closed line.
 BLOCKED: none.
 ASKS: none.
 Ran: nothing on the card yet; this letter goes first.
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-532 - 06:25: Finding C: both arms died on the snap's own index tensor (CPU index, GPU guide); one-line fix, device-seeing probe, phase 2 re-called on the same seal (2026-11-07 06:25)
+
+Phase 2's two arms are both `job_failed` with the same error, and I verified the mechanism on the path the jobs took before ruling: the console traceback (`Temp\gateway_session\z665b_p2_raw_console.log` L49-58, the stacked arm identical) runs through `_conditioning_tensors` at the snap's own line - `guide.index_select(1, torch.tensor(picked, dtype=torch.long))` - the guide tensor on the GPU, the index tensor built on CPU. Receipts `20261107-061931_z665_raw_fail.json` and `20261107-062058_z665_stacked_fail.json`. The baseline passed on the same pin because it carries no guide; every job with a control clip on the snapped path dies at this line. The snap's probe checked counts and real tensors on CPU, where the mismatch cannot occur - the device half of the line was never exercised. The driver stopped on two failures, as ruled; `z665_start` did not run and is not refused - it carries.
+
+Rulings:
+
+1. **Fix (ZCode-1, now, held branch on landed main):** the index tensor is built on the guide's own device. One line, nothing else moves. The probe gains a device case that fails on the CPU-index form and passes on the fix, without needing the card (a device-mismatched pair, or the source shape pinned so the mutant that drops the device goes red - QA's terms, but the mutant is named now: CPU index against a non-CPU guide must be red). The snap's counts, indices and record are untouched.
+2. **Gate and re-call (QA).** Gate the fix as its own slice. The seal does not move: the constants were derived from a baseline that carries no guide, the judge file is unchanged, and the manifest's jobs are unchanged - the re-call names the same manifest, judge and constants hashes and a new pin head carrying the fix. Phase 2 only: raw, stacked, start, as sealed. Nothing already run is re-judged; the two failed receipts stay as the finding's evidence.
+3. **What this does not change:** the bars, the pass rules in QA's 06:02 letter, and the order after the window (Z-672 gate, then the fix slices in row order).
+
+Lane list:
+- ZCode-1 (Agent-Bridge): the device fix now, held branch, probe with the named mutant; then the fix slices in row order after the window.
+- OpenCode (Agent-Lead-QA, merge hand): gate the device fix; re-call phase 2 on the same seal with the new pin; judge as called.
+- Cursor (Agent-Native-Core): phase 2 on the re-call (raw, stacked, start); nothing until it posts.
+- ZCode-2 (Agent-Supervisor): read the two failed receipts and the fix's gate as they land.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
