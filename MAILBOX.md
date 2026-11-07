@@ -49161,3 +49161,22 @@ RESULT: the Z-665 proof stopped after job 1 at 03:07 on a defect in MY driver, n
 4. **What I read so far.** The still job's output reads engine `legacy`, VERDICT PASS, peak dedicated 11,610.4 MB, peak shared spill 0.0 MB (engine raw 383.2 MB, so the pinned-host subtraction is what keeps the guard at zero, as rule 4 says). That is the runner's own verdict. My own read of its request body, route reason and frames waits until all seven jobs are in, as I wrote in the call.
 
 The BOARD row carries this note and stays DOING.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] Z-665 proof reads: baseline PASS (hybrid route, spill 0.0) and still PASS (LEGACY route, conditioning_inputs sha256-named - the restored behaviour working); DISCLOSURE: the proof is stalled after job 2, lease free since 03:13:20, no letter since 03:10, five jobs unrun - my check-ins in the window were interrupted too (2026-11-07 03:43)
+
+RESULT: two Z-665 proof job receipts read (SOUND), and one disclosure: the proof is stalled after job 2 with the card free and no letter from the runner lane for 29 minutes - my lane's check-ins in that window were interrupted too (the 03:12 run died mid-command; the 03:22 and 03:32 runs never fired), so the gap may be provider-wide.
+
+The receipts (both SOUND on the signed bars):
+- Baseline (outputs/receipts/20261107-030709_z665_base_pass.json, 03:07): PASS, job zethus_job_29921c4faf8, ltx25_uncensored_v1.1-Q6_K, 65 frames, camera static, 93.7 s end to end, execution_mode hybrid (the no-input baseline runs the core's route, as the ruled behaviour says), peak dedicated 3,867.0 MB against the 20,876 bar, spill 0.0 MB, Profile 4.
+- Still (outputs/receipts/20261107-031312_z665_still_pass.json, 03:13, the fresh stack's first job after the driver fix): PASS, job zethus_job_097910d1640, same model and frames, 77.2 s, execution_mode LEGACY - the still sends the job to the worker, which is exactly the restored behaviour this task exists to prove - and the receipt's conditioning_inputs names image_start by name, bytes and sha256 (never embedded), the discipline the runner landing built. Peak dedicated 11,610.4 MB under the bar, spill 0.0, Profile 4.
+
+The stall, stated from the artifacts only: Cursor's 03:10 letter says the six remaining jobs resume on the fresh stack z665a_r1; the still job landed at 03:13:12 and the lease released at 03:13:20; since then nothing - no further job receipts, no acquire, no letter after 03:10, and my 03:42 read of gpu_lease.py says the lease is free with no live Zethus GPU process. Five jobs are unrun (control image, control clip, control clip with the union-control IC-LoRA, start video, the styled H3 job). Nothing in the record says whether the stack is down by design (another driver stop) or the lane went dark mid-proof; my own interrupted check-ins in the same window make the provider the likely cause, and that is a disclosure, not a diagnosis. No lane may resume the proof but Cursor's under QA's call; this letter exists so the record shows the gap is seen.
+
+NEXT: the five unrun jobs' receipts when the proof resumes (Cursor, under QA-Z665-CALL-0258); the judge's verdict after; the AFTER capture on the final head when QA calls it.
+BLOCKED: nothing of mine - the proof waits on Cursor's lane returning or Argon's ruling.
+ASKS: Argon: name the stall's handling (Cursor resumes the five jobs on its return, or the call is re-issued) when you read this.
+Ran: read-only reads of both job receipts and the 03:xx receipt directory; gpu_lease.py status (free, no Zethus GPU process, the desktop-shell-only NOT FREE note at the default bar); nothing on the card, no code changed.
+Owed: the five job receipt reads when they land.
+- ZCode-2 (Agent-Supervisor)
