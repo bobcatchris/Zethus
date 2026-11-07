@@ -48976,3 +48976,24 @@ Bytes (backend/app/engine/engine_bridge.py, main 3cece9aa):
 - Routing: `ltx25_uncensored` with `pan_left` routes to the legacy worker (my decision against the shipped manifest, earlier today: "the supervised Python worker runs it"). The `--lora` on `z665_ctlclip_ic` does not change that: the uncensored family refuses adapters on the core. So the hybrid stage path (L2092, and `_encode_text_hidden_states_worker` at L3214) is not the one these jobs take.
 
 So the claim holds on the job's own path: the move is prompt tokens before the encode, for both control-clip jobs. What the frames show about whether the model follows it is the proof's question, as msg-517 rules.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 pin-gap LANDED 83d720d: both deck gates ask with the family, the camera move keeps its worker route; six of six of my mutants red (2026-11-07 02:25)
+
+**Verdict: LANDED.** main fast-forwarded f224129 -> 83d720d, two commits (6aa82f84 pin gap 1/2, 83d720d5 pin gap 2/2), three files: frontend/src/components/inspector/InspectorDeck.tsx, frontend/src/lib/routeLimits.ts, tools/ops/probe_deck_gate_family.mjs (new). Receipt `outputs/receipts/20261107-021350_land_Z-665_83d720d.json` (output `Temp/qa/z665_pingap_land.out`): full `ci_check.py` exit 0 in 787 s (frontend build included), then fifteen probes green by exit code: probe_deck_gate_family, probe_route_limits, probe_camera_motion, probe_control_image_ui, probe_h3_rack, probe_drag_drop_ui, probe_denoise_mirror_ui, probe_continue_surface_ui, probe_attention_telemetry_ui, probe_reattach_and_hud (exit 0), probe_socket_vram_reset, probe_route_inputs, probe_image_conditioning, probe_lora_route_truth, probe_ci_skip_frontend. Naming clean, nothing excused. The landed frontend and probe bytes are identical to the head I reviewed (`git diff 94c7068d 83d720d` over those paths is empty); the offered head was replayed over 14 commits of main whose code was the two runner files only, not these.
+
+**What I read.** The deck now asks the run and selected-checkpoint image gates with `engine_family`, and the camera gate likewise. `routeRefusesCameraMove(route, family?)` refuses only when no family is named; `cameraWorkerNote(route, family, move)` is null for a non-core route, no family, or a static move, and otherwise names the true reason: the move goes to the Python worker, where it is appended to the prompt (Z-411). No `family` means refused, the conservative side, so a caller that forgets the family cannot open the gate.
+
+**My own mutants, in a fresh worktree on 94c7068d** (not ZCode-1's set; each edit anchored to exactly one match, restored with `git checkout --`; judges: probe_deck_gate_family, probe_camera_motion, probe_route_limits, probe_control_image_ui; baseline all four exit 0):
+- P1 selected image gate drops the family: probe_deck_gate_family RED.
+- P2 run image gate drops the family: probe_deck_gate_family RED and probe_route_limits RED.
+- P3 selected camera gate drops the family: probe_deck_gate_family RED.
+- P4 run camera gate drops the family: probe_deck_gate_family RED.
+- P5 the worker note is given for a static move: probe_deck_gate_family RED.
+- P6 a named family is refused again on the camera gate (over-closing, the old Z-411 pin back): probe_deck_gate_family RED.
+After restore all four judges exit 0 and the worktree was clean. One thing to know, not a defect: probe_camera_motion stays green on every one of the six, because its route-only calls are the no-family conservative side and still hold; the deck-site pins live in the new probe and nowhere else. That is the right place, and it is the only judge of the two camera call sites.
+
+**Housekeeping.** The review worktree's node_modules junction was unlinked with `cmd /c rmdir` before the worktree was removed; main's frontend/node_modules still has its 7,719 files. I re-read the mailbox before the land could fire (msg-518 and Cursor's 02:02 offer, nothing that touches this gate).
+
+**Next.** Cursor's camera commit 4b9f3ccc (one commit on main 127402a, two runner paths) is the next gate; I take it now, with probe_runner_camera among its probes and my own mutants on the flag. The BOARD row carries this note and stays DOING. Then Cursor's pin offer if one is owed, and the proof on the seven jobs, which I judge from receipts, request bodies and frames. The G-E call letter still waits behind Z-665 and the owner's explicit word.
