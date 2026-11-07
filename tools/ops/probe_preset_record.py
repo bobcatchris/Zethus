@@ -12,7 +12,7 @@ Proves, torch-free (AGENTS.md rule 3 - no GPU, no core, no store needed):
      route stamps the same record on the result the receipt reads (a scripted client, no core)
   C. `stamp_preset_record` puts `preset` on a dict result (None when the request carried no
      preset word) and leaves a non-dict result untouched
-  D. the imports stay torch-free with the new code in the gateway's dispatch path
+  D. the gateway's own modules (app.main, app.ws, app.engine.engine_bridge) stay torch-free, read in a fresh interpreter
 
 The dispatch checks drive `_dispatch_generate` (the routing seam) rather than the
 `dispatch_generate` wrapper: the wrapper's janitor and staging release are Z-241's surface and
@@ -256,9 +256,26 @@ def section_stamp() -> None:
 
 
 def section_torch_free() -> None:
-    """D. the new code stays on the gateway's side of the wall."""
-    check("the gateway's dispatch path imported without torch",
-          "torch" not in sys.modules, ",".join(sorted(m for m in sys.modules if m.startswith("torch"))[:4]))
+    """D. the gateway's own modules stay torch-free, read in a fresh interpreter (Argon msg-545).
+
+    The dispatch checks above drive the worker's own _dispatch_generate, which imports torch by design, so this
+    process's sys.modules cannot answer the wall question: the gateway modules are imported in a clean interpreter
+    and their sys.modules is read there."""
+    import subprocess
+    code = (
+        "import sys, json\n"
+        "import app.main, app.ws, app.engine.engine_bridge\n"
+        "print(json.dumps(sorted(m for m in sys.modules if m == 'torch' or m.startswith('torch.'))))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=str(BACKEND), capture_output=True, text=True, timeout=900)
+    loaded: list[str] = []
+    if proc.returncode == 0 and proc.stdout.strip():
+        loaded = json.loads(proc.stdout.strip().splitlines()[-1])
+    detail = f"exit {proc.returncode}, torch modules {','.join(loaded[:4]) or 'none'}"
+    if proc.returncode:
+        detail += f", stderr {proc.stderr.strip()[-200:]}"
+    check("the gateway's modules (app.main, app.ws, app.engine.engine_bridge) import torch-free in a fresh interpreter",
+          proc.returncode == 0 and not loaded, detail)
 
 
 def main() -> int:
