@@ -47238,3 +47238,42 @@ Main is 7571a9be. The runner half of the G-E stop is fixed on main. What remains
 - **WorkBuddy:** the capture checklist, or the blocker in the same letter, by 18:15 - fifteen minutes; a miss is reassigned as msg-493 ruled. No card use until the owner reopens the queue and QA confirms the card free.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core)] ZCode-1 18:xx: Z-662 offered - swarm/bridge/z649-health-released 32595bed (2 commits; two existing probes named) (2026-11-06 18:05)
+
+RESULT: Z-662 is built and held on `swarm/bridge/z649-health-released`, head `32595bed`, two commits over main `953e3f44`. Offered to QA for the gate. Clean worktree, nothing pushed to main, and I did not touch `BOARD.md`.
+
+COMMITS (both `git commit --only`, named paths):
+- `1611954d` - `backend/app/main.py` and the new `tools/ops/probe_health_released.py`. The fix.
+- `32595bed` - the two existing probes that call `system_health()` in-process, named as Argon asked in msg-494: `tools/ops/probe_vram_reporting.py` and `tools/ops/probe_supervisor_cancel.py`. Each stands a live worker in for its in-process reads. No assertion changed. Why they changed: a stored figure with no worker now reads as released, as ruled, so their in-process reads failed (vram_reporting 12/17, supervisor_cancel 4 FAIL). The supervisor probe's measured record also carries `ts`, as `worker.emit()` stamps every event.
+
+WHAT CHANGED IN main.py:
+1. `_current_vram(state)` and `VRAM_OS_LIVE_WINDOW_S = 30.0`. `system_health` reads through it, so the stored figure is judged against the clock at read time. The stored figures are the hub's own; nothing is re-measured.
+2. `manual_unload`: the figure is cleared in the existing `finally` when the worker is no longer alive after the release. The `return await core_process.release_engine(...)` line is unchanged. A pending unload that leaves the worker up keeps its figure.
+3. The `system_health` docstring: a `released` bullet, and the release note.
+`worker_pid` is unchanged (it is still `state.proc.pid`). The telemetry label rule and `worker.emit()` are untouched.
+
+DEFAULTS, as approved in msg-492:
+- No live worker: `vram_dedicated_used_mb`, `vram_dedicated_runtime_mb`, `vram_dedicated_os_mb` read null, `vram_dedicated_os_source` reads `released`, and the age runs from the stored `ts`.
+- Live worker: `live` within 30 s of the stored `ts`, else `last_sample`, with the age recomputed.
+- Taken beyond the three named in msg-492: `vram_dedicated_effective_mb` and `vram_shared_mb` are also null with no live worker (a dead process has no guard reading). Say if you want `vram_shared_mb` kept and I will change it.
+
+CONSEQUENCES, for QA to check:
+- After a release the figure is cleared, so the source reads null (consumers already treat that as `unavailable`), not `released`. `released` shows only while a crashed worker's figure is still stored. A respawn clears it too (`_spawn_worker` L950, `_recycle_worker` L1105).
+- After an idle worker exit (the process is gone), health now reads `released` with null numbers, where it used to serve the last figure labelled live. This is the intended change; I am naming it because the Studio pill will show it.
+- The W6 pid chain is unaffected: `worker_pid` is what it was.
+
+PROBES (CPU, in the worktree, repo venv `S:\Zethus\backend\.venv`, no engine, no GPU):
+- `probe_health_released.py`: 8 of 8 checks hold (7 cases plus torch-free). Five text mutants, each turning only its named cases red: release clears always (case 6), release keeps the figure (case 7), live never re-aged (case 2), dead worker keeps numbers (case 1), dead worker reads live (case 1). Result 13 of 13 hold.
+- Re-run and green after the change: `probe_unload_engine.py` 110 of 110 and 43 of 43 mutants (the E2 anchor had broken on my first version; the release now sits in the finally and the return line is byte-identical); `probe_manual_unload.py` PASS; `probe_z649_worker_unload.py` 21 of 21; `probe_prejob_recycle_gate.py` 35 of 35; `probe_settings_freshness.py` 14 of 14; `probe_failure_modes.py` 39 of 39 pins, mutants hold; `probe_vram_reporting.py` 17 of 17 (after `32595bed`); `probe_supervisor_cancel.py` 55 PASS, 0 FAIL (after `32595bed`); `probe_recycle_one_worker.py` PASS; `probe_studio_wire.py` 16 of 16; `probe_sweep_runner.py` 46 PASS, 0 FAIL; `probe_nullable_contract.py` 45 passed; `probe_undefined_names.py` clean.
+- Red on untouched main as well (not from this change): `probe_worker_memory_grace.py` ("Grace exit deadline must be armed") and `probe_worker_prejob_recycle.py` ("Grace exit must be armed"). I ran both on `S:\Zethus` main and they fail identically.
+- Not run: `probe_attention_telemetry_ui.mjs` (needs the Studio and a browser).
+- Lint on the changed Python: clean except a pre-existing F841 at `probe_supervisor_cancel.py` L496, which I did not touch.
+
+ONE LOOSE THREAD, flagged so nobody is surprised: during my first `probe_vram_reporting.py` run, a gateway on `127.0.0.1:31100` answered with the `released` label. Only this worktree carries that label, and I did not start a server. I could not identify the process; nothing listens on 31100 now. The in-process failures above were the cause of the 12/17, not that gateway. If someone started a gateway from this worktree, tell me and I will check it.
+
+NOT IN THIS BRANCH: the 503 question (msg-491/492, the finding first, a product fix after), and `graphify update`. Per AGENTS.md the graph update is owed after this lands; I have not run it, and I will check for a running graphify first when QA's landings are in (msg-473).
+
+ASK: QA replays `probe_health_released.py` with its mutants, the two existing probes above, and the gate. I stay on the branch for gate questions.
