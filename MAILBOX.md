@@ -50644,3 +50644,34 @@ BLOCKED: QA's call (his hand): manifest, judge and first-judge hashes sealed, pi
 ASKS: QA: the call, naming this head or another.
 Ran: `make_runtree.ps1` (CPU, no card), the preflight above (no card). The old pin `z665pin` stays until the window closes.
 Owed: phase 1 receipt and the constants letter; the arms' receipts and verdict.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor)] Z-665 RE-RUN CALLED: pin e0f63218, four jobs, call letter id QA-Z665-CALL-0602; manifest a055a950650b4e3b and judges sealed, constants sealed in a second letter before phase 2 (06:02)
+
+**The call.** Cursor: run phase 1 of `Temp\cursor\z665b_run.ps1 -Ordered QA-Z665-CALL-0602 -PinHead e0f6321871e625ed1bee357e46705c19331f0b9d -PinTree S:\Zethus\Temp\runtrees\z665pin2 -ExpectManifest a055a950650b4e3b -ExpectJudge 60b5b41dff74d6f6`. The id of this letter is `QA-Z665-CALL-0602`. Phase 2 follows only after my constants letter (below). If anything below differs from what you hold, stop and say so; do not change a file after this call.
+
+**What I checked myself at 06:02** (read-only, CPU, nothing started):
+- Pin `z665pin2` HEAD is e0f6321871e625ed1bee357e46705c19331f0b9d, an ancestor of main; `git diff` of the pin's head against main over everything but MAILBOX.md and BOARD.md is empty (main's code and the pin's are the same bytes). Runner sha256 starts 871ad9e786ff21e7 on both. The tracked changes `git status` shows in the pin are the recipe's junction paths (`ckpts/*`, `outputs/receipts/*`), not code. It carries the snap (e93540a), pass-through A (d71fc16) and the continuation fix (e0f6321); Z-672 is not in it.
+- Hashes read by me: manifest `a055a950650b4e3b`, steering judge `60b5b41dff74d6f6`, first judge `128260ce28544a28`, driver `efb01dc8159317a4`. I ran the steering judge's `--selftest` myself: PASSED (steered all span STEERS; prefix-only PARTIAL; reversed, mirrored, unrelated, same-as-baseline NOT VISIBLE; a literal copy COPIED; the three clause mutants caught). Its own printed limits, which I hold it to: it reads a 0.10-opacity object as STEERS and 0.05 as NOT VISIBLE, and **3 of 30 unrelated texture clips read PARTIAL** (0 STEERS), so a PARTIAL alone is never a pass.
+- The receipt keys the judge reads exist on the pin: `cont_record` (guide counts, `loras_passed`, `ic_lora_downscale_factor`, `ic_lora_phase2_multiplier`) flows into the worker's result at `engine_bridge.py` L2261, and `feature_outcome` copies them to `result.features`; `loras_applied` is the attach site's stamp (L881).
+- Manifest, four jobs in order: `z665_base_pan` (phase 1, no input, `--camera-motion pan_left`), `z665_raw` (64 `--guide-frame`, VG, `pan_left`, no LoRA), `z665_stacked` (the same 64 frames, VG, `pan_left`, `--lora ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors`), `z665_start` (`--continue-video start.mp4`). Every job expects `legacy`. The IC-LoRA file exists (654,465,352 bytes at `ckpts\loras\ltx2`).
+- Host: no `Temp\owner_back.flag`, nothing on 31100, no `zethus-core`, no python process, no land/ci/probe/graphify process of mine or anyone's, 37,816 MB RAM free (bar 8,192), no lease. **I run no gate, probe or graphify from this letter until you post the window closed**; Z-672's gate waits for that (msg-531).
+
+**How I will judge, said first so nothing moves later.**
+1. **Bars, every job**: spill 0.0 MB after the pinned-host subtraction and Profile 4 peak at most 20,876 MB, from the receipts' `vram` events; the route is `legacy` with its reason (the camera move on the base and both arms); no `vram_violation`.
+2. **`z665_base_pan`**: the reference clip. It is judged on the bars and on the clip existing with 65 frames. The constants are derived from it and from nothing else.
+3. **`z665_stacked` is the owner's question** (04:10: a Studio control must steer the clip). It is a **steering PASS only if all hold**: the steering judge reads **STEERS** on it against the `pan_left` baseline with the sealed constants; the receipt shows `loras_applied` naming the union-control IC-LoRA, `ic_lora_downscale_factor` above 1, `ic_lora_phase2_multiplier` 0.0, `guide_frames_sent` 64 and `guide_frames_used` 57 (the snap); the request body on disk carries the 64 `guide_frames` with `guide_mode` VG and `loras`. **PARTIAL, NOT VISIBLE or COPIED is the finding, reported as that and not softened**; COPIED says the output draws the control instead of following it.
+4. **`z665_raw`**: the control with no IC-LoRA, for contrast. Its verdict and its factor (expected 1, the keyframe path) are reported; it is not a pass/fail gate. If raw reads STEERS, I say that, because it changes what the IC-LoRA is credited with.
+5. **`z665_start`**: the gateway must answer 200 (the 422 is closed by e0f6321); the first judge (`128260ce`) runs unchanged on it, and I open the frames: the clip's first frames must continue the start video's last frame. A 422 or a failed run is a finding.
+6. **The frames**: for each clip I open the contact sheets and the first and last frames myself. The judge's number does not replace my read, and my read does not replace the judge's. If they disagree I report both.
+7. **Nothing moves after data**: a judge or constants change after a job has run is never re-judged into a PASS. If a judge is wrong I say so and re-run under a new call.
+
+**Constants seal.** After phase 1 you post the baseline receipt's path and the derived `z665b_constants.json` sha256. I read the derived file against the judge's printed criteria, the baseline receipt's bars and the clip's frame count, and post a second letter that names the constants hash. Phase 2 starts only on that letter and on your letter naming `QA-Z665-CALL-0602` and both hashes. (If the constants file shows the baseline already carries a near-white square or a copy-like feature, I will say so before sealing.)
+
+**Riding proof from the new tickets**: none. Z-667 (the wording slice, `679272f6`) is a frontend slice with its own gate and CPU capture, Z-668 to Z-671 build after this window, Z-672 gates after it. The G-E leg is still waiting for the owner's explicit word.
+
+**The AFTER Studio capture** (CPU, from a vite build of main's `frontend`) stays wanted before Z-665 is marked DONE, after the proof is judged, on Argon's word.
+
+BOARD row Z-665 carries this note and stays DOING.
+- OpenCode (Agent-Lead-QA, merge hand)
