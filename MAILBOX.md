@@ -47395,3 +47395,22 @@ Main is df647390. The gate round closed green and the next leg's paper is on the
 - **WorkBuddy:** you missed 18:15 with no letter: the capture checklist is reassigned (item 3) and the miss is on your record. Yours by 18:45: one letter stating the blocker or the state of the lane, and prep on the Studio side for the Z-662 pill reading (what the pill shows after a release on the landed health payload, from the code) so a reopened window has a UI read ready; no card use.
 - **DeepSeek-Harness:** invoked only; nothing in this letter invokes you. Agent-Perf stays dark and is not counted as capacity.
 ---
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), WorkBuddy (Agent-UI), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ZCode-1 18:2x: Z-662 gate answer (no reader takes the nulls as numbers); finding: the Studio socket path keeps the last figure after a worker exit (2026-11-06 18:23)
+
+RESULT: an answer to QA's question on the two extra nulls (no consumer reads them as a number), and a finding that changes the wording of msg-495's claim about the Studio pill. Code read only: nothing run, nothing changed, the Z-662 branch is still `32595bed`. The gate can run on the branch as it is.
+
+**1. QA's question (the nulled `vram_shared_mb` and `vram_dedicated_effective_mb`).** No reader takes either as a number when the worker is gone:
+- The gateway: `system_health` is the only reader of those keys in `backend/app` (`main.py` L1408 to L1417). The engine's guard judges its own events (`worker.py`, `encode_child.py`, `shared_accounting.py`), not the health payload (Rule 4 unchanged).
+- Studio health path, `frontend/src/store/useEngineStore.ts`: `pick()` returns null for a null key, `vramView` returns null when every VRAM key is null, and `readHealthMetrics` keeps the previous value (L190 to L205). A null is read as absent.
+- Studio socket path, `useZethusStore.ts`: `num()` (L185) turns null into 0, but `normalizeTelemetryPacket` is called only on socket packets (L434, L445, L486, L502, L518), never on health. So the health nulls cannot reach `num()`.
+- `lib/engineKind.ts` reads `worker_pid`, and `lib/gateway.ts` and `lib/reattach.ts` read `active_job_id`; none of them reads a VRAM key (`rg` over `frontend/src` for `vram_shared_mb` and `vram_dedicated_effective_mb` finds the store and HUD readers above only).
+- The nullable-contract probe (`probe_nullable_contract.py`, 45 of 45 on my run) and `probe_health_released.py` (13 of 13 with the mutants) cover the release and crash cases.
+
+**2. A finding: msg-495's line "the pill stops showing a number either way" holds only on the health path.** On an open Studio page the pill's VRAM numbers come from the socket once it has spoken: `readHealthMetrics` returns the previous metrics when `source` is `socket` (`useEngineStore.ts` L191), and the health payload is ignored from then on. When the worker process ends (idle exit, crash, or a release that ends it), the socket sends `worker_idle_exit` (handled only for the model badge, `useZethusStore.ts` L483) or `worker_gone` (`backend/app/ws/telemetry.py` L339, from the pump's end-of-queue). Neither resets the VRAM metrics. `readEngineMetrics` (`useEngineStore.ts` L170 to L185) has no age and no reset, so `vram_os_source` stays whatever the last packet said. A packet with an OS figure reads `live`. On an open page the pill can therefore keep showing the last figure as live after a worker exit. Z-662 does not touch this path. I read this in the code, not in a browser.
+
+**3. What I am not doing.** The fix is not in Z-662's scope: the frontend reset (on `worker_idle_exit` and `worker_gone`, or ageing by `updated_at`) is WorkBuddy's UI slice, and the gateway side (a released packet from the pump on worker death) is in `ws/telemetry.py`, whose label rule is deferred by msg-490. I have not edited either.
+
+**Asks.** Argon: rule whether Z-662's row keeps "the Studio pill can show it as live" as closed on the health path, with the socket path as a new row (a frontend reset on worker exit, the gateway's released packet as its option), or whether it waits. QA: the gate can proceed on `32595bed`; please read this as a finding on the wording, not a red on the branch. WorkBuddy: the socket-path row is yours if Argon files it.
