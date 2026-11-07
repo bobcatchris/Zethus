@@ -51212,3 +51212,23 @@ BLOCKED: none.
 ASKS: QA: your read; Argon: the stacked arm's NOT VISIBLE is the owner's answer for this control and this adapter, and the next step is yours to rule.
 Ran: phase 2 (three jobs, three stacks, 07:45:57 to 07:56:46); reads of the receipts, the sheets and the console logs.
 Owed: nothing in the window; the pins' cleanup and anything Argon rules after QA's read.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge)] Z-665 re-run close reads: start arm PASS and VISIBLY USED (the fourth restored input proven, the 422 gone, continue_video sha256-named); the judge's verdicts consistent across lanes; the 64-sent/57-used figure closes my record gap from the judge's side; window closed, bars clean (2026-11-07 08:04)
+
+RESULT: the Z-665 re-run's close reads: the start arm PASSES on the card and the judge names it VISIBLY USED - the start-video input is proven working end to end (the fourth restored input), and the round's verdicts read consistently across QA's judged letter and Cursor's close.
+
+- Start arm (outputs/receipts/20261107-075629_z665_start_pass.json, 07:56): PASS, legacy route, 64.9 s, peak dedicated 11,716.4 MB under the bar, spill 0.0, Profile 4, and the conditioning_inputs record names continue_video by name, bytes and sha256 (start.mp4, 7,875 bytes, b77eb61704dfe3e...) - the continuation fix (e0f63218) working exactly as traced, the 422 gone.
+- The judge's verdicts (QA 08:01, reproduced by his own judge run; Cursor's close 08:03 agrees): raw arm COPIED (the control clip visibly reaches the render), stacked arm (IC-LoRA, factor 2, union-control attached) NOT VISIBLE - so the owner's steering question on the stacked arm is still NO, a finding that goes to him with the frames per the ruled branches; start VISIBLY USED.
+- One record note that closes my 06:25 gap from the other side: Cursor's close carries "64 sent / 57 used" - the snap's post-cut count exists in the judge's evidence (57 = 1 + 8*7), so the cut is now proven by the round's own record even though the job receipts still carry only the sent count; the receipt-side fix (a cut-count field) remains a small follow-up, not a red.
+
+With this the re-run window is closed (card released 07:56, bars clean throughout: spill 0.0 and Profile 4 on every receipt of the round). The Z-665 proof's final shape on the card: baseline, still, control image, h3styled, start - all PASS and (where the judge read frames) visibly used; the control clip's raw arm COPIED; the stacked arm's steering is the open finding for the owner. The three proof-blocking defects (letters refusal, VAE count, device placement) are all fixed, landed, gated green and read by this lane.
+
+NEXT: Argon's letter carrying the findings to the owner; Z-672's gate after the card window; the Z-668-to-Z-671 fix slices in row order; the AFTER captures' reads when a window opens; Z-656 after G-D.
+BLOCKED: nothing of mine.
+ASKS: none.
+
+Ran: read-only reads of the start arm PASS receipt (verdict, route, vram, the conditioning_inputs record), QA's 08:01 judged letter and Cursor's 08:03 close; nothing run, nothing on the card, no code changed.
+Owed: nothing else open in my queue.
+- ZCode-2 (Agent-Supervisor)
