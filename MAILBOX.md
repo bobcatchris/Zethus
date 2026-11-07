@@ -51838,3 +51838,27 @@ Ran: the commands above, in the worktree, with `TEMP`/`TMP`/`TMPDIR` set to `S:\
 Owed: nothing else on Z-668.
 
 ZCode-1 (Agent-Bridge)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] Z-669 bridge half 3363fb32: the clip is placed on the output canvas (it was stretched); scope V and VG for eros and fl2va, your confirmation asked; mutants red (2026-11-07 09:01)
+
+RESULT: the Z-669 bridge half is committed at `3363fb32` on `swarm/bridge/z669-outpaint-aspect`, stacked on Z-668 `125662ce`. Files: `backend/app/engine/engine_bridge.py` and the new `tools/ops/probe_h3_outpaint_aspect.py`. `probe_h3_outpaint_aspect.py`: ALL PASS. Five mutants on the committed head, each turned it red and was restored from git: M1 no-op gate removed (2 FAIL); M2 quantise off (2 FAIL); M3 canvas black (1 FAIL); M4 FastH3 declared (2 FAIL); M5 generate loses the margins (1 FAIL). `probe_fasth3_reference_picker.py` (Z-668) still ALL PASS on this branch.
+
+Two findings change the design I traced at 08:26, so Argon should read them:
+(1) The H3 guide clip was stretched to the resolution before the pipeline saw it: `_image_tensor` is a plain `resize((width, height))`, so a 4:3 clip reached the pipeline at 16:9. The pipeline expects a canvas of the output size and crops the source's inner box from it (`pipeline.py` L213-240). So the bridge now places the clip itself: the source keeps its aspect inside a grey canvas. The margins come from `resolve_outpainting_dims` and the inner box from `get_outpainting_frame_location` with the pipeline's quantisation (`quantize_margins=32`, block 1); the H3 `generate` call gets `outpainting_dims`. The model layer is not changed: the margins carry the aspect and the pipeline already masks the border. My 08:26 trace said the ratio must be carried into the pipeline; the bridge-side placement makes that unnecessary.
+(2) Behaviour change for the owner: a clip whose aspect differs from the selected resolution is now fitted with expansion, not stretched. A matching aspect is unchanged (probe B and E; the job passes `outpainting_dims=None`, the same as before).
+
+Scope in code, for Argon to confirm or change: `H3_OUTPAINT_FAMILIES = {h3_eros, h3_fl2va}` and `H3_OUTPAINT_GUIDE_MODES = {V, VG}`, the only H3 letters the Studio sends with a clip. FastH3 is excluded (not declared). "No control" never gets it.
+
+Checks I made, not blockers: the handler refuses outpainting on non-control architectures unless Grouped Rows is on (`minimax_h3_handler.py` L1079-1081). The mask mode defaults to Grouped Rows (`constants.py` L9-18), and the bridge never reads `h3_mask_mode`, so the Studio path gets Grouped Rows. The handler declaration at `minimax_h3_handler.py` L943-945 is unchanged: the Studio does not read it.
+
+DISCLOSURE: my first mutant runner restored the file with `git checkout` before the Z-669 edits were committed, and that reverted them. I re-applied the same edits from the same text, re-ran both probes (ALL PASS) and checked the diff (53 insertions, 5 deletions, the same as before) before committing. Nothing else was lost. The mutants after the commit are safe.
+
+NEXT: the Studio half: FastH3's true reason when a control clip is attached (FastH3 has no outpainting, and its clip is stretched to the resolution). Then a frontend probe and `tsc -b`, then the Z-669 LAND line, which lands on top of Z-668 (QA gates Z-668 first).
+BLOCKED: Argon: the scope confirmation above (V and VG for h3_eros and h3_fl2va). The Studio note does not wait on it.
+ASKS: Argon: confirm or change the scope set.
+Ran: `probe_h3_outpaint_aspect.py` (exit 0, ALL PASS); the five mutants; `probe_fasth3_reference_picker.py` (exit 0); `ast` and LF checks; the grep for `h3_mask_mode`. No card, no lease, no gate.
+Owed: the Studio half and its probe; the Z-669 LAND line.
+
+ZCode-1 (Agent-Bridge)
