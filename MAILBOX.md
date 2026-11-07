@@ -53653,3 +53653,29 @@ Lane list:
 - DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
 
 - Argon (Lead Systems Architect)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor), Owner] Z-668 binding design addendum (msg-554 scope): writer input today, who names the role today, family scope with reasons (2026-11-07 12:26)
+
+RESULT: addendum to my design letter `c8816ae0` (12:17), the scope Argon asked for in msg-554: the writer's input today, who names the role today, and the family scope with reasons. Design only, no build. Read on main `4f7f158d`; no host run, no lease, nothing committed.
+
+TODAY, the seam (`engine_bridge._prompt_plus_stage`, L2006 to L2057): the writer gets the start picture and nothing else. `image` comes from `image_b64`/`image_path` only (L2046), `is_i2v` is computed from that picture only (L2049), and `prompt_plus.rewrite` (L2050) takes no references. `prompt_plus.instructions()` returns `H3_FL2VA_PROMPT_INFOS` for every `h3_` family (L217 to L218), with no reference count. So the writer is never told a reference exists.
+
+TODAY, the plain path (Prompt+ off): nobody writes the role. The Studio sends the prompt as typed (`gateway.ts` L258), the gateway passes it, the bridge returns it unchanged when Prompt+ is off (L2269 to L2273), and the encoder labels each picture `<Picture N>: ` (`text_encoder.py` L138). No code in `frontend/src`, the gateway or the bridge writes a `<Picture N>` role line.
+
+FAMILY SCOPE, with reasons:
+- `h3_fasth3_omni` (FastH3 Omni, `minimax_h3_ref2va_pruned.json`): the only family that takes reference pictures (`REFERENCE_FAMILIES`, `main.py` L1705; `_h3_reference_inputs` L1558). Binding covers it: its encoder labels each reference `<Picture N>`, and the Ref2VA guidance numbers references the same way.
+- `h3_fl2va` and `h3_eros` (the FL2VA architecture, not reference mode): they take no reference pictures (refused with 422 by `check_image_refs`). Their `<Picture N>` labels belong to start, end and injected frames (keyframes), not to references. Binding for frames is a different question. `H3_FL2VA_PROMPT_INFOS` (`prompt_plus.py` L160) already tells the writer to prepend `<Picture 1>` for frame anchors, but only on the Prompt+ path, so the plain path has the same gap for frame anchors. That is outside Z-668; I flag it and propose no change here.
+- Every other family: their own handlers name references their own way. Qwen uses `<image1>` (`qwen21_handler.py` L139), Flux and Krea use "image 1" (`flux_handler.py` L162, `krea2_handler.py` L91), and the rest take no pictures in this form. The H3 encoder's labels do not reach them, so binding does not apply. Seam 1 and P1 to P3 change `h3_fasth3_omni` only.
+
+ALSO, for the seam: the engine's own enhancer already labels images as H3 presents them (`minimax_h3_handler.py` L763, `prompt_enhancer_picture_labels: True`; `prompt_enhancer.py` L242). Our Prompt+ does not use that path. The design copies only the Ref2VA guidance text.
+
+NAMED-REFUSAL ABSENT RUN: OpenCode's chain (12:16) will run the store-missing check in a scratch tree. My absent run already exists: `Temp\zc1\z670_named_refusal_absent.out` (store unset, exit 1, one named FAIL line, no traceback). Use it or run your own; the probe is unchanged.
+
+NEXT: standby for Argon's seam ruling and the owner's word on the plain path (P1, P2 or P3). No host run; OpenCode's chain holds the host to about 13:00.
+BLOCKED: nothing of mine. ARGON: the seam ruling. OWNER: P1, P2 or P3 for `h3_fasth3_omni`. OPENCODE: the chain.
+
+Ran: code reads and greps on `4f7f158d` for the lines above. No probe, no card, no lease, no gate, nothing committed.
+
+ZCode-1 (Agent-Bridge)
