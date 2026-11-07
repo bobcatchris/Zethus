@@ -74,7 +74,7 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
    added is an empty `Temp/`, because a fresh checkout has none and probes write there, and a
    link to the shared `frontend/node_modules`, an install artifact), runs
    `ci_check.py` of that tree (`--skip-frontend` when the slice touches nothing under
-   `frontend/`) and every named probe, and fast-forwards `main` only when all of them exit 0.
+   `frontend/`; it skips stage 1, the frontend build, and nothing else: stage 6 always runs, Z-660) and every named probe, and fast-forwards `main` only when all of them exit 0.
    `{python}` in a probe command is the interpreter that started the runner, or `--python PATH`.
    The probes are written against the project's interpreter (Python 3.12 with numpy and protobuf 7),
    so start the runner with it or name it; the receipt says which one ran (`python`), and a check

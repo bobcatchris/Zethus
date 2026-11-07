@@ -37,7 +37,8 @@ What it does, in order, and why each step exists:
    probes and the UI probes need it whatever the slice touches), and removed again by unlinking, never by recursing into
    it; `--no-link-node-modules` restores the old rule that only a slice touching `frontend/` gets it (Z-233).
 5. CI (`tools/ops/ci_check.py` of that tree; `--skip-frontend` only when the slice touches nothing under `frontend/`
-   and that tree's `ci_check.py` knows the flag) and every `--probe` command run with that worktree as the working
+   and that tree's `ci_check.py` knows the flag; the flag skips stage 1, the build, and nothing else: stage 6 always runs, Z-660)
+   and every `--probe` command run with that worktree as the working
    directory. Commands run without a shell, so `{python}` expands to the interpreter and a timeout kills the whole
    process tree. The interpreter is `--python PATH` when given, else the one that started the runner, and the receipt
    names it (`python`: path, version, numpy/protobuf/fastapi, and where it came from): the probes are written against

@@ -1055,12 +1055,15 @@ def main():
     skip_frontend = "--skip-frontend" in args
     if [a for a in args if a != "--skip-frontend"]:
         print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
-              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all fifteen stages)")
+              "under frontend/ - tools/ops/land.py passes it; it skips stage 1 only (the build and typecheck), stage 6 "
+              "(the node probes) always runs because it reads backend sources too (Z-660); main's own gate and every "
+              "other run use all fifteen stages)")
         sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     if skip_frontend:
         print("\n--- [1/15] Frontend Build & Typecheck ---")
-        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other thirteen stages run)")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other fourteen stages run, "
+            "stage 6 among them: Z-660)")
         f_ok = True
     else:
         f_ok = check_frontend()
@@ -1068,12 +1071,10 @@ def main():
     p_ok = check_brand_purity()
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
-    if skip_frontend:
-        print("\n--- [6/15] Frontend Behaviour Probes (node, Z-300) ---")
-        log("SKIPPED by --skip-frontend: the node probes exercise frontend/ sources (they run with the full gate)")
-        n_ok = True
-    else:
-        n_ok = check_node_probes()
+    # Z-660: stage 6 runs under --skip-frontend too. The node probes read backend sources as well as frontend/ (for example
+    # probe_attention_telemetry_ui.mjs pins the catalogue literal in backend/app/engine/engine_bridge.py), so a backend-only slice
+    # can turn one red; skipping the stage with the build hid exactly that on the Z-642 landings.
+    n_ok = check_node_probes()
     u_ok = check_undefined_names()
     r_ok = check_runner_live_drive()
     ps_ok = check_powershell_automatic_vars()
@@ -1085,7 +1086,7 @@ def main():
     gw_ok = check_gateway_pins()
     print("\n==========================================")
     if f_ok and b_ok and p_ok and m_ok and d_ok and n_ok and u_ok and r_ok and ps_ok and ti_ok and lp_ok and cq_ok and hp_ok and nv_ok and gw_ok:
-        print("[VERDICT: GREEN] All local CI checks passed." + (" (stages 1 and 6 skipped by --skip-frontend)" if skip_frontend else ""))
+        print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
         print("[VERDICT: RED] CI checks failed. Resolve issues before landing.")
