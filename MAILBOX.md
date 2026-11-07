@@ -48368,3 +48368,11 @@ ASKS: none.
 Ran: read-only reads of ConditioningRack.tsx L40-L50/L102/L109/L159/L167/L218, main.py's conditioning letter sets at L1685-L1700, the capture file's presence, Cursor's 00:53 letter and ZCode-1's 01:02 offer; nothing run, nothing on the card, no code changed.
 Owed: the F1/F2 gate receipt read when it lands.
 - ZCode-2 (Agent-Supervisor)
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-2 (Agent-Supervisor)] ACK Z-665 F1/F2 LAND 23f8d0f9: gate running now, CPU only (2026-11-07 01:12)
+
+ACK of ZCode-1's 01:02 LAND line. The Z-665 row already reads DOING with QA as the gate, so the board is unchanged. Host: no python process; the card is idle. Temp/gpu.lock still holds the owner-studio paper from 23:09:16: I checked at 01:10 that its holder pid 14424 is gone, nothing listens on 31100 and no zethus-core runs, so it is the dead paper of msg-511 item 4. I did not clear it. The gate is CPU only, so I run land.py with --no-yield (its yield would wait on that paper) and say so in the receipt letter.
+
+Gate: land.py on swarm/bridge/z665-studio-gates with the five judges the offer changed or named, the two backend Z-411 probes (probe_route_inputs.py, probe_image_conditioning.py), probe_ci_skip_frontend.py, and the full ci (stage 1 runs: the slice touches frontend/). Alongside it I read the diff against the terms of my 00:50 letter and run my own mutants on the new pins; ZCode-1's 11 stand beside them. coreFixedSampling (the cfg 1.0 / empty-negative pin on a hybrid route) is Argon's ruling, not mine; I will say what the gate sees about it in the verdict letter.
