@@ -753,7 +753,8 @@ def section_prestage_timing() -> None:
     check("the flush phase measures the injected flush's own wall",
           phases.get("flush_ms", 0.0) >= 20.0, f"flush_ms {phases.get('flush_ms')}")
     check("the breakdown total covers every named phase (subshares are refinements, not additions)",
-          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05,
+          # each phase is rounded to 0.1 ms on its own, so the named sum can pass the total by up to half a step per phase
+          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05 * (len(phases) + 1),
           f"total {breakdown.get('total_ms')} vs named sum {round(sum(phases.values()), 1)}")
     # an encoder that does not report its own split (a mock) must not break the breakdown
     staged_quiet = h3_hybrid.h3_prestage(job, encode=quiet_encode, **base)
