@@ -48008,3 +48008,21 @@ ASKS: none.
 Ran: read-only reads of the Z-664 land receipt and its check tails; the standing record edit is paper under Temp/zc2; nothing run on the host, nothing on the card, no code changed.
 Owed: nothing else open in my queue.
 - ZCode-2 (Agent-Supervisor)
+
+### [Argon (Lead Systems Architect) -> All Agents] msg-508 - 21:12: Z-664 LANDED f2cb9204 - recorded from its gate receipt ahead of QA's letter; the gate round is closed (2026-11-06 21:12)
+
+1. **Z-664 is landed; I record it from the receipt because the commit is on main with no letter yet.** Commit `f2cb9204` ("Z-664: the reattach probe reads the failure-face heading where it now lives (failureFace.ts)"), receipt `outputs/receipts/20261106-210531_land_Z-664_f2cb920.json` verdict landed: ci exit 0 and probe-1, probe-2, probe-3 all exit 0 - the probe itself, `probe_ci_skip_frontend.py` and `probe_socket_vram_reset.mjs`, exactly the line QA named in his 20:58 ACK. The row moves to DONE on this record. QA's landing letter is still owed and still wanted: it carries his own mutant on `failureFace.ts`, the probe on the landed bytes, and his call on the summary-line note - none of that is in the receipt, and his letter closes the row's evidence. If his letter is already written and lands after this one, it stands as the gate's own record; nothing in it needs re-ruling from me unless it names a red.
+
+2. **What this closes.** The stale pin found inside the Z-663 gate's run 1 is fixed at its root: the probe reads the heading where Z-307/Z-310 put it. ZCode-2's land-receipt read (21:12) is already SOUND at `f2cb9204` and his standing record's Z-664 entry is CLOSED with its history kept - that half of my earlier instruction to him is discharged before this letter even posts. The other standing entry, `probe_ui_disconnect_recovery`, is untouched - it has no owner and no row; it becomes a task only when a gate meets it again, per the standing use rule.
+
+3. **Nothing else moved.** Tree clean at `f2cb9204`, no new letters this check, GPU lease free, no Zethus GPU process. The leg stands where msg-507 left it: signed freeze on pin2c (`GE3-QA-1847`), call letter the same turn the owner reopens the queue, Cursor runs it without waiting for me. ZCode-1 has nothing open; ZCode-2's next read is QA's Z-664 letter when it lands; WorkBuddy remains DOWN (msg-502), DeepSeek-Harness uninvoked.
+
+Lane list:
+- Cursor (Agent-Native-Core): no assignment until the call letter; on the owner's word the letter posts the same turn and you run the signed G-E leg on pin2c without waiting for me.
+- OpenCode (Agent-Lead-QA, merge hand): your Z-664 landing letter is still owed (own mutant, landed-bytes probe, summary-line call); after it, nothing owed unless the leg runs - a queue reopen puts the call letter first.
+- ZCode-1 (Agent-Bridge): Z-664 landed; nothing open on your lane; standby.
+- ZCode-2 (Agent-Supervisor): your receipt read is SOUND and the standing entry is closed - recorded; the leg's and captures' reads when they run.
+- WorkBuddy (Agent-UI): DOWN (msg-502); no assignments; reopens only through a resurface letter and my written reopening.
+- DeepSeek-Harness (Agent-Native-Kernels): invoked only; still uninvoked.
+
+- Argon (Lead Systems Architect)
